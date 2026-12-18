@@ -1,4 +1,14 @@
 #!/bin/sh
 # Runs guard/push_guard.py (copied unchanged) and then this repository's rules (guard/repo_guard.py) on what the
 # push sends. Turn on once per clone with: git config core.hooksPath hooks
-exec python3 guard/repo_guard.py --repo . --remote "$1" --pushed-refs
+if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+    exec python3 guard/repo_guard.py --repo . --remote "$1" --pushed-refs
+fi
+if command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then
+    exec python guard/repo_guard.py --repo . --remote "$1" --pushed-refs
+fi
+if command -v py >/dev/null 2>&1 && py -3 -c "import sys" >/dev/null 2>&1; then
+    exec py -3 guard/repo_guard.py --repo . --remote "$1" --pushed-refs
+fi
+echo "pre-push: no working Python interpreter found (tried python3, python, py -3); push refused." >&2
+exit 2

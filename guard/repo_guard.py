@@ -10,7 +10,9 @@ What it refuses, in every commit a push sends (added lines, commit and tag messa
 names (the word list, id and address shapes read all three):
   - a word of the private word list guard/terms.txt (git-ignored; one entry per line, `#` comments as in
     names.txt), matched as whole words, case-insensitive. The list is required: a missing, unreadable, non-UTF-8 or
-    empty list refuses the push (exit 2), because a fresh clone without it would publish unchecked text;
+    empty list refuses the push (exit 2), because a fresh clone without it would publish unchecked text. Where a
+    contributor sets `PARLOR_NO_TERMS=1` and `guard/terms.txt` is absent, only the listed-word check is skipped
+    with one warning line; every other check still runs, and the maintainer runs the full scan at review;
   - a work-item id: two to five capital letters, a hyphen, three or four digits, not inside a longer word
     (in a ref name, where branches are lower case, either case);
   - a private host address: IPv4 in 10/8, 172.16/12, 192.168/16, 100.64/10 or 169.254/16, IPv6 in fc00::/7 or
@@ -267,7 +269,8 @@ def main(argv=None):
     ap.add_argument("--range", dest="rng", default=None, help="git range; default @{u}..HEAD")
     ap.add_argument("--remote", default=None, help="the remote being pushed to (the pre-push hook's $1)")
     ap.add_argument("--pushed-refs", action="store_true", help="read the refs being pushed from standard input")
-    ap.add_argument("--terms", default=os.path.join(HERE, TERMS_FILE), help="word list; default terms.txt here")
+    default_terms = os.path.join(HERE, TERMS_FILE)
+    ap.add_argument("--terms", default=default_terms, help="word list; default terms.txt here")
     ap.add_argument("--names", default=os.path.join(HERE, push_guard.NAMES_FILE),
                     help="household names; default names.txt here (the copied guard's own default)")
     a = ap.parse_args(argv)
@@ -275,8 +278,14 @@ def main(argv=None):
     try:
         terms = load_terms(a.terms)
     except ListError as e:
-        print(f"repo_guard: {e}; push refused, not checked", file=sys.stderr)
-        return 2
+        if (os.environ.get("PARLOR_NO_TERMS") == "1" and a.terms == default_terms
+                and not os.path.lexists(a.terms)):
+            print("repo_guard: PARLOR_NO_TERMS=1; no word list at guard/terms.txt, listed-words check is skipped "
+                  "(maintainer runs the full scan at review)", file=sys.stderr)
+            terms = ()
+        else:
+            print(f"repo_guard: {e}; push refused, not checked", file=sys.stderr)
+            return 2
     base_rc = run_push_guard(a, stdin_text)
     # The copied guard reads the same names list for files, messages and paths, and says itself when there is none.
     names = push_guard.load_names(a.names) or ()

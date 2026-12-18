@@ -16,10 +16,22 @@ Values that look like what the guard refuses are built here from pieces, so this
 import os
 import pathlib
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+
+
+def rmtree_readonly(path):
+    """Remove temporary git repositories that contain read-only object files on Windows."""
+    def _clear_ro(func, target, _exc):
+        os.chmod(target, stat.S_IWRITE)
+        func(target)
+    if sys.version_info < (3, 12):
+        shutil.rmtree(path, onerror=_clear_ro)
+    else:
+        shutil.rmtree(path, onexc=_clear_ro)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "guard"))
@@ -175,10 +187,10 @@ class Corpus(unittest.TestCase):
                 repo_guard.load_terms(tmp)  # a folder: open() raises an OSError, as an unreadable file does
 
 
-def git(repo, *args, check=True, **kw):
+def git(repo, *args, check=True, env=None, **kw):
     return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
                            "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
-                          check=check, capture_output=True, text=True, **kw)
+                          check=check, capture_output=True, text=True, env=env, **kw)
 
 
 class Pushes(unittest.TestCase):
@@ -186,7 +198,7 @@ class Pushes(unittest.TestCase):
 
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp)
+        self.addCleanup(rmtree_readonly, self.tmp)
         self.bare = self.tmp / "remote.git"
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.bare)], check=True)
         self.work = self.tmp / "work"
@@ -211,12 +223,12 @@ class Pushes(unittest.TestCase):
         git(self.work, "add", "-f", path)
         git(self.work, "commit", "-q", "--cleanup=verbatim", "-m", message + trailer)
 
-    def push(self, *refs):
-        r = git(self.work, "push", "origin", *refs, check=False)
+    def push(self, *refs, env=None):
+        r = git(self.work, "push", "origin", *refs, check=False, env=env)
         return r.returncode, r.stdout + r.stderr
 
-    def assert_refused(self, kind, *refs):
-        rc, out = self.push(*refs or ("work",))
+    def assert_refused(self, kind, *refs, env=None):
+        rc, out = self.push(*refs or ("work",), env=env)
         self.assertNotEqual(rc, 0, out)
         self.assertIn(kind, out)
 
@@ -274,24 +286,62 @@ class Pushes(unittest.TestCase):
         self.commit("docs/a.md", "call 555" + "-201-" + "4477")
         self.assert_refused("ABORT phone")
 
-    def assert_list_refused(self, message):
+    def assert_list_refused(self, message, *, env=None):
         self.commit("docs/a.md", "plain")
-        rc, out = self.push("work")
+        rc, out = self.push("work", env=env)
         self.assertNotEqual(rc, 0, out)
         self.assertIn(message, out)
         self.assertNotIn("Traceback", out)
 
     def test_no_terms_file_is_refused(self):
         (self.work / "guard/terms.txt").unlink()
-        self.assert_list_refused("no word list")
+        env = {k: v for k, v in os.environ.items() if k != "PARLOR_NO_TERMS"}
+        self.assert_list_refused("no word list", env=env)
+
+    def test_contributor_mode_allows_clean_push_and_still_refuses_violations(self):
+        (self.work / "guard/terms.txt").unlink()
+        env = {**os.environ, "PARLOR_NO_TERMS": "1"}
+        self.commit("docs/a.md", "plain text")
+        rc, out = self.push("work", env=env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("PARLOR_NO_TERMS=1", out)
+        self.assertIn("repo_guard: clean", out)
+
+        cases = [
+            ("secret-phone", "docs/p.md", "call 555" + "-201-" + "4477", "ABORT phone", ("work",)),
+            ("work-item-id", "docs/id.md", f"see {ID}", "work-item id", ("work",)),
+            ("private-ip", "docs/ip.md", f"host {LAN}1.20", "private host address", ("work",)),
+            ("main-ref", "docs/m.md", "plain", "push to main", ("work:main",)),
+        ]
+        for label, path, content, expected, refs in cases:
+            with self.subTest(label):
+                git(self.work, "checkout", "-q", "-B", f"work-{label}", "origin/main")
+                self.commit(path, content)
+                push_refs = (f"work-{label}:main",) if refs == ("work:main",) else (f"work-{label}",)
+                self.assert_refused(expected, *push_refs, env=env)
+
+    def test_contributor_mode_refuses_blank_terms_file(self):
+        (self.work / "guard/terms.txt").write_text("# nothing yet\n", encoding="utf-8")
+        env = {**os.environ, "PARLOR_NO_TERMS": "1"}
+        self.assert_list_refused("has no entry", env=env)
+
+    def test_contributor_mode_rejects_explicit_missing_terms_path(self):
+        env = {**os.environ, "PARLOR_NO_TERMS": "1"}
+        r = subprocess.run([sys.executable, "guard/repo_guard.py", "--repo", ".", "--remote", "origin",
+                            "--terms", str(self.tmp / "explicit-missing.txt"), "--range", "origin/main..main"],
+                           cwd=self.work, capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("no word list", r.stderr)
 
     def test_blank_terms_file_is_refused(self):
         (self.work / "guard/terms.txt").write_text("# nothing yet\n", encoding="utf-8")
-        self.assert_list_refused("has no entry")
+        env = {k: v for k, v in os.environ.items() if k != "PARLOR_NO_TERMS"}
+        self.assert_list_refused("has no entry", env=env)
 
     def test_terms_file_not_utf8_is_refused(self):
         (self.work / "guard/terms.txt").write_bytes(b"\xff\xfe\x80word\n")
-        self.assert_list_refused("not UTF-8")
+        env = {k: v for k, v in os.environ.items() if k != "PARLOR_NO_TERMS"}
+        self.assert_list_refused("not UTF-8", env=env)
 
     def test_household_name_in_branch_name(self):
         (self.work / "guard/names.txt").write_text(NAME + "\n", encoding="utf-8")
@@ -337,7 +387,7 @@ class ExplicitNames(unittest.TestCase):
 
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp)
+        self.addCleanup(rmtree_readonly, self.tmp)
         self.bare = self.tmp / "remote.git"
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.bare)], check=True)
         self.work = self.tmp / "work"
@@ -419,6 +469,74 @@ class Files(unittest.TestCase):
         hook = ROOT / "hooks/pre-push"
         self.assertTrue(os.access(hook, os.X_OK))
         self.assertIn("guard/repo_guard.py", hook.read_text(encoding="utf-8"))
+
+    def test_pre_push_hook_skips_broken_python3_and_fails_cleanly_when_none_work(self):
+        sh = shutil.which("sh")
+        if not sh and os.name == "nt":
+            git_exe = shutil.which("git")
+            if git_exe:
+                cand = pathlib.Path(git_exe).resolve().parent.parent / "bin" / "sh.exe"
+                if cand.is_file():
+                    sh = str(cand)
+        if not sh:
+            self.skipTest("requires POSIX sh")
+
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(rmtree_readonly, tmp)
+        fake_bin = tmp / "fake_bin"
+        fake_bin.mkdir()
+        stub_py3 = fake_bin / "python3"
+        stub_py3.write_text("#!/bin/sh\necho 'Python was not found' >&2\nexit 90\n", encoding="utf-8")
+        os.chmod(stub_py3, 0o755)
+
+        empty_bin = tmp / "no_py_bin"
+        empty_bin.mkdir()
+        for name in ("python3", "python", "py"):
+            p = empty_bin / name
+            p.write_text("#!/bin/sh\nexit 90\n", encoding="utf-8")
+            os.chmod(p, 0o755)
+
+        sh_dir = str(pathlib.Path(sh).parent)
+        fail_env = {"PATH": f"{empty_bin}{os.pathsep}{sh_dir}", "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
+        res_fail = subprocess.run([sh, str(ROOT / "hooks/pre-push"), "origin"], cwd=ROOT,
+                                  input="", capture_output=True, text=True, env=fail_env)
+        self.assertEqual(res_fail.returncode, 2, res_fail.stdout + res_fail.stderr)
+        self.assertIn("no working Python interpreter", res_fail.stderr)
+
+        py_shim = fake_bin / "python"
+        real_py = pathlib.Path(sys.executable).as_posix()
+        py_shim.write_text(f"#!/bin/sh\nexec '{real_py}' \"$@\"\n", encoding="utf-8")
+        os.chmod(py_shim, 0o755)
+
+        work = tmp / "work"
+        bare = tmp / "bare.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+        shutil.copytree(ROOT / "guard", work / "guard", ignore=shutil.ignore_patterns("names.txt", "terms.txt", "__pycache__"))
+        shutil.copytree(ROOT / "hooks", work / "hooks")
+        (work / ".gitignore").write_text("guard/names.txt\nguard/terms.txt\n__pycache__/\n", encoding="utf-8")
+        git(work, "add", "-A")
+        git(work, "commit", "-qm", "start" + TRAILER)
+        git(work, "remote", "add", "origin", str(bare))
+        git(work, "push", "-q", "--no-verify", "origin", "main")
+        git(work, "checkout", "-q", "-b", "work")
+        (work / "docs").mkdir()
+        (work / "docs" / "a.md").write_text("plain text\n", encoding="utf-8")
+        git(work, "add", "docs/a.md")
+        git(work, "commit", "-qm", "Add plain doc" + TRAILER)
+
+        git_dir = str(pathlib.Path(shutil.which("git")).parent)
+        ok_env = {
+            **os.environ,
+            "PATH": os.pathsep.join([str(fake_bin), git_dir, sh_dir]),
+            "PARLOR_NO_TERMS": "1",
+        }
+        sha_work = git(work, "rev-parse", "HEAD").stdout.strip()
+        hook_in = f"refs/heads/work {sha_work} refs/heads/work {'0' * 40}\n"
+        res_ok = subprocess.run([sh, "hooks/pre-push", "origin"], cwd=work,
+                                input=hook_in, capture_output=True, text=True, env=ok_env)
+        self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+        self.assertIn("repo_guard: clean", res_ok.stdout)
 
 
 if __name__ == "__main__":

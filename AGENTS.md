@@ -30,9 +30,12 @@ Run every command from the repository root.
   Check a branch by hand: `python3 guard/repo_guard.py --remote origin`. Test the copied guard alone:
   `python3 guard/selftest.py --guard-only` - green ends `all pass` (`--check-hook` reports this repository's hook as
   unverified wiring, because it is not the copied two-line stub; `tests/test_repo_guard.py` tests the hook instead).
-  The private lists `guard/names.txt` and `guard/terms.txt` are git-ignored. `guard/terms.txt` is required: with it
-  missing, unreadable or empty the guard refuses the push (exit 2). With no `guard/names.txt` the copied guard says
-  its names check is off. Never push past a refusal (`--no-verify`).
+  The private lists `guard/names.txt` and `guard/terms.txt` are git-ignored. `guard/terms.txt` is required by
+  default: with it missing, unreadable or empty the guard refuses the push (exit 2). Where an outside contributor
+  cannot have `guard/terms.txt`, set `PARLOR_NO_TERMS=1` to skip only the listed-word check with a warning while all
+  other checks still run; the maintainer runs the full scan at review. With no `guard/names.txt` the copied guard
+  says its names check is off. On Windows Git Bash, `hooks/pre-push` checks `python3`, `python`, then `py -3` and
+  skips stubs that fail to run. Never push past a refusal (`--no-verify`).
 - Before a push: both test commands and the syntax check, green.
 
 ## Layout
