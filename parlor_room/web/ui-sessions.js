@@ -138,8 +138,16 @@ function hashSessionId() {
   return new URLSearchParams(location.hash.slice(1)).get("s");
 }
 
+// An address with no known session (the first visit, or a stale id) is replaced, so back never lands on it twice.
 function rememberSession(id) {
-  if (hashSessionId() !== id) window.history.pushState(null, "", `#s=${encodeURIComponent(id)}`);
+  if (hashSessionId() === id) return;
+  const known = sessions.some(session => session.id === hashSessionId());
+  window.history[known ? "pushState" : "replaceState"](null, "", `#s=${encodeURIComponent(id)}`);
+}
+
+// Back or forward to an address with no known session shows the first session, as a fresh visit does.
+function onHistoryChange() {
+  selectSession(startSessionId());
 }
 
 // The remembered session when the list still has it; otherwise the first one.
@@ -221,9 +229,8 @@ export function loadSessions(response) {
     selectSession(startSessionId());
     void refreshSessionSummaries();
   } else showNoSessions();
-  window.addEventListener("popstate", () => {
-    if (sessions.some(session => session.id === hashSessionId())) selectSession(hashSessionId());
-  });
+  window.removeEventListener("popstate", onHistoryChange);
+  window.addEventListener("popstate", onHistoryChange);
   setInterval(refreshSessionSummaries, 10000);
 }
 
