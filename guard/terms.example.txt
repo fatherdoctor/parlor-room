@@ -1,0 +1,7 @@
+# terms.txt - words that belong to one deployment of Parlor Room, not to the product: the names of the agents and
+# machines it runs beside, internal project names, the names of mailboxes. Copy to guard/terms.txt (git-ignored)
+# and fill it in privately. The push guard refuses a push whose new lines, paths, messages or branch names contain
+# any entry as a whole word, case-insensitive; the words of an entry may be split by any space.
+# Lines that start with # and blank lines are ignored; a " #" after a space starts a comment.
+Example Agent
+Sample Desk

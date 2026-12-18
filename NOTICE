@@ -24,3 +24,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+The push guard files `guard/push_guard.py`, `guard/selftest.py` and `guard/names.example.txt` are copied
+unchanged from the same author's guard (see ORIGINS.md) and are used under the MIT License above,
+Copyright (c) 2026 The Backshop.

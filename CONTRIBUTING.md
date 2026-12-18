@@ -41,7 +41,8 @@ This keeps unrelated changes out of each pull request and stops two people fixin
 
 ## Pull requests
 
-1. Fork the repository and make a branch for your change.
+1. Fork the repository and make a branch for your change. Turn on the push guard once per clone:
+   `git config core.hooksPath hooks` ([AGENTS.md](AGENTS.md#commands)).
 2. Keep one change per pull request, inside the module that owns it.
 3. Add or update tests. Run the Python tests, the page tests and the syntax check (the commands are in
    [AGENTS.md](AGENTS.md#commands)), and say in the description which ones you ran.

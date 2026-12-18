@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs guard/push_guard.py (copied unchanged) and then this repository's rules (guard/repo_guard.py) on what the
+# push sends. Turn on once per clone with: git config core.hooksPath hooks
+exec python3 guard/repo_guard.py --repo . --remote "$1" --pushed-refs
