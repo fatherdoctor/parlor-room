@@ -60,8 +60,9 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
   vm.createContext(env);
   vm.runInContext(
     declarations([
-      "setNotice", "sendBlockReason", "hasPermissionPrompt", "syncComposer",
-      "renderActivity", "renderFooter", "sendMessage",
+      "STALE_DRAFT", "STALE_DRAFT_KEPT", "setNotice", "sendBlockReason", "hasPermissionPrompt",
+      "logBlockReason", "visibleBlockReason", "syncComposer", "renderActivity", "renderFooter", "keepStaleDraft",
+      "sendMessage",
     ]),
     env,
   );
@@ -126,8 +127,6 @@ async function test() {
     ["connecting", {}, { connection: "connecting" }, "Hi", "Connecting…"],
     ["stalled", {}, { connection: "stalled" }, "Hi", "No recent updates. Waiting for connection…"],
     ["disconnected", {}, { connection: "disconnected" }, "Hi", "Connection lost. Reconnecting…"],
-    ["stale_draft", {}, { draftGeneration: "old-gen", generation: "gen-2" }, "Hi",
-      "This draft belongs to an earlier connection. Clear it or copy it to the terminal."],
     ["empty_draft", {}, {}, "", "Type a message to send."],
     ["empty_queue_draft", {}, { controls: { active: true } }, "", "Type a message to queue."],
     ["sending", {}, { sending: "send" }, "Hi", "Sending…"],
@@ -163,6 +162,52 @@ async function test() {
   assert.equal(recovering.sendButton.getAttribute("aria-disabled"), null);
   assert.equal(recovering.sendButton.title, "Send message");
   assert.equal(recovering.sendButton.dataset.reason, undefined);
+
+  // 4b. A draft from before the session changed: the reason shows as text on the page, one press of Send keeps the
+  // draft for the conversation shown now, and the next press sends it. No page reload.
+  const stale = makeHarness({}, { draftGeneration: "old-gen", generation: "gen-2" }, "Hi");
+  stale.env.renderFooter();
+  const staleReason = "The session changed after you typed this. Check the conversation, then press Send to keep the draft.";
+  assert.equal(stale.sendButton.getAttribute("aria-disabled"), "true");
+  assert.equal(stale.sendButton.title, staleReason);
+  assert.equal(stale.env.activityStatus.hidden, false, "stale draft: the reason is visible text");
+  assert.equal(stale.env.activityStatus.textContent, staleReason);
+  await stale.env.sendMessage();
+  assert.equal(stale.requests.length, 0, "the first press only keeps the draft");
+  assert.equal(stale.state.draftGeneration, "gen-2");
+  assert.equal(stale.notice.textContent, "Draft kept for the conversation shown now. Press Send again to send it.");
+  assert.equal(stale.sendButton.getAttribute("aria-disabled"), null);
+  assert.equal(stale.env.activityStatus.hidden, true);
+  await stale.env.sendMessage();
+  assert.equal(JSON.stringify(stale.requests), JSON.stringify([["/api/send", { session: "gemini", text: "Hi", generation: "gen-2" }]]));
+
+  // A stale draft with no live conversation to keep it for stays blocked, with its reason.
+  const noView = makeHarness({}, { draftGeneration: "old-gen", generation: null, canSend: false }, "Hi");
+  await noView.env.sendMessage();
+  assert.equal(noView.requests.length, 0);
+  assert.equal(noView.state.draftGeneration, "old-gen");
+  assert.equal(noView.notice.textContent, staleReason);
+
+  // 4c. Every reason that stops a typed draft is visible text, not only a title a phone never shows.
+  const visibleCases = [
+    [{ canSend: false, status: "Terminal state is unknown. Send from the terminal." },
+      "Terminal state is unknown. Send from the terminal."],
+    [{ canSend: false, status: "Working. The message will wait in the queue." }, "Gemini is busy: your message will queue."],
+    [{ connection: "stalled" }, "No recent updates. Waiting for connection…"],
+    [{ connection: "connecting" }, "Connecting…"],
+  ];
+  for (const [overrides, expected] of visibleCases) {
+    const h = makeHarness({}, overrides, "Typed text");
+    h.env.renderFooter();
+    assert.equal(h.env.activityStatus.hidden, false, `${expected}: visible`);
+    assert.equal(h.env.activityStatus.textContent, expected);
+  }
+  // An empty field and a sendable draft show no reason line.
+  for (const [overrides, draft] of [[{}, ""], [{}, "Ready to go"]]) {
+    const h = makeHarness({}, overrides, draft);
+    h.env.renderFooter();
+    assert.equal(h.env.activityStatus.hidden, true);
+  }
 
   // 5. Permission-prompt banner shows ONLY when a permission prompt is actually open.
   for (const status of [

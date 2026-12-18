@@ -2,7 +2,8 @@ const assert = require("node:assert/strict");
 const vm = require("node:vm");
 
 const { declarations } = require("./web_source.js");
-const code = declarations(["accessRequired", "closeStream", "sendBlockReason", "syncComposer", "showDraftRecovery", "sendMessage"]);
+const code = declarations(["accessRequired", "closeStream", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
+  "logBlockReason", "syncComposer", "showDraftRecovery", "keepStaleDraft", "sendMessage"]);
 
 function openComposer() {
   const active = { id: "codex", label: "Codex", send: true, queuedInput: true };
