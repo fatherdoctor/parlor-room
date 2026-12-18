@@ -21,6 +21,19 @@ from parlor_room import server
 COMPOSER = {"cursor_x": 2, "empty_rows": ["❯ "], "above": ["────"], "below": ["────"],
             "band": [-1, 2], "modal_markers": ["Upgrade to Antigravity CLI"]}
 INTERRUPT = "Step was canceled"
+WIDTH = 100
+
+
+def footer(left, right):
+    """A footer as Antigravity draws it: left text, then right text aligned to the pane width."""
+    return left + " " * (WIDTH - len(left) - len(right)) + right
+
+
+IDLE_FOOTER = footer("? for shortcuts", "auto · Gemini 4 Neon · high · /tasks")
+BUSY_FOOTER = footer("esc to cancel", "auto · Gemini 4 Neon · high · /tasks")
+IDLE_WITH_TASK = footer("? for shortcuts", "auto · Gemini 4 Neon · high · 1 task(s) · /tasks")
+BUSY_WITH_TASK = footer("esc to cancel", "auto · Gemini 4 Neon · high · 1 task(s) · /tasks")
+TASK_ROW = "  ● [10:41:07] python3 -c 'import time; time.sleep(90)' running"
 
 
 class FakeGeminiTerminal:
@@ -33,6 +46,8 @@ class FakeGeminiTerminal:
         self.dialog = False
         self.running_command = False
         self.activity_row = None
+        self.task_rows = []
+        self.task_rule = False
         self.stale = False
         self.buffer = None
         self.queued = []
@@ -68,12 +83,15 @@ class FakeGeminiTerminal:
             self.record(text)
         self.queued.clear()
 
+    def task_block(self):
+        return list(self.task_rows) + (["────"] if self.task_rule else [])
+
     def screen(self):
         if self.running_command:
-            return ["Command output", "Still working", self.status_line,
+            return ["Command output", "Still working", *self.task_block(), self.status_line,
                     "Upgrade to Antigravity CLI" if self.dialog else ""]
         middle = "Upgrade to Antigravity CLI" if self.dialog else "────"
-        rows = ["────", "❯ " + self.draft, middle]
+        rows = ["────", "❯ " + self.draft, middle, *self.task_block()]
         if self.activity_row is not None:
             rows.append(self.activity_row)
         rows.append(self.status_line)
@@ -108,7 +126,9 @@ class FakeGeminiTerminal:
                     self.queued.append(text)
                 else:
                     self.record(text)
-                    self.status_line = "esc to cancel · auto · Gemini 4 Neon · high"
+                    self.status_line = ("esc to cancel · auto · Gemini 4 Neon · high"
+                                        if self.status_line == "auto · Gemini 4 Neon · high" else
+                                        "esc to cancel" + self.status_line[len("? for shortcuts"):])
             else:
                 raise AssertionError("unexpected terminal input")
             return b"sent\n"
@@ -247,7 +267,8 @@ class GeminiGateTests(unittest.TestCase):
         self.assertFalse(self.send("Do not answer the prompt"))
         self.assertEqual(self.terminal.pasted, [])
 
-    def test_activity_row_above_idle_footer_is_busy_and_send_is_held(self):
+    def test_activity_row_above_idle_composer_is_idle_and_sends(self):
+        # A background task does not make Antigravity busy: its idle composer takes input.
         idle_footer = "? for shortcuts ... auto · Gemini 4"
         profiles = {
             idle_footer: {"phase": "idle", "composer": COMPOSER},
@@ -256,28 +277,159 @@ class GeminiGateTests(unittest.TestCase):
         self.gate = self.make_gate(profiles=profiles)
         self.terminal.status_line = idle_footer
         self.terminal.activity_row = "● [22:52:34] sudo -u gemini tee ..."
+        status = self.gate.status()
+        self.assertEqual((status["reason"], status["phase"]), ("ready", "idle"))
+        self.assertTrue(status["ready"])
+        self.assertTrue(self.send("Send during a background wait"))
+        self.assertEqual(self.terminal.pasted, ["Send during a background wait"])
+
+    def test_activity_row_above_idle_footer_without_composer_is_busy_and_held(self):
+        idle_footer = "? for shortcuts ... auto · Gemini 4"
+        profiles = {
+            idle_footer: {"phase": "idle", "composer": COMPOSER},
+            "esc to cancel · auto · Gemini 4 Neon · high": {"phase": "busy", "composer": COMPOSER},
+        }
+        self.gate = self.make_gate(profiles=profiles)
+        self.terminal.running_command = True
+        self.terminal.status_line = idle_footer
+        for block in ([TASK_ROW], [TASK_ROW, "────"]):
+            with self.subTest(block=block), patch.object(
+                    self.terminal, "screen", return_value=["Command output", *block, idle_footer]):
+                status = self.gate.status()
+                self.assertEqual((status["reason"], status["phase"]), ("busy", "busy"))
+                self.assertFalse(status["ready"])
+                self.assertFalse(self.send("No native input without a composer"))
+        self.assertEqual(self.terminal.pasted, [])
+
+    def task_gate(self):
+        self.gate = self.make_gate(profiles={
+            IDLE_FOOTER: {"phase": "idle", "composer": COMPOSER},
+            BUSY_FOOTER: {"phase": "busy", "composer": COMPOSER},
+        })
+        self.terminal.task_rows = [TASK_ROW]
+        self.terminal.task_rule = True
+
+    def session_for(self):
         adapter = TranscriptAdapter(self.transcript, "synthetic", provider="gemini", input_uid=os.geteuid())
         adapter.exchange = lambda request, **kwargs: self.gate.status()
         with patch.dict(server.ADAPTERS, {"gemini": lambda config: adapter}):
-            session = server.Session({"id": "demo", "provider": "gemini", "label": "Demo", "send": True})
+            return server.Session({"id": "demo", "provider": "gemini", "label": "Demo", "send": True})
+
+    def test_working_gemini_with_background_task_reads_busy_and_queues(self):
+        # The screen of the field report: a turn runs, one task row and its rule sit
+        # between the composer and the footer, and the footer counts the task.
+        self.task_gate()
+        turn = self.start_turn()
+        self.terminal.status_line = BUSY_WITH_TASK
+        session = self.session_for()
+        status = self.gate.status()
+        self.assertEqual((status["reason"], status["phase"], status["turn"]), ("ready", "busy", turn))
+        self.assertEqual(json.loads(session.snapshot())["status"], "Working")
+        with self.assertRaises(DeliveryUnconfirmed):
+            self.send("queued behind the command")
+        self.assertEqual(self.terminal.queued, ["queued behind the command"])
+        self.assertEqual(self.gate.status()["queued"], 1)
+        # The turn ends while the task is still listed: back to idle with no reload.
+        self.terminal.finish_turn()
+        self.terminal.status_line = IDLE_WITH_TASK
+        status = self.gate.status()
+        self.assertEqual((status["reason"], status["phase"], status["queued"]), ("ready", "idle", 0))
+        session.refreshed = 0
+        self.assertNotEqual(json.loads(session.snapshot())["status"], "Working")
+
+    def test_working_gemini_with_task_and_hidden_composer_is_busy(self):
+        self.task_gate()
+        self.start_turn()
+        self.terminal.running_command = True
+        self.terminal.status_line = BUSY_WITH_TASK
         status = self.gate.status()
         self.assertEqual((status["reason"], status["phase"]), ("busy", "busy"))
-        self.assertFalse(status["ready"])
-        self.assertTrue(status["available"])
-        snapshot = json.loads(session.snapshot())
-        self.assertEqual(snapshot["status"], "Working")
-        self.assertTrue(snapshot["hold"])
-        session.send("Hold during wait", snapshot["generation"])
-        held = json.loads(session.snapshot())
-        self.assertEqual(held["controls"]["queued"], ["Hold during wait"])
+        self.assertFalse(self.send("No native input without a composer"))
         self.assertEqual(self.terminal.pasted, [])
-        self.assertFalse(self.send("No native input during background wait"))
+
+    def test_idle_gemini_with_background_task_reads_idle_and_sends(self):
+        self.task_gate()
+        self.terminal.status_line = IDLE_WITH_TASK
+        for rows, rule in (([TASK_ROW], True), ([TASK_ROW, TASK_ROW], True), ([TASK_ROW], False)):
+            with self.subTest(rows=len(rows), rule=rule):
+                self.terminal.task_rows, self.terminal.task_rule = rows, rule
+                status = self.gate.status()
+                self.assertEqual((status["reason"], status["phase"]), ("ready", "idle"))
+        # The count can also show while no task row is drawn.
+        self.terminal.task_rows, self.terminal.task_rule = [], False
+        self.assertEqual(self.gate.status()["reason"], "ready")
+        self.terminal.task_rows, self.terminal.task_rule = [TASK_ROW], True
+        self.assertTrue(self.send("idle with a task"))
+        self.assertEqual(self.terminal.pasted, ["idle with a task"])
+        self.assertIn("idle with a task", self.rows()[-1]["content"])
+
+    def test_task_layouts_nobody_reviewed_stay_unknown(self):
+        self.task_gate()
+        right = "auto · Gemini 4 Neon · high"
+        footers = (
+            footer("? for shortcuts", "auto · Gemini 4 Neon · low · 1 task(s) · /tasks"),
+            footer("? for shortcutz", right + " · 1 task(s) · /tasks"),
+            footer("? for shortcuts", right + " · 0 task(s) · /tasks"),
+            footer("? for shortcuts", right + " · 1000 task(s) · /tasks"),
+            footer("? for shortcuts", right + " · 1 tasks · /tasks"),
+            footer("? for shortcuts", right + " · 1 task(s) · /tasks · 1 task(s) · /tasks"),
+            footer("? for shortcuts", "1 task(s) · " + right + " · /tasks"),
+            footer("? for shortcuts", right + " · 1 task(s) · /tasks \ufffd"),
+            "? for shortcuts " + right + " · 1 task(s) · /tasks",
+        )
+        for line in footers:
+            with self.subTest(footer=line):
+                self.terminal.status_line = line
+                result = self.gate.status()
+                self.assertEqual(result["reason"], "unknown")
+                self.assertIsNone(result["phase"])
+                self.assertFalse(self.send("blocked"))
+        self.terminal.status_line = IDLE_WITH_TASK
+        blocks = (
+            ([TASK_ROW] * 9, True),
+            (["  ● not a task row"], True),
+            ([TASK_ROW, "garbled line"], True),
+            ([TASK_ROW + "\ufffd"], True),
+            ([TASK_ROW, "────", "────"], False),
+            (["────"], False),
+        )
+        for rows, rule in blocks:
+            with self.subTest(rows=rows, rule=rule):
+                self.terminal.task_rows, self.terminal.task_rule = rows, rule
+                result = self.gate.status()
+                self.assertEqual(result["reason"], "unknown")
+                self.assertFalse(self.send("blocked"))
+        self.terminal.task_rows, self.terminal.task_rule = [TASK_ROW] * 9, True
+        self.terminal.running_command = True
+        self.assertEqual(self.gate.status()["reason"], "unknown")
         self.assertEqual(self.terminal.pasted, [])
-        self.terminal.activity_row = None
-        session.refreshed = 0
-        with patch.object(adapter, "send") as deliver:
-            session.snapshot()
-            deliver.assert_called_once_with("Hold during wait", snapshot["generation"])
+
+    def test_task_count_never_picks_between_two_reviewed_footers(self):
+        right = "auto · Gemini 4 Neon · high"
+        self.gate = self.make_gate(profiles={
+            footer("? for shortcuts", right): {"phase": "idle", "composer": COMPOSER},
+            footer("? for shortcuts", right + " · /tasks"): {"phase": "busy", "composer": COMPOSER},
+        })
+        self.terminal.status_line = footer("? for shortcuts", right + " · 1 task(s) · /tasks")
+        self.assertEqual(self.gate.status()["reason"], "unknown")
+        # A reviewed line that already holds a count is matched exactly, never widened.
+        self.gate = self.make_gate(profiles={
+            footer("? for shortcuts", right + " · 1 task(s)"): {"phase": "idle", "composer": COMPOSER},
+            footer("esc to cancel", right): {"phase": "busy", "composer": COMPOSER},
+        })
+        self.terminal.status_line = footer("? for shortcuts", right + " · 2 task(s)")
+        self.assertEqual(self.gate.status()["reason"], "unknown")
+        self.terminal.status_line = footer("? for shortcuts", right + " · 1 task(s)")
+        self.assertEqual(self.gate.status()["reason"], "ready")
+
+    def test_row_below_the_footer_stays_unknown(self):
+        self.task_gate()
+        self.terminal.status_line = IDLE_WITH_TASK
+        rows = self.terminal.screen() + ["something under the footer"]
+        with patch.object(self.terminal, "screen", return_value=rows):
+            self.assertEqual(self.gate.status()["reason"], "unknown")
+            self.assertFalse(self.send("blocked"))
+        self.assertEqual(self.terminal.pasted, [])
 
     def test_activity_row_dialog_and_garbled_screens_stay_safe(self):
         self.terminal.activity_row = "● [22:52:34] sudo -u gemini tee ..."
