@@ -77,6 +77,10 @@ Each browser gets in with its own one-time link. Resetting access cancels every 
 - [Using the page](docs/using-the-page.md): the queue, themes, text size and message display.
 - [Security model](docs/security-model.md): what the room checks before it reads or sends anything.
 
+## Roadmap
+
+[ROADMAP.md](ROADMAP.md) lists each planned version and what it adds.
+
 ## Contributing
 
 Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how work is planned and how to

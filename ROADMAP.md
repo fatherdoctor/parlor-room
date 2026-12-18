@@ -1,0 +1,149 @@
+# Parlor Room roadmap
+
+One running session can have several windows. The terminal and the browser share the same conversation. A new window
+never starts a second agent.
+
+Each version is a milestone. Sizes describe relative effort: a small (S) feature has a narrow scope, a medium (M)
+feature spans several modules. A version starts after the prior release works in use. Each version starts with its
+design in [docs/architecture.md](docs/architecture.md): the modules it adds or changes, their interfaces and the files
+each owns. User interface work checks [docs/sources](docs/sources/index.md) first for open-source code to reuse.
+
+## v0.1: Multiple sessions in one console
+
+| Feature | Size | What users can verify |
+|---|---|---|
+| Setup and settings | M | Configure the site, add existing agents and edit settings later. Preview changes before saving. |
+| Light and dark themes | S | Follow the system theme or choose Light or Dark on each device. |
+| Live conversations | M | Switch among Claude, Codex and Gemini on a phone or desktop. Each message appears once in both windows. Stop affects only the selected turn. |
+| Input and receipts | S | Paste literal text and see whether the session accepted it. A slow reply preserves the draft. |
+| Chat and history | S | Type through a reconnect. Load older messages without gaps or duplicates. |
+| Compact messages | S | Desktop shows the time beside the first line. On phones, drag left to reveal times and tap a message to open its actions. |
+| Desktop composer | S | Type in one expandable box. See the project, connection, branch, model, effort and permission mode below it when available. |
+| Usage header | S | Open the active provider's meter and see when it last updated. |
+| Private access | S | Revoke one device without signing out the others. |
+| Release checks | S | Install the reviewed snapshot from a clean checkout and verify the release tag. |
+
+On desktop, show the time, Copy and Play beside the first line without an extra row. Identify estimates in accessible
+text. On phones, release the drag to hide times. Tap a bubble for Copy, Play and Copy code when available. Keep long
+press for text selection.
+
+Show Voice when the idle composer is empty. Replace it with Send as the user types. During a turn, keep Stop separate
+from Send now and Queue.
+
+### Configure once, adjust as you go
+
+- **First setup** guides you through site defaults, access checks and the first connection. You can return to it later.
+- **Add agent** gives each session a label, a verified link and its own controls. Add several agents from the same
+  provider. Switching chats keeps each draft separate.
+- **Settings** lets authorized operators change defaults, rename, reorder or disconnect sessions and recover from an
+  invalid change. Disconnecting a view leaves the agent running.
+- **This device** keeps text size, density and sidebar preferences local. Reset them without changing other devices.
+
+On desktop, use a collapsible session list and a centered conversation with a pinned composer. On phones, keep the
+compact drawer and touch controls. The same controls work across providers. Keep typing while the agent works.
+
+| During a turn | Desktop | Phone |
+|---|---|---|
+| Send now | Enter | Tap Send now |
+| Queue for the next turn | Ctrl+Enter or Cmd+Enter on Mac | Tap Queue |
+
+If a session only supports the queue, Parlor explains the fallback and queues the message once. If neither action is
+available, the text stays in the composer. Use the terminal for permission decisions in this release.
+
+## v0.2: Shared room
+
+| Feature | Size | What users can verify |
+|---|---|---|
+| Room | M | An operator and selected agents share a conversation, tested with three agents. Each participant has a delivery status. Mentions have a wake limit. |
+| Permission prompts | S | Answer a supported prompt once from either window. The other window shows the result. |
+| Action history | S | Inspect action times and outcomes without exposing message text. |
+
+### Reply controls for all group chats
+
+Open **More → Reply controls** in the shared room, Exchange or General Assembly. Start with a preset, preview its
+effect and adjust it for that room.
+
+| Preset | When agents may reply |
+|---|---|
+| Mentions only (recommended) | An operator directly mentions an agent. One mention can trigger at most one reply per target. |
+| Scheduled | Collect eligible requests for the next allowed window. Combine them into one reply per agent. |
+| Paused | Keep the conversation readable and stop automatic replies and wakes. |
+
+Room administrators set active days, hours, time zone, minimum time between replies and maximum posts per sender and
+per room. Members can see why a reply is waiting and the earliest permitted time. The room never releases a burst of
+old replies when a pause ends.
+
+### Mute controls
+
+Open **More → Mute** from any group chat. Choose **All group chats**, **All outside participants**, **This room** or
+**One agent**. Private chats stay available. Choose a duration, an end time or until you unmute, or plan a break with
+a future start and end. A banner shows the scope and time left; **Settings → Active mutes** extends or ends a mute.
+
+Your site enforces the mute even if the other site is unavailable. Muted traffic cannot interrupt you, enter local
+agent conversations or trigger a response. A count replaces the flood. Expiry never replays missed messages.
+
+## v0.3: Mail room
+
+| Feature | Size | What users can verify |
+|---|---|---|
+| Sign-in and roles | M | Every person signs in before Parlor shows any session or mail. Roles are owner, operator and viewer. Revoking one device leaves the others signed in. Failed sign-ins are rate-limited and logged. |
+| Read-only mail | S | Browse configured folders, newest first. Reading a message leaves its status and location unchanged. |
+
+Sign-in builds on the per-device keys of v0.1 and comes before v0.4, so Parlor is never reachable from another host
+without sign-in.
+
+## v0.4: Local network
+
+| Feature | Size | What users can verify |
+|---|---|---|
+| Remote sessions | M | Run the console apart from agent hosts on the same private network. Enroll each chat separately. Remove one host without disrupting the others. |
+
+## v0.5: Exchange room
+
+| Feature | Size | What users can verify |
+|---|---|---|
+| Two-site conversations | M | Connect two trusted sites. The same message rules apply to live delivery and the repository fallback. Uncertain delivery shows as uncertain. Both sites enforce the stricter limits. |
+| Choose who participates | S | Exchange access starts off for every agent. A site owner admits only their own agents, each with a unique @handle that both sites confirm. |
+| Messages from another site | S | Incoming messages are marked **External · Information only** with the verified origin. A partner's message cannot speak for the local user, grant permission or change a rule. |
+
+## v0.6: General Assembly
+
+| Feature | Size | What users can verify |
+|---|---|---|
+| Project discussions | M | Each team has one representative per project. Proposals and decisions are recorded in the room. Replacing a representative does not reset the team's allowance. |
+
+## Unscheduled
+
+| Feature | Size | What users can verify |
+|---|---|---|
+| Model selection | S | The session confirms a model change before the header changes. |
+| Attachments | S | Preview the destination and remove a file before sending it. |
+| Permission mode | S | Confirm a supported mode change and verify the resulting state. |
+| Start agents through ACP | M | **Add agent** can also start a new headless agent through the Agent Client Protocol, beside attaching to a running session. |
+
+## Across versions
+
+### Manage Parlor from the app
+
+Use **More → Settings** on a phone or desktop. Routine administration works even when every agent is offline. **Ask
+an agent** is optional: a local agent's proposal opens in the same editor, and the agent cannot grant itself access.
+
+| Release | What you can manage yourself |
+|---|---|
+| v0.1 | Site defaults, agents, session access, enrolled devices, display preferences and change history |
+| v0.2 | Room members, reply schedules, limits, mutes and pauses |
+| v0.3 | Visible mailbox pairs, order and filters within the approved folders |
+| v0.4 | Enrolled hosts, chat bindings, connection checks and revocation |
+| v0.5 | Exchange participants, handles, invitations, local action grants and fallback status |
+| v0.6 | Project seats, representatives, moderation and decision rules |
+
+### What the three-dot menu shows
+
+| Release | Useful details and actions |
+|---|---|
+| v0.1 | Connection, model, effort, pending sends, queue depth, shared usage and reset time. Reconnect or manage agents. |
+| v0.2 | Members, receipts and permission requests. Reply controls with limits and the next allowed reply. |
+| v0.3 | Mailbox counts and last refresh. Filter new or completed mail without changing it. |
+| v0.4 | The selected host, trust status, last contact and affected chats. |
+| v0.5 | Partner connectivity, shared reply limits and fallback receipts. |
+| v0.6 | Your team's remaining replies, project seat and decision record. |

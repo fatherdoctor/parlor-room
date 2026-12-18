@@ -11,6 +11,13 @@ and which files each module owns. You can work on any module, as long as your ch
 If you think the plan is wrong or missing something, open an issue whose title starts with
 `Plan change:` and say what you would change and why. Wait for an answer on the issue before you build on it.
 
+## Check docs/sources before you write code
+
+Before you design or build a feature, check [docs/sources](docs/sources/index.md) for open-source code that already
+does it, and start from the sources that [docs/architecture.md](docs/architecture.md) names for your module. In your
+pull request, name the source you used (project, file and pinned commit), or say why none fits. When you copy or adapt
+code, add its copyright lines and license to `NOTICE` in the same pull request.
+
 ## Claim an issue before you start
 
 Every change starts from an open issue. Before you write code:
