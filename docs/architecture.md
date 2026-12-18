@@ -64,9 +64,9 @@ table and the new folders.
 |---|---|---|
 | **http** | `server.py`, `routes.py` (new), `assets.py` (new) | the HTTP server, headers, the Host, Origin and cookie checks, the static files, the dispatch to a route, the audit line of each write; frozen after A1 |
 | **sessions** | `sessions.py` (new: `Session` and `Settings`, moved from `server.py`), `sessions_api.py` (new), `held_queue.py`, `snapshot.py` | the one-to-one session model, `/api/sessions`, `/api/events`, `/api/history`, `/api/send`, `/api/control` |
-| **adapters** | `claude_terminal.py`, `codex_adapter.py`, `codex_read_bridge.py`, `gemini_terminal.py`, `terminal_gate.py`, `terminal_owner.py`, `terminal_readiness.py`, `transcript.py` | one provider's input and transcript |
+| **adapters** | `claude_terminal.py`, `codex_adapter.py`, `codex_read_bridge.py`, `gemini_terminal.py`, `antigravity_adapter.py` (new), `windows_claude_gate.py` (new), `terminal_gate.py`, `terminal_owner.py`, `terminal_readiness.py`, `transcript.py` | one provider's input and transcript |
 | **approvals** | `approvals_api.py` (new), `claude_permission.py` (new), `gemini_prompts.py` (new), `messages.py` | `/api/decision`, the route of a permission request to its session, text checks |
-| **access** | `access.py`, `audit.py`, `local_socket.py` | devices, the cookie, the action log |
+| **access** | `access.py`, `audit.py`, `local_socket.py`, `windows_pipe.py` (new) | devices, the cookie, the action log, local peer identity verification |
 | **settings** | `site_config.py`, `config_store.py`, `first_setup.py`, `registry.py`, `settings_api.py` (new) | site and session settings, preview, revision check, rollback |
 | **room** | `room/` (new package, section 4) | the shared room |
 
@@ -105,6 +105,58 @@ ROUTES = {
 `member_id`, `correlation_id`, `code`, `duration_ms`, `count`. A field outside the list raises in tests and is
 dropped in service. No field carries message text, a cookie, a key or a link. The access module owns the list and
 the format. Every other module only calls `audit`.
+
+### 3.5 Windows host support, Antigravity adapter, and Windows Claude Code CLI gate (v0.1 extension)
+
+Windows hosts lack POSIX `AF_UNIX` `SO_PEERCRED`, `fcntl.flock`, `O_NOFOLLOW`, `os.geteuid()`, `/proc`, and `tmux`.
+Adding Windows support keeps the Linux code paths unchanged and stays strictly on the Python standard library.
+
+**Module boundaries and file ownership:**
+
+- **Windows local transport and platform primitives (`windows_pipe.py`, alongside `local_socket.py`):**
+  - Owns the Windows owner-authenticated local transport (`\\.\pipe\...`) created with `FILE_FLAG_FIRST_PIPE_INSTANCE`
+    and an owner-only DACL security descriptor, plus Windows advisory file locking (`msvcrt.locking` / Win32
+    `LockFileEx`), reparse-point checks (`FILE_ATTRIBUTE_REPARSE_POINT` / `lstat`), and Windows process identity
+    (`PID`, creation time via `GetProcessTimes`, and user SID via `OpenProcessToken`).
+  - Exports a platform-neutral peer-identity interface (`peer_identity` / Windows user SID matching alongside
+    `local_socket.peer_uid`) so `access.py`, `config_store.py`, `registry.py`, `server.py`, and Windows gates run on
+    Windows without weakening POSIX checks on Linux.
+- **Antigravity transcript reader (`transcript.py`) and input gate (`antigravity_adapter.py`):**
+  - `transcript.py` owns bounded read-only tail/history parsing for Antigravity conversation JSONL logs (extending
+    `TRANSCRIPT_FORMATS` with safe reparse-point checks and history extraction without pulling adapter send logic into
+    read-only paths).
+  - `antigravity_adapter.py` owns the opt-in owner-side gate running over `windows_pipe.py` (Windows) or `local_socket.py`
+    (POSIX). It binds to one registered session process and transcript path, exposes `status` and `send`, and leaves
+    queue editing and approvals unsupported.
+- **Windows Claude Code CLI input gate (`windows_claude_gate.py`):**
+  - Reads Claude Code `.jsonl` transcripts through `transcript.py` (`claude_user_text`, `claude_queued_text`,
+    `claude_receipt_text`), authenticates peers through `windows_pipe.py`, checks process identity (`PID`, creation
+    time, user SID) and prompt readiness through the Win32 console interface (`ReadConsoleOutputCharacterW` /
+    `WriteConsoleInputW` or equivalent host console gate, failing closed on attached modal prompts), and submits at
+    most one line under an exclusive lock. Interactive terminal approvals stay in the terminal.
+
+**Proving caller identity on Windows (equivalent to `SO_PEERCRED`):**
+Linux proves local peer identity by asking the kernel via `getsockopt(SOL_SOCKET, SO_PEERCRED)` rather than trusting
+the request payload. On Windows, `windows_pipe.py` achieves the same kernel-enforced guarantee using `ctypes` against
+`kernel32.dll` and `advapi32.dll`:
+1. Create every local gate pipe with `FILE_FLAG_FIRST_PIPE_INSTANCE` and an owner-only `SECURITY_DESCRIPTOR` DACL so
+   no network or other-account client can attach or squat on the pipe name.
+2. On accept, resolve the connected peer via `GetNamedPipeClientProcessId`, open the client process with
+   `PROCESS_QUERY_LIMITED_INFORMATION`, call `OpenProcessToken` (`TOKEN_QUERY`) and `GetTokenInformation` (`TokenUser`),
+   and compare the resolved string SID (and recorded process start time when bound to an owner process) with constant-time
+   comparison against the configured owner/caller SID.
+3. Reject untrusted SIDs (`peer_refused` audit entry) before parsing JSON requests. No loopback TCP port or shared
+   secret is opened for local gate traffic.
+
+**Preserving every rule of [Security model](security-model.md):**
+
+| Gate guarantee | How the Windows and Antigravity gates enforce it |
+|---|---|
+| Off by default | Grants default to `send: false`; every gate also requires an explicit owner-only regular enable file (`enabled\n`, owner ACL, no reparse point) and refuses when missing or changed. |
+| Idle / state check | Before every delivery, the gate checks owner process identity (`PID`, start time, user SID), generation token, bound transcript identity, and live idle/prompt readiness (`unavailable`, `unknown`, `busy` without verified queue, or `off` fail closed). |
+| One message | Acquires an exclusive non-blocking file lock, validates one bounded JSON request (`MAX_JSON`, `validate_message`), consumes any one-shot ticket, and dispatches at most one submission. |
+| Receipt checked | Records transcript byte offset and UTC timestamp before dispatch, then tails only newly appended lines (`MAX_TRANSCRIPT_DELTA`) for exact text and timestamp match before answering `accepted: true`. |
+| No blind retry | Any timeout or unclear send outcome returns `{accepted: false, reason: "unconfirmed"}`, logs a payload-free audit record (`gate_send`), keeps the passive watch bounded (`LATE_RECEIPT_SECONDS`), and never replays automatically. |
 
 ---
 
@@ -251,9 +303,9 @@ Three facts shape the server side:
 |---|---|---|---|---|
 | **http** (`server.py`, `routes.py`, `assets.py`) | Parlor Room · `server.py`: the Host, Origin, cookie, body-size and header checks, `/api/enroll`, and the stream writer `events` | none | none: no source pins an HTTP server file | `routes.py` and `assets.py`: the route table and the scanned file table are Parlor Room's own interfaces (sections 3.2 and 3.3). Each replaces a list in `server.py` and is about 60 lines over the standard library. |
 | **sessions** (`sessions.py`, `sessions_api.py`, `held_queue.py`, `snapshot.py`) | Parlor Room · `Session` and `Settings` (moved from `server.py` with no change), `held_queue.py`, `snapshot.py`, and the handler bodies of `/api/sessions`, `/api/events`, `/api/history`, `/api/send` and `/api/control` (moved) | none | assistant-ui · `message-queue.ts` (Dispatch ownership), for the claim of a held item when a message is sent while the agent is busy; OpenClaw · `chat-outbox-retry.ts` (Reconnect retry) and The Lounge · `MessageList.vue` (Older messages), when a change moves the cursor of `/api/events` or `/api/history` | the "send while busy" path only: it follows each provider's own input (the adapters), which no source has. |
-| **adapters** (the eight files of section 3.1) | every file, as it is in v0.1. [`NOTICE`](../NOTICE) already holds the ha_codex notice for the app-server patterns | none | none in v0.2. AgentWebUI · `acp.py` (Explicit ACP start) and nanobot · `test_v1_stdio.py` (ACP session isolation) are for the ACP start, which is not in v0.2 (section 9) | the input and transcript changes of v0.2: the sources index says the terminal gates and transcript readers stay local. |
+| **adapters** (`antigravity_adapter.py`, `windows_claude_gate.py`, plus the eight existing files of section 3.1) | every existing file on Linux; `transcript.py` (`claude_*` and Antigravity JSONL parsers) and [`NOTICE`](../NOTICE) | `transcript.py` (extends JSONL parsing cleanly) | none in v0.2. AgentWebUI · `acp.py` (Explicit ACP start) and nanobot · `test_v1_stdio.py` (ACP session isolation) are for the ACP start, which is not in v0.2 (section 9) | the input and transcript changes of v0.1 Windows/v0.2: [docs/sources](sources/index.md) states that terminal gates and transcript readers stay host-local, and no listed project covers Windows console input gates or Antigravity transcripts. |
 | **approvals** (`approvals_api.py`, `claude_permission.py`, `gemini_prompts.py`, `messages.py`) | Parlor Room · `messages.py`, and the `/api/decision` handler with its checks (moved from `server.py`) | none | OpenClaw · `exec-approval.ts` (Resolve once): one stored decision per request ID, and a late or repeated decision gets the stored result | `claude_permission.py` and `gemini_prompts.py`: each reads its provider's own permission prompt. No source reads a prompt from a terminal session. |
-| **access** (`access.py`, `audit.py`, `local_socket.py`) | Parlor Room · `access.py` and `local_socket.py`; v0.2 does not change them | none | Zulip · `users.py` (Role changes): a record holds the actor, the subject, the time and the outcome, and no message text. OpenClaw · `approval-history-row.tsx` (Outcome labels): the result word is separate from the cause. Both are for the action history | the allow-list of field names in `audit.py` (section 3.4): about 20 lines; the list is the room's own. |
+| **access** (`access.py`, `audit.py`, `local_socket.py`, `windows_pipe.py`) | Parlor Room · `access.py` and `local_socket.py` on POSIX | none | Zulip · `users.py` (Role changes): a record holds the actor, the subject, the time and the outcome, and no message text. OpenClaw · `approval-history-row.tsx` (Outcome labels): the result word is separate from the cause. Both are for the action history | `audit.py` allow-list (section 3.4) and `windows_pipe.py` (`ctypes` Win32 Named Pipe ACL + `GetNamedPipeClientProcessId` token SID verification; no project in `docs/sources` handles stdlib Windows kernel peer authentication). |
 | **settings** (`site_config.py`, `config_store.py`, `first_setup.py`, `registry.py`, `settings_api.py`) | Parlor Room · `config_store.py` (`validated`, `save_config`, `write_atomic`, `restore_last_good`), `site_config.py`, `first_setup.py`, `registry.py` | none | Hugging Face Chat UI · `settingsValidation.ts` (Settings validation): one validation for preview and apply. OpenClaw · `view-diff.ts` (Settings preview): limits on the comparison, and no apply after an incomplete preview. Zulip · `users.py` (Role changes) | `settings_api.py`: routes over the functions of `config_store.py`. The revision check is Parlor Room's own answer (`409 stale_revision`). |
 | `room/pipeline.py` | none | none | none | all of it: the gate order is the room's own publication rule. No source has these gates. |
 | `room/store.py` | Python's `sqlite3` (standard library) | none | The Lounge · `MessageList.vue` (Older messages): the cursor is the oldest message the view holds, and a repeated ID is dropped | the tables, the transaction and the pruning: the room's rules fix them. The Zulip store needs Django. |
@@ -494,11 +546,15 @@ A new outcome to avoid adds a row here in the same pull request, with its owner 
 Each step works in the files of its module (sections 3, 4 and 5) and carries that module's sources (section 4.6 or
 5.7) and must-nots (section 5.8).
 
-**Three tracks.**
+**Four tracks.**
 
 - **v0.1 leftovers**, on the v0.1 files. Compact messages and the menu and device controls share no file, so they run
   in parallel. One that is not merged when v0.1 is cut moves behind its conversion (C3 and C4, or C5 and C7) and
   takes the new file names.
+- **v0.1 Windows host & adapters (`W1`–`W3`):** isolated single-concern build steps (`W1` Windows named-pipe transport,
+  file locks, and reparse-safe checks alongside `local_socket.py`; `W2` Antigravity transcript reader + `antigravity_adapter.py`;
+  `W3` Windows Claude Code CLI input gate `windows_claude_gate.py`). Once these land cleanly in v0.1, coordinate
+  module-by-module on the v0.2 Shared Room build steps below so work is never duplicated.
 - **Server:** A1, then the room chain R1, R2, then R3, R5 and R7 in parallel. The action history, the permission
   prompts and the server part of "send while busy" run after A1, in parallel with the room.
 - **Browser:** A2 after the v0.1 leftovers (or the v0.1 cut), then A3, then the conversions in parallel, then the

@@ -15,6 +15,9 @@ each owns. User interface work checks [docs/sources](docs/sources/index.md) firs
 | Setup and settings | M | Configure the site, add existing agents and edit settings later. Preview changes before saving. |
 | Light and dark themes | S | Follow the system theme or choose Light or Dark on each device. |
 | Live conversations | M | Switch among Claude, Codex and Gemini on a phone or desktop. Each message appears once in both windows. Stop affects only the selected turn. |
+| Windows host transport | M | Run Parlor Room on Windows without POSIX sockets or tmux. Peer identity is proved by the Windows kernel user identity of the local named pipe. |
+| Antigravity adapter | S | View an Antigravity session read-only from its transcript log and send at most one message when enabled, verifying transcript receipt before clearing the draft. |
+| Windows Claude Code gate | M | View local Windows Claude Code transcripts and send one verified message through an opt-in owner-side gate while approvals remain in the terminal. |
 | Input and receipts | S | Paste literal text and see whether the session accepted it. A slow reply preserves the draft. |
 | Chat and history | S | Type through a reconnect. Load older messages without gaps or duplicates. |
 | Compact messages | S | Desktop shows the time beside the first line. On phones, drag left to reveal times and tap a message to open its actions. |
