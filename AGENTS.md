@@ -12,12 +12,16 @@ Run every command from the repository root.
 - Test, Python: `python3 -m unittest discover -s tests -v` - green ends `OK` (skips are normal). Python 3.11 or
   later. The `test_release_check` cases need `setuptools` and `wheel` as wheels in `/usr/share/python-wheels`;
   without them they fail at "installing backend dependencies", which is the machine, not the change.
+  `test_generic_copy` reads the git-ignored vocabulary list `guard/terms.txt` (the maintainer gives it) and fails
+  without it; where you cannot have the list, set `PARLOR_NO_TERMS=1` and say so in the pull request.
 - Test, page: `for t in tests/test_*.js; do node "$t" >/dev/null || echo "FAILED $t"; done` - green prints nothing.
   Node 22. Four of them (`grep -l playwright tests/*.js`) need Playwright with Chromium.
 - Check, page syntax: `for f in parlor_room/web/*.js; do node --input-type=module --check < "$f"; done` - green
   prints nothing.
 - Check, a release: `scripts/release_check.sh REPOSITORY COMMIT_OR_TAG [LOCAL_WHEELHOUSE]` - clones that exact
-  commit, installs it offline, runs both suites and the installed page; exit 0 is green.
+  commit, installs it offline, runs both suites and the installed page; exit 0 is green. It refuses to run without
+  the vocabulary list (`guard/terms.txt` in a local REPOSITORY, or the file `PARLOR_TERMS` names), and verifies a
+  release only when the vocabulary scan ran with that list and passed.
 - Build: none. There is no bundler and no `npm install`.
 - Run: `./parlor-room setup CONFIG`, then `./parlor-room serve CONFIG` (loopback, port 8447). `./parlor-room key
   CONFIG http://127.0.0.1:8447` prints a sign-in link and needs a terminal; keep the link out of logs.
