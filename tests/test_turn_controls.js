@@ -150,7 +150,7 @@ const lifecycleEnv = {
   window: { matchMedia: () => ({ matches: true }) },
   sessions: [{ id: "codex", label: "Codex" }], states: new Map([["codex", lifecycleState]]),
   drawer: { close() {} }, approvals: { replaceChildren() {} }, element: () => ({}),
-  renderFooter() {}, renderSessions() {}, renderEvents() {}, request: async () => ({}),
+  renderFooter() {}, renderSessions() {}, renderEvents() {}, request: async () => ({}), rememberSession() {},
   reconcileSubmission: env.reconcileSubmission,
   setTimeout(callback, delay) {
     if (delay === 8000) timeout = callback;
