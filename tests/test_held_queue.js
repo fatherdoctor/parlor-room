@@ -27,7 +27,7 @@ const env = {
   }),
 };
 vm.createContext(env);
-vm.runInContext(declarations(["sendBlockReason", "syncComposer", "renderTurnControls", "queuedRow"]), env);
+vm.runInContext(declarations(["STALE_DRAFT", "sendBlockReason", "logBlockReason", "syncComposer", "renderTurnControls", "queuedRow"]), env);
 
 const state = { connection: "connected", generation: "g", draftGeneration: "g", sending: false };
 env.states = new Map([["claude", state]]);
