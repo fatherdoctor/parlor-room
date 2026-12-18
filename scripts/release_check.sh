@@ -2,6 +2,9 @@
 # Usage: release_check.sh REPOSITORY COMMIT_OR_TAG [LOCAL_WHEELHOUSE]
 # Supply the declared build dependencies as local wheels; no index is contacted.
 # TMPDIR selects the private scratch parent. Python 3.11+, venv and Node are required.
+# PARLOR_TERMS names the deployment vocabulary list; the default is guard/terms.txt in a local
+# REPOSITORY. The list is git-ignored, so a clone never carries it, and no release is verified
+# without the vocabulary scan.
 set -euo pipefail
 umask 077
 
@@ -14,6 +17,12 @@ revision=$2
 wheelhouse=${3:-/usr/share/python-wheels}
 [[ -d "$wheelhouse" ]] || { echo 'Local wheelhouse directory is required' >&2; exit 2; }
 wheelhouse=$(cd -- "$wheelhouse" && pwd)
+terms=${PARLOR_TERMS:-$repository/guard/terms.txt}
+if [[ ! -f "$terms" ]] || ! grep -q '[^[:space:]]' -- "$terms"; then
+    echo 'Deployment vocabulary list is required: put it at guard/terms.txt in REPOSITORY or name it in PARLOR_TERMS' >&2
+    exit 2
+fi
+terms=$(cd -- "$(dirname -- "$terms")" && pwd)/$(basename -- "$terms")
 for command in git python3 node; do
     command -v "$command" >/dev/null || { echo "Required command: $command" >&2; exit 2; }
 done
@@ -23,7 +32,10 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 # Keep test socket paths short; each test owns its temporary-directory cleanup.
 export TMPDIR="${TMPDIR:-/var/tmp}" PYTHONDONTWRITEBYTECODE=1
-unset PYTHONPATH PYTHONHOME
+# The vocabulary scan must run here, so its opt-out never reaches the release tests. The list is
+# copied into the checkout below, so the caller's PARLOR_TERMS must not reach them either: the
+# release tests run this script with lists of their own and would read the caller's instead.
+unset PYTHONPATH PYTHONHOME PARLOR_NO_TERMS PARLOR_TERMS
 export PIP_CONFIG_FILE=/dev/null PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 export RELEASE_CHECK_WHEELHOUSE="$wheelhouse"
 
@@ -47,10 +59,22 @@ if [[ "$tag" == none ]]; then
 fi
 python3 -m venv "$work/venv"
 python="$work/venv/bin/python"
-"$python" -m pip install --no-index --no-cache-dir --find-links "$wheelhouse" "$source_dir/parlor-room"
+if git -C "$source_dir" ls-files --error-unmatch -- guard/terms.txt >/dev/null 2>&1; then
+    echo 'The snapshot tracks guard/terms.txt; the vocabulary list must stay out of the repository' >&2
+    exit 1
+fi
+"$python" -m pip install --no-index --no-cache-dir --find-links "$wheelhouse" "$source_dir"
+# The tests read the list from the checkout, the place a developer keeps it.
+mkdir -p -- "$source_dir/guard"
+cp -- "$terms" "$source_dir/guard/terms.txt"
 (
-    cd -- "$source_dir/parlor-room"
-    "$python" -m unittest discover -s tests -v
+    cd -- "$source_dir"
+    "$python" -m unittest discover -s tests -v 2>&1 | tee "$work/unit.log"
+    # A release is verified only when the vocabulary scan ran against the list and passed.
+    grep -q '^test_product_has_no_deployment_vocabulary .* \.\.\. ok$' "$work/unit.log" || {
+        echo 'The deployment vocabulary scan did not run and pass' >&2
+        exit 1
+    }
     shopt -s nullglob
     js_tests=()
     has_playwright=false
@@ -69,7 +93,7 @@ python="$work/venv/bin/python"
 )
 # Run outside the source tree so the page check uses the installed distribution.
 cd -- "$work"
-"$python" - "$source_dir/parlor-room/example.config.json" <<'PY'
+"$python" - "$source_dir/example.config.json" <<'PY'
 import http.client
 import json
 import socket

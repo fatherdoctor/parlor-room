@@ -13,7 +13,11 @@ from unittest import mock
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "release_check.sh"
+VOCABULARY_TEST = Path(__file__).resolve().with_name("test_generic_copy.py")
+# Not a word in any test file the fixture copies, so the clean snapshot passes the scan.
+FIXTURE_TERM = "brambleworth"
 WHEELHOUSE = Path(os.environ.get("RELEASE_CHECK_WHEELHOUSE", "/usr/share/python-wheels"))
+CALLER_ONLY = ("NODE_PATH", "PARLOR_TERMS", "PARLOR_NO_TERMS")
 
 
 class ReleaseCheckTests(unittest.TestCase):
@@ -25,7 +29,8 @@ class ReleaseCheckTests(unittest.TestCase):
         self.repo.mkdir()
         self.scratch = self.root / "scratch"
         self.scratch.mkdir()
-        base_env = {key: value for key, value in os.environ.items() if key != "NODE_PATH"}
+        # The caller's vocabulary settings would replace the lists these tests build.
+        base_env = {key: value for key, value in os.environ.items() if key not in CALLER_ONLY}
         self.env = {**base_env, "TMPDIR": str(self.scratch),
                     "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
                     "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid"}
@@ -39,12 +44,12 @@ class ReleaseCheckTests(unittest.TestCase):
                                        env=self.env, text=True, stderr=subprocess.STDOUT).strip()
 
     def commit(self):
-        self.git("add", "parlor-room")
+        self.git("add", "-A")
         self.git("commit", "-qm", "Fixture")
         return self.git("rev-parse", "HEAD")
 
     def write(self, name, contents):
-        path = self.repo / "parlor-room" / name
+        path = self.repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(contents)
 
@@ -91,6 +96,9 @@ class SnapshotTest(unittest.TestCase):
         self.assertFalse(Path("untracked-marker").exists())
         import os
         self.assertFalse(Path(os.environ["TMPDIR"], "source").exists())
+        self.assertTrue(Path("guard/terms.txt").read_text().strip())
+        self.assertNotIn("PARLOR_NO_TERMS", os.environ)
+        self.assertNotIn("PARLOR_TERMS", os.environ)
 ''')
         self.write("tests/test_snapshot.js", "require('node:assert/strict').equal(2 + 2, 4);\n")
         # Mirror every browser spec in the real package, including future additions.
@@ -98,6 +106,10 @@ class SnapshotTest(unittest.TestCase):
             if "playwright" in spec.read_text():
                 self.write("tests/" + spec.name, "require('playwright');\n")
         self.write("parlor_room/web/app.js", "export const fixture = true;\n")
+        # The real vocabulary scan runs inside the snapshot against an invented, git-ignored list.
+        self.write(".gitignore", "guard/terms.txt\n")
+        self.write("tests/test_generic_copy.py", VOCABULARY_TEST.read_text())
+        self.write("guard/terms.txt", FIXTURE_TERM + "\n")
 
     def node_has_playwright(self, env):
         return subprocess.run(
@@ -131,7 +143,8 @@ class SnapshotTest(unittest.TestCase):
                 if "playwright" in spec.read_text():
                     self.assertIn("Not run (browser required): tests/" + spec.name, result.stdout)
         self.assertIn("Installed asset: /fixture.png HTTP 200", result.stdout)
-        self.assertTrue((self.repo / "parlor-room/untracked-marker").exists())
+        self.assertTrue((self.repo / "untracked-marker").exists())
+        self.assertIn("test_product_has_no_deployment_vocabulary", result.stdout)
 
     def test_browser_specs_run_when_playwright_is_available(self):
         fake_modules = self.root / "fake-node-modules"
@@ -179,7 +192,7 @@ class SnapshotTest(unittest.TestCase):
                             "server exited before the page check")
 
     def test_missing_installed_asset_is_not_a_verified_release(self):
-        path = self.repo / "parlor-room/fixture_server.py"
+        path = self.repo / "fixture_server.py"
         text = path.read_text().replace("self.send_response(200)",
                                         'self.send_response(404 if self.path == "/fixture.png" else 200)')
         self.assert_failure("fixture_server.py", text, "Asset /fixture.png returned HTTP 404")
@@ -191,6 +204,84 @@ class SnapshotTest(unittest.TestCase):
         for name, _ in ASSETS.values():
             with self.subTest(asset=name):
                 self.assertTrue(any(fnmatch.fnmatch("web/" + name, pattern) for pattern in patterns))
+
+    def assert_refused(self, result, message):
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(message, result.stdout + result.stderr)
+        self.assertNotIn("Verified commit:", result.stdout)
+
+    def test_missing_terms_list_is_refused(self):
+        (self.repo / "guard/terms.txt").unlink()
+        self.assert_refused(self.run_check("v1-test"), "Deployment vocabulary list is required")
+
+    def test_blank_terms_list_is_refused(self):
+        self.write("guard/terms.txt", "\n   \n")
+        self.assert_refused(self.run_check("v1-test"), "Deployment vocabulary list is required")
+
+    def test_caller_opt_out_does_not_skip_the_scan(self):
+        env = {**self.env, "PARLOR_NO_TERMS": "1"}
+        (self.repo / "guard/terms.txt").unlink()
+        self.assert_refused(self.run_check("v1-test", env=env), "Deployment vocabulary list is required")
+        self.write("guard/terms.txt", FIXTURE_TERM + "\n")
+        result = self.run_check("v1-test", env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"(?m)^test_product_has_no_deployment_vocabulary .* \.\.\. ok$")
+
+    def test_terms_list_named_by_environment(self):
+        (self.repo / "guard/terms.txt").unlink()
+        elsewhere = self.root / "lists" / "terms.txt"
+        elsewhere.parent.mkdir()
+        elsewhere.write_text(FIXTURE_TERM + "\n")
+        result = self.run_check("v1-test", env={**self.env, "PARLOR_TERMS": str(elsewhere)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"Verified commit: {self.head[:12]}", result.stdout)
+
+    def test_caller_terms_setting_does_not_reach_the_snapshot_tests(self):
+        # A release check of this repository runs these tests inside the snapshot; with the caller's
+        # PARLOR_TERMS they would read the caller's list and the refusal tests above would fail.
+        elsewhere = self.root / "lists" / "terms.txt"
+        elsewhere.parent.mkdir()
+        elsewhere.write_text(FIXTURE_TERM + "\n")
+        result = self.run_check("v1-test", env={**self.env, "PARLOR_TERMS": str(elsewhere)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout + result.stderr, r"(?m)^test_clean .* \.\.\. ok$")
+
+    def test_caller_terms_setting_does_not_change_these_tests(self):
+        elsewhere = self.root / "caller-terms.txt"
+        elsewhere.write_text(FIXTURE_TERM + "\n")
+        with mock.patch.dict(os.environ, {"PARLOR_TERMS": str(elsewhere), "PARLOR_NO_TERMS": "1"}):
+            self.setUp()
+        self.assertNotIn("PARLOR_TERMS", self.env)
+        self.assertNotIn("PARLOR_NO_TERMS", self.env)
+        (self.repo / "guard/terms.txt").unlink()
+        self.assert_refused(self.run_check("v1-test"), "Deployment vocabulary list is required")
+
+    def test_listed_term_in_the_snapshot_is_not_a_verified_release(self):
+        self.write("docs/notes.md", f"Ask the {FIXTURE_TERM.title()} first.\n")
+        result = self.run_check(self.commit()[:12])
+        self.assert_refused(result, "docs/notes.md:1")
+
+    def test_snapshot_without_the_vocabulary_scan_is_refused(self):
+        self.git("rm", "-q", "tests/test_generic_copy.py")
+        self.assert_refused(self.run_check(self.commit()[:12]),
+                            "The deployment vocabulary scan did not run and pass")
+
+    def test_snapshot_that_tracks_the_terms_list_is_refused(self):
+        self.git("add", "-f", "guard/terms.txt")
+        self.assert_refused(self.run_check(self.commit()[:12]), "The snapshot tracks guard/terms.txt")
+
+    def test_product_in_a_subfolder_is_not_a_verified_release(self):
+        # The old layout kept the product one folder down; the check reads the repository root only.
+        tracked = [name for name in self.git("ls-files").splitlines() if name != ".gitignore"]
+        (self.repo / "parlor-room").mkdir()
+        for name in tracked:
+            target = self.repo / "parlor-room" / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            self.git("mv", name, str(target.relative_to(self.repo)))
+        self.assertFalse((self.repo / "pyproject.toml").exists())
+        result = self.run_check(self.commit()[:12])
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("Verified commit:", result.stdout)
 
     def test_missing_offline_dependency_fails_without_index(self):
         empty = self.root / "empty-wheels"
