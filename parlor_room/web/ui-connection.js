@@ -1,10 +1,13 @@
 // The event stream of the selected session: connect, heartbeat and stall, rotation, reconnect, and page suspend.
-import { reconcileSubmission, renderFooter } from "./ui-composer.js";
+import { STALE_DRAFT, reconcileSubmission, renderFooter } from "./ui-composer.js";
 import { renderEvents } from "./ui-messages.js";
 import { accessRequired, active, refreshSessionSummaries, renderSessions, states } from "./ui-sessions.js";
 import { message, queueEditText, request } from "./ui-dom.js";
 
 export let source = null;
+// The server sends a heartbeat every second; this long without one marks the stream stalled, and twice this long
+// replaces it.
+const STALL_MS = 8000;
 
 // The one place that drops the stream: other modules read `source` but cannot assign it.
 export function closeStream() {
@@ -51,13 +54,23 @@ export function connectSession() {
   let checkingAccess = false;
   function heard() {
     clearTimeout(heartbeatTimer);
-    heartbeatTimer = setTimeout(() => {
-      if (source !== stream || state.connection !== "connected") return;
+    heartbeatTimer = setTimeout(silent, STALL_MS);
+  }
+  // A stream can stay open and say nothing, for example a half-open link after a phone sleeps or changes network.
+  // It never fires an error, so the page opens a new one instead of waiting for a reload.
+  function silent() {
+    if (source !== stream || document.hidden) return;
+    if (state.connection === "connected") {
       state.connection = "stalled";
       renderSessions();
       renderFooter();
-    }, 8000);
+      heartbeatTimer = setTimeout(silent, STALL_MS);
+    } else if (state.connection === "stalled" || state.connection === "connecting") {
+      console.info(`Parlor Room: no updates for ${id}; opening a new event stream`);
+      connectSession();
+    }
   }
+  heard();
   async function disconnect() {
     if (source !== stream) return;
     clearTimeout(heartbeatTimer);
@@ -125,7 +138,7 @@ export function connectSession() {
     // Text typed before the page ever knew a conversation belongs to the first one it learns.
     if (state.draft && state.draftGeneration === null) state.draftGeneration = state.generation;
     if (state.draft && state.generation && state.draftGeneration !== state.generation) {
-      state.feedback = { text: "This draft belongs to an earlier connection. Clear it or copy it to the terminal.", error: true };
+      state.feedback = { text: STALE_DRAFT, error: true };
     }
     const nextEvents = Array.isArray(snapshot.events) ? snapshot.events.filter(item => item && typeof item === "object") : [];
     reconcileSubmission(state, nextEvents);

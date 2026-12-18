@@ -135,7 +135,7 @@ class Gate:
         phase_row = cursor_y + self.automatic["phase_offset"]
         if not 0 <= phase_row < len(lines):
             return "unknown", None
-        reviewed = self.automatic["profiles"].get(lines[phase_row])
+        reviewed = self.phase_profile(lines, phase_row)
         if not isinstance(reviewed, dict):
             return "unknown", None
         phase = reviewed.get("phase")
@@ -144,6 +144,10 @@ class Gate:
         if reason in ("ready", "busy"):
             self.phase = phase
         return reason, fingerprint if reason == "ready" else None
+
+    def phase_profile(self, lines, phase_row):
+        """The reviewed profile whose status line is at phase_row; a provider may widen the lookup."""
+        return self.automatic["profiles"].get(lines[phase_row])
 
     def state(self):
         reason, fingerprint = self.inspect()

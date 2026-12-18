@@ -32,7 +32,8 @@ async function test() {
     },
   };
   vm.createContext(env);
-  vm.runInContext(declarations(["sessionStatus", "sendBlockReason", "syncComposer", "sendMessage"]), env);
+  vm.runInContext(declarations(["sessionStatus", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
+    "logBlockReason", "syncComposer", "keepStaleDraft", "sendMessage"]), env);
 
   Object.assign(state, { canSend: false, lastGeneration: "session", delivery: "pending",
     status: "Terminal status is slow.", submission: { preview: "Previous message" } });

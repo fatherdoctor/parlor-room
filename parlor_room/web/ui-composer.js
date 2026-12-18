@@ -9,6 +9,11 @@ import {
 
 export let displayedRecovery;
 
+// A reconnect, a terminal that dropped out for a moment, or a new conversation all give the live view a new
+// generation. A draft typed before that waits for the operator: one press of Send adopts it, a reload is never needed.
+export const STALE_DRAFT = "The session changed after you typed this. Check the conversation, then press Send to keep the draft.";
+export const STALE_DRAFT_KEPT = "Draft kept for the conversation shown now. Press Send again to send it.";
+
 export function setNotice(text, error = false) {
   if (notice.textContent !== text) notice.textContent = text;
   notice.hidden = !text;
@@ -25,9 +30,7 @@ export function sendBlockReason(session, state, draft = "") {
     return "Connection lost. Reconnecting…";
   }
   const hasDraft = Boolean(draft.trim());
-  if (hasDraft && state.draftGeneration !== state.generation) {
-    return "This draft belongs to an earlier connection. Clear it or copy it to the terminal.";
-  }
+  if (hasDraft && state.draftGeneration !== state.generation) return STALE_DRAFT;
   if (!state.canSend) {
     if (state.delivery === "pending") return "Sent. Receipt pending.";
     if (state.status === "Working. The message will wait in the queue.") {
@@ -47,6 +50,20 @@ export function hasPermissionPrompt(state) {
     state.status === "Respond to the dialog in the terminal.";
 }
 
+// One console line each time the reason changes, so a report of a stuck Send names its cause.
+function logBlockReason(session, state, reason) {
+  if (!state || state.loggedReason === reason) return;
+  state.loggedReason = reason;
+  console.info(reason ? `Parlor Room: Send blocked for ${session.id}: ${reason}` :
+    `Parlor Room: Send ready for ${session.id}`);
+}
+
+// The phone never shows a button's title: a reason that stops a draft is written under the conversation.
+function visibleBlockReason(session, state, reason) {
+  if (!reason || !session?.send || state.sending || !message.value.trim()) return "";
+  return reason;
+}
+
 export function syncComposer() {
   const state = active && states.get(active.id);
   const canSubmit = active?.send && state.canSend && state.connection === "connected";
@@ -55,6 +72,7 @@ export function syncComposer() {
   message.disabled = !active?.send;
   const reason = sendBlockReason(active, state, message.value);
   const blocked = Boolean(reason);
+  if (active) logBlockReason(active, state, reason);
   const sendLabel = state?.controls?.active || state?.controls?.queued?.length ? "Queue message" : "Send message";
   sendButton.disabled = false;
   if (blocked) {
@@ -82,8 +100,10 @@ export function syncComposer() {
 function renderActivity(state, label) {
   let text = "";
   if (state.sending) text = "Sending…";
-  else if (state.connection === "connected") {
-    if (state.submission) text = `Message queued. Waiting for ${label}.`;
+  else if (state.connection === "connected" && state.submission) text = `Message queued. Waiting for ${label}.`;
+  else {
+    const reason = visibleBlockReason(active, state, sendBlockReason(active, state, message.value));
+    if (reason && (notice.hidden || notice.textContent !== reason)) text = reason;
   }
   if (activityStatus.textContent !== text) activityStatus.textContent = text;
   activityStatus.hidden = !text;
@@ -108,7 +128,6 @@ export function renderFooter() {
   renderSessionStatus(state, active.label);
   renderApprovals(active, state);
   renderTurnControls(state);
-  renderActivity(state, active.label);
   renderContextChips(element("composer-context"), active, state);
   // Hides the actions of a reply that is still being written.
   events.dataset.working = String(Boolean(state.controls?.active || state.status === "Working"));
@@ -128,6 +147,7 @@ export function renderFooter() {
   } else {
     setNotice("");
   }
+  renderActivity(state, active.label);
   syncComposer();
 }
 
@@ -141,11 +161,23 @@ export function showDraftRecovery(state) {
   recovery.open = false;
 }
 
+// The operator saw the conversation the page shows now and pressed Send: the draft belongs to it. The server
+// still checks the generation, so a draft can never reach a conversation the page has not shown.
+function keepStaleDraft(state) {
+  state.draftGeneration = state.generation;
+  state.feedback = { text: STALE_DRAFT_KEPT, error: false };
+  renderFooter();
+}
+
 async function sendMessage(now = false) {
   if (now && sendNowButton.disabled) return;
   const session = active;
   const state = session && states.get(session.id);
   const reason = sendBlockReason(session, state, message.value);
+  if (reason === STALE_DRAFT && state.generation) {
+    keepStaleDraft(state);
+    return;
+  }
   if (reason) {
     if (state && !state.sending) {
       state.feedback = {

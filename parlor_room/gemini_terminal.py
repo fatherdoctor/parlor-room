@@ -34,8 +34,69 @@ from .transcript import MAX_TAIL, gemini_user_text, matches_receipt
 
 # Controls whose target the Gemini terminal cannot identify stably.
 UNSUPPORTED = ("stop", "edit", "delete", "run", "steer")
-# Active background-wait row shown directly above a reviewed Gemini footer.
+# Active background-task row ("● [time] command") between the composer and a reviewed footer.
 ACTIVITY_ROW = re.compile(r"^\s*●\s+\[(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\]\s+\S")
+# The rule Antigravity draws under its background-task rows, above the footer.
+RULE_ROW = re.compile(r"^\s*─{4,}\s*$")
+# The task count Antigravity appends to the footer while a background task is listed.
+# Only this exact tail is ignored; the rest of the footer must still match a reviewed one.
+TASK_COUNT = re.compile(r" · [1-9][0-9]{0,2} task\(s\)(?P<tasks> · /tasks)?$")
+# More task rows than this is not a layout anyone reviewed.
+MAX_TASK_ROWS = 8
+
+
+def _plain(line):
+    return isinstance(line, str) and line.isprintable() and "\ufffd" not in line
+
+
+def _columns(line):
+    # The footer is right-aligned to the pane width, so a longer tail shortens the gap
+    # between its columns. Compare the columns, never the padding.
+    return re.split(r" {2,}", line.strip())
+
+
+def footer_profile(profiles, line):
+    """The reviewed profile for a footer line, or None.
+
+    An exact reviewed line wins. Otherwise the line may differ from exactly one reviewed
+    line only by the background-task count at its end (and the padding that count moves).
+    Two reviewed lines that both fit leave the footer unknown.
+    """
+    exact = profiles.get(line)
+    if exact is not None:
+        return exact
+    if not _plain(line):
+        return None
+    line = line.rstrip()
+    match = TASK_COUNT.search(line)
+    if not match:
+        return None
+    bases = [line[:match.start()]]
+    if match.group("tasks"):
+        bases.append(bases[0] + match.group("tasks"))
+    wanted = [_columns(base) for base in bases]
+    found = [profile for key, profile in profiles.items()
+             if isinstance(key, str) and not TASK_COUNT.search(key.rstrip()) and _columns(key) in wanted]
+    return found[0] if len(found) == 1 else None
+
+
+def task_block_footer(lines, start):
+    """Index of the footer below background-task rows that begin at start, or None.
+
+    The block is one or more task rows, then an optional rule; the footer is the next row
+    and the last non-empty row on the screen. Anything else is not this layout.
+    """
+    row = start
+    while row < len(lines) and row - start < MAX_TASK_ROWS and _plain(lines[row]) \
+            and ACTIVITY_ROW.match(lines[row]):
+        row += 1
+    if row == start:
+        return None
+    if row < len(lines) and RULE_ROW.match(lines[row]):
+        row += 1
+    if row >= len(lines) or not lines[row].strip() or any(line.strip() for line in lines[row + 1:]):
+        return None
+    return row
 
 
 def turn_id_for_row(row):
@@ -95,13 +156,32 @@ class GeminiGate(RegisteredGate):
                 self.phase = "busy"
         return reason, fingerprint
 
-    def command_pane_state(self):
-        """Recognize a reviewed busy footer or background-wait activity row without authorizing input.
+    def phase_profile(self, lines, phase_row):
+        """Find the reviewed footer while Antigravity lists background tasks.
 
-        A command can hide the composer and move the cursor into its output, or show an
-        active wait row ("● [time] command") directly above a reviewed footer. Only an exact
-        reviewed busy footer or that activity row above a reviewed footer proves this state.
-        The ordinary composer check remains the only path that permits a native send.
+        A listed task adds a count to the footer, and its rows (with a rule under them)
+        push the footer down below the composer. The composer itself is still proved by
+        the reviewed above, below and cursor checks, so only the footer lookup widens.
+        """
+        profiles = self.automatic["profiles"]
+        reviewed = profiles.get(lines[phase_row])
+        if reviewed is not None:
+            return reviewed
+        footer = task_block_footer(lines, phase_row)
+        if footer is None:
+            if any(line.strip() for line in lines[phase_row + 1:]):
+                return None
+            footer = phase_row
+        return footer_profile(profiles, lines[footer])
+
+    def command_pane_state(self):
+        """Recognize a reviewed busy footer or background-task rows without authorizing input.
+
+        A command can hide the composer and move the cursor into its output, or leave
+        background-task rows ("● [time] command", with an optional rule under them) above a
+        reviewed footer. Only a reviewed busy footer, or those rows above a reviewed footer,
+        proves this state. The ordinary composer check remains the only path that permits a
+        native send; with the composer in place, a background task alone reads idle.
         """
         if not self.owner_current() or not self.enabled():
             return "unknown"
@@ -137,12 +217,18 @@ class GeminiGate(RegisteredGate):
         if not non_empty:
             return "unknown"
         footer = non_empty[-1]
-        profile = profiles.get(footer)
-        if not profile:
+        profile = footer_profile(profiles, footer)
+        if not isinstance(profile, dict):
             return "unknown"
         if profile["phase"] == "busy":
             return "busy"
-        if len(non_empty) >= 2 and ACTIVITY_ROW.match(non_empty[-2]):
+        above = non_empty[:-1]
+        if above and RULE_ROW.match(above[-1]):
+            above = above[:-1]
+        tasks = 0
+        while above and ACTIVITY_ROW.match(above[-1]):
+            above, tasks = above[:-1], tasks + 1
+        if 0 < tasks <= MAX_TASK_ROWS:
             return "busy"
         return "unknown"
 

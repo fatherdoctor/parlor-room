@@ -6,7 +6,7 @@ const vm = require("node:vm");
 const { declarations } = require("./web_source.js");
 const code = "let workingClock = null; let workingSince = null;\n" + declarations(["sessionStatus", "elapsedLabel",
   "showWorkingTime", "turnSteps", "renderSessionStatus", "setSessionStatus", "renderTurnControls", "queuedRow",
-  "renderActivity", "reconcileSubmission"]);
+  "STALE_DRAFT", "sendBlockReason", "visibleBlockReason", "renderActivity", "reconcileSubmission"]);
 const queueItems = { dataset: {}, replaceChildren(...rows) { this.rows = rows; } };
 const statusElements = {
   "session-status": { dataset: {} }, "session-status-text": {}, "working-dots": {}, "working-time": { hidden: true },
@@ -20,7 +20,7 @@ const env = {
   clearInterval() { tick = null; },
   element: id => statusElements[id],
   sendButton: {}, stopButton: {}, runButton: {}, queue: {}, queueCount: {}, queueItems,
-  turnControls: {}, activityStatus: {}, active: { id: "codex" }, message: { value: "" },
+  turnControls: {}, activityStatus: {}, notice: { hidden: true }, active: { id: "codex" }, message: { value: "" },
   queueEditor: { showModal() { this.open = true; } }, queueEditText: {}, queueEditNotice: {},
   textElement: (tag, text) => ({
     tag, text, children: [], listeners: {},
@@ -138,8 +138,8 @@ const historyMarkup = html.match(/<section class="history"[\s\S]*?<\/section>/)?
 assert.match(historyMarkup, /id="events"[\s\S]*id="session-status"[\s\S]*id="working-dots"/);
 assert.doesNotMatch(html, /<nav[^>]*class="[^"]*tab/);
 console.log("The header holds only the back arrow, name, status dot and menu; the working row follows the last message.");
-const lifecycle = declarations(["selectSession", "suspendConnection", "suspendPage", "resumeConnection",
-  "connectSession", "showDraftRecovery"]);
+const lifecycle = declarations(["STALL_MS", "STALE_DRAFT", "selectSession", "suspendConnection", "suspendPage",
+  "resumeConnection", "connectSession", "showDraftRecovery"]);
 let stream;
 let timeout;
 const lifecycleState = { draft: "", events: [], pending: [], resolved: new Set() };
@@ -150,7 +150,7 @@ const lifecycleEnv = {
   window: { matchMedia: () => ({ matches: true }) },
   sessions: [{ id: "codex", label: "Codex" }], states: new Map([["codex", lifecycleState]]),
   drawer: { close() {} }, approvals: { replaceChildren() {} }, element: () => ({}),
-  renderFooter() {}, renderSessions() {}, renderEvents() {}, request: async () => ({}),
+  renderFooter() {}, renderSessions() {}, renderEvents() {}, request: async () => ({}), rememberSession() {},
   reconcileSubmission: env.reconcileSubmission,
   setTimeout(callback, delay) {
     if (delay === 8000) timeout = callback;
@@ -171,6 +171,24 @@ assert.equal(lifecycleState.connection, "stalled");
 stream.listeners.heartbeat();
 assert.equal(lifecycleState.connection, "connected");
 console.log("A heartbeat restores the live status after updates stall.");
+
+// A stream that stays open but silent never fires an error: the page replaces it, with no reload.
+timeout();
+assert.equal(lifecycleState.connection, "stalled");
+const silentStream = stream;
+timeout();
+assert.equal(silentStream.closed, true);
+assert.notEqual(stream, silentStream);
+assert.equal(lifecycleState.connection, "connecting");
+silentStream.listeners.heartbeat();
+assert.equal(lifecycleState.connection, "connecting");
+const connectingStream = stream;
+timeout();
+assert.equal(connectingStream.closed, true, "a new stream that never answers is replaced too");
+assert.notEqual(stream, connectingStream);
+stream.listeners.snapshot({ data: JSON.stringify({ status: "Connected", send: true, generation: "same" }) });
+assert.equal(lifecycleState.connection, "connected");
+console.log("A silent or never-answering stream is replaced, so Send recovers without a page reload.");
 
 const originalStream = stream;
 lifecycleEnv.message.value = lifecycleState.draft = "Keep this draft";

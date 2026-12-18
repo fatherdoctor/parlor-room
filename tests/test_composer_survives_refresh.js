@@ -10,8 +10,8 @@ const ready = { status: "Ready", send: true, generation: "test-generation", even
 const { serveApp } = require("./web_source.js");
 
 // The page gets an event stream that the test drives: no snapshot arrives until the test sends one.
-async function openPage(browser) {
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+async function openPage(browser, width = 390) {
+  const page = await browser.newPage({ viewport: { width, height: 844 }, isMobile: true, hasTouch: true });
   await page.addInitScript(() => {
     window.EventSource = class extends EventTarget {
       constructor() {
@@ -87,6 +87,38 @@ test("a tap types while connecting, and connection changes and refreshes keep te
     await page.evaluate(snapshot => window.testEmit("snapshot", snapshot), refreshed);
     await page.evaluate(() => window.testEmit("heartbeat", {}));
     assert.deepEqual(await page.evaluate(() => window.fieldWrites), []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a draft stranded by a new generation shows why on a 360 px phone and sends after one press, with no reload", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const { page, sends, input } = await openPage(browser, 360);
+    await page.evaluate(snapshot => window.testEmit("snapshot", snapshot), ready);
+    await input.tap();
+    await page.keyboard.type("Typed before the blip");
+    // The terminal drops out for a moment and comes back: the live view gets a new generation.
+    await page.evaluate(snapshot => window.testEmit("snapshot", snapshot),
+      { status: "Terminal unavailable.", send: false, generation: "other-generation", events: [] });
+    await page.evaluate(snapshot => window.testEmit("snapshot", snapshot), { ...ready, generation: "new-generation" });
+    // The notice or the activity line carries it, whichever does not already show the same text.
+    const reason = page.locator("#notice:visible, #activity-status:visible");
+    assert.equal(await reason.count(), 1);
+    assert.match(await reason.textContent(), /The session changed after you typed this/);
+    const box = await reason.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= 360, "the reason fits the phone width");
+
+    // Playwright will not tap a button marked aria-disabled; a person can, so the tap is forced.
+    await page.locator("#send").tap({ force: true });
+    assert.equal(sends.length, 0);
+    assert.match(await page.locator("#notice").textContent(), /Press Send again/);
+    assert.equal(await page.locator("#send").getAttribute("aria-disabled"), null);
+    await page.locator("#send").tap();
+    await waitForSends(sends, 1);
+    assert.deepEqual(sends[0].body, { session: session.id, text: "Typed before the blip", generation: "new-generation" });
+    await sends[0].route.fulfill({ status: 204 });
   } finally {
     await browser.close();
   }
