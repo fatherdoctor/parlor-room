@@ -1,0 +1,116 @@
+"""First setup and the configuration check, run by the owner from a terminal on the host.
+
+Setup writes a working site with no sessions, or reopens an existing configuration and changes only the site
+fields it was given: sessions, labels, grants and listeners stay as they were. Both paths save through
+`config_store`, with the same validation that `serve` uses, so setup never writes a file the room would refuse.
+"""
+
+import copy
+import os
+import stat
+from pathlib import Path
+
+from .config_store import ConfigError, last_good_path, read_config, restore_last_good, save_config, validated
+from .site_config import DEFAULT_SITE, DISPLAY_CHOICES, SCHEMA_VERSION, upgrade
+
+
+SITE_OPTIONS = ("name", "time_zone")
+
+
+def add_arguments(commands):
+    setup = commands.add_parser("setup", help="create a site with no sessions, or change site fields only")
+    setup.add_argument("config", type=Path)
+    setup.add_argument("--name", help="the site name shown in the page")
+    setup.add_argument("--time-zone", dest="time_zone", help="an IANA name such as America/Chicago")
+    for field, choices in DISPLAY_CHOICES.items():
+        setup.add_argument(f"--{field.replace('_', '-')}", dest=field, choices=choices,
+                           help=f"the site's default {field.replace('_', ' ')}")
+    setup.add_argument("--port", type=int, default=8447, help="loopback port for a new configuration")
+    setup.add_argument("--access-file", dest="access_file", type=Path,
+                       help="access record for a new configuration (default: access/access.json beside it)")
+    check = commands.add_parser("check", help="validate a configuration; --restore puts back the last good copy")
+    check.add_argument("config", type=Path)
+    check.add_argument("--restore", action="store_true", help="replace a refused file with its last good copy")
+
+
+def new_config(path, port, access_file):
+    """A loopback-only site with no sessions: it serves at once and shows the empty first-setup page."""
+    if type(port) is not int or not 0 < port < 65536:
+        raise ConfigError("The port is a number from 1 to 65535")
+    access_file = Path(access_file) if access_file else Path(path).absolute().parent / "access" / "access.json"
+    return {"schema": SCHEMA_VERSION, "site": copy.deepcopy(DEFAULT_SITE), "binds": ["127.0.0.1"], "port": port,
+            "clients": ["127.0.0.1/32"], "hosts": [f"127.0.0.1:{port}"], "access_file": str(access_file.absolute()),
+            "sessions": []}
+
+
+def apply_site(config, answers):
+    """Return a copy with only the site fields that were given changed."""
+    updated = upgrade(config)
+    site = updated.setdefault("site", {})
+    for field in SITE_OPTIONS:
+        if answers.get(field) is not None:
+            site[field] = answers[field]
+    for field in DISPLAY_CHOICES:
+        if answers.get(field) is not None:
+            site.setdefault("display", {})[field] = answers[field]
+    return updated
+
+
+def access_readiness(access_file):
+    """Say whether the access record's folder is private to this account, as enrollment needs."""
+    folder = Path(access_file).parent
+    try:
+        info = folder.stat()
+    except FileNotFoundError:
+        return f"not ready: create {folder} with mode 0700"
+    if not stat.S_ISDIR(info.st_mode):
+        return f"not ready: {folder} is not a folder"
+    if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
+        return f"not ready: {folder} must belong to this account with mode 0700"
+    return "ready"
+
+
+def prepare_access_folder(access_file):
+    folder = Path(access_file).parent
+    if not folder.exists():
+        folder.mkdir(mode=0o700, parents=True)
+
+
+def run_setup(args, settings_type):
+    # Reopening setup on a refused file would replace settings the owner still needs, so it stops instead.
+    try:
+        current = read_config(args.config)
+        validated(current, settings_type)
+    except FileNotFoundError:
+        current = None
+    except ConfigError as exc:
+        raise ConfigError(f"Refused: {exc}. Run: parlor-room check {args.config}") from exc
+    config = apply_site(current or new_config(args.config, args.port, args.access_file), vars(args))
+    save_config(args.config, config, settings_type)
+    if current is None:
+        prepare_access_folder(config["access_file"])
+    report(settings_type(config), config, "Saved")
+
+
+def run_check(args, settings_type):
+    if args.restore:
+        config = restore_last_good(args.config, settings_type)
+        report(settings_type(config), config, "Restored the last good copy")
+        return
+    try:
+        config = read_config(args.config)
+        settings = validated(config, settings_type)
+    except (OSError, ConfigError) as exc:
+        hint = (f" A last good copy exists: parlor-room check {args.config} --restore"
+                if last_good_path(args.config).exists() else "")
+        raise ConfigError(f"Refused: {exc}.{hint}") from exc
+    report(settings, config, "Valid")
+
+
+def report(settings, config, outcome):
+    print(f"{outcome}: site \"{settings.site.name}\", {len(settings.sessions)} session(s)")
+    print(f"Owner access: {access_readiness(config['access_file'])}")
+    if not settings.sessions:
+        print("No agents yet. The page offers Add an agent; see the README.")
+    for session in settings.sessions.values():
+        print(f"Session {session.id} ({session.provider}): {session.read()['status']}")

@@ -1,0 +1,169 @@
+import contextlib
+import io
+import json
+import os
+import stat
+import tempfile
+import unittest
+from pathlib import Path
+
+from parlor_room import config_store
+from parlor_room.server import Settings, main
+
+
+def run(*argv):
+    """Run the command line; return its exit code, standard output and standard error."""
+    out, err = io.StringIO(), io.StringIO()
+    code = 0
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            main(list(map(str, argv)))
+        except SystemExit as exc:
+            code = exc.code
+    return code, out.getvalue(), err.getvalue()
+
+
+class FirstSetupTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.path = self.root / "config.json"
+        self.backup = config_store.last_good_path(self.path)
+
+    def existing(self):
+        """A working configuration with invented sessions, labels and grants, as an owner would have it."""
+        access = self.root / "keep"
+        access.mkdir(mode=0o700)
+        config = {"schema": 1, "site": {"name": "Workshop", "time_zone": "UTC"}, "binds": ["127.0.0.1"],
+                  "port": 8450, "clients": ["127.0.0.1/32"], "hosts": ["127.0.0.1:8450"],
+                  "access_file": str(access / "access.json"), "enrollment_uid": 4242,
+                  "sessions": [{"id": "helper-one", "label": "First helper", "provider": "claude",
+                                "transcript": "/nonexistent/one.jsonl", "send": True,
+                                "input_socket": "/nonexistent/in", "input_uid": 4243},
+                               {"id": "helper-two", "label": "Second helper", "provider": "gemini",
+                                "transcript": "/nonexistent/two.jsonl"}]}
+        self.path.write_text(json.dumps(config))
+        return config
+
+    def test_first_setup_writes_a_working_site_with_no_sessions(self):
+        code, out, _ = run("setup", self.path, "--name", "Back office", "--time-zone", "America/Chicago",
+                           "--theme", "dark", "--port", 8451)
+        self.assertEqual(code, 0)
+        config = json.loads(self.path.read_text())
+        self.assertEqual(config["sessions"], [])
+        self.assertEqual(config["site"]["name"], "Back office")
+        self.assertEqual(config["site"]["display"]["theme"], "dark")
+        self.assertEqual(config["hosts"], ["127.0.0.1:8451"])
+        settings = Settings(config)
+        self.assertEqual((settings.sessions, settings.site.time_zone), ({}, "America/Chicago"))
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+        access_folder = Path(config["access_file"]).parent
+        self.assertEqual(stat.S_IMODE(access_folder.stat().st_mode), 0o700)
+        self.assertIn("Owner access: ready", out)
+        self.assertIn("No agents yet", out)
+        self.assertFalse(self.backup.exists(), "a new site has no earlier copy to keep")
+
+    def test_refused_first_setup_leaves_the_empty_state(self):
+        code, _, err = run("setup", self.path, "--time-zone", "Mars/Olympus")
+        self.assertEqual(code, 1)
+        self.assertIn("IANA", err)
+        self.assertFalse(self.path.exists())
+        self.assertEqual([path.name for path in self.root.iterdir()], [], "no temporary or partial file stays")
+
+    def test_reopened_setup_changes_only_site_fields(self):
+        original = self.existing()
+        code, _, _ = run("setup", self.path, "--name", "Workshop two", "--text-size", "large")
+        self.assertEqual(code, 0)
+        config = json.loads(self.path.read_text())
+        self.assertEqual(config["site"], {"name": "Workshop two", "time_zone": "UTC",
+                                          "display": {"text_size": "large"}})
+        for field in ("sessions", "binds", "port", "hosts", "clients", "access_file", "enrollment_uid"):
+            self.assertEqual(config[field], original[field], field)
+        self.assertEqual(json.loads(self.backup.read_text()), original)
+
+    def test_reopened_setup_upgrades_a_legacy_file_and_keeps_sessions(self):
+        original = self.existing()
+        legacy = {key: value for key, value in original.items() if key not in ("schema", "site")}
+        self.path.write_text(json.dumps(legacy))
+        self.assertEqual(run("setup", self.path, "--name", "Upgraded")[0], 0)
+        config = json.loads(self.path.read_text())
+        self.assertEqual((config["schema"], config["site"]["name"]), (1, "Upgraded"))
+        self.assertEqual(config["sessions"], original["sessions"])
+
+    def test_refused_change_writes_nothing(self):
+        self.existing()
+        before = self.path.read_bytes()
+        code, _, err = run("setup", self.path, "--name", " padded ")
+        self.assertEqual(code, 1)
+        self.assertIn("site name", err)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertFalse(self.backup.exists())
+
+    def test_setup_will_not_replace_a_refused_file(self):
+        self.path.write_text("{ not json")
+        code, _, err = run("setup", self.path, "--name", "Fresh")
+        self.assertEqual(code, 1)
+        self.assertIn("parlor-room check", err)
+        self.assertEqual(self.path.read_text(), "{ not json")
+
+    def test_missing_field_is_a_refusal_not_a_crash(self):
+        config = self.existing()
+        del config["port"]
+        self.path.write_text(json.dumps(config))
+        for argv in (("check", self.path), ("setup", self.path, "--name", "x"), ("serve", self.path)):
+            with self.subTest(command=argv[0]):
+                code, _, err = run(*argv)
+                self.assertEqual(code, 1)
+                self.assertIn("'port'", err)
+
+    def test_check_reports_a_valid_file_and_each_session(self):
+        self.existing()
+        code, out, _ = run("check", self.path)
+        self.assertEqual(code, 0)
+        self.assertIn('Valid: site "Workshop", 2 session(s)', out)
+        self.assertIn("Session helper-one (claude):", out)
+        self.assertIn("Session helper-two (gemini):", out)
+
+    def test_check_names_an_unready_access_folder(self):
+        config = self.existing()
+        os.chmod(Path(config["access_file"]).parent, 0o755)
+        self.assertIn("Owner access: not ready", run("check", self.path)[1])
+
+    def test_failed_edit_is_recovered_from_the_last_good_copy(self):
+        self.existing()
+        self.assertEqual(run("setup", self.path, "--name", "Good edit")[0], 0)
+        good = self.path.read_text()
+        self.path.write_text(good.replace('"port": 8450', '"port": "eighty"'))
+        code, _, err = run("serve", self.path)
+        self.assertEqual(code, 1)
+        self.assertIn("parlor-room check", err)
+        code, _, err = run("check", self.path)
+        self.assertEqual(code, 1)
+        self.assertIn("--restore", err)
+        code, out, _ = run("check", self.path, "--restore")
+        self.assertEqual(code, 0)
+        self.assertIn('site "Workshop"', out, "the copy kept is the one before the last save")
+        self.assertIn('"eighty"', config_store.failed_path(self.path).read_text())
+        self.assertEqual(run("check", self.path)[0], 0)
+
+    def test_restore_without_a_valid_copy_changes_nothing(self):
+        self.path.write_text("[]")
+        self.backup.write_text("{ broken")
+        code, _, err = run("check", self.path, "--restore")
+        self.assertEqual(code, 1)
+        self.assertIn("No valid recovery copy", err)
+        self.assertEqual(self.path.read_text(), "[]")
+
+    def test_a_refused_current_file_never_becomes_the_recovery_copy(self):
+        config = self.existing()
+        self.backup.write_text(json.dumps(config))
+        self.path.write_text("{ broken")
+        config["site"]["name"] = "Repaired"
+        config_store.save_config(self.path, config, Settings)
+        self.assertEqual(json.loads(self.backup.read_text())["site"]["name"], "Workshop")
+        self.assertEqual(json.loads(self.path.read_text())["site"]["name"], "Repaired")
+
+
+if __name__ == "__main__":
+    unittest.main()

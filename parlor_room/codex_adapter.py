@@ -1,0 +1,705 @@
+"""Use an existing Codex app-server over a registered Unix socket.
+
+The protocol can queue input after the server has loaded a thread. It has no
+atomic loaded-only subscription. Never use resume as a subscription request:
+the server can reopen an unloaded thread if the owner disconnects in the gap.
+An owner-side connection that forwards live events can supply approval prompts.
+"""
+
+import base64
+import hashlib
+import json
+import os
+import secrets
+import socket
+import struct
+import threading
+import time
+import uuid
+from collections import OrderedDict, deque
+from pathlib import Path
+
+from .local_socket import peer_uid
+from .snapshot import QueuedEntry, Snapshot, TurnControls
+from .messages import MAX_MESSAGE, MAX_TEXT, approval_field, display_text, validate_message
+
+
+MAX_FRAME = 4 * 1024 * 1024
+MAX_EVENTS = 80
+WEBSOCKET_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+APPROVALS = {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}
+TOOLS = {"commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch"}
+
+
+class CodexRejected(RuntimeError):
+    """The server explicitly rejected a known request."""
+
+
+class UnixWebSocket:
+    """The app-server's local JSON-RPC transport, with bounded reads."""
+
+    def __init__(self, path, owner_uid=None):
+        self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.buffer = bytearray()
+        try:
+            self.socket.settimeout(4)
+            self.socket.connect(path)
+            if peer_uid(self.socket) != (os.geteuid() if owner_uid is None else owner_uid):
+                raise ConnectionError("The Codex socket belongs to a different user")
+            self._upgrade(time.monotonic() + 4)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        self.socket.close()
+
+    def _read(self, size, deadline):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("App-server response timed out")
+        self.socket.settimeout(remaining)
+        data = self.socket.recv(size)
+        if not data:
+            raise ConnectionError("App-server connection closed")
+        return data
+
+    def _take(self, size, deadline):
+        while len(self.buffer) < size:
+            self.buffer.extend(self._read(min(size - len(self.buffer), 65_536), deadline))
+        data = bytes(self.buffer[:size])
+        del self.buffer[:size]
+        return data
+
+    def _upgrade(self, deadline):
+        key = base64.b64encode(secrets.token_bytes(16))
+        self.socket.sendall(
+            b"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            b"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + key + b"\r\n\r\n"
+        )
+        while (end := self.buffer.find(b"\r\n\r\n")) < 0:
+            if len(self.buffer) >= 16_384:
+                raise ConnectionError("App-server upgrade header exceeded its limit")
+            self.buffer.extend(self._read(1024, deadline))
+        head = self._take(end + 4, deadline).split(b"\r\n")
+        if head[0].split()[:2] != [b"HTTP/1.1", b"101"]:
+            raise ConnectionError("App-server refused the WebSocket upgrade")
+        headers = {}
+        for row in head[1:-2]:
+            name, separator, value = row.partition(b":")
+            if not separator or name.lower() in headers:
+                raise ConnectionError("Invalid app-server upgrade header")
+            headers[name.lower()] = value.strip()
+        expected = base64.b64encode(hashlib.sha1(key + WEBSOCKET_GUID).digest())
+        connection_tokens = headers.get(b"connection", b"").lower().split(b",")
+        if (headers.get(b"upgrade", b"").lower() != b"websocket"
+                or b"upgrade" not in [token.strip() for token in connection_tokens]
+                or headers.get(b"sec-websocket-accept") != expected):
+            raise ConnectionError("App-server did not acknowledge the WebSocket upgrade")
+
+    def _send_frame(self, opcode, data):
+        length = len(data)
+        if length < 126:
+            size = bytes((0x80 | length,))
+        elif length < 65_536:
+            size = b"\xfe" + struct.pack("!H", length)
+        else:
+            size = b"\xff" + struct.pack("!Q", length)
+        mask = secrets.token_bytes(4)
+        masked = bytes(value ^ mask[index % 4] for index, value in enumerate(data))
+        self.socket.settimeout(4)
+        self.socket.sendall(bytes((0x80 | opcode,)) + size + mask + masked)
+
+    def send(self, message):
+        self._send_frame(1, json.dumps(message, separators=(",", ":")).encode())
+
+    def receive(self, deadline):
+        parts = bytearray()
+        fragmented = False
+        while True:
+            first, second = self._take(2, deadline)
+            final = bool(first & 128)
+            opcode = first & 15
+            length = second & 127
+            if first & 0x70 or second & 128:
+                raise ConnectionError("Invalid frame from app-server")
+            if length in (126, 127):
+                length = int.from_bytes(self._take(2 if length == 126 else 8, deadline), "big")
+            if length > MAX_FRAME - len(parts) or (opcode >= 8 and (not final or length > 125)):
+                raise ConnectionError("App-server frame exceeded its limit")
+            data = self._take(length, deadline)
+            if opcode == 8:
+                raise ConnectionError("App-server closed the WebSocket")
+            if opcode == 9:
+                self._send_frame(10, data)
+                continue
+            if opcode == 10:
+                continue
+            if opcode != (0 if fragmented else 1):
+                raise ConnectionError("Unexpected app-server frame")
+            parts.extend(data)
+            if final:
+                message = json.loads(parts)
+                if not isinstance(message, dict):
+                    raise ConnectionError("Invalid app-server JSON-RPC message")
+                return message
+            fragmented = True
+
+
+class CodexAdapter:
+    multiline = True
+    queued_input = True
+    supports_approvals = True
+
+    def __init__(self, socket_path, thread_id, allow_send=False, allow_approvals=False, owner_uid=None,
+                 allow_controls=False):
+        if not Path(socket_path).is_absolute() or not isinstance(thread_id, str) or not thread_id.strip():
+            raise ValueError("The Codex adapter requires an absolute socket path and registered thread")
+        if owner_uid is not None and (type(owner_uid) is not int or owner_uid <= 0):
+            raise ValueError("Configure the Codex owner's unprivileged UID")
+        self.owner_uid = owner_uid
+        self.socket_path = str(socket_path)
+        self.thread_id = thread_id
+        self.allow_send = allow_send
+        self.allow_approvals = allow_approvals
+        self.allow_controls = allow_controls and allow_send
+        self._targets = {}
+        self._queue_targets = {}
+        self._lock = threading.Lock()
+        self._ws = None
+        self._next_request = 0
+        self._generation = None
+        self._events = OrderedDict()
+        self._live = OrderedDict()
+        self._turn_times = {}
+        # Kept across reconnects on purpose: item ids belong to the one registered thread.
+        self._received = OrderedDict()
+        self._changes = OrderedDict()
+        self._pending = {}
+        self._turn_id = None
+        self._resolved = deque(maxlen=128)
+
+    def _disconnect(self):
+        if self._ws is not None:
+            self._ws.close()
+        self._ws = None
+        self._generation = None
+        self._live.clear()
+        self._events.clear()
+        self._turn_times.clear()
+        self._changes.clear()
+        self._pending.clear()
+        self._turn_id = None
+        self._resolved.clear()
+        self._targets.clear()
+        self._queue_targets.clear()
+
+    def close(self):
+        with self._lock:
+            self._disconnect()
+
+    def _connect(self):
+        if self._ws is None:
+            self._ws = UnixWebSocket(self.socket_path, owner_uid=self.owner_uid)
+            self._generation = secrets.token_hex(16)
+            self._call("initialize", {
+                "clientInfo": {"name": "parlor-room", "title": "Parlor Room", "version": "0.1.0"},
+                "capabilities": {"experimentalApi": True},
+            }, check_connection=False)
+            self._ws.send({"method": "initialized"})
+
+    def _call(self, method, params, *, check_connection=True):
+        try:
+            if check_connection:
+                self._connect()
+            self._next_request += 1
+            request_id = self._next_request
+            self._ws.send({"id": request_id, "method": method, "params": params})
+            deadline = time.monotonic() + 5
+            while True:
+                message = self._ws.receive(deadline)
+                if "method" in message:
+                    self._event(message)
+                elif type(message.get("id")) is int and message["id"] == request_id:
+                    if "error" in message:
+                        raise CodexRejected(f"Codex rejected {method}")
+                    if not isinstance(message.get("result"), dict):
+                        raise ConnectionError("Invalid result from app-server")
+                    return message["result"]
+        except (OSError, ValueError) as exc:
+            self._disconnect()
+            raise RuntimeError("Could not confirm the Codex response") from exc
+        except CodexRejected:
+            if method == "initialize":
+                self._disconnect()
+            raise
+
+    def _remember(self, raw, events, turn_id=None):
+        if not isinstance(raw, dict):
+            return
+        item_id, item_type = raw.get("id"), raw.get("type")
+        if not isinstance(item_id, str) or len(item_id) > 256 or not isinstance(item_type, str):
+            return
+        role, kind = "system", "tool"
+        if item_type == "userMessage":
+            role, kind = "user", "message"
+            content = raw.get("content")
+            if not isinstance(content, list):
+                return
+            text = "\n".join(part["text"] for part in content
+                             if isinstance(part, dict) and part.get("type") == "text"
+                             and isinstance(part.get("text"), str))
+        elif item_type == "agentMessage":
+            role, kind, text = "assistant", "message", raw.get("text")
+        elif item_type in TOOLS:
+            text = {"commandExecution": "Command", "fileChange": "File change", "mcpToolCall": "Tool call",
+                    "dynamicToolCall": "Tool call", "webSearch": "Web search"}[item_type]
+            if raw.get("status") in ("declined", "failed"):
+                kind, text = "notice", f"Tool {raw['status']}: {text}"
+        else:
+            return
+        if isinstance(text, str) and text:
+            event = {"id": item_id, "kind": kind, "role": role, "text": display_text(text)}
+            event.update(self._event_time(item_id, turn_id, events))
+            if isinstance(turn_id, str):
+                event["turn_id"] = turn_id
+            events[item_id] = event
+            if events is self._live and len(events) > MAX_EVENTS:
+                events.popitem(last=False)
+
+    def _event_time(self, item_id, turn_id, events):
+        # Codex items carry no time of their own. A live item is stamped once, when the bridge first receives it,
+        # and that stamp outlives snapshots and reconnects; otherwise every step of a long turn would show the turn
+        # start. Only a row known from history alone falls back to its turn start.
+        if events is self._live and item_id not in self._received:
+            self._received[item_id] = int(time.time())
+            if len(self._received) > 2 * MAX_EVENTS:
+                self._received.popitem(last=False)
+        if item_id in self._received:
+            return {"timestamp": self._received[item_id], "time_source": "received"}
+        stamp = self._turn_times.get(turn_id) if isinstance(turn_id, str) else None
+        if stamp is None:
+            stamp = events.get(item_id, {}).get("timestamp")
+        return {} if stamp is None else {"timestamp": stamp, "time_source": "turn_start"}
+
+    def _remember_changes(self, item_id, changes):
+        self._changes.pop(item_id, None)
+        if not isinstance(changes, list) or not changes:
+            return
+        content_length = 0
+        for row in changes:
+            if not isinstance(row, dict):
+                return
+            path, diff = row.get("path"), row.get("diff")
+            if not isinstance(path, str) or not path or not isinstance(diff, str) or not diff:
+                return
+            content_length += len(path) + len(diff)
+            if content_length > MAX_TEXT:
+                return
+        detail = "Proposed file changes:\n" + json.dumps(changes, ensure_ascii=True, indent=2)
+        if len(detail) <= MAX_TEXT:
+            self._changes[item_id] = detail
+            if len(self._changes) > MAX_EVENTS:
+                self._changes.popitem(last=False)
+
+    def _approval_summary(self, method, params):
+        if method == "item/commandExecution/requestApproval":
+            if any(params.get(key) for key in ("additionalPermissions", "networkApprovalContext",
+                                                "proposedExecpolicyAmendment", "proposedNetworkPolicyAmendments")):
+                return None
+            allowed = params.get("availableDecisions")
+            if allowed is not None and (not isinstance(allowed, list)
+                                        or "accept" not in allowed or "decline" not in allowed):
+                return None
+            command = approval_field(params.get("command"), 2048)
+            cwd = approval_field(params.get("cwd"), 512)
+            if command and cwd:
+                return f"Command: {command}\nDirectory: {cwd}"
+            return None
+        if params.get("grantRoot"):
+            return None
+        return self._changes.get((params["turnId"], params["itemId"]))
+
+    def _event(self, message):
+        method, params = message["method"], message.get("params")
+        if not isinstance(method, str) or not isinstance(params, dict) or params.get("threadId") != self.thread_id:
+            return
+        if method in APPROVALS:
+            item_id, turn_id, request_id = params.get("itemId"), params.get("turnId"), message.get("id")
+            if (not self.allow_approvals or not isinstance(item_id, str) or not item_id
+                    or not isinstance(turn_id, str) or turn_id != self._turn_id or type(request_id) not in (int, str)
+                    or request_id in self._resolved or len(self._pending) >= 32
+                    or any(row[0] == request_id for row in self._pending.values())):
+                return
+            summary = self._approval_summary(method, params)
+            if summary is not None and len(summary) <= MAX_TEXT:
+                self._pending[uuid.uuid4().hex] = (request_id, item_id, turn_id, summary)
+        elif method == "serverRequest/resolved":
+            request_id = params.get("requestId")
+            if type(request_id) in (int, str):
+                self._resolved.append(request_id)
+                self._pending = {key: row for key, row in self._pending.items() if row[0] != request_id}
+        elif method == "thread/closed":
+            self._pending.clear()
+            self._live.clear()
+            self._changes.clear()
+            self._turn_id = None
+        elif method == "thread/status/changed":
+            status = params.get("status")
+            if not isinstance(status, dict) or status.get("type") != "active":
+                self._pending.clear()
+                self._changes.clear()
+                self._turn_id = None
+        elif method in {"turn/completed", "turn/started"}:
+            turn = params.get("turn", {})
+            if isinstance(turn, dict):
+                self._remember_turn_time(turn)
+                if method == "turn/completed":
+                    self._pending = {key: row for key, row in self._pending.items() if row[2] != turn.get("id")}
+                    if turn.get("id") == self._turn_id:
+                        self._changes.clear()
+                        self._turn_id = None
+                elif isinstance(turn.get("id"), str) and turn["id"] != self._turn_id:
+                    self._pending.clear()
+                    self._changes.clear()
+                    self._turn_id = turn["id"]
+        elif method in {"item/started", "item/completed"}:
+            item = params.get("item")
+            self._remember(item, self._live, params.get("turnId"))
+            if (method == "item/started" and self._turn_id and params.get("turnId") == self._turn_id
+                    and isinstance(item, dict) and item.get("type") == "fileChange" and isinstance(item.get("id"), str)):
+                self._remember_changes((self._turn_id, item["id"]), item.get("changes"))
+            if method == "item/completed" and isinstance(item, dict):
+                self._pending = {key: row for key, row in self._pending.items() if row[1] != item.get("id")}
+        elif method == "item/agentMessage/delta":
+            item_id, delta = params.get("itemId"), params.get("delta")
+            if isinstance(item_id, str) and isinstance(delta, str):
+                existing = self._live.get(item_id, self._events.get(item_id, {})).get("text", "")
+                self._remember({"id": item_id, "type": "agentMessage", "text": existing + delta},
+                               self._live, params.get("turnId"))
+
+    def _status(self):
+        response = self._call("thread/read", {"threadId": self.thread_id, "includeTurns": False})
+        thread = response.get("thread")
+        if not isinstance(thread, dict) or thread.get("id") != self.thread_id:
+            self._disconnect()
+            raise RuntimeError("App-server returned a different conversation")
+        status = thread.get("status")
+        return status.get("type") if isinstance(status, dict) else None
+
+    def _turn_rows(self, limit):
+        return self._call("thread/turns/list", {"threadId": self.thread_id, "sortDirection": "desc",
+                                               "limit": limit, "itemsView": "notLoaded"}).get("data")
+
+    def _remember_turn_time(self, row):
+        turn_id, started_at = row.get("id"), row.get("startedAt")
+        if isinstance(turn_id, str) and type(started_at) is int and started_at > 0:
+            self._turn_times[turn_id] = started_at
+            if len(self._turn_times) > 2 * MAX_EVENTS:
+                self._turn_times.pop(next(iter(self._turn_times)))
+
+    def _pages(self, method, **options):
+        params = {"threadId": self.thread_id, "sortDirection": "desc", "limit": 40, **options}
+        seen = set()
+        while True:
+            result = self._call(method, params.copy())
+            rows = result.get("data")
+            if not isinstance(rows, list):
+                raise RuntimeError("App-server returned an invalid history page")
+            yield rows
+            cursor = result.get("nextCursor")
+            if not cursor:
+                return
+            if not isinstance(cursor, str) or cursor in seen:
+                raise RuntimeError("App-server returned an invalid history cursor")
+            seen.add(cursor)
+            params["cursor"] = cursor
+
+    def _history(self, before=None):
+        now = time.time()
+        week = now - 7 * 86400
+        cutoff = now - 7200
+        looking_for = before
+        earlier = None
+        times = dict(self._turn_times)
+        turns = self._pages("thread/turns/list", itemsView="notLoaded")
+        events = OrderedDict()
+        for page in self._pages("thread/items/list"):
+            missing = {row["turnId"] for row in page
+                       if isinstance(row, dict) and isinstance(row.get("turnId"), str)} - times.keys()
+            while missing:
+                try:
+                    rows = next(turns, None)
+                except CodexRejected:
+                    rows = None
+                if rows is None:
+                    times.update(dict.fromkeys(missing))
+                    break
+                for turn in rows:
+                    if isinstance(turn, dict) and isinstance(turn.get("id"), str):
+                        stamp = turn.get("startedAt")
+                        times[turn["id"]] = stamp if type(stamp) is int and stamp > 0 else None
+                missing.difference_update(times)
+            for row in page:
+                if not isinstance(row, dict):
+                    continue
+                turn_id = row.get("turnId")
+                stamp = times.get(turn_id) if isinstance(turn_id, str) else None
+                if before is not None:
+                    if stamp is not None and stamp < week:
+                        break
+                    item = row.get("item")
+                    if looking_for is not None:
+                        if isinstance(item, dict) and item.get("id") == looking_for:
+                            looking_for = None
+                        continue
+                    if stamp is None:
+                        continue
+                if len(events) >= MAX_EVENTS:
+                    if stamp is None:
+                        continue
+                    if before is not None or stamp < cutoff:
+                        if stamp >= week:
+                            earlier = next(reversed(events))
+                        break
+                if isinstance(turn_id, str):
+                    self._turn_times[turn_id] = stamp
+                self._remember(row.get("item"), events, turn_id)
+            else:
+                continue
+            break
+        while len(self._turn_times) > 2 * MAX_EVENTS:
+            self._turn_times.pop(next(iter(self._turn_times)))
+        if looking_for is not None:
+            raise ValueError("The history position is no longer available")
+        return OrderedDict(reversed(events.items())), earlier
+
+    def earlier_page(self, generation, before):
+        if not isinstance(before, str) or not 0 < len(before) <= 256:
+            raise ValueError("Invalid history position")
+        with self._lock:
+            if (not generation or generation != self._generation or self._status() not in {"active", "idle"}
+                    or generation != self._generation):
+                raise ValueError("The conversation changed")
+            events, earlier = self._history(before)
+            if generation != self._generation:
+                raise ValueError("The conversation changed")
+            return {"events": list(events.values()), "earlier": earlier}
+
+    def _active_turn(self):
+        rows = self._turn_rows(1)
+        if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+            row = rows[0]
+            if row.get("status") == "inProgress" and isinstance(row.get("id"), str):
+                self._remember_turn_time(row)
+                return row
+        return None
+
+    def _current_turn(self):
+        turn = self._active_turn()
+        return turn["id"] if turn else None
+
+    def _queue(self, limit):
+        page = self._call("thread/queue/list", {"threadId": self.thread_id, "limit": limit})
+        rows = page.get("data")
+        if not isinstance(rows, list):
+            raise RuntimeError("Codex did not return a queue")
+        return [row for row in rows[:limit] if isinstance(row, dict) and isinstance(row.get("id"), str)], bool(page.get("nextCursor"))
+
+    def _token(self, action, target):
+        if not target:
+            self._targets.pop(action, None)
+            return None
+        saved = self._targets.get(action)
+        if not saved or saved[0] != target:
+            saved = self._targets[action] = (target, secrets.token_hex(16))
+        return saved[1]
+
+    @staticmethod
+    def _revision(item):
+        return hashlib.sha256(json.dumps(item.get("input"), sort_keys=True).encode()).digest()
+
+    @staticmethod
+    def _editable_text(parts):
+        if isinstance(parts, list) and len(parts) == 1 and isinstance(parts[0], dict):
+            part = parts[0]
+            text = part.get("text")
+            if (part.get("type") == "text" and not part.get("text_elements")
+                    and isinstance(text, str) and len(text) <= MAX_MESSAGE):
+                return text
+        return None
+
+    def _controls(self, status, current_turn) -> TurnControls:
+        queue, more = self._queue(8)
+        entries = []
+        targets = {}
+        previews = []
+        for item in queue:
+            parts = item.get("input")
+            preview = "\n".join(part["text"] for part in parts
+                                if isinstance(part, dict) and part.get("type") == "text"
+                                and isinstance(part.get("text"), str)) if isinstance(parts, list) else ""
+            shortened = display_text(preview, 180) + ("…" if len(preview) > 180 else "") or "Queued input"
+            previews.append(shortened)
+            revision = self._revision(item)
+            saved = self._queue_targets.get(item["id"])
+            token = saved[1] if saved and saved[0] == revision else secrets.token_hex(16)
+            targets[item["id"]] = (revision, token)
+            entries.append(QueuedEntry(token=token, preview=shortened, text=self._editable_text(parts)))
+        self._queue_targets = targets
+        return TurnControls(active=status == "active", queued=previews, entries=entries, more=more,
+                            stop=self._token("stop", current_turn),
+                            steer=self._token("steer", current_turn),
+                            run=self._token("run", queue[0]["id"] if queue and status == "idle" else None))
+
+    def _change_queued(self, action, token, generation, message):
+        target = next((key for key, value in self._queue_targets.items() if value[1] == token), None)
+        if target is None or self._status() not in {"active", "idle"} or generation != self._generation:
+            raise ValueError("The queued message is no longer current")
+        rows, _ = self._queue(8)
+        current = next((row for row in rows if row["id"] == target), None)
+        saved = self._queue_targets.get(target)
+        if (current is None or not saved or self._revision(current) != saved[0]
+                or generation != self._generation):
+            raise ValueError("The queued message is no longer current")
+        params = {"threadId": self.thread_id, "queuedSubmissionId": target}
+        if action == "edit":
+            if self._editable_text(current.get("input")) is None:
+                raise ValueError("Only a plain text queued message can be edited")
+            validate_message(message, multiline=self.multiline)
+            params["input"] = [{"type": "text", "text": message, "text_elements": []}]
+        self._queue_targets.pop(target, None)
+        try:
+            result = self._call("thread/queue/update" if action == "edit" else "thread/queue/delete", params)
+        except CodexRejected as exc:
+            raise ValueError("The queued message could not be changed") from exc
+        if action == "delete" and result.get("deleted") is not True:
+            raise ValueError("The queued message has already left the queue")
+        if action == "edit":
+            edited = result.get("queuedSubmission")
+            if not isinstance(edited, dict) or edited.get("id") != target:
+                raise RuntimeError("Codex did not confirm the edit")
+
+    def control(self, action, token, generation, message=None):
+        if action == "steer":
+            validate_message(message, multiline=self.multiline)
+        with self._lock:
+            if not self.allow_controls or generation != self._generation:
+                raise ValueError("The Codex control is no longer current")
+            if action in ("edit", "delete"):
+                return self._change_queued(action, token, generation, message)
+            expected = self._targets.get(action)
+            if not expected or token != expected[1]:
+                raise ValueError("The Codex control is no longer current")
+            status = self._status()
+            params = {"threadId": self.thread_id}
+            if action in ("stop", "steer") and status == "active":
+                target = self._current_turn()
+                method = "turn/interrupt"
+                if action == "steer":
+                    method = "turn/steer"
+                    params.update(expectedTurnId=target,
+                                  input=[{"type": "text", "text": message, "text_elements": []}])
+                else:
+                    params["turnId"] = target
+            elif action == "run" and status == "idle":
+                queue, _ = self._queue(1)
+                target = queue[0]["id"] if queue else None
+                method = "thread/queue/start"
+                params["queuedSubmissionId"] = target
+            else:
+                raise ValueError("The Codex control is no longer current")
+            if target != expected[0] or generation != self._generation:
+                raise ValueError("The Codex control is no longer current")
+            self._targets.pop(action, None)
+            try:
+                result = self._call(method, params)
+                if action == "steer" and result.get("turnId") != target:
+                    raise RuntimeError("Could not confirm delivery to the current turn")
+            except CodexRejected as exc:
+                raise ValueError("Codex declined this control") from exc
+
+    def snapshot(self) -> Snapshot:
+        earlier = None
+        with self._lock:
+            try:
+                # Only retry a read on a stale connection. Never replay a submission or approval.
+                connected = self._ws is not None
+                try:
+                    status = self._status()
+                except RuntimeError as exc:
+                    if not connected or not isinstance(exc.__cause__, ConnectionError):
+                        raise
+                    status = self._status()
+                if status != "active":
+                    self._pending.clear()
+                    self._changes.clear()
+                    self._turn_id = None
+                if status not in {"active", "idle"}:
+                    self._disconnect()
+                    raise RuntimeError("The registered Codex thread is not loaded")
+                self._events, earlier = self._history()
+                for item_id in self._live.keys() & self._events.keys():
+                    stored, live = self._events[item_id], self._live[item_id]
+                    more_live_text = (stored["role"] == live["role"] == "assistant"
+                                      and live["text"].startswith(stored["text"])
+                                      and stored["text"] != live["text"])
+                    if not more_live_text:
+                        self._live.pop(item_id)
+            except RuntimeError:
+                status = "unavailable"
+                self._pending.clear()
+            turn = None
+            if status == "active":
+                try:
+                    turn = self._active_turn()
+                except (ValueError, RuntimeError):
+                    pass
+            events = {**self._events, **self._live}
+            result: Snapshot = {
+                "events": list(events.values()),
+                "pending": [{"id": key, "summary": row[3]} for key, row in self._pending.items()],
+                "status": {"active": "Working", "idle": "Connected"}.get(status, "Codex unavailable"),
+                "send": self.allow_send and status in {"active", "idle"},
+                "generation": self._generation,
+                "delivery": None,
+            }
+            if earlier is not None:
+                result["earlier"] = earlier
+            if turn and type(turn.get("startedAt")) is int and turn["startedAt"] > 0:
+                result["turn_started_at"] = turn["startedAt"]
+            if self.allow_controls and status in {"active", "idle"}:
+                try:
+                    result["controls"] = self._controls(status, turn["id"] if turn else None)
+                except (ValueError, RuntimeError):
+                    self._targets.clear()
+                    self._queue_targets.clear()
+            return result
+
+    def send(self, text, generation):
+        validate_message(text, multiline=self.multiline)
+        with self._lock:
+            if (not self.allow_send or not generation or generation != self._generation
+                    or self._status() not in {"active", "idle"} or generation != self._generation):
+                raise RuntimeError("Codex input is unavailable")
+            self._call("thread/queue/add", {
+                "threadId": self.thread_id,
+                "clientUserMessageId": str(uuid.uuid4()),
+                "input": [{"type": "text", "text": text, "text_elements": []}],
+            })
+
+    def decide(self, approval_id, decision):
+        if not isinstance(approval_id, str) or decision not in ("accept", "decline"):
+            raise ValueError("Invalid decision")
+        with self._lock:
+            if not self.allow_approvals or approval_id not in self._pending or self._status() != "active":
+                raise RuntimeError("The approval is no longer available")
+            pending = self._pending.pop(approval_id, None)
+            if pending is None or pending[2] != self._turn_id:
+                raise RuntimeError("The approval is no longer available")
+            self._resolved.append(pending[0])
+            try:
+                self._ws.send({"id": pending[0], "result": {"decision": decision}})
+            except OSError as exc:
+                self._disconnect()
+                raise RuntimeError("Could not confirm delivery of the decision") from exc

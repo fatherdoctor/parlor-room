@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "site": {"name": "Parlor Room", "time_zone": "UTC",
+           "display": {"text_size": "standard", "density": "comfortable", "theme": "system"}},
+  "binds": ["127.0.0.1"],
+  "port": 8447,
+  "clients": ["127.0.0.1/32"],
+  "hosts": ["127.0.0.1:8447"],
+  "access_file": "/var/lib/parlor-room/access.json",
+  "sessions": []
+}

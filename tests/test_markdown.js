@@ -1,0 +1,48 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+class Node {
+  constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.className = ''; }
+  set textContent(text) { this.children = [String(text)]; }
+  get textContent() { return this.children.map(child => typeof child === 'string' ? child : child.textContent).join(''); }
+  append(...children) { this.children.push(...children); }
+  setAttribute(key, value) { this[key] = value; }
+}
+const context = vm.createContext({ document: { createElement: tag => new Node(tag) } });
+const web = path.join(__dirname, '../parlor_room/web');
+vm.runInContext(fs.readFileSync(path.join(web, 'markdown.js'), 'utf8').replaceAll('export ', ''), context);
+vm.runInContext('const showToolSteps = false;', context);
+const transcript = process.env.BASELINE_APP
+  ? fs.readFileSync(process.env.BASELINE_APP, 'utf8').split('function isToolStep(')[1].split('function renderEvents(')[0]
+  : fs.readFileSync(path.join(web, 'transcript-view.js'), 'utf8').replace(/^import .*;$/gm, '').replaceAll('export ', '');
+if (process.env.BASELINE_APP) vm.runInContext("function textElement(tag, text, className = '') { const node = document.createElement(tag); node.textContent = text; node.className = className; return node; }", context);
+vm.runInContext(process.env.BASELINE_APP ? 'function isToolStep(' + transcript : transcript, context);
+function descendants(node, tag) {
+  return node.children.filter(child => typeof child !== 'string').flatMap(child =>
+    [...(child.tag === tag ? [child] : []), ...descendants(child, tag)]);
+}
+const fixture = '# Heading\n\nA **bold** and *italic* reply with `inline()` and [a link](https://example.org).\n\n- First\n- Second\n\n1. One\n2. Two\n\n| Name | State |\n| --- | --- |\n| Example | Ready |\n\n```js\nconst safe = "<script>";\n```';
+for (const provider of ['claude', 'codex', 'gemini']) {
+  const rendered = context.transcriptRow({ provider, kind: 'message', role: 'assistant', text: fixture }, new Set());
+  for (const tag of ['h1', 'strong', 'em', 'code', 'a', 'ul', 'ol', 'table', 'th', 'td', 'pre']) {
+    assert.ok(descendants(rendered, tag).length, `${provider}: ${tag}`);
+  }
+  assert.equal(rendered.dataset.rawText, fixture);
+  assert.equal(descendants(rendered, 'a')[0].href, 'https://example.org');
+  assert.equal(descendants(rendered, 'li').length, 4);
+  assert.equal(descendants(rendered, 'pre')[0].textContent, 'const safe = "<script>";');
+}
+const hostile = context.renderMarkdown('<img src=x onerror=alert(1)>\n\n[bad](javascript:alert) [bad](JaVaScRiPt:alert) [bad](data:text/html,test) [bad](//example.org) [bad](/local) [bad](../local) [bad](#section)\n\n`**literal**`');
+assert.equal(descendants(hostile, 'img').length, 0);
+assert.equal(descendants(hostile, 'a').length, 0);
+assert.ok(hostile.textContent.includes('<img src=x onerror=alert(1)>'));
+assert.ok(hostile.textContent.includes('[bad](/local)'));
+assert.ok(hostile.textContent.includes('[bad](../local)'));
+assert.ok(hostile.textContent.includes('[bad](#section)'));
+assert.equal(descendants(hostile, 'code')[0].textContent, '**literal**');
+const mixedScheme = context.renderMarkdown('[mixed](HtTpS://example.org/path) [plain](HTTP://example.org)');
+assert.deepEqual(descendants(mixedScheme, 'a').map(node => node.href), ['HtTpS://example.org/path', 'HTTP://example.org']);
+assert.equal(context.renderMarkdown('unclosed **text').textContent, 'unclosed **text');
+console.log('Markdown fixtures cover all three providers, required elements, and unsafe HTML/links.');

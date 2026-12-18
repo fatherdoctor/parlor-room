@@ -1,0 +1,136 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  font-size: 100%;
+  color: var(--text);
+  background: var(--page);
+  /* Every color of the page is a token here; tests/test_theme_contrast.py checks each pair a surface uses. */
+  --page: #17181e;
+  --text: #e9ebf2;
+  --panel: #1b1d24;
+  --raised: #242732;
+  --line: #373b49;
+  --muted: #aab0c1;
+  --accent: #c7c6ff;
+  --on-accent: #181834;
+  --amber: #f5c98c;
+  --error: #ffb3ad;
+  --bubble: #1f3550;
+  --ok: #8fd19e;
+  --mark: #31324a;
+  --mark-line: #555775;
+  --current: #2d2e42;
+  --current-line: #545575;
+  --failed-line: #724946;
+  --send: #f1f2f6;
+  --on-send: #15161b;
+  --approval: #2f271e;
+  --approval-line: #6c5435;
+  --shadow: rgb(0 0 0 / 45%);
+  --backdrop: rgb(0 0 0 / 65%);
+}
+
+/* theme.js sets data-scheme from the device choice: Light, Dark, or System (the device setting). */
+:root[data-scheme="light"] {
+  color-scheme: light;
+  --page: #f4f5f8;
+  --text: #1b1d24;
+  --panel: #ffffff;
+  --raised: #eceef3;
+  --line: #c3c7d2;
+  --muted: #555b6b;
+  --accent: #4840c0;
+  --on-accent: #ffffff;
+  --amber: #8a4f00;
+  --error: #b3261e;
+  --bubble: #dce8f8;
+  --ok: #1e7438;
+  --mark: #e9e8fb;
+  --mark-line: #b4b2e2;
+  --current: #e6e5f8;
+  --current-line: #a9a6dc;
+  --failed-line: #d59a94;
+  --send: #1b1d24;
+  --on-send: #ffffff;
+  --approval: #fcf2e3;
+  --approval-line: #d6ad72;
+  --shadow: rgb(20 22 40 / 18%);
+  --backdrop: rgb(20 22 40 / 45%);
+}
+
+/* A layout size, not a color: it stays the same in both schemes. */
+:root { --bar-height: 4.15rem; }
+
+:root[data-text-size="small"] { font-size: 87.5%; }
+:root[data-text-size="large"] { font-size: 125%; }
+:root[data-text-size="extra-large"] { font-size: 150%; }
+
+* { box-sizing: border-box; }
+html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+body { margin: 0; }
+[hidden] { display: none !important; }
+
+.workspace {
+  display: grid;
+  grid-template-columns: clamp(13rem, 22vw, 18rem) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: var(--visible-height, 100dvh);
+  position: fixed;
+  inset: var(--visible-top, 0px) 0 auto;
+}
+
+.rail {
+  min-height: 0;
+  overflow: auto;
+  padding: .9rem;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+
+.wordmark {
+  display: flex;
+  align-items: center;
+  gap: .65rem;
+  padding: .45rem .35rem 1.25rem;
+  font-weight: 680;
+}
+
+.mark {
+  display: grid;
+  width: 2rem;
+  height: 2rem;
+  place-items: center;
+  border: 1px solid var(--mark-line);
+  border-radius: .55rem;
+  background: var(--mark);
+  color: var(--accent);
+  font: 650 .73rem ui-monospace, monospace;
+  letter-spacing: .06em;
+}
+
+nav { display: grid; gap: .3rem; }
+button, select, textarea { font: inherit; }
+
+button {
+  min-height: 2.75rem;
+  padding: .45rem .85rem;
+  border: 1px solid transparent;
+  border-radius: .5rem;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 650;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) { filter: brightness(1.12); }
+button:disabled { opacity: .55; cursor: default; }
+button:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible, .history:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.secondary {
+  border-color: var(--line);
+  background: var(--raised);
+  color: var(--text);
+}

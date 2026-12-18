@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="dark light">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#1b1d24">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Parlor Room</title>
+  <link rel="manifest" href="/app.webmanifest">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/sessions.css">
+  <link rel="stylesheet" href="/messages.css">
+  <link rel="stylesheet" href="/queue.css">
+  <link rel="stylesheet" href="/composer.css">
+  <link rel="stylesheet" href="/settings.css">
+  <link rel="stylesheet" href="/layout.css">
+  <link rel="stylesheet" href="/markdown.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div class="workspace">
+    <aside class="rail">
+      <div class="wordmark"><span class="mark" aria-hidden="true">PR</span>Parlor Room</div>
+      <nav aria-label="Sessions" id="session-list"></nav>
+    </aside>
+    <main class="conversation">
+      <header class="topbar">
+        <button type="button" id="open-sessions" class="icon-button mobile-menu" title="Chats"
+                aria-haspopup="dialog" aria-controls="session-drawer"><span class="back-arrow" aria-hidden="true"></span></button>
+        <h1 id="session-title">Parlor Room</h1>
+        <span id="status-dot" class="status-dot" data-state="connecting" role="img" title="Connecting…"></span>
+        <div class="menu-anchor">
+          <button type="button" id="open-menu" class="icon-button" title="More" aria-haspopup="menu"
+                  aria-expanded="false" aria-controls="app-menu"><span class="menu-dots" aria-hidden="true"></span></button>
+          <div id="app-menu" class="app-menu" role="menu" hidden>
+            <button type="button" id="open-text-size" role="menuitem" aria-haspopup="dialog"
+                    aria-controls="text-size-dialog">Text size</button>
+            <button type="button" id="open-theme" role="menuitem" aria-haspopup="dialog"
+                    aria-controls="theme-dialog">Theme</button>
+            <button type="button" id="open-details" role="menuitem" aria-haspopup="dialog"
+                    aria-controls="details-dialog">Connection details</button>
+          </div>
+        </div>
+      </header>
+      <section class="history" id="history" aria-label="Conversation" tabindex="0">
+        <div id="events" class="events">
+          <p class="empty">Select a session to view its conversation.</p>
+        </div>
+        <p id="session-status" class="status-row" data-state="connecting">
+          <span id="working-dots" class="working-dots" aria-hidden="true" hidden>
+            <span></span><span></span><span></span>
+          </span>
+          <span id="session-status-text" role="status">Connecting…</span>
+          <span id="working-steps" class="working-detail" hidden></span>
+          <span id="working-time" class="working-detail" hidden></span>
+        </p>
+      </section>
+      <div class="conversation-footer">
+        <section id="turn-controls" class="turn-controls" aria-label="Turn controls" hidden>
+          <div id="queue" class="queue" hidden>
+            <p id="queue-count" role="status"></p>
+            <ol id="queue-items"></ol>
+          </div>
+          <button type="button" id="run-queue" class="secondary" hidden>Run queued</button>
+        </section>
+        <section id="approvals" class="approvals" aria-label="Pending approvals" hidden></section>
+        <p id="activity-status" class="activity-status" role="status" hidden></p>
+        <p id="notice" class="notice" role="status" hidden></p>
+        <details id="draft-recovery" class="draft-recovery" hidden>
+          <summary>Earlier drafts with unconfirmed delivery</summary>
+          <p>Check the conversation before you resend these messages.</p>
+          <ol id="recovered-drafts"></ol>
+          <button type="button" id="clear-recovered-drafts" class="secondary">Clear earlier drafts</button>
+        </details>
+        <form id="composer" class="composer" aria-label="Send a message">
+          <label class="visually-hidden" for="message">Message</label>
+          <textarea id="message" name="message" rows="1" placeholder="Message" autocorrect="on" autocapitalize="sentences" spellcheck="true" disabled></textarea>
+          <div class="composer-actions">
+            <button type="button" id="send-now" class="secondary" hidden disabled>Send now</button>
+            <button type="button" id="stop-turn" class="icon-button stop-turn" title="Stop current reply" hidden><span class="stop-symbol" aria-hidden="true"></span></button>
+            <button type="submit" id="send" class="icon-button send-button" title="Select a session." aria-label="Select a session." aria-disabled="true"><span class="send-arrow" aria-hidden="true"></span></button>
+          </div>
+        </form>
+        <ul id="composer-context" class="composer-context" aria-label="Session details" hidden></ul>
+      </div>
+    </main>
+  </div>
+  <dialog id="queue-editor" class="queue-editor" aria-labelledby="queue-editor-title">
+    <form id="queue-edit-form">
+      <h2 id="queue-editor-title">Edit queued message</h2>
+      <label class="visually-hidden" for="queue-edit-text">Message</label>
+      <textarea id="queue-edit-text" rows="4" autocorrect="on" autocapitalize="sentences" spellcheck="true" required autofocus></textarea>
+      <p id="queue-edit-notice" class="notice error" role="alert"></p>
+      <div class="queue-actions">
+        <button type="submit" id="queue-edit-save">Save</button>
+        <button type="button" id="queue-edit-cancel" class="secondary">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="session-drawer" aria-labelledby="drawer-title">
+    <div class="drawer-header">
+      <h2 id="drawer-title">Chats</h2>
+      <form method="dialog"><button type="submit" class="secondary" autofocus>Close</button></form>
+    </div>
+    <nav aria-label="Mobile sessions" id="mobile-session-list"></nav>
+  </dialog>
+  <dialog id="details-dialog" class="text-size-dialog" aria-labelledby="details-title">
+    <h2 id="details-title">Connection details</h2>
+    <dl id="connection-details" class="connection-details"></dl>
+    <form method="dialog"><button type="submit" class="secondary" autofocus>Done</button></form>
+  </dialog>
+  <dialog id="add-agent-dialog" class="text-size-dialog add-agent-dialog" aria-labelledby="add-agent-title">
+    <h2 id="add-agent-title">Add an agent</h2>
+    <p>Parlor Room shows agent sessions that already run on the host. It never starts one.</p>
+    <ol>
+      <li>On the host, start the agent session as usual.</li>
+      <li>As the session owner, register it with Parlor Room. The README section "Add an agent" gives the steps.</li>
+      <li>Reload this page. The agent appears read-only until its owner turns on input.</li>
+    </ol>
+    <form method="dialog"><button type="submit" class="secondary" autofocus>Done</button></form>
+  </dialog>
+  <dialog id="text-size-dialog" class="text-size-dialog" aria-labelledby="text-size-title">
+    <h2 id="text-size-title">Text size</h2>
+    <select id="text-size" aria-labelledby="text-size-title" autofocus>
+      <option value="small">Small</option>
+      <option value="standard" selected>Standard</option>
+      <option value="large">Large</option>
+      <option value="extra-large">Extra large</option>
+    </select>
+    <form method="dialog"><button type="submit" class="secondary">Done</button></form>
+  </dialog>
+  <dialog id="theme-dialog" class="text-size-dialog" aria-labelledby="theme-title" aria-describedby="theme-note">
+    <h2 id="theme-title">Theme</h2>
+    <p id="theme-note" class="dialog-note">This device only. System follows the device setting.</p>
+    <select id="theme" aria-labelledby="theme-title" autofocus>
+      <option value="system" selected>System</option>
+      <option value="light">Light</option>
+      <option value="dark">Dark</option>
+    </select>
+    <form method="dialog"><button type="submit" class="secondary">Done</button></form>
+  </dialog>
+</body>
+</html>

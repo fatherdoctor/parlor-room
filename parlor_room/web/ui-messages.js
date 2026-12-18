@@ -1,0 +1,227 @@
+// The conversation: the transcript, the working row under it, approval cards, and the reply and code actions.
+import { eventRows, isToolStep } from "./transcript-view.js";
+import { renderFooter, setNotice } from "./ui-composer.js";
+import { accessRequired, active, renderSessions, sessionStatus, states } from "./ui-sessions.js";
+import { approvals, conversationHistory, element, events, request, textElement } from "./ui-dom.js";
+
+let workingClock = null;
+let workingSince = null;
+
+function elapsedLabel(seconds) {
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60) % 60;
+  const remainder = String(seconds % 60).padStart(2, "0");
+  if (seconds < 3600) return `${minutes}m ${remainder}s`;
+  return `${Math.floor(seconds / 3600)}h ${String(minutes).padStart(2, "0")}m ${remainder}s`;
+}
+
+function showWorkingTime(startedAt) {
+  if (workingSince === startedAt) return;
+  workingSince = startedAt;
+  clearInterval(workingClock);
+  workingClock = null;
+  const timer = element("working-time");
+  timer.hidden = startedAt === null;
+  if (timer.hidden) return;
+  const tick = () => {
+    const seconds = Math.max(0, Math.floor(Date.now() / 1000) - startedAt);
+    const text = `· ${elapsedLabel(seconds)}`;
+    if (timer.textContent !== text) timer.textContent = text;
+  };
+  tick();
+  workingClock = setInterval(tick, 1000);
+}
+
+// Counts the tool steps since the last user message. Only the count is shown, so the
+// working row never repeats command text or output.
+function turnSteps(items) {
+  let count = 0;
+  for (let index = items.length - 1; index >= 0 && items[index].role !== "user"; index--) {
+    if (isToolStep(items[index])) count++;
+  }
+  return count;
+}
+
+export function renderSessionStatus(state, label) {
+  const [kind, text] = sessionStatus(state, label);
+  setSessionStatus(kind, text, state.turnStartedAt, kind === "working" ? turnSteps(state.events ?? []) : 0,
+    kind === "working" ? `${label} is working` : text);
+}
+
+// The header dot carries the state at a glance. The row under the last message says it in
+// words, and shows only while the agent works or the connection is not live.
+export function setSessionStatus(kind, text, startedAt = null, steps = 0, title = text) {
+  const row = element("session-status");
+  const statusText = element("session-status-text");
+  const dot = element("status-dot");
+  if (statusText.textContent !== text) statusText.textContent = text;
+  if (row.dataset.state !== kind) row.dataset.state = kind;
+  row.hidden = !["working", "approval", "offline", "connecting"].includes(kind);
+  if (dot.dataset.state !== kind) dot.dataset.state = kind;
+  if (dot.title !== title) dot.title = title;
+  element("working-dots").hidden = kind !== "working";
+  const stepText = steps === 1 ? "· 1 step" : `· ${steps} steps`;
+  const stepLabel = element("working-steps");
+  stepLabel.hidden = steps === 0;
+  if (steps && stepLabel.textContent !== stepText) stepLabel.textContent = stepText;
+  showWorkingTime(kind === "working" && Number.isSafeInteger(startedAt) && startedAt > 0 ? startedAt : null);
+}
+
+export function renderEvents(state, resetScroll = false) {
+  const openTools = new Set(Array.from(events.querySelectorAll("details[open]"), row => row.dataset.tool));
+  const nearBottom = conversationHistory.scrollHeight - conversationHistory.scrollTop - conversationHistory.clientHeight < 100;
+  const previousScroll = conversationHistory.scrollTop;
+  const rows = [...(state.older ?? []), ...state.events];
+  if (rows.length) {
+    events.replaceChildren(...eventRows(rows, openTools));
+  } else {
+    events.replaceChildren(textElement("p", "No conversation messages yet.", "empty"));
+  }
+  for (const pre of events.querySelectorAll(".message.assistant pre")) {
+    const bar = textElement("div", "", "code-bar");
+    const button = textElement("button", "Copy", "code-copy");
+    button.type = "button";
+    button.setAttribute("aria-label", "Copy code block");
+    bar.append(button);
+    pre.prepend(bar);
+  }
+  if (state.earlier) {
+    const button = textElement("button", "Load earlier");
+    button.type = "button";
+    button.disabled = Boolean(state.loadingEarlier);
+    button.addEventListener("click", () => loadEarlier(state));
+    events.prepend(button);
+  }
+  conversationHistory.scrollTop = resetScroll || nearBottom ? conversationHistory.scrollHeight : previousScroll;
+}
+
+async function loadEarlier(state) {
+  if (!active || state.loadingEarlier || !state.earlier) return;
+  const id = active.id;
+  const generation = state.generation;
+  const before = state.earlier;
+  state.loadingEarlier = true;
+  renderEvents(state);
+  try {
+    const params = new URLSearchParams({ session: id, generation, before });
+    const page = await request(`/api/history?${params}`);
+    if (state.generation !== generation || state.earlier !== before) return;
+    const known = new Set([...(state.older ?? []), ...state.events].map(item => item.id));
+    state.older = [...page.events.filter(item => !known.has(item.id)), ...(state.older ?? [])];
+    state.earlier = page.earlier;
+    if (active?.id === id) {
+      const height = conversationHistory.scrollHeight;
+      const top = conversationHistory.scrollTop;
+      renderEvents(state);
+      conversationHistory.scrollTop = top + conversationHistory.scrollHeight - height;
+    }
+  } catch {
+    if (active?.id === id) setNotice("Could not load earlier messages. Try again.", true);
+  } finally {
+    state.loadingEarlier = false;
+    if (active?.id === id) renderEvents(state);
+  }
+}
+
+function makeApprovalCard(sessionId, item) {
+  const card = document.createElement("article");
+  card.className = "approval";
+  card.dataset.id = String(item.id);
+  const actions = document.createElement("div");
+  actions.className = "approval-actions";
+  for (const [label, decision] of [["Approve", "accept"], ["Deny", "decline"]]) {
+    const button = textElement("button", label, decision === "decline" ? "secondary" : "");
+    button.type = "button";
+    button.dataset.decision = decision;
+    button.addEventListener("click", () => decide(sessionId, card.dataset.id, decision));
+    actions.append(button);
+  }
+  card.append(textElement("strong", "Permission required"), textElement("p", item.summary, "copy"), actions);
+  return card;
+}
+
+export function renderApprovals(session, state) {
+  const pending = session.approvals ? state.pending : [];
+  const current = new Map(Array.from(approvals.children, card => [card.dataset.id, card]));
+  for (const item of pending) {
+    const id = String(item.id);
+    let card = current.get(id);
+    if (!card) {
+      card = makeApprovalCard(session.id, item);
+      approvals.append(card);
+    }
+    const summary = card.querySelector(".copy");
+    if (summary.textContent !== item.summary) summary.textContent = item.summary;
+    const choices = Array.isArray(item.decisions) ? item.decisions : ["accept", "decline"];
+    for (const button of card.querySelectorAll("button")) {
+      button.hidden = !choices.includes(button.dataset.decision);
+      button.disabled = state.connection !== "connected" || state.deciding.has(id);
+    }
+    current.delete(id);
+  }
+  for (const card of current.values()) card.remove();
+  approvals.hidden = pending.length === 0;
+}
+
+async function decide(sessionId, id, decision) {
+  const state = states.get(sessionId);
+  if (active?.id !== sessionId || state.connection !== "connected" || state.deciding.has(id)) return;
+  state.deciding.add(id);
+  renderFooter();
+  try {
+    await request("/api/decision", { session: sessionId, id, decision });
+    state.feedback = { text: "Decision sent.", error: false };
+  } catch (error) {
+    if (error.status === 401) return accessRequired();
+    if ([404, 409, 410].includes(error.status)) {
+      state.feedback = { text: "This approval is no longer pending.", error: false };
+    } else {
+      state.feedback = { text: "Decision could not be confirmed. Check the terminal.", error: true };
+    }
+  } finally {
+    state.deciding.delete(id);
+    state.resolved.add(id);
+    state.pending = state.pending.filter(item => String(item.id) !== id);
+    renderSessions();
+    if (active?.id === sessionId) renderFooter();
+  }
+}
+
+function copyReply(button, text, target = button.closest(".message").querySelector(".copy")) {
+  const done = () => {
+    button.dataset.done = "true";
+    setTimeout(() => delete button.dataset.done, 1500);
+  };
+  const selectInstead = () => {
+    // Select only the requested text when clipboard access is unavailable or refused.
+    const range = document.createRange();
+    range.selectNodeContents(target);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  };
+  if (!navigator.clipboard) return selectInstead();
+  navigator.clipboard.writeText(text).then(done, selectInstead);
+}
+
+function speakReply(button, text) {
+  const speaking = button.dataset.speaking === "true";
+  speechSynthesis.cancel();
+  for (const other of events.querySelectorAll(".reply-speak[data-speaking]")) delete other.dataset.speaking;
+  if (speaking) return;
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.addEventListener("end", () => delete button.dataset.speaking);
+  button.dataset.speaking = "true";
+  speechSynthesis.speak(utterance);
+}
+
+export function initReplyActions() {
+  document.documentElement.dataset.speech = String("speechSynthesis" in window);
+  events.addEventListener("click", event => {
+    const button = event.target.closest(".reply-actions button, .code-copy");
+    if (!button) return;
+    const code = button.closest("pre")?.querySelector("code");
+    const text = code ? code.textContent : button.closest(".message").dataset.rawText;
+    if (code || button.dataset.action === "copy") copyReply(button, text, code ?? undefined);
+    else speakReply(button, text);
+  });
+}

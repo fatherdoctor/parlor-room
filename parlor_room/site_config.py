@@ -1,0 +1,127 @@
+"""The site settings model: schema version, site defaults, session identifiers and the upgrade path.
+
+Every way a configuration enters Parlor Room (serve, the enrollment commands, and later first setup and the
+settings editor) passes through `load_site_config`, so one set of rules validates them all.
+"""
+
+import copy
+from dataclasses import dataclass
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+
+SCHEMA_VERSION = 1
+TEXT_SIZES = ("small", "standard", "large", "extra-large")
+DENSITIES = ("comfortable", "compact")
+THEMES = ("system", "light", "dark")
+DISPLAY_CHOICES = {"text_size": TEXT_SIZES, "density": DENSITIES, "theme": THEMES}
+DEFAULT_SITE = {"name": "Parlor Room", "time_zone": "UTC",
+                "display": {"text_size": "standard", "density": "comfortable", "theme": "system"}}
+MAX_NAME = 60
+MAX_SESSION_ID = 64
+
+
+@dataclass(frozen=True)
+class DisplayDefaults:
+    text_size: str
+    density: str
+    theme: str
+
+
+@dataclass(frozen=True)
+class SiteDefaults:
+    name: str
+    time_zone: str
+    display: DisplayDefaults
+
+    def description(self):
+        """The defaults a signed-in browser needs; a device preference overrides each display value."""
+        return {"name": self.name, "timeZone": self.time_zone,
+                "display": {"textSize": self.display.text_size, "density": self.display.density,
+                            "theme": self.display.theme}}
+
+
+def upgrade(config):
+    """Return a current-schema copy of a configuration, leaving the caller's copy untouched.
+
+    This is the one place that knows older layouts. Version 0 is every file written before the schema stamp:
+    it gains the stamp and the default site block, and keeps its sessions, labels and grants exactly as they
+    were. A version newer than this build refuses, so a rollback never runs on settings it cannot read.
+    """
+    if not isinstance(config, dict):
+        raise ValueError("The configuration must be a JSON object")
+    version = config.get("schema", 0)
+    if type(version) is not int or version < 0:
+        raise ValueError("The configuration schema must be a whole number")
+    if version > SCHEMA_VERSION:
+        raise ValueError("The configuration is from a newer Parlor Room; update before you serve it")
+    upgraded = copy.deepcopy(config)
+    if version == 0:
+        if "site" in upgraded:
+            raise ValueError("A configuration with a site block needs a schema number")
+        upgraded["site"] = copy.deepcopy(DEFAULT_SITE)
+    upgraded["schema"] = SCHEMA_VERSION
+    return upgraded
+
+
+def parse_site(raw):
+    if not isinstance(raw, dict) or set(raw) - {"name", "time_zone", "display"}:
+        raise ValueError("The site block holds only name, time_zone and display")
+    name = raw.get("name", DEFAULT_SITE["name"])
+    if not isinstance(name, str) or not 0 < len(name) <= MAX_NAME or name != name.strip() or not name.isprintable():
+        raise ValueError(f"The site name is 1 to {MAX_NAME} printable characters")
+    time_zone = raw.get("time_zone", DEFAULT_SITE["time_zone"])
+    if not valid_time_zone(time_zone):
+        raise ValueError("The site time zone must be an IANA name such as America/Chicago")
+    return SiteDefaults(name, time_zone, parse_display(raw.get("display", {})))
+
+
+def parse_display(raw):
+    if not isinstance(raw, dict) or set(raw) - set(DISPLAY_CHOICES):
+        raise ValueError("The display defaults hold only text_size, density and theme")
+    values = {}
+    for field, choices in DISPLAY_CHOICES.items():
+        value = raw.get(field, DEFAULT_SITE["display"][field])
+        if value not in choices:
+            raise ValueError(f"The display {field} must be one of: {', '.join(choices)}")
+        values[field] = value
+    return DisplayDefaults(**values)
+
+
+def valid_time_zone(name):
+    # UTC needs no time zone data, so a host without tzdata still loads the default site.
+    if name == "UTC":
+        return True
+    if not isinstance(name, str) or not 0 < len(name) <= 64 or not name.isprintable():
+        return False
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return False
+    return True
+
+
+def session_id(value):
+    """Check a stable session ID. Links, drafts, history, receipts and queues all key on it, so it is never
+    rewritten: an ID that fails here must be fixed by the owner, not renamed by an upgrade."""
+    if (not isinstance(value, str) or not 0 < len(value) <= MAX_SESSION_ID or value != value.strip()
+            or not value.isprintable()):
+        raise ValueError(f"A session ID is 1 to {MAX_SESSION_ID} printable characters with no outer spaces")
+    return value
+
+
+def load_site_config(config):
+    """Upgrade a configuration and validate its site block and session IDs; return both."""
+    upgraded = upgrade(config)
+    site = parse_site(upgraded.get("site", {}))
+    sessions = upgraded.get("sessions")
+    if not isinstance(sessions, list):
+        raise ValueError("Configure sessions as a list")
+    seen = set()
+    for row in sessions:
+        if not isinstance(row, dict):
+            raise ValueError("Each session must be a JSON object")
+        identifier = session_id(row.get("id"))
+        if identifier in seen:
+            raise ValueError("Repeated session ID")
+        seen.add(identifier)
+    return upgraded, site

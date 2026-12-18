@@ -1,0 +1,173 @@
+// The event stream of the selected session: connect, heartbeat and stall, rotation, reconnect, and page suspend.
+import { reconcileSubmission, renderFooter } from "./ui-composer.js";
+import { renderEvents } from "./ui-messages.js";
+import { accessRequired, active, refreshSessionSummaries, renderSessions, states } from "./ui-sessions.js";
+import { message, queueEditText, request } from "./ui-dom.js";
+
+export let source = null;
+
+// The one place that drops the stream: other modules read `source` but cannot assign it.
+export function closeStream() {
+  source?.close();
+  source = null;
+}
+
+function suspendConnection() {
+  if (!active || !source) return;
+  source.close();
+  source = null;
+  const state = states.get(active.id);
+  state.connection = "disconnected";
+  state.pending = [];
+  renderSessions();
+  renderFooter();
+}
+
+function suspendPage() {
+  const focused = document.activeElement;
+  if (window.matchMedia("(pointer: coarse)").matches && (focused === message || focused === queueEditText)) {
+    focused.blur();
+  }
+  suspendConnection();
+}
+
+function resumeConnection() {
+  if (active && !source && !document.hidden) connectSession();
+}
+
+export function connectSession() {
+  source?.close();
+  const { id } = active;
+  const state = states.get(id);
+  state.connection = "connecting";
+  state.pending = [];
+  renderSessions();
+  renderFooter();
+
+  const stream = new EventSource(`/api/events?session=${encodeURIComponent(id)}`);
+  source = stream;
+  let rotationTimer = null;
+  let heartbeatTimer = null;
+  let checkingAccess = false;
+  function heard() {
+    clearTimeout(heartbeatTimer);
+    heartbeatTimer = setTimeout(() => {
+      if (source !== stream || state.connection !== "connected") return;
+      state.connection = "stalled";
+      renderSessions();
+      renderFooter();
+    }, 8000);
+  }
+  async function disconnect() {
+    if (source !== stream) return;
+    clearTimeout(heartbeatTimer);
+    state.connection = "disconnected";
+    state.pending = [];
+    renderSessions();
+    renderFooter();
+    if (checkingAccess) return;
+    checkingAccess = true;
+    try {
+      await request("/api/sessions");
+    } catch (error) {
+      if (error.status === 401 && source === stream) {
+        accessRequired(undefined, [...state.recoveredDrafts, state.draft].filter(Boolean));
+      }
+    } finally {
+      checkingAccess = false;
+    }
+    if (source === stream && stream.readyState === EventSource.CLOSED) {
+      setTimeout(() => {
+        if (source === stream && !document.hidden) connectSession();
+      }, 2000);
+    }
+  }
+  stream.addEventListener("rotate", () => {
+    if (source !== stream || state.connection !== "connected") return;
+    clearTimeout(rotationTimer);
+    rotationTimer = setTimeout(() => {
+      rotationTimer = null;
+      void disconnect();
+    }, 3000);
+  });
+  stream.addEventListener("heartbeat", () => {
+    if (source !== stream) return;
+    heard();
+    if (state.connection === "stalled") {
+      state.connection = "connected";
+      renderSessions();
+      renderFooter();
+    }
+  });
+  stream.addEventListener("snapshot", event => {
+    if (source !== stream) return;
+    let snapshot;
+    try {
+      snapshot = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    if (!snapshot || typeof snapshot !== "object") return;
+    heard();
+    clearTimeout(rotationTimer);
+    rotationTimer = null;
+    state.connection = "connected";
+    state.status = typeof snapshot.status === "string" ? snapshot.status : "";
+    const previousGeneration = state.generation;
+    state.generation = typeof snapshot.generation === "string" ? snapshot.generation : null;
+    state.canSend = (snapshot.send === true || snapshot.hold === true) && state.generation !== null;
+    if (state.canSend) state.lastGeneration = state.generation;
+    state.delivery = snapshot.delivery;
+    state.controls = snapshot.controls && typeof snapshot.controls === "object" ? snapshot.controls : null;
+    state.turnStartedAt = snapshot.turn_started_at;
+    state.lastActivity = snapshot.last_activity;
+    state.context = snapshot.context;
+    // Text typed before the page ever knew a conversation belongs to the first one it learns.
+    if (state.draft && state.draftGeneration === null) state.draftGeneration = state.generation;
+    if (state.draft && state.generation && state.draftGeneration !== state.generation) {
+      state.feedback = { text: "This draft belongs to an earlier connection. Clear it or copy it to the terminal.", error: true };
+    }
+    const nextEvents = Array.isArray(snapshot.events) ? snapshot.events.filter(item => item && typeof item === "object") : [];
+    reconcileSubmission(state, nextEvents);
+    const serialized = JSON.stringify(nextEvents);
+    const previousCursor = state.earlier;
+    if (previousGeneration !== state.generation) state.older = undefined;
+    if (state.older === undefined) state.earlier = snapshot.earlier ?? null;
+    if (state.serialized !== serialized || previousCursor !== state.earlier || previousGeneration !== state.generation) {
+      if (state.older && previousGeneration === state.generation) {
+        const live = new Set(nextEvents.map(item => item.id));
+        state.older = [...state.older, ...state.events].filter(item => !live.has(item.id)
+          && item.timestamp >= Date.now() / 1000 - 7 * 86400);
+      }
+      state.events = nextEvents;
+      state.serialized = serialized;
+      renderEvents(state);
+    }
+    const pending = Array.isArray(snapshot.pending) ? snapshot.pending.filter(item =>
+      item && (typeof item.id === "string" || Number.isSafeInteger(item.id)) && typeof item.summary === "string") : [];
+    const pendingIds = new Set(pending.map(item => String(item.id)));
+    for (const id of state.resolved) {
+      if (!pendingIds.has(id)) state.resolved.delete(id);
+    }
+    state.pending = pending.filter(item => !state.resolved.has(String(item.id)));
+    renderSessions();
+    renderFooter();
+  });
+  stream.addEventListener("error", () => {
+    if (rotationTimer === null) void disconnect();
+  });
+}
+
+export function initConnection() {
+  window.addEventListener("pagehide", suspendPage);
+  window.addEventListener("pageshow", resumeConnection);
+  window.addEventListener("offline", suspendConnection);
+  window.addEventListener("online", resumeConnection);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) suspendPage();
+    else {
+      resumeConnection();
+      void refreshSessionSummaries();
+    }
+  });
+}

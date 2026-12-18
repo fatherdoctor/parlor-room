@@ -1,0 +1,437 @@
+"""Check thread isolation and approval correlation without a live agent."""
+
+import base64
+import hashlib
+import json
+import os
+import socket
+import tempfile
+import threading
+import time
+import unittest
+from collections import deque
+from pathlib import Path
+from unittest.mock import patch
+
+from parlor_room.codex_adapter import CodexAdapter, UnixWebSocket, WEBSOCKET_GUID
+
+
+THREAD = "known-thread"
+
+
+class ScriptedWebSocket:
+    def __init__(self, _path):
+        self.responses = deque()
+        self.writes = []
+        self.next_read_events = []
+        self.status = "active"
+        self.return_thread = THREAD
+        self.history = []
+        self.turns = []
+        self.queue = []
+        self.closed = False
+
+    def send(self, message):
+        self.writes.append(message)
+        method = message.get("method")
+        if method == "thread/read":
+            self.responses.extend(self.next_read_events)
+            self.next_read_events.clear()
+            response = {"thread": {"id": self.return_thread, "status": {"type": self.status}}}
+        elif method in {"thread/items/list", "thread/turns/list"}:
+            source = self.history if method == "thread/items/list" else self.turns
+            start = int(message["params"].get("cursor", 0))
+            end = start + message["params"]["limit"]
+            response = {"data": source[start:end], "nextCursor": str(end) if end < len(source) else None}
+        elif method == "thread/queue/list":
+            response = {"data": self.queue, "nextCursor": None}
+        elif method == "thread/queue/update":
+            item = next(row for row in self.queue if row["id"] == message["params"]["queuedSubmissionId"])
+            item["input"] = message["params"]["input"]
+            response = {"queuedSubmission": item}
+        elif method == "thread/queue/delete":
+            count = len(self.queue)
+            self.queue = [row for row in self.queue if row["id"] != message["params"]["queuedSubmissionId"]]
+            response = {"deleted": len(self.queue) != count}
+        elif method == "turn/steer":
+            response = {"turnId": message["params"]["expectedTurnId"]}
+        elif method in {"initialize", "thread/queue/add", "turn/interrupt", "thread/queue/start"}:
+            response = {}
+        elif method in ("initialized", None):
+            return
+        else:
+            raise AssertionError(f"Unexpected app-server call: {method}")
+        self.responses.append({"id": message["id"], "result": response})
+
+    def receive(self, _deadline):
+        if not self.responses:
+            raise OSError("no response")
+        return self.responses.popleft()
+
+    def close(self):
+        self.closed = True
+
+
+def approval_event(thread_id=THREAD, **options):
+    return {
+        "id": "provider-approval", "method": "item/commandExecution/requestApproval",
+        "params": {"threadId": thread_id, "itemId": "command-1", "turnId": "turn-1",
+                   "command": "true", "cwd": "/test", **options},
+    }
+
+
+def started(turn_id="turn-1"):
+    return {"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": turn_id}}}
+
+
+class CodexAdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.socket = ScriptedWebSocket("/unused")
+        self.replace = patch("parlor_room.codex_adapter.UnixWebSocket", return_value=self.socket)
+        self.replace.start()
+        self.addCleanup(self.replace.stop)
+        self.adapter = CodexAdapter("/unused", THREAD, allow_send=True, allow_approvals=True)
+        self.addCleanup(self.adapter.close)
+
+    def methods(self):
+        return [message.get("method") for message in self.socket.writes]
+
+    def test_history_pages_to_two_hours_or_the_existing_floor(self):
+        now = int(time.time())
+        for interval, expected in [(60, 121), (600, 80)]:
+            self.adapter.close()
+            self.socket.turns = [{"id": str(i), "startedAt": now - i * interval} for i in range(200)]
+            self.socket.history = [{"turnId": str(i), "item": {"id": str(i), "type": "agentMessage",
+                                    "text": "reply"}} for i in range(200)]
+            with patch("parlor_room.codex_adapter.time.time", return_value=now):
+                events = self.adapter.snapshot()["events"]
+            self.assertEqual([e["id"] for e in events], list(map(str, reversed(range(expected)))))
+
+    def test_reconnect_replaces_history_and_generation(self):
+        self.socket.history = [{"item": {"id": "old", "type": "agentMessage", "text": "old"}}]
+        first = self.adapter.snapshot()
+        self.socket.return_thread = "different"
+        self.assertEqual(self.adapter.snapshot()["events"], [])
+        self.socket.return_thread = THREAD
+        self.socket.history = [{"item": {"id": "new", "type": "agentMessage", "text": "new"}}]
+        current = self.adapter.snapshot()
+        self.assertNotEqual(first["generation"], current["generation"])
+        self.assertEqual([row["id"] for row in current["events"]], ["new"])
+
+    def test_history_and_stream_are_ordered_and_bound_to_thread(self):
+        self.socket.history = [
+            {"item": {"id": "tool", "type": "commandExecution", "command": "true", "status": "failed"}},
+            {"item": {"id": "user", "type": "userMessage", "content": [{"type": "text", "text": "hello"}]}},
+        ]
+        self.socket.next_read_events = [
+            {"method": "item/agentMessage/delta",
+             "params": {"threadId": "other", "itemId": "bad", "delta": "foreign"}},
+            {"method": "item/agentMessage/delta",
+             "params": {"threadId": THREAD, "itemId": "live", "delta": "hello back"}},
+        ]
+        view = self.adapter.snapshot()
+        self.assertEqual([item["id"] for item in view["events"]], ["user", "tool", "live"])
+        self.assertEqual(view["events"][1]["kind"], "notice")
+        self.assertEqual(view["events"][2]["text"], "hello back")
+        self.assertEqual(self.methods(), [
+            "initialize", "initialized", "thread/read", "thread/items/list", "thread/turns/list",
+        ])
+        self.socket.history.insert(0, {"item": {"id": "live", "type": "agentMessage", "text": "hello"}})
+        self.assertEqual(self.adapter.snapshot()["events"][-1]["text"], "hello back")
+
+    def test_snapshot_reads_start_time_for_only_the_active_turn(self):
+        self.socket.turns = [{"id": "first", "status": "inProgress", "startedAt": 1700000000}]
+        self.assertEqual(self.adapter.snapshot()["turn_started_at"], 1700000000)
+        self.socket.turns = [{"id": "second", "status": "inProgress", "startedAt": 1700000045}]
+        self.assertEqual(self.adapter.snapshot()["turn_started_at"], 1700000045)
+        self.socket.turns[0]["startedAt"] = None
+        self.assertNotIn("turn_started_at", self.adapter.snapshot())
+        self.socket.status = "idle"
+        self.socket.turns[0].update(status="completed", startedAt=1700000045)
+        self.assertNotIn("turn_started_at", self.adapter.snapshot())
+
+    def test_history_rows_use_native_turn_start_without_refetching_known_times(self):
+        self.socket.status = "idle"
+        self.socket.turns = [{"id": "finished", "status": "completed", "startedAt": 1700000000}]
+        self.socket.history = [
+            {"turnId": "finished", "item": {"id": "reply", "type": "agentMessage", "text": "Done"}},
+            {"turnId": "missing", "item": {"id": "other", "type": "agentMessage", "text": "Older"}},
+        ]
+        snapshot = self.adapter.snapshot()
+        self.assertEqual(snapshot["events"][-1]["timestamp"], 1700000000)
+        self.assertEqual(snapshot["events"][-1]["time_source"], "turn_start")
+        self.assertNotIn("timestamp", snapshot["events"][0])
+        self.assertEqual(self.adapter.snapshot(), snapshot)
+        self.assertEqual(self.methods().count("thread/turns/list"), 1)
+
+    def test_live_tool_steps_keep_their_own_receive_time_across_snapshots_and_reconnects(self):
+        self.socket.turns = [{"id": "turn-1", "status": "inProgress", "startedAt": 1700000000}]
+        for minute, item_id in enumerate(["a", "b", "c"], start=1):
+            self.socket.next_read_events = [{"method": "item/started", "params": {
+                "threadId": THREAD, "turnId": "turn-1",
+                "item": {"id": item_id, "type": "commandExecution", "status": "inProgress"}}}]
+            with patch("parlor_room.codex_adapter.time.time", return_value=1700000000 + 60 * minute):
+                events = self.adapter.snapshot()["events"]
+        expected = {"a": 1700000060, "b": 1700000120, "c": 1700000180}
+        self.assertEqual({row["id"]: (row["timestamp"], row["time_source"]) for row in events},
+                         {key: (stamp, "received") for key, stamp in expected.items()})
+        self.socket.history = [{"turnId": "turn-1", "item": {"id": key, "type": "commandExecution",
+                                                              "status": "completed"}} for key in expected]
+        self.socket.return_thread = "different"
+        self.adapter.snapshot()
+        self.socket.return_thread = THREAD
+        with patch("parlor_room.codex_adapter.time.time", return_value=1700000900):
+            events = self.adapter.snapshot()["events"]
+        self.assertEqual({row["id"]: (row["timestamp"], row["time_source"]) for row in events},
+                         {key: (stamp, "received") for key, stamp in expected.items()})
+
+    def test_send_uses_only_native_queue_and_keeps_text(self):
+        generation = self.adapter.snapshot()["generation"]
+        self.adapter.send(" first line\nsecond line ", generation)
+        request = self.socket.writes[-1]
+        self.assertEqual(request["method"], "thread/queue/add")
+        self.assertEqual(request["params"]["threadId"], THREAD)
+        self.assertEqual(request["params"]["input"][0]["text"], " first line\nsecond line ")
+        self.assertEqual(set(request["params"]), {"threadId", "input", "clientUserMessageId"})
+        self.socket.status = "notLoaded"
+        with self.assertRaises(RuntimeError):
+            self.adapter.send("must not resume", generation)
+        self.assertEqual(self.methods().count("thread/queue/add"), 1)
+
+    def test_stop_is_bound_to_the_displayed_turn(self):
+        self.adapter.allow_controls = True
+        self.socket.turns = [{"id": "first", "status": "inProgress"}]
+        snapshot = self.adapter.snapshot()
+        token = snapshot["controls"]["stop"]
+        self.socket.turns = [{"id": "next", "status": "inProgress"}]
+        with self.assertRaisesRegex(ValueError, "no longer current"):
+            self.adapter.control("stop", token, snapshot["generation"])
+        self.assertNotIn("turn/interrupt", self.methods())
+        latest = self.adapter.snapshot()
+        self.assertNotEqual(latest["controls"]["stop"], token)
+        self.adapter.control("stop", latest["controls"]["stop"], latest["generation"])
+        self.assertEqual(self.socket.writes[-1]["params"], {"threadId": THREAD, "turnId": "next"})
+        with self.assertRaises(ValueError):
+            self.adapter.control("stop", latest["controls"]["stop"], latest["generation"])
+        self.assertEqual(self.methods().count("turn/interrupt"), 1)
+
+    def test_steer_sends_the_draft_only_to_the_displayed_turn(self):
+        self.adapter.allow_controls = True
+        self.socket.turns = [{"id": "first", "status": "inProgress"}]
+        snapshot = self.adapter.snapshot()
+        self.socket.turns = [{"id": "next", "status": "inProgress"}]
+        with self.assertRaisesRegex(ValueError, "no longer current"):
+            self.adapter.control("steer", snapshot["controls"]["steer"], snapshot["generation"], "Draft")
+        self.assertNotIn("turn/steer", self.methods())
+        latest = self.adapter.snapshot()
+        token, generation = latest["controls"]["steer"], latest["generation"]
+        with self.assertRaises(ValueError):
+            self.adapter.control("steer", token, generation, "/command")
+        self.adapter.control("steer", token, generation, " Draft\nwith two lines ")
+        request = self.socket.writes[-1]
+        self.assertEqual(request["method"], "turn/steer")
+        self.assertEqual(request["params"], {
+            "threadId": THREAD, "expectedTurnId": "next",
+            "input": [{"type": "text", "text": " Draft\nwith two lines ", "text_elements": []}],
+        })
+        with self.assertRaises(ValueError):
+            self.adapter.control("steer", token, generation, "Duplicate")
+        self.assertEqual(self.methods().count("turn/steer"), 1)
+        self.assertNotIn("thread/queue/add", self.methods())
+        self.assertNotIn("turn/start", self.methods())
+
+    def test_run_is_bound_to_the_first_queued_message(self):
+        self.adapter.allow_controls = True
+        self.socket.status = "idle"
+        self.socket.queue = [
+            {"id": "first", "input": [{"type": "text", "text": "Message one"}]},
+            {"id": "second", "input": [{"type": "text", "text": "Message two"}]},
+        ]
+        snapshot = self.adapter.snapshot()
+        self.assertEqual(snapshot["controls"]["queued"], ["Message one", "Message two"])
+        self.assertIsNone(snapshot["controls"]["stop"])
+        self.socket.queue.reverse()
+        with self.assertRaises(ValueError):
+            self.adapter.control("run", snapshot["controls"]["run"], snapshot["generation"])
+        self.assertNotIn("thread/queue/start", self.methods())
+        latest = self.adapter.snapshot()
+        self.adapter.control("run", latest["controls"]["run"], latest["generation"])
+        self.assertEqual(self.socket.writes[-1]["params"], {"threadId": THREAD, "queuedSubmissionId": "second"})
+
+    def test_edit_and_delete_affect_only_the_current_version_of_a_queued_message(self):
+        self.adapter.allow_controls = True
+        self.socket.queue = [
+            {"id": "first", "input": [{"type": "text", "text": "One"}]},
+            {"id": "second", "input": [{"type": "text", "text": "Two"}]},
+        ]
+        snapshot = self.adapter.snapshot()
+        generation = snapshot["generation"]
+        first, second = snapshot["controls"]["entries"]
+        self.assertEqual((first["text"], second["text"]), ("One", "Two"))
+        self.socket.queue[0]["input"][0]["text"] = "Changed elsewhere"
+        with self.assertRaisesRegex(ValueError, "no longer current"):
+            self.adapter.control("edit", first["token"], generation, "New")
+        self.assertNotIn("thread/queue/update", self.methods())
+        latest = self.adapter.snapshot()["controls"]["entries"]
+        self.adapter.control("edit", latest[0]["token"], generation, "New\ntext")
+        self.assertEqual(self.socket.writes[-1]["params"]["queuedSubmissionId"], "first")
+        self.adapter.control("delete", latest[1]["token"], generation)
+        self.assertEqual(self.socket.writes[-1]["params"], {"threadId": THREAD, "queuedSubmissionId": "second"})
+        left = self.adapter.snapshot()["controls"]["entries"]
+        self.assertEqual([item["text"] for item in left], ["New\ntext"])
+        with self.assertRaises(ValueError):
+            self.adapter.control("delete", second["token"], generation)
+        self.assertEqual(self.methods().count("thread/queue/delete"), 1)
+
+    def test_attachment_stays_out_of_text_editing(self):
+        self.adapter.allow_controls = True
+        self.socket.queue = [{"id": "attachment", "input": [{"type": "image"}]}]
+        snapshot = self.adapter.snapshot()
+        item = snapshot["controls"]["entries"][0]
+        self.assertIsNone(item["text"])
+        with self.assertRaisesRegex(ValueError, "plain text"):
+            self.adapter.control("edit", item["token"], snapshot["generation"], "Replacement")
+        self.assertNotIn("thread/queue/update", self.methods())
+
+    def test_mismatched_server_thread_refuses_input_and_disconnects(self):
+        generation = self.adapter.snapshot()["generation"]
+        self.socket.return_thread = "other"
+        with self.assertRaises(RuntimeError):
+            self.adapter.send("message", generation)
+        self.assertTrue(self.socket.closed)
+        self.assertNotIn("thread/queue/add", self.methods())
+
+    def test_default_disables_all_mutations(self):
+        adapter = CodexAdapter("/unused", THREAD)
+        self.addCleanup(adapter.close)
+        with self.assertRaises(RuntimeError):
+            adapter.send("message", "irrelevant")
+        with self.assertRaises(RuntimeError):
+            adapter.decide("id", "accept")
+        self.assertEqual(self.socket.writes, [])
+
+    def test_approval_shows_controls_and_refuses_oversize_fields(self):
+        self.socket.next_read_events = [
+            started(), approval_event(command="probe\nDirectory: decoy \u202e text", cwd="/test\tpath"),
+        ]
+        summary = self.adapter.snapshot()["pending"][0]["summary"]
+        self.assertEqual(summary.splitlines(), [
+            "Command: probe[LF]Directory: decoy [U+202E] text", "Directory: /test[TAB]path",
+        ])
+        self.assertIsNone(self.adapter._approval_summary(
+            "item/commandExecution/requestApproval", {"command": "x" * 2049, "cwd": "/test"}))
+
+    def test_approval_requires_exact_thread_and_supported_preview(self):
+        self.socket.next_read_events = [
+            started(), approval_event("other"), approval_event(turnId="old-turn"),
+            approval_event(networkApprovalContext={"host": "other"}), approval_event(),
+        ]
+        pending = self.adapter.snapshot()["pending"]
+        self.assertEqual(len(pending), 1)
+        self.assertNotEqual(pending[0]["id"], "provider-approval")
+        self.assertEqual(pending[0]["summary"], "Command: true\nDirectory: /test")
+        with self.assertRaises(ValueError):
+            self.adapter.decide(pending[0]["id"], "acceptForSession")
+        self.adapter.decide(pending[0]["id"], "decline")
+        self.assertEqual(self.socket.writes[-1], {"id": "provider-approval", "result": {"decision": "decline"}})
+        with self.assertRaises(RuntimeError):
+            self.adapter.decide(pending[0]["id"], "accept")
+        self.socket.next_read_events = [approval_event()]
+        self.assertEqual(self.adapter.snapshot()["pending"], [])
+
+    def test_terminal_resolution_invalidates_browser_decision(self):
+        self.socket.next_read_events = [started(), approval_event()]
+        approval_id = self.adapter.snapshot()["pending"][0]["id"]
+        self.socket.next_read_events = [{
+            "method": "serverRequest/resolved",
+            "params": {"threadId": THREAD, "requestId": "provider-approval"},
+        }]
+        with self.assertRaises(RuntimeError):
+            self.adapter.decide(approval_id, "accept")
+        self.assertFalse(any("result" in message for message in self.socket.writes))
+
+    def test_file_approval_waits_for_complete_provider_preview(self):
+        file_approval = {
+            "id": "files-1", "method": "item/fileChange/requestApproval",
+            "params": {"threadId": THREAD, "itemId": "file-1", "turnId": "turn-1"},
+        }
+        self.socket.next_read_events = [started(), file_approval]
+        self.assertEqual(self.adapter.snapshot()["pending"], [])
+        self.socket.next_read_events = [{
+            "method": "item/started",
+            "params": {"threadId": THREAD, "turnId": "turn-1", "item": {"id": "file-1", "type": "fileChange", "changes": [
+                {"path": "/test/file", "diff": "+test", "kind": {"type": "add"}},
+            ]}},
+        }, file_approval]
+        pending = self.adapter.snapshot()["pending"]
+        self.assertIn('"diff": "+test"', pending[0]["summary"])
+
+    def test_stale_draft_and_old_turn_are_refused_after_refresh(self):
+        generation = self.adapter.snapshot()["generation"]
+        self.adapter.close()
+        self.socket.next_read_events = [started(), approval_event(), started("turn-2"), approval_event()]
+        view = self.adapter.snapshot()
+        self.assertNotEqual(view["generation"], generation)
+        self.assertEqual(view["pending"], [])
+        with self.assertRaises(RuntimeError):
+            self.adapter.send("stale", generation)
+        self.assertNotIn("thread/queue/add", self.methods())
+
+
+class UnixWebSocketTests(unittest.TestCase):
+    def test_wrong_local_owner_refuses_before_websocket_upgrade(self):
+        with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            path = str(Path(directory) / "provider.sock")
+            server.bind(path)
+            server.listen()
+            with self.assertRaisesRegex(ConnectionError, "different user"):
+                UnixWebSocket(path, owner_uid=os.geteuid() + 1)
+            peer, _ = server.accept()
+            with peer:
+                self.assertEqual(peer.recv(1), b"")
+
+    def test_upgrade_and_masked_client_message(self):
+        with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as listener:
+            path = str(Path(directory) / "ws")
+            listener.bind(path)
+            listener.listen()
+            messages = deque()
+            failures = deque()
+
+            def server():
+                try:
+                    with listener.accept()[0] as connection, connection.makefile("rb") as stream:
+                        connection.settimeout(4)
+                        key = b""
+                        while (line := stream.readline()) not in (b"\r\n", b""):
+                            if line.startswith(b"Sec-WebSocket-Key: "):
+                                key = line.split(b":", 1)[1].strip()
+                        accept = base64.b64encode(hashlib.sha1(key + WEBSOCKET_GUID).digest())
+                        connection.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                                           b"Connection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+                        op, length = stream.read(2)
+                        if op != 0x81 or not length & 0x80:
+                            raise AssertionError("invalid client frame")
+                        mask = stream.read(4)
+                        data = stream.read(length & 127)
+                        messages.append(json.loads(bytes(byte ^ mask[i % 4] for i, byte in enumerate(data))))
+                        first, last = b'{"result":', b'{}}'
+                        connection.sendall(bytes((0x01, len(first))) + first + bytes((0x80, len(last))) + last)
+                except BaseException as exc:
+                    failures.append(exc)
+
+            worker = threading.Thread(target=server, daemon=True)
+            worker.start()
+            websocket = UnixWebSocket(path)
+            try:
+                websocket.send({"method": "initialize"})
+                self.assertEqual(websocket.receive(time.monotonic() + 3), {"result": {}})
+            finally:
+                websocket.close()
+                worker.join(4)
+            self.assertFalse(failures)
+            self.assertEqual(list(messages), [{"method": "initialize"}])
+
+
+if __name__ == "__main__":
+    unittest.main()

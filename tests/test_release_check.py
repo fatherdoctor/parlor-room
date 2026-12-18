@@ -1,0 +1,206 @@
+"""Exercise release checks with small local repositories and real offline installs."""
+
+import json
+import fnmatch
+import tomllib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "release_check.sh"
+WHEELHOUSE = Path(os.environ.get("RELEASE_CHECK_WHEELHOUSE", "/usr/share/python-wheels"))
+
+
+class ReleaseCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory(prefix="release-test-")
+        self.addCleanup(self.folder.cleanup)
+        self.root = Path(self.folder.name)
+        self.repo = self.root / "repository with spaces"
+        self.repo.mkdir()
+        self.scratch = self.root / "scratch"
+        self.scratch.mkdir()
+        base_env = {key: value for key, value in os.environ.items() if key != "NODE_PATH"}
+        self.env = {**base_env, "TMPDIR": str(self.scratch),
+                    "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+                    "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid"}
+        self.git("init", "-q")
+        self.write_fixture()
+        self.head = self.commit()
+        self.git("tag", "-a", "v1-test", "-m", "Fixture release")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.repo), *args],
+                                       env=self.env, text=True, stderr=subprocess.STDOUT).strip()
+
+    def commit(self):
+        self.git("add", "parlor-room")
+        self.git("commit", "-qm", "Fixture")
+        return self.git("rev-parse", "HEAD")
+
+    def write(self, name, contents):
+        path = self.repo / "parlor-room" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents)
+
+    def write_fixture(self):
+        self.write("pyproject.toml", '''[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "release-fixture"
+version = "1.0"
+[project.scripts]
+parlor-room = "fixture_server:main"
+[tool.setuptools]
+py-modules = ["fixture_server"]
+packages = ["parlor_room"]
+''')
+        self.write("fixture_server.py", '''import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+def main():
+    assert sys.argv[1] == "serve"
+    config = json.loads(Path(sys.argv[2]).read_text())
+    assert config["sessions"] == []
+    assert config["marker"] == "example was used"
+    assert config["binds"] == ["127.0.0.1"]
+    assert Path(config["access_file"]).parent == Path.cwd()
+    assert "site-packages" in __file__
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"fixture page")
+        def log_message(self, *args): pass
+    HTTPServer((config["binds"][0], config["port"]), Handler).serve_forever()
+''')
+        self.write("parlor_room/__init__.py", "")
+        self.write("parlor_room/server.py", 'ASSETS = {"/": ("index.html", "text/html"), '
+                   '"/fixture.png": ("fixture.png", "image/png")}\n')
+        self.write("example.config.json", json.dumps({"marker": "example was used"}))
+        self.write("tests/test_snapshot.py", '''import unittest
+from pathlib import Path
+class SnapshotTest(unittest.TestCase):
+    def test_clean(self):
+        self.assertFalse(Path("untracked-marker").exists())
+        import os
+        self.assertFalse(Path(os.environ["TMPDIR"], "source").exists())
+''')
+        self.write("tests/test_snapshot.js", "require('node:assert/strict').equal(2 + 2, 4);\n")
+        # Mirror every browser spec in the real package, including future additions.
+        for spec in SCRIPT.parents[1].glob("tests/test_*.js"):
+            if "playwright" in spec.read_text():
+                self.write("tests/" + spec.name, "require('playwright');\n")
+        self.write("parlor_room/web/app.js", "export const fixture = true;\n")
+
+    def node_has_playwright(self, env):
+        return subprocess.run(
+            ["node", "-e", "require.resolve('playwright')"],
+            cwd=self.root, env=env, capture_output=True, timeout=10,
+        ).returncode == 0
+
+    def run_check(self, revision, env=None):
+        if not shutil.which("node") or not WHEELHOUSE.is_dir():
+            self.skipTest("Node and a local build wheelhouse are required")
+        result = subprocess.run(["bash", str(SCRIPT), str(self.repo), revision, str(WHEELHOUSE)],
+                                cwd=self.root, env=self.env if env is None else env,
+                                text=True, capture_output=True, timeout=90)
+        self.assertEqual(list(self.scratch.iterdir()), [], result.stdout + result.stderr)
+        return result
+
+    def test_tag_checks_clean_snapshot_and_installed_page(self):
+        self.write("untracked-marker", "caller data stays outside the clone")
+        self.write("tests/test_snapshot.py", "raise AssertionError('dirty caller must not run')\n")
+        result = self.run_check("v1-test")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"Verified commit: {self.head[:12]}", result.stdout)
+        self.assertIn("Verified tag: v1-test", result.stdout)
+        self.assertIn("Installed page: HTTP 200", result.stdout)
+        if self.node_has_playwright(self.env):
+            self.assertNotIn("Not run (browser required):", result.stdout)
+        else:
+            self.assertIn("Not run (browser required): tests/test_composer_pin.js", result.stdout)
+            self.assertIn("Not run (browser required): tests/test_theme_browser.js", result.stdout)
+            for spec in SCRIPT.parents[1].glob("tests/test_*.js"):
+                if "playwright" in spec.read_text():
+                    self.assertIn("Not run (browser required): tests/" + spec.name, result.stdout)
+        self.assertIn("Installed asset: /fixture.png HTTP 200", result.stdout)
+        self.assertTrue((self.repo / "parlor-room/untracked-marker").exists())
+
+    def test_browser_specs_run_when_playwright_is_available(self):
+        fake_modules = self.root / "fake-node-modules"
+        playwright_dir = fake_modules / "playwright"
+        playwright_dir.mkdir(parents=True)
+        (playwright_dir / "index.js").write_text("console.log('fixture-playwright-loaded');\n")
+        env = {**self.env, "NODE_PATH": str(fake_modules)}
+        result = self.run_check("v1-test", env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"Verified commit: {self.head[:12]}", result.stdout)
+        self.assertIn("fixture-playwright-loaded", result.stdout)
+        self.assertNotIn("Not run (browser required):", result.stdout)
+
+    def test_commit_without_tag_reports_none(self):
+        self.write("revision.txt", "second snapshot")
+        head = self.commit()
+        result = self.run_check(head[:12])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"Verified commit: {head[:12]}", result.stdout)
+        self.assertIn("Verified tag: none", result.stdout)
+
+    def test_branch_and_missing_tag_are_rejected(self):
+        for revision in (self.git("branch", "--show-current"), "missing-tag"):
+            with self.subTest(revision=revision):
+                result = self.run_check(revision)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Expected an existing tag", result.stderr)
+                self.assertNotIn("Verified commit:", result.stdout)
+
+    def assert_failure(self, name, contents, message):
+        self.write(name, contents)
+        result = self.run_check(self.commit()[:12])
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(message, result.stdout + result.stderr)
+        self.assertNotIn("Verified commit:", result.stdout)
+
+    def test_unit_failure_is_not_a_verified_release(self):
+        self.assert_failure("tests/test_snapshot.py", "raise AssertionError('unit failed')\n", "unit failed")
+
+    def test_js_failure_is_not_a_verified_release(self):
+        self.assert_failure("tests/test_snapshot.js", "throw Error('JS failed');\n", "JS failed")
+
+    def test_server_failure_is_not_a_verified_release(self):
+        self.assert_failure("fixture_server.py", "def main(): raise RuntimeError('server failed')\n",
+                            "server exited before the page check")
+
+    def test_missing_installed_asset_is_not_a_verified_release(self):
+        path = self.repo / "parlor-room/fixture_server.py"
+        text = path.read_text().replace("self.send_response(200)",
+                                        'self.send_response(404 if self.path == "/fixture.png" else 200)')
+        self.assert_failure("fixture_server.py", text, "Asset /fixture.png returned HTTP 404")
+
+    def test_package_data_covers_every_static_asset(self):
+        from parlor_room.server import ASSETS
+        config = tomllib.loads((SCRIPT.parents[1] / "pyproject.toml").read_text())
+        patterns = config["tool"]["setuptools"]["package-data"]["parlor_room"]
+        for name, _ in ASSETS.values():
+            with self.subTest(asset=name):
+                self.assertTrue(any(fnmatch.fnmatch("web/" + name, pattern) for pattern in patterns))
+
+    def test_missing_offline_dependency_fails_without_index(self):
+        empty = self.root / "empty-wheels"
+        empty.mkdir()
+        with mock.patch(__name__ + ".WHEELHOUSE", empty):
+            result = self.run_check("v1-test")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No matching distribution found", result.stderr)
+        self.assertNotIn("Verified commit:", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

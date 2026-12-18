@@ -1,0 +1,588 @@
+"""Bounded, read-only local transcripts and a narrow owner input client."""
+
+import json
+import os
+import secrets
+import socket
+import stat
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+from uuid import UUID
+
+from .local_socket import peer_uid
+from .snapshot import Snapshot
+from .messages import display_text, validate_message
+
+
+MAX_TAIL = 256 * 1024
+MAX_HISTORY_SCAN = 4 * MAX_TAIL
+MAX_EVENTS = 80
+MAX_TEXT = 6000
+RECEIPT_MARGIN = 5
+RECEIPT_IDLE_SAMPLE_GAP = 2.5
+RECEIPT_CLOCK_MARGIN = 2
+# An unconfirmed send keeps looking for its text this long. A message typed during a long tool step is
+# recorded only at the next step, so it can land well after the receipt window. The warning ends with
+# the watch: a later send, or the terminal, is the place to check after that.
+LATE_RECEIPT_SECONDS = 120
+
+
+def text(value):
+    return display_text(value, MAX_TEXT)
+
+
+CLAUDE_NON_OPERATOR_PREFIXES = (
+    "<system-reminder>", "<local-command-caveat>", "<local-command-stdout>",
+    "<local-command-stderr>", "<command-name>", "<command-message>", "<hook-output>",
+    "<hook-context>", "<task-notification>", "<synthetic>",
+)
+
+
+def claude_hidden(row):
+    return any(row.get(key) for key in ("isMeta", "isCompactSummary", "isSidechain"))
+
+
+def claude_notice_text(value):
+    if not isinstance(value, str):
+        return False
+    body = value.strip()
+    return body.startswith(("<bash-input>", "<bash-stdout>", "<bash-stderr>")) or body in (
+        "[Request interrupted by user]", "[Request interrupted by user for tool use]",
+    )
+
+
+def claude_operator_text(value):
+    return (isinstance(value, str) and not claude_notice_text(value)
+            and not value.lstrip().startswith(CLAUDE_NON_OPERATOR_PREFIXES))
+
+
+def claude_text_event(role, body):
+    if role == "user" and claude_notice_text(body):
+        return [("notice", "system", text(body))]
+    if role != "user" or claude_operator_text(body):
+        return [("message", role, text(body))]
+    return []
+
+
+def display(row):
+    if claude_hidden(row) or row.get("type") not in ("user", "assistant"):
+        return []
+    message = row.get("message", row)
+    if not isinstance(message, dict):
+        return []
+    role = message.get("role", row.get("type"))
+    content = message.get("content", message.get("text"))
+    if role in ("human", "model"):
+        role = {"human": "user", "model": "assistant"}[role]
+    if role != row["type"]:
+        return []
+    if isinstance(content, str):
+        return claude_text_event(role, content)
+    if not isinstance(content, list):
+        return []
+    events = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        kind = block.get("type", "text")
+        body = block.get("text")
+        if kind == "text" and isinstance(body, str) and not block.get("thought"):
+            events.extend(claude_text_event(role, body))
+        elif kind == "tool_use" and isinstance(block.get("name"), str):
+            events.append(("tool", "system", text(block["name"])))
+        elif kind == "tool_result":
+            label = "Tool failed" if block.get("is_error") else "Tool result"
+            events.append(("notice" if block.get("is_error") else "tool", "system", label))
+    return events
+
+
+def gemini_user_text(row):
+    if row.get("source") != "USER_EXPLICIT" or row.get("type") != "USER_INPUT":
+        return None
+    content = row.get("content")
+    if not isinstance(content, str):
+        return None
+    prefix = "<USER_REQUEST>\n"
+    if not content.startswith(prefix):
+        return content
+    request, boundary, envelope = content[len(prefix):].partition("\n</USER_REQUEST>\n")
+    if not boundary or not envelope.startswith("<ADDITIONAL_METADATA>"):
+        return None
+    _, end, rest = envelope.partition("</ADDITIONAL_METADATA>")
+    if not end:
+        return None
+    if rest and not (rest.startswith("\n<USER_SETTINGS_CHANGE>")
+                     and rest.endswith("</USER_SETTINGS_CHANGE>")):
+        return None
+    return request
+
+
+def claude_user_text(row):
+    if claude_hidden(row) or row.get("type") != "user":
+        return None
+    message = row.get("message")
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return None
+    content = message.get("content")
+    if (isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict)
+            and content[0].get("type") == "text" and not content[0].get("thought")):
+        content = content[0].get("text")
+    return content if claude_operator_text(content) else None
+
+
+def claude_queued_text(row):
+    """Text typed while a Claude turn runs: Claude Code records it as a queued_command attachment."""
+    if claude_hidden(row) or row.get("type") != "attachment":
+        return None
+    attachment = row.get("attachment")
+    if (not isinstance(attachment, dict) or attachment.get("type") != "queued_command"
+            or attachment.get("commandMode", "prompt") != "prompt"):
+        return None
+    prompt = attachment.get("prompt")
+    if (isinstance(prompt, list) and len(prompt) == 1 and isinstance(prompt[0], dict)
+            and prompt[0].get("type") == "text"):
+        prompt = prompt[0].get("text")
+    return prompt if claude_operator_text(prompt) else None
+
+
+def claude_receipt_text(row):
+    """Operator text that proves a send arrived: a new prompt, or input absorbed mid-turn."""
+    prompt = claude_user_text(row)
+    return prompt if prompt is not None else claude_queued_text(row)
+
+
+def display_gemini(row):
+    if type(row.get("step_index")) is not int:
+        return []
+    source, kind, status = row.get("source"), row.get("type"), row.get("status")
+    body = row.get("content")
+    user = gemini_user_text(row)
+    if user is not None:
+        return [("message", "user", text(user))]
+    if source == "MODEL" and kind == "PLANNER_RESPONSE" and isinstance(body, str):
+        return [("message", "assistant", text(body))]
+    if source == "MODEL" and kind == "GENERIC" and status in ("DONE", "ERROR", "RUNNING"):
+        label = {"DONE": "Tool step completed", "ERROR": "Tool step failed", "RUNNING": "Tool step in progress"}[status]
+        return [("notice" if status == "ERROR" else "tool", "system", label)]
+    return []
+
+
+@dataclass(frozen=True)
+class TranscriptFormat:
+    display: Callable[[dict], list[tuple[str, str, str]]]
+    user_text: Callable[[dict], str | None]
+    timestamp_key: str
+    step_key: str | None = None
+    # Receipts also accept forms the view does not show as a new prompt (Claude's mid-turn input).
+    receipt_text: Callable[[dict], str | None] | None = None
+
+    def step(self, row, offset):
+        if self.step_key:
+            return row.get(self.step_key)
+        native_id = row.get("uuid")
+        if isinstance(native_id, str):
+            try:
+                return str(UUID(native_id))
+            except ValueError:
+                pass
+        return offset
+
+
+TRANSCRIPT_FORMATS = {
+    "claude": TranscriptFormat(display, claude_user_text, "timestamp", receipt_text=claude_receipt_text),
+    "gemini": TranscriptFormat(display_gemini, gemini_user_text, "created_at", "step_index"),
+}
+
+
+def user_text(row, provider):
+    return TRANSCRIPT_FORMATS[provider].user_text(row) if isinstance(row, dict) else None
+
+
+def receipt_text(row, provider):
+    if not isinstance(row, dict):
+        return None
+    form = TRANSCRIPT_FORMATS[provider]
+    return (form.receipt_text or form.user_text)(row)
+
+
+def recorded_time(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        recorded = datetime.fromisoformat(value)
+        return recorded.timestamp() if recorded.tzinfo is not None else None
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def matches_receipt(row, provider, message, sent_at):
+    if receipt_text(row, provider) != message:
+        return False
+    recorded = recorded_time(row.get(TRANSCRIPT_FORMATS[provider].timestamp_key))
+    return recorded is None or sent_at - RECEIPT_CLOCK_MARGIN <= recorded <= time.time() + RECEIPT_CLOCK_MARGIN
+
+
+@dataclass
+class Receipt:
+    message: str
+    generation: str
+    offset: int
+    sent_at: float
+    idle_since: float | None = None
+    last_idle_sample: float | None = None
+    skipping: bool = False
+
+    def find(self, source, provider):
+        source.seek(self.offset)
+        budget = MAX_TAIL
+        while budget > 0:
+            # Allow MAX_TAIL bytes of JSON plus the newline, as the history reader does.
+            line = source.readline(MAX_TAIL + 1)
+            if not line:
+                break
+            complete = line.endswith(b"\n")
+            if not complete and len(line) <= MAX_TAIL:
+                break
+            self.offset += len(line)
+            budget -= len(line)
+            if self.skipping or not complete:
+                self.skipping = not complete
+                continue
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if matches_receipt(row, provider, self.message, self.sent_at):
+                return True
+        return False
+
+
+
+def process_start(pid):
+    try:
+        # The command name may contain spaces or parentheses.
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return int(fields[19]) if fields[0] not in ("Z", "X") else None
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+@dataclass
+class HistoryScan:
+    remaining: int
+    earlier: int | str | None = None
+
+
+def complete_lines_backwards(source, end, scan):
+    """Yield complete JSONL records and byte offsets, newest first, in bounded reads."""
+    suffix = b""
+    skip_line = True  # Ignore an unfinished final record until its newline arrives.
+    while end and scan.remaining:
+        start = max(0, end - min(MAX_TAIL, scan.remaining))
+        source.seek(start)
+        chunk = source.read(end - start)
+        if len(chunk) != end - start:
+            return  # A truncate raced the read. The next snapshot opens the file again.
+        scan.remaining -= len(chunk)
+        parts = chunk.split(b"\n")
+        for part in reversed(parts[1:]):
+            end -= len(part)
+            if not skip_line and len(part) + len(suffix) <= MAX_TAIL:
+                yield end, part + suffix
+            end -= 1
+            suffix = b""
+            skip_line = False
+        if not skip_line:
+            if len(parts[0]) + len(suffix) > MAX_TAIL:
+                suffix = b""
+                skip_line = True
+            else:
+                suffix = parts[0] + suffix
+        end = start
+    if end:
+        # Re-read a bounded partial record on the next page. An oversized record
+        # uses a raw offset so even a file without newlines makes progress.
+        scan.earlier = end + len(suffix) + 1 if not skip_line else f"scan:{end}"
+    elif not skip_line and suffix:
+        yield 0, suffix
+
+
+class TranscriptAdapter:
+    multiline = False
+    queued_input = False
+    supports_approvals = False
+
+    def __init__(self, path, input_socket=None, provider="claude", input_uid=None, owner_process=None, owner_uid=None):
+        if input_socket and (type(input_uid) is not int or input_uid <= 0):
+            raise ValueError("The input gate requires an unprivileged owner UID")
+        if owner_process is not None and (not isinstance(owner_process, dict)
+                or any(type(owner_process.get(key)) is not int or owner_process[key] <= 0
+                       for key in ("pid", "start_ticks"))):
+            raise ValueError("Configure a pinned owner process identity")
+        self.owner_process = owner_process
+        self.owner_uid = owner_uid
+        self.path = Path(path)
+        self.input_socket = input_socket
+        self.input_uid = input_uid
+        self.provider = provider
+        self.receipt = None
+        self.delivery = None
+        # After a receipt times out: the same receipt keeps looking (late), and the warning ends at warn_until.
+        self.late = None
+        self.warn_until = None
+        self.owner_generation = None
+        self.format = TRANSCRIPT_FORMATS[provider]
+        self.generation = None
+        self.view = None
+
+    def owner_current(self):
+        owner = self.owner_process
+        return owner is None or process_start(owner["pid"]) == owner["start_ticks"]
+
+    def moved(self) -> Snapshot:
+        self.generation = None
+        self.view = None
+        if self.receipt:
+            self.finish_receipt("unconfirmed")
+        return Snapshot(events=[], pending=[], status="Session moved. Ask the administrator to reconnect it.",
+                        send=False, generation=None, delivery=self.delivery)
+
+    def snapshot(self) -> Snapshot:
+        self.expire_warning()
+        if not self.owner_current():
+            return self.moved()
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(self.path, flags), "rb") as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise RuntimeError("Transcript is not a regular file")
+            if self.owner_uid is not None and info.st_uid != self.owner_uid:
+                raise RuntimeError("Transcript owner changed")
+            if not info.st_nlink and self.owner_process:
+                return self.moved()
+            generation = f"{info.st_dev}:{info.st_ino}"
+            if generation != self.generation:
+                self.generation = generation
+                self.view = secrets.token_hex(16)
+            if self.receipt:
+                if self.receipt.generation != generation or self.receipt.offset > info.st_size:
+                    self.finish_receipt("unconfirmed")
+                elif self.receipt.find(source, self.provider):
+                    self.finish_receipt("confirmed")
+            if self.late:
+                if self.late.generation != generation or self.late.offset > info.st_size:
+                    self.late = None
+                elif self.late.find(source, self.provider):
+                    self.finish_receipt("confirmed")
+            events, earlier = self.history(source, info, info.st_size)
+        can_send = False
+        phase = None
+        status = "View only. Send from the terminal."
+        if self.input_socket:
+            try:
+                gate = self.exchange({"type": "status"}, timeout=0.7)
+                owner = gate.get("generation") if gate.get("available", True) else None
+                self.update_owner(owner)
+                can_send = gate.get("ready") is True
+                phase = gate.get("phase") if gate.get("phase") in ("idle", "busy") else None
+                self.check_receipt_deadline(phase)
+                if can_send:
+                    status = "Connected"
+                else:
+                    status = {
+                        "terminal_attached": "Terminal attached. Send from there or detach it.",
+                        "off": "Browser input is off.",
+                        "draft": "The terminal has a draft.",
+                        "dialog": "Respond to the dialog in the terminal.",
+                        "busy": "Working. The message will wait in the queue.",
+                        "unknown": "Terminal state is unknown. Send from the terminal.",
+                        "unavailable": "Terminal unavailable.",
+                    }.get(gate.get("reason"), status)
+                    if gate.get("reason") == "unknown" and self.provider == "gemini":
+                        status += " " + str(gate.get("detail") or "The reviewed Gemini screen could not be verified.")
+            except TimeoutError:
+                status = "Terminal status is slow."
+                self.check_receipt_deadline(None)
+            except (OSError, RuntimeError, ValueError):
+                self.update_owner(None)
+                status = "Terminal unavailable."
+                self.check_receipt_deadline(None)
+        if not self.owner_current():
+            return self.moved()
+        return {"events": events, "pending": [], "status": status,
+                "send": can_send and self.receipt is None, "generation": self.view,
+                "delivery": self.delivery, "earlier": earlier, "phase": phase}
+
+    def history(self, source, info, end, *, paging=False, before=None):
+        cutoff = time.time() - 2 * 60 * 60
+        week = time.time() - 7 * 86400
+        newest_first = []
+        seen = set()
+        earlier = None
+        scan = HistoryScan(MAX_HISTORY_SCAN - int(paging))
+        for offset, line in complete_lines_backwards(source, end, scan):
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(row, dict):
+                continue
+            recorded = recorded_time(row.get(self.format.timestamp_key))
+            if paging:
+                if recorded is None:
+                    continue
+                if recorded < week:
+                    break
+            step = self.format.step(row, offset)
+            display = [
+                (index, kind, role, body)
+                for index, (kind, role, body) in enumerate(self.format.display(row))
+                if body and (step, index) not in seen
+                and (before is None or offset + len(line) + 1 != end or index < before)
+            ]
+            if not display:
+                continue
+            if len(newest_first) >= MAX_EVENTS:
+                if recorded is None:
+                    continue
+                if paging or recorded < cutoff:
+                    if recorded >= week:
+                        earlier = offset + len(line) + 1
+                    break
+            for index, kind, role, body in reversed(display):
+                if len(newest_first) >= MAX_EVENTS and (paging or (recorded is not None and recorded < cutoff)):
+                    cursor = f"row:{offset + len(line) + 1}:{index + 1}"
+                    newest_first.reverse()
+                    return newest_first, cursor if recorded is not None and recorded >= week else None
+                seen.add((step, index))
+                event = {"id": f"{info.st_ino}:{step}:{index}", "kind": kind, "role": role, "text": body}
+                if recorded is not None and recorded >= 1:
+                    event["timestamp"] = int(recorded)
+                newest_first.append(event)
+        newest_first.reverse()
+        return newest_first, earlier if earlier is not None else scan.earlier
+
+    def earlier_page(self, generation, end):
+        before = None
+        if isinstance(end, str) and end.startswith("row:"):
+            _, end, before = end.split(":")
+            before = int(before)
+            if before <= 0:
+                raise ValueError("Invalid history block position")
+        raw_position = isinstance(end, str) and end.startswith("scan:")
+        end = int(end[5:] if raw_position else end)
+        if not self.owner_current() or not self.view or generation != self.view:
+            raise ValueError("The conversation changed")
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(self.path, flags), "rb") as source:
+            info = os.fstat(source.fileno())
+            if (not stat.S_ISREG(info.st_mode) or not info.st_nlink
+                    or (self.owner_uid is not None and info.st_uid != self.owner_uid)
+                    or f"{info.st_dev}:{info.st_ino}" != self.generation or not 0 < end <= info.st_size):
+                raise ValueError("The transcript changed")
+            source.seek(end - 1)
+            if source.read(1) != b"\n" and not raw_position:
+                raise ValueError("Invalid history position")
+            events, earlier = self.history(source, info, end, paging=True, before=before)
+        if not self.owner_current():
+            raise ValueError("The conversation changed")
+        return {"events": events, "earlier": earlier}
+
+    def update_owner(self, generation):
+        if generation != self.owner_generation:
+            if self.receipt:
+                self.finish_receipt("unconfirmed")
+            self.owner_generation = generation
+            self.view = secrets.token_hex(16)
+
+    def finish_receipt(self, status, *, late=False):
+        """End the receipt. A timed-out one (late) keeps looking, so a slow transcript still turns it Delivered."""
+        self.late = self.receipt if late and status == "unconfirmed" else None
+        self.receipt = None
+        self.delivery = status
+        self.warn_until = time.monotonic() + LATE_RECEIPT_SECONDS if status == "unconfirmed" else None
+
+    def expire_warning(self):
+        if self.warn_until is not None and time.monotonic() >= self.warn_until:
+            self.late = None
+            self.warn_until = None
+            if self.delivery == "unconfirmed":
+                self.delivery = None
+
+    def check_receipt_deadline(self, phase):
+        if not self.receipt:
+            return
+        if phase != "idle":
+            self.receipt.idle_since = None
+            self.receipt.last_idle_sample = None
+            return
+        now = time.monotonic()
+        last_idle = self.receipt.last_idle_sample
+        if last_idle is None or now - last_idle > RECEIPT_IDLE_SAMPLE_GAP:
+            self.receipt.idle_since = now
+        self.receipt.last_idle_sample = now
+        if now - self.receipt.idle_since >= RECEIPT_MARGIN:
+            self.finish_receipt("unconfirmed", late=True)
+
+    def send(self, message, generation):
+        validate_message(message, multiline=self.multiline)
+        if not self.input_socket or not self.owner_current():
+            raise ValueError("This session accepts input in the terminal")
+        if self.receipt:
+            raise ValueError("Wait for the receipt of the previous message.")
+        info = self.path.stat(follow_symlinks=False)
+        if not self.view or generation != self.view or self.generation != f"{info.st_dev}:{info.st_ino}" or not stat.S_ISREG(info.st_mode):
+            raise ValueError("The transcript changed. Wait for the live view to refresh.")
+        sent_at = time.time()
+        try:
+            result = self.exchange({"type": "send", "transcript": self.generation, "text": message,
+                                    "owner_generation": self.owner_generation}, timeout=3.5)
+        except (OSError, RuntimeError, ValueError):
+            result = {"reason": "unconfirmed"}
+        if result.get("accepted") is True:
+            self.finish_receipt("confirmed")
+        elif result.get("reason") == "unconfirmed":
+            self.receipt = Receipt(message, self.generation, info.st_size, sent_at)
+            self.delivery = "pending"
+            self.late = None
+            self.warn_until = None
+        else:
+            raise ValueError("The operator input gate did not accept the message")
+
+    def decide(self, approval_id, decision):
+        raise ValueError("Answer in the terminal")
+
+    def control(self, action, token, generation, message=None):
+        raise ValueError("Use the terminal controls")
+
+    def exchange(self, request, *, timeout):
+        request_id = secrets.token_hex(16)
+        request = {**request, "id": request_id}
+        deadline = time.monotonic() + timeout
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            channel.settimeout(timeout)
+            channel.connect(self.input_socket)
+            if peer_uid(channel) != self.input_uid:
+                raise RuntimeError("The input gate belongs to a different user")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("The operator input gate did not reply")
+            channel.settimeout(remaining)
+            channel.sendall(json.dumps(request).encode() + b"\n")
+            receipt = bytearray()
+            while b"\n" not in receipt and len(receipt) < 1024:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("The operator input gate did not reply")
+                channel.settimeout(remaining)
+                chunk = channel.recv(1024 - len(receipt))
+                if not chunk:
+                    break
+                receipt.extend(chunk)
+            result = json.loads(receipt) if receipt.endswith(b"\n") else None
+        if not isinstance(result, dict) or result.get("id") != request_id:
+            raise RuntimeError("The operator input gate did not return a matching receipt")
+        return result

@@ -1,0 +1,55 @@
+// The one place the tests learn which files make up the page. A new module or stylesheet needs no test edit:
+// the asset list comes from the server's ASSETS table, the scripts from the web folder, and the stylesheets from
+// the links in index.html, in page order.
+const fs = require("node:fs");
+const path = require("node:path");
+
+const web = path.join(__dirname, "../parlor_room/web");
+const server = fs.readFileSync(path.join(__dirname, "../parlor_room/server.py"), "utf8");
+const html = fs.readFileSync(path.join(web, "index.html"), "utf8");
+
+// Every path the server answers with a page file, such as "/" and "/app.js".
+const assets = Array.from(server.slice(server.indexOf("ASSETS = {"), server.indexOf("\n}\n", server.indexOf("ASSETS = {")))
+  .matchAll(/^\s+"(\/[^"]*)": \("([^"]+)"/gm), ([, route, name]) => ({ route, name }));
+if (!assets.some(asset => asset.route === "/app.js")) throw new Error("server.py ASSETS was not read");
+
+// For a Playwright page.route handler: serve the page files as the server does, and 404 anything else.
+function serveApp(route, file) {
+  const asset = assets.find(item => item.route === file);
+  if (asset) return route.fulfill({ path: path.join(web, asset.name) });
+  return route.fulfill({ status: 404 });
+}
+
+// The page's own scripts: the entry module and the feature modules it loads.
+const appModules = ["app.js", ...fs.readdirSync(web).filter(name => /^ui-.+\.js$/.test(name)).sort()];
+
+// The app's scripts as one text, without import lines or export keywords, for tests that match the source.
+function appSource() {
+  return appModules.map(name => fs.readFileSync(path.join(web, name), "utf8")
+    .replace(/^import [^;]*;$/gm, "").replace(/^export /gm, "")).join("\n");
+}
+
+// The top-level declarations with these names, as script text a test can run in a vm context. A function or a
+// multi-line declaration ends at the first line that starts with "}". A name that is missing or declared twice
+// throws, so a test never runs the wrong code. `text` replaces the app's scripts (to check a baseline file).
+function declarations(names, text = appSource()) {
+  const lines = text.split("\n");
+  return names.map(name => {
+    const start = new RegExp(`^(export )?((async )?function\\*? ${name}\\(|(const|let|var) ${name}\\b)`);
+    const found = lines.flatMap((line, index) => start.test(line) ? [index] : []);
+    if (found.length !== 1) throw new Error(`${name}: ${found.length} top-level declarations`);
+    const [first] = found;
+    let last = first;
+    if (!/;\s*$/.test(lines[first])) while (!lines[++last].startsWith("}"));
+    return lines.slice(first, last + 1).join("\n").replace(/^export /, "");
+  }).join("\n");
+}
+
+// The page's stylesheets as one text, in the order index.html links them.
+const stylesheets = Array.from(html.matchAll(/<link rel="stylesheet" href="\/([^"]+)">/g), ([, name]) => name);
+
+function css() {
+  return stylesheets.map(name => fs.readFileSync(path.join(web, name), "utf8")).join("\n");
+}
+
+module.exports = { web, assets, serveApp, appModules, appSource, declarations, stylesheets, css };

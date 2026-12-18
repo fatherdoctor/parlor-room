@@ -1,0 +1,350 @@
+"""Owner-side terminal input probes for an isolated, tagged pane."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import secrets
+import socketserver
+import stat
+import subprocess
+import time
+from pathlib import Path
+
+from parlor_room.audit import audit
+from parlor_room.local_socket import peer_uid
+from parlor_room.messages import MAX_JSON, MessageError, validate_message
+from .terminal_readiness import classify
+from parlor_room.transcript import TRANSCRIPT_FORMATS, matches_receipt
+
+
+READY_SECONDS = 30
+MAX_TRANSCRIPT_DELTA = 128 * 1024
+FIELDS = (
+    "pane_pid", "pane_dead", "pane_in_mode", "pane_input_off", "session_attached",
+    "server_sessions", "session_windows", "window_panes", "cursor_x", "cursor_y", "history_size",
+)
+PANE_FORMAT = ":".join(f"#{{{name}}}" for name in FIELDS)
+
+
+class DeliveryUnconfirmed(RuntimeError):
+    """The terminal may have received input before receipt could be verified."""
+
+
+class Gate:
+    tag_option = "@parlor_room_probe"
+
+    def owner_current(self):
+        return True
+
+    def __init__(self, config):
+        self.tmux_socket = Path(config["tmux_socket"])
+        self.endpoint = Path(config["gate_socket"])
+        self.transcript = Path(config["transcript"])
+        self.lock_path = Path(config["input_lock"])
+        self.generation = secrets.token_hex(16)
+        self.automatic = config.get("automatic")
+        self.ticket = Path(config["ticket"]) if self.automatic is None else None
+        self.pane = config["pane"]
+        self.provider = config.get("provider", "claude")
+        self.probe_tag = config["probe_tag"]
+        self.caller_uid = config["caller_uid"]
+        paths = (self.tmux_socket, self.endpoint, self.transcript, self.lock_path)
+        if self.automatic is None:
+            self.prompt_row = config["prompt_row"]
+            self.prompt = config["prompt_line"]
+            if (type(self.prompt_row) is not int or self.prompt_row < 0 or not isinstance(self.prompt, str)
+                    or not self.prompt.strip() or not self.ticket.is_absolute()):
+                raise ValueError("Configure the scratch prompt and ticket")
+        else:
+            self.enable_path = Path(self.automatic["enable_file"])
+            if (not self.enable_path.is_absolute()
+                    or type(self.automatic["pane_pid"]) is not int or self.automatic["pane_pid"] <= 0
+                    or type(self.automatic["queues_while_busy"]) is not bool
+                    or type(self.automatic["phase_offset"]) is not int
+                    or not isinstance(self.automatic["profiles"], dict)):
+                raise ValueError("Configure the owner switch, pinned pane, and reviewed phase profiles")
+        if (not all(path.is_absolute() for path in paths) or not re.fullmatch(r"[a-f0-9]{32}", self.probe_tag)
+                or not re.fullmatch(r"%\d+", self.pane) or self.provider not in TRANSCRIPT_FORMATS
+                or type(self.caller_uid) is not int or self.caller_uid <= 0
+                or os.geteuid() == 0):
+            raise ValueError("Configure a non-root probe with a scratch server tag")
+
+    def call(self, *args, data=None, timeout=0.6):
+        result = subprocess.run(["/usr/bin/tmux", "-S", str(self.tmux_socket), *args], input=data,
+                                capture_output=True, timeout=timeout, check=True)
+        return result.stdout
+
+    def lock(self):
+        stream = os.fdopen(os.open(self.lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            stream.close()
+            raise
+        return stream
+
+    def enabled(self):
+        try:
+            fd = os.open(self.enable_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            return False
+        with os.fdopen(fd, "rb") as switch:
+            info = os.fstat(switch.fileno())
+            return (stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                    and stat.S_IMODE(info.st_mode) == 0o600 and switch.read(9) == b"enabled\n")
+
+    def inspect(self):
+        self.phase = None
+        if not self.owner_current():
+            return "unavailable", None
+        tag = self.call("show-options", "-s", "-v", self.tag_option).decode().strip()
+        if tag != self.probe_tag:
+            return "unknown", None
+        marker = self.call("display-message", "-p", "-t", self.pane, PANE_FORMAT).decode().strip()
+        values = marker.split(":")
+        if len(values) != len(FIELDS) or not all(re.fullmatch(r"[0-9]+", value) for value in values):
+            return "unknown", None
+        pane = dict(zip(FIELDS, map(int, values), strict=True))
+        if pane["pane_dead"]:
+            return "unavailable", None
+        if pane["pane_in_mode"] or pane["pane_input_off"]:
+            return "unknown", None
+        if any(pane[key] != 1 for key in ("server_sessions", "session_windows", "window_panes")):
+            return "unknown", None
+        if self.automatic is not None:
+            if pane["pane_pid"] != self.automatic["pane_pid"]:
+                return "unavailable", None
+            if not self.enabled():
+                return "off", None
+        screen = self.call("capture-pane", "-p", "-t", self.pane)
+        lines = screen.decode("utf-8", errors="replace").splitlines()
+        after = self.call("display-message", "-p", "-t", self.pane, PANE_FORMAT).decode().strip()
+        if marker != after or not self.owner_current():
+            return "unknown", None
+        fingerprint = marker, hashlib.sha256(screen).hexdigest()
+        if self.automatic is None:
+            if pane["session_attached"]:
+                return "terminal_attached", None
+            if self.prompt_row >= len(lines) or lines[self.prompt_row].rstrip() != self.prompt:
+                return "unknown", None
+            return "ready", fingerprint
+        cursor_x, cursor_y = pane["cursor_x"], pane["cursor_y"]
+        phase_row = cursor_y + self.automatic["phase_offset"]
+        if not 0 <= phase_row < len(lines):
+            return "unknown", None
+        reviewed = self.automatic["profiles"].get(lines[phase_row])
+        if not isinstance(reviewed, dict):
+            return "unknown", None
+        phase = reviewed.get("phase")
+        reason = classify(lines, cursor_x, cursor_y, reviewed.get("composer"), phase,
+                          self.automatic["queues_while_busy"])
+        if reason in ("ready", "busy"):
+            self.phase = phase
+        return reason, fingerprint if reason == "ready" else None
+
+    def state(self):
+        reason, fingerprint = self.inspect()
+        if reason != "ready":
+            raise RuntimeError("The tagged test pane does not have the expected empty prompt")
+        return fingerprint
+
+    def attached(self):
+        attached = self.call("display-message", "-p", "-t", self.pane, "#{session_attached}").decode().strip()
+        return attached.isdecimal() and int(attached) > 0
+
+    def status(self):
+        if self.automatic is not None:
+            try:
+                reason, _ = self.inspect()
+            except (OSError, subprocess.SubprocessError):
+                reason = "unavailable"
+            return {"ready": reason == "ready", "reason": reason, "phase": self.phase,
+                    "generation": self.generation, "available": reason != "unavailable"}
+        if self.attached():
+            return {"ready": False, "reason": "terminal_attached"}
+        try:
+            with os.fdopen(os.open(self.ticket, os.O_RDONLY | os.O_NOFOLLOW), encoding="utf-8") as ticket:
+                record = json.load(ticket)
+            ready = record["expires"] > time.monotonic() and record["state"] == list(self.state())
+        except (FileNotFoundError, RuntimeError):
+            if self.attached():
+                return {"ready": False, "reason": "terminal_attached"}
+            ready = False
+        return {"ready": ready, "reason": "ready" if ready else "terminal_only"}
+
+    def arm(self):
+        if self.automatic is not None:
+            raise ValueError("Automatic probes use an owner switch")
+        with self.lock():
+            state = self.state()
+            with os.fdopen(os.open(self.ticket, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600), "w") as ticket:
+                json.dump({"state": state, "expires": time.monotonic() + READY_SECONDS}, ticket)
+
+    def disarm(self):
+        if self.automatic is not None:
+            raise ValueError("Automatic probes use an owner switch")
+        with self.lock():
+            self.ticket.unlink(missing_ok=True)
+
+    def verify_submission(self):
+        if self.automatic is not None:
+            _, state = self.inspect()
+            return state
+        with os.fdopen(os.open(self.ticket, os.O_RDONLY | os.O_NOFOLLOW), encoding="utf-8") as ticket:
+            armed = json.load(ticket)
+        self.ticket.unlink()
+        state = self.state()
+        if armed["expires"] <= time.monotonic() or armed["state"] != list(state):
+            return None
+        return state
+
+    def send(self, request, uid):
+        if (uid != self.caller_uid or request.get("type") != "send"
+                or (self.automatic is not None and request.get("owner_generation") != self.generation)):
+            return False
+        message = request.get("text")
+        try:
+            validate_message(message, multiline=False)
+        except MessageError:
+            return False
+        deadline = time.monotonic() + 2.7
+        sent_at = time.time()
+        with self.lock():
+            state = self.verify_submission()
+            if state is None:
+                return False
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(self.transcript, flags), "rb") as source:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode) or request.get("transcript") != f"{info.st_dev}:{info.st_ino}":
+                    return False
+                source.seek(info.st_size)
+                if not self.paste(message, state, deadline):
+                    return False
+                if not self.received(source, message, sent_at, deadline):
+                    raise DeliveryUnconfirmed
+                return True
+
+    def paste(self, message, state, deadline):
+        marker, _ = state
+        condition = f"#{{&&:#{{==:{PANE_FORMAT},{marker}}},#{{==:#{{{self.tag_option}}},{self.probe_tag}}}}}"
+        buffer = f"parlor-room-probe-{os.getpid()}"
+        self.call("load-buffer", "-b", buffer, "-", data=message.encode(), timeout=self.remaining(deadline))
+        try:
+            if self.inspect() != ("ready", state):
+                return False
+            submit = (f"paste-buffer -p -b {buffer} -t {self.pane} ; "
+                      f"send-keys -t {self.pane} Enter ; display-message -p sent")
+            timeout = self.remaining(deadline)
+            try:
+                result = self.call("if-shell", "-F", "-t", self.pane, condition, submit,
+                                   "display-message -p stale", timeout=timeout)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise DeliveryUnconfirmed from exc
+            if result.strip() == b"stale":
+                return False
+            if result.strip() != b"sent":
+                raise DeliveryUnconfirmed
+            return True
+        finally:
+            try:
+                self.call("delete-buffer", "-b", buffer, timeout=0.2)
+            except (OSError, subprocess.SubprocessError):
+                audit("gate_buffer_cleanup", "failed")
+
+    @staticmethod
+    def remaining(deadline):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Probe timed out")
+        return min(remaining, 0.6)
+
+    def received(self, source, message, sent_at, deadline):
+        total = 0
+        while time.monotonic() < deadline and total < MAX_TRANSCRIPT_DELTA:
+            offset = source.tell()
+            line = source.readline(MAX_TRANSCRIPT_DELTA - total)
+            if not line.endswith(b"\n"):
+                source.seek(offset)
+                time.sleep(0.03)
+                continue
+            total += len(line)
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if matches_receipt(row, self.provider, message, sent_at):
+                return True
+        return False
+
+
+class Handler(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.settimeout(0.5)
+        uid = peer_uid(self.request)
+        if uid != self.server.gate.caller_uid:
+            audit("gate_request", "peer_refused")
+            return
+        action = "gate_request"
+        outcome = "invalid"
+        request_id = None
+        reply = {"accepted": False}
+        try:
+            with self.request.makefile("rb") as stream:
+                line = stream.readline(MAX_JSON + 1)
+            if len(line) <= MAX_JSON and line.endswith(b"\n"):
+                request = json.loads(line)
+                if isinstance(request, dict) and isinstance(request.get("id"), str) and re.fullmatch(r"[a-f0-9]{32}", request["id"]):
+                    request_id = request["id"]
+                    if request.get("type") == "status":
+                        action = None
+                        reply = self.server.gate.status()
+                    elif request.get("type") == "send":
+                        action = "gate_send"
+                        reply = {"accepted": self.server.gate.send(request, uid)}
+                        outcome = "confirmed" if reply["accepted"] else "refused"
+        except DeliveryUnconfirmed:
+            reply = {"accepted": False, "reason": "unconfirmed"}
+            outcome = "unconfirmed"
+        except (OSError, RuntimeError, ValueError, KeyError, RecursionError, subprocess.SubprocessError):
+            outcome = "error"
+        if action:
+            audit(action, outcome)
+        try:
+            self.request.sendall(json.dumps({"id": request_id, **reply}).encode() + b"\n")
+        except OSError:
+            pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--arm", action="store_true", help="arm one input after verifying the idle test pane")
+    mode.add_argument("--disarm", action="store_true", help="clear the test pane's pending input ticket")
+    args = parser.parse_args()
+    gate = Gate(json.loads(args.config.read_text(encoding="utf-8")))
+    if args.arm:
+        gate.arm()
+        return
+    if args.disarm:
+        gate.disarm()
+        return
+    serve(gate)
+
+
+def serve(gate):
+    with socketserver.UnixStreamServer(str(gate.endpoint), Handler) as server:
+        server.gate = gate
+        try:
+            gate.endpoint.chmod(0o660)
+            server.serve_forever()
+        finally:
+            gate.endpoint.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Usage: release_check.sh REPOSITORY COMMIT_OR_TAG [LOCAL_WHEELHOUSE]
+# Supply the declared build dependencies as local wheels; no index is contacted.
+# TMPDIR selects the private scratch parent. Python 3.11+, venv and Node are required.
+set -euo pipefail
+umask 077
+
+if [[ $# -lt 2 || $# -gt 3 ]]; then
+    echo 'Usage: release_check.sh REPOSITORY COMMIT_OR_TAG [LOCAL_WHEELHOUSE]' >&2
+    exit 2
+fi
+repository=$1
+revision=$2
+wheelhouse=${3:-/usr/share/python-wheels}
+[[ -d "$wheelhouse" ]] || { echo 'Local wheelhouse directory is required' >&2; exit 2; }
+wheelhouse=$(cd -- "$wheelhouse" && pwd)
+for command in git python3 node; do
+    command -v "$command" >/dev/null || { echo "Required command: $command" >&2; exit 2; }
+done
+work=$(mktemp -d "${TMPDIR:-/var/tmp}/parlor-release.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# Keep test socket paths short; each test owns its temporary-directory cleanup.
+export TMPDIR="${TMPDIR:-/var/tmp}" PYTHONDONTWRITEBYTECODE=1
+unset PYTHONPATH PYTHONHOME
+export PIP_CONFIG_FILE=/dev/null PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+export RELEASE_CHECK_WHEELHOUSE="$wheelhouse"
+
+git clone --quiet --no-checkout --no-local -- "$repository" "$work/source"
+source_dir="$work/source"
+tag=none
+if git -C "$source_dir" show-ref --verify --quiet "refs/tags/$revision"; then
+    commit=$(git -C "$source_dir" rev-parse --verify --end-of-options "refs/tags/$revision^{commit}")
+    tag=$revision
+elif [[ "$revision" =~ ^[[:xdigit:]]{7,64}$ ]]; then
+    commit=$(git -C "$source_dir" rev-parse --verify --end-of-options "$revision^{commit}")
+else
+    echo 'Expected an existing tag or an unambiguous commit ID; branches are not release snapshots' >&2
+    exit 2
+fi
+git -C "$source_dir" checkout --quiet --detach "$commit"
+[[ $(git -C "$source_dir" rev-parse HEAD) == "$commit" ]]
+if [[ "$tag" == none ]]; then
+    tag=$(git -C "$source_dir" tag --points-at HEAD | paste -sd ',' -)
+    tag=${tag:-none}
+fi
+python3 -m venv "$work/venv"
+python="$work/venv/bin/python"
+"$python" -m pip install --no-index --no-cache-dir --find-links "$wheelhouse" "$source_dir/parlor-room"
+(
+    cd -- "$source_dir/parlor-room"
+    "$python" -m unittest discover -s tests -v
+    shopt -s nullglob
+    js_tests=()
+    has_playwright=false
+    if node -e "require.resolve('playwright')" >/dev/null 2>&1; then has_playwright=true; fi
+    for test_file in tests/test_*.js; do
+        # Discover browser dependencies instead of maintaining a filename list.
+        if [[ "$has_playwright" == false ]] && grep -q 'playwright' "$test_file"; then
+            printf 'Not run (browser required): %s\n' "$test_file"
+        else
+            js_tests+=("$test_file")
+        fi
+    done
+    [[ ${#js_tests[@]} -gt 0 ]] || { echo 'No JavaScript checks found' >&2; exit 1; }
+    for test_file in "${js_tests[@]}"; do node "$test_file"; done
+    for asset in parlor_room/web/*.js; do node --input-type=module --check < "$asset"; done
+)
+# Run outside the source tree so the page check uses the installed distribution.
+cd -- "$work"
+"$python" - "$source_dir/parlor-room/example.config.json" <<'PY'
+import http.client
+import json
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+from parlor_room.server import ASSETS
+
+config = json.loads(Path(sys.argv[1]).read_text())
+with socket.socket() as reservation:
+    reservation.bind(("127.0.0.1", 0))
+    port = reservation.getsockname()[1]
+config.update(binds=["127.0.0.1"], port=port, clients=["127.0.0.1/32"],
+              hosts=[f"127.0.0.1:{port}"], access_file=str(Path.cwd() / "access.json"), sessions=[])
+config_path = Path("example.config.json")
+config_path.write_text(json.dumps(config))
+process = subprocess.Popen([str(Path(sys.executable).with_name("parlor-room")), "serve", str(config_path)])
+try:
+    deadline = time.monotonic() + 10
+    while True:
+        if process.poll() is not None:
+            raise RuntimeError("Installed server exited before the page check")
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+        try:
+            connection.request("GET", "/")
+            response = connection.getresponse()
+            response.read()
+            if response.status != 200:
+                raise RuntimeError(f"Page returned HTTP {response.status}")
+            if process.poll() is not None:
+                raise RuntimeError("Installed server exited during the page check")
+            print("Installed page: HTTP 200", flush=True)
+            break
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Installed server did not answer within 10 seconds") from None
+            time.sleep(0.05)
+        finally:
+            connection.close()
+    for route in ASSETS:
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        try:
+            connection.request("GET", route)
+            response = connection.getresponse()
+            response.read()
+            if response.status != 200:
+                raise RuntimeError(f"Asset {route} returned HTTP {response.status}")
+            print(f"Installed asset: {route} HTTP 200", flush=True)
+        finally:
+            connection.close()
+finally:
+    if process.poll() is None:
+        process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+PY
+printf 'Verified commit: %.12s\nVerified tag: %s\n' "$commit" "$tag"

@@ -1,0 +1,43 @@
+"""Reconnect the registered thread without replaying input."""
+import unittest
+from unittest.mock import patch
+
+from parlor_room.codex_adapter import CodexAdapter
+from test_codex_adapter import ScriptedWebSocket, THREAD
+
+
+class ReconnectTest(unittest.TestCase):
+    def setUp(self):
+        self.first = ScriptedWebSocket("/fixture")
+        self.second = ScriptedWebSocket("/fixture")
+        self.adapter = CodexAdapter("/fixture", THREAD, allow_send=True)
+        self.addCleanup(self.adapter.close)
+        sockets = patch("parlor_room.codex_adapter.UnixWebSocket", side_effect=[self.first, self.second])
+        self.connect = sockets.start()
+        self.addCleanup(sockets.stop)
+        self.old = self.adapter.snapshot()["generation"]
+
+    def test_read_reconnects_and_invalidates_old_controls(self):
+        with patch.object(self.first, "receive", side_effect=ConnectionResetError()):
+            fresh = self.adapter.snapshot()
+        self.assertTrue(self.first.closed)
+        self.assertTrue(fresh["send"])
+        self.assertNotEqual(fresh["generation"], self.old)
+        self.assertEqual(self.connect.call_count, 2)
+        self.assertEqual(self.second.writes[2]["params"]["threadId"], THREAD)
+        with self.assertRaises(RuntimeError):
+            self.adapter.send("stale", self.old)
+
+    def test_ambiguous_write_is_not_replayed(self):
+        receive = self.first.receive
+
+        def broken(deadline):
+            if self.first.writes[-1]["method"] == "thread/queue/add":
+                raise ConnectionResetError()
+            return receive(deadline)
+
+        with patch.object(self.first, "receive", side_effect=broken), self.assertRaises(RuntimeError):
+            self.adapter.send("once", self.old)
+        self.assertEqual(self.connect.call_count, 1)
+        self.assertTrue(self.adapter.snapshot()["send"])
+        self.assertFalse(any(row["method"] == "thread/queue/add" for row in self.second.writes))

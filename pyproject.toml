@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "parlor-room"
+version = "0.1.0"
+description = "A private web interface for existing coding agent sessions"
+requires-python = ">=3.11"
+readme = "README.md"
+
+[project.scripts]
+parlor-room = "parlor_room.server:main"
+
+[tool.setuptools]
+packages = ["parlor_room"]
+
+[tool.setuptools.package-data]
+parlor_room = ["web/*.html", "web/*.css", "web/*.js", "web/*.webmanifest", "web/*.png"]
