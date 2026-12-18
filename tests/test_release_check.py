@@ -17,6 +17,7 @@ VOCABULARY_TEST = Path(__file__).resolve().with_name("test_generic_copy.py")
 # Not a word in any test file the fixture copies, so the clean snapshot passes the scan.
 FIXTURE_TERM = "brambleworth"
 WHEELHOUSE = Path(os.environ.get("RELEASE_CHECK_WHEELHOUSE", "/usr/share/python-wheels"))
+CALLER_ONLY = ("NODE_PATH", "PARLOR_TERMS", "PARLOR_NO_TERMS")
 
 
 class ReleaseCheckTests(unittest.TestCase):
@@ -28,7 +29,8 @@ class ReleaseCheckTests(unittest.TestCase):
         self.repo.mkdir()
         self.scratch = self.root / "scratch"
         self.scratch.mkdir()
-        base_env = {key: value for key, value in os.environ.items() if key != "NODE_PATH"}
+        # The caller's vocabulary settings would replace the lists these tests build.
+        base_env = {key: value for key, value in os.environ.items() if key not in CALLER_ONLY}
         self.env = {**base_env, "TMPDIR": str(self.scratch),
                     "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
                     "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid"}
@@ -96,6 +98,7 @@ class SnapshotTest(unittest.TestCase):
         self.assertFalse(Path(os.environ["TMPDIR"], "source").exists())
         self.assertTrue(Path("guard/terms.txt").read_text().strip())
         self.assertNotIn("PARLOR_NO_TERMS", os.environ)
+        self.assertNotIn("PARLOR_TERMS", os.environ)
 ''')
         self.write("tests/test_snapshot.js", "require('node:assert/strict').equal(2 + 2, 4);\n")
         # Mirror every browser spec in the real package, including future additions.
@@ -232,6 +235,26 @@ class SnapshotTest(unittest.TestCase):
         result = self.run_check("v1-test", env={**self.env, "PARLOR_TERMS": str(elsewhere)})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"Verified commit: {self.head[:12]}", result.stdout)
+
+    def test_caller_terms_setting_does_not_reach_the_snapshot_tests(self):
+        # A release check of this repository runs these tests inside the snapshot; with the caller's
+        # PARLOR_TERMS they would read the caller's list and the refusal tests above would fail.
+        elsewhere = self.root / "lists" / "terms.txt"
+        elsewhere.parent.mkdir()
+        elsewhere.write_text(FIXTURE_TERM + "\n")
+        result = self.run_check("v1-test", env={**self.env, "PARLOR_TERMS": str(elsewhere)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout + result.stderr, r"(?m)^test_clean .* \.\.\. ok$")
+
+    def test_caller_terms_setting_does_not_change_these_tests(self):
+        elsewhere = self.root / "caller-terms.txt"
+        elsewhere.write_text(FIXTURE_TERM + "\n")
+        with mock.patch.dict(os.environ, {"PARLOR_TERMS": str(elsewhere), "PARLOR_NO_TERMS": "1"}):
+            self.setUp()
+        self.assertNotIn("PARLOR_TERMS", self.env)
+        self.assertNotIn("PARLOR_NO_TERMS", self.env)
+        (self.repo / "guard/terms.txt").unlink()
+        self.assert_refused(self.run_check("v1-test"), "Deployment vocabulary list is required")
 
     def test_listed_term_in_the_snapshot_is_not_a_verified_release(self):
         self.write("docs/notes.md", f"Ask the {FIXTURE_TERM.title()} first.\n")

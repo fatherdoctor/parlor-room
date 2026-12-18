@@ -32,8 +32,10 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 # Keep test socket paths short; each test owns its temporary-directory cleanup.
 export TMPDIR="${TMPDIR:-/var/tmp}" PYTHONDONTWRITEBYTECODE=1
-# The vocabulary scan must run here, so its opt-out never reaches the release tests.
-unset PYTHONPATH PYTHONHOME PARLOR_NO_TERMS
+# The vocabulary scan must run here, so its opt-out never reaches the release tests. The list is
+# copied into the checkout below, so the caller's PARLOR_TERMS must not reach them either: the
+# release tests run this script with lists of their own and would read the caller's instead.
+unset PYTHONPATH PYTHONHOME PARLOR_NO_TERMS PARLOR_TERMS
 export PIP_CONFIG_FILE=/dev/null PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 export RELEASE_CHECK_WHEELHOUSE="$wheelhouse"
 
