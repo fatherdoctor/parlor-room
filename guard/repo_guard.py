@@ -251,8 +251,10 @@ def check(repo, remote, hook_lines, rng, terms, names=()):
 
 
 def run_push_guard(a, stdin_text):
-    """The copied guard on the same input; its own output goes straight to the terminal."""
-    cmd = [sys.executable, os.path.join(HERE, "push_guard.py"), "--repo", a.repo]
+    """The copied guard on the same input and the same names list; its own output goes straight to the terminal."""
+    # The copied guard checks files, paths and messages against names; without the list chosen here it would read
+    # its own default and could pass a file that holds a name from a list kept outside the clone.
+    cmd = [sys.executable, os.path.join(HERE, "push_guard.py"), "--repo", a.repo, "--names", a.names]
     if a.remote:
         cmd += ["--remote", a.remote]
     cmd += ["--pushed-refs"] if a.pushed_refs else (["--range", a.rng] if a.rng else [])
@@ -276,7 +278,7 @@ def main(argv=None):
         print(f"repo_guard: {e}; push refused, not checked", file=sys.stderr)
         return 2
     base_rc = run_push_guard(a, stdin_text)
-    # The copied guard reads names.txt for files, messages and paths, and says itself when there is none.
+    # The copied guard reads the same names list for files, messages and paths, and says itself when there is none.
     names = push_guard.load_names(a.names) or ()
     try:
         lines = stdin_text.splitlines() if a.pushed_refs else None

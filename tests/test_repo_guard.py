@@ -330,6 +330,78 @@ class Pushes(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
 
 
+class ExplicitNames(unittest.TestCase):
+    """A names list given with --names, kept outside the clone and with no guard/names.txt, covers files, paths,
+    commit messages and ref names: the copied scanner gets the same list as the repository rules. No hook runs here;
+    the guard is called the way a person checks a branch by hand."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.bare = self.tmp / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.bare)], check=True)
+        self.work = self.tmp / "work"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.work)], check=True)
+        shutil.copytree(ROOT / "guard", self.work / "guard",
+                        ignore=shutil.ignore_patterns("names.txt", "terms.txt", "__pycache__"))
+        (self.work / ".gitignore").write_text("guard/names.txt\nguard/terms.txt\n__pycache__/\n")
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-qm", "start" + TRAILER)
+        git(self.work, "remote", "add", "origin", str(self.bare))
+        git(self.work, "push", "-q", "origin", "main")  # no hook is installed in this clone
+        git(self.work, "checkout", "-q", "-b", "work")
+        self.terms = self.tmp / "terms.txt"
+        self.terms.write_text(TERM + "\n", encoding="utf-8")
+        self.names = self.tmp / "names.txt"
+        self.names.write_text(NAME + "\n", encoding="utf-8")
+
+    def commit(self, path, text, message="change"):
+        target = self.work / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text + "\n", encoding="utf-8")
+        git(self.work, "add", "-f", path)
+        git(self.work, "commit", "-q", "--cleanup=verbatim", "-m", message + TRAILER)
+
+    def guard(self, *extra, stdin=""):
+        r = subprocess.run([sys.executable, "guard/repo_guard.py", "--repo", ".", "--remote", "origin",
+                            "--terms", str(self.terms), "--names", str(self.names), *extra],
+                           cwd=self.work, input=stdin, capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    def check_range(self):
+        return self.guard("--range", "origin/main..work")
+
+    def assert_refused(self, rc, out, kind):
+        self.assertEqual(rc, 1, out)
+        self.assertIn(kind, out)
+        self.assertNotIn("household-names check is off", out)
+
+    def test_clean_control(self):
+        self.commit("docs/a.md", "plain text")
+        rc, out = self.check_range()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("repo_guard: clean", out)
+        self.assertNotIn("household-names check is off", out)
+
+    def test_name_in_a_file(self):
+        self.commit("docs/a.md", f"ask {NAME}")
+        self.assert_refused(*self.check_range(), "household name")
+
+    def test_name_in_a_path(self):
+        self.commit(f"notes/{NAME}.md", "plain")
+        self.assert_refused(*self.check_range(), "household name")
+
+    def test_name_in_a_commit_message(self):
+        self.commit("docs/a.md", "plain", f"Update {NAME}")
+        self.assert_refused(*self.check_range(), "household name")
+
+    def test_name_in_a_ref_name(self):
+        self.commit("docs/a.md", "plain")
+        sha = git(self.work, "rev-parse", "HEAD").stdout.strip()
+        line = f"refs/heads/work {sha} refs/heads/{NAME.lower()} {'0' * 40}\n"
+        self.assert_refused(*self.guard("--pushed-refs", stdin=line), "household name in a ref name")
+
+
 class Files(unittest.TestCase):
     def test_copied_guard_is_unchanged(self):
         origins = (ROOT / "ORIGINS.md").read_text(encoding="utf-8")
