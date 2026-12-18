@@ -1,0 +1,11 @@
+# The guard's private lists: never committed (the guard refuses them too).
+guard/names.txt
+guard/terms.txt
+# Python caches.
+__pycache__/
+*.pyc
+# Local configuration and access files; example.config.json is the committed starter.
+config.json
+*.config.json
+!example.config.json
+*.local.json

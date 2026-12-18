@@ -21,6 +21,13 @@ Run every command from the repository root.
 - Build: none. There is no bundler and no `npm install`.
 - Run: `./parlor-room setup CONFIG`, then `./parlor-room serve CONFIG` (loopback, port 8447). `./parlor-room key
   CONFIG http://127.0.0.1:8447` prints a sign-in link and needs a terminal; keep the link out of logs.
+- Install the push guard, once per clone: `git config core.hooksPath hooks`. Every push then runs
+  `guard/repo_guard.py`, which runs the copied `guard/push_guard.py` and this repository's rules; exit 0 is clean.
+  Check a branch by hand: `python3 guard/repo_guard.py --remote origin`. Test the copied guard alone:
+  `python3 guard/selftest.py --guard-only` - green ends `all pass` (`--check-hook` reports this repository's hook as
+  unverified wiring, because it is not the copied two-line stub; `tests/test_repo_guard.py` tests the hook instead).
+  The private lists `guard/names.txt` and `guard/terms.txt` are git-ignored; with none, the guard says each check is
+  off. Never push past a refusal (`--no-verify`).
 - Before a push: both test commands and the syntax check, green.
 
 ## Layout
@@ -33,6 +40,8 @@ Run every command from the repository root.
 | `probes/` | test-only gates for scratch sessions; never wired into the server |
 | `tests/` | `test_*.py` (unittest) and `test_*.js` (plain Node scripts); `tests/web_source.js` is how tests find page files |
 | `scripts/release_check.sh` | the release check |
+| `guard/`, `hooks/pre-push` | the push guard: `push_guard.py` and `selftest.py` copied unchanged (`ORIGINS.md`), `repo_guard.py` with this repository's rules (word list, id and address shapes, session links, license and list files, pushes to `main`), the example lists; the hook runs `repo_guard.py` |
+| `ORIGINS.md` | where each copied file came from, with its commit |
 | `docs/` | reference for people: setup, configuration, linking agents, the page, the security model |
 | `example.config.json` | a loopback starter configuration |
 
@@ -57,6 +66,10 @@ Run every command from the repository root.
 - Sending and approvals default to off. A change to access, grants, input gates or the audit records says its
   safety reasoning in the pull request and adds tests that fail without it.
 - Commit messages end with a `Co-Authored-By:` line for the agent, never a link to an agent session.
+- No `LICENSE` file until the maintainer chooses a license; third-party notices go in `NOTICE`. The push guard
+  refuses a license file, the private lists, a push to `main`, and work-item ids, private host addresses and
+  listed words in any file, message or branch name. A false refusal of an id or an address gets
+  `guard: allow <reason>` on that line; a listed word never does.
 - US English in code, comments, docs and commit messages. Comments say why.
 
 ## Release
@@ -70,6 +83,9 @@ Run every command from the repository root.
 - `main`, tags and releases - the maintainer's.
 - The existing entries in `NOTICE` - upstream copyright text; add, never edit.
 - `probes/` - test-only; never import it from `parlor_room/` or run it against a live session.
+- `guard/push_guard.py`, `guard/selftest.py`, `guard/names.example.txt` - copies; update them from their source,
+  never edit them here (`ORIGINS.md`).
+- `guard/names.txt`, `guard/terms.txt` - the private lists; git-ignored, never committed.
 - Real configuration, access files and transcripts - they stay outside the repository, on the host.
 
 ## Read more

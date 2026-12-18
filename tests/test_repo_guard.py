@@ -1,0 +1,296 @@
+"""Tests of the repository guard (guard/repo_guard.py) and of the copied push guard's wiring.
+
+The real reader: git. The hook gets git's pre-push lines on standard input and reads the objects they name; what
+the guard lets through ends up in the repository, where any person (or an agent) reads it as plain text.
+
+CORPUS is the hostile-input table, written before the code. Each case: id, family, where (line, path, ref), the
+input, and the expected kind (or None for allow). Families from the parser-or-guard recipe:
+  - quotes, comments, separators, nesting, wrappers: no shell reads these lines; the guard reads plain text. The
+    cases below put the shapes inside quotes, comments, URLs and code to show the wrapper does not hide them.
+  - line ends, invisible characters, case and form, size and empty, git shapes, settings with many values: cases.
+  - multiline: a commit message of several lines (the git tests).
+  - time of check: the hook reads the commits by the ids git passed; nothing is re-read by name later.
+  - template readers: n/a (no template engine reads these files).
+Values that look like what the guard refuses are built here from pieces, so this file passes the guard.
+"""
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "guard"))
+import repo_guard  # noqa: E402
+
+ID = "AB" + "C-0" + "42"          # an invented work-item id
+TERM = "Lanternfish"              # an invented listed word
+TERMS = repo_guard.load_terms_lines([TERM, "back office  # a comment after a space", "", "# whole-line comment"])
+NET10 = "10" + "."                # pieces of private addresses
+LAN = "192" + ".168."
+ULA = "fd" + "12:3456:789a"
+LINK = "claude" + ".ai/code/" + "session_" + "x1"
+
+CORPUS = [
+    # id shape
+    ("id-plain", "shape", "line", f"Fixes {ID} in the queue.", "work-item id"),
+    ("id-suffix", "shape", "line", f"see {ID}r for the review", "work-item id"),
+    ("id-underscore", "shape", "line", f"card_{ID}", "work-item id"),
+    ("id-dot-end", "shape", "line", f"done ({ID}.c)", "work-item id"),
+    ("id-in-quotes", "quotes", "line", f'name = "{ID}"', "work-item id"),
+    ("id-in-comment", "comments", "line", f"x = 1  # from {ID}", "work-item id"),
+    ("id-in-url", "nesting", "line", f"https://example.invalid/cards/{ID}.md", "work-item id"),
+    ("id-escaped", "case and form", "line", "\\u0041" + "B" + "C-0" + "42 in json", "work-item id"),
+    ("id-zero-width", "invisible", "line", "AB\u200b" + "C-042", "work-item id"),
+    ("id-long-line", "size", "line", "x" * 5000 + " " + ID, "work-item id"),
+    ("id-cr-hides", "line ends", "line", "harmless text\r" + ID, "work-item id"),
+    ("ok-sha256", "shape", "line", "a SHA-256 digest and ISO-8601 dates", None),
+    ("ok-lower", "case and form", "line", 'href="/icon-192.png" turn-0001', None),
+    ("ok-six-letters", "shape", "line", "ABCDEF-123 and A-1234 and AB-12 and AB-12345", None),
+    ("ok-allow", "shape", "line", f"{ID}  # guard: allow invented example id", None),
+    ("id-allow-bare", "shape", "line", f"{ID}  # guard: allow", "work-item id"),
+    ("id-path", "git shapes", "path", f"docs/{ID}-notes.md", "work-item id in the path"),
+    ("ok-path-lower", "git shapes", "path", "parlor_room/web/icon-192.png", None),
+    # private host addresses
+    ("ip-lan", "shape", "line", f"open http://{LAN}1.20:8447/", "private host address"),
+    ("ip-ten", "shape", "line", f"host: {NET10}0.0.5", "private host address"),
+    ("ip-172", "shape", "line", "172" + ".20.1.9", "private host address"),
+    ("ip-cgnat", "shape", "line", "100" + ".101.7.3", "private host address"),
+    ("ip-linklocal", "shape", "line", "169" + ".254.10.10", "private host address"),
+    ("ip-host-prefix", "shape", "line", f"{LAN}1.20/24", "private host address"),
+    ("ip-leading-zero", "case and form", "line", "192" + ".168.001.020", "private host address"),
+    ("ip-mapped", "nesting", "line", "::ffff:" + LAN + "1.5", "private host address"),
+    ("ip6-ula", "shape", "line", f"[{ULA}::1]:8447", "private host address"),
+    ("ip6-ula-upper", "case and form", "line", ULA.upper() + "::1", "private host address"),
+    ("ip6-linklocal", "shape", "line", "fe" + "80::1c2:3ff:fe45:6789%eth0", "private host address"),
+    ("ip-in-comment", "comments", "line", f"# the box is at {LAN}4.2", "private host address"),
+    ("ok-cidr", "shape", "line", '("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fd00::/8")', None),
+    ("ok-range-base", "shape", "line", "the 10.0.0.0 and fd00:: ranges", None),
+    ("ok-loopback", "shape", "line", "http://127.0.0.1:8447 and [::1]:8447", None),
+    ("ok-docs", "shape", "line", "192.0.2.10, 198.51.100.7, 203.0.113.9, 2001:db8::5", None),
+    ("ok-public", "shape", "line", "8.8.8.8 and 172.32.0.1 and 100.128.0.1", None),
+    ("ok-version", "shape", "line", "version 1.10.0.5 and v10.0.0.5", None),
+    ("ok-time", "shape", "line", "at 12:34:56 on fd:12", None),
+    ("ok-not-ip", "shape", "line", "10.0.0 and 192.168.1 and 10.0.0.256", None),
+    ("ip-allow", "shape", "line", f"{LAN}9.9  # guard: allow invented test address", None),
+    # word list
+    ("term-plain", "shape", "line", f"ask {TERM} to look", "listed word"),
+    ("term-case", "case and form", "line", f"ask {TERM.upper()} to look", "listed word"),
+    ("term-phrase", "settings", "line", "the Back   Office queue".replace("   ", " "), "listed word"),
+    ("term-zero-width", "invisible", "line", "Lantern\u200bfish", "listed word"),
+    ("term-allow-ignored", "shape", "line", f"{TERM}  # guard: allow it is fine", "listed word"),
+    ("term-path", "git shapes", "path", f"docs/{TERM.lower()}.md", "listed word in the path"),
+    ("ok-term-inside", "shape", "line", f"{TERM}s and pre{TERM}", None),
+    ("ok-comment-not-term", "settings", "line", "a comment after a space", None),
+    # session link
+    ("link-plain", "shape", "line", f"https://{LINK}", "agent session link"),
+    ("link-case", "case and form", "line", f"HTTPS://{LINK.upper()}", "agent session link"),
+    ("link-allow-ignored", "shape", "line", f"{LINK}  # guard: allow reason here", "agent session link"),
+    ("ok-link-other", "shape", "line", "https://claude.com/claude-code", None),
+    # paths: license and the private lists
+    ("license", "git shapes", "path", "LICENSE", "license file"),
+    ("license-md", "case and form", "path", "license.md", "license file"),
+    ("licence", "case and form", "path", "LICENCE.txt", "license file"),
+    ("license-deep", "git shapes", "path", "parlor_room/web/vendor/LICENSE-MIT", "license file"),
+    ("copying", "case and form", "path", "COPYING", "license file"),
+    ("unlicense", "case and form", "path", "UNLICENSE", "license file"),
+    ("ok-notice", "git shapes", "path", "NOTICE", None),
+    ("ok-licensing-doc", "git shapes", "path", "docs/licensing-notes.md", None),
+    ("terms-file", "git shapes", "path", "guard/terms.txt", "private list file"),
+    ("names-file", "git shapes", "path", "guard/names.txt", "private list file"),
+    ("terms-case", "case and form", "path", "guard/Terms.TXT", "private list file"),
+    ("terms-backup", "case and form", "path", "guard/terms.txt.bak", "private list file"),
+    ("terms-moved", "git shapes", "path", "docs/terms.txt", "private list file"),
+    ("ok-example", "git shapes", "path", "guard/names.example.txt", None),
+    ("ok-terms-example", "git shapes", "path", "guard/terms.example.txt", None),
+    # refs
+    ("ref-main", "git shapes", "ref", "refs/heads/main", "push to main"),
+    ("ref-id-lower", "case and form", "ref", "refs/heads/builder/abc-042-guard", "work-item id in a ref name"),
+    ("ref-term", "git shapes", "ref", f"refs/heads/fix/{TERM.lower()}", "listed word in a ref name"),
+    ("ok-ref", "git shapes", "ref", "refs/heads/builder/repo-guard", None),
+    ("ok-ref-mainline", "git shapes", "ref", "refs/heads/mainline", None),
+    ("ok-tag", "git shapes", "ref", "refs/tags/v0.2.0", None),
+    # empty
+    ("ok-empty", "size", "line", "", None),
+    ("ok-blank", "size", "line", " \t ", None),
+]
+
+
+def judge(where, text):
+    if where == "line":
+        return repo_guard.line_findings(text, TERMS)
+    if where == "path":
+        return repo_guard.path_findings(text, TERMS)
+    return repo_guard.ref_findings(text, TERMS)
+
+
+class Corpus(unittest.TestCase):
+    def test_corpus(self):
+        failed = []
+        for case_id, _family, where, text, expected in CORPUS:
+            kinds = judge(where, text)
+            if (expected is None and kinds) or (expected is not None and expected not in kinds):
+                failed.append(f"{case_id}: expected {expected}, got {kinds}")
+        self.assertEqual(failed, [], "failing corpus cases:\n" + "\n".join(failed))
+
+    def test_every_family_has_an_allow_and_a_refuse(self):
+        kinds = {(c[1], c[4] is None) for c in CORPUS}
+        for family in {c[1] for c in CORPUS}:
+            if family in ("nesting", "quotes", "comments", "line ends", "invisible", "settings"):
+                continue  # these families only wrap a refused shape; the allow cases sit in "shape"
+            self.assertIn((family, True), kinds, family)
+            self.assertIn((family, False), kinds, family)
+
+    def test_terms_reader(self):
+        self.assertEqual(len(TERMS), 2)  # comments and blank lines dropped
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(repo_guard.load_terms(os.path.join(tmp, "missing.txt")))
+            path = os.path.join(tmp, "terms.txt")
+            pathlib.Path(path).write_text("\ufeffBack office\n\n# x\n", encoding="utf-8")
+            self.assertTrue(repo_guard.line_findings("the back office", repo_guard.load_terms(path)))
+
+
+def git(repo, *args, check=True, **kw):
+    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                           "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
+                          check=check, capture_output=True, text=True, **kw)
+
+
+class Pushes(unittest.TestCase):
+    """Real pushes through hooks/pre-push into a scratch bare repository."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.bare = self.tmp / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.bare)], check=True)
+        self.work = self.tmp / "work"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.work)], check=True)
+        shutil.copytree(ROOT / "guard", self.work / "guard",
+                        ignore=shutil.ignore_patterns("names.txt", "terms.txt", "__pycache__"))
+        shutil.copytree(ROOT / "hooks", self.work / "hooks")
+        (self.work / "guard/terms.txt").write_text(TERM + "\n", encoding="utf-8")
+        (self.work / ".gitignore").write_text("guard/names.txt\nguard/terms.txt\n__pycache__/\n")
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-qm", "start")
+        git(self.work, "remote", "add", "origin", str(self.bare))
+        # The first main goes up without the hook: the hook refuses every push to main.
+        git(self.work, "push", "-q", "--no-verify", "origin", "main")
+        git(self.work, "config", "core.hooksPath", "hooks")
+        git(self.work, "checkout", "-q", "-b", "work")
+
+    def commit(self, path, text, message="change"):
+        target = self.work / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text + "\n", encoding="utf-8")
+        git(self.work, "add", "-f", path)
+        git(self.work, "commit", "-q", "--cleanup=verbatim", "-m", message)
+
+    def push(self, *refs):
+        r = git(self.work, "push", "origin", *refs, check=False)
+        return r.returncode, r.stdout + r.stderr
+
+    def assert_refused(self, kind, *refs):
+        rc, out = self.push(*refs or ("work",))
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn(kind, out)
+
+    def test_clean_push(self):
+        self.commit("docs/a.md", "plain text")
+        rc, out = self.push("work")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("repo_guard: clean", out)
+
+    def test_id_in_message_of_an_earlier_commit(self):
+        self.commit("docs/a.md", "one", f"start {ID}\n\nmore lines")
+        self.commit("docs/b.md", "two")
+        self.assert_refused("work-item id")
+
+    def test_license_added_then_removed(self):
+        self.commit("LICENSE", "text")
+        git(self.work, "rm", "-q", "LICENSE")
+        git(self.work, "commit", "-qm", "remove")
+        self.assert_refused("license file")
+
+    def test_terms_file_committed(self):
+        git(self.work, "add", "-f", "guard/terms.txt")
+        git(self.work, "commit", "-qm", "oops")
+        self.assert_refused("private list file")
+
+    def test_listed_word_in_a_file(self):
+        self.commit("docs/a.md", f"ask {TERM.lower()}")
+        self.assert_refused("listed word")
+
+    def test_merge_commit_adds_an_address(self):
+        self.commit("docs/a.md", "one")
+        git(self.work, "checkout", "-q", "-b", "side", "main")
+        self.commit("docs/b.md", "two")
+        git(self.work, "checkout", "-q", "work")
+        git(self.work, "merge", "-q", "--no-commit", "side")
+        (self.work / "docs/c.md").write_text(f"{LAN}3.3\n")
+        git(self.work, "add", "docs/c.md")
+        git(self.work, "commit", "-qm", "merge")
+        self.assert_refused("private host address")
+
+    def test_tag_message(self):
+        self.commit("docs/a.md", "one")
+        git(self.work, "tag", "-a", "v9", "-m", f"release {ID}")
+        self.assert_refused("work-item id", "v9")
+
+    def test_push_to_main(self):
+        self.commit("docs/a.md", "one")
+        self.assert_refused("push to main", "work:main")
+
+    def test_id_in_branch_name(self):
+        self.commit("docs/a.md", "one")
+        self.assert_refused("work-item id in a ref name", "work:builder/abc-042")
+
+    def test_copied_guard_still_runs(self):
+        self.commit("docs/a.md", "call 555" + "-201-" + "4477")
+        self.assert_refused("ABORT phone")
+
+    def test_no_terms_file_says_so(self):
+        (self.work / "guard/terms.txt").unlink()
+        self.commit("docs/a.md", "plain")
+        rc, out = self.push("work")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("word-list check is off", out)
+
+    def test_copied_guard_file_edited(self):
+        self.commit("guard/names.example.txt", "Another Name")
+        self.assert_refused("copied guard file changed")
+
+    def test_word_list_still_reads_other_files(self):
+        self.commit("guard/names.example.md", TERM)
+        self.assert_refused("listed word")
+
+    def test_bad_hook_input_is_an_error(self):
+        r = subprocess.run([sys.executable, "guard/repo_guard.py", "--repo", ".", "--remote", "origin",
+                            "--pushed-refs"], cwd=self.work, input="not four fields\n", capture_output=True,
+                           text=True)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+
+class Files(unittest.TestCase):
+    def test_copied_guard_is_unchanged(self):
+        origins = (ROOT / "ORIGINS.md").read_text(encoding="utf-8")
+        for path, blob in repo_guard.COPIED.items():
+            r = subprocess.run(["git", "hash-object", str(ROOT / path)], capture_output=True, text=True, check=True)
+            self.assertTrue(r.stdout.startswith(blob), path)
+            self.assertIn(f"`{path}` blob `{blob}`", origins)
+
+    def test_gitignore_keeps_the_lists_out(self):
+        lines = (ROOT / ".gitignore").read_text(encoding="utf-8").split()
+        for entry in ("guard/names.txt", "guard/terms.txt", "__pycache__/"):
+            self.assertIn(entry, lines)
+
+    def test_hook_runs_the_repo_guard(self):
+        hook = ROOT / "hooks/pre-push"
+        self.assertTrue(os.access(hook, os.X_OK))
+        self.assertIn("guard/repo_guard.py", hook.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()
