@@ -124,12 +124,28 @@ export function selectSession(id) {
   source?.close();
   active = sessions.find(session => session.id === id);
   if (!active) return;
+  rememberSession(id);
   const state = states.get(id);
   message.value = state.draft;
   approvals.replaceChildren();
   element("session-title").textContent = active.label;
   renderEvents(state, true);
   connectSession();
+}
+
+// The selected session lives in the address as #s=<id>, so a reload, a bookmark and the back button keep it.
+function hashSessionId() {
+  return new URLSearchParams(location.hash.slice(1)).get("s");
+}
+
+function rememberSession(id) {
+  if (hashSessionId() !== id) window.history.pushState(null, "", `#s=${encodeURIComponent(id)}`);
+}
+
+// The remembered session when the list still has it; otherwise the first one.
+function startSessionId() {
+  const stored = hashSessionId();
+  return sessions.some(session => session.id === stored) ? stored : sessions[0].id;
 }
 
 function newSessionState() {
@@ -202,9 +218,12 @@ export function loadSessions(response) {
   sessions = validSessions(response.sessions);
   for (const session of sessions) states.set(session.id, newSessionState());
   if (sessions.length) {
-    selectSession(sessions[0].id);
+    selectSession(startSessionId());
     void refreshSessionSummaries();
   } else showNoSessions();
+  window.addEventListener("popstate", () => {
+    if (sessions.some(session => session.id === hashSessionId())) selectSession(hashSessionId());
+  });
   setInterval(refreshSessionSummaries, 10000);
 }
 
