@@ -1,0 +1,60 @@
+# Contributing to Parlor Room
+
+Thanks for helping. This page says how work is chosen, how to change the plan, and what a pull request needs.
+These rules apply to everyone, including the maintainer's own agents.
+
+## Work from the plan
+
+Parlor Room grows by versions, and each version starts with a design that names the modules it adds or changes
+and which files each module owns. You can work on any module, as long as your change follows that plan.
+
+If you think the plan is wrong or missing something, open an issue whose title starts with
+`Plan change:` and say what you would change and why. Wait for an answer on the issue before you build on it.
+
+## Claim an issue before you start
+
+Every change starts from an open issue. Before you write code:
+
+1. Check that the issue has no assignee and no comment from someone who said they are working on it.
+2. Comment "working this" on the issue, or assign yourself.
+3. If someone else has claimed it, pick another issue or ask on that one.
+
+If no issue fits what you want to do, open one first.
+
+## Bug fixes
+
+Bug reports are always welcome: open an issue with what you did, what you expected and what happened instead.
+
+To fix a bug yourself, do one of these:
+
+- Fix it inside a pull request you are already sending that changes the same file, and say so in the description.
+- Otherwise, ask first on the bug's issue, and start once the maintainer says go.
+
+This keeps unrelated changes out of each pull request and stops two people fixing the same thing.
+
+## Pull requests
+
+1. Fork the repository and make a branch for your change.
+2. Keep one change per pull request, inside the module that owns it.
+3. Add or update tests. Run the Python tests, the page tests and the syntax check (the commands are in
+   [AGENTS.md](AGENTS.md#commands)), and say in the description which ones you ran.
+4. Update the page under `docs/` that your change touches. Change the README only when what a person sees or
+   installs changes.
+5. Write `Closes #<issue>` in the description.
+
+Every pull request gets a review before it merges. Each review finding is fixed, or answered in the pull request
+with the reason it should stay as it is.
+
+## Things to keep in mind
+
+- No outside packages for the server, and no build step for the page.
+- If you copy or adapt code from another project, it must have a permissive license, and its copyright lines go
+  into `NOTICE` in the same pull request.
+- Tests use made-up conversations only. Never commit a real transcript, configuration, access file, token,
+  address or anyone's name.
+- Write in US English.
+
+## Security issues
+
+Do not put the details of a security problem in a public issue. Open an issue that says only that you have a
+security report and would like a private way to send it, and the maintainer will reply there.

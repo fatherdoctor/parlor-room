@@ -1,0 +1,80 @@
+# AGENTS.md
+
+Parlor Room is a browser interface for coding agent sessions that already run on a host (Claude Code, Codex,
+Gemini CLI): one Python process, standard library only, with a page in plain ES modules. Nothing in this repository
+deploys or installs anywhere; a person runs it on their own machine. For what it does and how a person installs
+it, read `README.md`.
+
+## Commands
+
+Run every command from the repository root.
+
+- Test, Python: `python3 -m unittest discover -s tests -v` - green ends `OK` (skips are normal). Python 3.11 or
+  later. The `test_release_check` cases need `setuptools` and `wheel` as wheels in `/usr/share/python-wheels`;
+  without them they fail at "installing backend dependencies", which is the machine, not the change.
+- Test, page: `for t in tests/test_*.js; do node "$t" >/dev/null || echo "FAILED $t"; done` - green prints nothing.
+  Node 22. Four of them (`grep -l playwright tests/*.js`) need Playwright with Chromium.
+- Check, page syntax: `for f in parlor_room/web/*.js; do node --input-type=module --check < "$f"; done` - green
+  prints nothing.
+- Check, a release: `scripts/release_check.sh REPOSITORY COMMIT_OR_TAG [LOCAL_WHEELHOUSE]` - clones that exact
+  commit, installs it offline, runs both suites and the installed page; exit 0 is green.
+- Build: none. There is no bundler and no `npm install`.
+- Run: `./parlor-room setup CONFIG`, then `./parlor-room serve CONFIG` (loopback, port 8447). `./parlor-room key
+  CONFIG http://127.0.0.1:8447` prints a sign-in link and needs a terminal; keep the link out of logs.
+- Before a push: both test commands and the syntax check, green.
+
+## Layout
+
+| Path | What is there |
+|---|---|
+| `parlor_room/` | the server: `server.py` (HTTP, routes, the `ASSETS` table, the command line), one module per concern (`access.py`, `registry.py`, `config_store.py`, `site_config.py`, `held_queue.py`, `audit.py`, ...) |
+| `parlor_room/*_adapter.py`, `*_terminal.py`, `codex_read_bridge.py`, `terminal_owner.py` | the provider adapters and the owner-side pieces |
+| `parlor_room/web/` | the page: `index.html`, `app.js` (a small entry module), one `ui-*.js` module and one stylesheet per feature, shared helpers in `ui-dom.js`, color tokens at the top of `app.css` |
+| `probes/` | test-only gates for scratch sessions; never wired into the server |
+| `tests/` | `test_*.py` (unittest) and `test_*.js` (plain Node scripts); `tests/web_source.js` is how tests find page files |
+| `scripts/release_check.sh` | the release check |
+| `docs/` | reference for people: setup, configuration, linking agents, the page, the security model |
+| `example.config.json` | a loopback starter configuration |
+
+## Rules
+
+- New code goes into the module that owns it. A change that fits no module changes the design first; do not add a
+  shared catch-all file.
+- The page has no build step. Today it is plain ES modules; new UI from v0.2 on uses Preact with htm, loaded as
+  files in the repository, still with no build step. A new script or stylesheet needs its row in `ASSETS` in
+  `server.py`, and tests reach it through `tests/web_source.js`.
+- Python uses the standard library only. No runtime package, no asset from another site, no call to an outside
+  service.
+- Copied or adapted code comes only from a permissively licensed source, and its copyright lines and license go
+  into `NOTICE` in the same pull request.
+- Tests use synthetic conversations and local sockets only. No test sends a message to a real agent.
+- No real person's name, household detail, address, hostname, account, token or transcript in any file, test,
+  commit or pull request. Use invented values.
+- Every change starts from an issue, claimed before work starts; one change per pull request, with tests, as
+  `CONTRIBUTING.md` says. A fix rides only in a pull request that already changes that file, or is asked first.
+- A behavior change updates the `docs/` page it touches in the same pull request; `README.md` changes only when
+  what a person sees or installs changes.
+- Sending and approvals default to off. A change to access, grants, input gates or the audit records says its
+  safety reasoning in the pull request and adds tests that fail without it.
+- Commit messages end with a `Co-Authored-By:` line for the agent, never a link to an agent session.
+- US English in code, comments, docs and commit messages. Comments say why.
+
+## Release
+
+1. In a pull request titled `Release <version>`, set `version` in `pyproject.toml`. No other change moves it.
+2. Run `scripts/release_check.sh` on the merge commit; it must exit 0.
+3. The maintainer tags that commit `v<version>`. There is no release workflow.
+
+## Do not touch
+
+- `main`, tags and releases - the maintainer's.
+- The existing entries in `NOTICE` - upstream copyright text; add, never edit.
+- `probes/` - test-only; never import it from `parlor_room/` or run it against a live session.
+- Real configuration, access files and transcripts - they stay outside the repository, on the host.
+
+## Read more
+
+- `README.md` - what it is and how a person starts it.
+- `CONTRIBUTING.md` - issues, claims, plan changes and pull requests.
+- `docs/security-model.md` - what the room checks before it reads or sends; read it before you change access or input.
+- `docs/configuration.md`, `docs/linking-agents.md` - every configuration field and both ways to add a session.
