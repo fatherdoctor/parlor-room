@@ -32,6 +32,9 @@ NET10 = "10" + "."                # pieces of private addresses
 LAN = "192" + ".168."
 ULA = "fd" + "12:3456:789a"
 LINK = "claude" + ".ai/code/" + "session_" + "x1"
+NAME = "Bluequartz"               # an invented household name (guard/names.txt)
+NAMES = [repo_guard.re.compile(r"(?<!\w)" + NAME + r"(?!\w)", repo_guard.re.I)]
+TRAILER = "\n\nCo-Authored-By: Test Agent <agent@example.invalid>"
 
 CORPUS = [
     # id shape
@@ -47,6 +50,8 @@ CORPUS = [
     ("id-long-line", "size", "line", "x" * 5000 + " " + ID, "work-item id"),
     ("id-cr-hides", "line ends", "line", "harmless text\r" + ID, "work-item id"),
     ("ok-sha256", "shape", "line", "a SHA-256 digest and ISO-8601 dates", None),
+    ("ok-in-quotes", "quotes", "line", 'name = "ABC-12" and \'x-0042\'', None),
+    ("ok-cr", "line ends", "line", "harmless text\rmore harmless text\r\n", None),
     ("ok-lower", "case and form", "line", 'href="/icon-192.png" turn-0001', None),
     ("ok-six-letters", "shape", "line", "ABCDEF-123 and A-1234 and AB-12 and AB-12345", None),
     ("ok-allow", "shape", "line", f"{ID}  # guard: allow invented example id", None),
@@ -74,6 +79,9 @@ CORPUS = [
     ("ok-version", "shape", "line", "version 1.10.0.5 and v10.0.0.5", None),
     ("ok-time", "shape", "line", "at 12:34:56 on fd:12", None),
     ("ok-not-ip", "shape", "line", "10.0.0 and 192.168.1 and 10.0.0.256", None),
+    ("ip-path", "git shapes", "path", f"notes/{NET10}0.0.5.md", "private host address in the path"),
+    ("ip6-path", "git shapes", "path", f"notes/{ULA}::1.md", "private host address in the path"),
+    ("ok-path-version", "git shapes", "path", "docs/v10.0.0.5-notes.md", None),
     ("ip-allow", "shape", "line", f"{LAN}9.9  # guard: allow invented test address", None),
     # word list
     ("term-plain", "shape", "line", f"ask {TERM} to look", "listed word"),
@@ -109,6 +117,9 @@ CORPUS = [
     ("ref-main", "git shapes", "ref", "refs/heads/main", "push to main"),
     ("ref-id-lower", "case and form", "ref", "refs/heads/builder/abc-042-guard", "work-item id in a ref name"),
     ("ref-term", "git shapes", "ref", f"refs/heads/fix/{TERM.lower()}", "listed word in a ref name"),
+    ("ref-ip", "git shapes", "ref", f"refs/heads/notes/{NET10}0.0.5", "private host address in a ref name"),
+    ("ref-name", "git shapes", "ref", f"refs/heads/{NAME.lower()}", "household name in a ref name"),
+    ("ref-name-upper", "case and form", "ref", f"refs/heads/fix/{NAME.upper()}-page", "household name in a ref name"),
     ("ok-ref", "git shapes", "ref", "refs/heads/builder/repo-guard", None),
     ("ok-ref-mainline", "git shapes", "ref", "refs/heads/mainline", None),
     ("ok-tag", "git shapes", "ref", "refs/tags/v0.2.0", None),
@@ -123,7 +134,7 @@ def judge(where, text):
         return repo_guard.line_findings(text, TERMS)
     if where == "path":
         return repo_guard.path_findings(text, TERMS)
-    return repo_guard.ref_findings(text, TERMS)
+    return repo_guard.ref_findings(text, TERMS, NAMES)
 
 
 class Corpus(unittest.TestCase):
@@ -138,7 +149,7 @@ class Corpus(unittest.TestCase):
     def test_every_family_has_an_allow_and_a_refuse(self):
         kinds = {(c[1], c[4] is None) for c in CORPUS}
         for family in {c[1] for c in CORPUS}:
-            if family in ("nesting", "quotes", "comments", "line ends", "invisible", "settings"):
+            if family in ("nesting", "comments", "invisible", "settings"):
                 continue  # these families only wrap a refused shape; the allow cases sit in "shape"
             self.assertIn((family, True), kinds, family)
             self.assertIn((family, False), kinds, family)
@@ -146,10 +157,22 @@ class Corpus(unittest.TestCase):
     def test_terms_reader(self):
         self.assertEqual(len(TERMS), 2)  # comments and blank lines dropped
         with tempfile.TemporaryDirectory() as tmp:
-            self.assertIsNone(repo_guard.load_terms(os.path.join(tmp, "missing.txt")))
             path = os.path.join(tmp, "terms.txt")
             pathlib.Path(path).write_text("\ufeffBack office\n\n# x\n", encoding="utf-8")
             self.assertTrue(repo_guard.line_findings("the back office", repo_guard.load_terms(path)))
+
+    def test_unusable_terms_list_is_refused(self):
+        # Fails closed: each of these would turn the word-list check off without a sign.
+        with tempfile.TemporaryDirectory() as tmp:
+            cases = {"missing": None, "blank": b"\n  \n# only a comment\n", "not-utf8": b"\xff\xfeword\x80\n"}
+            for label, data in cases.items():
+                path = os.path.join(tmp, label + ".txt")
+                if data is not None:
+                    pathlib.Path(path).write_bytes(data)
+                with self.subTest(label), self.assertRaises(repo_guard.ListError):
+                    repo_guard.load_terms(path)
+            with self.subTest("unreadable"), self.assertRaises(repo_guard.ListError):
+                repo_guard.load_terms(tmp)  # a folder: open() raises an OSError, as an unreadable file does
 
 
 def git(repo, *args, check=True, **kw):
@@ -181,12 +204,12 @@ class Pushes(unittest.TestCase):
         git(self.work, "config", "core.hooksPath", "hooks")
         git(self.work, "checkout", "-q", "-b", "work")
 
-    def commit(self, path, text, message="change"):
+    def commit(self, path, text, message="change", trailer=TRAILER):
         target = self.work / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text + "\n", encoding="utf-8")
         git(self.work, "add", "-f", path)
-        git(self.work, "commit", "-q", "--cleanup=verbatim", "-m", message)
+        git(self.work, "commit", "-q", "--cleanup=verbatim", "-m", message + trailer)
 
     def push(self, *refs):
         r = git(self.work, "push", "origin", *refs, check=False)
@@ -211,12 +234,12 @@ class Pushes(unittest.TestCase):
     def test_license_added_then_removed(self):
         self.commit("LICENSE", "text")
         git(self.work, "rm", "-q", "LICENSE")
-        git(self.work, "commit", "-qm", "remove")
+        git(self.work, "commit", "-qm", "remove" + TRAILER)
         self.assert_refused("license file")
 
     def test_terms_file_committed(self):
         git(self.work, "add", "-f", "guard/terms.txt")
-        git(self.work, "commit", "-qm", "oops")
+        git(self.work, "commit", "-qm", "oops" + TRAILER)
         self.assert_refused("private list file")
 
     def test_listed_word_in_a_file(self):
@@ -231,7 +254,7 @@ class Pushes(unittest.TestCase):
         git(self.work, "merge", "-q", "--no-commit", "side")
         (self.work / "docs/c.md").write_text(f"{LAN}3.3\n")
         git(self.work, "add", "docs/c.md")
-        git(self.work, "commit", "-qm", "merge")
+        git(self.work, "commit", "-qm", "merge" + TRAILER)
         self.assert_refused("private host address")
 
     def test_tag_message(self):
@@ -251,12 +274,46 @@ class Pushes(unittest.TestCase):
         self.commit("docs/a.md", "call 555" + "-201-" + "4477")
         self.assert_refused("ABORT phone")
 
-    def test_no_terms_file_says_so(self):
-        (self.work / "guard/terms.txt").unlink()
+    def assert_list_refused(self, message):
         self.commit("docs/a.md", "plain")
         rc, out = self.push("work")
-        self.assertEqual(rc, 0, out)
-        self.assertIn("word-list check is off", out)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn(message, out)
+        self.assertNotIn("Traceback", out)
+
+    def test_no_terms_file_is_refused(self):
+        (self.work / "guard/terms.txt").unlink()
+        self.assert_list_refused("no word list")
+
+    def test_blank_terms_file_is_refused(self):
+        (self.work / "guard/terms.txt").write_text("# nothing yet\n", encoding="utf-8")
+        self.assert_list_refused("has no entry")
+
+    def test_terms_file_not_utf8_is_refused(self):
+        (self.work / "guard/terms.txt").write_bytes(b"\xff\xfe\x80word\n")
+        self.assert_list_refused("not UTF-8")
+
+    def test_household_name_in_branch_name(self):
+        (self.work / "guard/names.txt").write_text(NAME + "\n", encoding="utf-8")
+        self.commit("docs/a.md", "one")
+        self.assert_refused("household name in a ref name", f"work:{NAME.lower()}")
+
+    def test_address_in_a_path(self):
+        self.commit(f"notes/{NET10}0.0.5.md", "one")
+        self.assert_refused("private host address in the path")
+
+    def test_address_in_branch_name(self):
+        self.commit("docs/a.md", "one")
+        self.assert_refused("private host address in a ref name", f"work:notes/{NET10}0.0.5")
+
+    def test_commit_without_trailer(self):
+        self.commit("docs/a.md", "one", "Update\n", trailer="")
+        self.commit("docs/b.md", "two")
+        self.assert_refused("no Co-Authored-By line")
+
+    def test_trailer_not_last_is_refused(self):
+        self.commit("docs/a.md", "one", "Update" + TRAILER + "\n\nmore text after it", trailer="")
+        self.assert_refused("no Co-Authored-By line")
 
     def test_copied_guard_file_edited(self):
         self.commit("guard/names.example.txt", "Another Name")

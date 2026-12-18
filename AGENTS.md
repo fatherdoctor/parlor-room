@@ -26,8 +26,9 @@ Run every command from the repository root.
   Check a branch by hand: `python3 guard/repo_guard.py --remote origin`. Test the copied guard alone:
   `python3 guard/selftest.py --guard-only` - green ends `all pass` (`--check-hook` reports this repository's hook as
   unverified wiring, because it is not the copied two-line stub; `tests/test_repo_guard.py` tests the hook instead).
-  The private lists `guard/names.txt` and `guard/terms.txt` are git-ignored; with none, the guard says each check is
-  off. Never push past a refusal (`--no-verify`).
+  The private lists `guard/names.txt` and `guard/terms.txt` are git-ignored. `guard/terms.txt` is required: with it
+  missing, unreadable or empty the guard refuses the push (exit 2). With no `guard/names.txt` the copied guard says
+  its names check is off. Never push past a refusal (`--no-verify`).
 - Before a push: both test commands and the syntax check, green.
 
 ## Layout
@@ -67,8 +68,9 @@ Run every command from the repository root.
   safety reasoning in the pull request and adds tests that fail without it.
 - Commit messages end with a `Co-Authored-By:` line for the agent, never a link to an agent session.
 - No `LICENSE` file until the maintainer chooses a license; third-party notices go in `NOTICE`. The push guard
-  refuses a license file, the private lists, a push to `main`, and work-item ids, private host addresses and
-  listed words in any file, message or branch name. A false refusal of an id or an address gets
+  refuses a license file, the private lists, a push to `main`, a commit that does not end with its
+  `Co-Authored-By:` line, and work-item ids, private host addresses and listed words in any file, message, path or
+  branch name. A false refusal of an id or an address gets
   `guard: allow <reason>` on that line; a listed word never does.
 - US English in code, comments, docs and commit messages. Comments say why.
 

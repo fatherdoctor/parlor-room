@@ -7,15 +7,18 @@ hook input, then reads the same commits again for the rules below. push_guard.py
 from its source is a file copy and a blob id in ORIGINS.md, never a merge.
 
 What it refuses, in every commit a push sends (added lines, commit and tag messages, paths) and in the pushed ref
-names:
+names (the word list, id and address shapes read all three):
   - a word of the private word list guard/terms.txt (git-ignored; one entry per line, `#` comments as in
-    names.txt), matched as whole words, case-insensitive; with no list the check is off and the guard says so;
+    names.txt), matched as whole words, case-insensitive. The list is required: a missing, unreadable, non-UTF-8 or
+    empty list refuses the push (exit 2), because a fresh clone without it would publish unchecked text;
   - a work-item id: two to five capital letters, a hyphen, three or four digits, not inside a longer word
     (in a ref name, where branches are lower case, either case);
   - a private host address: IPv4 in 10/8, 172.16/12, 192.168/16, 100.64/10 or 169.254/16, IPv6 in fc00::/7 or
     fe80::/10. A network written with its prefix (`10.0.0.0/8`, host bits zero) and the bare base of a range
     (`10.0.0.0`, `fd00::`) name no host and pass. Loopback and the documentation ranges are not private;
   - a link back to an agent session;
+  - a household name of guard/names.txt in a pushed ref name (the copied guard reads files, messages and paths);
+  - a commit whose message does not end with a `Co-Authored-By: <name> <address>` line;
   - a file that adds a license (`LICENSE*`, `LICENCE*`, `COPYING*`, `UNLICENSE*`) anywhere: no license is chosen
     yet, and third-party notices go in NOTICE;
   - a commit that adds the private lists (`names.txt`, `terms.txt`, or a copy with a suffix such as `.bak`);
@@ -39,12 +42,13 @@ sys.path.insert(0, HERE)
 import push_guard  # noqa: E402  (the copied guard: its git readers are reused, never changed)
 
 TERMS_FILE = "terms.txt"
+TRAILER = re.compile(r"^Co-Authored-By: \S.*<[^<>\s]+>\s*$", re.I)
 # Standard names with the same shape as a work-item id (SHA-256, ISO-8601, RFC-1918).
 ID_EXEMPT = {"AES", "CVE", "CWE", "HMAC", "IEC", "ISO", "RFC", "RSA", "SHA", "UTF"}
 ID_LINE = re.compile(r"(?<![A-Za-z0-9])([A-Z]{2,5})-\d{3,4}(?!\d)")
 ID_REF = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{2,5})-\d{3,4}(?!\d)")
 IPV4 = re.compile(r"(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\w|\.\d)(/\d{1,2}(?!\d))?")
-IPV6 = re.compile(r"(?<![\w:.])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?![\w:.])(?:%[\w.-]+)?(/\d{1,3}(?!\d))?")
+IPV6 = re.compile(r"(?<![\w:.])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?![\w:]|\.\d)(?:%[\w.-]+)?(/\d{1,3}(?!\d))?")
 PRIVATE_NETS = tuple(ipaddress.ip_network(n) for n in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "fc00::/7", "fe80::/10"))
 SESSION_LINK = re.compile(r"claude\.ai/code/session", re.I)
@@ -71,13 +75,25 @@ def load_terms_lines(entries):
     return out
 
 
+class ListError(Exception):
+    """The word list cannot be used; the push is refused, never let through unchecked."""
+
+
 def load_terms(path):
-    """The word list as patterns; None when there is no file. A byte-order mark at the start is dropped."""
+    """The word list as patterns. A byte-order mark at the start is dropped. Raises ListError when the file is
+    missing, unreadable, not UTF-8 or holds no entry: each of those would turn the check off without a sign."""
     try:
         with open(path, encoding="utf-8-sig") as fh:
-            return load_terms_lines(fh.read().splitlines())
+            terms = load_terms_lines(fh.read().splitlines())
     except FileNotFoundError:
-        return None
+        raise ListError(f"no word list at {path}; copy it in from its private source") from None
+    except UnicodeDecodeError:
+        raise ListError(f"the word list at {path} is not UTF-8") from None
+    except OSError as e:
+        raise ListError(f"cannot read the word list at {path} ({e.strerror or type(e).__name__})") from None
+    if not terms:
+        raise ListError(f"the word list at {path} has no entry")
+    return terms
 
 
 def variants(line):
@@ -140,6 +156,17 @@ def copy_findings(repo, rng):
     return findings
 
 
+def trailer_findings(repo, rng):
+    """(label, None, kind) for each commit in the range whose message does not end with the co-author line."""
+    findings = []
+    for commit in push_guard.git(repo, "rev-list", *push_guard.range_args(rng)).split():
+        _, _, body = push_guard.git(repo, "cat-file", "commit", commit).partition("\n\n")
+        lines = [ln for ln in body.splitlines() if ln.strip()]
+        if not lines or not TRAILER.match(lines[-1]):
+            findings.append((f"commit {commit[:12]} message", None, "no Co-Authored-By line at the end"))
+    return findings
+
+
 def line_findings(line, terms):
     """The kinds a line of a file or a message carries."""
     kinds = []
@@ -164,22 +191,31 @@ def path_findings(path, terms):
         kinds.append("license file")
     if LIST_PATH.search(path):
         kinds.append("private list file")
-    if _ids(ID_LINE, path):
+    texts = variants(path)
+    if any(_ids(ID_LINE, t) for t in texts):
         kinds.append("work-item id in the path")
-    if any(rx.search(t) for rx in terms or () for t in variants(path)):
+    if any(next(_addresses(t), None) for t in texts):
+        kinds.append("private host address in the path")
+    if any(rx.search(t) for rx in terms or () for t in texts):
         kinds.append("listed word in the path")
     return kinds
 
 
-def ref_findings(ref, terms):
-    """The kinds a pushed (remote) ref name carries."""
+def ref_findings(ref, terms, names=()):
+    """The kinds a pushed (remote) ref name carries. names: the copied guard's household-name patterns, which it
+    never sees for a ref name."""
     kinds = []
+    texts = variants(ref)
     if ref == MAIN_REF:
         kinds.append("push to main")
-    if _ids(ID_REF, ref):
+    if any(_ids(ID_REF, t) for t in texts):
         kinds.append("work-item id in a ref name")
-    if any(rx.search(ref) for rx in terms or ()):
+    if any(next(_addresses(t), None) for t in texts):
+        kinds.append("private host address in a ref name")
+    if any(rx.search(t) for rx in terms or () for t in texts):
         kinds.append("listed word in a ref name")
+    if any(rx.search(t) for rx in names or () for t in texts):
+        kinds.append("household name in a ref name")
     return kinds
 
 
@@ -194,20 +230,21 @@ def scan(items, terms):
     return findings
 
 
-def check(repo, remote, hook_lines, rng, terms):
+def check(repo, remote, hook_lines, rng, terms, names=()):
     """Every finding for a push (hook_lines given) or a by-hand check of a range (rng, default @{u}..HEAD)."""
     findings = []
     if hook_lines is not None:
         for line in hook_lines:
             fields = line.split()
             if len(fields) == 4:
-                findings += [(fields[2], None, k) for k in ref_findings(fields[2], terms)]
+                findings += [(fields[2], None, k) for k in ref_findings(fields[2], terms, names)]
         ranges, _refused, tags = push_guard.pushed_ranges(repo, remote, hook_lines)
     else:
         ranges, tags = [push_guard.resolve_range(repo, rng, remote)], []
     for r in ranges:
         findings += scan(push_guard.changes(repo, r), terms)
         findings += copy_findings(repo, r)
+        findings += trailer_findings(repo, r if r is not None else "HEAD")
     for tag in tags:
         findings += scan(push_guard.message_lines(repo, tag, "tag"), terms)
     return list(dict.fromkeys(findings))
@@ -229,15 +266,21 @@ def main(argv=None):
     ap.add_argument("--remote", default=None, help="the remote being pushed to (the pre-push hook's $1)")
     ap.add_argument("--pushed-refs", action="store_true", help="read the refs being pushed from standard input")
     ap.add_argument("--terms", default=os.path.join(HERE, TERMS_FILE), help="word list; default terms.txt here")
+    ap.add_argument("--names", default=os.path.join(HERE, push_guard.NAMES_FILE),
+                    help="household names; default names.txt here (the copied guard's own default)")
     a = ap.parse_args(argv)
     stdin_text = sys.stdin.read() if a.pushed_refs else ""
+    try:
+        terms = load_terms(a.terms)
+    except ListError as e:
+        print(f"repo_guard: {e}; push refused, not checked", file=sys.stderr)
+        return 2
     base_rc = run_push_guard(a, stdin_text)
-    terms = load_terms(a.terms)
-    if terms is None:
-        print(f"repo_guard: no word list at {a.terms}; the word-list check is off", file=sys.stderr)
+    # The copied guard reads names.txt for files, messages and paths, and says itself when there is none.
+    names = push_guard.load_names(a.names) or ()
     try:
         lines = stdin_text.splitlines() if a.pushed_refs else None
-        findings = check(a.repo, a.remote, lines, a.rng, terms)
+        findings = check(a.repo, a.remote, lines, a.rng, terms, names)
     except subprocess.CalledProcessError as e:
         print(f"repo_guard: git failed: {e.stderr.decode('utf-8', 'replace').strip()}", file=sys.stderr)
         return 2
@@ -247,7 +290,7 @@ def main(argv=None):
     for where, n, kind in findings:
         # The place and the kind only, never the matched text: a listed word must not land in a log, so a path or
         # a ref name that holds one is not printed either.
-        if kind.startswith("listed word in"):
+        if kind.startswith(("listed word in", "household name in")):
             where = "(name withheld)"
         print(f"ABORT {kind}: {where}" + (f":{n}" if n else ""))
     if findings:
