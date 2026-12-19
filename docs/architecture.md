@@ -141,10 +141,12 @@ the request payload. On Windows, `windows_pipe.py` achieves the same kernel-enfo
 `kernel32.dll` and `advapi32.dll`:
 1. Create every local gate pipe with `FILE_FLAG_FIRST_PIPE_INSTANCE` and an owner-only `SECURITY_DESCRIPTOR` DACL so
    no network or other-account client can attach or squat on the pipe name.
-2. On accept, resolve the connected peer via `GetNamedPipeClientProcessId`, open the client process with
+2. Before any data passes, both ends read the owner and the DACL from the open pipe (`GetSecurityInfo`) and require the
+   owner-only descriptor of step 1. This proof belongs to the pipe. As a further reason to refuse, resolve the process at
+   the other end via `GetNamedPipeClientProcessId` or `GetNamedPipeServerProcessId`, open it with
    `PROCESS_QUERY_LIMITED_INFORMATION`, call `OpenProcessToken` (`TOKEN_QUERY`) and `GetTokenInformation` (`TokenUser`),
-   and compare the resolved string SID (and recorded process start time when bound to an owner process) with constant-time
-   comparison against the configured owner/caller SID.
+   and compare the string SID. Windows can reuse a process ID, so neither it nor the start time proves which process is
+   connected. A gate that must know its owner process needs a separate proof.
 3. Reject untrusted SIDs (`peer_refused` audit entry) before parsing JSON requests. No loopback TCP port or shared
    secret is opened for local gate traffic.
 
