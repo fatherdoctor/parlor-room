@@ -1,6 +1,8 @@
 """The common snapshot delivered by all room adapters."""
 
-from typing import NotRequired, Protocol, TypedDict
+from typing import Literal, NotRequired, Protocol, TypedDict
+
+from .messages import display_text
 
 
 class Event(TypedDict):
@@ -10,6 +12,25 @@ class Event(TypedDict):
     text: str
     timestamp: NotRequired[int]
     time_source: NotRequired[str]
+    summary: NotRequired[str]
+    call_id: NotRequired[str]
+    tool_result: NotRequired[bool]
+    failed: NotRequired[bool]
+    duration_seconds: NotRequired[float]
+    direction: NotRequired[Literal["sent", "received"]]
+
+
+def transcript_detail(value, block_type="text"):
+    """Keep recorded text blocks in order after the provider's bounded read."""
+    if isinstance(value, str):
+        body = value
+    elif isinstance(value, list):
+        body = "\n".join(block["text"] for block in value
+                         if isinstance(block, dict) and block.get("type") == block_type
+                         and isinstance(block.get("text"), str))
+    else:
+        return ""
+    return display_text(body, len(body))
 
 
 class Approval(TypedDict):

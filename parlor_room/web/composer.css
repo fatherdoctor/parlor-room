@@ -37,8 +37,8 @@
 
 .composer .icon-button { inline-size: var(--composer-control); block-size: var(--composer-control); }
 
-.send-button { background: var(--send); color: var(--on-send); }
-.send-button:disabled, .send-button[aria-disabled="true"] { background: var(--raised); color: var(--muted); opacity: 1; cursor: not-allowed; }
+.send-button { background: var(--send); border-color: var(--send-line); color: var(--on-send); }
+.send-button:disabled, .send-button[aria-disabled="true"] { background: var(--raised); border-color: var(--line); color: var(--muted); opacity: 1; cursor: not-allowed; }
 .stop-symbol {
   inline-size: .8rem;
   block-size: .8rem;

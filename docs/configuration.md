@@ -30,6 +30,6 @@ Claude and Gemini sessions take input through an owner-side gate; its settings (
 
 ## Tool steps
 
-Tool groups default to hidden. To enable complete steps, change `showToolSteps` to `true` in
-`parlor_room/web/settings.js`. The page still hides a step without a specific title, content, or an exact time.
-Codex live steps use the bridge receive time. History-only steps use an approximate turn-start time and stay hidden.
+Tool groups are collapsed by default and can be opened from the transcript. To start tool groups expanded,
+set `showToolSteps` to `true` in `parlor_room/web/settings.js`. Historical tool steps with a turn-start timestamp
+are marked approximate. A step with no timestamp remains available in its group.

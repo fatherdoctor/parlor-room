@@ -1,7 +1,7 @@
 import { DEVICE_PREFS, browserStorage, readDevicePref, saveDevicePref } from "./device-prefs.js";
 
 // The browser bar takes the header color of each scheme (--panel in app.css).
-export const BAR_COLORS = Object.freeze({ light: "#ffffff", dark: "#1b1d24" });
+export const BAR_COLORS = Object.freeze({ light: "#ffffff", dark: "#0f172a" });
 
 // System follows the device setting; Light and Dark keep their scheme whatever the device says.
 export function resolveScheme(theme, prefersDark) {
