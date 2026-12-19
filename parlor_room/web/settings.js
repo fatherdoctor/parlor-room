@@ -1,2 +1,2 @@
-// Enable only complete tool steps; incomplete rows stay hidden.
+// Start tool groups expanded. A reader can always open or close any group.
 export const showToolSteps = false;

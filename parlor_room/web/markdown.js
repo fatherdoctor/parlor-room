@@ -147,9 +147,15 @@ function markdownBlock(lines, index) {
   return { node: inlineBlock('p', paragraph.join('\n')), next: index };
 }
 
-export function renderMarkdown(text) {
+export function renderMarkdown(text, { literal = false } = {}) {
   const container = markdownNode('div');
   container.className = 'copy markdown';
+  if (literal) {
+    const pre = markdownNode('pre');
+    pre.append(markdownNode('code', text));
+    container.append(pre);
+    return container;
+  }
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   for (let index = 0; index < lines.length;) {
     if (!lines[index].trim()) { index++; continue; }

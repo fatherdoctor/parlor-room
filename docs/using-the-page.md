@@ -32,7 +32,16 @@ Messages from all providers show Markdown headings, lists, emphasis, code, links
 Model HTML stays plain text. Links accept HTTP and HTTPS only.
 Copy preserves the original message text.
 
-Tool steps are hidden by default; [Configuration](configuration.md) says how to show them.
+Timestamps appear above messages in the transcript column. An assistant reply shows how long the turn took
+when the provider supplies enough timing information. A tilde marks a timestamp taken from the turn's start
+when the individual event's time is unknown.
+
+Consecutive tool calls share one row. A message identified by its provider as a peer message has its own row.
+Click or tap a row to open or close it. Opening a tool group shows every included step and its recorded text,
+including output with no individual timestamp. Long tool output scrolls inside its code block.
+
+The transcript view uses the message and output fields available from each provider. A tool call with no
+displayable output still has a label. Older history still follows the session's normal history limits.
 
 ## Session details
 

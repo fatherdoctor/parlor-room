@@ -17,10 +17,11 @@ import threading
 import time
 import uuid
 from collections import OrderedDict, deque
+from dataclasses import dataclass
 from pathlib import Path
 
 from .local_socket import peer_uid
-from .snapshot import QueuedEntry, Snapshot, TurnControls
+from .snapshot import QueuedEntry, Snapshot, TurnControls, transcript_detail
 from .messages import MAX_MESSAGE, MAX_TEXT, approval_field, display_text, validate_message
 
 
@@ -28,7 +29,71 @@ MAX_FRAME = 4 * 1024 * 1024
 MAX_EVENTS = 80
 WEBSOCKET_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 APPROVALS = {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}
-TOOLS = {"commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch"}
+TOOLS = {"commandExecution": "Command", "fileChange": "File change", "mcpToolCall": "Tool call",
+         "dynamicToolCall": "Tool call", "webSearch": "Web search"}
+
+
+@dataclass(frozen=True)
+class TurnTiming:
+    started_at: int | None = None
+    duration_seconds: float | None = None
+    pending: bool = False
+
+
+def turn_timing(turn, *, pending=False):
+    started, completed = turn.get("startedAt"), turn.get("completedAt")
+    started = started if type(started) is int and 0 < started <= (1 << 53) - 1 else None
+    duration = None
+    if turn.get("status") == "completed":
+        milliseconds = turn.get("durationMs")
+        if type(milliseconds) is int and 0 <= milliseconds <= (1 << 53) - 1:
+            duration = milliseconds / 1000
+        elif started is not None and type(completed) is int and started <= completed <= (1 << 53) - 1:
+            duration = completed - started
+        if started is not None and type(completed) is int and completed < started:
+            duration = None
+    return TurnTiming(started, duration, pending or turn.get("status") == "inProgress")
+
+
+def reply_item(raw):
+    return (isinstance(raw, dict) and raw.get("type") == "agentMessage"
+            and raw.get("phase") in (None, "final_answer")
+            and isinstance(raw.get("text"), str) and bool(display_text(raw["text"])))
+
+
+def display_events(events, times, newer_replies=()):
+    seen = set(newer_replies)
+    result = []
+    for row in reversed(list(events.values())):
+        event = row.copy()
+        if event.pop("_reply", False):
+            turn_id = event.get("turn_id")
+            timing = times.get(turn_id, TurnTiming())
+            if turn_id not in seen and timing.duration_seconds is not None:
+                event["duration_seconds"] = timing.duration_seconds
+            seen.add(turn_id)
+        result.append(event)
+    result.reverse()
+    return result
+
+
+def tool_detail(item, kind):
+    if kind == "commandExecution":
+        parts = (item.get("command"), item.get("aggregatedOutput"))
+    elif kind == "fileChange":
+        changes = item.get("changes")
+        parts = (change.get(key) for change in changes if isinstance(change, dict)
+                 for key in ("path", "diff")) if isinstance(changes, list) else ()
+    elif kind == "mcpToolCall":
+        result, error = item.get("result"), item.get("error")
+        parts = (item.get("tool"),
+                 transcript_detail(result.get("content")) if isinstance(result, dict) else None,
+                 error.get("message") if isinstance(error, dict) else None)
+    elif kind == "dynamicToolCall":
+        parts = (item.get("tool"), transcript_detail(item.get("contentItems"), "inputText"))
+    else:
+        parts = (item.get("query"),)
+    return transcript_detail("\n".join(part for part in parts if isinstance(part, str) and part))
 
 
 class CodexRejected(RuntimeError):
@@ -241,6 +306,8 @@ class CodexAdapter:
         if not isinstance(item_id, str) or len(item_id) > 256 or not isinstance(item_type, str):
             return
         role, kind = "system", "tool"
+        summary = None
+        direction = None
         if item_type == "userMessage":
             role, kind = "user", "message"
             content = raw.get("content")
@@ -252,14 +319,36 @@ class CodexAdapter:
         elif item_type == "agentMessage":
             role, kind, text = "assistant", "message", raw.get("text")
         elif item_type in TOOLS:
-            text = {"commandExecution": "Command", "fileChange": "File change", "mcpToolCall": "Tool call",
-                    "dynamicToolCall": "Tool call", "webSearch": "Web search"}[item_type]
+            label = TOOLS[item_type]
             if raw.get("status") in ("declined", "failed"):
-                kind, text = "notice", f"Tool {raw['status']}: {text}"
+                label = f"Tool {raw['status']}: {label}"
+            text = tool_detail(raw, item_type)
+            summary = label if text else None
+            text = text or label
+        elif item_type == "collabAgentToolCall" and raw.get("tool") in ("sendInput", "sendMessage", "followupTask"):
+            kind, summary = "peer", "Peer message"
+            sender, receivers = raw.get("senderThreadId"), raw.get("receiverThreadIds")
+            if sender == self.thread_id or (sender is None and receivers is None):
+                direction = "sent"
+            elif isinstance(receivers, list) and self.thread_id in receivers:
+                if raw.get("status") == "completed":
+                    direction = "received"
+            else:
+                return
+            text = transcript_detail(raw.get("prompt")) if isinstance(raw.get("prompt"), str) else ""
         else:
             return
         if isinstance(text, str) and text:
-            event = {"id": item_id, "kind": kind, "role": role, "text": display_text(text)}
+            event = {"id": item_id, "kind": kind, "role": role,
+                     "text": display_text(text) if kind == "message" else text}
+            if summary:
+                event["summary"] = summary
+            if direction:
+                event["direction"] = direction
+            if kind == "tool" and raw.get("status") in ("declined", "failed"):
+                event["failed"] = True
+            if role == "assistant":
+                event["_reply"] = reply_item(raw)
             event.update(self._event_time(item_id, turn_id, events))
             if isinstance(turn_id, str):
                 event["turn_id"] = turn_id
@@ -277,7 +366,7 @@ class CodexAdapter:
                 self._received.popitem(last=False)
         if item_id in self._received:
             return {"timestamp": self._received[item_id], "time_source": "received"}
-        stamp = self._turn_times.get(turn_id) if isinstance(turn_id, str) else None
+        stamp = self._turn_times.get(turn_id, TurnTiming()).started_at if isinstance(turn_id, str) else None
         if stamp is None:
             stamp = events.get(item_id, {}).get("timestamp")
         return {} if stamp is None else {"timestamp": stamp, "time_source": "turn_start"}
@@ -353,7 +442,7 @@ class CodexAdapter:
         elif method in {"turn/completed", "turn/started"}:
             turn = params.get("turn", {})
             if isinstance(turn, dict):
-                self._remember_turn_time(turn)
+                self._remember_turn_time(turn, pending=method == "turn/started")
                 if method == "turn/completed":
                     self._pending = {key: row for key, row in self._pending.items() if row[2] != turn.get("id")}
                     if turn.get("id") == self._turn_id:
@@ -374,8 +463,10 @@ class CodexAdapter:
         elif method == "item/agentMessage/delta":
             item_id, delta = params.get("itemId"), params.get("delta")
             if isinstance(item_id, str) and isinstance(delta, str):
-                existing = self._live.get(item_id, self._events.get(item_id, {})).get("text", "")
-                self._remember({"id": item_id, "type": "agentMessage", "text": existing + delta},
+                existing = self._live.get(item_id, self._events.get(item_id, {}))
+                phase = "commentary" if existing.get("_reply") is False else None
+                self._remember({"id": item_id, "type": "agentMessage", "phase": phase,
+                                "text": existing.get("text", "") + delta},
                                self._live, params.get("turnId"))
 
     def _status(self):
@@ -391,10 +482,13 @@ class CodexAdapter:
         return self._call("thread/turns/list", {"threadId": self.thread_id, "sortDirection": "desc",
                                                "limit": limit, "itemsView": "notLoaded"}).get("data")
 
-    def _remember_turn_time(self, row):
-        turn_id, started_at = row.get("id"), row.get("startedAt")
-        if isinstance(turn_id, str) and type(started_at) is int and started_at > 0:
-            self._turn_times[turn_id] = started_at
+    def _remember_turn_time(self, row, *, pending=False):
+        turn_id = row.get("id")
+        if isinstance(turn_id, str):
+            timing = turn_timing(row, pending=pending)
+            previous = self._turn_times.get(turn_id, TurnTiming())
+            self._turn_times[turn_id] = TurnTiming(timing.started_at or previous.started_at,
+                                                   timing.duration_seconds, timing.pending)
             if len(self._turn_times) > 2 * MAX_EVENTS:
                 self._turn_times.pop(next(iter(self._turn_times)))
 
@@ -422,34 +516,43 @@ class CodexAdapter:
         looking_for = before
         earlier = None
         times = dict(self._turn_times)
+        checked = {turn_id for turn_id, timing in times.items() if not timing.pending}
+        newer_replies = set()
         turns = self._pages("thread/turns/list", itemsView="notLoaded")
         events = OrderedDict()
         for page in self._pages("thread/items/list"):
             missing = {row["turnId"] for row in page
-                       if isinstance(row, dict) and isinstance(row.get("turnId"), str)} - times.keys()
+                       if isinstance(row, dict) and isinstance(row.get("turnId"), str)} - checked
             while missing:
                 try:
                     rows = next(turns, None)
                 except CodexRejected:
                     rows = None
                 if rows is None:
-                    times.update(dict.fromkeys(missing))
+                    for turn_id in missing:
+                        times.setdefault(turn_id, TurnTiming())
+                    checked.update(missing)
                     break
                 for turn in rows:
                     if isinstance(turn, dict) and isinstance(turn.get("id"), str):
-                        stamp = turn.get("startedAt")
-                        times[turn["id"]] = stamp if type(stamp) is int and stamp > 0 else None
-                missing.difference_update(times)
+                        turn_id = turn["id"]
+                        if turn_id not in checked:
+                            times[turn_id] = turn_timing(turn)
+                            checked.add(turn_id)
+                missing.difference_update(checked)
             for row in page:
                 if not isinstance(row, dict):
                     continue
                 turn_id = row.get("turnId")
-                stamp = times.get(turn_id) if isinstance(turn_id, str) else None
+                item = row.get("item")
+                timing = times.get(turn_id, TurnTiming()) if isinstance(turn_id, str) else TurnTiming()
+                stamp = timing.started_at
                 if before is not None:
                     if stamp is not None and stamp < week:
                         break
-                    item = row.get("item")
                     if looking_for is not None:
+                        if isinstance(turn_id, str) and reply_item(item):
+                            newer_replies.add(turn_id)
                         if isinstance(item, dict) and item.get("id") == looking_for:
                             looking_for = None
                         continue
@@ -463,8 +566,9 @@ class CodexAdapter:
                             earlier = next(reversed(events))
                         break
                 if isinstance(turn_id, str):
-                    self._turn_times[turn_id] = stamp
-                self._remember(row.get("item"), events, turn_id)
+                    if self._turn_times.get(turn_id, TurnTiming()).duration_seconds is None:
+                        self._turn_times[turn_id] = timing
+                self._remember(item, events, turn_id)
             else:
                 continue
             break
@@ -472,7 +576,9 @@ class CodexAdapter:
             self._turn_times.pop(next(iter(self._turn_times)))
         if looking_for is not None:
             raise ValueError("The history position is no longer available")
-        return OrderedDict(reversed(events.items())), earlier
+        times.update((turn_id, timing) for turn_id, timing in self._turn_times.items()
+                     if timing.duration_seconds is not None)
+        return OrderedDict(reversed(events.items())), earlier, times, newer_replies
 
     def earlier_page(self, generation, before):
         if not isinstance(before, str) or not 0 < len(before) <= 256:
@@ -481,10 +587,10 @@ class CodexAdapter:
             if (not generation or generation != self._generation or self._status() not in {"active", "idle"}
                     or generation != self._generation):
                 raise ValueError("The conversation changed")
-            events, earlier = self._history(before)
+            events, earlier, times, newer_replies = self._history(before)
             if generation != self._generation:
                 raise ValueError("The conversation changed")
-            return {"events": list(events.values()), "earlier": earlier}
+            return {"events": display_events(events, times, newer_replies), "earlier": earlier}
 
     def _active_turn(self):
         rows = self._turn_rows(1)
@@ -621,6 +727,7 @@ class CodexAdapter:
 
     def snapshot(self) -> Snapshot:
         earlier = None
+        times = {}
         with self._lock:
             try:
                 # Only retry a read on a stale connection. Never replay a submission or approval.
@@ -638,13 +745,18 @@ class CodexAdapter:
                 if status not in {"active", "idle"}:
                     self._disconnect()
                     raise RuntimeError("The registered Codex thread is not loaded")
-                self._events, earlier = self._history()
+                self._events, earlier, times, _ = self._history()
                 for item_id in self._live.keys() & self._events.keys():
                     stored, live = self._events[item_id], self._live[item_id]
                     more_live_text = (stored["role"] == live["role"] == "assistant"
                                       and live["text"].startswith(stored["text"])
                                       and stored["text"] != live["text"])
-                    if not more_live_text:
+                    same_turn = stored.get("turn_id") == live.get("turn_id")
+                    more_live_detail = (same_turn and stored["kind"] == live["kind"] == "tool"
+                                        and "summary" in live and ("summary" not in stored
+                                            or (live["text"] != stored["text"]
+                                                and live["text"].startswith(stored["text"]))))
+                    if not (more_live_text or more_live_detail):
                         self._live.pop(item_id)
             except RuntimeError:
                 status = "unavailable"
@@ -657,7 +769,7 @@ class CodexAdapter:
                     pass
             events = {**self._events, **self._live}
             result: Snapshot = {
-                "events": list(events.values()),
+                "events": display_events(events, times),
                 "pending": [{"id": key, "summary": row[3]} for key, row in self._pending.items()],
                 "status": {"active": "Working", "idle": "Connected"}.get(status, "Codex unavailable"),
                 "send": self.allow_send and status in {"active", "idle"},

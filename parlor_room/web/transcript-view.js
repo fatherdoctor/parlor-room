@@ -13,8 +13,18 @@ export function isToolStep(item) {
     && /^Tool (?:step failed|failed|declined)\b/.test(item.text));
 }
 
-export const rowClock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+export const rowClock = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
 export const rowDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+export function elapsedLabel(seconds) {
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60) % 60;
+  const remainder = String(seconds % 60).padStart(2, "0");
+  if (seconds < 3600) return `${minutes}m ${remainder}s`;
+  return `${Math.floor(seconds / 3600)}h ${String(minutes).padStart(2, "0")}m ${remainder}s`;
+}
 
 function rowTimestamp(item) {
   if (!Number.isSafeInteger(item.timestamp) || item.timestamp <= 0) return null;
@@ -27,30 +37,20 @@ function rowTimestamp(item) {
   return stamp;
 }
 
-function transcriptRow(item, openTools, currentTurn = false) {
+function transcriptRow(item, currentTurn = false) {
   const text = typeof item.text === "string" ? item.text : "";
-  if (isToolStep(item)) {
-    const row = document.createElement("details");
-    row.className = "activity";
-    row.dataset.tool = String(item.id);
-    const failed = item.kind === "notice" || item.status === "failed" || item.failed === true;
-    row.open = failed || openTools.has(row.dataset.tool);
-    row.classList.toggle("failed", failed);
-    const label = typeof item.summary === "string" ? item.summary : failed ? "Tool step failed" : "Tool step";
-    const summary = textElement("summary", label);
-    const stamp = rowTimestamp(item);
-    if (stamp) summary.append(stamp);
-    row.append(summary, textElement("div", text, "copy"));
-    return row;
-  }
   const role = item.role === "user" || item.role === "assistant" ? item.role : "system";
   const row = document.createElement("article");
   row.className = `message ${role}`;
   row.dataset.currentTurn = String(currentTurn);
   const stamp = rowTimestamp(item);
-  if (stamp) {
-    const heading = textElement("p", "", "role");
-    heading.append(stamp);
+  const duration = role === "assistant" && Number.isFinite(item.duration_seconds)
+    && item.duration_seconds >= 0 && item.duration_seconds <= Number.MAX_SAFE_INTEGER
+    ? `Worked for ${elapsedLabel(Math.floor(item.duration_seconds))}` : null;
+  if (stamp || duration) {
+    const heading = textElement("p", "", "row-meta");
+    if (stamp) heading.append(stamp);
+    if (duration) heading.append(textElement("span", `${stamp ? " · " : ""}${duration}`));
     row.append(heading);
   }
   const content = role === "system" ? textElement("p", text, "copy system-copy") : renderMarkdown(text);
@@ -75,40 +75,58 @@ function replyActions() {
   return actions;
 }
 
-export function eventRows(items, openTools) {
-  items = items.filter(item => !isToolStep(item) || visibleToolStep(item));
+function activityRow(items, activityStates, tool) {
+  const first = items[0];
+  const group = document.createElement("details");
+  group.className = "activity";
+  const savedStates = items.map(item => activityStates.get(String(item.id))).filter(open => open !== undefined);
+  group.open = savedStates.length ? savedStates.includes(true) : tool && showToolSteps;
+  const summary = textElement("summary", "");
+  const caret = textElement("span", "", "activity-caret");
+  caret.setAttribute("aria-hidden", "true");
+  const meta = textElement("span", "", "row-meta");
+  const stamp = rowTimestamp(first);
+  if (stamp) meta.append(stamp);
+  const callCount = tool ? new Set(items.map(item => item.call_id ?? item.id)).size : 0;
+  const peerLabel = first.direction === "sent" ? "Sent a message to another session"
+    : first.direction === "received" ? "Received a message from another session" : "Message from another session";
+  const label = tool ? `Ran ${callCount} tool ${callCount === 1 ? "call" : "calls"}`
+    : peerLabel;
+  meta.append(textElement("span", `${stamp ? " · " : ""}${label}`));
+  summary.append(caret, meta);
+  const body = textElement("div", "", "activity-body");
+  for (const item of items) {
+    const entry = textElement("div", "", "activity-item");
+    entry.dataset.activityId = String(item.id);
+    if (tool && typeof item.summary === "string" && item.summary && item.summary !== item.text) {
+      entry.append(textElement("p", item.summary, "activity-title"));
+    }
+    if (tool && (item.kind === "notice" || item.status === "failed" || item.failed === true)) {
+      entry.classList.add("activity-failed");
+      group.classList.add("failed");
+    }
+    entry.append(renderMarkdown(typeof item.text === "string" ? item.text : "", { literal: tool }));
+    body.append(entry);
+  }
+  group.append(summary, body);
+  return group;
+}
+
+export function eventRows(items, activityStates = new Map()) {
   const rows = [];
-  const turnStart = items.findLastIndex(item => item.role === "user");
+  const turnStart = items.findLastIndex(item => item.role === "user" && item.kind !== "peer");
   for (let index = 0; index < items.length;) {
     const currentTurn = index > turnStart;
     const first = items[index++];
-    if (!isToolStep(first) || !items[index] || !isToolStep(items[index])) {
-      rows.push(transcriptRow(first, openTools, currentTurn));
-      continue;
+    if (isToolStep(first)) {
+      const group = [first];
+      while (items[index] && isToolStep(items[index])) group.push(items[index++]);
+      rows.push(activityRow(group, activityStates, true));
+    } else if (first.kind === "peer") {
+      rows.push(activityRow([first], activityStates, false));
+    } else {
+      rows.push(transcriptRow(first, currentTurn));
     }
-    const group = document.createElement("details");
-    group.className = "activity activity-group";
-    group.dataset.currentTurn = String(currentTurn);
-    group.dataset.tool = `group:${first.id}`;
-    group.open = openTools.has(group.dataset.tool);
-    const groupItems = [first];
-    while (items[index] && isToolStep(items[index])) groupItems.push(items[index++]);
-    const summary = textElement("summary", "");
-    const stamp = rowTimestamp(first);
-    if (stamp) summary.append(stamp);
-    summary.append(textElement("span", `${groupItems.length} tool steps`, "tool-count"),
-      textElement("span", "Tool steps", "active-tool-label"));
-    group.append(summary, ...groupItems.map(item => transcriptRow(item, openTools, currentTurn)));
-    rows.push(group);
   }
   return rows;
-}
-
-// Historical turn-start times and generic labels do not describe an individual step.
-function visibleToolStep(item) {
-  return showToolSteps && typeof item.summary === "string" && !!item.summary.trim()
-    && !/^(Tool step|Command|Tool call)$/i.test(item.summary.trim())
-    && typeof item.text === "string" && !!item.text.trim()
-    && !/^(Tool step|Command|Tool call|File change|Web search)$/i.test(item.text.trim())
-    && item.time_source !== "turn_start" && rowTimestamp(item) !== null;
 }

@@ -22,6 +22,7 @@ PAIRS = (
       ("page", "panel", "raised", "current", "bubble", "approval")),
     *(("muted", surface, TEXT, "labels, times, placeholders and code copy") for surface in
       ("page", "panel", "raised", "current", "bubble")),
+    ("hover-muted", "page", TEXT, "transcript disclosure hover and focus"),
     *(("accent", surface, TEXT, "links and activity text") for surface in ("page", "panel", "raised")),
     ("accent", "mark", TEXT, "the wordmark"),
     ("on-accent", "accent", TEXT, "primary buttons"),

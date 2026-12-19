@@ -9,11 +9,11 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Literal, NamedTuple
 from uuid import UUID
 
 from .local_socket import peer_uid
-from .snapshot import Snapshot
+from .snapshot import Snapshot, transcript_detail
 from .messages import display_text, validate_message
 
 
@@ -59,11 +59,21 @@ def claude_operator_text(value):
             and not value.lstrip().startswith(CLAUDE_NON_OPERATOR_PREFIXES))
 
 
+class DisplayRow(NamedTuple):
+    kind: str
+    role: str
+    text: str
+    summary: str = ""
+    direction: Literal["sent", "received"] | None = None
+    call_id: str | None = None
+    failed: bool = False
+
+
 def claude_text_event(role, body):
     if role == "user" and claude_notice_text(body):
-        return [("notice", "system", text(body))]
+        return [DisplayRow("notice", "system", text(body))]
     if role != "user" or claude_operator_text(body):
-        return [("message", role, text(body))]
+        return [DisplayRow("message", role, text(body))]
     return []
 
 
@@ -91,11 +101,27 @@ def display(row):
         body = block.get("text")
         if kind == "text" and isinstance(body, str) and not block.get("thought"):
             events.extend(claude_text_event(role, body))
-        elif kind == "tool_use" and isinstance(block.get("name"), str):
-            events.append(("tool", "system", text(block["name"])))
-        elif kind == "tool_result":
+        elif role == "assistant" and kind == "tool_use" and isinstance(block.get("name"), str):
+            name = block["name"]
+            call_id = block.get("id") if isinstance(block.get("id"), str) else None
+            inputs = block.get("input")
+            if name == "SendMessage" and isinstance(inputs, dict):
+                body = transcript_detail(inputs.get("message", inputs.get("content")))
+                if body:
+                    events.append(DisplayRow("peer", "system", body, "Peer message", "sent"))
+                    continue
+            if name == "Bash" and isinstance(inputs, dict) and isinstance(inputs.get("command"), str):
+                body = transcript_detail(inputs["command"])
+                if body:
+                    events.append(DisplayRow("tool", "system", body, name, call_id=call_id))
+                    continue
+            events.append(DisplayRow("tool", "system", text(name), call_id=call_id))
+        elif role == "user" and kind == "tool_result":
+            call_id = block.get("tool_use_id") if isinstance(block.get("tool_use_id"), str) else None
             label = "Tool failed" if block.get("is_error") else "Tool result"
-            events.append(("notice" if block.get("is_error") else "tool", "system", label))
+            body = transcript_detail(block.get("content"))
+            events.append(DisplayRow("tool", "system", body or label, label if body else "",
+                                     call_id=call_id, failed=bool(block.get("is_error"))))
     return events
 
 
@@ -161,18 +187,18 @@ def display_gemini(row):
     body = row.get("content")
     user = gemini_user_text(row)
     if user is not None:
-        return [("message", "user", text(user))]
+        return [DisplayRow("message", "user", text(user))]
     if source == "MODEL" and kind == "PLANNER_RESPONSE" and isinstance(body, str):
-        return [("message", "assistant", text(body))]
+        return [DisplayRow("message", "assistant", text(body))]
     if source == "MODEL" and kind == "GENERIC" and status in ("DONE", "ERROR", "RUNNING"):
         label = {"DONE": "Tool step completed", "ERROR": "Tool step failed", "RUNNING": "Tool step in progress"}[status]
-        return [("notice" if status == "ERROR" else "tool", "system", label)]
+        return [DisplayRow("notice" if status == "ERROR" else "tool", "system", label)]
     return []
 
 
 @dataclass(frozen=True)
 class TranscriptFormat:
-    display: Callable[[dict], list[tuple[str, str, str]]]
+    display: Callable[[dict], list[DisplayRow]]
     user_text: Callable[[dict], str | None]
     timestamp_key: str
     step_key: str | None = None
@@ -438,9 +464,9 @@ class TranscriptAdapter:
                     break
             step = self.format.step(row, offset)
             display = [
-                (index, kind, role, body)
-                for index, (kind, role, body) in enumerate(self.format.display(row))
-                if body and (step, index) not in seen
+                (index, entry)
+                for index, entry in enumerate(self.format.display(row))
+                if entry.text and (step, index) not in seen
                 and (before is None or offset + len(line) + 1 != end or index < before)
             ]
             if not display:
@@ -452,13 +478,22 @@ class TranscriptAdapter:
                     if recorded >= week:
                         earlier = offset + len(line) + 1
                     break
-            for index, kind, role, body in reversed(display):
+            for index, entry in reversed(display):
                 if len(newest_first) >= MAX_EVENTS and (paging or (recorded is not None and recorded < cutoff)):
                     cursor = f"row:{offset + len(line) + 1}:{index + 1}"
                     newest_first.reverse()
                     return newest_first, cursor if recorded is not None and recorded >= week else None
                 seen.add((step, index))
-                event = {"id": f"{info.st_ino}:{step}:{index}", "kind": kind, "role": role, "text": body}
+                event = {"id": f"{info.st_ino}:{step}:{index}", "kind": entry.kind,
+                         "role": entry.role, "text": entry.text}
+                if entry.summary:
+                    event["summary"] = entry.summary
+                if entry.direction:
+                    event["direction"] = entry.direction
+                if entry.call_id:
+                    event["call_id"] = entry.call_id
+                if entry.failed:
+                    event["failed"] = True
                 if recorded is not None and recorded >= 1:
                     event["timestamp"] = int(recorded)
                 newest_first.append(event)
