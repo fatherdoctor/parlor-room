@@ -363,6 +363,16 @@ def complete_lines_backwards(source, end, scan):
         yield 0, suffix
 
 
+def _process_start_owned(pid, uid):
+    if uid is not None:
+        try:
+            if (Path("/proc") / str(pid)).stat().st_uid != uid:
+                return None
+        except OSError:
+            return None
+    return process_start(pid)
+
+
 class TranscriptAdapter:
     multiline = False
     queued_input = False
@@ -395,6 +405,21 @@ class TranscriptAdapter:
         owner = self.owner_process
         return owner is None or process_start(owner["pid"]) == owner["start_ticks"]
 
+    def refresh_owner(self, gate):
+        """Adopt a live same-UID owner process reported by the authenticated owner gate."""
+        if not self.input_socket or not isinstance(gate, dict) or not gate.get("available"):
+            return False
+        owner = gate.get("owner_process")
+        if (not isinstance(owner, dict)
+                or any(type(owner.get(key)) is not int or owner[key] <= 0 for key in ("pid", "start_ticks"))):
+            return False
+        expected_uid = self.input_uid if self.input_uid is not None else self.owner_uid
+        if _process_start_owned(owner["pid"], expected_uid) != owner["start_ticks"]:
+            return False
+        self.owner_process = {"pid": owner["pid"], "start_ticks": owner["start_ticks"]}
+        self.update_owner(gate.get("generation"))
+        return True
+
     def moved(self) -> Snapshot:
         self.generation = None
         self.view = None
@@ -405,6 +430,13 @@ class TranscriptAdapter:
 
     def snapshot(self) -> Snapshot:
         self.expire_warning()
+        prefetched_gate = None
+        if not self.owner_current() and self.input_socket:
+            try:
+                prefetched_gate = self.exchange({"type": "status"}, timeout=0.7)
+                self.refresh_owner(prefetched_gate)
+            except (TimeoutError, OSError, RuntimeError, ValueError):
+                prefetched_gate = None
         if not self.owner_current():
             return self.moved()
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -436,9 +468,11 @@ class TranscriptAdapter:
         status = "View only. Send from the terminal."
         if self.input_socket:
             try:
-                gate = self.exchange({"type": "status"}, timeout=0.7)
+                gate = prefetched_gate if prefetched_gate is not None else self.exchange({"type": "status"}, timeout=0.7)
                 owner = gate.get("generation") if gate.get("available", True) else None
                 self.update_owner(owner)
+                if not self.owner_current():
+                    self.refresh_owner(gate)
                 can_send = gate.get("ready") is True
                 phase = gate.get("phase") if gate.get("phase") in ("idle", "busy") else None
                 self.check_receipt_deadline(phase)

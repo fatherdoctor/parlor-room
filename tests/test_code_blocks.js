@@ -92,13 +92,9 @@ async function check() {
   delete env.navigator.clipboard;
   click(button);
   assert.equal(selection.ranges[0].node, code, 'missing clipboard selects only code');
-  env.navigator.clipboard = { writeText: async text => { copied = text; } };
-  click(events.querySelector('.reply-copy'));
-  await Promise.resolve();
-  assert.equal(copied, fixture, 'reply Copy still preserves raw Markdown');
-  delete env.navigator.clipboard;
-  click(events.querySelector('.reply-copy'));
-  assert.equal(selection.ranges[0].node, events.querySelector('.copy'), 'reply selection still covers the message');
+  assert.equal(events.querySelector('.reply-actions'), null, 'per-message Play and Copy buttons are removed');
+  assert.equal(events.querySelector('.reply-copy'), null, 'per-message Copy button is removed');
+  assert.equal(events.querySelector('.reply-speak'), null, 'per-message Play button is removed');
   env.renderEvents(state);
   assert.equal(events.querySelectorAll('.code-bar').length, 9, 'redraw does not duplicate bars');
   env.renderEvents({ events: [{ kind: 'message', role: 'assistant', text: 'Just `inline` code.' }] });
@@ -108,6 +104,7 @@ async function check() {
   assert.match(css, /\.markdown-table\s*\{[^}]*overflow-x:\s*auto/);
   assert.match(css, /\.code-bar\s*\{[^}]*justify-content:\s*flex-start/);
   assert.match(css, /\.code-copy\s*\{[^}]*min-height:\s*44px/);
-  console.log('Code bars, exact block copy, clipboard fallbacks, redraw, reply copy, and tables: PASS');
+  assert.doesNotMatch(css, /\.reply-actions\b/);
+  console.log('Code bars, exact block copy, clipboard fallbacks, redraw, removed reply actions, and tables: PASS');
 }
 check().catch(error => { console.error(error); process.exitCode = 1; });

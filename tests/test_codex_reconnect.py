@@ -41,3 +41,25 @@ class ReconnectTest(unittest.TestCase):
         self.assertEqual(self.connect.call_count, 1)
         self.assertTrue(self.adapter.snapshot()["send"])
         self.assertFalse(any(row["method"] == "thread/queue/add" for row in self.second.writes))
+
+    def test_read_and_send_before_and_after_restart_stay_on_existing_thread(self):
+        # Before restart: read and send on the registered thread.
+        before = self.adapter.snapshot()
+        self.assertTrue(before["send"])
+        self.adapter.send("before restart", before["generation"])
+        self.assertTrue(any(row.get("method") == "thread/queue/add"
+                            and row["params"]["threadId"] == THREAD
+                            for row in self.first.writes))
+
+        # After restart: reconnect on the same thread, reject stale generation, then read and send.
+        with patch.object(self.first, "receive", side_effect=ConnectionResetError()):
+            after = self.adapter.snapshot()
+        self.assertTrue(after["send"])
+        self.assertNotEqual(after["generation"], before["generation"])
+        with self.assertRaises(RuntimeError):
+            self.adapter.send("stale draft", before["generation"])
+        self.adapter.send("after restart", after["generation"])
+        self.assertTrue(any(row.get("method") == "thread/queue/add"
+                            and row["params"]["threadId"] == THREAD
+                            for row in self.second.writes))
+        self.assertFalse(any(row.get("method") == "thread/resume" for row in self.second.writes))

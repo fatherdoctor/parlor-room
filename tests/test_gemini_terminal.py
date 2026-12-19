@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler
-from parlor_room.terminal_gate import FIELDS, DeliveryUnconfirmed
+from parlor_room.terminal_gate import FIELDS
 from parlor_room.transcript import TranscriptAdapter, process_start
 from parlor_room import server
 
@@ -41,6 +41,10 @@ class FakeGeminiTerminal:
 
     def __init__(self, pid, tag, transcript):
         self.pid, self.tag, self.transcript = pid, tag, transcript
+        self.pane_id = "%1"
+        self.dead = False
+        self.width = 4
+        self.above_line = None
         self.status_line = "auto · Gemini 4 Neon · high"
         self.draft = ""
         self.dialog = False
@@ -52,6 +56,7 @@ class FakeGeminiTerminal:
         self.buffer = None
         self.queued = []
         self.pasted = []
+        self.panes = None
         self.step = 0
 
     def record(self, text, step=None):
@@ -79,19 +84,24 @@ class FakeGeminiTerminal:
 
     def finish_turn(self):
         self.status_line = "auto · Gemini 4 Neon · high"
+        self.above_line = None
         for text in self.queued:
             self.record(text)
         self.queued.clear()
 
     def task_block(self):
-        return list(self.task_rows) + (["────"] if self.task_rule else [])
+        rule = "─" * self.width
+        return list(self.task_rows) + ([rule] if self.task_rule else [])
 
     def screen(self):
         if self.running_command:
             return ["Command output", "Still working", *self.task_block(), self.status_line,
                     "Upgrade to Antigravity CLI" if self.dialog else ""]
-        middle = "Upgrade to Antigravity CLI" if self.dialog else "────"
-        rows = ["────", "❯ " + self.draft, middle, *self.task_block()]
+        rule = "─" * self.width
+        middle = "Upgrade to Antigravity CLI" if self.dialog else rule
+        rows = [rule, "❯ " + self.draft, middle, *self.task_block()]
+        if self.above_line is not None:
+            rows.insert(0, self.above_line)
         if self.activity_row is not None:
             rows.append(self.activity_row)
         rows.append(self.status_line)
@@ -99,16 +109,27 @@ class FakeGeminiTerminal:
 
     def marker(self):
         values = dict.fromkeys(FIELDS, 0)
-        values.update(pane_pid=self.pid, session_attached=1, server_sessions=1, session_windows=1,
-                      window_panes=1, cursor_x=2 + len(self.draft), cursor_y=1)
+        cursor_y = 2 if self.above_line is not None else 1
+        values.update(pane_pid=self.pid, pane_dead=1 if self.dead else 0,
+                      session_attached=1, server_sessions=1, session_windows=1,
+                      window_panes=1, cursor_x=2 + len(self.draft), cursor_y=cursor_y)
         return ":".join(str(values[name]) for name in FIELDS)
 
     def call(self, command, *args, data=None, timeout=0.6):
         if command == "show-options":
             return (self.tag + "\n").encode()
+        if command == "list-panes":
+            rows = self.panes if self.panes is not None else [
+                f"{self.pane_id}\t{self.pid}\t{1 if self.dead else 0}\tgemini-desk\tgemini-01\tagy"
+            ]
+            return ("\n".join(rows) + "\n").encode()
         if command == "display-message":
+            if "-t" in args and args[args.index("-t") + 1] != self.pane_id:
+                raise OSError("can't find pane")
             return (self.marker() + "\n").encode()
         if command == "capture-pane":
+            if "-t" in args and args[args.index("-t") + 1] != self.pane_id:
+                raise OSError("can't find pane")
             return ("\n".join(self.screen()) + "\n").encode()
         if command == "load-buffer":
             self.buffer = data
@@ -122,13 +143,10 @@ class FakeGeminiTerminal:
             if "paste-buffer" in submit:
                 text = self.buffer.decode()
                 self.pasted.append(text)
-                if self.status_line.startswith("esc to cancel"):
-                    self.queued.append(text)
-                else:
-                    self.record(text)
-                    self.status_line = ("esc to cancel · auto · Gemini 4 Neon · high"
-                                        if self.status_line == "auto · Gemini 4 Neon · high" else
-                                        "esc to cancel" + self.status_line[len("? for shortcuts"):])
+                self.record(text)
+                self.status_line = ("esc to cancel · auto · Gemini 4 Neon · high"
+                                    if self.status_line == "auto · Gemini 4 Neon · high" else
+                                    "esc to cancel" + self.status_line[len("? for shortcuts"):])
             else:
                 raise AssertionError("unexpected terminal input")
             return b"sent\n"
@@ -138,6 +156,7 @@ class FakeGeminiTerminal:
 @unittest.skipIf(os.geteuid() == 0, "the owner gate must run without root")
 class GeminiGateTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("parlor_room.terminal_owner.foreground_in_pane", return_value=True))
         directory = tempfile.TemporaryDirectory(prefix="parlor-room-gemini-test-")
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
@@ -154,23 +173,22 @@ class GeminiGateTests(unittest.TestCase):
         self.terminal = FakeGeminiTerminal(pid, self.tag, self.transcript)
         self.gate = self.make_gate()
 
-    def config(self, queues=True, stop=True, provider="gemini", profiles=None):
+    def config(self, queues=False, stop=True, provider="gemini", profiles=None, **extra):
         pid = os.getpid()
         ticks = process_start(pid)
         automatic = {
             "pane_pid": pid, "pane_start_ticks": ticks, "enable_file": str(self.switch),
-            "phase_offset": 2, "queues_while_busy": queues,
-            "profiles": profiles if profiles is not None else {
-                "auto · Gemini 4 Neon · high": {"phase": "idle", "composer": COMPOSER},
-                "esc to cancel · auto · Gemini 4 Neon · high": {"phase": "busy", "composer": COMPOSER}},
+            "queues_while_busy": queues,
         }
+        if profiles is not None:
+            automatic["profiles"] = profiles
         if stop:
             automatic["stop"] = {"interrupt_prefixes": [INTERRUPT]}
         return {"provider": provider, "owner_tag": self.tag,
                 "owner_process": {"pid": pid, "start_ticks": ticks},
                 "tmux_socket": str(self.root / "native.sock"), "gate_socket": str(self.root / "bridge.sock"),
                 "transcript": str(self.transcript), "input_lock": str(self.root / "input.lock"),
-                "caller_uid": os.geteuid(), "pane": "%1", "automatic": automatic}
+                "caller_uid": os.geteuid(), "pane": "%1", "automatic": automatic, **extra}
 
     def make_gate(self, **options):
         gate = GeminiGate(self.config(**options))
@@ -194,21 +212,14 @@ class GeminiGateTests(unittest.TestCase):
     def rows(self):
         return [json.loads(line) for line in self.transcript.read_text(encoding="utf-8").splitlines()]
 
-    def test_registration_needs_gemini_and_reviewed_profiles(self):
+    def test_registration_needs_gemini_and_valid_stop_config(self):
         with self.assertRaises(ValueError):
             GeminiGate(self.config(provider="claude"))
-        with self.assertRaises(ValueError):
-            GeminiGate(self.config(profiles={"esc to cancel · auto · Gemini 4 Neon · high": {"phase": "busy", "composer": COMPOSER}}))
-        with self.assertRaises(ValueError):
-            GeminiGate(self.config(profiles={"auto · Gemini 4 Neon · high": {"phase": "idle", "composer": COMPOSER}}))
-        with self.assertRaises(ValueError):
-            GeminiGate(self.config(profiles={"auto · Gemini 4 Neon · high": {"phase": "waiting", "composer": COMPOSER}}))
         bad_stop = self.config()
         bad_stop["automatic"]["stop"] = {"interrupt_prefixes": ["   "]}
         with self.assertRaises(ValueError):
             GeminiGate(bad_stop)
-        quiet = GeminiGate(self.config(queues=False, stop=False,
-                                       profiles={"auto · Gemini 4 Neon · high": {"phase": "idle", "composer": COMPOSER}}))
+        quiet = GeminiGate(self.config(queues=False, stop=False))
         self.assertEqual(quiet.controls(), {"send": True, "queue": False, "stop": False, "edit": False,
                                             "delete": False, "run": False, "steer": False})
 
@@ -218,18 +229,23 @@ class GeminiGateTests(unittest.TestCase):
         self.assertIn("check ; literal $value", self.rows()[0]["content"])
         self.assertEqual(self.gate.status()["queued"], 0)
 
-    def test_queued_send_waits_for_its_record(self):
+    def test_busy_spinner_and_markers_refuse_send(self):
         turn = self.start_turn()
-        status = self.gate.status()
-        self.assertTrue(status["ready"])
-        self.assertEqual((status["phase"], status["turn"]), ("busy", turn))
-        with self.assertRaises(DeliveryUnconfirmed):
-            self.send("queued note")
-        self.assertEqual(self.terminal.queued, ["queued note"])
-        self.assertEqual(self.gate.status()["queued"], 1)
-        self.terminal.finish_turn()
-        self.assertEqual(self.gate.status()["queued"], 0)
-        self.assertEqual(sum("queued note" in row["content"] for row in self.rows()), 1)
+        for label, setup in (
+            ("busy_footer", lambda t: setattr(t, "status_line", BUSY_FOOTER)),
+            ("busy_with_task", lambda t: setattr(t, "status_line", BUSY_WITH_TASK)),
+            ("spinner_above", lambda t: (setattr(t, "status_line", IDLE_FOOTER), setattr(t, "above_line", "⠋ Thinking..."))),
+            ("spinner_below", lambda t: setattr(t, "status_line", "✳ Working…")),
+        ):
+            with self.subTest(label=label):
+                self.terminal.above_line = None
+                self.terminal.status_line = IDLE_FOOTER
+                setup(self.terminal)
+                status = self.gate.status()
+                self.assertEqual((status["reason"], status["phase"], status["turn"]), ("busy", "busy", turn))
+                self.assertFalse(status["ready"])
+                self.assertFalse(self.send("must wait until idle"))
+        self.assertEqual(self.terminal.pasted, [])
 
     def test_running_command_without_composer_is_busy_and_send_is_held(self):
         self.start_turn()
@@ -315,25 +331,25 @@ class GeminiGateTests(unittest.TestCase):
         with patch.dict(server.ADAPTERS, {"gemini": lambda config: adapter}):
             return server.Session({"id": "demo", "provider": "gemini", "label": "Demo", "send": True})
 
-    def test_working_gemini_with_background_task_reads_busy_and_queues(self):
-        # The screen of the field report: a turn runs, one task row and its rule sit
-        # between the composer and the footer, and the footer counts the task.
+    def test_working_gemini_with_background_task_reads_busy_and_holds(self):
         self.task_gate()
         turn = self.start_turn()
         self.terminal.status_line = BUSY_WITH_TASK
         session = self.session_for()
         status = self.gate.status()
-        self.assertEqual((status["reason"], status["phase"], status["turn"]), ("ready", "busy", turn))
-        self.assertEqual(json.loads(session.snapshot())["status"], "Working")
-        with self.assertRaises(DeliveryUnconfirmed):
-            self.send("queued behind the command")
-        self.assertEqual(self.terminal.queued, ["queued behind the command"])
-        self.assertEqual(self.gate.status()["queued"], 1)
+        self.assertEqual((status["reason"], status["phase"], status["turn"]), ("busy", "busy", turn))
+        self.assertFalse(status["ready"])
+        snapshot = json.loads(session.snapshot())
+        self.assertEqual(snapshot["status"], "Working")
+        self.assertTrue(snapshot["hold"])
+        session.send("held behind the command", snapshot["generation"])
+        self.assertEqual(self.terminal.pasted, [])
+        self.assertFalse(self.send("refused while busy"))
         # The turn ends while the task is still listed: back to idle with no reload.
         self.terminal.finish_turn()
         self.terminal.status_line = IDLE_WITH_TASK
         status = self.gate.status()
-        self.assertEqual((status["reason"], status["phase"], status["queued"]), ("ready", "idle", 0))
+        self.assertEqual((status["reason"], status["phase"]), ("ready", "idle"))
         session.refreshed = 0
         self.assertNotEqual(json.loads(session.snapshot())["status"], "Working")
 
@@ -347,15 +363,15 @@ class GeminiGateTests(unittest.TestCase):
         self.assertFalse(self.send("No native input without a composer"))
         self.assertEqual(self.terminal.pasted, [])
 
-    def test_idle_gemini_with_background_task_reads_idle_and_sends(self):
+    def test_idle_gemini_with_background_task_and_changed_width_sends(self):
         self.task_gate()
-        self.terminal.status_line = IDLE_WITH_TASK
-        for rows, rule in (([TASK_ROW], True), ([TASK_ROW, TASK_ROW], True), ([TASK_ROW], False)):
-            with self.subTest(rows=len(rows), rule=rule):
-                self.terminal.task_rows, self.terminal.task_rule = rows, rule
+        for width, count in ((40, 1), (100, 2), (180, 5)):
+            with self.subTest(width=width, count=count):
+                self.terminal.width = width
+                self.terminal.status_line = f"? for shortcuts   auto · Gemini 4 Neon · high · {count} task(s) · /tasks"
+                self.terminal.task_rows, self.terminal.task_rule = [TASK_ROW], True
                 status = self.gate.status()
                 self.assertEqual((status["reason"], status["phase"]), ("ready", "idle"))
-        # The count can also show while no task row is drawn.
         self.terminal.task_rows, self.terminal.task_rule = [], False
         self.assertEqual(self.gate.status()["reason"], "ready")
         self.terminal.task_rows, self.terminal.task_rule = [TASK_ROW], True
@@ -363,72 +379,12 @@ class GeminiGateTests(unittest.TestCase):
         self.assertEqual(self.terminal.pasted, ["idle with a task"])
         self.assertIn("idle with a task", self.rows()[-1]["content"])
 
-    def test_task_layouts_nobody_reviewed_stay_unknown(self):
-        self.task_gate()
-        right = "auto · Gemini 4 Neon · high"
-        footers = (
-            footer("? for shortcuts", "auto · Gemini 4 Neon · low · 1 task(s) · /tasks"),
-            footer("? for shortcutz", right + " · 1 task(s) · /tasks"),
-            footer("? for shortcuts", right + " · 0 task(s) · /tasks"),
-            footer("? for shortcuts", right + " · 1000 task(s) · /tasks"),
-            footer("? for shortcuts", right + " · 1 tasks · /tasks"),
-            footer("? for shortcuts", right + " · 1 task(s) · /tasks · 1 task(s) · /tasks"),
-            footer("? for shortcuts", "1 task(s) · " + right + " · /tasks"),
-            footer("? for shortcuts", right + " · 1 task(s) · /tasks \ufffd"),
-            "? for shortcuts " + right + " · 1 task(s) · /tasks",
-        )
-        for line in footers:
-            with self.subTest(footer=line):
-                self.terminal.status_line = line
-                result = self.gate.status()
-                self.assertEqual(result["reason"], "unknown")
-                self.assertIsNone(result["phase"])
-                self.assertFalse(self.send("blocked"))
-        self.terminal.status_line = IDLE_WITH_TASK
-        blocks = (
-            ([TASK_ROW] * 9, True),
-            (["  ● not a task row"], True),
-            ([TASK_ROW, "garbled line"], True),
-            ([TASK_ROW + "\ufffd"], True),
-            ([TASK_ROW, "────", "────"], False),
-            (["────"], False),
-        )
-        for rows, rule in blocks:
-            with self.subTest(rows=rows, rule=rule):
-                self.terminal.task_rows, self.terminal.task_rule = rows, rule
-                result = self.gate.status()
-                self.assertEqual(result["reason"], "unknown")
-                self.assertFalse(self.send("blocked"))
-        self.terminal.task_rows, self.terminal.task_rule = [TASK_ROW] * 9, True
-        self.terminal.running_command = True
-        self.assertEqual(self.gate.status()["reason"], "unknown")
-        self.assertEqual(self.terminal.pasted, [])
-
-    def test_task_count_never_picks_between_two_reviewed_footers(self):
-        right = "auto · Gemini 4 Neon · high"
-        self.gate = self.make_gate(profiles={
-            footer("? for shortcuts", right): {"phase": "idle", "composer": COMPOSER},
-            footer("? for shortcuts", right + " · /tasks"): {"phase": "busy", "composer": COMPOSER},
-        })
-        self.terminal.status_line = footer("? for shortcuts", right + " · 1 task(s) · /tasks")
-        self.assertEqual(self.gate.status()["reason"], "unknown")
-        # A reviewed line that already holds a count is matched exactly, never widened.
-        self.gate = self.make_gate(profiles={
-            footer("? for shortcuts", right + " · 1 task(s)"): {"phase": "idle", "composer": COMPOSER},
-            footer("esc to cancel", right): {"phase": "busy", "composer": COMPOSER},
-        })
-        self.terminal.status_line = footer("? for shortcuts", right + " · 2 task(s)")
-        self.assertEqual(self.gate.status()["reason"], "unknown")
-        self.terminal.status_line = footer("? for shortcuts", right + " · 1 task(s)")
-        self.assertEqual(self.gate.status()["reason"], "ready")
-
-    def test_row_below_the_footer_stays_unknown(self):
-        self.task_gate()
-        self.terminal.status_line = IDLE_WITH_TASK
-        rows = self.terminal.screen() + ["something under the footer"]
-        with patch.object(self.terminal, "screen", return_value=rows):
-            self.assertEqual(self.gate.status()["reason"], "unknown")
-            self.assertFalse(self.send("blocked"))
+    def test_dead_pane_refuses_send(self):
+        self.terminal.dead = True
+        status = self.gate.status()
+        self.assertEqual(status["reason"], "unavailable")
+        self.assertFalse(status["available"])
+        self.assertFalse(self.send("dead pane"))
         self.assertEqual(self.terminal.pasted, [])
 
     def test_activity_row_dialog_and_garbled_screens_stay_safe(self):
@@ -439,15 +395,7 @@ class GeminiGateTests(unittest.TestCase):
         self.assertIsNone(status["phase"])
         self.assertFalse(self.send("Do not answer the prompt"))
         self.terminal.dialog = False
-        for row in ("● not a wait row", "● [22:52:34]", "● [25:00:00] bad hour", "garbled line", "\ufffd"):
-            with self.subTest(row=row):
-                self.terminal.activity_row = row
-                result = self.gate.status()
-                self.assertEqual(result["reason"], "unknown")
-                self.assertIsNone(result["phase"])
-                self.assertTrue(result["detail"])
-        self.terminal.activity_row = "● [22:52:34] sudo -u gemini tee ..."
-        self.terminal.status_line = "Unrecognized footer"
+        self.terminal.activity_row = "\ufffd"
         result = self.gate.status()
         self.assertEqual(result["reason"], "unknown")
         self.assertIsNone(result["phase"])
@@ -467,22 +415,17 @@ class GeminiGateTests(unittest.TestCase):
         self.assertFalse(snapshot["send"])
         self.assertIn(status["detail"], snapshot["status"])
 
-    def test_busy_detection_needs_a_readable_stable_pane_and_modal_profile(self):
+    def test_busy_detection_needs_a_readable_stable_pane(self):
         self.start_turn()
         self.terminal.running_command = True
-        for rows in (["\ufffd", self.terminal.status_line],
-                     [self.terminal.status_line, "Unrecognized footer"]):
-            with self.subTest(rows=rows), patch.object(self.terminal, "screen", return_value=rows):
-                self.assertEqual(self.gate.status()["reason"], "unknown")
-        for values in ({"pane_in_mode": 1}, {"pane_input_off": 1}, {"window_panes": 2}):
+        with patch.object(self.terminal, "screen", return_value=["\ufffd", self.terminal.status_line]):
+            self.assertEqual(self.gate.status()["reason"], "unknown")
+        for values in ({"pane_in_mode": 1}, {"pane_input_off": 1}):
             marker = dict(zip(FIELDS, map(int, self.terminal.marker().split(":"))))
             marker.update(values)
             with self.subTest(values=values), patch.object(
                     self.terminal, "marker", return_value=":".join(str(marker[name]) for name in FIELDS)):
                 self.assertEqual(self.gate.status()["reason"], "unknown")
-        with patch.dict(self.gate.automatic["profiles"], {
-                self.terminal.status_line: {"phase": "busy", "composer": {}}}):
-            self.assertEqual(self.gate.status()["reason"], "unknown")
         original_call = self.gate.call
         captures = 0
 
@@ -491,7 +434,7 @@ class GeminiGateTests(unittest.TestCase):
             if command == "capture-pane":
                 captures += 1
             result = original_call(command, *args, **kwargs)
-            if command == "display-message" and captures >= 2:
+            if command == "display-message" and captures >= 1:
                 return b"changed"
             return result
 
@@ -508,21 +451,6 @@ class GeminiGateTests(unittest.TestCase):
         self.gate.owner_ticks -= 1
         self.switch.write_text("disabled\n")
         self.assertEqual(self.gate.status()["reason"], "off")
-
-    def test_duplicate_queued_sends_require_two_receipts_across_polls(self):
-        self.start_turn()
-        for _ in range(2):
-            with self.assertRaises(DeliveryUnconfirmed):
-                self.send("same note")
-        self.assertEqual(self.gate.status()["queued"], 2)
-        # Poll 1: one receipt settles only the first of the two identical queued sends.
-        self.terminal.record("same note")
-        self.assertEqual(self.gate.status()["queued"], 1)
-        # Poll 2 (no new receipt): the first receipt must NOT be reused to clear the second send.
-        self.assertEqual(self.gate.status()["queued"], 1)
-        # Poll 3: second distinct receipt settles the remaining queued send.
-        self.terminal.record("same note")
-        self.assertEqual(self.gate.status()["queued"], 0)
 
     def test_undecodable_row_clears_current_turn(self):
         self.start_turn()
@@ -553,24 +481,74 @@ class GeminiGateTests(unittest.TestCase):
         self.assertIsNone(self.gate.status()["turn"])
 
     def test_ambiguous_prompt_refuses_send(self):
-        self.start_turn()
         cases = (("draft", lambda t: setattr(t, "draft", "a local draft")),
                  ("dialog", lambda t: setattr(t, "dialog", True)),
-                 ("unknown", lambda t: setattr(t, "status_line", "Compacting conversation")))
+                 ("busy", lambda t: setattr(t, "status_line", "Compacting conversation")),
+                 ("unknown", lambda t: setattr(t, "status_line", "\ufffd")))
         for reason, change in cases:
             with self.subTest(reason):
                 self.terminal.draft = ""
                 self.terminal.dialog = False
-                self.terminal.status_line = "esc to cancel · auto · Gemini 4 Neon · high"
+                self.terminal.status_line = "auto · Gemini 4 Neon · high"
                 change(self.terminal)
                 self.assertEqual(self.gate.status()["reason"], reason)
                 self.assertFalse(self.send("blocked"))
         self.terminal.draft = ""
         self.terminal.dialog = False
-        self.terminal.status_line = "esc to cancel · auto · Gemini 4 Neon · high"
+        self.terminal.status_line = "auto · Gemini 4 Neon · high"
         self.terminal.stale = True
         self.assertFalse(self.send("changed at the last check"))
         self.assertEqual(self.terminal.pasted, [])
+
+    def test_gemini_read_and_send_before_and_after_restart(self):
+        self.gate = self.make_gate(session_name="gemini-desk", session_id="gemini-01")
+        sock_server = socketserver.UnixStreamServer(str(self.gate.endpoint), GeminiHandler)
+        sock_server.gate = self.gate
+        self.addCleanup(sock_server.server_close)
+        thread = threading.Thread(target=sock_server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(sock_server.shutdown)
+
+        adapter = TranscriptAdapter(self.transcript, str(self.gate.endpoint), provider="gemini",
+                                    input_uid=os.geteuid())
+        with patch.dict(server.ADAPTERS, {"gemini": lambda cfg: adapter}):
+            session = server.Session({"id": "gemini-1", "provider": "gemini", "label": "Gemini", "send": True})
+
+        # Before restart: read and send.
+        before = json.loads(session.snapshot())
+        self.assertTrue(before["send"])
+        session.send("before restart", before["generation"])
+        self.terminal.finish_turn()
+        session.refreshed = 0
+        after_first = json.loads(session.snapshot())
+        self.assertEqual([ev["text"] for ev in after_first["events"]], ["before restart"])
+
+        # Restart: old pane dies, new pane %2 starts alongside unrelated bash pane %3.
+        pid = os.getpid()
+        ticks = process_start(pid)
+        self.terminal.pane_id = "%2"
+        self.terminal.panes = [
+            f"%1\t{pid}\t1\tgemini-desk\tgemini-01\tagy",
+            f"%2\t{pid}\t0\tgemini-desk\tgemini-01\tagy",
+            f"%3\t{pid + 100}\t0\tother\tother-01\tbash",
+        ]
+        self.gate.owner_ticks = ticks + 1
+
+        with patch("parlor_room.terminal_owner.pane_descendants", return_value=[(pid, ticks, 0)]), \
+                patch("parlor_room.terminal_owner.process_command", return_value=("agy", ["agy"])):
+            session.refreshed = 0
+            restarted = json.loads(session.snapshot())
+            self.assertTrue(restarted["send"])
+            self.assertEqual(self.gate.pane, "%2")
+            self.assertNotEqual(restarted["generation"], before["generation"])
+            with self.assertRaises(ValueError):
+                session.send("stale draft", before["generation"])
+            session.send("after restart", restarted["generation"])
+        self.terminal.finish_turn()
+        session.refreshed = 0
+        final = json.loads(session.snapshot())
+        self.assertEqual([ev["text"] for ev in final["events"]], ["before restart", "after restart"])
 
     def test_stale_process_refuses_send(self):
         self.start_turn()

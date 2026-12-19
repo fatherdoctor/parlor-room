@@ -12,9 +12,10 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
+from parlor_room import server
 from parlor_room.claude_terminal import ClaudeGate, ClaudeHandler
-from parlor_room.terminal_gate import FIELDS, DeliveryUnconfirmed
-from parlor_room.transcript import process_start
+from parlor_room.terminal_gate import FIELDS
+from parlor_room.transcript import TranscriptAdapter, process_start
 
 
 COMPOSER = {"cursor_x": 2, "empty_rows": ["> "], "above": ["────"], "below": ["────"],
@@ -27,6 +28,10 @@ class FakeTerminal:
 
     def __init__(self, pid, tag, transcript):
         self.pid, self.tag, self.transcript = pid, tag, transcript
+        self.pane_id = "%1"
+        self.dead = False
+        self.width = 4
+        self.above_line = None
         self.status_line = "Ready"
         self.draft = ""
         self.dialog = False
@@ -34,8 +39,7 @@ class FakeTerminal:
         self.buffer = None
         self.queued = []
         self.pasted = []
-        # Claude Code can absorb typed input into the running turn at its next step.
-        self.absorb = False
+        self.panes = None
 
     def record(self, text, uuid=None):
         row = {"type": "user", "uuid": uuid or secrets.token_hex(8) + "-0000",
@@ -44,35 +48,44 @@ class FakeTerminal:
         with self.transcript.open("a", encoding="utf-8") as out:
             out.write(json.dumps(row) + "\n")
 
-    def absorbed(self, text):
-        row = {"type": "attachment", "uuid": secrets.token_hex(8) + "-0000",
-               "timestamp": datetime.now(timezone.utc).isoformat(),
-               "attachment": {"type": "queued_command", "prompt": text, "commandMode": "prompt"}}
-        with self.transcript.open("a", encoding="utf-8") as out:
-            out.write(json.dumps(row) + "\n")
-
     def finish_turn(self):
         self.status_line = "Ready"
+        self.above_line = None
         for text in self.queued:
             self.record(text)
         self.queued.clear()
 
     def screen(self):
-        middle = "Do you want to proceed?" if self.dialog else "────"
-        return ["────", "> " + self.draft, middle, self.status_line]
+        rule = "─" * self.width
+        middle = "Do you want to proceed?" if self.dialog else rule
+        rows = [rule, "> " + self.draft, middle, self.status_line]
+        if self.above_line is not None:
+            rows.insert(0, self.above_line)
+        return rows
 
     def marker(self):
         values = dict.fromkeys(FIELDS, 0)
-        values.update(pane_pid=self.pid, session_attached=1, server_sessions=1, session_windows=1,
-                      window_panes=1, cursor_x=2 + len(self.draft), cursor_y=1)
+        cursor_y = 2 if self.above_line is not None else 1
+        values.update(pane_pid=self.pid, pane_dead=1 if self.dead else 0,
+                      session_attached=1, server_sessions=1, session_windows=1,
+                      window_panes=1, cursor_x=2 + len(self.draft), cursor_y=cursor_y)
         return ":".join(str(values[name]) for name in FIELDS)
 
     def call(self, command, *args, data=None, timeout=0.6):
         if command == "show-options":
             return (self.tag + "\n").encode()
+        if command == "list-panes":
+            rows = self.panes if self.panes is not None else [
+                f"{self.pane_id}\t{self.pid}\t{1 if self.dead else 0}\tclaude-desk\tclaude-01\tclaude"
+            ]
+            return ("\n".join(rows) + "\n").encode()
         if command == "display-message":
+            if "-t" in args and args[args.index("-t") + 1] != self.pane_id:
+                raise OSError("can't find pane")
             return (self.marker() + "\n").encode()
         if command == "capture-pane":
+            if "-t" in args and args[args.index("-t") + 1] != self.pane_id:
+                raise OSError("can't find pane")
             return ("\n".join(self.screen()) + "\n").encode()
         if command == "load-buffer":
             self.buffer = data
@@ -86,13 +99,8 @@ class FakeTerminal:
             if "paste-buffer" in submit:
                 text = self.buffer.decode()
                 self.pasted.append(text)
-                if self.status_line == "Working" and self.absorb:
-                    self.absorbed(text)
-                elif self.status_line == "Working":
-                    self.queued.append(text)
-                else:
-                    self.record(text)
-                    self.status_line = "Working"
+                self.record(text)
+                self.status_line = "Working"
             else:
                 raise AssertionError("unexpected terminal input")
             return b"sent\n"
@@ -102,6 +110,7 @@ class FakeTerminal:
 @unittest.skipIf(os.geteuid() == 0, "the owner gate must run without root")
 class ClaudeGateTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("parlor_room.terminal_owner.foreground_in_pane", return_value=True))
         directory = tempfile.TemporaryDirectory(prefix="parlor-room-claude-test-")
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
@@ -118,23 +127,22 @@ class ClaudeGateTests(unittest.TestCase):
         self.terminal = FakeTerminal(pid, self.tag, self.transcript)
         self.gate = self.make_gate()
 
-    def config(self, queues=True, stop=True, provider="claude", profiles=None):
+    def config(self, queues=False, stop=True, provider="claude", profiles=None, **extra):
         pid = os.getpid()
         ticks = process_start(pid)
         automatic = {
             "pane_pid": pid, "pane_start_ticks": ticks, "enable_file": str(self.switch),
-            "phase_offset": 2, "queues_while_busy": queues,
-            "profiles": profiles if profiles is not None else {
-                "Ready": {"phase": "idle", "composer": COMPOSER},
-                "Working": {"phase": "busy", "composer": COMPOSER}},
+            "queues_while_busy": queues,
         }
+        if profiles is not None:
+            automatic["profiles"] = profiles
         if stop:
             automatic["stop"] = {"interrupt_prefixes": [INTERRUPT[:-1]]}
         return {"provider": provider, "owner_tag": self.tag,
                 "owner_process": {"pid": pid, "start_ticks": ticks},
                 "tmux_socket": str(self.root / "native.sock"), "gate_socket": str(self.root / "bridge.sock"),
                 "transcript": str(self.transcript), "input_lock": str(self.root / "input.lock"),
-                "caller_uid": os.geteuid(), "pane": "%1", "automatic": automatic}
+                "caller_uid": os.geteuid(), "pane": "%1", "automatic": automatic, **extra}
 
     def make_gate(self, **options):
         gate = ClaudeGate(self.config(**options))
@@ -159,21 +167,14 @@ class ClaudeGateTests(unittest.TestCase):
     def rows(self):
         return [json.loads(line) for line in self.transcript.read_text().splitlines()]
 
-    def test_registration_needs_claude_and_reviewed_profiles(self):
+    def test_registration_needs_claude_and_valid_stop_config(self):
         with self.assertRaises(ValueError):
             ClaudeGate(self.config(provider="gemini"))
-        with self.assertRaises(ValueError):
-            ClaudeGate(self.config(profiles={"Working": {"phase": "busy", "composer": COMPOSER}}))
-        with self.assertRaises(ValueError):
-            ClaudeGate(self.config(profiles={"Ready": {"phase": "idle", "composer": COMPOSER}}))
-        with self.assertRaises(ValueError):
-            ClaudeGate(self.config(profiles={"Ready": {"phase": "waiting", "composer": COMPOSER}}))
         bad_stop = self.config()
         bad_stop["automatic"]["stop"] = {"interrupt_prefixes": [""]}
         with self.assertRaises(ValueError):
             ClaudeGate(bad_stop)
-        quiet = ClaudeGate(self.config(queues=False, stop=False,
-                                       profiles={"Ready": {"phase": "idle", "composer": COMPOSER}}))
+        quiet = ClaudeGate(self.config(queues=False, stop=False))
         self.assertEqual(quiet.controls(), {"send": True, "queue": False, "stop": False, "edit": False,
                                             "delete": False, "run": False, "steer": False})
 
@@ -183,40 +184,46 @@ class ClaudeGateTests(unittest.TestCase):
         self.assertEqual([row["message"]["content"] for row in self.rows()], ["check ; literal $value"])
         self.assertEqual(self.gate.status()["queued"], 0)
 
-    def test_queued_send_waits_for_its_record(self):
+    def test_busy_spinner_and_markers_refuse_send_and_hold_until_idle(self):
         turn = self.start_turn()
+        for label, setup in (
+            ("status_word", lambda t: setattr(t, "status_line", "Working")),
+            ("spinner_below", lambda t: setattr(t, "status_line", "⠋ Thinking...")),
+            ("spinner_above", lambda t: (setattr(t, "status_line", "Ready"), setattr(t, "above_line", "✳ Churning…"))),
+            ("interrupt_hint", lambda t: setattr(t, "status_line", "esc to interrupt")),
+            ("compacting", lambda t: setattr(t, "status_line", "Compacting conversation")),
+        ):
+            with self.subTest(label=label):
+                self.terminal.above_line = None
+                self.terminal.status_line = "Ready"
+                setup(self.terminal)
+                status = self.gate.status()
+                self.assertEqual((status["reason"], status["phase"], status["turn"]), ("busy", "busy", turn))
+                self.assertFalse(status["ready"])
+                self.assertFalse(self.send("must wait until idle"))
+        self.assertEqual(self.terminal.pasted, [])
+
+    def test_changed_width_and_background_counts_allow_idle_send(self):
+        for width, footer in (
+            (40, "? for shortcuts · 1 task(s)"),
+            (120, "? for shortcuts                2 background tasks"),
+            (200, "auto · 4 task(s) · /tasks"),
+        ):
+            with self.subTest(width=width, footer=footer):
+                self.terminal.width = width
+                self.terminal.status_line = footer
+                status = self.gate.status()
+                self.assertEqual((status["reason"], status["phase"]), ("ready", "idle"))
+                self.assertTrue(status["ready"])
+        self.assertTrue(self.send("idle after resize"))
+        self.assertEqual(self.terminal.pasted, ["idle after resize"])
+
+    def test_dead_pane_refuses_send(self):
+        self.terminal.dead = True
         status = self.gate.status()
-        self.assertTrue(status["ready"])
-        self.assertEqual((status["phase"], status["turn"]), ("busy", turn))
-        with self.assertRaises(DeliveryUnconfirmed):
-            self.send("queued note")
-        self.assertEqual(self.terminal.queued, ["queued note"])
-        self.assertEqual(self.gate.status()["queued"], 1)
-        self.terminal.finish_turn()
-        self.assertEqual(self.gate.status()["queued"], 0)
-        self.assertEqual(sum(row["message"]["content"] == "queued note" for row in self.rows()), 1)
-
-    def test_mid_turn_send_confirms_from_queued_command(self):
-        turn = self.start_turn()
-        self.terminal.absorb = True
-        self.assertTrue(self.send("mid-turn note"))
-        status = self.gate.status()
-        self.assertEqual((status["queued"], status["turn"]), (0, turn))
-        self.assertEqual(self.terminal.pasted, ["mid-turn note"])
-
-    def test_pending_queued_send_settles_on_mid_turn_record(self):
-        self.start_turn()
-        with self.assertRaises(DeliveryUnconfirmed):
-            self.send("late note")
-        self.assertEqual(self.gate.status()["queued"], 1)
-        self.terminal.absorbed("late note")
-        self.assertEqual(self.gate.status()["queued"], 0)
-
-    def test_busy_send_refused_until_queueing_is_proven(self):
-        self.gate = self.make_gate(queues=False)
-        self.start_turn()
-        self.assertEqual(self.gate.status()["reason"], "busy")
-        self.assertFalse(self.send("not queued"))
+        self.assertEqual(status["reason"], "unavailable")
+        self.assertFalse(status["available"])
+        self.assertFalse(self.send("dead pane"))
         self.assertEqual(self.terminal.pasted, [])
 
     def test_text_and_image_prompt_replaces_old_turn(self):
@@ -265,20 +272,70 @@ class ClaudeGateTests(unittest.TestCase):
         self.assertIsNone(self.gate.status()["turn"])
 
     def test_ambiguous_prompt_refuses_send(self):
-        self.start_turn()
         cases = (("draft", lambda t: setattr(t, "draft", "a local draft")),
                  ("dialog", lambda t: setattr(t, "dialog", True)),
-                 ("unknown", lambda t: setattr(t, "status_line", "Compacting conversation")))
+                 ("busy", lambda t: setattr(t, "status_line", "Compacting conversation")),
+                 ("unknown", lambda t: setattr(t, "status_line", "\ufffd")))
         for reason, change in cases:
             with self.subTest(reason):
-                self.terminal.draft, self.terminal.dialog, self.terminal.status_line = "", False, "Working"
+                self.terminal.draft, self.terminal.dialog, self.terminal.status_line = "", False, "Ready"
                 change(self.terminal)
                 self.assertEqual(self.gate.status()["reason"], reason)
                 self.assertFalse(self.send("blocked"))
-        self.terminal.draft, self.terminal.dialog, self.terminal.status_line = "", False, "Working"
+        self.terminal.draft, self.terminal.dialog, self.terminal.status_line = "", False, "Ready"
         self.terminal.stale = True
         self.assertFalse(self.send("changed at the last check"))
         self.assertEqual(self.terminal.pasted, [])
+
+    def test_claude_read_and_send_before_and_after_restart(self):
+        self.gate = self.make_gate(session_name="claude-desk", session_id="claude-01")
+        sock_server = socketserver.UnixStreamServer(str(self.gate.endpoint), ClaudeHandler)
+        sock_server.gate = self.gate
+        self.addCleanup(sock_server.server_close)
+        thread = threading.Thread(target=sock_server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(sock_server.shutdown)
+
+        adapter = TranscriptAdapter(self.transcript, str(self.gate.endpoint), provider="claude",
+                                    input_uid=os.geteuid())
+        with patch.dict(server.ADAPTERS, {"claude": lambda cfg: adapter}):
+            session = server.Session({"id": "claude-1", "provider": "claude", "label": "Claude", "send": True})
+
+        # Before restart: read and send.
+        before = json.loads(session.snapshot())
+        self.assertTrue(before["send"])
+        session.send("before restart", before["generation"])
+        self.terminal.finish_turn()
+        session.refreshed = 0
+        after_first = json.loads(session.snapshot())
+        self.assertEqual([ev["text"] for ev in after_first["events"]], ["before restart"])
+
+        # Restart: old pane dies, new pane %2 starts alongside unrelated bash pane %3.
+        pid = os.getpid()
+        ticks = process_start(pid)
+        self.terminal.pane_id = "%2"
+        self.terminal.panes = [
+            f"%1\t{pid}\t1\tclaude-desk\tclaude-01\tclaude",
+            f"%2\t{pid}\t0\tclaude-desk\tclaude-01\tclaude",
+            f"%3\t{pid + 100}\t0\tother\tother-01\tbash",
+        ]
+        self.gate.owner_ticks = ticks + 1
+
+        with patch("parlor_room.terminal_owner.pane_descendants", return_value=[(pid, ticks, 0)]), \
+                patch("parlor_room.terminal_owner.process_command", return_value=("claude", ["claude"])):
+            session.refreshed = 0
+            restarted = json.loads(session.snapshot())
+            self.assertTrue(restarted["send"])
+            self.assertEqual(self.gate.pane, "%2")
+            self.assertNotEqual(restarted["generation"], before["generation"])
+            with self.assertRaises(ValueError):
+                session.send("stale draft", before["generation"])
+            session.send("after restart", restarted["generation"])
+        self.terminal.finish_turn()
+        session.refreshed = 0
+        final = json.loads(session.snapshot())
+        self.assertEqual([ev["text"] for ev in final["events"]], ["before restart", "after restart"])
 
     def test_stale_process_refuses_send(self):
         self.start_turn()

@@ -16,7 +16,7 @@ from pathlib import Path
 from parlor_room.audit import audit
 from parlor_room.local_socket import peer_uid
 from parlor_room.messages import MAX_JSON, MessageError, validate_message
-from .terminal_readiness import classify
+from .terminal_readiness import classify_terminal
 from parlor_room.transcript import TRANSCRIPT_FORMATS, matches_receipt
 
 
@@ -35,9 +35,13 @@ class DeliveryUnconfirmed(RuntimeError):
 
 class Gate:
     tag_option = "@parlor_room_probe"
+    default_modal_markers = ()
 
     def owner_current(self):
         return True
+
+    def rediscover(self):
+        return False
 
     def __init__(self, config):
         self.tmux_socket = Path(config["tmux_socket"])
@@ -51,6 +55,7 @@ class Gate:
         self.provider = config.get("provider", "claude")
         self.probe_tag = config["probe_tag"]
         self.caller_uid = config["caller_uid"]
+        self.phase = None
         paths = (self.tmux_socket, self.endpoint, self.transcript, self.lock_path)
         if self.automatic is None:
             self.prompt_row = config["prompt_row"]
@@ -60,12 +65,19 @@ class Gate:
                 raise ValueError("Configure the scratch prompt and ticket")
         else:
             self.enable_path = Path(self.automatic["enable_file"])
+            queues = self.automatic.get("queues_while_busy", False)
+            phase_offset = self.automatic.get("phase_offset")
+            profiles = self.automatic.get("profiles", {})
+            markers = self.automatic.get("modal_markers")
             if (not self.enable_path.is_absolute()
                     or type(self.automatic["pane_pid"]) is not int or self.automatic["pane_pid"] <= 0
-                    or type(self.automatic["queues_while_busy"]) is not bool
-                    or type(self.automatic["phase_offset"]) is not int
-                    or not isinstance(self.automatic["profiles"], dict)):
-                raise ValueError("Configure the owner switch, pinned pane, and reviewed phase profiles")
+                    or type(queues) is not bool
+                    or (phase_offset is not None and type(phase_offset) is not int)
+                    or not isinstance(profiles, dict)
+                    or (markers is not None and (not isinstance(markers, (list, tuple))
+                        or any(not isinstance(item, str) or not item.strip() or not item.isprintable()
+                               for item in markers)))):
+                raise ValueError("Configure the owner switch and pinned pane")
         if (not all(path.is_absolute() for path in paths) or not re.fullmatch(r"[a-f0-9]{32}", self.probe_tag)
                 or not re.fullmatch(r"%\d+", self.pane) or self.provider not in TRANSCRIPT_FORMATS
                 or type(self.caller_uid) is not int or self.caller_uid <= 0
@@ -96,27 +108,79 @@ class Gate:
             return (stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
                     and stat.S_IMODE(info.st_mode) == 0o600 and switch.read(9) == b"enabled\n")
 
-    def inspect(self):
-        self.phase = None
-        if not self.owner_current():
-            return "unavailable", None
+    def _read_pane(self):
         tag = self.call("show-options", "-s", "-v", self.tag_option).decode().strip()
         if tag != self.probe_tag:
-            return "unknown", None
+            return "unknown", None, None
         marker = self.call("display-message", "-p", "-t", self.pane, PANE_FORMAT).decode().strip()
         values = marker.split(":")
         if len(values) != len(FIELDS) or not all(re.fullmatch(r"[0-9]+", value) for value in values):
-            return "unknown", None
+            return "unknown", None, None
         pane = dict(zip(FIELDS, map(int, values), strict=True))
-        if pane["pane_dead"]:
-            return "unavailable", None
+        return None, marker, pane
+
+    def screen_hints(self):
+        markers = list(self.default_modal_markers)
+        extra = self.automatic.get("modal_markers")
+        if isinstance(extra, (list, tuple)):
+            markers.extend(item for item in extra if isinstance(item, str) and item.strip())
+        empty_rows = []
+        cursor_x = None
+        profiles = self.automatic.get("profiles")
+        if isinstance(profiles, dict):
+            for reviewed in profiles.values():
+                composer = reviewed.get("composer") if isinstance(reviewed, dict) else None
+                if not isinstance(composer, dict):
+                    continue
+                group = composer.get("modal_markers")
+                if isinstance(group, (list, tuple)):
+                    markers.extend(item for item in group if isinstance(item, str) and item.strip())
+                rows = composer.get("empty_rows")
+                if isinstance(rows, (list, tuple)):
+                    empty_rows.extend(item for item in rows if isinstance(item, str) and item.strip())
+                if cursor_x is None and type(composer.get("cursor_x")) is int and composer["cursor_x"] >= 0:
+                    cursor_x = composer["cursor_x"]
+        return tuple(markers), tuple(dict.fromkeys(empty_rows)) or None, cursor_x
+
+    def classify_screen(self, lines, cursor_x, cursor_y):
+        markers, empty_rows, prompt_cursor_x = self.screen_hints()
+        return classify_terminal(
+            lines, cursor_x, cursor_y,
+            modal_markers=markers, empty_rows=empty_rows, prompt_cursor_x=prompt_cursor_x,
+        )
+
+    def inspect(self):
+        self.phase = None
+        rediscovered = False
+        if not self.owner_current():
+            if not self.rediscover():
+                return "unavailable", None
+            rediscovered = True
+        while True:
+            try:
+                error, marker, pane = self._read_pane()
+            except (OSError, subprocess.SubprocessError):
+                if not rediscovered and self.rediscover():
+                    rediscovered = True
+                    continue
+                return "unavailable", None
+            if error is not None:
+                return error, None
+            stale_pane = pane["pane_dead"] or (
+                self.automatic is not None and pane["pane_pid"] != self.automatic["pane_pid"]
+            )
+            if stale_pane:
+                if not rediscovered and self.rediscover():
+                    rediscovered = True
+                    continue
+                return "unavailable", None
+            break
         if pane["pane_in_mode"] or pane["pane_input_off"]:
             return "unknown", None
-        if any(pane[key] != 1 for key in ("server_sessions", "session_windows", "window_panes")):
-            return "unknown", None
-        if self.automatic is not None:
-            if pane["pane_pid"] != self.automatic["pane_pid"]:
-                return "unavailable", None
+        if self.automatic is None:
+            if any(pane[key] != 1 for key in ("server_sessions", "session_windows", "window_panes")):
+                return "unknown", None
+        else:
             if not self.enabled():
                 return "off", None
         screen = self.call("capture-pane", "-p", "-t", self.pane)
@@ -131,23 +195,13 @@ class Gate:
             if self.prompt_row >= len(lines) or lines[self.prompt_row].rstrip() != self.prompt:
                 return "unknown", None
             return "ready", fingerprint
-        cursor_x, cursor_y = pane["cursor_x"], pane["cursor_y"]
-        phase_row = cursor_y + self.automatic["phase_offset"]
-        if not 0 <= phase_row < len(lines):
-            return "unknown", None
-        reviewed = self.phase_profile(lines, phase_row)
-        if not isinstance(reviewed, dict):
-            return "unknown", None
-        phase = reviewed.get("phase")
-        reason = classify(lines, cursor_x, cursor_y, reviewed.get("composer"), phase,
-                          self.automatic["queues_while_busy"])
-        if reason in ("ready", "busy"):
-            self.phase = phase
-        return reason, fingerprint if reason == "ready" else None
-
-    def phase_profile(self, lines, phase_row):
-        """The reviewed profile whose status line is at phase_row; a provider may widen the lookup."""
-        return self.automatic["profiles"].get(lines[phase_row])
+        reason = self.classify_screen(lines, pane["cursor_x"], pane["cursor_y"])
+        if reason == "ready":
+            self.phase = "idle"
+            return "ready", fingerprint
+        if reason == "busy":
+            self.phase = "busy"
+        return reason, None
 
     def state(self):
         reason, fingerprint = self.inspect()
@@ -218,7 +272,7 @@ class Gate:
         sent_at = time.time()
         with self.lock():
             state = self.verify_submission()
-            if state is None:
+            if state is None or (self.automatic is not None and request.get("owner_generation") != self.generation):
                 return False
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
             with os.fdopen(os.open(self.transcript, flags), "rb") as source:

@@ -113,6 +113,7 @@ console.log("Consecutive tool rows share one disclosure. Every tool and peer bod
 const turns = sandbox.eventRows([message, { role: "user", text: "Next" }, message, peer, ...tools]);
 assert.equal(turns[0].dataset.currentTurn, "false");
 assert.equal(turns[2].dataset.currentTurn, "true");
+assert.equal(turns[2].children.some(child => child.className === "reply-actions"), false);
 const css = require("./web_source.js").css();
-assert.match(css, /\.events\[data-working="true"\] \.message\.assistant\[data-current-turn="true"\] \.reply-actions \{ visibility: hidden; \}/);
-console.log("A peer row does not start a user turn or affect reply controls.");
+assert.doesNotMatch(css, /\.reply-actions\b/);
+console.log("A peer row does not start a user turn, and per-message reply actions are absent.");

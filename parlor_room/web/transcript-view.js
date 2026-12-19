@@ -91,23 +91,7 @@ function transcriptRow(item, currentTurn = false) {
   const content = role === "system" ? textElement("p", text, "copy system-copy") : renderMarkdown(text);
   row.dataset.rawText = text;
   row.append(content);
-  if (role === "assistant") row.append(replyActions());
   return row;
-}
-
-// Copy and read aloud work in the browser alone; one listener on the conversation handles
-// them (initReplyActions), so the rows hold no handlers.
-function replyActions() {
-  const actions = textElement("div", "", "reply-actions");
-  for (const [action, label] of [["copy", "Copy"], ["speak", "Read aloud"]]) {
-    const button = textElement("button", "", `icon-button reply-${action}`);
-    button.type = "button";
-    button.dataset.action = action;
-    button.title = label;
-    button.append(textElement("span", label, "visually-hidden"));
-    actions.append(button);
-  }
-  return actions;
 }
 
 function activityRow(items, activityStates, tool) {

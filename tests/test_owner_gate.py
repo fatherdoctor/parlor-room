@@ -112,9 +112,11 @@ class OwnerGateTests(unittest.TestCase):
         original[4] = "1"
         original[8:10] = ["0", "1"]
 
+        screen_text = "────\n>\n────\nWorking\n"
+
         def call(command, *args, **kwargs):
             if command == "capture-pane":
-                return "────\n>\n────\nWorking\n".encode()
+                return screen_text.encode()
             if command == "display-message":
                 return ":".join(original).encode()
             return native_call(command, *args, **kwargs)
@@ -123,8 +125,12 @@ class OwnerGateTests(unittest.TestCase):
             self.assertEqual(self.gate.status()["reason"], "busy")
             self.assertFalse(self.gate.send(self.request("not queued"), os.getuid()))
             self.gate.automatic["queues_while_busy"] = True
-            self.assertTrue(self.gate.status()["ready"])
+            self.assertEqual(self.gate.status()["reason"], "busy")
+            self.assertFalse(self.gate.status()["ready"])
             self.assertEqual(self.gate.status()["phase"], "busy")
+            screen_text = "────────────\n>\n────────────\n? for shortcuts · 2 task(s)\n"
+            self.assertTrue(self.gate.status()["ready"])
+            self.assertEqual(self.gate.status()["phase"], "idle")
             original[0] = str(pid + 1)
             self.assertEqual(self.gate.status()["reason"], "unavailable")
             self.assertFalse(self.gate.send(self.request("stale provider"), os.getuid()))

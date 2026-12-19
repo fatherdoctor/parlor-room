@@ -1,4 +1,26 @@
-"""Classify a single tmux capture against a locally reviewed composer."""
+"""Classify a single tmux capture for safe terminal input without width or footer matching."""
+
+import re
+
+
+# Horizontal divider lines drawn by terminal composers at any pane width.
+RULE_ROW = re.compile(r"^\s*[─━═\-—]{3,}\s*$")
+# Active background-task row ("● [time] command") that does not block an idle composer.
+ACTIVITY_ROW = re.compile(r"^\s*●\s+\[(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\]\s+\S")
+SPINNER_CHARS = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷◐◓◑◒"
+LEADING_SPINNERS = "✢✳✶✻✽"
+BUSY_PHRASES = ("esc to interrupt", "esc to cancel")
+BUSY_STATUS_RE = re.compile(
+    r"^(?:working|thinking|compacting|generating|streaming|running)(?:\b|[.…])",
+    re.IGNORECASE,
+)
+DEFAULT_MODAL_MARKERS = (
+    "allow?",
+    "allow once?",
+    "do you want to proceed?",
+    "upgrade to antigravity cli",
+)
+PROMPT_PREFIXES = ("❯", ">")
 
 
 def _line(value):
@@ -9,13 +31,116 @@ def _lines(values):
     return isinstance(values, (list, tuple)) and bool(values) and all(map(_line, values))
 
 
-def classify(rows, cursor_x, cursor_y, profile, phase, queues_while_busy):
+def is_rule_line(line):
+    return isinstance(line, str) and bool(RULE_ROW.match(line))
+
+
+def _anchor_matches(actual, expected):
+    if is_rule_line(expected):
+        return is_rule_line(actual)
+    return actual.rstrip() == expected.rstrip()
+
+
+def has_spinner(line):
+    if not isinstance(line, str):
+        return False
+    if any(ch in line for ch in SPINNER_CHARS):
+        return True
+    stripped = line.lstrip()
+    return bool(stripped) and stripped[0] in LEADING_SPINNERS
+
+
+def has_busy_marker(line, *, check_status_words=True):
+    if not isinstance(line, str) or ACTIVITY_ROW.match(line) or is_rule_line(line):
+        return False
+    if has_spinner(line):
+        return True
+    folded = line.casefold()
+    if any(marker in folded for marker in BUSY_PHRASES):
+        return True
+    if check_status_words and BUSY_STATUS_RE.match(line.strip()):
+        return True
+    return False
+
+
+def screen_busy(rows, cursor_y=None):
+    """Return True when the active region shows a spinner or busy marker."""
+    if not isinstance(rows, (list, tuple)) or not rows:
+        return False
+    if cursor_y is not None and 0 <= cursor_y < len(rows):
+        above = rows[max(0, cursor_y - 4):cursor_y]
+        if any(has_busy_marker(row, check_status_words=False)
+               or re.fullmatch(r"(?:working|thinking|compacting|generating|streaming|running)[.…]*",
+                               row.strip(), re.IGNORECASE) for row in above):
+            return True
+        below = rows[cursor_y + 1:]
+        return any(has_busy_marker(row, check_status_words=True) for row in below)
+    tail = [row for row in rows if isinstance(row, str) and row.strip()][-8:]
+    return any(has_busy_marker(row, check_status_words=True) or ACTIVITY_ROW.match(row) for row in tail)
+
+
+def classify_terminal(rows, cursor_x, cursor_y, *, modal_markers=(), empty_rows=None, prompt_cursor_x=None):
+    """Classify a live terminal capture as ready, draft, dialog, busy, or unknown.
+
+    Does not depend on terminal width or exact footer text. Only an idle empty
+    prompt with no dialog, draft, spinner, or busy marker returns ready.
+    """
+    if (not isinstance(rows, (list, tuple)) or not rows
+            or type(cursor_x) is not int or cursor_x < 0
+            or type(cursor_y) is not int or cursor_y < 0):
+        return "unknown"
+
+    band_start = max(0, cursor_y - 3) if cursor_y < len(rows) else 0
+    controls = rows[band_start:]
+    if not all(row == "" or _line(row) for row in controls):
+        return "unknown"
+
+    busy_folded = {phrase.casefold() for phrase in BUSY_PHRASES}
+    markers = [marker.casefold() for marker in (*DEFAULT_MODAL_MARKERS, *modal_markers)
+               if isinstance(marker, str) and marker.strip() and marker.strip().casefold() not in busy_folded]
+    for row in controls:
+        folded = row.casefold()
+        if any(marker in folded for marker in markers):
+            return "dialog"
+
+    if cursor_y >= len(rows):
+        return "busy" if screen_busy(rows) else "unknown"
+
+    line = rows[cursor_y]
+    stripped = line.rstrip()
+    if empty_rows:
+        stripped_empty = {row.rstrip() for row in empty_rows}
+        on_prompt = (line in empty_rows or stripped in stripped_empty
+                     or line.startswith(PROMPT_PREFIXES))
+        if not on_prompt:
+            return "busy" if screen_busy(rows) else "unknown"
+        if stripped in PROMPT_PREFIXES:
+            is_empty = cursor_x <= len(stripped) + 1
+        else:
+            is_empty = ((line in empty_rows or stripped in stripped_empty)
+                        and (prompt_cursor_x is None or cursor_x == prompt_cursor_x))
+        if not is_empty:
+            return "draft"
+    else:
+        if not line.startswith(PROMPT_PREFIXES):
+            return "busy" if screen_busy(rows) else "unknown"
+        if stripped not in PROMPT_PREFIXES or cursor_x > len(stripped) + 1:
+            return "draft"
+
+    if screen_busy(rows, cursor_y=cursor_y):
+        return "busy"
+    # The cursor can sit on a blank first line of a multiline draft.
+    if cursor_y + 1 >= len(rows) or not is_rule_line(rows[cursor_y + 1]):
+        return "unknown"
+    return "ready"
+
+
+def classify(rows, cursor_x, cursor_y, profile, phase="idle", queues_while_busy=False):
     """Return ready, draft, dialog, busy, or unknown. Only ready permits input.
 
     Use plain, unjoined capture-pane lines and zero-based tmux coordinates.
-    The two anchor blocks are in screen order, directly above and below the
-    cursor. The inclusive band offsets are relative to the cursor row.
-    The caller verifies the native phase and queue capability independently.
+    Horizontal rule anchors match regardless of pane width. A busy phase,
+    spinner, or busy marker never permits terminal input.
     """
     if (not isinstance(profile, dict) or not isinstance(rows, (list, tuple))
             or type(cursor_x) is not int or cursor_x < 0
@@ -51,11 +176,12 @@ def classify(rows, cursor_x, cursor_y, profile, phase, queues_while_busy):
         if any(marker in line for marker in folded):
             return "dialog"
 
-    if (list(rows[top:cursor_y]) != list(above)
-            or list(rows[cursor_y + 1:bottom + 1]) != list(below)):
+    if (not all(_anchor_matches(a, e) for a, e in zip(rows[top:cursor_y], above, strict=True))
+            or not all(_anchor_matches(a, e) for a, e in zip(rows[cursor_y + 1:bottom + 1], below, strict=True))):
         return "unknown"
-    if rows[cursor_y] not in empty or cursor_x != column:
+    stripped_empty = {row.rstrip() for row in empty}
+    if (rows[cursor_y] not in empty and rows[cursor_y].rstrip() not in stripped_empty) or cursor_x != column:
         return "draft"
-    if phase == "busy" and not queues_while_busy:
+    if phase == "busy" or screen_busy(rows, cursor_y=cursor_y):
         return "busy"
     return "ready"
