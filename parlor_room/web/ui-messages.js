@@ -62,9 +62,17 @@ export function setSessionStatus(kind, text, startedAt = null, steps = 0, title 
 }
 
 export function renderEvents(state, resetScroll = false) {
+  const rows = [...(state.older ?? []), ...state.events];
+  const sameView = displayedActivity?.state === state && displayedActivity.generation === state.generation;
+  const previous = sameView ? displayedActivity.rows : [];
+  const append = !resetScroll && previous.length > 0 && previous.length <= rows.length
+    && previous.every((item, index) => sameTranscriptEvent(item, rows[index]))
+    && !(rows.length > previous.length && isToolStep(previous.at(-1)) && isToolStep(rows[previous.length]));
+  const nearBottom = conversationHistory.scrollHeight - conversationHistory.scrollTop - conversationHistory.clientHeight < 100;
+  const previousScroll = conversationHistory.scrollTop;
   const activityStates = new Map();
   let focusedActivityId;
-  if (displayedActivity?.state === state && displayedActivity.generation === state.generation) {
+  if (sameView && !append) {
     for (const disclosure of events.querySelectorAll("details.activity")) {
       const items = disclosure.querySelectorAll("[data-activity-id]");
       for (const item of items) activityStates.set(item.dataset.activityId, disclosure.open);
@@ -73,16 +81,22 @@ export function renderEvents(state, resetScroll = false) {
       }
     }
   }
-  displayedActivity = { state, generation: state.generation };
-  const nearBottom = conversationHistory.scrollHeight - conversationHistory.scrollTop - conversationHistory.clientHeight < 100;
-  const previousScroll = conversationHistory.scrollTop;
-  const rows = [...(state.older ?? []), ...state.events];
-  if (rows.length) {
+  displayedActivity = { state, generation: state.generation, rows };
+  if (append) {
+    const added = rows.slice(previous.length);
+    if (added.some(item => item.role === "user" && item.kind !== "peer")) {
+      for (const row of events.querySelectorAll('.message[data-current-turn="true"]')) {
+        row.dataset.currentTurn = "false";
+      }
+    }
+    events.append(...eventRows(added));
+  } else if (rows.length) {
     events.replaceChildren(...eventRows(rows, activityStates));
   } else {
     events.replaceChildren(textElement("p", "No conversation messages yet.", "empty"));
   }
   for (const pre of events.querySelectorAll(".message.assistant pre")) {
+    if (pre.querySelector(".code-bar")) continue;
     const bar = textElement("div", "", "code-bar");
     const button = textElement("button", "Copy", "code-copy");
     button.type = "button";
@@ -90,8 +104,9 @@ export function renderEvents(state, resetScroll = false) {
     bar.append(button);
     pre.prepend(bar);
   }
+  events.querySelector(".load-earlier")?.remove();
   if (state.earlier) {
-    const button = textElement("button", "Load earlier");
+    const button = textElement("button", "Load earlier", "load-earlier");
     button.type = "button";
     button.disabled = Boolean(state.loadingEarlier);
     button.addEventListener("click", () => loadEarlier(state));
@@ -106,6 +121,13 @@ export function renderEvents(state, resetScroll = false) {
       }
     }
   }
+}
+
+function sameTranscriptEvent(previous, current) {
+  // Stream objects are recreated for each snapshot; all displayed fields are primitives.
+  const keys = Object.keys(previous);
+  return keys.length === Object.keys(current).length
+    && keys.every(key => Object.hasOwn(current, key) && previous[key] === current[key]);
 }
 
 async function loadEarlier(state) {

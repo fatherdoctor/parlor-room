@@ -6,8 +6,9 @@ const { serveApp } = require("./web_source.js");
 
 const origin = "http://localhost";
 const timestamp = 1700000000;
-const toolText = `${"Output line <sample>\\\n".repeat(1500)}Final tool line.`;
-const peerText = "**A peer update.**\n\nThe final peer paragraph.";
+const inertTag = "<script>Example text only</script>";
+const toolText = `${"Output line <sample>\\\n".repeat(1500)}${inertTag}\nFinal tool line.`;
+const peerText = `**A peer update.**\n\n${inertTag}\n\nThe final peer paragraph.`;
 const items = [
   { id: "prompt", role: "user", kind: "message", text: "Explain the result.", timestamp },
   { id: "tool-one", role: "system", kind: "tool", text: toolText, timestamp },
@@ -59,6 +60,7 @@ test("transcript aligns its headers, and one click reveals every tool body", asy
     assert.match(await tool.locator("summary").textContent(), /Ran 2 tool calls/);
     assert.equal(await tool.locator(".activity-body").isVisible(), false);
     assert.equal(await peer.locator(".activity-body").isVisible(), false);
+    assert.equal(await page.locator(".activity script").count(), 0);
     const positions = await Promise.all([
       tool.locator("summary .row-meta").boundingBox(), peer.locator("summary .row-meta").boundingBox(),
       reply.locator(".row-meta").boundingBox(), reply.locator(".copy").boundingBox(),
@@ -70,6 +72,7 @@ test("transcript aligns its headers, and one click reveals every tool body", asy
     const samples = tool.locator(".activity-item code");
     assert.equal(await samples.count(), 2);
     assert.equal(await samples.first().textContent(), toolText);
+    assert.equal(await tool.locator("script").count(), 0);
     assert.equal(await samples.nth(1).textContent(), "Second tool output.");
     await emit(page, [...items, { id: "follow-up", role: "assistant", text: "A follow-up." }]);
     await page.getByText("A follow-up.").waitFor();
@@ -90,8 +93,34 @@ test("phone touches open and close a peer row with its full text", async () => {
     await peer.locator("summary").tap();
     await peer.getByText("The final peer paragraph.").waitFor();
     assert.equal(await peer.locator("strong").textContent(), "A peer update.");
+    assert.equal(await peer.locator("script").count(), 0);
+    assert.match(await peer.locator(".activity-body").textContent(), /<script>Example text only<\/script>/);
     await peer.locator("summary").tap();
     assert.equal(await peer.locator(".activity-body").isVisible(), false);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a long transcript preserves the open tool row when another message arrives", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const page = await openTranscript(browser, { viewport: { width: 1280, height: 800 } });
+    const many = Array.from({ length: 1000 }, (_, index) => [
+      { id: `answer-${index}`, role: "assistant", kind: "message", text: "Synthetic reply.", timestamp },
+      { id: `tool-${index}`, role: "system", kind: "tool", text: "Synthetic tool output.", timestamp },
+      { id: `peer-${index}`, role: "system", kind: "peer", text: "Synthetic peer message.", timestamp },
+    ]).flat();
+    await emit(page, many);
+    const disclosure = page.locator("details.activity").first();
+    await disclosure.locator("summary").click();
+    assert.equal(await disclosure.locator(".activity-body").isVisible(), true);
+    await emit(page, [...many, { id: "arrival", role: "assistant", text: "New reply arrived." }]);
+    await page.getByText("New reply arrived.").waitFor();
+    assert.equal(await page.locator("#events > *").count(), 3001);
+    assert.equal(await disclosure.locator(".activity-body").isVisible(), true);
+    await disclosure.locator("summary").click();
+    assert.equal(await disclosure.locator(".activity-body").isVisible(), false);
   } finally {
     await browser.close();
   }

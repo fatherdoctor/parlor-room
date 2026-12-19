@@ -44,14 +44,13 @@ def turn_timing(turn, *, pending=False):
     started, completed = turn.get("startedAt"), turn.get("completedAt")
     started = started if type(started) is int and 0 < started <= (1 << 53) - 1 else None
     duration = None
-    if turn.get("status") == "completed":
+    if (turn.get("status") == "completed" and started is not None
+            and type(completed) is int and started <= completed <= (1 << 53) - 1):
         milliseconds = turn.get("durationMs")
         if type(milliseconds) is int and 0 <= milliseconds <= (1 << 53) - 1:
             duration = milliseconds / 1000
-        elif started is not None and type(completed) is int and started <= completed <= (1 << 53) - 1:
+        else:
             duration = completed - started
-        if started is not None and type(completed) is int and completed < started:
-            duration = None
     return TurnTiming(started, duration, pending or turn.get("status") == "inProgress")
 
 

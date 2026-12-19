@@ -179,7 +179,9 @@ class CodexAdapterTests(unittest.TestCase):
             for key, timing in (
                 ("complete", {"completedAt": now - 2, "durationMs": 8625}),
                 ("legacy", {"completedAt": now - 6}),
-                ("instant", {"durationMs": 0}),
+                ("instant", {"completedAt": now - 10, "durationMs": 0}),
+                ("missing-start", {"startedAt": None, "completedAt": now - 2, "durationMs": 5000}),
+                ("missing-end", {"durationMs": 5000}),
                 ("partial", {}),
                 ("reversed", {"completedAt": now - 11, "durationMs": 0}),
                 ("invalid", {"durationMs": True}),
@@ -215,7 +217,8 @@ class CodexAdapterTests(unittest.TestCase):
                 {**source[1], "aggregatedOutput": "Result"},
             )
         ] + [{"method": "turn/completed", "params": {"threadId": THREAD, "turn": {
-            "id": "turn-1", "status": "completed", "durationMs": 3450,
+            "id": "turn-1", "status": "completed", "startedAt": 1700000000,
+            "completedAt": 1700000003, "durationMs": 3450,
         }}}]
         for _ in range(2):
             rows = {row["id"]: row for row in self.adapter.snapshot()["events"]}
@@ -230,7 +233,7 @@ class CodexAdapterTests(unittest.TestCase):
             for key, phase in (("reply", "final_answer"), ("notice", "commentary"))
         ]
         self.assertTrue(all("duration_seconds" not in row for row in self.adapter.snapshot()["events"]))
-        turn.update(status="completed", durationMs=1234)
+        turn.update(status="completed", completedAt=turn["startedAt"] + 1, durationMs=1234)
         self.socket.status = "idle"
         rows = {row["id"]: row for row in self.adapter.snapshot()["events"]}
         self.assertEqual(rows["reply"]["duration_seconds"], 1.234)

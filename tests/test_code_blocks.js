@@ -53,7 +53,7 @@ for (const name of ['markdown.js', 'transcript-view.js']) {
   vm.runInContext(fs.readFileSync(path.join(web, name), 'utf8').replace(/^import .*;$/gm, '').replaceAll('export ', ''), env);
   if (name === 'markdown.js') vm.runInContext('const showToolSteps = false;', env);
 }
-vm.runInContext(declarations(['renderEvents', 'copyReply', 'initReplyActions'], baseline || undefined), env);
+vm.runInContext(declarations(['renderEvents', 'copyReply', 'initReplyActions', ...(baseline ? [] : ['sameTranscriptEvent'])], baseline || undefined), env);
 vm.runInContext("let displayedActivity = null;", env);
 env.initReplyActions();
 const codeText = '  const sample = "<tag>";\n\n  sample();';

@@ -33,7 +33,7 @@ Model HTML stays plain text. Links accept HTTP and HTTPS only.
 Copy preserves the original message text.
 
 Timestamps appear above messages in the transcript column. An assistant reply shows how long the turn took
-when the provider supplies enough timing information. A tilde marks a timestamp taken from the turn's start
+when the provider records both the turn's start and end. A tilde marks a timestamp taken from the turn's start
 when the individual event's time is unknown.
 
 Consecutive tool calls share one row. A message identified by its provider as a peer message has its own row.
