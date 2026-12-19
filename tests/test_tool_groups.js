@@ -99,6 +99,12 @@ if (!process.env.BASELINE_APP) {
   state.events.push({ ...message, id: "next" });
   sandbox.renderEvents(state);
   assert.equal(sandbox.events.firstElementChild, oldPeer, "ordinary appends keep existing disclosures");
+
+  const sentRow = sandbox.eventRows([{ id: "sent-1", role: "user", text: "Immediate copy", sent: true }])[0];
+  assert.equal(sentRow.className, "message user sent");
+  assert.equal(sentRow.dataset.sent, "true");
+  assert.equal(textOf(sentRow.children[0]), "Sent");
+  assert.equal(sentRow.dataset.rawText, "Immediate copy");
 }
 for (const item of [{ ...tools[0], summary: "Command" }, { ...tools[0], timestamp: null },
   { ...tools[0], time_source: "turn_start" }]) {

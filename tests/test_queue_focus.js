@@ -130,6 +130,195 @@ async function test() {
   await expiredOnly;
   assert.equal(expiredOnlyPage.env.states.size, 0);
   assert.deepEqual(expiredOnlyPage.list.items.map(item => item.text), ["First"]);
+
+  await testSentCopies();
+}
+
+async function testSentCopies() {
+  const sentCode = declarations([
+    "isUserTranscriptEntry", "sentBaseline", "clearSentMessages", "reconcileSentMessages", "recordSentMessage",
+    "renderEvents", "sameTranscriptEvent", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
+    "logBlockReason", "syncComposer", "keepStaleDraft", "sendMessage",
+  ]);
+  const primary = { id: "codex", label: "Codex", send: true };
+  const other = { id: "claude", label: "Claude", send: true };
+  const state = {
+    draft: "Repeat", draftGeneration: "gen-1", generation: "gen-1", connection: "connected",
+    canSend: true, sending: false, feedback: null, recoveredDrafts: [],
+    controls: { active: true, stop: "stop-1" },
+    events: [{ id: "u0", role: "user", kind: "message", text: "Repeat" }],
+    sentMessages: [], matchedEventIds: new Set(), matchedUserIndices: new Set(),
+  };
+  const otherState = {
+    draft: "", draftGeneration: null, generation: "other-1", connection: "connected",
+    canSend: true, sending: false, feedback: null, recoveredDrafts: [],
+    events: [], sentMessages: [], matchedEventIds: new Set(), matchedUserIndices: new Set(),
+  };
+  const message = {
+    value: state.draft, focused: true,
+    set disabled(value) { this.locked = value; if (value) this.focused = false; },
+    get disabled() { return this.locked; },
+    focus() { if (!this.disabled) this.focused = true; },
+  };
+  const sendButton = {
+    attrs: {}, dataset: {},
+    setAttribute(name, value) { this.attrs[name] = String(value); },
+    removeAttribute(name) { delete this.attrs[name]; },
+    getAttribute(name) { return this.attrs[name] ?? null; },
+  };
+  const events = {
+    children: [], dataset: {},
+    querySelectorAll() { return []; },
+    querySelector() { return null; },
+    append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.children = items; },
+    prepend(item) { this.children.unshift(item); },
+  };
+  const conversationHistory = { scrollHeight: 400, scrollTop: 40, clientHeight: 100 };
+  const requests = [];
+  const env = {
+    active: primary,
+    states: new Map([[primary.id, state], [other.id, otherState]]),
+    message, sendButton, events, conversationHistory,
+    document: { activeElement: null },
+    isToolStep: () => false,
+    hasPeerResultChanges: () => false,
+    eventRows: items => items.map(item => ({
+      id: item.id, role: item.role, text: item.text, sent: Boolean(item.sent),
+    })),
+    textElement: (tag, text, className = "") => ({ tag, textContent: text, className }),
+    renderFooter() { env.syncComposer(); },
+    setNotice() {},
+    request(url, data) {
+      return new Promise((resolve, reject) => requests.push({ url, data, resolve, reject }));
+    },
+  };
+  vm.runInNewContext("let displayedActivity = null;\n" + sentCode, env);
+  env.renderEvents(state);
+  conversationHistory.scrollTop = 40;
+
+  // 1. After Send succeeds, show the copy marked sent without matching earlier history,
+  // while preserving newer typing, scroll position, focus, and Stop.
+  const firstSend = env.sendMessage();
+  assert.equal(events.children.length, 1, "no copy appears before Send succeeds");
+  message.value = state.draft = "Next draft";
+  state.draftGeneration = "gen-1";
+  requests.shift().resolve();
+  await firstSend;
+  assert.deepEqual(events.children.map(row => [row.text, row.sent]), [["Repeat", false], ["Repeat", true]]);
+  assert.equal(state.events.length, 1, "transcript stays intact");
+  assert.equal(message.value, "Next draft");
+  assert.equal(message.focused, true);
+  assert.equal(conversationHistory.scrollTop, 40, "scrolled-up position is preserved");
+  assert.equal(state.controls.stop, "stop-1");
+
+  // 2. A second identical message stays distinct; near-bottom scroll advances to show it.
+  conversationHistory.scrollTop = 350;
+  message.value = state.draft = "Repeat";
+  state.draftGeneration = "gen-1";
+  const secondSend = env.sendMessage();
+  requests.shift().resolve();
+  await secondSend;
+  assert.deepEqual(events.children.map(row => [row.text, row.sent]), [
+    ["Repeat", false], ["Repeat", true], ["Repeat", true],
+  ]);
+  assert.equal(conversationHistory.scrollTop, 400);
+
+  // 3. Earlier history (state.older) and peer entries never clear sent copies.
+  state.older = [{ id: "old-1", role: "user", kind: "message", text: "Repeat" }];
+  state.events = [...state.events, { id: "peer-1", role: "user", kind: "peer", text: "Repeat" }];
+  assert.equal(env.reconcileSentMessages(state), false);
+  assert.equal(state.sentMessages.length, 2);
+
+  // 4. Identical copies clear one per new user transcript entry.
+  state.older = undefined;
+  state.events = [
+    { id: "u0", role: "user", kind: "message", text: "Repeat" },
+    { id: "u1", role: "user", kind: "message", text: "Repeat" },
+  ];
+  assert.equal(env.reconcileSentMessages(state), true);
+  assert.equal(state.sentMessages.length, 1);
+  assert.equal(env.reconcileSentMessages(state), false, "an already matched entry does not clear the second copy");
+  state.events = [...state.events, { id: "u2", role: "user", kind: "message", text: "Repeat" }];
+  assert.equal(env.reconcileSentMessages(state), true);
+  assert.equal(state.sentMessages.length, 0);
+  env.renderEvents(state);
+  assert.equal(events.children.some(row => row.sent), false);
+
+  // 5. Multiple copies clear together only on an exact newline-joined entry; do not split or guess.
+  for (const text of ["First", "Second"]) {
+    message.value = state.draft = text;
+    state.draftGeneration = "gen-1";
+    const pending = env.sendMessage();
+    requests.shift().resolve();
+    await pending;
+  }
+  assert.equal(state.sentMessages.length, 2);
+  state.events = [
+    ...state.events,
+    { id: "bad-1", role: "user", kind: "message", text: "First\n\nSecond" },
+    { id: "bad-2", role: "user", kind: "message", text: "First Second" },
+    { id: "bad-3", role: "user", kind: "message", text: "First\nSecond\nThird" },
+  ];
+  assert.equal(env.reconcileSentMessages(state), false);
+  assert.equal(state.sentMessages.length, 2);
+  state.events = [...state.events, { id: "u3", role: "user", kind: "message", text: "First\nSecond" }];
+  assert.equal(env.reconcileSentMessages(state), true);
+  assert.equal(state.sentMessages.length, 0);
+  assert.equal(state.events.at(-1).text, "First\nSecond", "joined transcript entry stays intact");
+
+  // 6. Matching text that arrived before /api/send returned produces no duplicate (single and newline-joined).
+  message.value = state.draft = "Race";
+  state.draftGeneration = "gen-1";
+  const raceSend = env.sendMessage();
+  state.events = [...state.events, { id: "u4", role: "user", kind: "message", text: "Race" }];
+  env.renderEvents(state);
+  requests.shift().resolve();
+  await raceSend;
+  assert.equal(state.sentMessages.length, 0);
+  assert.equal(events.children.filter(row => row.text === "Race").length, 1);
+
+  message.value = state.draft = "Part 1";
+  state.draftGeneration = "gen-1";
+  const part1 = env.sendMessage();
+  requests.shift().resolve();
+  await part1;
+  message.value = state.draft = "Part 2";
+  state.draftGeneration = "gen-1";
+  const part2 = env.sendMessage();
+  state.events = [...state.events, { id: "u5", role: "user", kind: "message", text: "Part 1\nPart 2" }];
+  assert.equal(env.reconcileSentMessages(state), false, "does not guess before the second send returns");
+  requests.shift().resolve();
+  await part2;
+  assert.equal(state.sentMessages.length, 0);
+  assert.equal(events.children.filter(row => row.sent).length, 0);
+
+  // 7. Failure retains the draft, sets the error feedback, and adds no sent copy.
+  message.value = state.draft = "Will fail";
+  state.draftGeneration = "gen-1";
+  const failSend = env.sendMessage();
+  requests.shift().reject({ status: 503 });
+  await failSend;
+  assert.equal(state.sentMessages.length, 0);
+  assert.equal(message.value, "Will fail");
+  assert.equal(state.draft, "Will fail");
+  assert.equal(state.feedback.error, true);
+  assert.ok(state.feedback.text.length > 0);
+
+  // 8. Copies stay isolated to their session and generation.
+  message.value = state.draft = "Only for codex";
+  state.draftGeneration = "gen-1";
+  const crossSend = env.sendMessage();
+  env.active = other;
+  env.renderEvents(otherState, true);
+  requests.shift().resolve();
+  await crossSend;
+  assert.equal(otherState.sentMessages.length, 0);
+  assert.equal(events.children.some(row => row.text === "Only for codex"), false);
+  assert.equal(state.sentMessages.length, 1);
+  assert.equal(env.recordSentMessage(state, "Stale", "old-gen"), false);
+  env.clearSentMessages(state);
+  assert.equal(state.sentMessages.length, 0);
 }
 
 test().then(() => console.log("Send keeps focus and preserves new drafts when delivery succeeds or fails."))

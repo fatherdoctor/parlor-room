@@ -75,17 +75,20 @@ function rowTimestamp(item) {
 function transcriptRow(item, currentTurn = false) {
   const text = typeof item.text === "string" ? item.text : "";
   const role = item.role === "user" || item.role === "assistant" ? item.role : "system";
+  const sent = role === "user" && item.sent === true;
   const row = document.createElement("article");
-  row.className = `message ${role}`;
+  row.className = `message ${role}${sent ? " sent" : ""}`;
   row.dataset.currentTurn = String(currentTurn);
+  if (sent) row.dataset.sent = "true";
   const stamp = rowTimestamp(item);
   const duration = role === "assistant" && Number.isFinite(item.duration_seconds)
     && item.duration_seconds >= 0 && item.duration_seconds <= Number.MAX_SAFE_INTEGER
     ? `Worked for ${elapsedLabel(Math.floor(item.duration_seconds))}` : null;
-  if (stamp || duration) {
+  if (stamp || duration || sent) {
     const heading = textElement("p", "", "row-meta");
     if (stamp) heading.append(stamp);
     if (duration) heading.append(textElement("span", `${stamp ? " · " : ""}${duration}`));
+    if (sent) heading.append(textElement("span", `${stamp || duration ? " · " : ""}Sent`, "sent-label"));
     row.append(heading);
   }
   const content = role === "system" ? textElement("p", text, "copy system-copy") : renderMarkdown(text);

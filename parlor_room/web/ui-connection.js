@@ -1,6 +1,6 @@
 // The event stream of the selected session: connect, heartbeat and stall, rotation, reconnect, and page suspend.
 import { STALE_DRAFT, renderFooter } from "./ui-composer.js";
-import { renderEvents } from "./ui-messages.js";
+import { clearSentMessages, reconcileSentMessages, renderEvents } from "./ui-messages.js";
 import { accessRequired, active, refreshSessionSummaries, renderSessions, states } from "./ui-sessions.js";
 import { message, request } from "./ui-dom.js";
 
@@ -143,7 +143,10 @@ export function connectSession() {
     const nextEvents = Array.isArray(snapshot.events) ? snapshot.events.filter(item => item && typeof item === "object") : [];
     const serialized = JSON.stringify(nextEvents);
     const previousCursor = state.earlier;
-    if (previousGeneration !== state.generation) state.older = undefined;
+    if (previousGeneration !== state.generation) {
+      state.older = undefined;
+      if (typeof clearSentMessages === "function") clearSentMessages(state);
+    }
     if (state.older === undefined) state.earlier = snapshot.earlier ?? null;
     if (state.serialized !== serialized || previousCursor !== state.earlier || previousGeneration !== state.generation) {
       if (state.older && previousGeneration === state.generation) {
@@ -153,6 +156,7 @@ export function connectSession() {
       }
       state.events = nextEvents;
       state.serialized = serialized;
+      if (typeof reconcileSentMessages === "function") reconcileSentMessages(state);
       renderEvents(state);
     }
     const pending = Array.isArray(snapshot.pending) ? snapshot.pending.filter(item =>

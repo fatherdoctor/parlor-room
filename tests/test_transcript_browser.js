@@ -153,3 +153,95 @@ test("a long transcript preserves the open tool row when another message arrives
     await browser.close();
   }
 });
+
+test("sent messages appear immediately marked sent, reconcile cleanly, and keep failure, typing, focus and Stop intact", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await page.addInitScript(() => {
+      window.EventSource = class extends EventTarget {
+        constructor() {
+          super();
+          window.testStream = this;
+        }
+        close() {}
+      };
+    });
+    const pendingSends = [];
+    const sendWaiters = [];
+    function nextSend() {
+      return pendingSends.length ? Promise.resolve(pendingSends.shift())
+        : new Promise(resolve => sendWaiters.push(resolve));
+    }
+    await page.route(`${origin}/**`, route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === "/api/sessions") {
+        return route.fulfill({ json: { sessions: [{ id: "example", label: "Example", provider: "claude", send: true }] } });
+      }
+      if (url.pathname === "/api/send") {
+        const item = { route };
+        if (sendWaiters.length) sendWaiters.shift()(item);
+        else pendingSends.push(item);
+        return;
+      }
+      return serveApp(route, url.pathname);
+    });
+    await page.goto(origin);
+    await page.waitForFunction(() => window.testStream);
+    const emitLive = events => page.evaluate(events => window.testStream.dispatchEvent(
+      new MessageEvent("snapshot", { data: JSON.stringify({
+        status: "Working", generation: "gen-1", send: true, controls: { active: true, stop: "stop-1" }, events, pending: [],
+      }) })), events);
+    const history = [{ id: "u0", role: "user", kind: "message", text: "Hello", timestamp }];
+    await emitLive(history);
+    await page.locator(".message.user").first().waitFor();
+
+    // Send an identical message to earlier history; type a newer draft while in flight.
+    await page.locator("#message").fill("Hello");
+    await page.locator("#send").click();
+    const firstSend = await nextSend();
+    await page.waitForFunction(() => document.activeElement === document.getElementById("message"));
+    assert.equal(await page.locator("#stop-turn").isVisible(), true);
+    assert.equal(await page.locator("#stop-turn").isDisabled(), false);
+    assert.equal(await page.locator(".message.user.sent").count(), 0);
+    await page.locator("#message").fill("Newer typing");
+    await firstSend.route.fulfill({ status: 204 });
+    const sentRow = page.locator(".message.user.sent");
+    await sentRow.waitFor();
+    assert.equal(await sentRow.locator(".row-meta").textContent(), "Sent");
+    assert.equal(await sentRow.locator(".copy").textContent(), "Hello");
+    assert.equal(await page.locator("#message").inputValue(), "Newer typing");
+    assert.equal(await page.evaluate(() => document.activeElement === document.getElementById("message")), true);
+    assert.equal(await page.locator("#stop-turn").isVisible(), true);
+
+    // Replacing when a new user transcript entry arrives removes the sent copy.
+    await emitLive([...history, { id: "u1", role: "user", kind: "message", text: "Hello", timestamp: timestamp + 5 }]);
+    await page.waitForFunction(() => document.querySelectorAll(".message.user.sent").length === 0);
+    assert.equal(await page.locator(".message.user").count(), 2);
+
+    // Multiple sent copies clear together when one entry contains their exact texts joined by newlines.
+    for (const [index, text] of ["Alpha", "Beta"].entries()) {
+      await page.locator("#message").fill(text);
+      await page.locator("#send").click();
+      await (await nextSend()).route.fulfill({ status: 204 });
+      await page.waitForFunction(count => document.querySelectorAll(".message.user.sent").length === count, index + 1);
+    }
+    await emitLive([
+      ...history,
+      { id: "u1", role: "user", kind: "message", text: "Hello", timestamp: timestamp + 5 },
+      { id: "u2", role: "user", kind: "message", text: "Alpha\nBeta", timestamp: timestamp + 10 },
+    ]);
+    await page.waitForFunction(() => document.querySelectorAll(".message.user.sent").length === 0);
+    assert.equal(await page.locator(".message.user").last().locator(".copy").textContent(), "Alpha\nBeta");
+
+    // Failed send retains the draft, shows the error, and adds no sent copy.
+    await page.locator("#message").fill("Will fail");
+    await page.locator("#send").click();
+    await (await nextSend()).route.fulfill({ status: 503 });
+    await page.locator("#notice.error").waitFor();
+    assert.equal(await page.locator("#message").inputValue(), "Will fail");
+    assert.equal(await page.locator(".message.user.sent").count(), 0);
+  } finally {
+    await browser.close();
+  }
+});

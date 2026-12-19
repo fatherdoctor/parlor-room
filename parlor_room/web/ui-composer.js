@@ -1,6 +1,6 @@
 // The composer and the footer around it: the draft, Send and Stop, delivery notices and recovered drafts.
 import { renderContextChips } from "./session-details.js";
-import { renderApprovals, renderSessionStatus } from "./ui-messages.js";
+import { recordSentMessage, renderApprovals, renderEvents, renderSessionStatus, sentBaseline } from "./ui-messages.js";
 import { accessRequired, active, states } from "./ui-sessions.js";
 import {
   activityStatus, composer, element, events, message, notice, request, sendButton, stopButton, textElement,
@@ -198,6 +198,7 @@ async function sendMessage() {
   }
   const text = message.value;
   const generation = state.draftGeneration;
+  const baseline = typeof sentBaseline === "function" ? sentBaseline(state) : null;
   state.sending = true;
   state.feedback = null;
   // Empty the field now, so text typed while the request runs is a new draft that no reply can erase.
@@ -207,6 +208,10 @@ async function sendMessage() {
   renderFooter();
   try {
     await request("/api/send", { session: session.id, text, generation });
+    if (typeof recordSentMessage === "function" && recordSentMessage(state, text, generation, baseline)
+      && active?.id === session.id && typeof renderEvents === "function") {
+      renderEvents(state);
+    }
   } catch (error) {
     if (!state.draft) {
       state.draft = text;
