@@ -61,8 +61,89 @@ export function setSessionStatus(kind, text, startedAt = null, steps = 0, title 
   showWorkingTime(kind === "working" && Number.isSafeInteger(startedAt) && startedAt > 0 ? startedAt : null);
 }
 
+// Locally-sent copies stay only in page memory until their exact text appears in a new user transcript entry.
+function isUserTranscriptEntry(item) {
+  return Boolean(item) && item.role === "user" && item.kind !== "peer" && item.kind !== "tool"
+    && typeof item.text === "string";
+}
+
+export function sentBaseline(state) {
+  const ids = new Set();
+  let userCount = 0;
+  for (const item of state?.older ?? []) {
+    if (isUserTranscriptEntry(item) && item.id !== undefined && item.id !== null) ids.add(item.id);
+  }
+  for (const item of state?.events ?? []) {
+    if (!isUserTranscriptEntry(item)) continue;
+    if (item.id !== undefined && item.id !== null) ids.add(item.id);
+    userCount++;
+  }
+  return { ids, userCount };
+}
+
+export function clearSentMessages(state) {
+  if (!state) return;
+  state.sentMessages = [];
+  state.matchedEventIds?.clear();
+  state.matchedUserIndices?.clear();
+}
+
+export function reconcileSentMessages(state) {
+  const pending = state?.sentMessages;
+  if (!pending?.length) return false;
+  const matchedIds = state.matchedEventIds ?? (state.matchedEventIds = new Set());
+  const matchedIndices = state.matchedUserIndices ?? (state.matchedUserIndices = new Set());
+  let changed = false;
+  let userIndex = 0;
+  for (const item of state.events ?? []) {
+    if (!isUserTranscriptEntry(item)) continue;
+    const index = userIndex++;
+    const hasId = item.id !== undefined && item.id !== null;
+    if (hasId ? matchedIds.has(item.id) : matchedIndices.has(index)) continue;
+    let matchedRange = null;
+    for (let start = 0; start < pending.length && !matchedRange; start++) {
+      let combined = "";
+      for (let end = start; end < pending.length; end++) {
+        const copy = pending[end];
+        const eligible = hasId ? !copy.baselineIds.has(item.id) : index >= copy.baselineUserCount;
+        if (!eligible) break;
+        combined = end === start ? copy.text : `${combined}\n${copy.text}`;
+        if (combined === item.text) {
+          matchedRange = [start, end];
+          break;
+        }
+      }
+    }
+    if (matchedRange) {
+      pending.splice(matchedRange[0], matchedRange[1] - matchedRange[0] + 1);
+      if (hasId) matchedIds.add(item.id);
+      else matchedIndices.add(index);
+      changed = true;
+      if (!pending.length) break;
+    }
+  }
+  return changed;
+}
+
+export function recordSentMessage(state, text, generation, baseline) {
+  if (!state || state.generation !== generation) return false;
+  const pending = state.sentMessages ?? (state.sentMessages = []);
+  state.nextSentId = (state.nextSentId ?? 0) + 1;
+  pending.push({
+    id: `sent-${state.nextSentId}`,
+    text,
+    baselineIds: baseline?.ids ?? new Set(),
+    baselineUserCount: baseline?.userCount ?? 0,
+  });
+  reconcileSentMessages(state);
+  return true;
+}
+
 export function renderEvents(state, resetScroll = false) {
-  const rows = [...(state.older ?? []), ...state.events];
+  const sentRows = (state.sentMessages ?? []).map(item => ({
+    id: item.id, role: "user", text: item.text, sent: true,
+  }));
+  const rows = [...(state.older ?? []), ...state.events, ...sentRows];
   const sameView = displayedActivity?.state === state && displayedActivity.generation === state.generation;
   const previous = sameView ? displayedActivity.rows : [];
   const append = !resetScroll && previous.length > 0 && previous.length <= rows.length

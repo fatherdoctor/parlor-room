@@ -158,6 +158,7 @@ function newSessionState() {
     events: [], pending: [], serialized: "[]", draft: "", connection: "connecting",
     status: "", deciding: new Set(), resolved: new Set(), sending: false, canSend: false, feedback: null,
     generation: null, lastGeneration: null, draftGeneration: null, recoveredDrafts: [],
+    sentMessages: [], matchedEventIds: new Set(), matchedUserIndices: new Set(),
   };
 }
 

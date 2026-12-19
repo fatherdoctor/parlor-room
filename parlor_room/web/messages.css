@@ -61,6 +61,7 @@
   border-radius: .5rem;
   padding: .625rem .75rem;
 }
+.message.user.sent .copy { border-style: dashed; }
 .row-meta {
   margin: 0 0 2px;
   color: var(--muted);
