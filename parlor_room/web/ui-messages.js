@@ -84,20 +84,31 @@ export function sentBaseline(state) {
 export function clearSentMessages(state) {
   if (!state) return;
   state.sentMessages = [];
+  state.liveDuringSend = undefined;
   state.matchedEventIds?.clear();
   state.matchedUserIndices?.clear();
 }
 
 export function reconcileSentMessages(state) {
   const pending = state?.sentMessages;
+  // Only rows observed live may follow the send into retained history.
+  if (state?.sending) {
+    state.liveDuringSend ??= new WeakSet();
+    for (const row of state.events ?? []) {
+      if (isUserTranscriptEntry(row) && row.id != null) state.liveDuringSend.add(row);
+    }
+  }
   if (!pending?.length) return false;
+  const retained = state.older?.filter(row => state.liveDuringSend?.has(row)) ?? [];
+  const normalize = text => text.replace(/\r\n?/g, "\n").replace(/[^\S\n]+/g, " ").trim();
   const matchedIds = state.matchedEventIds ?? (state.matchedEventIds = new Set());
   const matchedIndices = state.matchedUserIndices ?? (state.matchedUserIndices = new Set());
   let changed = false;
   let userIndex = 0;
-  for (const item of state.events ?? []) {
+  for (const item of [...retained, ...(state.events ?? [])]) {
     if (!isUserTranscriptEntry(item)) continue;
     const index = userIndex++;
+    const target = normalize(item.text);
     const hasId = item.id !== undefined && item.id !== null;
     if (hasId ? matchedIds.has(item.id) : matchedIndices.has(index)) continue;
     let matchedRange = null;
@@ -108,7 +119,7 @@ export function reconcileSentMessages(state) {
         const eligible = hasId ? !copy.baselineIds.has(item.id) : index >= copy.baselineUserCount;
         if (!eligible) break;
         combined = end === start ? copy.text : `${combined}\n${copy.text}`;
-        if (combined === item.text) {
+        if (normalize(combined) === target) {
           matchedRange = [start, end];
           break;
         }

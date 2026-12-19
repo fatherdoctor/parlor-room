@@ -158,6 +158,8 @@ export function connectSession() {
       state.serialized = serialized;
       if (typeof reconcileSentMessages === "function") reconcileSentMessages(state);
       renderEvents(state);
+    } else if (state.sentMessages?.length && reconcileSentMessages(state)) {
+      renderEvents(state);
     }
     const pending = Array.isArray(snapshot.pending) ? snapshot.pending.filter(item =>
       item && (typeof item.id === "string" || Number.isSafeInteger(item.id)) && typeof item.summary === "string") : [];
