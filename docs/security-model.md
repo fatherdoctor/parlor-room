@@ -25,6 +25,23 @@ Sends and approvals default to off. Claude and Gemini accept browser input only 
 
 Parlor Room connects to a Codex owner endpoint through the existing app-server protocol. It never resumes a thread to obtain a subscription. Enable Codex writes only after a controlled proof, with an owner-filtered endpoint that restricts methods and the thread ID. Enable browser approvals only after that connection proves that provider requests and resolutions reach the second client.
 
+## Windows named pipe
+
+`parlor_room/windows_pipe.py` is the Windows counterpart of a Unix socket with `SO_PEERCRED`. No session uses it yet. Both ends must run as the same Windows account:
+
+- **The pipe itself is the proof.** That account owns the pipe, and its access list admits no other. Windows checks the list whenever a program opens either end. Both ends read the owner and the list from the open pipe (`GetSecurityInfo`) and stop unless they are exactly these. The pipe refuses network clients, and its name cannot be taken or shared while the server runs.
+- **The process ID only adds a reason to refuse.** Windows also names the process that opened the other end (`GetNamedPipeClientProcessId`, `GetNamedPipeServerProcessId`), and that process's token must name the same account.
+- **No answer means no.** If Windows does not answer any of these lookups, the peer is refused. The server disconnects it without reading or answering, writes a `pipe_request` audit record with `peer_refused`, and waits for the next peer. The client sends nothing before its own checks pass.
+- The server cannot act as the client.
+
+What this does not prove:
+
+- **Which process is at the other end.** Windows can give the ID of an ended process to a new one, and a process can hand its open pipe to another. So the reported process ID and start time can describe a different process of the same account. A gate must not use them to decide which program may send.
+- **Which program of the account it is.** Every program of the same account passes, as it does with `SO_PEERCRED`.
+- **Anything against an administrator.** A program with the restore privilege can make a pipe in another account's name.
+
+The tests run as one account. They show that it cannot name another account as the owner of a pipe. That Windows also turns a second signed-in account away is taken from Microsoft's documentation, not from a test.
+
 ## Audit records
 
 The room writes action, UTC time, and result to standard error for sends, decisions, enrollments, and access resets. Those records omit keys, message text, and approval details.
