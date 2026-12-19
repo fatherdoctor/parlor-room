@@ -1,19 +1,12 @@
 // The conversation: the transcript, the working row under it, approval cards, and the reply and code actions.
-import { eventRows, isToolStep } from "./transcript-view.js";
+import { elapsedLabel, eventRows, hasPeerResultChanges, isToolStep } from "./transcript-view.js";
 import { renderFooter, setNotice } from "./ui-composer.js";
 import { accessRequired, active, renderSessions, sessionStatus, states } from "./ui-sessions.js";
 import { approvals, conversationHistory, element, events, request, textElement } from "./ui-dom.js";
 
 let workingClock = null;
 let workingSince = null;
-
-function elapsedLabel(seconds) {
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60) % 60;
-  const remainder = String(seconds % 60).padStart(2, "0");
-  if (seconds < 3600) return `${minutes}m ${remainder}s`;
-  return `${Math.floor(seconds / 3600)}h ${String(minutes).padStart(2, "0")}m ${remainder}s`;
-}
+let displayedActivity = null;
 
 function showWorkingTime(startedAt) {
   if (workingSince === startedAt) return;
@@ -36,7 +29,8 @@ function showWorkingTime(startedAt) {
 // working row never repeats command text or output.
 function turnSteps(items) {
   let count = 0;
-  for (let index = items.length - 1; index >= 0 && items[index].role !== "user"; index--) {
+  for (let index = items.length - 1; index >= 0; index--) {
+    if (items[index].role === "user" && items[index].kind !== "peer") break;
     if (isToolStep(items[index])) count++;
   }
   return count;
@@ -68,16 +62,42 @@ export function setSessionStatus(kind, text, startedAt = null, steps = 0, title 
 }
 
 export function renderEvents(state, resetScroll = false) {
-  const openTools = new Set(Array.from(events.querySelectorAll("details[open]"), row => row.dataset.tool));
+  const rows = [...(state.older ?? []), ...state.events];
+  const sameView = displayedActivity?.state === state && displayedActivity.generation === state.generation;
+  const previous = sameView ? displayedActivity.rows : [];
+  const append = !resetScroll && previous.length > 0 && previous.length <= rows.length
+    && previous.every((item, index) => sameTranscriptEvent(item, rows[index]))
+    && !(rows.length > previous.length && isToolStep(previous.at(-1)) && isToolStep(rows[previous.length]))
+    && !hasPeerResultChanges(previous, rows.slice(previous.length));
   const nearBottom = conversationHistory.scrollHeight - conversationHistory.scrollTop - conversationHistory.clientHeight < 100;
   const previousScroll = conversationHistory.scrollTop;
-  const rows = [...(state.older ?? []), ...state.events];
-  if (rows.length) {
-    events.replaceChildren(...eventRows(rows, openTools));
+  const activityStates = new Map();
+  let focusedActivityId;
+  if (sameView && !append) {
+    for (const disclosure of events.querySelectorAll("details.activity")) {
+      const items = disclosure.querySelectorAll("[data-activity-id]");
+      for (const item of items) activityStates.set(item.dataset.activityId, disclosure.open);
+      if (document.activeElement === disclosure.firstElementChild) {
+        focusedActivityId = items[0]?.dataset.activityId;
+      }
+    }
+  }
+  displayedActivity = { state, generation: state.generation, rows };
+  if (append) {
+    const added = rows.slice(previous.length);
+    if (added.some(item => item.role === "user" && item.kind !== "peer")) {
+      for (const row of events.querySelectorAll('.message[data-current-turn="true"]')) {
+        row.dataset.currentTurn = "false";
+      }
+    }
+    events.append(...eventRows(added));
+  } else if (rows.length) {
+    events.replaceChildren(...eventRows(rows, activityStates));
   } else {
     events.replaceChildren(textElement("p", "No conversation messages yet.", "empty"));
   }
   for (const pre of events.querySelectorAll(".message.assistant pre")) {
+    if (pre.querySelector(".code-bar")) continue;
     const bar = textElement("div", "", "code-bar");
     const button = textElement("button", "Copy", "code-copy");
     button.type = "button";
@@ -85,14 +105,30 @@ export function renderEvents(state, resetScroll = false) {
     bar.append(button);
     pre.prepend(bar);
   }
+  events.querySelector(".load-earlier")?.remove();
   if (state.earlier) {
-    const button = textElement("button", "Load earlier");
+    const button = textElement("button", "Load earlier", "load-earlier");
     button.type = "button";
     button.disabled = Boolean(state.loadingEarlier);
     button.addEventListener("click", () => loadEarlier(state));
     events.prepend(button);
   }
   conversationHistory.scrollTop = resetScroll || nearBottom ? conversationHistory.scrollHeight : previousScroll;
+  if (focusedActivityId !== undefined) {
+    for (const item of events.querySelectorAll("[data-activity-id]")) {
+      if (item.dataset.activityId === focusedActivityId) {
+        item.closest("details").firstElementChild.focus({ preventScroll: true });
+        break;
+      }
+    }
+  }
+}
+
+function sameTranscriptEvent(previous, current) {
+  // Stream objects are recreated for each snapshot; all displayed fields are primitives.
+  const keys = Object.keys(previous);
+  return keys.length === Object.keys(current).length
+    && keys.every(key => Object.hasOwn(current, key) && previous[key] === current[key]);
 }
 
 async function loadEarlier(state) {

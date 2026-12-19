@@ -4,7 +4,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const { declarations } = require("./web_source.js");
-const code = "let workingClock = null; let workingSince = null;\n" + declarations(["sessionStatus", "elapsedLabel",
+const code = "let workingClock = null; let workingSince = null;\n" + declarations(["sessionStatus",
   "showWorkingTime", "turnSteps", "renderSessionStatus", "setSessionStatus", "renderTurnControls", "queuedRow",
   "STALE_DRAFT", "sendBlockReason", "visibleBlockReason", "renderActivity", "reconcileSubmission"]);
 const queueItems = { dataset: {}, replaceChildren(...rows) { this.rows = rows; } };
@@ -30,7 +30,7 @@ const env = {
 };
 vm.createContext(env);
 const view = fs.readFileSync(path.join(__dirname, "../parlor_room/web/transcript-view.js"), "utf8");
-vm.runInContext(view.slice(view.indexOf("export function isToolStep("), view.indexOf("export const rowClock")).replace("export ", ""), env);
+vm.runInContext(declarations(["isToolStep", "elapsedLabel"], view), env);
 vm.runInContext(code, env);
 const state = { connection: "connected", generation: "g", status: "Connected", sending: true };
 env.renderActivity(state, "Codex");
@@ -62,6 +62,7 @@ state.events = [
   { id: 1, kind: "tool", role: "system", text: "old step" },
   { id: 2, kind: "message", role: "user", text: "Go" },
   { id: 3, kind: "tool", role: "system", text: "ls /secret-looking/path" },
+  { id: "peer", kind: "peer", role: "user", text: "Another session replied" },
   { id: 4, kind: "message", role: "assistant", text: "Looking" },
   { id: 5, kind: "notice", role: "system", text: "Tool failed: exit 1" },
 ];

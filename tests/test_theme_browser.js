@@ -87,7 +87,7 @@ test("each device keeps its own theme across reloads, and System follows the dev
   try {
     const phone = await openDevice(browser, "dark");
     assert.deepEqual(await look(phone.page),
-      { scheme: "dark", background: "rgb(23, 24, 30)", bar: "#1b1d24", choice: "system" });
+      { scheme: "dark", background: "rgb(15, 23, 42)", bar: "#0f172a", choice: "system" });
     await deviceSetting(phone.page, "light");
     assert.deepEqual(await look(phone.page),
       { scheme: "light", background: "rgb(244, 245, 248)", bar: "#ffffff", choice: "system" });
@@ -96,7 +96,7 @@ test("each device keeps its own theme across reloads, and System follows the dev
     assert.equal((await look(phone.page)).scheme, "dark");
     await phone.load();
     assert.deepEqual(await look(phone.page),
-      { scheme: "dark", background: "rgb(23, 24, 30)", bar: "#1b1d24", choice: "dark" });
+      { scheme: "dark", background: "rgb(15, 23, 42)", bar: "#0f172a", choice: "dark" });
 
     const laptop = await openDevice(browser, "light", { width: 1280, height: 800 });
     assert.equal((await look(laptop.page)).scheme, "light");

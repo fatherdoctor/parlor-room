@@ -419,7 +419,7 @@ class TranscriptTests(unittest.TestCase):
             path.write_text(event("user", [
                 {"type": "text", "text": "[Request interrupted by user]"},
                 {"type": "text", "text": prompt},
-                {"type": "tool_result", "content": "hidden tool payload"},
+                {"type": "tool_result", "content": "recorded tool output"},
             ]) + event("assistant", "[Request interrupted by user]") + event("user", prompt),
                             encoding="utf-8")
             rows = TranscriptAdapter(path).snapshot()["events"]
@@ -427,6 +427,7 @@ class TranscriptTests(unittest.TestCase):
                 ("notice", "system"), ("message", "user"), ("tool", "system"),
                 ("message", "assistant"), ("message", "user"),
             ])
+            self.assertEqual(rows[2]["text"], "recorded tool output")
             with path.open("rb") as source:
                 self.assertTrue(Receipt(prompt, "fixture", 0, 0).find(source, "claude"))
 
