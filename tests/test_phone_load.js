@@ -1,0 +1,50 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
+const { once } = require("node:events");
+const { createInterface } = require("node:readline");
+const { chromium, devices } = require("playwright");
+
+test("phone loads a real session and reconnects with its cookie", async t => {
+  const server = spawn("python3", ["-B", "tests/phone_server.py"], {
+    env: { ...process.env, PYTHONPATH: "." }, stdio: ["pipe", "pipe", "inherit"]
+  });
+  const exited = once(server, "exit");
+  t.after(async () => {
+    server.stdin.end();
+    assert.equal((await exited)[0], 0);
+  });
+  const lines = createInterface({ input: server.stdout });
+  const { value: link } = await lines[Symbol.asyncIterator]().next();
+  assert.ok(link, "fixture server failed");
+  const browser = await chromium.launch();
+  try {
+    // Only the isolated loopback fixture uses a self-signed certificate.
+    const page = await browser.newPage({ ...devices["Pixel 5"], ignoreHTTPSErrors: true });
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.name));
+    for (const first of [true, false]) {
+      const responses = new Map();
+      const record = response => responses.set(new URL(response.url()).pathname, response.status());
+      page.on("response", record);
+      if (first) {
+        await page.goto(link, { waitUntil: "domcontentloaded" }).catch(() => {
+          throw new Error("Could not open the fixture page");
+        });
+      } else {
+        await page.reload({ waitUntil: "domcontentloaded" });
+      }
+      await page.locator("#events").getByText("Fixture message").waitFor({ timeout: 10000 });
+      page.off("response", record);
+      assert.equal(new URL(page.url()).hash.includes("key="), false);
+      assert.equal(responses.get("/api/enroll"), first ? 200 : undefined);
+      for (const path of ["/", "/app.js", "/ui-messages.js", "/ui-connection.js",
+                          "/api/sessions", "/api/events"]) {
+        assert.equal(responses.get(path), 200, path);
+      }
+      assert.deepEqual(errors, []);
+    }
+  } finally {
+    await browser.close();
+  }
+});
