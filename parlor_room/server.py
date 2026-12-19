@@ -212,6 +212,9 @@ class Settings:
 
 
 class Server(ThreadingHTTPServer):
+    # A cold page opens a burst of short connections for separate assets.
+    request_queue_size = 32
+
     def __init__(self, settings, address=None, connections=None, streams=None):
         self.settings = settings
         self.bind_address = address or settings.binds[0]
@@ -230,7 +233,8 @@ class Server(ThreadingHTTPServer):
         return any(ipaddress.ip_address(address[0]) in network for network in self.settings.clients)
 
     def process_request(self, request, address):
-        if self.connections.acquire(blocking=False):
+        # Allow a short response to finish without raising the worker limit.
+        if self.connections.acquire(timeout=0.25):
             try:
                 super().process_request(request, address)
             except BaseException:
@@ -252,7 +256,12 @@ class Server(ThreadingHTTPServer):
             self.connections.release()
 
     def handle_error(self, request, address):
-        print("Parlor Room connection failed", file=sys.stderr)
+        # An exception message or traceback can contain a request or private path.
+        labels = {BrokenPipeError: "client closed", ConnectionResetError: "reset",
+                  TimeoutError: "timeout", PermissionError: "permission", ssl.SSLError: "TLS",
+                  ssl.SSLEOFError: "TLS closed", FileNotFoundError: "missing file"}
+        reason = labels.get(sys.exc_info()[0], "unexpected")
+        print(f"Parlor Room connection failed ({reason})", file=sys.stderr)
 
 
 class Handler(BaseHTTPRequestHandler):
