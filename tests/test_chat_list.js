@@ -1,4 +1,6 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const vm = require("node:vm");
 
 class Node {
@@ -26,7 +28,7 @@ class Node {
   addEventListener(event, listener) { this.listeners[event] = listener; }
 }
 
-const { declarations } = require("./web_source.js");
+const { css, declarations, web } = require("./web_source.js");
 const rail = new Node("nav");
 const drawer = new Node("nav");
 const sessions = [
@@ -83,4 +85,210 @@ assert.equal(env.sessionStatus(activeState, "Studio Planning")[0], "approval");
 env.sessions = [];
 env.renderSessions();
 assert.equal(rail.children.length + drawer.children.length, 0);
-console.log("Chat list uses registered names, the shared status, last activity, and stable buttons.");
+
+// Menu button markup and CSS replace the back arrow and support a collapsible desktop rail.
+const html = fs.readFileSync(path.join(web, "index.html"), "utf8");
+assert.match(html, /<aside class="rail" id="session-rail">/);
+assert.match(html, /id="open-sessions"[^>]*aria-expanded="false"[^>]*><span class="menu-bars"/);
+assert.doesNotMatch(html, /back-arrow/);
+assert.doesNotMatch(html, /mobile-menu/);
+assert.match(html, /<dialog id="session-drawer"[^>]*>\s*<div class="drawer-panel">/);
+
+const styles = css();
+assert.match(styles, /\.menu-bars\b/);
+assert.doesNotMatch(styles, /\.back-arrow\b/);
+assert.doesNotMatch(styles, /\.mobile-menu\b/);
+assert.match(styles, /\.workspace:has\(>\s*\.rail\[hidden\]\)/);
+
+function makeEventTarget() {
+  const listeners = new Map();
+  return {
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    dispatch(type, event = {}) {
+      for (const fn of listeners.get(type) ?? []) fn(event);
+    },
+  };
+}
+
+function makeChatListEnv({ mobile }) {
+  const body = { tag: "body" };
+  let activeElement = body;
+  let openDialog = false;
+  let refreshes = 0;
+
+  const makeControl = (name, extra = {}) => Object.assign(makeEventTarget(), {
+    name,
+    isConnected: true,
+    attributes: {},
+    setAttribute(key, value) { this.attributes[key] = value; },
+    removeAttribute(key) { delete this.attributes[key]; },
+    focus() { activeElement = this; },
+  }, extra);
+
+  const sessionsButton = makeControl("open-sessions");
+  const railChild = makeControl("rail-session");
+  const drawerPanel = makeControl("drawer-panel");
+  const drawerClose = makeControl("drawer-close");
+
+  const sessionRail = Object.assign(makeEventTarget(), {
+    hidden: false,
+    contains: node => node === sessionRail || node === railChild,
+  });
+
+  const sessionDrawer = Object.assign(makeEventTarget(), {
+    open: false,
+    contains: node => node === sessionDrawer || node === drawerPanel || node === drawerClose,
+    showModal() {
+      this.open = true;
+      openDialog = true;
+      activeElement = drawerClose;
+    },
+    close() {
+      if (!this.open) return;
+      this.open = false;
+      openDialog = false;
+      this.dispatch("close");
+    },
+  });
+
+  const media = Object.assign(makeEventTarget(), { matches: mobile });
+  const doc = {
+    ...makeEventTarget(),
+    body,
+    get activeElement() { return activeElement; },
+    set activeElement(node) { activeElement = node; },
+    querySelector: selector => selector === "dialog[open]" && openDialog ? sessionDrawer : null,
+  };
+
+  const chatEnv = {
+    window: { matchMedia: query => (assert.equal(query, "(max-width: 44rem)"), media) },
+    document: doc,
+    drawer: sessionDrawer,
+    rail: sessionRail,
+    sessionsButton,
+    refreshSessionSummaries: () => { refreshes += 1; },
+  };
+  vm.createContext(chatEnv);
+  vm.runInContext(declarations(["initSessionDrawer"]), chatEnv);
+  chatEnv.initSessionDrawer();
+
+  return {
+    sessionsButton, rail: sessionRail, railChild, drawer: sessionDrawer, drawerPanel, drawerClose, media, doc, body,
+    setOpenDialog: value => { openDialog = value; },
+    refreshes: () => refreshes,
+  };
+}
+
+// Mobile: open via menu button, ignore inside taps/drags, close on outside tap/click, restore focus, sync aria-expanded.
+{
+  const m = makeChatListEnv({ mobile: true });
+  assert.equal(m.sessionsButton.attributes["aria-expanded"], "false");
+  assert.equal(m.sessionsButton.attributes["aria-controls"], "session-drawer");
+  assert.equal(m.sessionsButton.attributes["aria-haspopup"], "dialog");
+
+  m.sessionsButton.focus();
+  m.sessionsButton.dispatch("click");
+  assert.equal(m.drawer.open, true);
+  assert.equal(m.sessionsButton.attributes["aria-expanded"], "true");
+  assert.equal(m.doc.activeElement, m.drawerClose);
+  assert.equal(m.refreshes(), 1);
+
+  m.drawer.dispatch("pointerdown", { target: m.drawerPanel });
+  m.drawer.dispatch("click", { target: m.drawerPanel });
+  assert.equal(m.drawer.open, true);
+  assert.equal(m.sessionsButton.attributes["aria-expanded"], "true");
+
+  m.drawer.dispatch("pointerdown", { target: m.drawerPanel });
+  m.drawer.dispatch("click", { target: m.drawer });
+  assert.equal(m.drawer.open, true);
+
+  m.drawer.dispatch("pointerdown", { target: m.drawer });
+  m.drawer.dispatch("click", { target: m.drawer });
+  assert.equal(m.drawer.open, false);
+  assert.equal(m.sessionsButton.attributes["aria-expanded"], "false");
+  assert.equal(m.doc.activeElement, m.sessionsButton);
+
+  m.doc.activeElement = m.body;
+  m.sessionsButton.dispatch("click");
+  assert.equal(m.drawer.open, true);
+  assert.equal(m.sessionsButton.attributes["aria-expanded"], "true");
+  m.drawer.dispatch("click", { target: m.drawer });
+  assert.equal(m.drawer.open, false);
+  assert.equal(m.sessionsButton.attributes["aria-expanded"], "false");
+  assert.equal(m.doc.activeElement, m.sessionsButton);
+
+  m.sessionsButton.focus();
+  m.sessionsButton.dispatch("click");
+  assert.equal(m.drawer.open, true);
+  m.drawer.close();
+  assert.equal(m.sessionsButton.attributes["aria-expanded"], "false");
+  assert.equal(m.doc.activeElement, m.sessionsButton);
+}
+
+// A touch click need not move focus from the composer to the opener.
+{
+  const m = makeChatListEnv({ mobile: true });
+  const composer = { focus() { m.doc.activeElement = this; } };
+  composer.focus();
+  m.sessionsButton.dispatch("click");
+  m.drawer.close();
+  assert.equal(m.doc.activeElement, m.sessionsButton);
+}
+
+// Desktop: toggle via menu button, close on Escape, restore focus, ignore Escape behind dialogs, sync across resize.
+{
+  const d = makeChatListEnv({ mobile: false });
+  assert.equal(d.rail.hidden, false);
+  assert.equal(d.sessionsButton.attributes["aria-expanded"], "true");
+  assert.equal(d.sessionsButton.attributes["aria-controls"], "session-rail");
+  assert.equal("aria-haspopup" in d.sessionsButton.attributes, false);
+
+  d.railChild.focus();
+  let prevented = false;
+  d.doc.dispatch("keydown", { key: "Escape", defaultPrevented: false, preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(d.rail.hidden, true);
+  assert.equal(d.sessionsButton.attributes["aria-expanded"], "false");
+  assert.equal(d.doc.activeElement, d.sessionsButton);
+
+  d.sessionsButton.dispatch("click");
+  assert.equal(d.rail.hidden, false);
+  assert.equal(d.sessionsButton.attributes["aria-expanded"], "true");
+  assert.equal(d.refreshes(), 1);
+
+  d.setOpenDialog(true);
+  d.doc.dispatch("keydown", { key: "Escape", defaultPrevented: false, preventDefault: () => {} });
+  assert.equal(d.rail.hidden, false);
+  d.setOpenDialog(false);
+  d.doc.dispatch("keydown", { key: "Escape", defaultPrevented: true, preventDefault: () => {} });
+  assert.equal(d.rail.hidden, false);
+
+  d.railChild.focus();
+  d.sessionsButton.dispatch("click");
+  assert.equal(d.rail.hidden, true);
+  assert.equal(d.sessionsButton.attributes["aria-expanded"], "false");
+  assert.equal(d.doc.activeElement, d.sessionsButton);
+
+  d.sessionsButton.dispatch("click");
+  assert.equal(d.rail.hidden, false);
+  d.media.matches = true;
+  d.media.dispatch("change", { matches: true });
+  assert.equal(d.sessionsButton.attributes["aria-expanded"], "false");
+  assert.equal(d.sessionsButton.attributes["aria-controls"], "session-drawer");
+  assert.equal(d.sessionsButton.attributes["aria-haspopup"], "dialog");
+
+  d.sessionsButton.dispatch("click");
+  assert.equal(d.drawer.open, true);
+  d.media.matches = false;
+  d.media.dispatch("change", { matches: false });
+  assert.equal(d.drawer.open, false);
+  assert.equal(d.sessionsButton.attributes["aria-expanded"], "true");
+  assert.equal(d.sessionsButton.attributes["aria-controls"], "session-rail");
+  assert.equal("aria-haspopup" in d.sessionsButton.attributes, false);
+  assert.equal(d.doc.activeElement, d.sessionsButton);
+}
+
+console.log("Chat list uses registered names, the shared status, last activity, stable buttons, and menu controls.");

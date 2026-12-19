@@ -83,13 +83,23 @@ h2 { font-size: 1.02rem; }
   color: var(--text);
 }
 
-/* The arrows, dots and squares are drawn in CSS so they need no icon font. */
-.back-arrow, .send-arrow {
+/* The bars, arrows, dots and squares are drawn in CSS so they need no icon font. */
+.menu-bars, .menu-bars::before, .menu-bars::after {
+  inline-size: 1.1rem;
+  block-size: 2px;
+  border-radius: 1px;
+  background: currentColor;
+}
+.menu-bars { position: relative; }
+.menu-bars::before, .menu-bars::after { content: ""; position: absolute; left: 0; }
+.menu-bars::before { top: -.35rem; }
+.menu-bars::after { top: .35rem; }
+.send-arrow {
   position: relative;
   inline-size: 1.1rem;
   block-size: 1.1rem;
 }
-.back-arrow::before, .send-arrow::before {
+.send-arrow::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -98,16 +108,15 @@ h2 { font-size: 1.02rem; }
   block-size: .55rem;
   border-left: 2px solid currentColor;
   border-top: 2px solid currentColor;
+  transform: translateY(-.18rem) rotate(45deg);
 }
-.back-arrow::after, .send-arrow::after {
+.send-arrow::after {
   content: "";
   position: absolute;
+  inset: .1rem auto .05rem calc(50% - 1px);
+  inline-size: 2px;
   background: currentColor;
 }
-.back-arrow::before { transform: translateX(-.18rem) rotate(-45deg); }
-.back-arrow::after { inset: calc(50% - 1px) .05rem auto .1rem; block-size: 2px; }
-.send-arrow::before { transform: translateY(-.18rem) rotate(45deg); }
-.send-arrow::after { inset: .1rem auto .05rem calc(50% - 1px); inline-size: 2px; }
 .menu-dots, .menu-dots::before, .menu-dots::after {
   inline-size: .3rem;
   block-size: .3rem;

@@ -22,14 +22,14 @@
 </head>
 <body>
   <div class="workspace">
-    <aside class="rail">
+    <aside class="rail" id="session-rail">
       <div class="wordmark"><span class="mark" aria-hidden="true">PR</span>Parlor Room</div>
       <nav aria-label="Sessions" id="session-list"></nav>
     </aside>
     <main class="conversation">
       <header class="topbar">
-        <button type="button" id="open-sessions" class="icon-button mobile-menu" title="Chats"
-                aria-haspopup="dialog" aria-controls="session-drawer"><span class="back-arrow" aria-hidden="true"></span></button>
+        <button type="button" id="open-sessions" class="icon-button" title="Chats" aria-label="Chats"
+                aria-expanded="false" aria-controls="session-drawer"><span class="menu-bars" aria-hidden="true"></span></button>
         <h1 id="session-title">Parlor Room</h1>
         <span id="status-dot" class="status-dot" data-state="connecting" role="img" title="Connecting…"></span>
         <div class="menu-anchor">
@@ -101,11 +101,13 @@
     </form>
   </dialog>
   <dialog id="session-drawer" aria-labelledby="drawer-title">
-    <div class="drawer-header">
-      <h2 id="drawer-title">Chats</h2>
-      <form method="dialog"><button type="submit" class="secondary" autofocus>Close</button></form>
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <h2 id="drawer-title">Chats</h2>
+        <form method="dialog"><button type="submit" class="secondary" autofocus>Close</button></form>
+      </div>
+      <nav aria-label="Mobile sessions" id="mobile-session-list"></nav>
     </div>
-    <nav aria-label="Mobile sessions" id="mobile-session-list"></nav>
   </dialog>
   <dialog id="details-dialog" class="text-size-dialog" aria-labelledby="details-title">
     <h2 id="details-title">Connection details</h2>

@@ -6,8 +6,8 @@ import { closeStream, connectSession, source } from "./ui-connection.js";
 import { displayedRecovery, setNotice, showDraftRecovery, syncComposer } from "./ui-composer.js";
 import { renderEvents, setSessionStatus } from "./ui-messages.js";
 import {
-  activityStatus, approvals, drawer, element, events, lists, message, queueEditor, request, sendButton, stopButton,
-  textElement, turnControls,
+  activityStatus, approvals, drawer, element, events, lists, message, queueEditor, rail, request, sendButton,
+  sessionsButton, stopButton, textElement, turnControls,
 } from "./ui-dom.js";
 
 export let sessions = [];
@@ -235,13 +235,75 @@ export function loadSessions(response) {
 }
 
 export function initSessionDrawer() {
-  element("open-sessions").addEventListener("click", () => {
-    drawer.showModal();
-    void refreshSessionSummaries();
+  const mobile = window.matchMedia("(max-width: 44rem)");
+  let pointerDownInside = false;
+
+  const syncToggle = () => {
+    const isMobile = mobile.matches;
+    const expanded = isMobile ? Boolean(drawer.open) : !rail.hidden;
+    sessionsButton.setAttribute("aria-expanded", String(expanded));
+    sessionsButton.setAttribute("aria-controls", isMobile ? "session-drawer" : "session-rail");
+    if (isMobile) sessionsButton.setAttribute("aria-haspopup", "dialog");
+    else sessionsButton.removeAttribute("aria-haspopup");
+  };
+
+  const closeDesktopRail = () => {
+    if (rail.hidden) return;
+    rail.hidden = true;
+    syncToggle();
+    sessionsButton.focus();
+  };
+
+  sessionsButton.addEventListener("click", () => {
+    if (mobile.matches) {
+      if (drawer.open) {
+        drawer.close();
+      } else {
+        drawer.showModal();
+        syncToggle();
+        void refreshSessionSummaries();
+      }
+      return;
+    }
+    if (rail.hidden) {
+      rail.hidden = false;
+      syncToggle();
+      void refreshSessionSummaries();
+    } else {
+      closeDesktopRail();
+    }
   });
-  window.matchMedia("(max-width: 44rem)").addEventListener("change", event => {
-    if (!event.matches) drawer.close();
+
+  drawer.addEventListener("pointerdown", event => {
+    pointerDownInside = event.target !== drawer;
   });
+
+  drawer.addEventListener("click", event => {
+    const startedInside = pointerDownInside;
+    pointerDownInside = false;
+    if (!startedInside && event.target === drawer && drawer.open) drawer.close();
+  });
+
+  drawer.addEventListener("close", () => {
+    pointerDownInside = false;
+    syncToggle();
+    sessionsButton.focus();
+  });
+
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (mobile.matches || rail.hidden) return;
+    if (document.querySelector?.("dialog[open]")) return;
+    event.preventDefault();
+    closeDesktopRail();
+  });
+
+  mobile.addEventListener("change", event => {
+    if (!event.matches && drawer.open) drawer.close();
+    syncToggle();
+  });
+
+  syncToggle();
 }
 
 export function initMenu() {
@@ -263,6 +325,7 @@ export function initMenu() {
   });
   document.addEventListener("keydown", event => {
     if (event.key === "Escape" && !menu.hidden) {
+      event.preventDefault();
       setOpen(false);
       toggle.focus();
     }

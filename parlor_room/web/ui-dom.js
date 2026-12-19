@@ -2,6 +2,8 @@
 export const element = id => document.getElementById(id);
 export const lists = [element("session-list"), element("mobile-session-list")];
 export const drawer = element("session-drawer");
+export const rail = element("session-rail");
+export const sessionsButton = element("open-sessions");
 export const conversationHistory = element("history");
 export const events = element("events");
 export const approvals = element("approvals");
