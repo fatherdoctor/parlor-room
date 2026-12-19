@@ -37,7 +37,6 @@ class FakeTerminal:
         self.dialog = False
         self.stale = False
         self.buffer = None
-        self.queued = []
         self.pasted = []
         self.panes = None
 
@@ -51,9 +50,6 @@ class FakeTerminal:
     def finish_turn(self):
         self.status_line = "Ready"
         self.above_line = None
-        for text in self.queued:
-            self.record(text)
-        self.queued.clear()
 
     def screen(self):
         rule = "─" * self.width
@@ -182,9 +178,9 @@ class ClaudeGateTests(unittest.TestCase):
         self.assertTrue(self.send("check ; literal $value"))
         self.assertEqual(self.terminal.pasted, ["check ; literal $value"])
         self.assertEqual([row["message"]["content"] for row in self.rows()], ["check ; literal $value"])
-        self.assertEqual(self.gate.status()["queued"], 0)
+        self.assertNotIn("queued", self.gate.status())
 
-    def test_busy_spinner_and_markers_refuse_send_and_hold_until_idle(self):
+    def test_busy_spinner_and_markers_allow_send(self):
         turn = self.start_turn()
         for label, setup in (
             ("status_word", lambda t: setattr(t, "status_line", "Working")),
@@ -199,9 +195,25 @@ class ClaudeGateTests(unittest.TestCase):
                 setup(self.terminal)
                 status = self.gate.status()
                 self.assertEqual((status["reason"], status["phase"], status["turn"]), ("busy", "busy", turn))
-                self.assertFalse(status["ready"])
-                self.assertFalse(self.send("must wait until idle"))
-        self.assertEqual(self.terminal.pasted, [])
+                self.assertTrue(status["ready"])
+        self.assertTrue(self.send("during work"))
+        self.assertEqual(self.terminal.pasted, ["during work"])
+
+    def test_moving_screen_does_not_change_the_paste_guard(self):
+        original = self.gate.call
+
+        def move(command, *args, **kwargs):
+            self.terminal.draft += "x"
+            self.assertNotEqual(command, "capture-pane")
+            if command == "if-shell":
+                self.assertNotIn("cursor", args[3])
+                self.assertNotIn("history_size", args[3])
+                self.assertIn("pane_pid", args[3])
+            return original(command, *args, **kwargs)
+
+        with patch.object(self.gate, "call", side_effect=move):
+            self.assertTrue(self.send("moving"))
+        self.assertEqual(self.terminal.pasted, ["moving"])
 
     def test_changed_width_and_background_counts_allow_idle_send(self):
         for width, footer in (
@@ -271,7 +283,7 @@ class ClaudeGateTests(unittest.TestCase):
         self.terminal.record(INTERRUPT)
         self.assertIsNone(self.gate.status()["turn"])
 
-    def test_ambiguous_prompt_refuses_send(self):
+    def test_screen_content_does_not_block_send(self):
         cases = (("draft", lambda t: setattr(t, "draft", "a local draft")),
                  ("dialog", lambda t: setattr(t, "dialog", True)),
                  ("busy", lambda t: setattr(t, "status_line", "Compacting conversation")),
@@ -281,11 +293,11 @@ class ClaudeGateTests(unittest.TestCase):
                 self.terminal.draft, self.terminal.dialog, self.terminal.status_line = "", False, "Ready"
                 change(self.terminal)
                 self.assertEqual(self.gate.status()["reason"], reason)
-                self.assertFalse(self.send("blocked"))
+                self.assertTrue(self.send(reason))
         self.terminal.draft, self.terminal.dialog, self.terminal.status_line = "", False, "Ready"
         self.terminal.stale = True
         self.assertFalse(self.send("changed at the last check"))
-        self.assertEqual(self.terminal.pasted, [])
+        self.assertEqual(self.terminal.pasted, [reason for reason, _ in cases])
 
     def test_claude_read_and_send_before_and_after_restart(self):
         self.gate = self.make_gate(session_name="claude-desk", session_id="claude-01")
@@ -336,6 +348,13 @@ class ClaudeGateTests(unittest.TestCase):
         session.refreshed = 0
         final = json.loads(session.snapshot())
         self.assertEqual([ev["text"] for ev in final["events"]], ["before restart", "after restart"])
+
+    def test_foreground_loss_and_stale_generation_block_input(self):
+        with patch("parlor_room.terminal_owner.foreground_in_pane", return_value=False):
+            self.assertFalse(self.send("wrong foreground"))
+        self.assertFalse(self.gate.send({"type": "send", "text": "old draft", "transcript": self.identity(),
+                                        "owner_generation": "stale"}, os.geteuid()))
+        self.assertEqual(self.terminal.pasted, [])
 
     def test_stale_process_refuses_send(self):
         self.start_turn()

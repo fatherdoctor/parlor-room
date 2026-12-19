@@ -296,10 +296,14 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertEqual(request["params"]["threadId"], THREAD)
         self.assertEqual(request["params"]["input"][0]["text"], " first line\nsecond line ")
         self.assertEqual(set(request["params"]), {"threadId", "input", "clientUserMessageId"})
+        self.socket.status = "idle"
+        self.adapter.send("idle input", generation)
+        self.assertEqual(self.socket.writes[-1]["params"]["threadId"], THREAD)
+        self.assertEqual(self.socket.writes[-1]["params"]["input"][0]["text"], "idle input")
         self.socket.status = "notLoaded"
         with self.assertRaises(RuntimeError):
             self.adapter.send("must not resume", generation)
-        self.assertEqual(self.methods().count("thread/queue/add"), 1)
+        self.assertEqual(self.methods().count("thread/queue/add"), 2)
 
     def test_stop_is_bound_to_the_displayed_turn(self):
         self.adapter.allow_controls = True

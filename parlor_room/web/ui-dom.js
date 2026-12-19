@@ -11,18 +11,8 @@ export const notice = element("notice");
 export const composer = element("composer");
 export const message = element("message");
 export const sendButton = element("send");
-export const sendNowButton = element("send-now");
-export const turnControls = element("turn-controls");
 export const activityStatus = element("activity-status");
-export const queue = element("queue");
-export const queueCount = element("queue-count");
-export const queueItems = element("queue-items");
 export const stopButton = element("stop-turn");
-export const runButton = element("run-queue");
-export const queueEditor = element("queue-editor");
-export const queueEditText = element("queue-edit-text");
-export const queueEditNotice = element("queue-edit-notice");
-export const queueEditSave = element("queue-edit-save");
 
 export function textElement(tag, text, className) {
   const node = document.createElement(tag);

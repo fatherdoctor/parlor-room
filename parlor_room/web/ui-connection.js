@@ -1,8 +1,8 @@
 // The event stream of the selected session: connect, heartbeat and stall, rotation, reconnect, and page suspend.
-import { STALE_DRAFT, reconcileSubmission, renderFooter } from "./ui-composer.js";
+import { STALE_DRAFT, renderFooter } from "./ui-composer.js";
 import { renderEvents } from "./ui-messages.js";
 import { accessRequired, active, refreshSessionSummaries, renderSessions, states } from "./ui-sessions.js";
-import { message, queueEditText, request } from "./ui-dom.js";
+import { message, request } from "./ui-dom.js";
 
 export let source = null;
 // The server sends a heartbeat every second; this long without one marks the stream stalled, and twice this long
@@ -28,7 +28,7 @@ function suspendConnection() {
 
 function suspendPage() {
   const focused = document.activeElement;
-  if (window.matchMedia("(pointer: coarse)").matches && (focused === message || focused === queueEditText)) {
+  if (window.matchMedia("(pointer: coarse)").matches && focused === message) {
     focused.blur();
   }
   suspendConnection();
@@ -128,7 +128,7 @@ export function connectSession() {
     state.status = typeof snapshot.status === "string" ? snapshot.status : "";
     const previousGeneration = state.generation;
     state.generation = typeof snapshot.generation === "string" ? snapshot.generation : null;
-    state.canSend = (snapshot.send === true || snapshot.hold === true) && state.generation !== null;
+    state.canSend = snapshot.send === true && state.generation !== null;
     if (state.canSend) state.lastGeneration = state.generation;
     state.delivery = snapshot.delivery;
     state.controls = snapshot.controls && typeof snapshot.controls === "object" ? snapshot.controls : null;
@@ -141,7 +141,6 @@ export function connectSession() {
       state.feedback = { text: STALE_DRAFT, error: true };
     }
     const nextEvents = Array.isArray(snapshot.events) ? snapshot.events.filter(item => item && typeof item === "object") : [];
-    reconcileSubmission(state, nextEvents);
     const serialized = JSON.stringify(nextEvents);
     const previousCursor = state.earlier;
     if (previousGeneration !== state.generation) state.older = undefined;

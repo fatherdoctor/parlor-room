@@ -1,17 +1,8 @@
-"""Live input for one registered Gemini (Antigravity CLI) session: send and native queue.
+"""Live input for one registered Gemini session.
 
-The owner registers the live session with a reviewed screen profile (owner_process tracks
-the live agy child PID and start ticks; pane_pid tracks the tmux wrapper pane). This module
-adds the Gemini rules to the registered owner gate:
-
-- Send pastes one literal line. During a turn it is accepted only when the registration
-  says Antigravity queues typed input; the USER_INPUT record then appears after the active
-  reply, so the receipt stays unconfirmed until it does.
-- Browser Stop is unsupported. A terminal Escape carries no turn ID, so a transcript check
-  cannot bind it to the named turn at dispatch.
-- Queue edit, remove, Send now and steer stay off. Antigravity CLI exposes no stable
-  queue-item identity the gate could match, so the gate cannot prove a change would reach
-  the right item.
+Send pastes one literal line into the verified foreground session. The
+transcript confirms delivery, which may happen after the current reply.
+Browser Stop is unsupported because Escape cannot target a specific turn.
 """
 
 import argparse
@@ -21,7 +12,6 @@ import re
 import socketserver
 import stat
 import subprocess
-import time
 from pathlib import Path
 
 from .audit import audit
@@ -29,7 +19,7 @@ from .local_socket import peer_uid
 from .messages import MAX_JSON
 from .terminal_gate import DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate, read_registration
-from .transcript import MAX_TAIL, gemini_user_text, matches_receipt
+from .transcript import MAX_TAIL, gemini_user_text
 
 
 # Controls whose target the Gemini terminal cannot identify stably.
@@ -71,10 +61,6 @@ class GeminiGate(RegisteredGate):
             self.interrupt_prefixes = tuple(prefixes)
         else:
             self.interrupt_prefixes = ()
-        # Messages pasted during a turn whose USER_INPUT record has not appeared yet,
-        # and exact transcript byte offsets already consumed as receipts across polls.
-        self.pending = []
-        self.consumed_offsets = set()
 
     # The transcript
 
@@ -142,32 +128,6 @@ class GeminiGate(RegisteredGate):
                 turn = turn_id_for_row(row)
         return turn
 
-    def settle_pending(self, source):
-        """Drop queued messages one-to-one across polls using exact transcript byte offsets."""
-        if not self.pending:
-            self.consumed_offsets.clear()
-            return
-        min_offset = min(entry["offset"] for entry in self.pending)
-        items = self.rows_with_offsets(source, min_offset)
-        remaining = []
-        for entry in self.pending:
-            matched_offset = None
-            for offset, row in items:
-                if offset < entry["offset"] or offset in self.consumed_offsets:
-                    continue
-                if matches_receipt(row, "gemini", entry["text"], entry["sent_at"]):
-                    matched_offset = offset
-                    break
-            if matched_offset is not None:
-                self.consumed_offsets.add(matched_offset)
-            else:
-                remaining.append(entry)
-        self.pending = remaining
-        if not self.pending:
-            self.consumed_offsets.clear()
-
-    # Requests
-
     def controls(self):
         result = {"send": True, "queue": False}
         result.update(dict.fromkeys(UNSUPPORTED, False))
@@ -179,41 +139,15 @@ class GeminiGate(RegisteredGate):
             result["detail"] = "The registered pane or its Gemini screen could not be verified."
         result["controls"] = self.controls()
         result["turn"] = None
-        result["queued"] = len(self.pending)
-        if result["available"]:
+        if result["phase"] == "busy":
             try:
                 source = self.open_transcript(None)
             except OSError:
                 source = None
             if source is not None:
                 with source:
-                    self.settle_pending(source)
-                    if result["phase"] == "idle":
-                        # Antigravity runs queued messages after the reply; none wait while idle.
-                        self.pending.clear()
-                        self.consumed_offsets.clear()
-                    elif result["phase"] == "busy":
-                        result["turn"] = self.current_turn(source)
-                result["queued"] = len(self.pending)
+                    result["turn"] = self.current_turn(source)
         return result
-
-    def send(self, request, uid):
-        start = None
-        try:
-            source = self.open_transcript(None)
-        except OSError:
-            source = None
-        if source is not None:
-            with source:
-                start = os.fstat(source.fileno()).st_size
-        sent_at = time.time()
-        try:
-            return super().send(request, uid)
-        except DeliveryUnconfirmed:
-            # A queued message is recorded after the active reply; track it until settled.
-            if self.phase == "busy" and start is not None:
-                self.pending.append({"text": request.get("text"), "offset": start, "sent_at": sent_at})
-            raise
 
 
 class GeminiHandler(socketserver.BaseRequestHandler):
@@ -247,7 +181,7 @@ class GeminiHandler(socketserver.BaseRequestHandler):
                     reply = {"accepted": False, "reason": "unsupported"}
                     outcome = "unsupported"
         except DeliveryUnconfirmed:
-            reply = {"accepted": False, "reason": "unconfirmed", "queued": gate.phase == "busy"}
+            reply = {"accepted": False, "reason": "unconfirmed"}
             outcome = "unconfirmed"
         except (OSError, RuntimeError, ValueError, KeyError, RecursionError, subprocess.SubprocessError):
             outcome = "error"

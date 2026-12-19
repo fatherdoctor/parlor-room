@@ -1,17 +1,8 @@
-"""Live input for one registered Claude Code session: send and native queue.
+"""Live input for one registered Claude session.
 
-The owner registers the live session with a reviewed screen profile. This
-module adds the Claude rules to the registered owner gate:
-
-- Send pastes one literal line. During a turn it is accepted only when the
-  registration says Claude queues typed input. Claude Code then records it
-  either mid-turn (a queued_command attachment) or as a user record after the
-  active reply; the receipt stays unconfirmed until one of them appears.
-- Browser Stop is unsupported. A terminal Escape carries no turn ID, so
-  a transcript check cannot bind it to the named turn at dispatch.
-- Queue edit, remove, Send now and steer stay off. Claude Code shows queued
-  input on screen only, with no identity the gate could match to the same
-  item, so the gate cannot prove that a change would reach the right one.
+Send pastes one literal line into the verified foreground session. The
+transcript confirms delivery, which may happen after the current reply.
+Browser Stop is unsupported because Escape cannot target a specific turn.
 """
 
 import argparse
@@ -21,7 +12,6 @@ import re
 import socketserver
 import stat
 import subprocess
-import time
 from pathlib import Path
 
 from .audit import audit
@@ -29,7 +19,7 @@ from .local_socket import peer_uid
 from .messages import MAX_JSON
 from .terminal_gate import DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate, read_registration
-from .transcript import MAX_TAIL, claude_hidden, claude_user_text, matches_receipt
+from .transcript import MAX_TAIL, claude_hidden, claude_user_text
 
 
 TURN_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
@@ -91,8 +81,6 @@ class ClaudeGate(RegisteredGate):
             self.interrupt_prefixes = tuple(prefixes)
         else:
             self.interrupt_prefixes = ()
-        # Messages pasted during a turn whose user record has not appeared yet.
-        self.pending = []
 
     # The transcript
 
@@ -142,17 +130,6 @@ class ClaudeGate(RegisteredGate):
                 turn = uuid if isinstance(uuid, str) and TURN_ID.fullmatch(uuid) else None
         return turn
 
-    def settle_pending(self, source):
-        """Drop queued messages whose user record appeared."""
-        if not self.pending:
-            return
-        rows = self.rows(source, min(entry["offset"] for entry in self.pending))
-        self.pending = [entry for entry in self.pending
-                        if not any(matches_receipt(row, "claude", entry["text"], entry["sent_at"])
-                                   for row in rows)]
-
-    # Requests
-
     def controls(self):
         result = {"send": True, "queue": False}
         result.update(dict.fromkeys(UNSUPPORTED, False))
@@ -162,41 +139,15 @@ class ClaudeGate(RegisteredGate):
         result = super().status()
         result["controls"] = self.controls()
         result["turn"] = None
-        result["queued"] = len(self.pending)
-        if result["available"]:
+        if result["phase"] == "busy":
             try:
                 source = self.open_transcript(None)
             except OSError:
                 source = None
             if source is not None:
                 with source:
-                    self.settle_pending(source)
-                    if result["phase"] == "idle":
-                        # Claude runs a queued message after the reply; none can wait while idle.
-                        self.pending.clear()
-                    elif result["phase"] == "busy":
-                        result["turn"] = self.current_turn(source)
-                result["queued"] = len(self.pending)
+                    result["turn"] = self.current_turn(source)
         return result
-
-    def send(self, request, uid):
-        start = None
-        try:
-            source = self.open_transcript(None)
-        except OSError:
-            source = None
-        if source is not None:
-            with source:
-                start = os.fstat(source.fileno()).st_size
-        sent_at = time.time()
-        try:
-            return super().send(request, uid)
-        except DeliveryUnconfirmed:
-            # A queued message is recorded after the active reply; remember it so
-            # Stop cannot act while it waits.
-            if self.phase == "busy" and start is not None:
-                self.pending.append({"text": request.get("text"), "offset": start, "sent_at": sent_at})
-            raise
 
 
 class ClaudeHandler(socketserver.BaseRequestHandler):
@@ -230,7 +181,7 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
                     reply = {"accepted": False, "reason": "unsupported"}
                     outcome = "unsupported"
         except DeliveryUnconfirmed:
-            reply = {"accepted": False, "reason": "unconfirmed", "queued": gate.phase == "busy"}
+            reply = {"accepted": False, "reason": "unconfirmed"}
             outcome = "unconfirmed"
         except (OSError, RuntimeError, ValueError, KeyError, RecursionError, subprocess.SubprocessError):
             outcome = "error"

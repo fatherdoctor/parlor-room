@@ -6,7 +6,7 @@ const code = declarations(["accessRequired", "closeStream", "STALE_DRAFT", "STAL
   "logBlockReason", "syncComposer", "showDraftRecovery", "keepStaleDraft", "sendMessage"]);
 
 function openComposer() {
-  const active = { id: "codex", label: "Codex", send: true, queuedInput: true };
+  const active = { id: "codex", label: "Codex", send: true };
   const state = {
     draft: "First", draftGeneration: "session", generation: "session", connection: "connected",
     canSend: true, sending: false, events: [], recoveredDrafts: [],
@@ -29,9 +29,9 @@ function openComposer() {
     getAttribute(name) { return this.attrs[name] ?? null; },
   };
   const env = {
-    active, states: new Map([[active.id, state]]), message, sendButton, sendNowButton: {},
+    active, states: new Map([[active.id, state]]), message, sendButton,
     source: null, sessions: [active], drawer: { close() {} },
-    queueEditor: { close() {} }, stopButton: {},
+    stopButton: {},
     approvals: { replaceChildren() {} }, events: { replaceChildren() {} },
     turnControls: {}, activityStatus: {}, setNotice() {}, setSessionStatus() {}, renderSessions() {},
     renderContextChips() {},
@@ -80,7 +80,7 @@ async function test() {
   working.state.controls = { active: true };
   working.message.value = "";
   working.env.renderFooter();
-  assert.equal(working.message.placeholder, "Queue a message");
+  assert.equal(working.message.placeholder, "Message Codex");
 
   const page = openComposer();
   const sending = page.env.sendMessage();
@@ -132,5 +132,5 @@ async function test() {
   assert.deepEqual(expiredOnlyPage.list.items.map(item => item.text), ["First"]);
 }
 
-test().then(() => console.log("Queue keeps focus and preserves new drafts when delivery succeeds or fails."))
+test().then(() => console.log("Send keeps focus and preserves new drafts when delivery succeeds or fails."))
   .catch(error => { console.error(error); process.exitCode = 1; });

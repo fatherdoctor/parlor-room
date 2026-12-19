@@ -1,10 +1,9 @@
-// The composer and the footer around it: the draft, Send and Send now, delivery notices and recovered drafts.
+// The composer and the footer around it: the draft, Send and Stop, delivery notices and recovered drafts.
 import { renderContextChips } from "./session-details.js";
 import { renderApprovals, renderSessionStatus } from "./ui-messages.js";
-import { renderTurnControls } from "./ui-queue.js";
 import { accessRequired, active, states } from "./ui-sessions.js";
 import {
-  activityStatus, composer, element, events, message, notice, request, sendButton, sendNowButton, textElement,
+  activityStatus, composer, element, events, message, notice, request, sendButton, stopButton, textElement,
 } from "./ui-dom.js";
 
 export let displayedRecovery;
@@ -33,14 +32,11 @@ export function sendBlockReason(session, state, draft = "") {
   if (hasDraft && state.draftGeneration !== state.generation) return STALE_DRAFT;
   if (!state.canSend) {
     if (state.delivery === "pending") return "Sent. Receipt pending.";
-    if (state.status === "Working. The message will wait in the queue.") {
-      return `${session.label} is busy: your message will queue.`;
-    }
     if (state.status && state.status !== "Connected") return state.status;
     return !state.lastGeneration ? "Send from the terminal." : "Cannot send right now.";
   }
   if (!hasDraft) {
-    return state.controls?.active ? "Type a message to queue." : "Type a message to send.";
+    return "Type a message to send.";
   }
   return "";
 }
@@ -73,34 +69,29 @@ export function syncComposer() {
   const reason = sendBlockReason(active, state, message.value);
   const blocked = Boolean(reason);
   if (active) logBlockReason(active, state, reason);
-  const sendLabel = state?.controls?.active || state?.controls?.queued?.length ? "Queue message" : "Send message";
+  sendButton.setAttribute?.("aria-label", "Send");
   sendButton.disabled = false;
   if (blocked) {
     sendButton.setAttribute?.("aria-disabled", "true");
     sendButton.title = reason;
-    sendButton.setAttribute?.("aria-label", reason);
     if (sendButton.dataset) sendButton.dataset.reason = reason;
   } else {
     sendButton.removeAttribute?.("aria-disabled");
-    sendButton.title = sendLabel;
-    sendButton.setAttribute?.("aria-label", sendLabel);
+    sendButton.title = "Send";
     if (sendButton.dataset) delete sendButton.dataset.reason;
   }
-  sendNowButton.hidden = !state?.controls?.active || typeof state.controls.steer !== "string";
-  sendNowButton.disabled = sendNowButton.hidden || blocked || state.controlPending;
   const placeholder = !active ? "Select a session" : !active.send ? "Read-only session" :
     state.sending ? "Sending…" : state.connection !== "connected" ? "Waiting for connection…" :
-    canSubmit ? (state.controls?.active ? "Queue a message" : `Message ${active.label}`) :
+    canSubmit ? `Message ${active.label}` :
     state.delivery === "pending" ? "Sent. Receipt pending…" :
     !state.lastGeneration ? "Send from the terminal" : "Draft a message…";
   // A keyboard can restart its input session when an attribute of the focused field is written, even unchanged.
   if (message.placeholder !== placeholder) message.placeholder = placeholder;
 }
 
-function renderActivity(state, label) {
+function renderActivity(state) {
   let text = "";
   if (state.sending) text = "Sending…";
-  else if (state.connection === "connected" && state.submission) text = `Message queued. Waiting for ${label}.`;
   else {
     const reason = visibleBlockReason(active, state, sendBlockReason(active, state, message.value));
     if (reason && (notice.hidden || notice.textContent !== reason)) text = reason;
@@ -109,15 +100,29 @@ function renderActivity(state, label) {
   activityStatus.hidden = !text;
 }
 
-export function reconcileSubmission(state, events) {
-  const submission = state.submission;
-  if (!submission) return;
-  if (submission.generation !== state.generation) {
-    state.submission = null;
-    state.feedback = { text: "Delivery could not be confirmed. Check the conversation before sending again.", error: true };
-  } else if (state.controls?.queued?.includes(submission.preview) ||
-      events.some(item => item.role === "user" && item.text === submission.text && !submission.previous.has(item.id))) {
-    state.submission = null;
+function renderTurnControls(state) {
+  stopButton.hidden = typeof state.controls?.stop !== "string";
+  stopButton.disabled = state.connection !== "connected" || Boolean(state.controlPending);
+}
+
+async function stopTurn() {
+  const session = active;
+  if (!session) return;
+  const state = states.get(session.id);
+  const token = state.controls?.stop;
+  if (typeof token !== "string" || state.connection !== "connected" || state.controlPending) return;
+  state.controlPending = true;
+  state.feedback = null;
+  renderFooter();
+  try {
+    await request("/api/control", { session: session.id, action: "stop", token, generation: state.generation });
+    state.feedback = { text: "Stop requested.", error: false };
+  } catch (error) {
+    if (error.status === 401) return accessRequired();
+    state.feedback = { text: "Stop could not be confirmed. Check the session.", error: true };
+  } finally {
+    state.controlPending = false;
+    if (active?.id === session.id) renderFooter();
   }
 }
 
@@ -147,7 +152,7 @@ export function renderFooter() {
   } else {
     setNotice("");
   }
-  renderActivity(state, active.label);
+  renderActivity(state);
   syncComposer();
 }
 
@@ -169,8 +174,7 @@ function keepStaleDraft(state) {
   renderFooter();
 }
 
-async function sendMessage(now = false) {
-  if (now && sendNowButton.disabled) return;
+async function sendMessage() {
   const session = active;
   const state = session && states.get(session.id);
   const reason = sendBlockReason(session, state, message.value);
@@ -193,17 +197,8 @@ async function sendMessage(now = false) {
     return;
   }
   const text = message.value;
-  const characters = [...text];
-  const token = state.controls?.steer;
   const generation = state.draftGeneration;
-  const queued = !now && session.queuedInput;
-  const submission = queued ? {
-    text,
-    preview: characters.slice(0, 180).join("") + (characters.length > 180 ? "…" : ""),
-    generation,
-    previous: new Set(state.events.filter(item => item.role === "user").map(item => item.id)),
-  } : null;
-  state.sending = queued ? "queue" : "send";
+  state.sending = true;
   state.feedback = null;
   // Empty the field now, so text typed while the request runs is a new draft that no reply can erase.
   state.draft = message.value = "";
@@ -211,14 +206,7 @@ async function sendMessage(now = false) {
   message.focus({ preventScroll: true });
   renderFooter();
   try {
-    if (now) {
-      await request("/api/control", { session: session.id, action: "steer", text, token, generation });
-      state.feedback = { text: "Message sent to the current turn.", error: false };
-    } else {
-      await request("/api/send", { session: session.id, text, generation });
-      state.submission = submission;
-      reconcileSubmission(state, state.events);
-    }
+    await request("/api/send", { session: session.id, text, generation });
   } catch (error) {
     if (!state.draft) {
       state.draft = text;
@@ -231,8 +219,7 @@ async function sendMessage(now = false) {
       return accessRequired(undefined, [...state.recoveredDrafts, state.draft].filter(Boolean));
     }
     state.feedback = {
-      text: now && error.status === 409 ? "Send now is no longer available. Your draft is still here." :
-        [409, 423].includes(error.status) ? "The session changed. Check the terminal before sending again." :
+      text: [409, 423].includes(error.status) ? "The session changed. Check the terminal before sending again." :
         error.status === 422 ? error.message : "Delivery could not be confirmed. Check the terminal before sending again.",
       error: true,
     };
@@ -253,7 +240,7 @@ export function initComposer() {
     renderFooter();
     if (!message.disabled) message.focus({ preventScroll: true });
   });
-  sendNowButton.addEventListener("click", () => void sendMessage(true));
+  stopButton.addEventListener("click", stopTurn);
   composer.addEventListener("submit", event => {
     event.preventDefault();
     void sendMessage();

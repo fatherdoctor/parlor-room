@@ -531,6 +531,20 @@ class TranscriptTests(unittest.TestCase):
                 adapter.send("hello", adapter.snapshot()["generation"])
                 self.assertEqual(adapter.snapshot()["delivery"], "confirmed")
 
+    def test_registered_session_accepts_new_input_while_receipt_is_pending(self):
+        busy = {"generation": "owner", "ready": True, "phase": "busy", "owner_process": {"pid": 1, "start_ticks": 2}}
+        with tempfile.TemporaryDirectory() as directory:
+            replies = [busy, {"reason": "unconfirmed"}, busy, {"accepted": True}, busy]
+            _, adapter, gate = self.receipt_session(directory, replies)
+            with gate as exchange:
+                generation = adapter.snapshot()["generation"]
+                adapter.send("first", generation)
+                self.assertTrue(adapter.snapshot()["send"])
+                adapter.send("second", generation)
+                self.assertEqual(adapter.snapshot()["delivery"], "confirmed")
+                requests = [call.args[0] for call in exchange.call_args_list]
+                self.assertEqual([r["text"] for r in requests if r["type"] == "send"], ["first", "second"])
+
     def test_mid_turn_send_confirms_from_queued_command(self):
         busy = {"generation": "owner", "ready": True, "phase": "busy"}
         with tempfile.TemporaryDirectory() as directory:
@@ -808,9 +822,10 @@ class WebTests(unittest.TestCase):
             self.check(200, "POST", "/api/control", data=payload, cookie=cookie)
             control.assert_called_once_with("stop", "a" * 32, "b" * 32)
             control.reset_mock()
-            payload.update(action="steer", text="Draft")
-            self.check(200, "POST", "/api/control", data=payload, cookie=cookie)
-            control.assert_called_once_with("steer", "a" * 32, "b" * 32, "Draft")
+            for action in ("steer", "run", "edit", "delete"):
+                payload.update(action=action, text="Draft")
+                self.check(409, "POST", "/api/control", data=payload, cookie=cookie)
+            control.assert_not_called()
 
     def test_standalone_assets_are_served_from_the_same_origin(self):
         def read_asset(url, kind):

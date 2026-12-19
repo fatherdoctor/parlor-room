@@ -19,14 +19,14 @@ function makeButton() {
 
 function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello") {
   const active = sessionOverrides === null ? null : {
-    id: "gemini", label: "Gemini", send: true, approvals: false, queuedInput: false,
+    id: "gemini", label: "Gemini", send: true, approvals: false,
     ...sessionOverrides,
   };
   const state = {
     events: [], pending: [], draft, connection: "connected", status: "Connected",
     sending: false, canSend: true, feedback: null, generation: "gen-1",
     lastGeneration: "gen-1", draftGeneration: "gen-1", delivery: null,
-    controls: null, submission: null, recoveredDrafts: [],
+    controls: null, recoveredDrafts: [],
     ...stateOverrides,
   };
   const notice = {
@@ -40,12 +40,11 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
     focus() { if (!this.disabled) this.focused = true; },
   };
   const sendButton = makeButton();
-  const sendNowButton = {};
   const requests = [];
   const env = {
     active,
     states: active ? new Map([[active.id, state]]) : new Map(),
-    message, notice, sendButton, sendNowButton,
+    message, notice, sendButton,
     activityStatus: { textContent: "", hidden: true },
     events: { dataset: {} },
     element: () => ({}),
@@ -54,7 +53,6 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
     renderApprovals() {},
     renderTurnControls() {},
     renderContextChips() {},
-    reconcileSubmission() {},
     async request(url, body) { requests.push([url, body]); },
   };
   vm.createContext(env);
@@ -86,8 +84,6 @@ async function test() {
       "The terminal has a draft."],
     ["dialog", { status: "Respond to the dialog in the terminal." },
       "Respond to the dialog in the terminal."],
-    ["busy", { status: "Working. The message will wait in the queue." },
-      "Gemini is busy: your message will queue."],
     ["unknown", { status: "Terminal state is unknown. Send from the terminal. The reviewed Gemini screen could not be verified." },
       "Terminal state is unknown. Send from the terminal. The reviewed Gemini screen could not be verified."],
     ["unavailable", { status: "Terminal unavailable." },
@@ -110,7 +106,7 @@ async function test() {
     assert.equal(h.sendButton.disabled, false, `${name}: button stays clickable`);
     assert.equal(h.sendButton.getAttribute("aria-disabled"), "true", `${name}: aria-disabled`);
     assert.equal(h.sendButton.title, expected, `${name}: title`);
-    assert.equal(h.sendButton.getAttribute("aria-label"), expected, `${name}: aria-label`);
+    assert.equal(h.sendButton.getAttribute("aria-label"), "Send", `${name}: aria-label`);
     assert.equal(h.sendButton.dataset.reason, expected, `${name}: data-reason`);
 
     // Clicking the disabled button shows the exact reason and does not POST /api/send.
@@ -128,7 +124,7 @@ async function test() {
     ["stalled", {}, { connection: "stalled" }, "Hi", "No recent updates. Waiting for connection…"],
     ["disconnected", {}, { connection: "disconnected" }, "Hi", "Connection lost. Reconnecting…"],
     ["empty_draft", {}, {}, "", "Type a message to send."],
-    ["empty_queue_draft", {}, { controls: { active: true } }, "", "Type a message to queue."],
+    ["empty_busy_draft", {}, { controls: { active: true } }, "", "Type a message to send."],
     ["sending", {}, { sending: "send" }, "Hi", "Sending…"],
     ["no_session", null, {}, "Hi", "Select a session."],
   ];
@@ -139,7 +135,7 @@ async function test() {
     assert.equal(h.sendButton.disabled, false, `${name}: button stays clickable`);
     assert.equal(h.sendButton.getAttribute("aria-disabled"), "true", `${name}: aria-disabled`);
     assert.equal(h.sendButton.title, expected, `${name}: title`);
-    assert.equal(h.sendButton.getAttribute("aria-label"), expected, `${name}: aria-label`);
+    assert.equal(h.sendButton.getAttribute("aria-label"), "Send", `${name}: aria-label`);
 
     await h.env.sendMessage();
     assert.equal(h.requests.length, 0, `${name}: no /api/send`);
@@ -160,7 +156,7 @@ async function test() {
   recovering.env.renderFooter();
   assert.equal(recovering.notice.hidden, true);
   assert.equal(recovering.sendButton.getAttribute("aria-disabled"), null);
-  assert.equal(recovering.sendButton.title, "Send message");
+  assert.equal(recovering.sendButton.title, "Send");
   assert.equal(recovering.sendButton.dataset.reason, undefined);
 
   // 4b. A draft from before the session changed: the reason shows as text on the page, one press of Send keeps the
@@ -192,7 +188,6 @@ async function test() {
   const visibleCases = [
     [{ canSend: false, status: "Terminal state is unknown. Send from the terminal." },
       "Terminal state is unknown. Send from the terminal."],
-    [{ canSend: false, status: "Working. The message will wait in the queue." }, "Gemini is busy: your message will queue."],
     [{ connection: "stalled" }, "No recent updates. Waiting for connection…"],
     [{ connection: "connecting" }, "Connecting…"],
   ];
@@ -212,7 +207,6 @@ async function test() {
   // 5. Permission-prompt banner shows ONLY when a permission prompt is actually open.
   for (const status of [
     "Connected",
-    "Working. The message will wait in the queue.",
     "Terminal state is unknown. Send from the terminal.",
     "Terminal attached. Send from there or detach it.",
     "Browser input is off.",
