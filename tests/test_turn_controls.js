@@ -180,3 +180,11 @@ assert.equal(lifecycleState.lastGeneration, "same");
 assert.equal(lifecycleEnv.message.value, "Keep this draft");
 assert.equal(lifecycleDoc.activeElement, null);
 console.log("Returning to a visible page opens a fresh stream and preserves the draft. Touch users tap to reopen the keyboard.");
+
+lifecycleDoc.hidden = true;
+lifecycleEnv.connectSession();
+assert.equal(resumedStream.closed, true);
+assert.equal(stream, resumedStream, "a hidden page must not create a new stream");
+lifecycleDoc.hidden = false;
+lifecycleEnv.resumeConnection();
+assert.notEqual(stream, resumedStream);

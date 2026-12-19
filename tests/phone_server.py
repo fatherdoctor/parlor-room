@@ -7,7 +7,23 @@ import tempfile
 import threading
 from pathlib import Path
 
-from parlor_room.server import Server, Settings
+from parlor_room.server import Handler, Server, Settings
+
+
+class InterruptedStream(Handler):
+    def events(self, session):
+        self.server.attempt += 1
+        if self.server.attempt > 2:
+            return super().events(session)
+        self.headers_for(200, "text/event-stream; charset=utf-8")
+        self.end_headers()
+        if self.server.attempt == 1:
+            self.wfile.write(b'retry: 100\nevent: snapshot\ndata: {"events":[]}\n\n')
+            return
+        # The browser retries. Leave a partial event on the wire without a FIN.
+        self.wfile.write(b"event: snapshot\ndata: {")
+        self.server.release.wait(30)
+
 
 
 class BusyServer(Server):
@@ -40,6 +56,10 @@ def serve(root):
                          "sessions": [{"id": "demo", "provider": "claude", "label": "Demo",
                                        "transcript": str(transcript)}]})
     with BusyServer(settings) as server:
+        server.release = threading.Event()
+        if "--interrupt" in sys.argv:
+            server.attempt = 0
+            server.RequestHandlerClass = InterruptedStream
         host = f"127.0.0.1:{server.server_port}"
         settings.hosts = frozenset([host])
         server.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -50,6 +70,7 @@ def serve(root):
         try:
             sys.stdin.read()
         finally:
+            server.release.set()
             server.shutdown()
             worker.join()
 
