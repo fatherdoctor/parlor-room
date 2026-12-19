@@ -109,6 +109,62 @@ class TranscriptDisplayTests(unittest.TestCase):
             "An earlier reply": None, "Final reply": 0.393, "Invalid duration": None, "No duration": None, "Instant reply": 0,
         })
 
+    def test_transcript_owner_refreshes_from_authenticated_gate_after_restart(self):
+        from unittest.mock import patch
+        from parlor_room.transcript import process_start
+        uid = os.geteuid()
+        if uid == 0:
+            self.skipTest("requires non-root uid")
+        pid = os.getpid()
+        ticks = process_start(pid)
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "session.jsonl"
+            path.write_text(json.dumps({
+                "type": "assistant", "timestamp": now,
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "Alive."}]},
+            }) + "\n", encoding="utf-8")
+            # Stale owner_process with NO input_socket must still fail closed as moved.
+            ro = TranscriptAdapter(path, provider="claude", owner_process={"pid": pid, "start_ticks": ticks + 1})
+            self.assertEqual(ro.snapshot()["status"], "Session moved. Ask the administrator to reconnect it.")
+
+            # With an authenticated input_socket, a stale owner_process recovers via the gate's live same-UID owner_process.
+            adapter = TranscriptAdapter(
+                path,
+                input_socket=str(Path(folder) / "gate.sock"),
+                provider="claude",
+                input_uid=uid,
+                owner_process={"pid": pid, "start_ticks": ticks + 1},
+            )
+            calls = []
+            def fake_exchange(request, timeout=0.7):
+                calls.append(request)
+                if request["type"] == "status":
+                    return {
+                        "ready": True, "reason": "ready", "phase": "idle",
+                        "generation": "gen-restarted", "available": True,
+                        "owner_process": {"pid": pid, "start_ticks": ticks},
+                    }
+                if request["type"] == "send":
+                    self.assertEqual(request["owner_generation"], "gen-restarted")
+                    return {"accepted": True}
+                raise AssertionError(request)
+            adapter.exchange = fake_exchange
+            snap = adapter.snapshot()
+            self.assertEqual(snap["status"], "Connected")
+            self.assertTrue(snap["send"])
+            self.assertEqual(adapter.owner_process, {"pid": pid, "start_ticks": ticks})
+            self.assertEqual([e["text"] for e in snap["events"]], ["Alive."])
+            adapter.send("Hello after restart", snap["generation"])
+            self.assertEqual(calls[-1]["type"], "send")
+
+            # A gate reporting a wrong-UID or dead owner_process must still fail closed as moved.
+            adapter.owner_process = {"pid": pid, "start_ticks": ticks + 99}
+            with patch("parlor_room.transcript._process_start_owned", return_value=None):
+                moved = adapter.snapshot()
+            self.assertEqual(moved["status"], "Session moved. Ask the administrator to reconnect it.")
+            self.assertFalse(moved["send"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,8 +15,6 @@
   .rail { display: none; }
   .events { padding-block-end: .4rem; }
   .status-row { margin-block-start: 0; padding-block-end: .35rem; }
-  .reply-actions { gap: .15rem; margin-top: 0; }
-  .events[data-working="true"] .message.assistant[data-current-turn="true"] .reply-actions { display: none; }
   .conversation-footer { gap: .15rem; padding-bottom: env(safe-area-inset-bottom, 0px); }
   .conversation-footer:has(#message:focus) { padding-bottom: 0; }
   .conversation-footer .notice { padding-block-start: 0; }

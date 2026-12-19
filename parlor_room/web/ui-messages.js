@@ -239,25 +239,12 @@ function copyReply(button, text, target = button.closest(".message").querySelect
   navigator.clipboard.writeText(text).then(done, selectInstead);
 }
 
-function speakReply(button, text) {
-  const speaking = button.dataset.speaking === "true";
-  speechSynthesis.cancel();
-  for (const other of events.querySelectorAll(".reply-speak[data-speaking]")) delete other.dataset.speaking;
-  if (speaking) return;
-  const utterance = new SpeechSynthesisUtterance(text);
-  utterance.addEventListener("end", () => delete button.dataset.speaking);
-  button.dataset.speaking = "true";
-  speechSynthesis.speak(utterance);
-}
-
 export function initReplyActions() {
-  document.documentElement.dataset.speech = String("speechSynthesis" in window);
   events.addEventListener("click", event => {
-    const button = event.target.closest(".reply-actions button, .code-copy");
+    const button = event.target.closest(".code-copy");
     if (!button) return;
     const code = button.closest("pre")?.querySelector("code");
-    const text = code ? code.textContent : button.closest(".message").dataset.rawText;
-    if (code || button.dataset.action === "copy") copyReply(button, text, code ?? undefined);
-    else speakReply(button, text);
+    if (!code) return;
+    copyReply(button, code.textContent, code);
   });
 }

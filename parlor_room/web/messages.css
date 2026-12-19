@@ -69,40 +69,6 @@
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
 }
-.reply-actions { display: flex; gap: .4rem; margin-top: .5rem; }
-.reply-actions .icon-button { background: transparent; color: var(--muted); }
-.reply-actions .icon-button:hover { background: var(--raised); }
-.reply-copy::before, .reply-copy::after {
-  content: "";
-  inline-size: .75rem;
-  block-size: .85rem;
-  border: 1.5px solid currentColor;
-  border-radius: .18rem;
-  grid-area: 1 / 1;
-}
-.reply-copy::before { transform: translate(-.14rem, -.14rem); }
-.reply-copy::after { transform: translate(.14rem, .14rem); background: var(--panel); }
-.reply-copy[data-done]::after { background: var(--ok); }
-.reply-speak::before {
-  content: "";
-  grid-area: 1 / 1;
-  inline-size: 0;
-  block-size: 0;
-  margin-inline-start: .2rem;
-  border-block: .45rem solid transparent;
-  border-inline-start: .7rem solid currentColor;
-}
-.reply-speak[data-speaking]::before {
-  margin: 0;
-  inline-size: .7rem;
-  block-size: .7rem;
-  border: 0;
-  border-radius: .1rem;
-  background: currentColor;
-}
-.reply-actions > button > span { grid-area: 1 / 1; }
-:root[data-speech="false"] .reply-speak { display: none; }
-.events[data-working="true"] .message.assistant[data-current-turn="true"] .reply-actions { visibility: hidden; }
 .row-time {
   white-space: nowrap;
 }

@@ -75,28 +75,19 @@ def turn_prompt(row):
 
 
 class ClaudeGate(RegisteredGate):
+    default_modal_markers = ("do you want to proceed?", "allow?", "allow once?")
+
     def __init__(self, config):
         if config.get("provider") != "claude":
             raise ValueError("Register one Claude session")
         super().__init__(config)
-        profiles = self.automatic["profiles"]
-        phases = set()
-        for line, reviewed in profiles.items():
-            if (not isinstance(line, str) or not line.strip() or not isinstance(reviewed, dict)
-                    or reviewed.get("phase") not in ("idle", "busy")
-                    or not isinstance(reviewed.get("composer"), dict)):
-                raise ValueError("Each reviewed Claude profile needs a status line, a phase and a composer")
-            phases.add(reviewed["phase"])
-        if "idle" not in phases or (self.automatic["queues_while_busy"] and "busy" not in phases):
-            raise ValueError("Review an idle profile, and a busy profile before queued input")
         stop = self.automatic.get("stop")
         if stop is not None:
             prefixes = stop.get("interrupt_prefixes") if isinstance(stop, dict) else None
             if (not isinstance(prefixes, list) or not prefixes
                     or not all(isinstance(item, str) and item.startswith("[") and item.isprintable()
-                               for item in prefixes)
-                    or "busy" not in phases):
-                raise ValueError("Interrupt history needs a busy profile and reviewed record prefixes")
+                               for item in prefixes)):
+                raise ValueError("Interrupt history needs reviewed record prefixes")
             self.interrupt_prefixes = tuple(prefixes)
         else:
             self.interrupt_prefixes = ()
@@ -163,7 +154,7 @@ class ClaudeGate(RegisteredGate):
     # Requests
 
     def controls(self):
-        result = {"send": True, "queue": self.automatic["queues_while_busy"]}
+        result = {"send": True, "queue": False}
         result.update(dict.fromkeys(UNSUPPORTED, False))
         return result
 
@@ -265,7 +256,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("registration", type=Path)
     gate = ClaudeGate(read_registration(parser.parse_args().registration))
-    if not gate.owner_current():
+    if not gate.owner_current() and not gate.rediscover():
         raise SystemExit("The registered owner session moved")
     serve(gate)
 
