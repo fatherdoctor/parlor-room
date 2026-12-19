@@ -329,9 +329,8 @@ class CodexAdapter:
             sender, receivers = raw.get("senderThreadId"), raw.get("receiverThreadIds")
             if sender == self.thread_id or (sender is None and receivers is None):
                 direction = "sent"
-            elif isinstance(receivers, list) and self.thread_id in receivers:
-                if raw.get("status") == "completed":
-                    direction = "received"
+            elif isinstance(receivers, list) and self.thread_id in receivers and raw.get("status") == "completed":
+                direction = "received"
             else:
                 return
             text = transcript_detail(raw.get("prompt")) if isinstance(raw.get("prompt"), str) else ""

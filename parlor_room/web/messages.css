@@ -120,6 +120,9 @@
   cursor: pointer;
 }
 .activity summary::-webkit-details-marker { display: none; }
+@media (pointer: coarse) {
+  .activity summary { min-height: 44px; align-items: center; }
+}
 .activity summary:is(:hover, :focus-visible) .row-meta,
 .activity summary:is(:hover, :focus-visible) .activity-caret { color: var(--hover-muted); }
 .activity summary .row-meta { margin-block-end: 0; }

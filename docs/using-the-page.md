@@ -32,16 +32,17 @@ Messages from all providers show Markdown headings, lists, emphasis, code, links
 Model HTML stays plain text. Links accept HTTP and HTTPS only.
 Copy preserves the original message text.
 
-Timestamps appear above messages in the transcript column. An assistant reply shows how long the turn took
-when the provider records both the turn's start and end. A tilde marks a timestamp taken from the turn's start
-when the individual event's time is unknown.
+Timestamps appear above messages in the transcript column. A Codex reply shows how long the turn took when
+Codex records both the start and end. The last Claude reply in a turn shows its recorded duration when the
+transcript includes it. A tilde marks a time taken from the turn's start when the message's own time is unknown.
 
 Consecutive tool calls share one row. A message identified by its provider as a peer message has its own row.
 Click or tap a row to open or close it. Opening a tool group shows every included step and its recorded text,
-including output with no individual timestamp. Long tool output scrolls inside its code block.
+including output with no individual timestamp. The conversation scrolls vertically, and long lines scroll within the code block.
 
-The transcript view uses the message and output fields available from each provider. A tool call with no
-displayable output still has a label. Older history still follows the session's normal history limits.
+The transcript view uses the message and output fields available from each provider. Claude tool calls show
+their recorded inputs and text output. An image-only tool result shows an “Image not shown” label. Older
+history still follows the session's normal history limits.
 
 ## Session details
 

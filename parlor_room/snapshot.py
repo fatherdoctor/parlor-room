@@ -14,6 +14,7 @@ class Event(TypedDict):
     time_source: NotRequired[str]
     summary: NotRequired[str]
     call_id: NotRequired[str]
+    tool_result: NotRequired[bool]
     failed: NotRequired[bool]
     duration_seconds: NotRequired[float]
     direction: NotRequired[Literal["sent", "received"]]

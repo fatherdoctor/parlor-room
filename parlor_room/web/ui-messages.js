@@ -1,5 +1,5 @@
 // The conversation: the transcript, the working row under it, approval cards, and the reply and code actions.
-import { elapsedLabel, eventRows, isToolStep } from "./transcript-view.js";
+import { elapsedLabel, eventRows, hasPeerResultChanges, isToolStep } from "./transcript-view.js";
 import { renderFooter, setNotice } from "./ui-composer.js";
 import { accessRequired, active, renderSessions, sessionStatus, states } from "./ui-sessions.js";
 import { approvals, conversationHistory, element, events, request, textElement } from "./ui-dom.js";
@@ -67,7 +67,8 @@ export function renderEvents(state, resetScroll = false) {
   const previous = sameView ? displayedActivity.rows : [];
   const append = !resetScroll && previous.length > 0 && previous.length <= rows.length
     && previous.every((item, index) => sameTranscriptEvent(item, rows[index]))
-    && !(rows.length > previous.length && isToolStep(previous.at(-1)) && isToolStep(rows[previous.length]));
+    && !(rows.length > previous.length && isToolStep(previous.at(-1)) && isToolStep(rows[previous.length]))
+    && !hasPeerResultChanges(previous, rows.slice(previous.length));
   const nearBottom = conversationHistory.scrollHeight - conversationHistory.scrollTop - conversationHistory.clientHeight < 100;
   const previousScroll = conversationHistory.scrollTop;
   const activityStates = new Map();

@@ -13,6 +13,41 @@ export function isToolStep(item) {
     && /^Tool (?:step failed|failed|declined)\b/.test(item.text));
 }
 
+function isPeerSend(item) {
+  return item.kind === "peer" && item.direction === "sent";
+}
+
+function isToolResult(item) {
+  return isToolStep(item) && item.tool_result === true;
+}
+
+function peerCallId(item) {
+  return (isPeerSend(item) || isToolResult(item)) && typeof item.call_id === "string" && item.call_id
+    ? item.call_id : null;
+}
+
+export function hasPeerResultChanges(previous, added) {
+  // A repeat can invalidate an existing match, just as a late result can complete one.
+  const calls = new Set(added.map(peerCallId).filter(Boolean));
+  return calls.size > 0 && previous.some(item => calls.has(peerCallId(item)));
+}
+
+function peerResults(items) {
+  const sends = new Map(), results = new Map();
+  for (const [index, item] of items.entries()) {
+    const id = peerCallId(item);
+    if (id === null) continue;
+    const matches = isPeerSend(item) ? sends : results;
+    matches.set(id, matches.has(id) ? null : index);
+  }
+  const paired = new Map();
+  for (const [id, from] of sends) {
+    const to = results.get(id);
+    if (from !== null && Number.isInteger(to) && to > from) paired.set(items[from], items[to]);
+  }
+  return paired;
+}
+
 export const rowClock = new Intl.DateTimeFormat(undefined, {
   hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
 });
@@ -80,7 +115,8 @@ function activityRow(items, activityStates, tool) {
   const group = document.createElement("details");
   group.className = "activity";
   const savedStates = items.map(item => activityStates.get(String(item.id))).filter(open => open !== undefined);
-  group.open = savedStates.length ? savedStates.includes(true) : tool && showToolSteps;
+  const savedPeer = tool ? undefined : activityStates.get(String(first.id));
+  group.open = savedPeer ?? (savedStates.length ? savedStates.includes(true) : tool && showToolSteps);
   const summary = textElement("summary", "");
   const caret = textElement("span", "", "activity-caret");
   caret.setAttribute("aria-hidden", "true");
@@ -95,18 +131,24 @@ function activityRow(items, activityStates, tool) {
   meta.append(textElement("span", `${stamp ? " · " : ""}${label}`));
   summary.append(caret, meta);
   const body = textElement("div", "", "activity-body");
+  let failed = false;
   for (const item of items) {
+    const toolDetail = tool || isToolResult(item);
     const entry = textElement("div", "", "activity-item");
     entry.dataset.activityId = String(item.id);
-    if (tool && typeof item.summary === "string" && item.summary && item.summary !== item.text) {
+    if (toolDetail && typeof item.summary === "string" && item.summary && item.summary !== item.text) {
       entry.append(textElement("p", item.summary, "activity-title"));
     }
-    if (tool && (item.kind === "notice" || item.status === "failed" || item.failed === true)) {
+    if (toolDetail && (item.kind === "notice" || item.status === "failed" || item.failed === true)) {
       entry.classList.add("activity-failed");
-      group.classList.add("failed");
+      failed = true;
     }
-    entry.append(renderMarkdown(typeof item.text === "string" ? item.text : "", { literal: tool }));
+    entry.append(renderMarkdown(typeof item.text === "string" ? item.text : "", { literal: toolDetail }));
     body.append(entry);
+  }
+  if (failed) {
+    group.classList.add("failed");
+    meta.append(textElement("span", " · failed"));
   }
   group.append(summary, body);
   return group;
@@ -114,6 +156,11 @@ function activityRow(items, activityStates, tool) {
 
 export function eventRows(items, activityStates = new Map()) {
   const rows = [];
+  const paired = peerResults(items);
+  if (paired.size) {
+    const folded = new Set(paired.values());
+    items = items.filter(item => !folded.has(item));
+  }
   const turnStart = items.findLastIndex(item => item.role === "user" && item.kind !== "peer");
   for (let index = 0; index < items.length;) {
     const currentTurn = index > turnStart;
@@ -123,7 +170,8 @@ export function eventRows(items, activityStates = new Map()) {
       while (items[index] && isToolStep(items[index])) group.push(items[index++]);
       rows.push(activityRow(group, activityStates, true));
     } else if (first.kind === "peer") {
-      rows.push(activityRow([first], activityStates, false));
+      const result = paired.get(first);
+      rows.push(activityRow(result ? [first, result] : [first], activityStates, false));
     } else {
       rows.push(transcriptRow(first, currentTurn));
     }

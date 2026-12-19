@@ -6,8 +6,18 @@ const vm = require("node:vm");
 function node(tag, textContent = "", className = "") {
   return {
     tag, textContent, className, dataset: {}, children: [], open: false, classList: { add() {} },
+    get firstElementChild() { return this.children[0] ?? null; },
     setAttribute() {},
     append(...children) { this.children.push(...children); },
+    replaceChildren(...children) { this.children = children; },
+    querySelectorAll(selector) {
+      return this.children.flatMap(child => {
+        const match = selector === "details.activity" && child.tag === "details" && child.className === "activity"
+          || selector === "[data-activity-id]" && child.dataset?.activityId !== undefined;
+        return [...(match ? [child] : []), ...(child.querySelectorAll?.(selector) ?? [])];
+      });
+    },
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
   };
 }
 
@@ -34,10 +44,12 @@ const rows = sandbox.eventRows([...tools, message, ...tools.slice(0, 2), peer]);
 assert.equal(rows.length, 4);
 assert.equal(rows[0].open, false);
 assert.equal(rows[0].children[0].children[1].children[1].textContent, " · Ran 18 tool calls");
+assert.match(textOf(rows[0].children[0]), / · failed$/);
 assert.equal(rows[0].children[1].children.length, 18);
 assert.equal(rows[0].children[1].children[0].children[1].children[0].children[0].textContent, longOutput);
 assert.equal(rows[1].tag, "article");
 assert.equal(rows[2].children[0].children[1].children[1].textContent, " · Ran 2 tool calls");
+assert.doesNotMatch(textOf(rows[2].children[0]), /failed/);
 assert.equal(rows[3].open, false);
 assert.equal(rows[3].children[0].children[1].children[0].textContent, "Received a message from another session");
 assert.equal(textOf(sandbox.eventRows([{ ...peer, direction: "sent" }])[0].children[0]),
@@ -48,6 +60,46 @@ const pair = tools.slice(0, 2).map(item => ({ ...item, call_id: "same-call" }));
 const disclosure = sandbox.eventRows(pair)[0];
 assert.equal(disclosure.children[0].children[1].children[1].textContent, " · Ran 1 tool call");
 assert.equal(disclosure.children[1].children.length, 2);
+const sent = { ...peer, id: "sent", direction: "sent", call_id: "peer-call" };
+const result = {
+  id: "result", kind: "tool", role: "system", tool_result: true, call_id: sent.call_id,
+  text: "Result with **literal** markup.\nFinal line.", summary: "Tool failed", failed: true,
+};
+const unrelated = { ...result, id: "unrelated", call_id: "unrelated-call", failed: false };
+const sentRows = sandbox.eventRows([sent, message, unrelated, result], new Map([["sent", true]]));
+assert.equal(sentRows.length, 3);
+assert.equal(sentRows[0].open, true);
+assert.equal(textOf(sentRows[0].children[0]), "Sent a message to another session · failed");
+assert.equal(sentRows[0].children[1].children[1].dataset.activityId, "result");
+assert.match(textOf(sentRows[0].children[1].children[1]), /Result with \*\*literal\*\* markup\.\nFinal line\./);
+assert.equal(sentRows[2].children[1].children[0].dataset.activityId, "unrelated");
+assert.equal(sandbox.eventRows([sent, result], new Map([["sent", false], ["result", true]]))[0].open, false);
+assert.equal(sandbox.eventRows([peer, result]).length, 2);
+assert.equal(sandbox.eventRows([sent, { ...result, tool_result: false }]).length, 2);
+assert.equal(sandbox.eventRows([result, sent]).length, 2);
+assert.equal(sandbox.eventRows([sent, result, { ...result, id: "duplicate" }])[1].children[1].children.length, 2);
+assert.equal(sandbox.hasPeerResultChanges([sent, message], [result]), true);
+assert.equal(sandbox.hasPeerResultChanges([sent, result], [{ ...result, id: "duplicate" }]), true);
+assert.equal(sandbox.hasPeerResultChanges([sent, message], [unrelated]), false);
+if (!process.env.BASELINE_APP) {
+  const { declarations } = require("./web_source.js");
+  sandbox.events = node("section");
+  sandbox.conversationHistory = { scrollHeight: 100, scrollTop: 0, clientHeight: 100 };
+  vm.runInContext("let displayedActivity = null;", sandbox);
+  vm.runInContext(declarations(["renderEvents", "sameTranscriptEvent"]), sandbox);
+  const state = { generation: "fixture", events: [sent, message] };
+  sandbox.renderEvents(state);
+  sandbox.events.firstElementChild.open = true;
+  state.events = [sent, message, result, unrelated];
+  sandbox.renderEvents(state);
+  assert.equal(sandbox.events.children.length, 3);
+  assert.equal(sandbox.events.firstElementChild.open, true);
+  assert.match(textOf(sandbox.events.firstElementChild), /Final line\./);
+  const oldPeer = sandbox.events.firstElementChild;
+  state.events.push({ ...message, id: "next" });
+  sandbox.renderEvents(state);
+  assert.equal(sandbox.events.firstElementChild, oldPeer, "ordinary appends keep existing disclosures");
+}
 for (const item of [{ ...tools[0], summary: "Command" }, { ...tools[0], timestamp: null },
   { ...tools[0], time_source: "turn_start" }]) {
   assert.equal(sandbox.eventRows([item])[0].children[1].children.length, 1);

@@ -153,6 +153,8 @@ class CodexAdapterTests(unittest.TestCase):
             {"id": "peer", "type": "collabAgentToolCall", "tool": "sendInput", "prompt": peer_message},
             {"id": "incoming", "type": "collabAgentToolCall", "tool": "sendInput", "prompt": peer_message,
              "senderThreadId": "peer-thread", "receiverThreadIds": [THREAD], "status": "completed"},
+            {"id": "pending", "type": "collabAgentToolCall", "tool": "sendInput", "prompt": "Pending",
+             "senderThreadId": "peer-thread", "receiverThreadIds": [THREAD], "status": "inProgress"},
             {"id": "unrelated", "type": "collabAgentToolCall", "tool": "sendInput", "prompt": "Other session",
              "senderThreadId": "peer-thread", "receiverThreadIds": ["other-thread"], "status": "completed"},
             {"id": "wait", "type": "collabAgentToolCall", "tool": "wait", "prompt": "hidden"},
@@ -166,6 +168,7 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertEqual(rows["peer"]["direction"], "sent")
         self.assertEqual(rows["incoming"]["direction"], "received")
         self.assertEqual(rows["incoming"]["text"], peer_message)
+        self.assertNotIn("pending", rows)
         self.assertNotIn("unrelated", rows)
         self.assertEqual(rows["user"]["kind"], "message")
         self.assertNotIn("direction", rows["user"])

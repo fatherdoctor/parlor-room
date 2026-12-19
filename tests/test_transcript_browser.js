@@ -102,6 +102,34 @@ test("phone touches open and close a peer row with its full text", async () => {
   }
 });
 
+test("a late sent peer result joins its open row and keeps focus", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const page = await openTranscript(browser, { viewport: { width: 1280, height: 800 } });
+    const sent = { id: "sent", role: "system", kind: "peer", direction: "sent", call_id: "peer-call",
+      text: "Sent message.", timestamp };
+    const result = { id: "late-result", role: "system", kind: "tool", tool_result: true, call_id: "peer-call",
+      text: `Result: ${inertTag}\nFinal result line.`, summary: "Send failed", failed: true };
+    const other = { ...result, id: "other", call_id: "other-call", text: "Unmatched result." };
+    await emit(page, [sent, items.at(-1)]);
+    const peer = page.locator("details.activity").first();
+    const summary = peer.locator("summary");
+    await summary.click();
+    await summary.focus();
+    await emit(page, [sent, items.at(-1), result, other]);
+    await peer.getByText("Final result line.", { exact: false }).waitFor();
+    assert.match(await summary.textContent(), /Sent a message to another session · failed/);
+    assert.equal(await summary.evaluate(node => node === document.activeElement), true);
+    assert.equal(await peer.locator("script").count(), 0);
+    const tool = page.locator("details.activity").nth(1);
+    assert.match(await tool.locator("summary").textContent(), /Ran 1 tool call/);
+    await tool.locator("summary").click();
+    assert.equal(await tool.getByText("Unmatched result.", { exact: true }).isVisible(), true);
+  } finally {
+    await browser.close();
+  }
+});
+
 test("a long transcript preserves the open tool row when another message arrives", async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
