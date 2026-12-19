@@ -92,7 +92,8 @@ class CodexBridgeAdapter:
         self.path = str(path)
         self.owner_uid = owner_uid
 
-    def exchange(self, request, limit):
+    def round_trip(self, request, limit):
+        """Send one request and return at most `limit` bytes of the reply line."""
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
             channel.settimeout(10)
             channel.connect(self.path)
@@ -100,7 +101,10 @@ class CodexBridgeAdapter:
                 raise RuntimeError("The Codex snapshot socket belongs to a different user")
             channel.sendall(request)
             with channel.makefile("rb") as stream:
-                raw = stream.readline(limit + 1)
+                return stream.readline(limit)
+
+    def exchange(self, request, limit):
+        raw = self.round_trip(request, limit + 1)
         if len(raw) > limit or not raw.endswith(b"\n"):
             raise RuntimeError("The Codex connection did not confirm its response")
         try:

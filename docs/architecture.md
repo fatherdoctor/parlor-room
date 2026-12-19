@@ -134,6 +134,16 @@ Adding Windows support keeps the Linux code paths unchanged and stays strictly o
     time, user SID) and prompt readiness through the Win32 console interface (`ReadConsoleOutputCharacterW` /
     `WriteConsoleInputW` or equivalent host console gate, failing closed on attached modal prompts), and submits at
     most one line under an exclusive lock. Interactive terminal approvals stay in the terminal.
+- **Windows Codex read link (`windows_codex.py`):**
+  - Reads one registered conversation from a Codex app-server that already runs. The bridge opens the server's local
+    Unix socket through Winsock, because Python has no address type for it on Windows, and serves the conversation over
+    `windows_pipe.py`. It reuses the protocol of `codex_adapter.py` and the answers of `codex_read_bridge.py`.
+  - One deadline covers every wait of a request for Codex or the room: connecting, each answer, each retry and the
+    reply. A Codex that stalls cannot hold the bridge, and the room hears that it is unavailable. Opening and checking
+    the socket's folder has no time limit. So that path must be on a fixed local disk and hold no link, and the bridge
+    checks this before it opens anything there.
+  - Only reads: the transport refuses every app-server call outside a fixed list, and no setting adds one. Sends, queue
+    controls and approvals need a design change and a proof of the calling program first.
 
 **Proving caller identity on Windows (equivalent to `SO_PEERCRED`):**
 Linux proves local peer identity by asking the kernel via `getsockopt(SOL_SOCKET, SO_PEERCRED)` rather than trusting
@@ -553,9 +563,10 @@ Each step works in the files of its module (sections 3, 4 and 5) and carries tha
 - **v0.1 leftovers**, on the v0.1 files. Compact messages and the menu and device controls share no file, so they run
   in parallel. One that is not merged when v0.1 is cut moves behind its conversion (C3 and C4, or C5 and C7) and
   takes the new file names.
-- **v0.1 Windows host & adapters (`W1`–`W3`):** isolated single-concern build steps (`W1` Windows named-pipe transport,
+- **v0.1 Windows host & adapters (`W1`–`W4`):** isolated single-concern build steps (`W1` Windows named-pipe transport,
   file locks, and reparse-safe checks alongside `local_socket.py`; `W2` Antigravity transcript reader + `antigravity_adapter.py`;
-  `W3` Windows Claude Code CLI input gate `windows_claude_gate.py`). Once these land cleanly in v0.1, coordinate
+  `W3` Windows Claude Code CLI input gate `windows_claude_gate.py`; `W4` Windows Codex read link `windows_codex.py`,
+  after `W1`). Once these land cleanly in v0.1, coordinate
   module-by-module on the v0.2 Shared Room build steps below so work is never duplicated.
 - **Server:** A1, then the room chain R1, R2, then R3, R5 and R7 in parallel. The action history, the permission
   prompts and the server part of "send while busy" run after A1, in parallel with the room.

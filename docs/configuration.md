@@ -25,6 +25,9 @@ Live registrations, made by an agent's owner while the room runs, are in [Linkin
 
 Codex connections verify the local socket peer UID. Set `owner_uid` in the session configuration when the app-server runs under a different user. Without `owner_uid`, the peer must run as the console user.
 
+On Windows, set `read_pipe` to the name of the read-only bridge's pipe instead. Such a session takes no `send` or
+`approvals`; see [Linking agents](linking-agents.md).
+
 Claude and Gemini sessions take input through an owner-side gate; its settings (`input_socket`, `input_uid`) are in
 [Security model](security-model.md).
 

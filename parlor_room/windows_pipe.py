@@ -193,11 +193,14 @@ def security_text(descriptor):
 
 
 @contextlib.contextmanager
-def private_descriptor(sid):
-    """Owned by one account, and closed to every other one. P stops inherited entries."""
+def private_descriptor(sid, inherit=""):
+    """Owned by one account, and closed to every other one. P stops inherited entries.
+
+    `inherit` holds the flags that pass the entry on to what a folder contains.
+    """
     descriptor = ctypes.c_void_p()
     check(ADVAPI.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        f"O:{sid}D:P(A;;FA;;;{sid})", SDDL_REVISION, ctypes.byref(descriptor), None))
+        f"O:{sid}D:P(A;{inherit};FA;;;{sid})", SDDL_REVISION, ctypes.byref(descriptor), None))
     try:
         yield descriptor
     finally:
@@ -206,9 +209,14 @@ def private_descriptor(sid):
 
 def pipe_security(pipe):
     """The owner and the access list of the pipe behind a handle, at either end."""
+    return object_security(pipe, SE_KERNEL_OBJECT)
+
+
+def object_security(handle, kind):
+    """The owner and the access list of the object behind a handle."""
     descriptor = ctypes.c_void_p()
     # This call returns its error code instead of setting the last error.
-    code = ADVAPI.GetSecurityInfo(pipe, SE_KERNEL_OBJECT, OWNER_AND_DACL, None, None, None, None,
+    code = ADVAPI.GetSecurityInfo(handle, kind, OWNER_AND_DACL, None, None, None, None,
                                   ctypes.byref(descriptor))
     if code:
         raise failure(code)

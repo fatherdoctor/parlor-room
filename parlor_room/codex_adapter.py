@@ -262,9 +262,12 @@ class CodexAdapter:
         with self._lock:
             self._disconnect()
 
+    def _open(self):
+        return UnixWebSocket(self.socket_path, owner_uid=self.owner_uid)
+
     def _connect(self):
         if self._ws is None:
-            self._ws = UnixWebSocket(self.socket_path, owner_uid=self.owner_uid)
+            self._ws = self._open()
             self._generation = secrets.token_hex(16)
             self._call("initialize", {
                 "clientInfo": {"name": "parlor-room", "title": "Parlor Room", "version": "0.1.0"},

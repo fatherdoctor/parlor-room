@@ -38,6 +38,16 @@ Set `read_socket` and `owner_uid` in the corresponding console session. The endp
 
 During an active Codex turn, **Send now** adds your draft to that turn. If the turn ends before delivery, the draft stays in the composer.
 
+### On Windows (read-only)
+
+Run `python -m parlor_room.windows_codex OWNER_CONFIG` under the account that runs Codex, without administrator rights. The owner config holds exactly these three values:
+
+- `app_socket`: the app-server's Unix socket. A Codex that uses its background server has it at `app-server-control\app-server-control.sock` in the Codex home folder. Give its real path on a fixed disk of this computer. The bridge refuses network and `subst` drives, and any path with a link or junction in it.
+- `thread`: the ID of the registered conversation.
+- `read_pipe`: a pipe name for the room, such as `\\.\pipe\parlor-room-codex`. Double each backslash in JSON.
+
+Set the same `read_pipe` in the console session. The room must run under the same account. The bridge never starts Codex and never loads a conversation: one that no server has loaded shows as unavailable. It cannot send, change the queue or answer an approval, and it refuses a config that names anything else. A Codex that runs with `--no-daemon` has no socket, so it cannot be linked. Do not pause the bridge's console window, for example by selecting text in it: a refused caller is logged there, and the bridge waits until that line is written.
+
 ## Registered terminal owner
 
 Run `python3 -m parlor_room.terminal_owner /path/to/registration.json` as the session owner after the owner reviews the exact prompt profiles. The owner registers one pane, one provider process, one transcript, and one console UID. Use a regular registration file with mode `0600`. Keep the Unix endpoint in an owner-controlled folder that the console group can traverse. The console uses the existing `input_socket` and `input_uid` settings.
