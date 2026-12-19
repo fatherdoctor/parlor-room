@@ -37,7 +37,6 @@
     35% { opacity: 1; }
   }
 }
-.mobile-menu { display: none; }
 .history { overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 
 .events, .conversation-footer {

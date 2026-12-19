@@ -13,7 +13,6 @@
 @media (max-width: 44rem) {
   .workspace { grid-template-columns: minmax(0, 1fr); }
   .rail { display: none; }
-  .mobile-menu { display: inline-grid; }
   .events { padding-block-end: .4rem; }
   .status-row { margin-block-start: 0; padding-block-end: .35rem; }
   .reply-actions { gap: .15rem; margin-top: 0; }
@@ -27,6 +26,11 @@
     max-width: none;
     height: 100dvh;
     max-height: none;
+    padding: 0;
+  }
+  .drawer-panel {
+    height: 100%;
+    overflow: auto;
     padding: .75rem;
   }
   .drawer-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: .8rem; }
@@ -59,6 +63,7 @@
    chips show under it. The transcript, the status row and the footer share one 50rem column; the history keeps
    its scrollbar gutter on both edges, so a classic scrollbar no longer pushes the transcript off that column. */
 @media (min-width: 44.0625rem) {
+  .workspace:has(> .rail[hidden]) { grid-template-columns: minmax(0, 1fr); }
   .rail { padding-block-start: 0; }
   .history { scrollbar-gutter: stable both-edges; }
   .wordmark { min-height: var(--bar-height); padding-block: 0; margin-block-end: .5rem; }
