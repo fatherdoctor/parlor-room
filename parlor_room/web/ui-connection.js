@@ -39,6 +39,8 @@ function resumeConnection() {
 }
 
 export function connectSession() {
+  // A session list can finish loading after the tab has gone into the background.
+  if (document.hidden) return suspendConnection();
   source?.close();
   const { id } = active;
   const state = states.get(id);
@@ -65,7 +67,7 @@ export function connectSession() {
       renderSessions();
       renderFooter();
       heartbeatTimer = setTimeout(silent, STALL_MS);
-    } else if (state.connection === "stalled" || state.connection === "connecting") {
+    } else if (["stalled", "connecting", "disconnected"].includes(state.connection)) {
       console.info(`Parlor Room: no updates for ${id}; opening a new event stream`);
       connectSession();
     }
@@ -73,7 +75,7 @@ export function connectSession() {
   heard();
   async function disconnect() {
     if (source !== stream) return;
-    clearTimeout(heartbeatTimer);
+    // Keep the watchdog armed. The browser's automatic retry can also go silent.
     state.connection = "disconnected";
     state.pending = [];
     renderSessions();

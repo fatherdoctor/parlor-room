@@ -5,8 +5,8 @@ const { once } = require("node:events");
 const { createInterface } = require("node:readline");
 const { chromium, devices } = require("playwright");
 
-test("phone loads a real session and reconnects with its cookie", async t => {
-  const server = spawn("python3", ["-B", "tests/phone_server.py"], {
+async function withPhone(t, args, run) {
+  const server = spawn("python3", ["-B", "tests/phone_server.py", ...args], {
     env: { ...process.env, PYTHONPATH: "." }, stdio: ["pipe", "pipe", "inherit"]
   });
   const exited = once(server, "exit");
@@ -21,6 +21,14 @@ test("phone loads a real session and reconnects with its cookie", async t => {
   try {
     // Only the isolated loopback fixture uses a self-signed certificate.
     const page = await browser.newPage({ ...devices["Pixel 5"], ignoreHTTPSErrors: true });
+    await run(page, link);
+  } finally {
+    await browser.close();
+  }
+}
+
+test("phone loads a real session and reconnects with its cookie", async t => {
+  await withPhone(t, [], async (page, link) => {
     const errors = [];
     page.on("pageerror", error => errors.push(error.name));
     for (const first of [true, false]) {
@@ -44,7 +52,19 @@ test("phone loads a real session and reconnects with its cookie", async t => {
       }
       assert.deepEqual(errors, []);
     }
-  } finally {
-    await browser.close();
-  }
+  });
+});
+
+test("a silent retry after a stream error recovers without a reload", async t => {
+  await withPhone(t, ["--interrupt"], async (page, link) => {
+    let streams = 0;
+    page.on("request", req => {
+      if (new URL(req.url()).pathname === "/api/events") streams++;
+    });
+    await page.goto(link, { waitUntil: "domcontentloaded" }).catch(() => {
+      throw new Error("Could not open the fixture page");
+    });
+    await page.locator("#events").getByText("Fixture message").waitFor({ timeout: 15000 });
+    assert.equal(streams, 3);
+  });
 });
