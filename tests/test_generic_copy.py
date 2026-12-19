@@ -6,6 +6,7 @@ that cannot have the list (a fresh clone in a sandbox) sets PARLOR_NO_TERMS=1 an
 that variable and supplies the list.
 """
 
+import hashlib
 import os
 import re
 import subprocess
@@ -16,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TERMS = Path("guard") / "terms.txt"
-# The private lists name the terms by design; everything else is scanned.
+# The private lists name the terms by design.
 PRIVATE_LISTS = {TERMS.as_posix(), "guard/names.txt"}
 MISSING = ("No deployment vocabulary list at guard/terms.txt. Ask the maintainer for the list and put it there "
            "(it is git-ignored), or set PARLOR_NO_TERMS=1 to skip this scan on purpose and say so in the pull request.")
@@ -61,12 +62,32 @@ def scanned_files(root):
         yield name, path
 
 
+def copied_pins(root):
+    """Read path and blob pairs from the File column of unchanged copies."""
+    origins = root / "ORIGINS.md"
+    if origins.is_symlink() or not origins.is_file():
+        return {}
+    pins = {}
+    for line in origins.read_text(encoding="utf-8").splitlines():
+        columns = line.split("|")
+        if line.startswith("|") and len(columns) >= 4 and columns[2].strip().startswith("copied unchanged"):
+            pins.update(re.findall(r"`([^`]+)` blob `([0-9a-f]{12,40})`", columns[1]))
+    return pins
+
+
 def find_terms(root, terms):
+    pins = copied_pins(root)
     pattern = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, terms)) + r")(?!\w)", re.IGNORECASE)
     matches = []
     for name, path in scanned_files(root):
+        data = path.read_bytes()
+        if name in pins:
+            # Hash the bytes being scanned, since the index can still hold the original copy.
+            header = f"blob {len(data)}\0".encode("ascii")
+            if hashlib.sha1(header + data, usedforsecurity=False).hexdigest().startswith(pins[name]):
+                continue
         try:
-            contents = path.read_text(encoding="utf-8")
+            contents = data.decode("utf-8")
         except UnicodeDecodeError:
             continue
         for number, line in enumerate(contents.splitlines(), 1):
@@ -136,6 +157,24 @@ class VocabularyScanTests(unittest.TestCase):
         self.write("local/notes.txt", "quillfeather\n")
         self.write("new.txt", "quillfeather\n")
         self.assertEqual(find_terms(self.root, ["quillfeather"]), ["new.txt:1"])
+
+    def test_only_the_pinned_path_with_unchanged_bytes_is_exempt(self):
+        data = b"plain line\nquillfeather\n"
+        blob = subprocess.check_output(["git", "hash-object", "--stdin"], input=data).decode().strip()
+        name = "guard/names.example.txt"
+        self.write("ORIGINS.md", f"| `{name}` blob `{blob[:12]}` | copied unchanged from a fixture | MIT |\n")
+        path = self.root / name
+        path.parent.mkdir()
+        path.write_bytes(data)
+        self.assertEqual(find_terms(self.root, ["quillfeather"]), [])
+
+        other = self.root / "other/names.example.txt"
+        other.parent.mkdir()
+        other.write_bytes(data)
+        self.assertEqual(find_terms(self.root, ["quillfeather"]), ["other/names.example.txt:2"])
+
+        path.write_bytes(data.replace(b"\n", b"\r\n"))
+        self.assertEqual(find_terms(self.root, ["quillfeather"]), [f"{name}:2", "other/names.example.txt:2"])
 
 
 if __name__ == "__main__":
