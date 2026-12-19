@@ -195,7 +195,7 @@ def open_socket(path, deadline):
         address = unix_address(str(folder / path.name))
         with open_unfollowed(str(folder / path.name), FILE_READ_ATTRIBUTES) as entry:
             if link_tag(entry) != IO_REPARSE_TAG_AF_UNIX:
-                raise ValueError("The path of the Codex socket does not lead to a socket")
+                raise ValueError("The path of the Codex socket does not point to a socket")
         channel = DeadlineSocket(AF_UNIX, socket.SOCK_STREAM)
         try:
             channel.deadline = deadline

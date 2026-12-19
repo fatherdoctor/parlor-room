@@ -523,7 +523,7 @@ class WindowsLinkTests(unittest.TestCase):
     def test_a_file_that_is_not_a_socket_is_refused(self):
         self.path.write_text("sample")
         with (patch.object(windows_codex.WINSOCK, "connect") as connect,
-              self.assertRaisesRegex(ValueError, "does not lead to a socket")):
+              self.assertRaisesRegex(ValueError, "does not point to a socket")):
             windows_codex.open_socket(self.path, math.inf)
         connect.assert_not_called()
 
