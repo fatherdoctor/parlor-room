@@ -293,6 +293,31 @@ async function testSentCopies() {
   assert.equal(state.sentMessages.length, 0);
   assert.equal(events.children.filter(row => row.sent).length, 0);
 
+  // A row can leave the live window while the request is still in flight.
+  message.value = state.draft = "Early";
+  state.draftGeneration = "gen-1";
+  const early = env.sendMessage();
+  const live = { id: "early", role: "user", text: "Early" };
+  state.events.push(live);
+  env.reconcileSentMessages(state);
+  state.older = [state.events.pop()];
+  requests.shift().resolve();
+  await early;
+  assert.equal(state.sentMessages.length, 0, "the early live row still counts after it moves to history");
+
+  message.value = state.draft = "Later  reply ";
+  state.draftGeneration = "gen-1";
+  const later = env.sendMessage();
+  state.older.push({ id: "paged", role: "user", text: "Later  reply " });
+  requests.shift().resolve();
+  await later;
+  assert.equal(state.sentMessages.length, 1, "paged history is not a receipt");
+  state.events.push({ id: "later", role: "user", text: "Later reply" });
+  assert.equal(env.reconcileSentMessages(state), true, "a refresh can match normalized spacing");
+  assert.equal(state.sentMessages.length, 0);
+  assert.equal(state.events.at(-1).text, "Later reply");
+  assert.equal(env.reconcileSentMessages(state), false);
+
   // 7. Failure retains the draft, sets the error feedback, and adds no sent copy.
   message.value = state.draft = "Will fail";
   state.draftGeneration = "gen-1";
