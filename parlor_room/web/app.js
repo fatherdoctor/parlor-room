@@ -4,7 +4,6 @@ import { initComposer, setNotice } from "./ui-composer.js";
 import { initConnection } from "./ui-connection.js";
 import { request } from "./ui-dom.js";
 import { initReplyActions, setSessionStatus } from "./ui-messages.js";
-import { initQueue } from "./ui-queue.js";
 import { accessRequired, initMenu, initSessionDrawer, loadSessions } from "./ui-sessions.js";
 import { fitVisibleViewport, initDisplay } from "./ui-settings.js";
 
@@ -32,7 +31,6 @@ initMenu();
 initReplyActions();
 fitVisibleViewport();
 initConnection();
-initQueue();
 initSessionDrawer();
 initComposer();
 void start();

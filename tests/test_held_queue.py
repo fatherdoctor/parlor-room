@@ -1,4 +1,4 @@
-"""The Parlor-side queue: hold while busy, edit, remove, reload, two sessions, failed delivery."""
+"""Immediate delivery and read-only snapshots."""
 
 import http.client
 import json
@@ -7,22 +7,16 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from parlor_room import server
 from parlor_room.access import Access
-from parlor_room.held_queue import MAX_HELD
-from parlor_room.messages import MessageError
 from parlor_room.server import Server, Session, Settings
 from parlor_room.transcript import TranscriptAdapter
 
 
 class FakeTerminal:
-    """A synthetic terminal session: no native queue, input only while idle."""
-
     multiline = False
-    queued_input = False
     supports_approvals = False
 
     def __init__(self, generation="a" * 32):
@@ -32,21 +26,17 @@ class FakeTerminal:
         self.refuse = False
 
     def snapshot(self):
-        return {"events": [], "pending": [], "status": "Connected", "send": self.phase == "idle",
+        return {"events": [], "pending": [], "status": "Connected", "send": True,
                 "generation": self.generation, "delivery": None, "phase": self.phase}
 
     def send(self, message, generation):
-        if self.refuse or self.phase != "idle" or generation != self.generation:
+        if self.refuse or generation != self.generation:
             raise ValueError("The operator input gate did not accept the message")
         self.sent.append(message)
         self.phase = "busy"
 
     def control(self, action, token, generation, message=None):
         raise ValueError("Use the terminal controls")
-
-
-class FakeCodex(FakeTerminal):
-    queued_input = True
 
 
 def session_for(adapter, session_id="demo"):
@@ -59,194 +49,46 @@ def view(session):
     return json.loads(session.snapshot())
 
 
-class HeldQueueTests(unittest.TestCase):
-    def setUp(self):
-        self.adapter = FakeTerminal()
-        self.session = session_for(self.adapter)
-        self.generation = self.adapter.generation
-
-    def hold(self, text):
-        self.session.refreshed = 0
-        self.session.send(text, self.generation)
-
-    def test_busy_then_idle_delivers_the_oldest_once(self):
-        self.adapter.phase = "busy"
-        self.hold("First")
-        self.hold("Second")
-        busy = view(self.session)
-        self.assertEqual(self.adapter.sent, [])
-        self.assertTrue(busy["hold"])
-        self.assertEqual(busy["status"], "Working")
-        self.assertTrue(busy["controls"]["active"])
-        self.assertEqual(busy["controls"]["queued"], ["First", "Second"])
-        self.adapter.phase = "idle"
-        after = view(self.session)
-        self.assertEqual(self.adapter.sent, ["First"])
-        self.assertEqual(after["controls"]["queued"], ["Second"])
-        for _ in range(3):
-            view(self.session)
-        self.assertEqual(self.adapter.sent, ["First"], "never twice, never mid-turn")
-        self.adapter.phase = "idle"
-        done = view(self.session)
-        self.assertEqual(self.adapter.sent, ["First", "Second"])
-        self.assertEqual(done["controls"]["queued"], [])
-
-    def test_idle_session_with_an_empty_queue_sends_at_once(self):
-        self.hold("Now")
-        self.assertEqual(self.adapter.sent, ["Now"])
-
-    def test_send_checks_busy_state_after_a_recent_snapshot(self):
-        self.session.snapshot()
-        self.adapter.phase = "busy"
-        self.session.send("Wait", self.generation)
-        self.assertEqual(self.adapter.sent, [])
-        self.assertEqual(len(self.session.held.items), 1)
-
-    def test_delivery_poller_survives_session_and_registry_errors(self):
-        healthy = Mock(held=SimpleNamespace(items=["held"]))
-        broken = Mock(held=SimpleNamespace(items=["held"]))
-        broken.snapshot.side_effect = RuntimeError("private fixture data")
-
-        class StopPoll(BaseException):
-            pass
-
-        class IntermittentSettings:
-            reads = 0
-
-            @property
-            def sessions(self):
-                self.reads += 1
-                if self.reads == 1:
-                    raise RuntimeError("private registry data")
-                return {"broken": broken, "healthy": healthy}
-
-        records = []
-        with patch.object(server.time, "sleep", side_effect=[None, None, StopPoll]), \
-                patch.object(server, "audit", side_effect=lambda *args: records.append(args)):
-            with self.assertRaises(StopPoll):
-                server.deliver_held(IntermittentSettings())
-        self.assertEqual(healthy.snapshot.call_count, 2)
-        self.assertEqual(records, [("deliver_held", "failed")] * 3)
-
-    def test_a_ready_but_busy_gate_never_takes_a_held_message(self):
-        self.adapter.phase = "busy"
-        self.hold("Wait")
-        snapshot = self.adapter.snapshot
-
-        def native_queue_open():
-            return {**snapshot(), "send": True}
-
-        self.adapter.snapshot = native_queue_open
-        view(self.session)
-        self.assertEqual(self.adapter.sent, [])
-
-    def test_edit_changes_the_text_that_is_delivered(self):
-        self.adapter.phase = "busy"
-        self.hold("Draft one")
-        token = view(self.session)["controls"]["entries"][0]["token"]
-        self.session.control("edit", token, self.generation, "Draft two")
-        self.assertEqual(view(self.session)["controls"]["entries"][0]["text"], "Draft two")
-        with self.assertRaises(MessageError):
-            self.session.control("edit", token, self.generation, "Line\nbreak")
-        self.adapter.phase = "idle"
-        view(self.session)
-        self.assertEqual(self.adapter.sent, ["Draft two"])
-
-    def test_remove_takes_the_message_out_before_delivery(self):
-        self.adapter.phase = "busy"
-        self.hold("Never")
-        self.hold("Kept")
-        token = view(self.session)["controls"]["entries"][0]["token"]
-        self.session.control("delete", token, self.generation)
+class ImmediateSendTests(unittest.TestCase):
+    def test_snapshots_never_replay_input(self):
+        adapter = FakeTerminal()
+        session = session_for(adapter)
+        for text in ("idle", "busy"):
+            session.send(text, adapter.generation)
+            self.assertEqual(adapter.sent[-1], text)
         with self.assertRaises(ValueError):
-            self.session.control("delete", token, self.generation)
-        self.adapter.phase = "idle"
-        view(self.session)
-        self.assertEqual(self.adapter.sent, ["Kept"])
-
-    def test_a_send_that_fails_at_delivery_stays_and_is_not_retried(self):
-        self.adapter.phase = "busy"
-        self.hold("Refused")
-        self.hold("Behind it")
-        self.adapter.phase = "idle"
-        self.adapter.refuse = True
-        attempts = []
-        original = self.adapter.send
-
-        def counted(message, generation):
-            attempts.append(message)
-            return original(message, generation)
-
-        self.adapter.send = counted
-        failed = view(self.session)
-        for _ in range(3):
-            failed = view(self.session)
-        self.assertEqual(attempts, ["Refused"], "one attempt, no automatic retry")
-        self.assertEqual(failed["controls"]["queued"][0], "Not delivered (the session refused it): Refused")
-        self.assertEqual(failed["controls"]["entries"][0]["text"], "Refused")
-        self.assertIn("not delivered", failed["status"])
-        self.adapter.refuse = False
-        self.hold("Third")
-        self.assertEqual(self.adapter.sent, [], "later messages wait behind the failed one")
-        token = failed["controls"]["entries"][0]["token"]
-        self.session.control("edit", token, self.generation, "Refused, again")
-        view(self.session)
-        self.assertEqual(self.adapter.sent, ["Refused, again"])
-
-    def test_a_changed_conversation_is_never_sent_the_old_message(self):
-        self.adapter.phase = "busy"
-        self.hold("For the old one")
-        self.adapter.generation = "b" * 32
-        self.adapter.phase = "idle"
-        result = view(self.session)
-        self.assertEqual(self.adapter.sent, [])
-        self.assertTrue(result["controls"]["queued"][0].startswith("Not delivered (the conversation changed)"))
+            session.send("stale", "b" * 32)
+        adapter.refuse = True
         with self.assertRaises(ValueError):
-            self.session.send("Stale draft", self.generation)
+            session.send("refused", adapter.generation)
+        adapter.phase = "idle"
+        adapter.refuse = False
+        for _ in range(2):
+            self.assertNotIn("hold", view(session))
+        self.assertEqual(adapter.sent, ["idle", "busy"])
 
-    def test_two_sessions_keep_separate_queues(self):
-        other_adapter = FakeTerminal()
-        other = session_for(other_adapter, "other")
-        self.adapter.phase = other_adapter.phase = "busy"
-        self.hold("To demo")
-        other.send("To other", other_adapter.generation)
-        self.adapter.phase = "idle"
-        view(self.session)
-        view(other)
-        self.assertEqual(self.adapter.sent, ["To demo"])
-        self.assertEqual(other_adapter.sent, [])
-        self.assertEqual(view(other)["controls"]["queued"], ["To other"])
-        token = view(other)["controls"]["entries"][0]["token"]
-        with self.assertRaises(ValueError):
-            self.session.control("delete", token, self.generation)
+    def test_native_queue_text_never_reaches_the_page(self):
+        adapter = FakeTerminal()
+        session = session_for(adapter)
+        snapshot = adapter.snapshot()
+        snapshot["controls"] = {"active": True, "stop": "token", "queued": ["old"], "entries": [{"text": "old"}]}
+        with patch.object(adapter, "snapshot", return_value=snapshot):
+            self.assertEqual(view(session)["controls"], {"active": True, "stop": "token"})
+        self.assertNotIn("queuedInput", session.description())
+        self.assertEqual(adapter.sent, [])
 
-    def test_the_queue_is_bounded(self):
-        self.adapter.phase = "busy"
-        for index in range(MAX_HELD):
-            self.hold(f"Message {index}")
-        with self.assertRaises(MessageError):
-            self.hold("One too many")
-
-    def test_a_native_queue_bypasses_parlor(self):
-        adapter = FakeCodex()
-        session = session_for(adapter, "codex")
-        self.assertIsNone(session.held)
-        adapter.phase = "busy"
-        with self.assertRaises(ValueError):
-            session.send("Goes to the provider", adapter.generation)
-        self.assertNotIn("hold", view(session))
-
-    def test_read_only_sessions_hold_nothing(self):
-        self.session.send_enabled = False
-        self.adapter.phase = "busy"
-        self.assertNotIn("hold", view(self.session))
-        with self.assertRaises(ValueError):
-            self.session.send("No", self.generation)
+    def test_only_stop_reaches_the_adapter(self):
+        adapter = FakeTerminal()
+        session = session_for(adapter)
+        with patch.object(adapter, "control") as control:
+            for action in ("edit", "run", "delete", "steer"):
+                with self.assertRaises(ValueError):
+                    session.control(action, "token", adapter.generation)
+            session.control("stop", "token", adapter.generation)
+            control.assert_called_once_with("stop", "token", adapter.generation)
 
 
-class HeldQueueReloadTests(unittest.TestCase):
-    """A reload reads the queue again from the room, so the held message is still there."""
-
+class ReloadTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -279,7 +121,7 @@ class HeldQueueReloadTests(unittest.TestCase):
             pass
         return json.loads(response.readline().removeprefix(b"data: "))
 
-    def test_held_message_survives_a_page_reload(self):
+    def test_page_reload_does_not_repeat_a_busy_send(self):
         with patch("sys.stderr"):
             enrolled = self.call("POST", "/api/enroll", {"key": self.access.rotate()})
             enrolled.read()
@@ -290,9 +132,9 @@ class HeldQueueReloadTests(unittest.TestCase):
         self.assertEqual(sent.status, 200)
         for _ in range(2):
             snapshot = self.first_snapshot(cookie)
-            self.assertTrue(snapshot["hold"])
-            self.assertEqual(snapshot["controls"]["queued"], ["Held"])
-        self.assertEqual(self.adapter.sent, [])
+            self.assertNotIn("hold", snapshot)
+            self.assertNotIn("controls", snapshot)
+        self.assertEqual(self.adapter.sent, ["Held"])
 
     def test_missing_static_asset_returns_404(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(server, "WEB", Path(directory)):

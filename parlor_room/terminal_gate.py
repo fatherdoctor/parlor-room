@@ -26,6 +26,7 @@ FIELDS = (
     "pane_pid", "pane_dead", "pane_in_mode", "pane_input_off", "session_attached",
     "server_sessions", "session_windows", "window_panes", "cursor_x", "cursor_y", "history_size",
 )
+INPUT_FORMAT = ":".join(f"#{{{name}}}" for name in FIELDS[:4])
 PANE_FORMAT = ":".join(f"#{{{name}}}" for name in FIELDS)
 
 
@@ -149,7 +150,11 @@ class Gate:
             modal_markers=markers, empty_rows=empty_rows, prompt_cursor_x=prompt_cursor_x,
         )
 
-    def inspect(self):
+    @property
+    def registered(self):
+        return self.tag_option == "@parlor_room_owner"
+
+    def inspect(self, *, for_send=False):
         self.phase = None
         rediscovered = False
         if not self.owner_current():
@@ -183,9 +188,25 @@ class Gate:
         else:
             if not self.enabled():
                 return "off", None
-        screen = self.call("capture-pane", "-p", "-t", self.pane)
+        if self.registered:
+            # Only target identity and input flags belong in the atomic paste guard.
+            state = (":".join(marker.split(":")[:4]), self.generation)
+            if for_send:
+                return ("ready", state) if self.owner_current() else ("unavailable", None)
+        try:
+            screen = self.call("capture-pane", "-p", "-t", self.pane)
+        except (OSError, subprocess.SubprocessError):
+            if self.registered and self.owner_current():
+                return "unknown", state
+            raise
         lines = screen.decode("utf-8", errors="replace").splitlines()
         after = self.call("display-message", "-p", "-t", self.pane, PANE_FORMAT).decode().strip()
+        if self.registered:
+            if after.split(":")[:4] != marker.split(":")[:4] or not self.owner_current():
+                return "unknown", None
+            reason = self.classify_screen(lines, pane["cursor_x"], pane["cursor_y"])
+            self.phase = {"ready": "idle", "busy": "busy"}.get(reason)
+            return reason, state
         if marker != after or not self.owner_current():
             return "unknown", None
         fingerprint = marker, hashlib.sha256(screen).hexdigest()
@@ -215,11 +236,12 @@ class Gate:
 
     def status(self):
         if self.automatic is not None:
+            state = None
             try:
-                reason, _ = self.inspect()
+                reason, state = self.inspect()
             except (OSError, subprocess.SubprocessError):
                 reason = "unavailable"
-            return {"ready": reason == "ready", "reason": reason, "phase": self.phase,
+            return {"ready": state is not None, "reason": reason, "phase": self.phase,
                     "generation": self.generation, "available": reason != "unavailable"}
         if self.attached():
             return {"ready": False, "reason": "terminal_attached"}
@@ -249,7 +271,7 @@ class Gate:
 
     def verify_submission(self):
         if self.automatic is not None:
-            _, state = self.inspect()
+            _, state = self.inspect(for_send=True)
             return state
         with os.fdopen(os.open(self.ticket, os.O_RDONLY | os.O_NOFOLLOW), encoding="utf-8") as ticket:
             armed = json.load(ticket)
@@ -288,11 +310,12 @@ class Gate:
 
     def paste(self, message, state, deadline):
         marker, _ = state
-        condition = f"#{{&&:#{{==:{PANE_FORMAT},{marker}}},#{{==:#{{{self.tag_option}}},{self.probe_tag}}}}}"
+        pane_format = INPUT_FORMAT if self.registered else PANE_FORMAT
+        condition = f"#{{&&:#{{==:{pane_format},{marker}}},#{{==:#{{{self.tag_option}}},{self.probe_tag}}}}}"
         buffer = f"parlor-room-probe-{os.getpid()}"
         self.call("load-buffer", "-b", buffer, "-", data=message.encode(), timeout=self.remaining(deadline))
         try:
-            if self.inspect() != ("ready", state):
+            if self.inspect(for_send=True) != ("ready", state):
                 return False
             submit = (f"paste-buffer -p -b {buffer} -t {self.pane} ; "
                       f"send-keys -t {self.pane} Enter ; display-message -p sent")

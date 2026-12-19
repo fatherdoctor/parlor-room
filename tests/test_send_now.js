@@ -5,7 +5,7 @@ const vm = require("node:vm");
 
 const { declarations } = require("./web_source.js");
 const markup = fs.readFileSync(path.join(__dirname, "../parlor_room/web/index.html"), "utf8");
-assert.match(markup, /<button type="button" id="send-now"[^>]*>Send now<\/button>/);
+assert.doesNotMatch(markup, /send-now|queue-editor|run-queue|queue-items/);
 
 async function test() {
   const state = {
@@ -14,7 +14,6 @@ async function test() {
   };
   const active = { id: "codex", label: "Codex", send: true, queuedInput: true };
   const attempts = [];
-  let reject;
   const sendButton = {
     attrs: {}, dataset: {},
     setAttribute(name, value) { this.attrs[name] = String(value); },
@@ -23,50 +22,31 @@ async function test() {
   };
   const env = {
     active, states: new Map([[active.id, state]]),
-    message: { value: "Draft", focus() {} }, sendNowButton: {}, sendButton,
+    message: { value: "Draft", focus() {} }, sendButton,
     renderFooter() { env.syncComposer(); },
-    reconcileSubmission() {},
     async request(url, body) {
       attempts.push([url, JSON.parse(JSON.stringify(body))]);
-      if (reject) throw { status: 409 };
     },
   };
   vm.createContext(env);
   vm.runInContext(declarations(["sessionStatus", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
     "logBlockReason", "syncComposer", "keepStaleDraft", "sendMessage"]), env);
 
-  Object.assign(state, { canSend: false, lastGeneration: "session", delivery: "pending",
-    status: "Terminal status is slow.", submission: { preview: "Previous message" } });
-  env.syncComposer();
-  assert.equal(env.sessionStatus(state, active.label)[1], state.status);
-  assert.equal(env.message.disabled, false);
-  assert.equal(env.message.value, "Draft");
-  assert.equal(env.sendButton.getAttribute("aria-disabled"), "true");
-  assert.equal(env.sendNowButton.disabled, true);
-  Object.assign(state, { canSend: true, delivery: null, submission: undefined, status: "Connected" });
-  env.syncComposer();
-  assert.equal(env.sendNowButton.hidden, false);
-  assert.equal(env.sendNowButton.disabled, false);
-  reject = true;
-  await env.sendMessage(true);
-  assert.deepEqual(attempts[0], ["/api/control", {
-    session: "codex", action: "steer", text: "Draft", token: "turn", generation: "session",
-  }]);
-  assert.equal(env.message.value, "Draft");
-  assert.equal(state.feedback.error, true);
-  reject = false;
-  await env.sendMessage(true);
-  assert.equal(env.message.value, "");
-  assert.equal(state.submission, undefined);
-  assert.equal(state.feedback.text, "Message sent to the current turn.");
-
-  env.message.value = state.draft = "Queue me";
-  state.draftGeneration = state.generation;
-  state.controls = { active: false };
-  env.syncComposer();
-  assert.equal(env.sendNowButton.hidden, true);
-  await env.sendMessage();
-  assert.deepEqual(attempts[2], ["/api/send", { session: "codex", text: "Queue me", generation: "session" }]);
+  for (const busy of [true, false]) {
+    state.controls = { active: busy, steer: "turn", queued: ["Old"] };
+    env.message.value = state.draft = "Draft";
+    state.draftGeneration = state.generation;
+    env.syncComposer();
+    assert.equal(sendButton.title, "Send");
+    assert.equal(sendButton.getAttribute("aria-label"), "Send");
+    assert.equal(env.message.placeholder, "Message Codex");
+    await env.sendMessage();
+    assert.deepEqual(attempts.at(-1), ["/api/send", {
+      session: "codex", text: "Draft", generation: "session",
+    }]);
+    assert.equal(env.message.value, "");
+  }
+  assert.equal(attempts.length, 2);
 }
 
 test().catch(error => { console.error(error); process.exitCode = 1; });

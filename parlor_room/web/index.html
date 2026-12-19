@@ -59,13 +59,6 @@
         </p>
       </section>
       <div class="conversation-footer">
-        <section id="turn-controls" class="turn-controls" aria-label="Turn controls" hidden>
-          <div id="queue" class="queue" hidden>
-            <p id="queue-count" role="status"></p>
-            <ol id="queue-items"></ol>
-          </div>
-          <button type="button" id="run-queue" class="secondary" hidden>Run queued</button>
-        </section>
         <section id="approvals" class="approvals" aria-label="Pending approvals" hidden></section>
         <p id="activity-status" class="activity-status" role="status" hidden></p>
         <p id="notice" class="notice" role="status" hidden></p>
@@ -79,27 +72,14 @@
           <label class="visually-hidden" for="message">Message</label>
           <textarea id="message" name="message" rows="1" placeholder="Message" autocorrect="on" autocapitalize="sentences" spellcheck="true" disabled></textarea>
           <div class="composer-actions">
-            <button type="button" id="send-now" class="secondary" hidden disabled>Send now</button>
             <button type="button" id="stop-turn" class="icon-button stop-turn" title="Stop current reply" hidden><span class="stop-symbol" aria-hidden="true"></span></button>
-            <button type="submit" id="send" class="icon-button send-button" title="Select a session." aria-label="Select a session." aria-disabled="true"><span class="send-arrow" aria-hidden="true"></span></button>
+            <button type="submit" id="send" class="icon-button send-button" title="Send" aria-label="Send" aria-disabled="true"><span class="send-arrow" aria-hidden="true"></span></button>
           </div>
         </form>
         <ul id="composer-context" class="composer-context" aria-label="Session details" hidden></ul>
       </div>
     </main>
   </div>
-  <dialog id="queue-editor" class="queue-editor" aria-labelledby="queue-editor-title">
-    <form id="queue-edit-form">
-      <h2 id="queue-editor-title">Edit queued message</h2>
-      <label class="visually-hidden" for="queue-edit-text">Message</label>
-      <textarea id="queue-edit-text" rows="4" autocorrect="on" autocapitalize="sentences" spellcheck="true" required autofocus></textarea>
-      <p id="queue-edit-notice" class="notice error" role="alert"></p>
-      <div class="queue-actions">
-        <button type="submit" id="queue-edit-save">Save</button>
-        <button type="button" id="queue-edit-cancel" class="secondary">Cancel</button>
-      </div>
-    </form>
-  </dialog>
   <dialog id="session-drawer" aria-labelledby="drawer-title">
     <div class="drawer-panel">
       <div class="drawer-header">

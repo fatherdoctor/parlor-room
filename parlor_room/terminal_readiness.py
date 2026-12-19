@@ -47,6 +47,9 @@ def has_spinner(line):
     if any(ch in line for ch in SPINNER_CHARS):
         return True
     stripped = line.lstrip()
+    # Claude reuses the spinner glyph on completed turn summaries.
+    if re.match(r"^[✢✳✶✻✽]\s+\w+ed for \d+(?:\.\d+)?[smh]\b", stripped):
+        return False
     return bool(stripped) and stripped[0] in LEADING_SPINNERS
 
 

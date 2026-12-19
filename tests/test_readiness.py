@@ -105,6 +105,14 @@ class ReadinessTests(unittest.TestCase):
                     self.assertEqual(classify_terminal([marker, "────", prompt, "────"], 2, 2), "busy")
             self.assertNotEqual(classify_terminal(["────", prompt, "draft", "────"], 2, 1), "ready")
 
+    def test_completed_claude_summary_above_idle_prompt(self):
+        for footer in ("", "2 background tasks", "? for shortcuts", "1 background task · ? for shortcuts"):
+            for summary in ("✻ Cooked for 1m 23s", "✳ Worked for 42s"):
+                rows = [summary, "────", "❯ ", "────", footer]
+                self.assertEqual(classify_terminal(rows, 2, 2), "ready")
+                rows[0] = "✳ Thinking for 42s"
+                self.assertEqual(classify_terminal(rows, 2, 2), "busy")
+
     def test_classify_terminal_handles_changed_width_background_counts_and_spinners(self):
         for width in (40, 80, 140):
             rows = [

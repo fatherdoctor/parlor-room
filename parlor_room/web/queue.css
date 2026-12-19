@@ -1,27 +1,5 @@
-/* The footer column and the queue above the composer. */
 .conversation-footer {
   display: grid;
   gap: .4rem;
   padding-bottom: max(.85rem, env(safe-area-inset-bottom));
 }
-
-.turn-controls { display: flex; align-items: flex-end; flex-wrap: wrap; gap: .4rem; }
-.queue {
-  flex: 1 1 12rem;
-  min-width: 0;
-  max-height: 25vh;
-  overflow: auto;
-  padding: .45rem .65rem;
-  border: 1px solid var(--line);
-  border-radius: .55rem;
-  background: var(--panel);
-}
-.queue p { color: var(--muted); font-size: .82rem; }
-.queue ol { margin: .25rem 0 0; padding-inline-start: 1.25rem; }
-.queue li { overflow-wrap: anywhere; font-size: .85rem; }
-.queue li + li { margin-top: .5rem; }
-.queue-actions { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .3rem; }
-.queue-actions button { font-size: .85rem; }
-.queue-editor { width: min(32rem, calc(100% - 2rem)); border-radius: .75rem; padding: 1rem; }
-.queue-editor h2 { margin-bottom: .5rem; }
-.queue-editor textarea { border: 1px solid var(--line); background: var(--raised); }

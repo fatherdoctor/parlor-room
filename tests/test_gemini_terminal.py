@@ -54,7 +54,6 @@ class FakeGeminiTerminal:
         self.task_rule = False
         self.stale = False
         self.buffer = None
-        self.queued = []
         self.pasted = []
         self.panes = None
         self.step = 0
@@ -85,9 +84,6 @@ class FakeGeminiTerminal:
     def finish_turn(self):
         self.status_line = "auto · Gemini 4 Neon · high"
         self.above_line = None
-        for text in self.queued:
-            self.record(text)
-        self.queued.clear()
 
     def task_block(self):
         rule = "─" * self.width
@@ -227,9 +223,9 @@ class GeminiGateTests(unittest.TestCase):
         self.assertTrue(self.send("check ; literal $value"))
         self.assertEqual(self.terminal.pasted, ["check ; literal $value"])
         self.assertIn("check ; literal $value", self.rows()[0]["content"])
-        self.assertEqual(self.gate.status()["queued"], 0)
+        self.assertNotIn("queued", self.gate.status())
 
-    def test_busy_spinner_and_markers_refuse_send(self):
+    def test_busy_spinner_and_markers_allow_send(self):
         turn = self.start_turn()
         for label, setup in (
             ("busy_footer", lambda t: setattr(t, "status_line", BUSY_FOOTER)),
@@ -243,35 +239,39 @@ class GeminiGateTests(unittest.TestCase):
                 setup(self.terminal)
                 status = self.gate.status()
                 self.assertEqual((status["reason"], status["phase"], status["turn"]), ("busy", "busy", turn))
-                self.assertFalse(status["ready"])
-                self.assertFalse(self.send("must wait until idle"))
-        self.assertEqual(self.terminal.pasted, [])
+                self.assertTrue(status["ready"])
+        self.assertTrue(self.send("during work"))
+        self.assertEqual(self.terminal.pasted, ["during work"])
 
-    def test_running_command_without_composer_is_busy_and_send_is_held(self):
+    def test_moving_screen_does_not_change_the_paste_guard(self):
+        original = self.gate.call
+
+        def move(command, *args, **kwargs):
+            self.terminal.draft += "x"
+            self.assertNotEqual(command, "capture-pane")
+            if command == "if-shell":
+                self.assertNotIn("cursor", args[3])
+                self.assertNotIn("history_size", args[3])
+                self.assertIn("pane_pid", args[3])
+            return original(command, *args, **kwargs)
+
+        with patch.object(self.gate, "call", side_effect=move):
+            self.assertTrue(self.send("moving"))
+        self.assertEqual(self.terminal.pasted, ["moving"])
+
+    def test_running_command_without_composer_sends_once(self):
         self.start_turn()
         self.terminal.running_command = True
-        adapter = TranscriptAdapter(self.transcript, "synthetic", provider="gemini", input_uid=os.geteuid())
-        adapter.exchange = lambda request, **kwargs: self.gate.status()
-        with patch.dict(server.ADAPTERS, {"gemini": lambda config: adapter}):
-            session = server.Session({"id": "demo", "provider": "gemini", "label": "Demo", "send": True})
-        status = self.gate.status()
-        self.assertEqual((status["reason"], status["phase"]), ("busy", "busy"))
-        self.assertFalse(status["ready"])
+        session = self.session_for()
         snapshot = json.loads(session.snapshot())
         self.assertEqual(snapshot["status"], "Working")
-        self.assertTrue(snapshot["hold"])
-        session.send("Hold this message", snapshot["generation"])
-        held = json.loads(session.snapshot())
-        self.assertEqual(held["controls"]["queued"], ["Hold this message"])
-        self.assertEqual(self.terminal.pasted, [])
-        self.assertFalse(self.send("No native input without a composer"))
-        self.assertEqual(self.terminal.pasted, [])
+        self.assertTrue(snapshot["send"])
+        session.send("during work", snapshot["generation"])
+        self.assertEqual(self.terminal.pasted, ["during work"])
         self.terminal.running_command = False
         self.terminal.finish_turn()
-        session.refreshed = 0
-        with patch.object(adapter, "send") as deliver:
-            session.snapshot()
-            deliver.assert_called_once_with("Hold this message", snapshot["generation"])
+        session.snapshot()
+        self.assertEqual(self.terminal.pasted, ["during work"])
 
     def test_running_command_prompt_keeps_dialog_state(self):
         self.start_turn()
@@ -280,8 +280,8 @@ class GeminiGateTests(unittest.TestCase):
         status = self.gate.status()
         self.assertEqual(status["reason"], "dialog")
         self.assertIsNone(status["phase"])
-        self.assertFalse(self.send("Do not answer the prompt"))
-        self.assertEqual(self.terminal.pasted, [])
+        self.assertTrue(self.send("dialog input"))
+        self.assertEqual(self.terminal.pasted, ["dialog input"])
 
     def test_activity_row_above_idle_composer_is_idle_and_sends(self):
         # A background task does not make Antigravity busy: its idle composer takes input.
@@ -299,7 +299,7 @@ class GeminiGateTests(unittest.TestCase):
         self.assertTrue(self.send("Send during a background wait"))
         self.assertEqual(self.terminal.pasted, ["Send during a background wait"])
 
-    def test_activity_row_above_idle_footer_without_composer_is_busy_and_held(self):
+    def test_activity_row_above_idle_footer_without_composer_is_busy_and_sends(self):
         idle_footer = "? for shortcuts ... auto · Gemini 4"
         profiles = {
             idle_footer: {"phase": "idle", "composer": COMPOSER},
@@ -313,9 +313,9 @@ class GeminiGateTests(unittest.TestCase):
                     self.terminal, "screen", return_value=["Command output", *block, idle_footer]):
                 status = self.gate.status()
                 self.assertEqual((status["reason"], status["phase"]), ("busy", "busy"))
-                self.assertFalse(status["ready"])
-                self.assertFalse(self.send("No native input without a composer"))
-        self.assertEqual(self.terminal.pasted, [])
+                self.assertTrue(status["ready"])
+                self.assertTrue(self.send("without composer"))
+        self.assertEqual(self.terminal.pasted, ["without composer"] * 2)
 
     def task_gate(self):
         self.gate = self.make_gate(profiles={
@@ -327,24 +327,25 @@ class GeminiGateTests(unittest.TestCase):
 
     def session_for(self):
         adapter = TranscriptAdapter(self.transcript, "synthetic", provider="gemini", input_uid=os.geteuid())
-        adapter.exchange = lambda request, **kwargs: self.gate.status()
+        adapter.exchange = lambda request, **kwargs: (
+            self.gate.status() if request["type"] == "status" else
+            {"accepted": self.gate.send(request, os.geteuid())})
         with patch.dict(server.ADAPTERS, {"gemini": lambda config: adapter}):
             return server.Session({"id": "demo", "provider": "gemini", "label": "Demo", "send": True})
 
-    def test_working_gemini_with_background_task_reads_busy_and_holds(self):
+    def test_working_gemini_with_background_task_reads_busy_and_sends(self):
         self.task_gate()
         turn = self.start_turn()
         self.terminal.status_line = BUSY_WITH_TASK
         session = self.session_for()
         status = self.gate.status()
         self.assertEqual((status["reason"], status["phase"], status["turn"]), ("busy", "busy", turn))
-        self.assertFalse(status["ready"])
+        self.assertTrue(status["ready"])
         snapshot = json.loads(session.snapshot())
         self.assertEqual(snapshot["status"], "Working")
-        self.assertTrue(snapshot["hold"])
-        session.send("held behind the command", snapshot["generation"])
-        self.assertEqual(self.terminal.pasted, [])
-        self.assertFalse(self.send("refused while busy"))
+        self.assertTrue(snapshot["send"])
+        session.send("during command", snapshot["generation"])
+        self.assertEqual(self.terminal.pasted, ["during command"])
         # The turn ends while the task is still listed: back to idle with no reload.
         self.terminal.finish_turn()
         self.terminal.status_line = IDLE_WITH_TASK
@@ -360,8 +361,8 @@ class GeminiGateTests(unittest.TestCase):
         self.terminal.status_line = BUSY_WITH_TASK
         status = self.gate.status()
         self.assertEqual((status["reason"], status["phase"]), ("busy", "busy"))
-        self.assertFalse(self.send("No native input without a composer"))
-        self.assertEqual(self.terminal.pasted, [])
+        self.assertTrue(self.send("without composer"))
+        self.assertEqual(self.terminal.pasted, ["without composer"])
 
     def test_idle_gemini_with_background_task_and_changed_width_sends(self):
         self.task_gate()
@@ -393,7 +394,7 @@ class GeminiGateTests(unittest.TestCase):
         status = self.gate.status()
         self.assertEqual(status["reason"], "dialog")
         self.assertIsNone(status["phase"])
-        self.assertFalse(self.send("Do not answer the prompt"))
+        self.assertTrue(self.send("dialog input"))
         self.terminal.dialog = False
         self.terminal.activity_row = "\ufffd"
         result = self.gate.status()
@@ -412,8 +413,7 @@ class GeminiGateTests(unittest.TestCase):
         adapter.exchange = lambda request, **kwargs: status
         snapshot = adapter.snapshot()
         self.assertIsNone(snapshot["phase"])
-        self.assertFalse(snapshot["send"])
-        self.assertIn(status["detail"], snapshot["status"])
+        self.assertTrue(snapshot["send"])
 
     def test_busy_detection_needs_a_readable_stable_pane(self):
         self.start_turn()
@@ -458,12 +458,12 @@ class GeminiGateTests(unittest.TestCase):
             out.write("{corrupt json line\n")
         self.assertIsNone(self.gate.status()["turn"])
 
-    def test_busy_send_refused_until_queueing_is_proven(self):
+    def test_busy_send_ignores_legacy_queue_option(self):
         self.gate = self.make_gate(queues=False)
         self.start_turn()
         self.assertEqual(self.gate.status()["reason"], "busy")
-        self.assertFalse(self.send("not queued"))
-        self.assertEqual(self.terminal.pasted, [])
+        self.assertTrue(self.send("direct"))
+        self.assertEqual(self.terminal.pasted, ["direct"])
 
     def test_model_and_tool_records_do_not_replace_operator_turn(self):
         turn = self.start_turn()
@@ -480,7 +480,7 @@ class GeminiGateTests(unittest.TestCase):
                                   "status": "CANCELED", "content": INTERRUPT})
         self.assertIsNone(self.gate.status()["turn"])
 
-    def test_ambiguous_prompt_refuses_send(self):
+    def test_screen_content_does_not_block_send(self):
         cases = (("draft", lambda t: setattr(t, "draft", "a local draft")),
                  ("dialog", lambda t: setattr(t, "dialog", True)),
                  ("busy", lambda t: setattr(t, "status_line", "Compacting conversation")),
@@ -492,13 +492,13 @@ class GeminiGateTests(unittest.TestCase):
                 self.terminal.status_line = "auto · Gemini 4 Neon · high"
                 change(self.terminal)
                 self.assertEqual(self.gate.status()["reason"], reason)
-                self.assertFalse(self.send("blocked"))
+                self.assertTrue(self.send(reason))
         self.terminal.draft = ""
         self.terminal.dialog = False
         self.terminal.status_line = "auto · Gemini 4 Neon · high"
         self.terminal.stale = True
         self.assertFalse(self.send("changed at the last check"))
-        self.assertEqual(self.terminal.pasted, [])
+        self.assertEqual(self.terminal.pasted, [reason for reason, _ in cases])
 
     def test_gemini_read_and_send_before_and_after_restart(self):
         self.gate = self.make_gate(session_name="gemini-desk", session_id="gemini-01")
@@ -549,6 +549,13 @@ class GeminiGateTests(unittest.TestCase):
         session.refreshed = 0
         final = json.loads(session.snapshot())
         self.assertEqual([ev["text"] for ev in final["events"]], ["before restart", "after restart"])
+
+    def test_foreground_loss_and_stale_generation_block_input(self):
+        with patch("parlor_room.terminal_owner.foreground_in_pane", return_value=False):
+            self.assertFalse(self.send("wrong foreground"))
+        self.assertFalse(self.gate.send({"type": "send", "text": "old draft", "transcript": self.identity(),
+                                        "owner_generation": "stale"}, os.geteuid()))
+        self.assertEqual(self.terminal.pasted, [])
 
     def test_stale_process_refuses_send(self):
         self.start_turn()

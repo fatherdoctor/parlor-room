@@ -397,6 +397,7 @@ class TranscriptAdapter:
         self.late = None
         self.warn_until = None
         self.owner_generation = None
+        self.registered_input = False
         self.format = TRANSCRIPT_FORMATS[provider]
         self.generation = None
         self.view = None
@@ -473,18 +474,21 @@ class TranscriptAdapter:
                 self.update_owner(owner)
                 if not self.owner_current():
                     self.refresh_owner(gate)
+                # Only a registered gate reports a live owner. Scratch probes
+                # still wait for a receipt before accepting another submission.
+                self.registered_input = bool(owner) and isinstance(gate.get("owner_process"), dict)
                 can_send = gate.get("ready") is True
                 phase = gate.get("phase") if gate.get("phase") in ("idle", "busy") else None
                 self.check_receipt_deadline(phase)
                 if can_send:
-                    status = "Connected"
+                    status = "Working" if phase == "busy" else "Connected"
                 else:
                     status = {
                         "terminal_attached": "Terminal attached. Send from there or detach it.",
                         "off": "Browser input is off.",
                         "draft": "The terminal has a draft.",
                         "dialog": "Respond to the dialog in the terminal.",
-                        "busy": "Working. The message will wait in the queue.",
+                        "busy": "Working",
                         "unknown": "Terminal state is unknown. Send from the terminal.",
                         "unavailable": "Terminal unavailable.",
                     }.get(gate.get("reason"), status)
@@ -500,7 +504,7 @@ class TranscriptAdapter:
         if not self.owner_current():
             return self.moved()
         return {"events": events, "pending": [], "status": status,
-                "send": can_send and self.receipt is None, "generation": self.view,
+                "send": can_send and (self.receipt is None or self.registered_input), "generation": self.view,
                 "delivery": self.delivery, "earlier": earlier, "phase": phase}
 
     def history(self, source, info, end, *, paging=False, before=None):
@@ -639,7 +643,7 @@ class TranscriptAdapter:
         validate_message(message, multiline=self.multiline)
         if not self.input_socket or not self.owner_current():
             raise ValueError("This session accepts input in the terminal")
-        if self.receipt:
+        if self.receipt and not self.registered_input:
             raise ValueError("Wait for the receipt of the previous message.")
         info = self.path.stat(follow_symlinks=False)
         if not self.view or generation != self.view or self.generation != f"{info.st_dev}:{info.st_ino}" or not stat.S_ISREG(info.st_mode):

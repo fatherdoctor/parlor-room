@@ -18,6 +18,23 @@ from probes.owner_gate import DeliveryUnconfirmed, Gate, Handler, PANE_FORMAT
 from parlor_room.transcript import TranscriptAdapter, user_text
 
 
+@unittest.skipIf(os.getuid() == 0, "requires non-root probe")
+class ScratchScreenTests(unittest.TestCase):
+    def test_scratch_gate_still_checks_the_prompt_and_cursor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            gate = Gate({"tmux_socket": root / "tmux", "gate_socket": root / "gate",
+                         "transcript": root / "log", "input_lock": root / "lock",
+                         "pane": "%1", "probe_tag": "a" * 32, "caller_uid": os.getuid(),
+                         "automatic": {"pane_pid": 10, "enable_file": root / "enable"}})
+            marker = b"10:0:0:0:0:1:1:1:2:1:0"
+            for screen, after in (("────\n> \n────\nWorking", marker),
+                                  ("────\n> \n────", b"10:0:0:0:0:1:1:1:3:1:0")):
+                answers = [gate.probe_tag.encode(), marker, screen.encode(), after]
+                with patch.object(gate, "call", side_effect=answers), patch.object(gate, "enabled", return_value=True):
+                    self.assertIsNone(gate.verify_submission())
+
+
 @unittest.skipUnless(shutil.which("tmux") and os.getuid(), "requires non-root tmux")
 class OwnerGateTests(unittest.TestCase):
     def setUp(self):

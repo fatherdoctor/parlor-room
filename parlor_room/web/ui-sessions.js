@@ -6,8 +6,8 @@ import { closeStream, connectSession, source } from "./ui-connection.js";
 import { displayedRecovery, setNotice, showDraftRecovery, syncComposer } from "./ui-composer.js";
 import { renderEvents, setSessionStatus } from "./ui-messages.js";
 import {
-  activityStatus, approvals, drawer, element, events, lists, message, queueEditor, rail, request, sendButton,
-  sessionsButton, stopButton, textElement, turnControls,
+  activityStatus, approvals, drawer, element, events, lists, message, rail, request, sendButton,
+  sessionsButton, stopButton, textElement,
 } from "./ui-dom.js";
 
 export let sessions = [];
@@ -28,13 +28,11 @@ export function accessRequired(text = "Ask the console administrator for a new a
   approvals.replaceChildren();
   events.replaceChildren(textElement("p", text, "empty"));
   drawer.close();
-  queueEditor.close();
   setNotice("");
-  turnControls.hidden = true;
   stopButton.hidden = true;
   activityStatus.hidden = true;
   renderContextChips(element("composer-context"), null, null);
-  sendButton.title = "Send message";
+  sendButton.title = "Send";
   sendButton.hidden = false;
   element("session-title").textContent = "Parlor Room";
   setSessionStatus("plain", "Access required");
@@ -112,7 +110,6 @@ export function sessionStatus(state, label) {
   if (state.controls?.active || state.status === "Working" || state.status?.startsWith("The session is busy.")) {
     return ["working", "Working"];
   }
-  if (state.submission) return ["ready", "Message queued"];
   if (state.canSend && state.status === "Connected") return ["ready", "Ready for a message"];
   return ["ready", state.status || "Connected"];
 }
@@ -160,7 +157,7 @@ function newSessionState() {
   return {
     events: [], pending: [], serialized: "[]", draft: "", connection: "connecting",
     status: "", deciding: new Set(), resolved: new Set(), sending: false, canSend: false, feedback: null,
-    generation: null, lastGeneration: null, draftGeneration: null, submission: null, recoveredDrafts: [],
+    generation: null, lastGeneration: null, draftGeneration: null, recoveredDrafts: [],
   };
 }
 

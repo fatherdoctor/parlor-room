@@ -22,7 +22,6 @@ from .codex_adapter import CodexAdapter
 from .codex_read_bridge import CodexBridgeAdapter
 from .config_store import ConfigError, read_config, validated
 from .first_setup import add_arguments as add_setup_arguments, run_check, run_setup
-from .held_queue import HeldQueue
 from .messages import MAX_JSON, MessageError
 from .registry import Registry, link, parse_grants, unlink
 from .site_config import load_site_config
@@ -37,7 +36,6 @@ ASSETS = {
     "/ui-dom.js": ("ui-dom.js", "text/javascript; charset=utf-8"),
     "/ui-sessions.js": ("ui-sessions.js", "text/javascript; charset=utf-8"),
     "/ui-messages.js": ("ui-messages.js", "text/javascript; charset=utf-8"),
-    "/ui-queue.js": ("ui-queue.js", "text/javascript; charset=utf-8"),
     "/ui-composer.js": ("ui-composer.js", "text/javascript; charset=utf-8"),
     "/ui-connection.js": ("ui-connection.js", "text/javascript; charset=utf-8"),
     "/ui-settings.js": ("ui-settings.js", "text/javascript; charset=utf-8"),
@@ -102,10 +100,6 @@ class Session:
             raise ValueError("Unknown provider")
         self.adapter: Adapter = factory(config)
         self.approvals_enabled = self.adapter.supports_approvals and config.get("approvals") is True
-        # A provider with a proven native queue keeps it; the others wait in Parlor's queue.
-        self.held = None if self.adapter.queued_input else HeldQueue(self.adapter.multiline)
-        self.busy = False
-        self.generation = None
         self.lock = threading.RLock()
         self.cached = b""
         self.refreshed = 0
@@ -114,12 +108,12 @@ class Session:
     def description(self):
         return {"id": self.id, "label": self.label, "provider": self.provider,
                 "send": self.send_enabled, "approvals": self.approvals_enabled,
-                "multiline": self.adapter.multiline, "queuedInput": self.adapter.queued_input}
+                "multiline": self.adapter.multiline}
 
     def summary(self):
         snapshot = json.loads(self.snapshot())
         return {"status": snapshot["status"],
-                "working": bool(snapshot.get("controls", {}).get("active")),
+                "working": snapshot.get("phase") == "busy" or bool(snapshot.get("controls", {}).get("active")),
                 "pending": len(snapshot["pending"]),
                 "lastActivity": snapshot["last_activity"]}
 
@@ -134,28 +128,15 @@ class Session:
         result["send"] = self.send_enabled and result.get("send", False)
         if not result["send"]:
             result.pop("controls", None)
+        elif "controls" in result:
+            controls = result["controls"]
+            result["controls"] = {key: controls[key] for key in ("active", "stop") if key in controls}
         return result
-
-    def show_held(self, result):
-        self.busy = result.get("phase") == "busy"
-        self.generation = result.get("generation")
-        if self.held is None or not self.send_enabled:
-            return
-        result["hold"] = self.busy or bool(self.held.items)
-        if result["hold"]:
-            result["controls"] = self.held.controls(self.busy)
-        if self.busy:
-            result["status"] = "Working"
-        elif self.held.blocked():
-            result["status"] = "A queued message was not delivered. Edit or remove it."
 
     def snapshot(self):
         with self.lock:
             if not self.cached or time.monotonic() - self.refreshed >= 1:
                 result = self.read()
-                if self.held is not None and self.send_enabled and self.held.deliver(result, self.adapter.send):
-                    result = self.read()
-                self.show_held(result)
                 timestamps = [result.get("turn_started_at")]
                 timestamps.extend(event.get("timestamp") for event in result["events"] if isinstance(event, dict))
                 recent = (stamp for stamp in timestamps if type(stamp) is int and 0 < stamp <= 8_640_000_000_000)
@@ -169,42 +150,15 @@ class Session:
         if not self.send_enabled:
             raise ValueError("Send from the terminal")
         with self.lock:
-            if self.held is None:
-                self.adapter.send(message, generation)
-            else:
-                self.send_or_hold(message, generation)
-            self.refreshed = 0
-
-    def send_or_hold(self, message, generation):
-        self.refreshed = 0
-        self.snapshot()
-        # A message never passes the queue: it waits behind earlier ones, and while a turn runs.
-        if not self.held.items and not self.busy:
             self.adapter.send(message, generation)
-        elif generation != self.generation:
-            raise ValueError("The draft needs a current session")
-        else:
-            self.held.add(message, generation)
+            self.refreshed = 0
 
     def control(self, action, token, generation, message=None):
-        if not self.send_enabled:
+        if not self.send_enabled or action != "stop" or message is not None:
             raise ValueError("Use the terminal controls")
         with self.lock:
-            if self.held is not None and self.held.find(token):
-                self.change_held(action, token, generation, message)
-            elif action in ("edit", "steer"):
-                self.adapter.control(action, token, generation, message)
-            else:
-                self.adapter.control(action, token, generation)
+            self.adapter.control(action, token, generation)
             self.refreshed = 0
-
-    def change_held(self, action, token, generation, message):
-        if action == "delete":
-            self.held.remove(token)
-        elif action == "edit" and generation == self.generation:
-            self.held.edit(token, message, generation)
-        else:
-            raise ValueError("The queued message is no longer current")
 
     def decide(self, request_id, decision):
         if not self.approvals_enabled:
@@ -477,10 +431,10 @@ class Handler(BaseHTTPRequestHandler):
                     session.send(message, generation)
                 elif path == "/api/control":
                     action, token, generation = body.get("action"), body.get("token"), body.get("generation")
-                    if (action not in ("stop", "run", "edit", "delete", "steer") or
+                    if (action != "stop" or
                             any(not isinstance(field, str) or len(field) != 32 for field in (token, generation))):
                         raise ValueError("Invalid turn control")
-                    session.control(action, token, generation, body.get("text"))
+                    session.control(action, token, generation)
                 else:
                     request_id, decision = body.get("id"), body.get("decision")
                     if not isinstance(request_id, str) or len(request_id) > 256 or decision not in ("accept", "decline"):
@@ -493,26 +447,6 @@ class Handler(BaseHTTPRequestHandler):
             self.json_response(409, {"error": "The input was invalid, disabled, or no longer current"})
         except (OSError, RuntimeError):
             self.json_response(503, {"error": "Provider unavailable or delivery unconfirmed"})
-
-
-def deliver_held(settings):
-    """Read sessions that hold messages, so delivery does not wait for an open page."""
-    while True:
-        try:
-            poll_held(settings)
-        except Exception:
-            audit("deliver_held", "failed")
-        time.sleep(STREAM_POLL_SECONDS)
-
-
-def poll_held(settings):
-    """Isolate each session's failure so another session can still deliver its queue."""
-    for session in settings.sessions.values():
-        try:
-            if session.held is not None and session.held.items:
-                session.snapshot()
-        except Exception:
-            audit("deliver_held", "failed")
 
 
 def main(argv=None):
@@ -589,7 +523,6 @@ def main(argv=None):
             server.tls = tls
         for server in servers[1:]:
             threading.Thread(target=server.serve_forever, daemon=True).start()
-        threading.Thread(target=deliver_held, args=(settings,), daemon=True).start()
         try:
             servers[0].serve_forever()
         finally:
