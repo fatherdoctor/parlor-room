@@ -28,6 +28,7 @@ from .registry import Registry, link, parse_grants, unlink
 from .site_config import load_site_config
 from .snapshot import Adapter, Snapshot
 from .transcript import TRANSCRIPT_FORMATS, TranscriptAdapter
+from .windows_codex import PipeCodexAdapter
 
 
 ASSETS = {
@@ -68,6 +69,10 @@ POST_ACTIONS = {"/api/enroll": "enroll", "/api/send": "send", "/api/decision": "
 
 
 def codex_session(config):
+    if "read_pipe" in config:
+        if config.get("send") is True or config.get("approvals") is True:
+            raise ValueError("The Windows Codex link only reads")
+        return PipeCodexAdapter(config["read_pipe"])
     if "read_socket" in config:
         if config.get("approvals") is True:
             raise ValueError("A Codex owner socket cannot send approval decisions")

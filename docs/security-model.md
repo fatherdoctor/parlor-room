@@ -42,6 +42,14 @@ What this does not prove:
 
 The tests run as one account. They show that it cannot name another account as the owner of a pipe. That Windows also turns a second signed-in account away is taken from Microsoft's documentation, not from a test.
 
+## Windows Codex read link
+
+`parlor_room/windows_codex.py` shows one Codex conversation and cannot write to Codex. Its transport passes on five app-server calls, all of them reads, and refuses the rest before a byte leaves. The bridge answers a snapshot and a history page, and closes the connection on any other request. The room refuses a Windows Codex session that asks for `send` or `approvals`.
+
+- **The account is proved, on both connections.** The room and the bridge meet on a Windows named pipe, as above. The bridge opens Codex's Unix socket only in a folder that its own account owns and no other account may open. It holds that folder while it connects, so nobody can replace it. It also refuses when the server's process belongs to another account. Nothing is sent before these checks pass.
+- **The path stays on this computer.** The bridge opens the folders to the socket one by one, follows no link, and holds each one. It refuses a network drive by what its letter stands for, before opening anything. A cloud drive that presents itself to Windows as a fixed disk is not recognized there, but its folders must still pass the access check.
+- **The program is not proved.** Any program of the same account can read the conversation from the pipe. That gives it nothing new: it can open the Codex socket and the saved conversation itself. A program of the same account could also take the pipe name while the bridge is not running and show the room invented text. So a Windows Codex session is something to read, not proof of what Codex said or did.
+
 ## Audit records
 
 The room writes action, UTC time, and result to standard error for sends, decisions, enrollments, and access resets. Those records omit keys, message text, and approval details.
