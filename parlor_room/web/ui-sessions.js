@@ -15,12 +15,14 @@ export let active = null;
 export let site = null;
 export const states = new Map();
 let refreshingSessions = false;
+let drawnLinks = null;
 
 export function accessRequired(text = "Ask the console administrator for a new access link.", recoveredDrafts = displayedRecovery) {
   stopPlayback();
   closeStream();
   active = null;
   sessions = [];
+  site = null;
   for (const state of states.values()) state.recognition?.abort();
   states.clear();
   message.value = "";
@@ -96,8 +98,28 @@ function updateSessionButtons(list) {
   for (const button of current.values()) button.remove();
 }
 
+// The site's quick links, below the sessions in the rail and the drawer. The server accepts only http and https
+// URLs. Sessions redraw often, so unchanged links stay in place and keep keyboard focus.
+function renderLinks() {
+  const links = site?.links ?? [];
+  if (links === drawnLinks) return;
+  drawnLinks = links;
+  for (const id of ["quick-links", "mobile-quick-links"]) {
+    const section = element(id);
+    section.replaceChildren(...links.map(({ label, url }) => {
+      const link = textElement("a", label);
+      link.href = url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      return link;
+    }));
+    section.hidden = !links.length;
+  }
+}
+
 export function renderSessions() {
   for (const list of lists) updateSessionButtons(list);
+  renderLinks();
 }
 
 export function sessionStatus(state, label) {
@@ -206,6 +228,7 @@ export async function refreshSessionSummaries() {
   try {
     const response = await request("/api/sessions?summary=1");
     if (sessions !== current || !Array.isArray(response.sessions)) return;
+    site ??= response.site; // Lost access cleared it; a refresh that succeeds again brings it back.
     mergeSessionList(response.sessions);
     renderSessions();
   } catch (error) {
@@ -234,6 +257,7 @@ function showNoSessions() {
 export function loadSessions(response) {
   applySiteDisplay(response.site);
   site = response.site;
+  renderLinks();
   sessions = validSessions(response.sessions);
   for (const session of sessions) states.set(session.id, newSessionState());
   if (sessions.length) {

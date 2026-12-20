@@ -24,6 +24,11 @@ class Node {
     siblings.splice(siblings.indexOf(this), 1);
   }
 
+  replaceChildren(...children) {
+    this.children = [];
+    this.append(...children);
+  }
+
   setAttribute(name, value) { this.attributes[name] = value; }
   addEventListener(event, listener) { this.listeners[event] = listener; }
 }
@@ -40,8 +45,11 @@ const sessions = [
 ];
 const activeState = { connection: "connected", status: "Connected", lastActivity: 1765754400 };
 const states = new Map([["a", activeState]]);
+const linkSections = { "quick-links": new Node("nav"), "mobile-quick-links": new Node("nav") };
 let selected;
 const env = {
+  site: null,
+  element: id => linkSections[id],
   active: sessions[0],
   lists: [rail, drawer],
   sessions,
@@ -53,7 +61,8 @@ const env = {
   rowDate: new Intl.DateTimeFormat("en-US", { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" }),
 };
 vm.createContext(env);
-vm.runInContext(declarations(["chatStatusLabels", "updateSessionButtons", "renderSessions", "sessionStatus"]), env);
+vm.runInContext(declarations(["chatStatusLabels", "updateSessionButtons", "drawnLinks", "renderLinks", "renderSessions",
+  "sessionStatus"]), env);
 env.renderSessions();
 
 for (const list of [rail, drawer]) {
@@ -86,8 +95,42 @@ env.sessions = [];
 env.renderSessions();
 assert.equal(rail.children.length + drawer.children.length, 0);
 
+// Quick links: both menus show them in order, open them outside the app, and hide the section when there are none.
+const sections = Object.values(linkSections);
+const assertNoLinks = () => {
+  for (const section of sections) {
+    assert.equal(section.hidden, true);
+    assert.equal(section.children.length, 0);
+  }
+};
+assertNoLinks();
+env.site = { links: [
+  { label: "Wiki", url: "https://wiki.example/" }, { label: "<b>Status</b>", url: "http://status.example:8080/" },
+] };
+env.renderSessions();
+for (const section of sections) {
+  assert.equal(section.hidden, false);
+  assert.deepEqual(section.children.map(({ tag, textContent, href, target, rel }) => [tag, textContent, href, target, rel]), [
+    ["a", "Wiki", "https://wiki.example/", "_blank", "noopener noreferrer"],
+    ["a", "<b>Status</b>", "http://status.example:8080/", "_blank", "noopener noreferrer"],
+  ]);
+}
+const firstLink = sections[0].children[0];
+env.renderSessions();
+assert.equal(sections[0].children[0], firstLink, "a session redraw keeps the link elements");
+for (const empty of [{ links: [] }, {}, null]) {
+  env.site = { links: [{ label: "Wiki", url: "https://wiki.example/" }] };
+  env.renderSessions();
+  assert.equal(sections[0].hidden, false);
+  env.site = empty;
+  env.renderSessions();
+  assertNoLinks();
+}
+
 // Menu button markup and CSS replace the back arrow and support a collapsible desktop rail.
 const html = fs.readFileSync(path.join(web, "index.html"), "utf8");
+assert.match(html, /id="session-list"><\/nav>\s*<nav [^>]*id="quick-links"[^>]* hidden><\/nav>\s*<\/aside>/);
+assert.match(html, /id="mobile-session-list"><\/nav>\s*<nav [^>]*id="mobile-quick-links"[^>]* hidden><\/nav>/);
 assert.match(html, /<aside class="rail" id="session-rail">/);
 assert.match(html, /id="open-sessions"[^>]*aria-expanded="false"[^>]*><span class="menu-bars"/);
 assert.doesNotMatch(html, /back-arrow/);

@@ -84,6 +84,54 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(site.time_zone, "America/Chicago")
 
 
+class LinkTests(unittest.TestCase):
+    def load(self, links):
+        return load_site_config(dict(legacy_config(), schema=1, site={"links": links}))[1]
+
+    def test_accepts_http_and_https_links_in_order(self):
+        links = [{"label": "Wiki", "url": "https://wiki.example/start?tab=1#top"},
+                 {"label": "Status board", "url": "http://status.example:8080/"},
+                 {"label": "Local", "url": "http://[::1]:9000"},
+                 {"label": "x" * 60, "url": "HTTPS://example.com"}]
+        self.assertEqual(self.load(links).description()["links"], links)
+
+    def test_empty_or_missing_list_sends_no_links(self):
+        self.assertEqual(self.load([]).links, ())
+        self.assertNotIn("links", self.load([]).description())
+        self.assertEqual(self.load([]), load_site_config(legacy_config())[1])
+
+    def test_rejects_bad_urls(self):
+        for url in ("javascript:alert(1)", "data:text/html,hi", "file:///etc/hosts", "ftp://files.example/",
+                    "//example.com/", "/local", "example.com", "", "https://", "https:example.com", "https:///path",
+                    "https://:443/", "https://example.com:port/", "https://example.com:70000/", "https://[::1",
+                    " https://example.com/", "https://example.com/a b", "java\nscript:alert(1)",
+                    "https://exa\tmple.com/", "https://example.com\\@other.example/",
+                    "https://someone@example.com/", "https://example.com/" + "x" * 2048, None, 5, ["https://a"]):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                self.load([{"label": "Link", "url": url}])
+
+    def test_rejects_bad_labels_and_shapes(self):
+        url = "https://example.com/"
+        for label in ("", " padded", "x" * 61, "line\nbreak", 7, None):
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                self.load([{"label": label, "url": url}])
+        link = {"label": "Link", "url": url}
+        for links in (None, {}, "", link, [url], [{"label": "Link"}], [{"url": url}], [dict(link, icon="x")],
+                      [link] * 21):
+            with self.subTest(links=links), self.assertRaises(ValueError):
+                self.load(links)
+        self.assertEqual(len(self.load([link] * 20).links), 20)
+
+    def test_one_bad_link_refuses_the_list(self):
+        with self.assertRaises(ValueError):
+            self.load([{"label": "Good", "url": "https://example.com/"}, {"label": "Bad", "url": "javascript:1"}])
+
+    def test_example_configuration_is_valid(self):
+        example = Path(__file__).resolve().parents[1] / "example.config.json"
+        _, site = load_site_config(json.loads(example.read_text(encoding="utf-8")))
+        self.assertTrue(site.links)
+
+
 class SessionIdTests(unittest.TestCase):
     def config_with_ids(self, *ids):
         config = legacy_config()
