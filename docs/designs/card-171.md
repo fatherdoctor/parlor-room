@@ -77,11 +77,11 @@ file, next to `sessions` and `registrations`:
 ```
 
 - At most one room and at most 8 agent members in v0.2. The roadmap test uses three.
-- `session` must name a session that exists. A member whose session is not listed now (the owner unlinked it, or
-  its process ended) is **offline**. It stays on the roster and still gets a delivery row for each message, so it
-  can read what it missed when it returns (section 6.1). While it is offline it gets no trigger and no wake, and
-  its requests are refused with `403 member_not_active`. "Active" on this page means on the roster and not
-  offline.
+- `session` must name a session that exists. A member whose session is not listed now (the owner unlinked it),
+  or whose pinned `owner_process` ended (`Session.owner_current()` or `owner_process` check), is **offline**. It
+  stays on the roster and still gets a delivery row for each message, so it can read what it missed when it
+  returns (section 6.1). While it is offline it gets no trigger and no wake, and its requests are refused with
+  `403 member_not_active`. "Active" on this page means on the roster and not offline.
 - `wake_socket` is optional. Without it the member is never woken: it reads and posts when the operator asks it
   in its own chat. A Codex member has no `wake_socket`: its wake goes to the session's own `read_socket`
   (section 4.4).
@@ -130,11 +130,14 @@ Rules:
 ### 3.2 What the page and the feed receive
 
 The page receives a message with the four required keys of a v0.1 `Event` (`snapshot.py`: `id`, `kind`, `role`,
-`text`) and its `timestamp`, so `MessageRow` draws it unchanged. The room adds `seq`, `sender_id` and `mentions`:
+`text`) and its `timestamp`, so `MessageRow` draws it unchanged. The room adds `seq`, `sender_id` and `mentions`,
+plus `client_msg_id` on operator messages so the composer can correlate a timed-out `POST /api/room/send` with an
+arriving stream message:
 
 ```json
 {"id": "<msg_id>", "seq": 412, "kind": "message", "role": "user", "text": "@claude-a please review the plan",
- "timestamp": 1797724800, "sender_id": "operator", "mentions": ["claude-a"]}
+ "timestamp": 1797724800, "sender_id": "operator", "mentions": ["claude-a"],
+ "client_msg_id": "<32 hex>"}
 ```
 
 `role` is `user` for the operator, `assistant` for an agent and `system` for a notice.
@@ -153,7 +156,9 @@ delivery state.
   when it changes, as the page does today with a session `generation`.
 - **Pruning (new, to confirm):** `store` keeps the newest 2,000 messages and every message of the last 30 days,
   whichever is more. It prunes once an hour, in its own transaction. Each module deletes its rows for pruned
-  messages through its own `ensure_schema`-style hook, in the table order of architecture section 4.1.
+  messages (`deliveries`, `reply_triggers`, `wake_state`) through its own `ensure_schema`-style hook, in the table
+  order of architecture section 4.1. Pruning leaves `acked_through` valid because `fanout.ack` scans only existing
+  `deliveries` rows above `acked_through` (section 6.1).
 
 ---
 
@@ -211,26 +216,32 @@ A feed item:
   the member acknowledges it. The room keeps no "last fetched" cursor.
 - **An explicit `after` never moves the cursor.** A member may read from any `seq`, forward or back. What it skipped
   stays unacknowledged (section 6.1) and comes back with the next `after: null`.
-- **The answer is bounded and says so.** `items` holds at most `limit` rows and at most 256 KiB of JSON **(new)**,
-  in `seq` order, and always at least one row when one exists: a single message of `MAX_MESSAGE` characters fits.
-  `more` is true when visible rows follow the last item. `cli.py` then prints the next `--after` value. The answer
-  is not held to `MAX_JSON`; `cli.py` reads one line of at most 512 KiB and treats a longer or unfinished line as
-  no answer.
-- **An open trigger is never behind a page.** `triggers` holds the feed item of every open trigger of this member,
-  whatever `after` and `limit` say. So a member with 60 unread messages still sees the one that asks it to reply
-  in its first `read`. `cli.py` prints these first.
+- **The answer is bounded and says so.** `triggers` and `items` together share one 256 KiB JSON response budget
+  **(new)**, so open triggers cannot push a response line past `cli.py`'s limit and wedge reads. Open triggers are
+  serialized first in `seq` order, then `items` fill the remaining budget up to `limit` rows in `seq` order. At
+  least one row is always returned when one exists: a single message of `MAX_MESSAGE` characters fits. `more` is
+  true whenever any visible `items` or remaining open `triggers` were omitted; `cli.py` then prints a notice to
+  read again (and the next `--after` value when `items` were truncated). The answer is not held to `MAX_JSON`;
+  `cli.py` reads one line of at most 512 KiB and treats a longer or unfinished line as no answer.
+- **An open trigger is never behind a page.** `triggers` holds the feed items of this member's open triggers
+  within the 256 KiB response budget, whatever `after` and `limit` say. So a member with 60 unread messages still
+  sees the one that asks it to reply in its first `read`. `cli.py` prints these first.
 - **A reply is safe to repeat.** `cli.py` derives the `client_msg_id` of a `post` from the trigger ID (the first
-  32 hex digits of its SHA-256). So a `post` that is run again after a lost answer returns the stored reply and
-  not `409 trigger_consumed`, even though the command kept no state between the two runs.
+  32 hex digits of its SHA-256). So a `post` that is run again with the same body after a lost answer returns the
+  stored reply and not `409 trigger_consumed`, even though the command kept no state between the two runs. If a
+  repeated `client_msg_id` arrives with a different `body`, `store.find_duplicate` refuses (`409 trigger_consumed`)
+  instead of returning the first reply as if the new text were posted.
 
 **How the command finds its member (new).** The wake line is the same for every member, so it cannot carry an
 ID or a path. `cli.py` reads one owner-only member file (mode `0600`, checked like
 `terminal_owner.read_registration`: a regular file of the caller, no link). The file holds `id`, `socket`,
-`console_uid` and `token_file`. Its path is the `--member FILE` option, else the `PARLOR_ROOM_MEMBER` environment variable, else
-`~/.config/parlor-room/member.json`. An owner that runs two member sessions under one account starts each with
-its own variable. The command connects, checks with `peer_uid` that the socket belongs to the console UID named
-in the member file, and only then sends the token. `post` reads the body from standard input, so message text is
-never a command-line argument that another account could read from the process list.
+`console_uid` (an unprivileged positive integer) and `token_file`. Its path is the `--member FILE` option, else
+the `PARLOR_ROOM_MEMBER` environment variable, else `~/.config/parlor-room/member.json`. An owner that runs two
+member sessions under one account starts each with its own variable. `cli.py` checks `token_file` with the same
+owner-only regular-file rules (`O_NOFOLLOW`, owned by the caller, mode `0600`). The command connects, checks with
+`peer_uid` that the socket belongs to `console_uid`, and only then sends the token. `post` reads the body from
+standard input, so message text is never a command-line argument that another account could read from the process
+list.
 
 ### 4.3 Who the caller is
 
@@ -274,23 +285,30 @@ session.
   command to run. It holds no message text, no sender, no count and no time. It does not start with `/`, `!`, `#`
   or `@`, so it passes `validate_message(multiline=False)`. It also must count as operator text for the receipt
   (`transcript.claude_operator_text`, `gemini_user_text`); a test holds the constant to both.
-- **The request holds no text.** The console sends `{"type": "wake", "id": "<32 hex>"}` and nothing else. A
-  request with any other field is refused. The endpoint itself supplies what a v0.1 `send` request carries: the
-  line, its own `owner_generation`, and the transcript identity (`st_dev:st_ino`) of its registered transcript.
-  So a console account that is taken over can cause this one line and nothing else.
-- **The endpoint has its own handler (new).** `terminal_gate.Handler` and `claude_terminal.ClaudeHandler` pass a
-  `send` request with its `text` to `gate.send`. A wake endpoint served by either would type any text the console
-  sends. So `wake_owner.py` does not call `terminal_gate.serve` or `claude_terminal.serve`. Its handler reads one
-  line, requires the key set to be exactly `type` and `id` with `type` equal to `wake`, and closes on anything
-  else, `send` and `status` included. The gate subclass also overrides `send` to return false, so no later caller
-  inside the process can reach the text path. This changes the "taken as is" cell of `room/wake_owner.py` in
-  architecture section 4.6: `terminal_gate.serve` leaves it.
-- **The console waits long enough.** `Gate.send` works to a 2.7 second deadline. The console waits 4 seconds for
+- **The request holds no text, and the endpoint pins its transcript.** The console sends
+  `{"type": "wake", "id": "<32 hex>"}` and nothing else. A request with any other field is refused. The endpoint
+  itself supplies the fixed line and pins its registered transcript's `(st_dev, st_ino)` at startup (updating it
+  only on `rediscover`). Before pasting, it opens the transcript with `O_NOFOLLOW`, verifies a regular file
+  owned by the endpoint's UID with `st_nlink > 0` and the pinned `(st_dev, st_ino)`, and refuses with `unavailable`
+  if it changed. So a console account that is taken over can cause this one line and nothing else, and a rotated
+  or swapped transcript fails closed.
+- **The endpoint has its own handler and its own `wake` path (new).** `terminal_gate.Handler` and
+  `claude_terminal.ClaudeHandler` pass a `send` request with its `text` to `gate.send`. A wake endpoint served
+  by either would type any text the console sends. So `wake_owner.py` does not call `terminal_gate.serve` or
+  `claude_terminal.serve`. Its handler reads one line of at most `MAX_JSON` bytes, requires the key set to be
+  exact `type` and `id` with `type` equal to `"wake"` and `id` matching `[a-f0-9]{32}`, and closes/refuses on
+  anything else, `send` and `status` included. The gate subclass overrides `send` to return `False` unconditionally,
+  so no caller inside the process can ever reach the arbitrary-text path, and implements a dedicated `wake()`
+  method under `self.lock()`. This changes the "taken as is" cell of `room/wake_owner.py` in architecture
+  section 4.6: `terminal_gate.serve` leaves it.
+- **The console waits long enough.** `wake()` works to a 2.7 second deadline. The console waits 4 seconds for
   the answer. A request that was written and got no answer in that time is `uncertain`, never a reason to send
   again.
-- **The answer.** `{"id": ..., "accepted": true}`, or `accepted: false` with one `reason`: `off` (no enable
-  file), `busy`, `unknown`, `unavailable`, `floor` (with `retry_after`), or `unconfirmed`. Each writes one
-  `gate_wake` audit record with that word and no text.
+- **The answer.** `{"id": ..., "accepted": true}`, or `{"id": ..., "accepted": false, "reason": ...}` with one
+  `reason`: `off` (no valid wake enable file), `busy` (busy, draft, dialog, held `input_lock` / `BlockingIOError`,
+  or step-3 `stale`), `unknown`, `unavailable` (missing/dead owner, swapped transcript, or invalid floor stamp),
+  `floor` (with `retry_after`), or `unconfirmed`. Every wake attempt writes one `gate_wake` audit record with that
+  word and no text.
 - **Both ends check the peer.** The endpoint accepts only the registered `caller_uid`, as a gate does. The console
   connects to the member's `wake_socket` and stops unless `peer_uid` is the member's owner UID.
 - **Off by default.** Each wake endpoint needs its own owner-only enable file (`enabled` and a newline, mode
@@ -298,34 +316,48 @@ session.
   wakes.
 - **The owner's side also holds the floor, and keeps it across a restart (new).** The endpoint refuses a second
   wake inside 300 seconds, whatever the room's counters say. The time of the last wake is one owner-only stamp
-  file (mode `0600`, beside the wake enable file, checked like it). The endpoint writes and syncs the stamp
-  **before** the paste and puts the old value back only when tmux answered `stale`, which means nothing was
-  typed. So a restart, or a crash between the stamp and the paste, never gives a free wake. A stamp that cannot be
-  read or written, or that lies in the future, refuses with `unavailable`. Only a wake that reached the paste
-  counts (`accepted` or `unconfirmed`); a refusal for `busy` does not use the floor.
-- **Idle only, checked under the lock (new).** A v0.1 registered gate does not look at the screen when it sends:
-  `Gate.inspect(for_send=True)` returns `ready` from the pane and process identity alone, because an operator's
-  line typed during a turn is wanted (Claude records it as a `queued_command`). A wake must not land in a busy
-  turn, a dialog or a terminal draft. So the wake endpoint subclasses the provider gate and replaces
-  `verify_submission`, which `Gate.send` calls while it holds `input_lock`: it runs the full `inspect()` with the
-  reviewed prompt profiles and returns a state only when the reason is `ready` and the phase is `idle`.
-- **The idle check must hold to the keypress, and the v0.1 paste guard does not do that (new).** For a registered
-  gate, `Gate.paste` checks again with `inspect(for_send=True)` and its tmux condition compares `INPUT_FORMAT`
-  only: the pane's process, its dead flag and its two input flags. Neither looks at the screen. Left as it is, a
-  permission dialog that opens after `verify_submission` would receive the line and its Enter, and Enter in a
-  dialog chooses the highlighted answer. So the subclass also replaces `paste`, with these steps under the same
-  lock:
-  1. **State.** The state that `verify_submission` returns is the full pane marker (`PANE_FORMAT`: it adds the
-     attached count, the cursor column and row, and the history size) with a SHA-256 of the captured screen, as
-     the unregistered `Gate` already builds for its probes.
-  2. **Look again.** After the buffer is loaded, run the full `inspect()` once more. Stop unless it is `ready`
-     and idle with the same marker and the same screen hash.
-  3. **Paste without Enter.** One `if-shell -F` whose condition compares the full `PANE_FORMAT` marker and the
-     owner tag, and whose command is `paste-buffer -p` alone. tmux evaluates the condition and pastes in one
-     command. `stale` ends the attempt with nothing typed.
-  4. **Read the composer.** Capture the pane. Continue only if the reviewed profile still shows no dialog and no
-     busy marker and the composer row holds exactly the prompt and the fixed line.
-  5. **Enter.** A second `if-shell -F` on the marker read in step 4, whose command is `send-keys Enter` alone.
+  file (mode `0600`, beside the wake enable file, in an owner-only folder). A missing stamp file on first run
+  allows the first wake; an existing stamp file is opened with `O_NOFOLLOW` and checked for owner, mode `0600`,
+  regular file and a finite timestamp not in the future (`<= time.time()`). A stamp that cannot be read or
+  written, fails those checks, or lies in the future refuses with `unavailable` without touching the terminal. The
+  endpoint writes and fsyncs the stamp **after** the idle checks pass and **before** the paste, and puts the old
+  value back (removing it if none existed) only when tmux answered `stale` in step 3, which means nothing was
+  typed. So a restart, or a crash between the stamp and the paste, never gives a free wake. Only a wake that
+  reached the paste counts (`accepted` or `unconfirmed`); refusals for `off`, `busy`, `unknown`, `unavailable`, or
+  `floor` (including `BlockingIOError` on `input_lock`) never consume the floor.
+- **Idle only, checked under `input_lock` without relying on `RegisteredGate.inspect(for_send=True)` (new).**
+  In `terminal_gate.py`, a registered gate's `inspect(for_send=True)` returns `ready` from `INPUT_FORMAT` alone
+  (the first 4 pane fields) and never compares `PANE_FORMAT` or captures the screen, because an operator's mid-turn
+  message is wanted (`queued_command`). A wake must not land in a busy turn, a dialog, a draft, or a wrapped
+  narrow pane. So `wake_owner.py` implements its own `inspect_for_wake()` called while holding `input_lock`:
+  - Checks `owner_current()`, `enabled()`, `pane_dead == 0`, `pane_in_mode == 0`, `pane_input_off == 0`,
+    `pane_pid == self.pane_pid`, and `pane_width` wide enough for the prompt plus `WAKE_LINE` on a single row.
+  - Reads all 11 fields of `PANE_FORMAT` before and after `capture-pane -p -t <pane>`, requiring exact equality
+    (`marker == after`, catching any `session_attached` change, cursor movement, or history scroll) and
+    `owner_current()` still True.
+  - Runs the full screen check (`classify_screen` with `modal_markers`, `empty_rows`, `cursor_x`, and
+    `classify()` anchors when configured) and returns `(marker, sha256(screen))` only when the reason is
+    `"ready"` (`phase == "idle"`). `"draft"`, `"dialog"`, and `"busy"` return wake reason `"busy"`; `"unknown"`
+    returns `"unknown"`; missing/dead owner returns `"unavailable"`.
+- **The idle check holds to the keypress (new).** In `terminal_gate.py`, `Gate.paste` checks `INPUT_FORMAT` only,
+  so a permission dialog opening after `verify_submission` would receive the line and Enter. `wake_owner.py`
+  implements its own 5-step paste under `self.lock()` (with tmux buffer cleanup in `finally:`):
+  1. **State.** `inspect_for_wake()` returns `(marker1, screen_hash1)`.
+  2. **Look again.** After `load-buffer`, run `inspect_for_wake()` once more. Stop unless it is `ready` and idle
+     with `marker2 == marker1` and `screen_hash2 == screen_hash1`.
+  3. **Paste without Enter.** Write and sync the floor stamp, then run `if-shell -F` comparing all 11 fields of
+     `PANE_FORMAT` to `marker1` and `tag_option` to `probe_tag`, whose command is `paste-buffer -p` alone. `stale`
+     restores the previous floor stamp and returns `reason: "busy"` (nothing typed). Any error or timeout returns
+     `reason: "unconfirmed"`.
+  4. **Read the composer (bounded poll for TUI redraw).** Because `paste-buffer -p` writes asynchronously to the
+     TUI's PTY, poll within the 2.7 second deadline: read `marker4_before` (`PANE_FORMAT`), `capture-pane -p`, and
+     `marker4_after` (`PANE_FORMAT`), requiring `marker4_before == marker4_after`, `owner_current()`,
+     `pane_dead == 0`, `pane_in_mode == 0`, `pane_input_off == 0`, and `session_attached` unchanged from `marker1`.
+     If a dialog or busy marker appears, or the step deadline expires before the composer row holds exactly the
+     prompt and `WAKE_LINE` (with `cursor_x` at the end), abort with NO `Enter` and return `reason: "unconfirmed"`.
+  5. **Enter.** A second `if-shell -F` comparing all 11 fields of `PANE_FORMAT` to `marker4_before` and
+     `tag_option` to `probe_tag`, whose command is `send-keys -t <pane> Enter` alone. `stale` or failure here
+     returns `reason: "unconfirmed"`.
   Any failure after step 3 pasted is `unconfirmed`: text may be in the terminal, no Enter is sent, and the room
   records `uncertain`. The endpoint sends no key to clear it.
 - **What is left.** A tmux screen check is a snapshot (security model, "Isolated input probe"). Between the capture
@@ -356,26 +388,34 @@ session.
 A Claude or Gemini session that is busy, shows a dialog, has a terminal draft or is unknown gets no wake now: the
 endpoint answers `busy` or `unknown`, the wake stays `deferred` and the controller looks again (section 6.3).
 
-**The Codex wake in the bridge.** Four facts of `codex_read_bridge.py` and `codex_adapter.py` fix its form:
+**The Codex wake in the bridge.** Five facts of `codex_read_bridge.py` and `codex_adapter.py` fix its form:
 
-- The bridge builds its adapter with `allow_send` only when a `send_enable_file` is configured, and
-  `CodexAdapter.send` refuses without it. The wake must not depend on the send switch. So the adapter is built
-  with `allow_send` when either file is configured, and the request handler alone decides: `send` and the queue
-  controls need `input_enabled(send_enable_file)`, exactly as today; `wake` needs
-  `input_enabled(wake_enable_file)`. The snapshot's `send` flag already reads the send file, so the page shows no
-  new control. `allow_controls` stays tied to the send file.
-- `CodexAdapter.send` needs the current `generation`. The wake request has none; the bridge takes it from its own
-  adapter after one status read, in the same lock.
-- The request must be exactly `{"type": "wake", "id": ...}` from the console UID. Today's bridge passes an
-  unknown type to `submit`, which answers `accepted: false`. So a room that asks an older bridge gets a refusal,
-  not a send.
-- The native queue takes a line during a turn, so `busy` does not defer for Codex. Task 14 proves on a scratch
-  thread that a queued line starts a turn when the thread is idle. If it does not, the bridge wakes only an
-  active thread and answers `busy` for an idle one; the wake never calls `thread/queue/start`, which is a queue
-  control.
-- The bridge holds the same owner-side floor with the same stamp file, written before `thread/queue/add` is
-  called. `CodexAdapter.send` makes a new `clientUserMessageId` for each call, so the app-server would not drop a
-  repeat: the floor and the room's `sending` record (section 6.3) are what keep a wake from being sent twice.
+- **Keep `allow_send` off unless `send_enable_file` is configured.** In `codex_read_bridge.py`, `CodexAdapter.send`
+  accepts arbitrary text whenever `allow_send` is true. Enabling `allow_send` for a wake-only bridge would expose
+  that text path without a send switch. Instead, `allow_send` and `allow_controls` stay tied strictly to
+  `send_enable_file is not None`. `HealthCodexAdapter` adds `allow_wake=(wake_enable_file is not None)` and a
+  dedicated `wake(fixed_line)` method that accepts only the fixed wake constant and never relies on `allow_send`.
+  The snapshot's `send` flag still reads `send_enable_file`, so the page shows no new control.
+- **Check enable, floor and thread state before stamping or queueing.** In `CodexAdapter.send`, both a missing
+  thread (`notLoaded`) and a mid-write network error raise `RuntimeError`, which the bridge turns into
+  `unconfirmed`. For `wake`, the bridge checks `input_enabled(wake_enable_file)` (`"off"`), the owner floor stamp
+  (`"floor"`), and inside `adapter._lock` calls `adapter._status()`: if the thread is not loaded or the
+  connection fails before `thread/queue/add`, it returns `"unavailable"` (without consuming the floor); if `idle`
+  and Task 14 shows idle threads do not start a turn, it returns `"busy"` (without consuming the floor). Only
+  then does it write and fsync the floor stamp and call `thread/queue/add` with the fixed wake line. A clean
+  pre-queue `CodexRejected` returns `"unavailable"` and restores the previous stamp; any `RuntimeError` or timeout
+  during or after `thread/queue/add` returns `"unconfirmed"` and keeps the stamp.
+- **Exact request and complete answer.** The request must be exact `{"type": "wake", "id": "<32 hex>"}` from
+  `caller_uid` (not passed to `submit()`). Every `wake` answer echoes `"id"`, `"accepted"`, and `"reason"` on
+  refusal (`"off"`, `"busy"`, `"unavailable"`, `"floor"`, `"unconfirmed"`).
+- **Idle-thread behavior.** The native queue takes a line during a turn, so `busy` does not defer for an active
+  Codex turn. Task 14 proves on a scratch thread that a queued line starts a turn when the thread is idle. If it
+  does not, the bridge wakes only an active thread and answers `"busy"` for an idle one; the wake never calls
+  `thread/queue/start`, which is a queue control.
+- **Owner-side floor.** The bridge holds the same owner-side floor with the same stamp file rules as
+  `wake_owner.py`, written before `thread/queue/add` is called. `CodexAdapter` makes a new `clientUserMessageId`
+  for each call, so the app-server would not drop a repeat: the floor and the room's `sending` record (section
+  6.3) are what keep a wake from being sent twice.
 
 ### 4.5 Windows hosts
 
@@ -399,8 +439,8 @@ The same holds for member posts. A `room` block on Windows refuses to start with
 - **A reply follows its trigger.** A trigger is opened in the transaction that stores the operator's message. The
   reply consumes it in a later transaction. So a reply always has a higher `seq` than the message it answers.
 - **The page.** The stream snapshot holds the newest 80 messages and an `earlier` cursor (architecture, section
-  4.5). `GET /api/room/history?before=<seq>` returns the page before it. The page drops an item whose `id` it
-  already holds.
+  4.5). `GET /api/room/history?before=<seq>` returns the page before it along with `receipts` for those returned
+  messages. The page drops an item whose `id` it already holds.
 - **The page never shows a hole as if it were whole.** After a long disconnect the snapshot can start above the
   newest `seq` the page holds. The page then replaces its list with the snapshot and pages back with `earlier`. It
   joins the old list to the new one only when the two share a `seq`.
@@ -417,9 +457,9 @@ member **replied**. One chip in the page reads all three.
 
 ### 6.1 Per message and member: `deliveries` (`room/fanout.py`)
 
-`fanout.stage` writes one row per other member of the roster in the transaction that stores the message. An
-offline member gets its row too, with `offline` set on the row: the message waits for it. Only a mute keeps a
-message from a member.
+`fanout.stage` writes one row per other **agent** member of the roster in the transaction that stores the
+message (the operator reads through the browser stream, not `deliveries`). An offline member gets its row too, with
+`offline` set on the row: the message waits for it. Only a mute keeps a message from a member.
 
 | State | Set when | Moves to |
 |---|---|---|
@@ -432,10 +472,10 @@ message from a member.
   commits. So nothing depends on `fetched` except the chip word and the limit on `ack` below. The cursor of a
   `read` is `acked_through` (section 4.2), and a fetched item is returned again until it is acknowledged.
 - **`ack` is one mark per member and covers no gap.** `acked_through` only moves forward. A `through` is cut to
-  the end of the unbroken run of `fetched` rows that starts just above the current mark. A `staged` row stops the
-  run; a `suppressed` row does not. So a member that read page 3 before page 2, or that was sent only a trigger
-  item from further on, cannot mark the rows between as read. They stay `staged`, the chip keeps saying so, and
-  the next `read` returns them.
+  the end of the unbroken run of existing `fetched` rows above the current mark. A `staged` row stops the run; a
+  `suppressed` row (and any row already removed by pruning, section 3.3) does not. So a member that read page 3
+  before page 2, or that was sent only a trigger item from further on, cannot mark the rows between as read. They
+  stay `staged`, the chip keeps saying so, and the next `read` returns them.
 - **A member that returns reads what it missed.** Its rows from the time it was offline are ordinary `staged`
   rows. They carry no trigger and cause no wake: a mention of an offline member is stored in `mentions`, opens
   nothing, and the operator sees "Offline" under it. To get a reply the operator mentions the member again once
@@ -452,8 +492,13 @@ message from a member.
 
 - **Mentions only:** each operator message that names a member opens one trigger for that member. One mention, at
   most one reply.
-- **Scheduled:** a later mention of a member that already has an open trigger attaches to it. The member gets one
-  trigger for the window and writes one combined reply.
+- **Scheduled:** a later mention of a member that already has an open trigger attaches to it and refreshes
+  `expires_at` to 60 minutes from the new mention. The member gets one trigger for the window and writes one
+  combined reply. If that open trigger's `wake_state` was `stopped` or `uncertain`, the new operator mention makes
+  it eligible for a fresh wake (after the floor) instead of dropping the new mention silently or risking premature
+  expiry.
+- When a planned-break mute becomes active, `triggers.cancel` cancels affected open triggers (`cancelled`, reason
+  `muted`) so no wake or reply crosses into the break.
 - A second `post` with the same `client_msg_id` returns the stored reply. A `post` with another `client_msg_id`
   on a used trigger is `409 trigger_consumed`.
 - A `post` that the budget gate refuses rolls back, so the trigger stays open (architecture, section 4.3).
@@ -467,8 +512,8 @@ message from a member.
 | `sending` **(new)** | every room-side gate passed and the controller is about to write the request. Committed before the socket is opened. |
 | `sent` | the endpoint answered `accepted: true`: it confirmed the receipt of the fixed line |
 | `uncertain` | the endpoint answered `unconfirmed`; or the request was written and no answer came in 4 seconds; or the room started and found the row in `sending`. Never sent again for this trigger. |
-| `repeated` | no `read` followed within 30 minutes, and the one repeat was sent and confirmed |
-| `stopped` | still no `read` after the repeat. The room writes one notice and stops waking that member until the member reads or the operator mentions it again. |
+| `repeated` | no `ack` covering the trigger's `seq` (and no `post`) followed within 30 minutes of `sent`, and the one repeat was sent and confirmed |
+| `stopped` | still no `ack` (and no `post`) 15 minutes after `repeated` (before the 60 minute expiry). The room writes one notice and stops waking that member until the member acknowledges or the operator mentions it again. |
 | `cancelled` | the trigger was cancelled or expired first |
 
 **One attempt, three steps (new).** An attempt is for one member and covers all of its open triggers; their rows
@@ -484,8 +529,9 @@ move together.
    - A clean "no": the connection or the peer check failed before the request was written, or the endpoint
      answered `off`, `busy`, `unknown`, `unavailable` or `floor`. Nothing was typed. The rows become `deferred`,
      and the charges of step 1 are given back with `rate.release(tx, bucket, attempt_id)` and
-     `wake_ledger.void(attempt_id)` **(new)**. Otherwise a busy agent would use up the room's six wakes in half a
-     minute and keep itself and the others from being woken.
+     `wake_ledger.void(attempt_id)` **(new)** (`wake_ledger.void` restores the previous timestamp only when
+     `attempt_id` is still the ledger's latest entry, so a concurrent or later wake is never cleared). Otherwise a
+     busy agent would use up the room's six wakes in half a minute and keep itself and the others from being woken.
    - Anything else: `uncertain`. The charges stay.
 
 **A crash cannot cause a second wake.** Without `sending`, a room that stopped between writing the request and
@@ -493,11 +539,13 @@ recording the answer would find the row `deferred` at its next start and ask aga
 start pass turns every `sending` row into `uncertain` before the timer runs. The room cannot tell whether the
 request left, so it takes the safe reading.
 
-**A crash cannot lose a wake.** `wake.consider(seq)` runs after the commit of the operator's post, and the room
-can stop in between. So the timer (every 5 seconds **(new)**) does not rely on that call or on a queue of old
-requests. Each pass reads, from the tables, every open trigger whose wake row is missing or is `deferred` with an
-earliest time that has passed, groups them by member, and runs one attempt per member. `wake.consider` is that
-same pass, run early for one message.
+**A crash cannot lose a wake, and a post never blocks on a wake.** `wake.consider(seq)` runs after the commit of
+the operator's post and signals the background wake controller asynchronously without holding up `POST
+/api/room/send` for a 4 second endpoint timeout. The controller serializes wake attempts per member, so
+`wake.consider` and the 5 second fallback timer **(new)** never race on the same member. Each pass first cancels
+any open triggers caught by a newly active planned-break mute, then reads from the tables every open trigger whose
+wake row is missing or is `deferred` with an earliest time that has passed (or `sent`/`repeated` due for its
+reminder/stop), groups them by member, and runs one attempt per member.
 
 **The next look after a clean "no" (new).** `busy` and `unknown`: 30 seconds. `off`, `unavailable` and a member
 with no `wake_socket`: 300 seconds. `floor`: the `retry_after` of the answer. A policy window: its start. This
@@ -511,8 +559,11 @@ sees "Not confirmed" under the message. A new mention opens a new trigger, and t
 When a pause or a window ends, each member gets at most one wake for all of its open triggers. Triggers that
 expired in the meantime are gone. So a pause that ends never releases a burst.
 
-A `read` by the member, however it came about, ends the wake work for the triggers it covers. An `ack` of one
-message keeps the reminder for a later one (architecture, step R3).
+An **`ack` covering the trigger's `seq`** (`acked_through >= trigger_seq`), or the trigger becoming `consumed`,
+`cancelled` or `expired`, ends the wake work for that trigger. A `read` alone moves `deliveries` to `fetched` for
+visibility and does not stop the 30-minute repeat reminder, because a `read` response can be lost or cut off
+before the agent acknowledges it. An `ack` of an earlier message keeps the reminder for a later trigger
+(architecture, step R3).
 
 ### 6.4 What the operator sees
 
@@ -542,8 +593,10 @@ The composer keeps each post in `submissions[id]` with `sent`, `received` or `un
 
 - `sent`: the request left the page.
 - `received`: the server answered with a `seq`, or the message arrived on the stream.
-- On a timeout the page repeats the post with the same `client_msg_id`, at most three times with a growing wait.
-  Then it shows `unconfirmed` and keeps the draft.
+- On a timeout the page repeats the post with the same `client_msg_id`, at most three times with a growing wait
+  (unless the stream already delivered a message with that `client_msg_id`). Then it shows `unconfirmed` and keeps
+  the draft together with that `client_msg_id` so a manual retry of the unchanged draft does not double-post;
+  editing the draft assigns a new `client_msg_id`.
 - `429`: the draft stays and the page shows the retry time (architecture, section 5.5).
 
 ---
@@ -565,8 +618,8 @@ a default this page proposes; the others are fixed by the architecture or the ro
 | Wakes per member | one per 300 seconds, shared with other wake sources on the host through `wake_ledger`; also held by the owner's endpoint in a stamp file that outlasts a restart | `wake.consider` | `deferred` |
 | Wakes per room | 6 per 600 seconds. Charged before the request; given back only after a clean "no" (section 6.3) | `rate.charge("room_wake:...")` | `deferred` |
 | Looks at one endpoint for one trigger | no sooner than 30 seconds after `busy` or `unknown`, 300 seconds after `off` or `unavailable` **(new)** | `wake.py` | the row stays `deferred` |
-| One `read` answer | 50 items and 256 KiB **(new)**; `more` says that rows follow | `fanout.feed`, `members.py` | the rest comes with the next `read` |
-| Repeats of a wake | one, after 30 minutes, then a notice and stop | `wake.py` | `stopped` |
+| One `read` answer | 50 `items` and 256 KiB total JSON (`triggers` + `items`) **(new)**; `more` says that rows follow | `fanout.feed`, `members.py` | the rest comes with the next `read` |
+| Repeats of a wake | one, 30 minutes after `sent`, then a notice and `stopped` 15 minutes later if still unacked | `wake.py` | `stopped` |
 | Member socket requests | 30 per 60 seconds per member **(new)** | `rate.charge("member_req:...")` in `members.py`, before the verb runs | `429` with `retry_after` |
 | Member socket connections | 4 at once, each with a 0.5 second read timeout **(new)** | `members.py` | the connection is closed |
 | Message size | 8,000 characters (`MAX_MESSAGE`); one JSON line of `MAX_JSON` bytes | `store.append`, `members.py`, `server.py` | `422 invalid_message` |
@@ -654,7 +707,7 @@ uses the v0.1 checks unchanged.
 | Route | Use |
 |---|---|
 | `GET /api/room/events` | the stream of the open room: snapshot, heartbeat every second, rotation, as `/api/events` today |
-| `GET /api/room/history?before=<seq>` | an earlier page |
+| `GET /api/room/history?before=<seq>` | an earlier page of messages and their `receipts` |
 | `POST /api/room/send` | the operator's post: `room`, `text`, `client_msg_id` |
 | `GET /api/room/summary` **(new)** | the room row while another chat is open: `room_generation`, `last_seq`, member count, paused, muted. Read with the 10 second list refresh. |
 | `GET` and `POST /api/room/settings` | Reply controls, Participants and mutes: sections, preview, apply with a revision |
@@ -743,17 +796,23 @@ Task 1 writes these into the architecture page, in its own pull request, before 
     (the peer's PID with its UID; access module, task 8) and `Session.owner()` (sessions module, task 6)
     (section 4.3).
 11. The member file of the member command and the order in which `cli.py` looks for it (section 4.2).
-12. The wake endpoint's request and answer, its idle-only check through `verify_submission`, and the reasons that
-    defer a wake (sections 4.4 and 6.3).
-13. The wake endpoint's own handler and its own `paste` (full pane marker, paste, read the composer, then Enter),
+12. The wake endpoint's request and answer, its idle-only `inspect_for_wake` check (all 11 `PANE_FORMAT` fields,
+    screen hash, minimum `pane_width`, and full profile check without relying on `RegisteredGate.inspect(for_send=True)`),
+    pinned `transcript_identity`, `BlockingIOError` handling on `input_lock`, and the reasons that defer a wake
+    (sections 4.4 and 6.3).
+13. The wake endpoint's own handler, unconditional `send` refusal, dedicated `wake()` method, 5-step `paste`
+    (full pane marker, paste, bounded TUI-redraw poll of the composer with `PANE_FORMAT` stability, then `Enter`),
     and the owner-side stamp file of the floor (section 4.4). In section 4.6, `terminal_gate.serve` leaves the
     "taken as is" cell of `room/wake_owner.py`, and "about 40 lines" no longer holds.
-14. The wake state `sending`, the three steps of an attempt, the start pass, the timer that reads open triggers
-    from the tables, and the times of the next look (section 6.3). Two interface calls join section 4.2:
-    `rate.release(tx, bucket, action_id)` and `wake_ledger.void(action_id)`. The wake line of section 4.3 gains
-    the record step before the request.
-15. The read cursor: `after: null` is the acknowledgment mark, the `triggers` and `more` keys, the size bound of
-    an answer, an `ack` that covers no gap, and the derived `client_msg_id` of a reply (sections 4.2 and 6.1).
+14. The wake state `sending`, the three steps of an attempt, the start pass, the non-blocking asynchronous wake
+    controller serialized per member with its 5 second fallback timer, `ack`-based (not `read`-based) completion of
+    wake reminders, `stopped` 15 minutes after `repeated`, and the times of the next look (section 6.3). Two
+    interface calls join section 4.2: `rate.release(tx, bucket, action_id)` and `wake_ledger.void(action_id)`. The
+    wake line of section 4.3 gains the record step before the request.
+15. The read cursor: `after: null` is the acknowledgment mark, the `triggers` and `more` keys sharing the 256 KiB
+    response budget, an `ack` that covers no gap (and skips pruned rows), the `client_msg_id` inclusion on operator
+    stream messages, `receipts` on `/api/room/history`, and the derived `client_msg_id` with body matching on
+    `post` (sections 3.2, 4.2, 5 and 6.1).
 16. `fanout.stage` writes a row for an offline member, with `offline` set. `members.active` is false for it
     (sections 2.2 and 6.1).
 
@@ -835,8 +894,9 @@ and updates the `docs/` page it touches.
    `tests/test_room_rate.py` (new).
    The tables `messages`, `schema_versions`, `rate_buckets`; the file checks of section 3.3; the body check; the
    duplicate lookup; pages; pruning; `rate.charge` and `rate.release`. Tests: two writers get distinct ordered
-   numbers; a repeat returns the first copy; a link or a readable file is refused; only `store.py` imports
-   `sqlite3`; a released charge frees its place once, and a release of an unknown ID changes nothing.
+   numbers; a repeat with matching body returns the first copy while a changed body refuses (`409`); a link or a
+   readable file is refused; only `store.py` imports `sqlite3`; a released charge frees its place once, and a
+   release of an unknown ID changes nothing.
 
 8. **Member socket and caller identity.** Step: R1. After: 7. Size: **deep**.
    Files: `parlor_room/room/members.py`, `parlor_room/local_socket.py` (one added function, `peer_identity`),
@@ -849,22 +909,25 @@ and updates the `docs/` page it touches.
 
 9. **Operator routes and the stream snapshot.** Step: R1. After: 7. Size: **build**.
    Files: `parlor_room/room/api.py`, `tests/test_room_api.py` (new), `docs/using-the-page.md`.
-   `/api/room/events`, `/history`, `/send`, `/summary`. Tests: the snapshot keys; the `429` with `retry_after`; a
-   repeated `client_msg_id`; the stream stops when the device is revoked.
+   `/api/room/events`, `/history` (including `receipts` for returned messages), `/send` (echoing `client_msg_id` on
+   operator stream messages without blocking on wake I/O), `/summary`. Tests: the snapshot keys; the `429` with
+   `retry_after`; a repeated `client_msg_id`; the stream stops when the device is revoked.
 
 10. **Delivery rows and receipts.** Step: R2. After: 8, 9. Size: **build**.
     Files: `parlor_room/room/fanout.py`, `tests/test_room_fanout.py` (new).
-    Section 6.1 and 6.4, and the read cursor of section 4.2. Tests: one row per other roster member, an offline
-    one included; a `read` with `after: null` returns a fetched item again until it is acknowledged; `ack` only
-    moves forward and stops at the first row that was never fetched; a member that returns from offline reads its
-    backlog with no trigger; an open trigger is in `triggers` when it lies beyond the page; an answer over the
-    size bound sets `more` and still holds one item; a suppressed row never appears; the feed holds no other
-    member's state; the chip word follows the order of section 6.4.
+    Section 6.1 and 6.4, and the read cursor of section 4.2. Tests: one row per other agent roster member, an
+    offline one included; a `read` with `after: null` returns a fetched item again until it is acknowledged; `ack`
+    only moves forward and stops at the first existing row that was never fetched (skipping `suppressed` and pruned
+    rows); a member that returns from offline reads its backlog with no trigger; open triggers and `items` share
+    the 256 KiB budget without wedging `cli.py`, and an open trigger is in `triggers` when it lies beyond the
+    page; an answer over the size bound sets `more` and still holds one item; a suppressed row never appears; the
+    feed holds no other member's state; the chip word follows the order of section 6.4.
 
 11. **Reply triggers.** Step: R2. After: 10. Size: **deep**.
     Files: `parlor_room/room/triggers.py`, `tests/test_room_triggers.py` (new).
-    Section 6.2. Tests: one use; a repeat with the same `client_msg_id` returns the stored reply; a budget refusal
-    leaves the trigger open; an agent's mention opens nothing; expiry and each cancel reason.
+    Section 6.2. Tests: one use; a repeat with the same `client_msg_id` and body returns the stored reply; a
+    budget refusal leaves the trigger open; an agent's mention opens nothing; in `Scheduled`, attaching a new
+    mention refreshes `expires_at` and resets `stopped`/`uncertain` wake state; expiry and each cancel reason.
 
 12. **The member command.** Step: R2. After: 8. Size: **build**.
     Files: `parlor_room/room/cli.py`, `tests/test_room_cli.py` (new), `docs/linking-agents.md`.
@@ -878,30 +941,34 @@ and updates the `docs/` page it touches.
 13. **Owner wake endpoint for Claude and Gemini.** Step: R2. After: 6. Size: **deep**.
     Files: `parlor_room/room/wake_owner.py`, `tests/test_room_wake_owner.py` (new), `docs/security-model.md`
     (Input gates), `docs/linking-agents.md`.
-    Section 4.4. A subclass of `ClaudeGate` and of `GeminiGate` with the idle-only `verify_submission`, its own
-    `paste` and its own handler; neither provider file changes, and `terminal_gate.py` does not change. Tests
-    against a scratch tmux server as the gate tests do: a request with a text field is refused; a `send` request
-    with text and a `status` request are refused and type nothing; no enable file, a busy or unknown pane, a
-    dialog, a draft or a held lock sends nothing, where a v0.1 send to the same busy pane would paste; a dialog
-    drawn after `verify_submission` and before the paste gets no text; a dialog drawn after the paste gets no
-    Enter and the answer is `unconfirmed`; a moved cursor or a grown history between the capture and either tmux
-    command answers `stale`; the send enable file does not turn wakes on; the floor holds on the owner's side, a
-    `busy` refusal does not use it, and it still holds after the endpoint restarts; a stamp that cannot be written
-    refuses; an earlier wake line in the transcript does not confirm a later wake; an unclear outcome answers
-    `unconfirmed` and is not repeated; the constant passes `validate_message` and both receipt readers and is at
-    most 60 characters. The pull request reports, for each provider, that the composer shows the pasted line as
-    written.
+    Section 4.4. A subclass of `ClaudeGate` and of `GeminiGate` that overrides `send` to return `False`, implements
+    its own `wake()`, `inspect_for_wake()`, 5-step `paste()`, pinned `transcript_identity`, and its own handler;
+    neither provider file changes, and `terminal_gate.py` does not change. Tests against a scratch tmux server as
+    the gate tests do: a request with a text field is refused; a `send` request with text and a `status` request
+    are refused and type nothing; no enable file, a busy or unknown pane, a narrow pane, a dialog, a draft or a
+    held `input_lock` sends nothing and returns a clean refusal (`busy`/`off`/`unknown`, never `unconfirmed`), where
+    a v0.1 send to the same busy pane would paste; a dialog drawn after `inspect_for_wake` and before the paste
+    gets no text; a dialog drawn after the paste gets no Enter and the answer is `unconfirmed`; a TUI redraw delay
+    within deadline succeeds after polling step 4; a moved cursor, `session_attached` change, or grown history
+    between capture and either tmux command answers `stale` (step 3) or `unconfirmed` (step 5); the send enable
+    file does not turn wakes on; missing floor stamp allows the first wake, the floor holds on the owner's side, a
+    `busy` or `stale` refusal restores it, and it still holds after the endpoint restarts; a corrupt, symlinked,
+    wrong-mode, or future stamp refuses with `unavailable`; a swapped transcript refuses with `unavailable`; an
+    earlier wake line in the transcript does not confirm a later wake; an unclear outcome answers `unconfirmed` and
+    is not repeated; the constant passes `validate_message` and both receipt readers and is at most 60
+    characters. The pull request reports, for each provider, that the composer shows the pasted line as written.
 
 14. **Codex bridge wake.** Step: R2. After: 13. Size: **deep**.
     Files: `parlor_room/codex_read_bridge.py`, `tests/test_codex_read_bridge.py`, `docs/linking-agents.md`,
     `docs/security-model.md`.
-    One `wake` request with no text, behind `wake_enable_file`, with the owner-side floor (section 4.4, "The
-    Codex wake in the bridge"). Tests with the fake app-server of the existing bridge tests: the request shape;
-    the send switch does not turn wakes on, and the wake switch does not turn sends or queue controls on; a
-    `RuntimeError` from the app-server is `unconfirmed`; the wake calls `thread/queue/add` once and no other
-    write; the floor stamp is written before that call and holds after the bridge restarts; the Windows link still
-    refuses every write. The pull request reports the scratch-thread result for an
-    idle thread.
+    One `wake` request with no text, behind `wake_enable_file`, with `allow_wake` separate from `allow_send` and
+    the owner-side floor (section 4.4, "The Codex wake in the bridge"). Tests with the fake app-server of the
+    existing bridge tests: the request shape and echoed `id`; the send switch does not turn wakes on, and the wake
+    switch does not turn `allow_send` or queue controls on; `notLoaded` before `thread/queue/add` returns
+    `unavailable` without consuming the floor; a `RuntimeError` during `thread/queue/add` is `unconfirmed` and
+    keeps the floor; the wake calls `thread/queue/add` once and no other write; the floor stamp is written before
+    that call and holds after the bridge restarts; the Windows link still refuses every write. The pull request
+    reports the scratch-thread result for an idle thread.
 
 15. **Mention parser.** Step: R3. After: 6. Size: **build**.
     Files: `parlor_room/room/mentions.py`, `notices/room-mentions.txt` (new), `tests/test_room_mentions.py` (new).
@@ -913,13 +980,17 @@ and updates the `docs/` page it touches.
     Files: `parlor_room/room/wake.py`, `parlor_room/room/wake_ledger.py`, `tests/test_room_wake.py`,
     `tests/test_room_wake_ledger.py` (new).
     Section 6.3 with a simulated clock and a fake endpoint. Tests: the 300 second floor across two wake sources;
-    the room cap; one repeat, then a notice and stop; `uncertain` is never sent again; the end of a pause sends at
-    most one wake per member; an agent's post causes no wake; `sending` is committed before the endpoint is
-    asked; a room stopped after the request and started again records `uncertain` and asks nobody; a room stopped
-    between the commit of a post and `wake.consider` still wakes on the next timer pass; a `busy` answer gives the
-    floor and the cap back, is asked again no sooner than 30 seconds later, and ten of them leave the cap free
-    for another member; a request with no answer in 4 seconds keeps its charges; an `uncertain` trigger gets no
-    second wake while a new mention of the same member does.
+    the room cap; one repeat at 30 minutes, then a notice and `stopped` 15 minutes later if unacked; `read` alone
+    does not stop the repeat while `ack` covering the trigger's `seq` does (and an earlier `ack` keeps the
+    reminder); `uncertain` is never sent again; the end of a pause sends at most one wake per member; an active
+    planned break cancels open triggers before waking; an agent's post causes no wake; `sending` is committed
+    before the endpoint is asked; a room stopped after the request and started again records `uncertain` and asks
+    nobody; a room stopped between the commit of a post and `wake.consider` still wakes on the next timer pass;
+    `wake.consider` signals the controller asynchronously and never blocks `POST /api/room/send`; a `busy` answer
+    gives the floor and the cap back, `wake_ledger.void` never clears a newer attempt's floor, is asked again no
+    sooner than 30 seconds later, and ten of them leave the cap free for another member; a request with no answer
+    in 4 seconds keeps its charges; an `uncertain` trigger gets no second wake while a new mention of the same
+    member does.
 
 17. **Reply policy.** Step: R5. After: 11. Size: **deep**.
     Files: `parlor_room/room/policy.py`, `tests/test_room_policy.py` (new).
@@ -987,9 +1058,10 @@ and updates the `docs/` page it touches.
     Files: `parlor_room/web/room-feed/index.js`, `feed.js`, `row.js`, `room-feed.css`, `notices/room-feed.txt`,
     `tests/test_room_feed.js` (new), `docs/using-the-page.md`.
     The feed, sender labels, earlier messages, the arrival button, the room row with the per-device unread count,
-    the composer with `kind: "room"`, the repeat of a post with the same `client_msg_id`. Tests: an item is shown
-    once across a reconnect; a snapshot that does not reach the held list replaces it and "Earlier messages"
-    fills the hole; the view does not jump on arrival; a `429` keeps the draft.
+    the composer with `kind: "room"`, the repeat of a post with the same `client_msg_id` (and correlating stream
+    arrivals by `client_msg_id`). Tests: an item is shown once across a reconnect; a snapshot that does not reach
+    the held list replaces it and "Earlier messages" fills the hole; the view does not jump on arrival; a `429` or
+    `unconfirmed` keeps the draft and its `client_msg_id` until edited.
 
 29. **Delivery chip.** Step: R4. After: 10, 28. Size: **build**.
     Files: `parlor_room/web/room-feed/chip.js`, `room-feed.css`, `tests/test_room_chip.js` (new).
