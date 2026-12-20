@@ -66,7 +66,7 @@ function rowTimestamp(item) {
   const date = new Date(item.timestamp * 1000);
   if (!Number.isFinite(date.getTime())) return null;
   const turnStart = item.time_source === "turn_start";
-  const stamp = textElement("time", (turnStart ? "~" : "") + rowClock.format(date), "row-time");
+  const stamp = textElement("time", rowClock.format(date), "row-time");
   stamp.dateTime = date.toISOString();
   stamp.title = (turnStart ? "Turn started " : "") + rowDate.format(date);
   return stamp;
@@ -87,13 +87,23 @@ function transcriptRow(item, currentTurn = false) {
   if (stamp || duration || sent) {
     const heading = textElement("p", "", "row-meta");
     if (stamp) heading.append(stamp);
-    if (duration) heading.append(textElement("span", `${stamp ? " · " : ""}${duration}`));
-    if (sent) heading.append(textElement("span", `${stamp || duration ? " · " : ""}Sent`, "sent-label"));
+    if (duration) heading.append(textElement("span", duration));
+    if (sent) heading.append(textElement("span", "Sent", "sent-label"));
     row.append(heading);
   }
   const content = role === "system" ? textElement("p", text, "copy system-copy") : renderMarkdown(text);
+  if (item.id != null) row.dataset.messageId = String(item.id);
   row.dataset.rawText = text;
   row.append(content);
+  if (role !== "system" && text) {
+    const actions = textElement("div", "", "message-actions");
+    for (const label of ["Copy", "Play"]) {
+      const button = textElement("button", label, "message-" + label.toLowerCase());
+      button.type = "button";
+      actions.append(button);
+    }
+    row.append(actions);
+  }
   return row;
 }
 
@@ -115,7 +125,7 @@ function activityRow(items, activityStates, tool) {
     : first.direction === "received" ? "Received a message from another session" : "Message from another session";
   const label = tool ? `Ran ${callCount} tool ${callCount === 1 ? "call" : "calls"}`
     : peerLabel;
-  meta.append(textElement("span", `${stamp ? " · " : ""}${label}`));
+  meta.append(textElement("span", label));
   summary.append(caret, meta);
   const body = textElement("div", "", "activity-body");
   let failed = false;

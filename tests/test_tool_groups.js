@@ -43,12 +43,12 @@ const peer = { id: "peer", kind: "peer", role: "user", direction: "received", te
 const rows = sandbox.eventRows([...tools, message, ...tools.slice(0, 2), peer]);
 assert.equal(rows.length, 4);
 assert.equal(rows[0].open, false);
-assert.equal(rows[0].children[0].children[1].children[1].textContent, " · Ran 18 tool calls");
+assert.equal(rows[0].children[0].children[1].children[1].textContent, "Ran 18 tool calls");
 assert.match(textOf(rows[0].children[0]), / · failed$/);
 assert.equal(rows[0].children[1].children.length, 18);
 assert.equal(rows[0].children[1].children[0].children[1].children[0].children[0].textContent, longOutput);
 assert.equal(rows[1].tag, "article");
-assert.equal(rows[2].children[0].children[1].children[1].textContent, " · Ran 2 tool calls");
+assert.equal(rows[2].children[0].children[1].children[1].textContent, "Ran 2 tool calls");
 assert.doesNotMatch(textOf(rows[2].children[0]), /failed/);
 assert.equal(rows[3].open, false);
 assert.equal(rows[3].children[0].children[1].children[0].textContent, "Received a message from another session");
@@ -58,7 +58,7 @@ assert.equal(textOf(rows[3].children[1]), "A message from another session.");
 assert.equal(sandbox.eventRows(tools, new Map([["1", true]]))[0].open, true);
 const pair = tools.slice(0, 2).map(item => ({ ...item, call_id: "same-call" }));
 const disclosure = sandbox.eventRows(pair)[0];
-assert.equal(disclosure.children[0].children[1].children[1].textContent, " · Ran 1 tool call");
+assert.equal(disclosure.children[0].children[1].children[1].textContent, "Ran 1 tool call");
 assert.equal(disclosure.children[1].children.length, 2);
 const sent = { ...peer, id: "sent", direction: "sent", call_id: "peer-call" };
 const result = {
@@ -119,7 +119,7 @@ console.log("Consecutive tool rows share one disclosure. Every tool and peer bod
 const turns = sandbox.eventRows([message, { role: "user", text: "Next" }, message, peer, ...tools]);
 assert.equal(turns[0].dataset.currentTurn, "false");
 assert.equal(turns[2].dataset.currentTurn, "true");
-assert.equal(turns[2].children.some(child => child.className === "reply-actions"), false);
-const css = require("./web_source.js").css();
-assert.doesNotMatch(css, /\.reply-actions\b/);
-console.log("A peer row does not start a user turn, and per-message reply actions are absent.");
+const actions = turns[2].children.find(child => child.className === "message-actions");
+assert.equal(textOf(actions), "CopyPlay");
+assert.equal(turns[3].children.some(child => child.className === "message-actions"), false);
+console.log("A peer row does not start a user turn. Replies offer Copy and Play.");

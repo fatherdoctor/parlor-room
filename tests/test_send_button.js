@@ -247,3 +247,47 @@ async function test() {
 
 test().then(() => console.log("Send button carries every disabled reason, clicks never fail silently, and permission banner shows only for open prompts."))
   .catch(error => { console.error(error); process.exitCode = 1; });
+
+// Exercise the same input listener for native edits and local dictation.
+function testInputModes() {
+  const { env, state, message, sendButton, requests } = makeHarness({}, {}, "");
+  const buttons = {};
+  env.element = id => buttons[id] ??= { addEventListener(type, listener) { this[type] = listener; } };
+  env.stopButton = env.element("stop-turn");
+  env.composer = env.element("composer");
+  message.addEventListener = (type, listener) => { message[type] = listener; };
+  message.dispatchEvent = event => message[event.type](event);
+  env.Event = Event;
+  env.window = { SpeechRecognition: class {
+    processLocally = false;
+    start() { assert.equal(this.processLocally, true); }
+    abort() { this.aborted = true; }
+  } };
+  vm.runInContext(declarations(["stopTurn", "toggleVoice", "initComposer"]), env);
+  env.initComposer();
+  env.syncComposer();
+  assert.equal(buttons.voice.hidden, false);
+  assert.equal(sendButton.hidden, true);
+  buttons.voice.click();
+  const first = state.recognition;
+  message.value = "Pasted text";
+  message.input();
+  assert.equal(first.aborted, true);
+  const result = { resultIndex: 0, results: [[{ transcript: "Dictated text" }]] };
+  first.onresult(result);
+  assert.equal(state.draft, "Pasted text");
+  assert.equal(buttons.voice.hidden, true);
+  assert.equal(sendButton.hidden, false);
+  message.value = "";
+  message.input();
+  buttons.voice.click();
+  state.recognition.onresult(result);
+  assert.equal(state.draft, "Dictated text");
+  assert.equal(state.draftGeneration, state.generation);
+  assert.equal(sendButton.title, "Send");
+  state.controls = { active: true };
+  env.syncComposer();
+  assert.equal(sendButton.title, "Send");
+  assert.equal(requests.length, 0);
+}
+testInputModes();
