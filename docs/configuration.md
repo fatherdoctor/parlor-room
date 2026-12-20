@@ -9,6 +9,17 @@ The configuration carries a `schema` number. A file without one is version 0. Pa
 
 The `site` block holds `name`, `time_zone` (an IANA name such as `America/Chicago`, default `UTC`) and `display` defaults: `text_size`, `density` and `theme`. Each display value is a default only. A choice saved on a device takes precedence for that device.
 
+The `site` block can also hold `links`, the quick links shown below the sessions in the desktop and mobile menus:
+
+```json
+"links": [
+  {"label": "Team handbook", "url": "https://handbook.example.com/"},
+  {"label": "Build status", "url": "https://builds.example.com/status"}
+]
+```
+
+Links appear in the order listed, and each opens in a new tab. A `label` is 1 to 60 printable characters with no leading or trailing spaces. A `url` is a full `http` or `https` URL of at most 2048 characters, with no spaces, backslashes, user name or password. Parlor Room refuses a configuration with any other link. Every signed-in browser receives the links, so do not put a secret in a URL. The default is an empty list, which hides the section. Restart Parlor Room and reload the page to see a change.
+
 Each session `id` is its stable identifier for links, drafts, history, receipts and queues. Use 1 to 64 printable characters with no leading or trailing spaces. IDs must be unique. An upgrade never renames an ID. Fix a refused ID in the configuration file.
 
 ## Session registration

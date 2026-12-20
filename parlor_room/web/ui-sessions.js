@@ -15,12 +15,15 @@ export let active = null;
 export let site = null;
 export const states = new Map();
 let refreshingSessions = false;
+let quickLinks = [];
+let shownQuickLinks = null;
 
 export function accessRequired(text = "Ask the console administrator for a new access link.", recoveredDrafts = displayedRecovery) {
   stopPlayback();
   closeStream();
   active = null;
   sessions = [];
+  quickLinks = [];
   for (const state of states.values()) state.recognition?.abort();
   states.clear();
   message.value = "";
@@ -96,8 +99,25 @@ function updateSessionButtons(list) {
   for (const button of current.values()) button.remove();
 }
 
+// The server has checked each link. Sessions render often, so an unchanged list is left alone and keeps its focus.
+function renderQuickLinks() {
+  if (shownQuickLinks === quickLinks) return;
+  shownQuickLinks = quickLinks;
+  for (const section of [element("quick-links"), element("mobile-quick-links")]) {
+    section.hidden = !quickLinks.length;
+    section.replaceChildren(...(quickLinks.length ? [textElement("h2", "Links")] : []), ...quickLinks.map(({ label, url }) => {
+      const link = textElement("a", label);
+      link.href = url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      return link;
+    }));
+  }
+}
+
 export function renderSessions() {
   for (const list of lists) updateSessionButtons(list);
+  renderQuickLinks();
 }
 
 export function sessionStatus(state, label) {
@@ -234,6 +254,8 @@ function showNoSessions() {
 export function loadSessions(response) {
   applySiteDisplay(response.site);
   site = response.site;
+  quickLinks = site?.links ?? [];
+  renderQuickLinks();
   sessions = validSessions(response.sessions);
   for (const session of sessions) states.set(session.id, newSessionState());
   if (sessions.length) {

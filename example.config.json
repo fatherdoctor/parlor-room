@@ -1,7 +1,8 @@
 {
   "schema": 1,
   "site": {"name": "Parlor Room", "time_zone": "UTC",
-           "display": {"text_size": "standard", "density": "comfortable", "theme": "system"}},
+           "display": {"text_size": "standard", "density": "comfortable", "theme": "system"},
+           "links": []},
   "binds": ["127.0.0.1"],
   "port": 8447,
   "clients": ["127.0.0.1/32"],

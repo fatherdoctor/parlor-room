@@ -24,6 +24,11 @@ class Node {
     siblings.splice(siblings.indexOf(this), 1);
   }
 
+  replaceChildren(...children) {
+    this.children = [];
+    this.append(...children);
+  }
+
   setAttribute(name, value) { this.attributes[name] = value; }
   addEventListener(event, listener) { this.listeners[event] = listener; }
 }
@@ -41,7 +46,11 @@ const sessions = [
 const activeState = { connection: "connected", status: "Connected", lastActivity: 1765754400 };
 const states = new Map([["a", activeState]]);
 let selected;
+const linkSections = { "quick-links": new Node("nav"), "mobile-quick-links": new Node("nav") };
 const env = {
+  quickLinks: [],
+  shownQuickLinks: null,
+  element: id => linkSections[id],
   active: sessions[0],
   lists: [rail, drawer],
   sessions,
@@ -53,7 +62,8 @@ const env = {
   rowDate: new Intl.DateTimeFormat("en-US", { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" }),
 };
 vm.createContext(env);
-vm.runInContext(declarations(["chatStatusLabels", "updateSessionButtons", "renderSessions", "sessionStatus"]), env);
+vm.runInContext(declarations(["chatStatusLabels", "updateSessionButtons", "renderQuickLinks", "renderSessions",
+  "sessionStatus", "validSessions", "newSessionState", "loadSessions"]), env);
 env.renderSessions();
 
 for (const list of [rail, drawer]) {
@@ -86,8 +96,47 @@ env.sessions = [];
 env.renderSessions();
 assert.equal(rail.children.length + drawer.children.length, 0);
 
+// Quick links: hidden while empty, drawn in both menus from the first answer, and opened outside the app.
+const sections = Object.values(linkSections);
+for (const section of sections) {
+  assert.equal(section.hidden, true);
+  assert.equal(section.children.length, 0);
+}
+Object.assign(env, {
+  applySiteDisplay() {}, showNoSessions() {}, setInterval() {}, refreshSessionSummaries() {}, onHistoryChange() {},
+  window: { addEventListener() {}, removeEventListener() {} },
+});
+env.loadSessions({ sessions: [], site: { links: [
+  { label: "Team handbook", url: "https://handbook.example.com/" },
+  { label: "<b>Builds</b>", url: "http://builds.example.com/status" },
+] } });
+for (const section of sections) {
+  assert.equal(section.hidden, false);
+  const [heading, ...links] = section.children;
+  assert.deepEqual([heading.tag, heading.textContent], ["h2", "Links"]);
+  assert.deepEqual(links.map(link => [link.tag, link.textContent, link.href, link.target, link.rel]), [
+    ["a", "Team handbook", "https://handbook.example.com/", "_blank", "noopener noreferrer"],
+    ["a", "<b>Builds</b>", "http://builds.example.com/status", "_blank", "noopener noreferrer"],
+  ]);
+}
+const firstLink = sections[0].children[1];
+env.renderSessions();
+assert.equal(sections[0].children[1], firstLink, "a session refresh keeps the links and their focus");
+for (const site of [{ links: [] }, {}, undefined]) {
+  env.quickLinks = [{ label: "Old", url: "https://old.example.com/" }];
+  env.renderSessions();
+  assert.equal(sections[0].hidden, false);
+  env.loadSessions({ sessions: [], site });
+  for (const section of sections) {
+    assert.equal(section.hidden, true);
+    assert.equal(section.children.length, 0);
+  }
+}
+
 // Menu button markup and CSS replace the back arrow and support a collapsible desktop rail.
 const html = fs.readFileSync(path.join(web, "index.html"), "utf8");
+assert.match(html, /id="session-list"><\/nav>\s*<nav [^>]*id="quick-links"[^>]* hidden><\/nav>\s*<\/aside>/);
+assert.match(html, /id="mobile-session-list"><\/nav>\s*<nav [^>]*id="mobile-quick-links"[^>]* hidden><\/nav>\s*<\/div>\s*<\/dialog>/);
 assert.match(html, /<aside class="rail" id="session-rail">/);
 assert.match(html, /id="open-sessions"[^>]*aria-expanded="false"[^>]*><span class="menu-bars"/);
 assert.doesNotMatch(html, /back-arrow/);

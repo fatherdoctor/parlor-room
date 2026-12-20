@@ -83,6 +83,43 @@ class SiteTests(unittest.TestCase):
             self.skipTest("no time zone data on this host")
         self.assertEqual(site.time_zone, "America/Chicago")
 
+    def test_accepts_http_and_https_links_in_order(self):
+        links = [{"label": "Team handbook", "url": "https://handbook.example.com/"},
+                 {"label": "Build status", "url": "http://builds.example.com:8080/status?branch=main#latest"},
+                 {"label": "x" * 60, "url": "HTTPS://[::1]/"}]
+        self.assertEqual(self.load({"links": links}).description()["links"], links)
+
+    def test_empty_or_missing_links_are_left_out(self):
+        for site in ({}, {"links": []}):
+            with self.subTest(site=site):
+                loaded = self.load(site)
+                self.assertEqual(loaded.links, ())
+                self.assertNotIn("links", loaded.description())
+
+    def test_rejects_bad_link_urls(self):
+        for url in ("javascript:alert(1)", "data:text/html,hello", "ftp://files.example.com/", "file:///etc/hosts",
+                    "//example.com/", "/settings", "example.com", "", "https://", "https:example.com", "https://:80/",
+                    " https://example.com/", "https://example.com/a b", "java\nscript:alert(1)",
+                    "https://exam\tple.com/", "https://example.com\\@other.example.com/",
+                    "https://user:x@example.com/", "https://user@example.com/", "https://example.com:port/",
+                    "https://example.com:70000/", "https://[::1/", "https://example.com/" + "x" * 2048, None, 5, []):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                self.load({"links": [{"label": "Link", "url": url}]})
+
+    def test_rejects_bad_link_labels_and_shapes(self):
+        url = "https://example.com/"
+        rows = [{"label": label, "url": url} for label in ("", " padded", "x" * 61, "line\nbreak", 7, None)]
+        rows += [{"label": "Link"}, {"url": url}, {"label": "Link", "url": url, "icon": "star"}, url, None, []]
+        for links in [*([row] for row in rows), [{"label": "Good", "url": url}, rows[0]],
+                      None, {}, url, {"label": "Link", "url": url}]:
+            with self.subTest(links=links), self.assertRaises(ValueError):
+                self.load({"links": links})
+
+    def test_example_configuration_loads_with_no_links(self):
+        example = json.loads((Path(__file__).parent.parent / "example.config.json").read_text())
+        self.assertEqual(example["site"]["links"], [])
+        self.assertEqual(load_site_config(example)[1].links, ())
+
 
 class SessionIdTests(unittest.TestCase):
     def config_with_ids(self, *ids):
