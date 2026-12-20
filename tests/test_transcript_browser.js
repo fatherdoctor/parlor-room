@@ -47,7 +47,7 @@ async function emit(page, events) {
     }) })), events);
 }
 
-test("transcript aligns its headers, and one click reveals every tool body", async () => {
+test("desktop actions align with the first line, and one click reveals every tool body", async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await openTranscript(browser, { viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
@@ -56,7 +56,7 @@ test("transcript aligns its headers, and one click reveals every tool body", asy
     const peer = page.locator("details.activity").nth(1);
     const reply = page.locator(".message.assistant").first();
     await reply.waitFor();
-    assert.match(await reply.locator(".row-meta").textContent(), /\d{2}:\d{2}:\d{2} · Worked for 1m 01s/);
+    assert.match(await reply.locator(".row-meta").textContent(), /\d{2}:\d{2}:\d{2}Worked for 1m 01s/);
     assert.match(await tool.locator("summary").textContent(), /Ran 2 tool calls/);
     assert.equal(await tool.locator(".activity-body").isVisible(), false);
     assert.equal(await peer.locator(".activity-body").isVisible(), false);
@@ -65,8 +65,12 @@ test("transcript aligns its headers, and one click reveals every tool body", asy
       tool.locator("summary .row-meta").boundingBox(), peer.locator("summary .row-meta").boundingBox(),
       reply.locator(".row-meta").boundingBox(), reply.locator(".copy").boundingBox(),
     ]);
-    for (const pos of positions) assert.ok(Math.abs(pos.x - positions[0].x) <= 1);
-    assert.ok(Math.abs(positions[3].y - positions[2].y - positions[2].height - 2) <= 1);
+    assert.ok(Math.abs(positions[0].x - positions[1].x) <= 1);
+    for (const selector of ["time", ".message-copy", ".message-play"]) {
+      const rect = await reply.locator(selector).boundingBox();
+      assert.ok(rect.x >= positions[3].x + positions[3].width);
+      assert.ok(Math.abs(rect.y - positions[3].y) < 10);
+    }
     assert.equal(await page.locator(".events").evaluate(node => getComputedStyle(node).rowGap), "16px");
     await tool.locator("summary").click();
     const samples = tool.locator(".activity-item code");
@@ -241,6 +245,94 @@ test("sent messages appear immediately marked sent, reconcile cleanly, and keep 
     await page.locator("#notice.error").waitFor();
     assert.equal(await page.locator("#message").inputValue(), "Will fail");
     assert.equal(await page.locator(".message.user.sent").count(), 0);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("phone drag reveals times temporarily and taps expose reply and code actions without reflow", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const page = await openTranscript(browser, { viewport: { width: 390, height: 844 }, hasTouch: true,
+      isMobile: true, permissions: ["clipboard-read", "clipboard-write"] });
+    const text = "Result\n\n```js\nexample()\n```";
+    const replies = Array.from({ length: 30 }, (_, id) => ({
+      id: String(id), role: "assistant", text, timestamp, time_source: "turn_start",
+    }));
+    await emit(page, replies);
+    const row = page.locator(".message").last();
+    await row.waitFor();
+    const time = row.locator("time");
+    const scroll = () => page.locator("#history").evaluate(node => node.scrollTop);
+    const initial = await scroll();
+    assert.ok(initial > 0);
+    assert.equal(await time.isVisible(), false);
+    const box = await row.boundingBox();
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type, x) => cdp.send("Input.dispatchTouchEvent", {
+      type, touchPoints: x ? [{ x, y: box.y + 10 }] : [],
+    });
+    await touch("touchStart", 280);
+    await touch("touchMove", 205);
+    await time.waitFor();
+    assert.match(await time.textContent(), /^\d\d:\d\d:\d\d$/);
+    await touch("touchEnd");
+    await time.waitFor({ state: "hidden" });
+    assert.equal(await row.locator(".message-copy").isVisible(), false);
+    await row.tap({ position: { x: 24, y: 10 } });
+    for (const selector of [".message-copy", ".message-play", ".code-copy"]) {
+      assert.equal(await row.locator(selector).isVisible(), true, selector);
+    }
+    await page.evaluate(() => {
+      Object.defineProperty(window, "speechSynthesis", { value: {
+        getVoices: () => [{ localService: true }],
+        speak: speech => { window.spoken = speech.text; },
+        cancel: () => { window.spoken = null; },
+      } });
+      window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+    });
+    await row.locator(".message-play").tap();
+    assert.match(await page.evaluate(() => window.spoken), /Result/);
+    await row.locator(".message-play").tap();
+    assert.equal(await page.evaluate(() => window.spoken), null);
+    await row.locator(".message-copy").tap();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), text);
+    await row.locator(".code-copy").tap();
+    assert.equal((await page.evaluate(() => navigator.clipboard.readText())).trim(), "example()");
+    assert.equal(await scroll(), initial);
+    await row.locator("code").evaluate(code => {
+      const node = code.firstChild;
+      window.getSelection().setBaseAndExtent(node, 0, node, node.length);
+    });
+    await emit(page, [...replies, { id: "new", role: "assistant", text: "Later" }]);
+    await page.getByText("Later", { exact: true }).waitFor();
+    await emit(page, [...replies, { id: "new", role: "assistant", text: "Updated" }]);
+    await page.getByText("Updated", { exact: true }).waitFor();
+    assert.equal(await scroll(), initial);
+    assert.equal(await page.evaluate(() => window.getSelection().toString().trim()), "example()");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("removing the last session cancels private playback", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const page = await openTranscript(browser, { viewport: { width: 1100, height: 800 } });
+    await emit(page, [{ id: "one", role: "assistant", text: "Local reply", timestamp }]);
+    await page.evaluate(() => {
+      Object.defineProperty(window, "speechSynthesis", { value: {
+        getVoices: () => [{ localService: true }],
+        speak() { window.reading = true; },
+        cancel() { window.reading = false; },
+      } });
+      window.SpeechSynthesisUtterance = class {};
+    });
+    await page.locator(".message-play").click();
+    assert.equal(await page.evaluate(() => window.reading), true);
+    await page.route(url => url.pathname === "/api/sessions", route => route.fulfill({ json: { sessions: [] } }));
+    await page.evaluate(async () => (await import("/ui-sessions.js")).refreshSessionSummaries());
+    assert.equal(await page.evaluate(() => window.reading), false);
   } finally {
     await browser.close();
   }

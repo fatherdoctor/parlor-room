@@ -4,7 +4,7 @@ import { rowClock, rowDate } from "./transcript-view.js";
 import { applySiteDisplay } from "./ui-settings.js";
 import { closeStream, connectSession, source } from "./ui-connection.js";
 import { displayedRecovery, setNotice, showDraftRecovery, syncComposer } from "./ui-composer.js";
-import { renderEvents, setSessionStatus } from "./ui-messages.js";
+import { renderEvents, setSessionStatus, stopPlayback } from "./ui-messages.js";
 import {
   activityStatus, approvals, drawer, element, events, lists, message, rail, request, sendButton,
   sessionsButton, stopButton, textElement,
@@ -17,9 +17,11 @@ export const states = new Map();
 let refreshingSessions = false;
 
 export function accessRequired(text = "Ask the console administrator for a new access link.", recoveredDrafts = displayedRecovery) {
+  stopPlayback();
   closeStream();
   active = null;
   sessions = [];
+  for (const state of states.values()) state.recognition?.abort();
   states.clear();
   message.value = "";
   showDraftRecovery({ recoveredDrafts });
@@ -117,7 +119,13 @@ export function sessionStatus(state, label) {
 export function selectSession(id) {
   drawer.close();
   if (active?.id === id) return;
-  if (active) states.get(active.id).draft = message.value;
+  if (active) {
+    stopPlayback();
+    const previous = states.get(active.id);
+    previous.draft = message.value;
+    previous.recognition?.abort();
+    previous.recognition = null;
+  }
   source?.close();
   active = sessions.find(session => session.id === id);
   if (!active) return;
@@ -182,7 +190,11 @@ function mergeSessionList(rows) {
     closeStream();
     active = null;
   }
-  for (const id of [...states.keys()]) if (!listed.has(id)) states.delete(id);
+  for (const id of [...states.keys()]) {
+    if (listed.has(id)) continue;
+    states.get(id).recognition?.abort();
+    states.delete(id);
+  }
   if (!active && sessions.length) selectSession(sessions[0].id);
   else if (!sessions.length) showNoSessions();
 }
@@ -214,6 +226,7 @@ export async function refreshSessionSummaries() {
 // The first-setup view shows whenever the list is empty: at start, or after the owner unlinks the last agent.
 // Selecting a session linked later draws its events over it.
 function showNoSessions() {
+  stopPlayback();
   import("./first-setup.js").then(setup => setup.showFirstSetup(document, events, site, setSessionStatus));
 }
 

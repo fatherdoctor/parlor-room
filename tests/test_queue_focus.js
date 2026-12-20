@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const vm = require("node:vm");
 
 const { declarations } = require("./web_source.js");
-const code = declarations(["accessRequired", "closeStream", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
+const code = declarations(["stopPlayback", "accessRequired", "closeStream", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
   "logBlockReason", "syncComposer", "showDraftRecovery", "keepStaleDraft", "sendMessage"]);
 
 function openComposer() {
@@ -35,7 +35,7 @@ function openComposer() {
     approvals: { replaceChildren() {} }, events: { replaceChildren() {} },
     turnControls: {}, activityStatus: {}, setNotice() {}, setSessionStatus() {}, renderSessions() {},
     renderContextChips() {},
-    element: id => elements[id],
+    element: id => elements[id] ?? {},
     textElement: (tag, text) => ({ tag, text }),
     renderFooter() { env.syncComposer(); env.showDraftRecovery(state); },
     reconcileSubmission() {},
@@ -43,7 +43,7 @@ function openComposer() {
       return new Promise((resolve, reject) => requests.push({ url, data, resolve, reject }));
     },
   };
-  vm.runInNewContext("let displayedRecovery;\n" + code, env);
+  vm.runInNewContext("let displayedRecovery; let playing = null;\n" + code, env);
   env.renderFooter();
   function typeNext() {
     assert.equal(message.disabled, false);
@@ -55,6 +55,39 @@ function openComposer() {
 }
 
 async function test() {
+  for (const touch of [false, true]) {
+    for (const busy of [false, true]) {
+      for (const success of [false, true]) {
+        const { env, state, message, requests } = openComposer();
+        const cleared = [];
+        const buttons = { voice: {} };
+        env.element = id => buttons[id] ?? {};
+        env.navigator = { maxTouchPoints: touch ? 1 : 0 };
+        env.document = { documentElement: { style: { removeProperty: name => cleared.push(name) } } };
+        message.blur = () => { message.focused = false; };
+        message.selectionStart = 1;
+        message.selectionEnd = 4;
+        message.setSelectionRange = (start, end) => { message.restored = [start, end]; };
+        state.controls = { active: busy, stop: busy ? "stop" : null };
+        env.syncComposer();
+        assert.equal(buttons.voice.hidden, true);
+        assert.equal(env.sendButton.title, "Send");
+        const pending = env.sendMessage();
+        assert.equal(message.focused, true);
+        assert.equal(buttons.voice.disabled, true);
+        assert.equal(requests[0].url, "/api/send");
+        assert.equal(requests[0].data.text, "First");
+        if (success) requests[0].resolve();
+        else requests[0].reject({ status: 503 });
+        await pending;
+        assert.equal(message.focused, !(touch && success));
+        assert.equal(message.value, success ? "" : "First");
+        assert.equal(buttons.voice.hidden, !success);
+        assert.deepEqual(cleared, touch && success ? ["--visible-top", "--visible-height"] : []);
+        if (!success) assert.deepEqual(message.restored, [1, 4]);
+      }
+    }
+  }
   const disconnected = openComposer();
   disconnected.message.focus();
   disconnected.state.connection = "stalled";
@@ -179,7 +212,7 @@ async function testSentCopies() {
   const env = {
     active: primary,
     states: new Map([[primary.id, state], [other.id, otherState]]),
-    message, sendButton, events, conversationHistory,
+    message, sendButton, events, conversationHistory, element: () => ({}),
     document: { activeElement: null },
     isToolStep: () => false,
     hasPeerResultChanges: () => false,
@@ -348,3 +381,19 @@ async function testSentCopies() {
 
 test().then(() => console.log("Send keeps focus and preserves new drafts when delivery succeeds or fails."))
   .catch(error => { console.error(error); process.exitCode = 1; });
+
+{
+  const { env } = openComposer();
+  let cancellations = 0;
+  env.window = { speechSynthesis: {
+    getVoices: () => [{ localService: true }], speak() {}, cancel() { cancellations++; },
+  } };
+  env.SpeechSynthesisUtterance = class {};
+  vm.runInNewContext(declarations(["playMessage"]), env);
+  const button = {};
+  env.playMessage(button, "Private reply");
+  assert.equal(button.textContent, "Stop");
+  env.accessRequired();
+  assert.equal(cancellations, 1, "access loss must stop private audio");
+  assert.equal(button.textContent, "Play");
+}

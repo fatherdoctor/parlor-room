@@ -79,3 +79,17 @@ textarea::placeholder { color: var(--muted); }
 .approval .copy { margin: .3rem 0 .65rem; }
 .approval strong { color: var(--amber); }
 .approval-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+
+.composer-actions .secondary {
+  min-height: var(--composer-control);
+  min-width: 44px;
+  padding-inline: .45rem;
+  font-size: .875rem;
+  border-radius: 1.5rem;
+}
+.composer textarea { min-width: 0; }
+@media (min-width: 44.0625rem) {
+  .composer #send[data-turn="true"] { width: auto; padding-inline: .8rem; }
+  #send[data-turn="true"] .send-arrow { display: none; }
+  #send[data-turn="true"]::before { content: "Send now"; font-size: .875rem; }
+}

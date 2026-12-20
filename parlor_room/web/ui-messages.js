@@ -150,6 +150,35 @@ export function recordSentMessage(state, text, generation, baseline) {
   return true;
 }
 
+function saveMessageSelection(selection, next) {
+  const endpoint = node => {
+    if (node.nodeType !== Node.TEXT_NODE) return null;
+    const copy = node.parentElement.closest(".message > .copy");
+    if (!copy || node.parentElement.closest(".code-bar")) return null;
+    const { messageId, rawText } = copy.parentElement.dataset;
+    if (!messageId) return null;
+    const row = next.find(item => item.dataset.messageId === messageId && item.dataset.rawText === rawText);
+    if (!row) return null;
+    const path = [];
+    // Code buttons are inserted after the Markdown is rendered.
+    const children = parent => [...parent.childNodes].filter(child => !child.classList?.contains("code-bar"));
+    for (let child = node; child !== copy; child = child.parentNode) {
+      path.push(children(child.parentNode).indexOf(child));
+    }
+    let target = row.querySelector(".copy");
+    for (const index of path.reverse()) {
+      if (!target) return null;
+      target = children(target)[index];
+    }
+    return target?.data === node.data ? target : null;
+  };
+  const anchor = endpoint(selection.anchorNode);
+  const focus = endpoint(selection.focusNode);
+  const { anchorOffset, focusOffset } = selection;
+  if (!anchor || !focus) return null;
+  return () => selection.setBaseAndExtent(anchor, anchorOffset, focus, focusOffset);
+}
+
 export function renderEvents(state, resetScroll = false) {
   const sentRows = (state.sentMessages ?? []).map(item => ({
     id: item.id, role: "user", text: item.text, sent: true,
@@ -163,6 +192,8 @@ export function renderEvents(state, resetScroll = false) {
     && !hasPeerResultChanges(previous, rows.slice(previous.length));
   const nearBottom = conversationHistory.scrollHeight - conversationHistory.scrollTop - conversationHistory.clientHeight < 100;
   const previousScroll = conversationHistory.scrollTop;
+  const selection = globalThis.getSelection?.();
+  const selecting = sameView && selection?.anchorNode && !selection.isCollapsed && events.contains(selection.anchorNode);
   const activityStates = new Map();
   let focusedActivityId;
   if (sameView && !append) {
@@ -174,6 +205,10 @@ export function renderEvents(state, resetScroll = false) {
       }
     }
   }
+  if (!append) {
+    if (typeof playing !== "undefined") playing?.stop();
+    delete events.dataset.times;
+  }
   displayedActivity = { state, generation: state.generation, rows };
   if (append) {
     const added = rows.slice(previous.length);
@@ -184,7 +219,12 @@ export function renderEvents(state, resetScroll = false) {
     }
     events.append(...eventRows(added));
   } else if (rows.length) {
-    events.replaceChildren(...eventRows(rows, activityStates));
+    const next = eventRows(rows, activityStates);
+    // A regrouped tool or reconciled send can rebuild the list around a selected reply.
+    // Keep the endpoints only when both messages and their markup are unchanged.
+    const restore = selecting && saveMessageSelection(selection, next);
+    events.replaceChildren(...next);
+    if (restore) restore();
   } else {
     events.replaceChildren(textElement("p", "No conversation messages yet.", "empty"));
   }
@@ -193,7 +233,7 @@ export function renderEvents(state, resetScroll = false) {
     const bar = textElement("div", "", "code-bar");
     const button = textElement("button", "Copy", "code-copy");
     button.type = "button";
-    button.setAttribute("aria-label", "Copy code block");
+    button.setAttribute("aria-label", "Copy code");
     bar.append(button);
     pre.prepend(bar);
   }
@@ -205,7 +245,7 @@ export function renderEvents(state, resetScroll = false) {
     button.addEventListener("click", () => loadEarlier(state));
     events.prepend(button);
   }
-  conversationHistory.scrollTop = resetScroll || nearBottom ? conversationHistory.scrollHeight : previousScroll;
+  conversationHistory.scrollTop = resetScroll || (nearBottom && !selecting) ? conversationHistory.scrollHeight : previousScroll;
   if (focusedActivityId !== undefined) {
     for (const item of events.querySelectorAll("[data-activity-id]")) {
       if (item.dataset.activityId === focusedActivityId) {
@@ -331,12 +371,96 @@ function copyReply(button, text, target = button.closest(".message").querySelect
   navigator.clipboard.writeText(text).then(done, selectInstead);
 }
 
+let playing = null;
+
+export function stopPlayback() {
+  playing?.stop();
+}
+
+function playMessage(button, text) {
+  const synth = window.speechSynthesis;
+  const previous = playing;
+  previous?.stop();
+  if (previous?.button === button) return;
+  const voice = synth?.getVoices().find(item => item.localService);
+  if (!voice) return setNotice("No local playback voice is available.", true);
+  const speech = new SpeechSynthesisUtterance(text);
+  speech.voice = voice;
+  const finish = () => {
+    if (playing?.button !== button || playing.speech !== speech) return;
+    playing = null;
+    button.textContent = "Play";
+  };
+  playing = { button, speech, stop() { finish(); synth.cancel(); } };
+  speech.onend = speech.onerror = finish;
+  button.textContent = "Stop";
+  synth.speak(speech);
+}
+
 export function initReplyActions() {
+  const phone = window.matchMedia?.("(max-width: 44rem)") ?? { matches: false };
+  let drag;
+  let suppressTap = false;
+  const finish = event => {
+    if (drag?.id !== event.pointerId) return;
+    drag = null;
+    delete events.dataset.times;
+  };
+  events.addEventListener("pointerdown", event => {
+    suppressTap = false;
+    if (!phone.matches || !event.isPrimary || event.button !== 0 ||
+        event.target.closest("button, a, pre") || !getSelection().isCollapsed) return;
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  });
+  events.addEventListener("pointermove", event => {
+    if (drag?.id !== event.pointerId) return;
+    const dx = drag.x - event.clientX;
+    const dy = Math.abs(drag.y - event.clientY);
+    if (!getSelection().isCollapsed || (dy > 10 && dy > Math.abs(dx))) return finish(event);
+    if (dx > 18 && dx > dy) {
+      if (!suppressTap) events.setPointerCapture(event.pointerId);
+      events.dataset.times = "true";
+      suppressTap = true;
+    }
+  });
+  function toggleActions(row) {
+    const open = row?.classList.contains("show-actions");
+    events.querySelector(".show-actions")?.classList.remove("show-actions");
+    if (!open) row?.classList.add("show-actions");
+  }
+  events.addEventListener("pointerup", event => {
+    // Mobile browsers can omit the click immediately after a swipe.
+    if (drag?.id === event.pointerId && event.pointerType === "touch" && !suppressTap &&
+        event.target?.closest?.(".message") && !event.target?.closest?.("summary") &&
+        Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 10 && getSelection().isCollapsed) {
+      toggleActions(event.target.closest(".message"));
+      suppressTap = true;
+    }
+    finish(event);
+  });
+  events.addEventListener("pointercancel", finish);
+  events.addEventListener("lostpointercapture", event => {
+    if (event.target === events) finish(event);
+  });
+  events.addEventListener("mousedown", event => {
+    if (event.target.closest(".message-actions, .code-copy")) event.preventDefault();
+  });
   events.addEventListener("click", event => {
-    const button = event.target.closest(".code-copy");
-    if (!button) return;
-    const code = button.closest("pre")?.querySelector("code");
-    if (!code) return;
-    copyReply(button, code.textContent, code);
+    if (suppressTap && event.detail) {
+      event.preventDefault();
+      return;
+    }
+    const row = event.target.closest(".message");
+    const button = event.target.closest("button");
+    if (button?.matches(".code-copy")) {
+      const code = button.closest("pre")?.querySelector("code");
+      if (code) copyReply(button, code.textContent, code);
+    } else if (button?.matches(".message-copy")) {
+      copyReply(button, row.dataset.rawText);
+    } else if (button?.matches(".message-play")) {
+      playMessage(button, row.querySelector(".copy").innerText);
+    } else if (phone.matches && !event.target.closest("button, a, summary") && getSelection().isCollapsed) {
+      toggleActions(row);
+    }
   });
 }

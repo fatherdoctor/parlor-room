@@ -69,7 +69,18 @@ export function syncComposer() {
   const reason = sendBlockReason(active, state, message.value);
   const blocked = Boolean(reason);
   if (active) logBlockReason(active, state, reason);
-  sendButton.setAttribute?.("aria-label", "Send");
+  const empty = !message.value.trim();
+  const turn = Boolean(state?.controls?.active || state?.status === "Working");
+  const label = "Send";
+  sendButton.hidden = empty;
+  sendButton.setAttribute?.("aria-label", label);
+  if (sendButton.dataset) sendButton.dataset.turn = String(turn);
+  const voice = typeof element === "function" && element("voice");
+  if (voice) {
+    voice.hidden = !empty || !active?.send;
+    voice.disabled = Boolean(state?.sending);
+    voice.textContent = state?.recognition ? "Cancel" : "Voice";
+  }
   sendButton.disabled = false;
   if (blocked) {
     sendButton.setAttribute?.("aria-disabled", "true");
@@ -77,7 +88,7 @@ export function syncComposer() {
     if (sendButton.dataset) sendButton.dataset.reason = reason;
   } else {
     sendButton.removeAttribute?.("aria-disabled");
-    sendButton.title = "Send";
+    sendButton.title = label;
     if (sendButton.dataset) delete sendButton.dataset.reason;
   }
   const placeholder = !active ? "Select a session" : !active.send ? "Read-only session" :
@@ -197,6 +208,7 @@ async function sendMessage() {
     return;
   }
   const text = message.value;
+  const selection = [message.selectionStart, message.selectionEnd, message.selectionDirection];
   const generation = state.draftGeneration;
   const baseline = typeof sentBaseline === "function" ? sentBaseline(state) : null;
   state.sending = true;
@@ -208,6 +220,13 @@ async function sendMessage() {
   renderFooter();
   try {
     await request("/api/send", { session: session.id, text, generation });
+    if (active === session && !state.draft && !message.value && globalThis.navigator?.maxTouchPoints > 0) {
+      message.blur();
+      // Some mobile browsers keep the keyboard offset until the next viewport event.
+      const style = document.documentElement.style;
+      style.removeProperty("--visible-top");
+      style.removeProperty("--visible-height");
+    }
     if (typeof recordSentMessage === "function" && recordSentMessage(state, text, generation, baseline)
       && active?.id === session.id && typeof renderEvents === "function") {
       renderEvents(state);
@@ -216,7 +235,10 @@ async function sendMessage() {
     if (!state.draft) {
       state.draft = text;
       state.draftGeneration = generation;
-      if (active?.id === session.id) message.value = text;
+      if (active === session) {
+        message.value = text;
+        message.setSelectionRange?.(...selection);
+      }
     } else {
       state.recoveredDrafts = [...state.recoveredDrafts, text];
     }
@@ -234,7 +256,57 @@ async function sendMessage() {
   }
 }
 
+function toggleVoice() {
+  if (!active?.send || message.value.trim()) return;
+  const state = states.get(active.id);
+  if (state.sending) return;
+  if (state.recognition) {
+    state.recognition.abort();
+    state.recognition = null;
+    syncComposer();
+    return;
+  }
+  const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
+  const recognition = Recognition && new Recognition();
+  // Never fall back to sending microphone audio to a remote recognition service.
+  if (!recognition || !("processLocally" in recognition)) {
+    setNotice("Local voice input unavailable. Use keyboard dictation.", true);
+    message.focus({ preventScroll: true });
+    return;
+  }
+  recognition.processLocally = true;
+  const generation = state.generation;
+  const current = () => active && states.get(active.id) === state && state.recognition === recognition;
+  recognition.onresult = event => {
+    if (!current() || !active.send || generation !== state.generation || message.value.trim()) return;
+    const text = event.results?.[event.resultIndex]?.[0]?.transcript ?? "";
+    if (!text.trim()) return;
+    message.value = text;
+    message.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  recognition.onerror = () => {
+    if (current()) setNotice("Voice input unavailable. Use keyboard dictation.", true);
+  };
+  recognition.onend = () => {
+    if (!current()) return;
+    state.recognition = null;
+    syncComposer();
+  };
+  state.recognition = recognition;
+  syncComposer();
+  try {
+    recognition.start();
+  } catch {
+    recognition.onerror();
+    recognition.onend();
+  }
+}
+
 export function initComposer() {
+  element("voice").addEventListener("click", toggleVoice);
+  composer.addEventListener("mousedown", event => {
+    if (event.target.closest("#send")) event.preventDefault();
+  });
   element("clear-recovered-drafts").addEventListener("click", () => {
     if (!active) {
       showDraftRecovery();
@@ -253,7 +325,12 @@ export function initComposer() {
   message.addEventListener("input", () => {
     if (!active) return;
     const state = states.get(active.id);
-    if (!state.draft || !message.value) {
+    if (state.recognition) {
+      const recognition = state.recognition;
+      state.recognition = null;
+      recognition.abort();
+    }
+    if (!state.draft?.trim() || !message.value) {
       state.draftGeneration = message.value ? (state.generation ?? state.lastGeneration) : null;
       state.feedback = null;
     }
