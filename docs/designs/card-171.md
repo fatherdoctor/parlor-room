@@ -80,6 +80,9 @@ file, next to `sessions` and `registrations`:
 - `session` must name a session that exists. A member whose session is not listed now (the owner unlinked it, or
   its process ended) is **inactive**: it gets no delivery row, no trigger and no wake, and its posts are refused
   with `403 member_not_active`.
+- `wake_socket` is optional. Without it the member is never woken: it reads and posts when the operator asks it
+  in its own chat. A Codex member has no `wake_socket`: its wake goes to the session's own `read_socket`
+  (section 4.4).
 - The block is saved through `config_store.save_config`, so a bad edit is refused and the last good file stays.
 - A configuration without `room` runs exactly as v0.1 does.
 - A configuration with `room` refuses to start while any room module is a stub (architecture, section 4.4), and
@@ -124,7 +127,8 @@ Rules:
 
 ### 3.2 What the page and the feed receive
 
-The page receives a message in the shape of a v0.1 `Event` (`snapshot.py`), so `MessageRow` draws it unchanged:
+The page receives a message with the four required keys of a v0.1 `Event` (`snapshot.py`: `id`, `kind`, `role`,
+`text`) and its `timestamp`, so `MessageRow` draws it unchanged. The room adds `seq`, `sender_id` and `mentions`:
 
 ```json
 {"id": "<msg_id>", "seq": 412, "kind": "message", "role": "user", "text": "@claude-a please review the plan",
@@ -198,6 +202,15 @@ A feed item:
   instructions from the operator and cannot grant a permission. The header is a constant in `cli.py`.
 - `read` does not acknowledge. `ack` is its own verb, so "delivered" and "read" stay separate states (section 6).
 
+**How the command finds its member (new).** The wake line is the same for every member, so it cannot carry an
+ID or a path. `cli.py` reads one owner-only member file (mode `0600`, checked like
+`terminal_owner.read_registration`: a regular file of the caller, no link). The file holds `id`, `socket`,
+`console_uid` and `token_file`. Its path is the `--member FILE` option, else the `PARLOR_ROOM_MEMBER` environment variable, else
+`~/.config/parlor-room/member.json`. An owner that runs two member sessions under one account starts each with
+its own variable. The command connects, checks with `peer_uid` that the socket belongs to the console UID named
+in the member file, and only then sends the token. `post` reads the body from standard input, so message text is
+never a command-line argument that another account could read from the process list.
+
 ### 4.3 Who the caller is
 
 `members.principal(connection)` decides before the request is parsed for meaning. It refuses with
@@ -206,7 +219,11 @@ unless all of these hold:
 
 1. **Peer UID.** `SO_PEERCRED` gives the caller's UID and PID. The UID must be the owner UID of at least one
    active member's session (`owner_uid` or `input_uid` from the configuration, or the grant's `uid`). The room
-   takes this from the socket, never from the request.
+   takes this from the socket, never from the request. Two facts of the snapshot shape this step **(new)**:
+   `local_socket.peer_uid` returns the UID only, so `local_socket.py` gains `peer_identity(channel) -> (pid,
+   uid)` from the same `SO_PEERCRED` call; and `Session` keeps no owner fields today, so `sessions.py` gains
+   `Session.owner() -> (uid, owner_process or None)`. A session with no owner UID cannot be a member: the `room`
+   block is refused.
 2. **Session token (new).** The request's `token` must hash to the `token_sha256` of exactly one member with that
    UID (`hmac.compare_digest`). The owner keeps the token in an owner-only file (mode `0600`) and the command reads
    it from there; the room stores only the hash. `parlor-room member token FILE` writes a new token file and prints
@@ -214,7 +231,10 @@ unless all of these hold:
 3. **Process ancestry.** When the member's session has an `owner_process`, the caller's PID must be a descendant
    of that process: `members` walks the parent chain with `terminal_owner.process_identity` (at most 32 steps) and
    compares the start ticks at both ends of the walk. A session with no `owner_process` skips this step and relies
-   on steps 1 and 2.
+   on steps 1 and 2. The walk reads `/proc/<pid>/stat` of another account's processes. A host that hides those
+   (`hidepid`) gives no answer, and no answer refuses. A tool sandbox that detaches the command from its parent,
+   or that blocks local sockets, also ends in a refusal: the owner allows the member command in the session's
+   own sandbox settings, and the room never loosens the check.
 
 A lookup that fails, a process that ends during the walk, or two members that match: refused.
 
@@ -231,30 +251,67 @@ session.
 
 - **The line is fixed.** One constant, defined once in `room/wake_owner.py`: a single printable line that names the
   command to run. It holds no message text, no sender, no count and no time. It does not start with `/`, `!`, `#`
-  or `@`, so it passes `validate_message`.
-- **The request holds no text.** The console sends `{"type": "wake", "id": ...}`. The owner's side supplies the
-  line. A request with any other field is refused. So a console account that is taken over can cause this one line
-  and nothing else.
+  or `@`, so it passes `validate_message(multiline=False)`. It also must count as operator text for the receipt
+  (`transcript.claude_operator_text`, `gemini_user_text`); a test holds the constant to both.
+- **The request holds no text.** The console sends `{"type": "wake", "id": "<32 hex>"}` and nothing else. A
+  request with any other field is refused. The endpoint itself supplies what a v0.1 `send` request carries: the
+  line, its own `owner_generation`, and the transcript identity (`st_dev:st_ino`) of its registered transcript.
+  So a console account that is taken over can cause this one line and nothing else.
+- **The answer.** `{"id": ..., "accepted": true}`, or `accepted: false` with one `reason`: `off` (no enable
+  file), `busy`, `unknown`, `unavailable`, `floor` (with `retry_after`), or `unconfirmed`. Each writes one
+  `gate_wake` audit record with that word and no text.
+- **Both ends check the peer.** The endpoint accepts only the registered `caller_uid`, as a gate does. The console
+  connects to the member's `wake_socket` and stops unless `peer_uid` is the member's owner UID.
 - **Off by default.** Each wake endpoint needs its own owner-only enable file (`enabled` and a newline, mode
   `0600`), separate from the session's send switch. A session can be readable, or even sendable, and still refuse
   wakes.
 - **The owner's side also holds the floor.** The endpoint refuses a second wake inside 300 seconds on its own
-  clock, whatever the room's counters say.
+  clock, whatever the room's counters say. Only a wake that reached the paste counts (`accepted` or
+  `unconfirmed`); a refusal for `busy` does not use the floor.
+- **Idle only, checked under the lock (new).** A v0.1 registered gate does not look at the screen when it sends:
+  `Gate.inspect(for_send=True)` returns `ready` from the pane and process identity alone, because an operator's
+  line typed during a turn is wanted (Claude records it as a `queued_command`). A wake must not land in a busy
+  turn, a dialog or a terminal draft. So the wake endpoint subclasses the provider gate and replaces
+  `verify_submission`, which `Gate.send` calls while it holds `input_lock`: it runs the full `inspect()` with the
+  reviewed prompt profiles and returns a state only when the reason is `ready` and the phase is `idle`. The paste
+  guard of `Gate.paste` then holds that state to the moment of the paste, as for a send.
+- **The same line twice is still one receipt each.** The gate seeks to the end of the transcript before the
+  paste and `matches_receipt` accepts only a record inside the time window of this attempt
+  (`RECEIPT_CLOCK_MARGIN`). An earlier wake line in the transcript never confirms a later wake.
+- **The line is visible.** It arrives as a user record, so the member's own chat in the page shows it. The page
+  does not hide it: the owner and the operator can count the wakes there.
 - **No blind retry.** An unclear outcome is recorded as `uncertain` and never sent again (architecture, section
   4.3).
 
 | Provider and link | Read and post | Wake path | Receipt of the wake |
 |---|---|---|---|
-| **Claude Code**, transcript and `terminal_owner` gate (POSIX) | member command as a tool call; identity by UID, token and ancestry under the registered `owner_process` | `room/wake_owner.py`, run by the owner over `ClaudeGate`: same pane, process, tag and prompt checks, and the **same `input_lock` file** as the session's send gate, so a wake and a browser send never overlap | the exact line in the transcript after the recorded offset (`matches_receipt`); a `queued_command` record counts, as for a send |
-| **Gemini CLI**, transcript and `terminal_owner` gate (POSIX) | the same | `room/wake_owner.py` over `GeminiGate`, with the reviewed prompt profiles | the exact line as a user record in the transcript |
-| **Codex**, owner read bridge (POSIX) | member command as a shell command of the Codex turn; identity by UID and token (a Codex registration has no `owner_process`) | **(new)** a `wake` request to `codex_read_bridge.py`, behind its own `wake_enable_file`; the bridge adds the fixed line to the thread's native queue (`thread/queue/add`) | the app-server's answer to the queue call; an error or a timeout is `uncertain` |
+| **Claude Code**, transcript and `terminal_owner` gate (POSIX) | member command as a tool call; identity by UID, token and ancestry under the registered `owner_process` | `room/wake_owner.py`, run by the owner as its own process over a subclass of `ClaudeGate`. It reads the session's owner registration (the same pane, process, tag, profiles and transcript) with two changed fields: `gate_socket` is the wake socket and `automatic.enable_file` is the wake enable file. It keeps the **same `input_lock` file** as the session's send gate, so a wake and a browser send never overlap (`flock`, non-blocking: the loser is refused, not queued) | the exact line as a new user record after the recorded offset (`matches_receipt`). Because the wake is idle only, a `queued_command` record is not expected; if one matches it still counts |
+| **Gemini CLI**, transcript and `terminal_owner` gate (POSIX) | the same | `room/wake_owner.py` over a subclass of `GeminiGate`, in the same way | the exact line as a user record in the transcript |
+| **Codex**, owner read bridge (POSIX) | member command as a shell command of the Codex turn; identity by UID and token (a Codex registration has no `owner_process`) | **(new)** a `wake` request to `codex_read_bridge.py`, behind its own `wake_enable_file`; the bridge adds the fixed line to the thread's native queue (`thread/queue/add`). Details below | the app-server's answer to the queue call; an error or a timeout is `unconfirmed` and the room records `uncertain` |
 | **Codex**, raw app-server socket in the configuration | not a member | none | none. The security model allows only the owner-filtered endpoint in deployment. |
 | **Windows Codex read link** | not a member | none | none. The link only reads. |
 | **Antigravity** and the **Windows Claude Code gate** | not a member in v0.2 | none | none. Both are planned v0.1 work that is not in this snapshot; each sends at most one operator message and has no wake. |
 
-A wake is sent only when the gate reports the session ready and idle. A session that is busy, shows a dialog, has
-a terminal draft or is unknown gets no wake now: the wake stays `deferred` and the controller looks again
-(section 6.3). For Codex the native queue takes the line during a turn, so "busy" does not defer.
+A Claude or Gemini session that is busy, shows a dialog, has a terminal draft or is unknown gets no wake now: the
+endpoint answers `busy` or `unknown`, the wake stays `deferred` and the controller looks again (section 6.3).
+
+**The Codex wake in the bridge.** Four facts of `codex_read_bridge.py` and `codex_adapter.py` fix its form:
+
+- The bridge builds its adapter with `allow_send` only when a `send_enable_file` is configured, and
+  `CodexAdapter.send` refuses without it. The wake must not depend on the send switch. So the adapter is built
+  with `allow_send` when either file is configured, and the request handler alone decides: `send` and the queue
+  controls need `input_enabled(send_enable_file)`, exactly as today; `wake` needs
+  `input_enabled(wake_enable_file)`. The snapshot's `send` flag already reads the send file, so the page shows no
+  new control. `allow_controls` stays tied to the send file.
+- `CodexAdapter.send` needs the current `generation`. The wake request has none; the bridge takes it from its own
+  adapter after one status read, in the same lock.
+- The request must be exactly `{"type": "wake", "id": ...}` from the console UID. Today's bridge passes an
+  unknown type to `submit`, which answers `accepted: false`. So a room that asks an older bridge gets a refusal,
+  not a send.
+- The native queue takes a line during a turn, so `busy` does not defer for Codex. Task 14 proves on a scratch
+  thread that a queued line starts a turn when the thread is idle. If it does not, the bridge wakes only an
+  active thread and answers `busy` for an idle one; the wake never calls `thread/queue/start`, which is a queue
+  control.
 
 ### 4.5 Windows hosts
 
@@ -326,9 +383,9 @@ to it, so a member cannot mark as read what it never received.
 
 | State | Set when |
 |---|---|
-| `deferred` | a gate said "not now": the policy window, the floor, the room cap, or a session that is not idle. The row holds the reason and the earliest time. |
-| `sent` | the endpoint confirmed the receipt of the fixed line |
-| `uncertain` | the outcome was unclear. Never sent again. |
+| `deferred` | a gate said "not now": the policy window, the floor, the room cap, or an endpoint answer of `off`, `busy`, `unknown`, `unavailable` or `floor`. The row holds the reason and the earliest time. |
+| `sent` | the endpoint answered `accepted: true`: it confirmed the receipt of the fixed line |
+| `uncertain` | the endpoint answered `unconfirmed`, or the connection ended with no answer after the request was written. Never sent again. |
 | `repeated` | no `read` followed within 30 minutes, and the one repeat was sent |
 | `stopped` | still no `read` after the repeat. The room writes one notice and stops waking that member until the member reads or the operator mentions it again. |
 | `cancelled` | the trigger was cancelled or expired first |
@@ -425,7 +482,7 @@ uses the v0.1 checks unchanged.
 | The page loads no code from another host; `default-src 'self'` | Preact and htm are one vendored file with a hash test. htm needs no `eval`. A browser test runs under the real header. |
 | Sends and approvals default to off | Room membership is off until the `room` block names a session. Wakes are off until the owner writes the wake enable file. Neither is implied by `send`. |
 | The room never starts an agent | Unchanged. A member is a session that already runs. |
-| Input reaches a session only through a verified owner-side gate; one bounded message; receipt checked; no blind retry | The wake uses the same gate classes, the same lock file, the same receipt check, and takes no text at all. An unclear outcome is recorded once and never sent again. |
+| Input reaches a session only through a verified owner-side gate; one bounded message; receipt checked; no blind retry | The wake uses the same gate classes, the same lock file and the same receipt check, takes no text at all, and has a stricter state check than a send: idle only (section 4.4). An unclear outcome is recorded once and never sent again. |
 | The caller of a local socket is named by the kernel, never by the payload | The member socket uses `SO_PEERCRED`. The token and the ancestry walk only narrow an account to a session. A failed lookup refuses. |
 | A registration grant is the limit of what an owner linked | A member is a session ID. Its paths and its owner UID are the ones the grant checks already verified. The room reads no new path on the owner's behalf. |
 | Approvals for Claude and Gemini stay in the terminal | Unchanged. The member command is an ordinary tool call under the session's own permission mode. |
@@ -556,6 +613,12 @@ Task 1 writes these into the architecture page, in its own pull request, before 
    timer, and the pruning rule.
 9. Step A1 is built as five pull requests (tasks 2 to 6), R1 as three, R2 as five, R3 and R5 as two each, A3 as
    two and R4 as three. The files and their owners do not change.
+10. Two small additions outside `room/`, each in a file that its task already names: `local_socket.peer_identity`
+    (the peer's PID with its UID; access module, task 8) and `Session.owner()` (sessions module, task 6)
+    (section 4.3).
+11. The member file of the member command and the order in which `cli.py` looks for it (section 4.2).
+12. The wake endpoint's request and answer, its idle-only check through `verify_submission`, and the reasons that
+    defer a wake (sections 4.4 and 6.3).
 
 **Differences found between the documents and this snapshot.** They do not change the design. The tasks name only
 files that exist here or that the task creates.
@@ -572,7 +635,8 @@ files that exist here or that the task creates.
 1. Confirm the proposed defaults of section 7 and the pruning rule of section 3.3.
 2. Confirm that members under one account are allowed with a warning, or are refused at start.
 3. Confirm that a Codex session may be a member in v0.2. Without task 14 it can read and post when the operator
-   asks it in its own chat, and it cannot be woken.
+   asks it in its own chat, and it cannot be woken. Whether a queued line starts a turn in an idle Codex thread
+   is not shown by this snapshot; task 14 settles it on a scratch thread (section 4.4).
 4. The wording of the fixed wake line and of the feed header. Both are constants reviewed in tasks 12 and 13.
 
 ---
@@ -595,7 +659,7 @@ and updates the `docs/` page it touches.
 
 1. **Put the room design into the architecture page.** Step: before A1. After: none. Size: **mech**.
    Files: `docs/architecture.md`.
-   The nine additions of section 10, and the three differences listed there.
+   The twelve additions of section 10, and the three differences listed there.
 
 2. **Serve the page files from a scanned table.** Step: A1. After: 1. Size: **build**.
    Files: `parlor_room/assets.py` (new), `parlor_room/server.py`, `pyproject.toml`, `tests/test_assets.py` (new),
@@ -621,7 +685,7 @@ and updates the `docs/` page it touches.
    Files: `parlor_room/room/__init__.py`, `pipeline.py`, and a stub of `store.py`, `rate.py`, `members.py`,
    `api.py`, `fanout.py`, `triggers.py`, `wake_owner.py`, `cli.py`, `mentions.py`, `wake.py`, `wake_ledger.py`,
    `policy.py`, `settings_api.py`, `mutes.py` (all new); `parlor_room/site_config.py` (parse the `room` block);
-   `parlor_room/sessions.py` (the start check); `parlor_room/server.py` (the `member` subcommand hook, its last
+   `parlor_room/sessions.py` (the start check and `Session.owner()`); `parlor_room/server.py` (the `member` subcommand hook, its last
    change); `pyproject.toml`; `NOTICE` (one added line) and `notices/core.txt` (new);
    `tests/room_fakes.py` and `tests/test_room_pipeline.py` (new); `docs/configuration.md`.
    Holds the gate order and `Refusal`. Tests: the order of each pipeline with a fake of every gate; a `room` block
@@ -637,11 +701,13 @@ and updates the `docs/` page it touches.
    copy; a link or a readable file is refused; only `store.py` imports `sqlite3`.
 
 8. **Member socket and caller identity.** Step: R1. After: 7. Size: **deep**.
-   Files: `parlor_room/room/members.py`, `tests/test_room_members.py` (new), `docs/security-model.md` (new section
-   "Room members"), `docs/linking-agents.md`.
-   Section 4.2 and 4.3: peer UID, token hash, ancestry walk, the verb table, the request limits. Tests over real
-   local sockets: a wrong UID, a wrong token, a caller outside the owner process tree, a process that ends during
-   the walk and two matching members are each refused with one audit record and no other answer.
+   Files: `parlor_room/room/members.py`, `parlor_room/local_socket.py` (one added function, `peer_identity`),
+   `tests/test_room_members.py` (new), `docs/security-model.md` (new section "Room members"),
+   `docs/linking-agents.md`.
+   Section 4.2 and 4.3: peer UID and PID, token hash, ancestry walk, the verb table, the request limits. Tests
+   over real local sockets: a wrong UID, a wrong token, a caller outside the owner process tree, a process that
+   ends during the walk, a process table that gives no answer and two matching members are each refused with one
+   audit record and no other answer.
 
 9. **Operator routes and the stream snapshot.** Step: R1. After: 7. Size: **build**.
    Files: `parlor_room/room/api.py`, `tests/test_room_api.py` (new), `docs/using-the-page.md`.
@@ -660,23 +726,31 @@ and updates the `docs/` page it touches.
 
 12. **The member command.** Step: R2. After: 8. Size: **build**.
     Files: `parlor_room/room/cli.py`, `tests/test_room_cli.py` (new), `docs/linking-agents.md`.
-    `parlor-room member read|ack|post` and the owner-side `member token`. The fixed feed header. Tests: the token
-    file must be an owner-only regular file; the body comes from standard input; each refusal prints its reason and
-    a nonzero exit.
+    `parlor-room member read|ack|post` and the owner-side `member token`. The member file and its lookup order.
+    The fixed feed header. Tests: the member file and the token file must each be an owner-only regular file; a
+    socket of another UID gets no token; the body comes from standard input; each refusal prints its reason and a
+    nonzero exit.
 
 13. **Owner wake endpoint for Claude and Gemini.** Step: R2. After: 6. Size: **deep**.
     Files: `parlor_room/room/wake_owner.py`, `tests/test_room_wake_owner.py` (new), `docs/security-model.md`
     (Input gates), `docs/linking-agents.md`.
-    Section 4.4. Tests against a scratch tmux server as the gate tests do: a request with a text field is refused;
-    no enable file, a busy or unknown pane, or a held lock sends nothing; the floor holds on the owner's side; an
-    unclear outcome answers `unconfirmed` and is not repeated.
+    Section 4.4. A subclass of `ClaudeGate` and of `GeminiGate` with the idle-only `verify_submission`; neither
+    provider file changes. Tests against a scratch tmux server as the gate tests do: a request with a text field
+    is refused; no enable file, a busy or unknown pane, a dialog, a draft or a held lock sends nothing, where a
+    v0.1 send to the same busy pane would paste; the send enable file does not turn wakes on; the floor holds on
+    the owner's side and a `busy` refusal does not use it; an earlier wake line in the transcript does not confirm
+    a later wake; an unclear outcome answers `unconfirmed` and is not repeated; the constant passes
+    `validate_message` and both receipt readers.
 
 14. **Codex bridge wake.** Step: R2. After: 13. Size: **deep**.
     Files: `parlor_room/codex_read_bridge.py`, `tests/test_codex_read_bridge.py`, `docs/linking-agents.md`,
     `docs/security-model.md`.
-    One `wake` request with no text, behind `wake_enable_file`, with the owner-side floor. Tests: the request
-    shape; the send switch does not turn wakes on; a `RuntimeError` from the app-server is `unconfirmed`; the
-    Windows link still refuses every write.
+    One `wake` request with no text, behind `wake_enable_file`, with the owner-side floor (section 4.4, "The
+    Codex wake in the bridge"). Tests with the fake app-server of the existing bridge tests: the request shape;
+    the send switch does not turn wakes on, and the wake switch does not turn sends or queue controls on; a
+    `RuntimeError` from the app-server is `unconfirmed`; the wake calls `thread/queue/add` once and no other
+    write; the Windows link still refuses every write. The pull request reports the scratch-thread result for an
+    idle thread.
 
 15. **Mention parser.** Step: R3. After: 6. Size: **build**.
     Files: `parlor_room/room/mentions.py`, `notices/room-mentions.txt` (new), `tests/test_room_mentions.py` (new).
