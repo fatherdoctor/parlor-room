@@ -20,6 +20,7 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import client_version
 from .local_socket import peer_uid
 from .snapshot import QueuedEntry, Snapshot, TurnControls, transcript_detail
 from .messages import MAX_MESSAGE, MAX_TEXT, approval_field, display_text, validate_message
@@ -270,7 +271,7 @@ class CodexAdapter:
             self._ws = self._open()
             self._generation = secrets.token_hex(16)
             self._call("initialize", {
-                "clientInfo": {"name": "parlor-room", "title": "Parlor Room", "version": "0.1.0"},
+                "clientInfo": {"name": "parlor-room", "title": "Parlor Room", "version": client_version()},
                 "capabilities": {"experimentalApi": True},
             }, check_connection=False)
             self._ws.send({"method": "initialized"})
