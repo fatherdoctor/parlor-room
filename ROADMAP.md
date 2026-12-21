@@ -17,7 +17,7 @@ each owns. User interface work checks [docs/sources](docs/sources/index.md) firs
 | Live conversations | M | Switch among Claude, Codex and Gemini on a phone or desktop. Each message appears once in both windows. Stop affects only the selected turn. |
 | Windows host transport | M | Run Parlor Room on Windows without POSIX sockets or tmux. Peer identity is proved by the Windows kernel user identity of the local named pipe. |
 | Antigravity adapter | S | View an Antigravity session read-only from its transcript log and send at most one message when enabled, verifying transcript receipt before clearing the draft. |
-| Windows Claude Code gate | M | View local Windows Claude Code transcripts and send one verified message through an opt-in owner-side gate while approvals remain in the terminal. |
+| Windows Claude Code gate | M | View local Windows Claude Code transcripts and send one verified message through an opt-in owner-side gate. The message is the owner's own input and may give an approval. The CLI's own permission menu stays in the terminal until the page can answer it. |
 | Input and receipts | S | Paste literal text and see whether the session accepted it. A slow reply preserves the draft. |
 | Chat and history | S | Type through a reconnect. Load older messages without gaps or duplicates. |
 | Compact messages | S | Desktop shows the time beside the first line. On phones, drag left to reveal times and tap a message to open its actions. |
@@ -51,7 +51,7 @@ compact drawer and touch controls. The same controls work across providers. Keep
 | Queue for the next turn | Ctrl+Enter or Cmd+Enter on Mac | Tap Queue |
 
 If a session only supports the queue, Parlor explains the fallback and queues the message once. If neither action is
-available, the text stays in the composer. Use the terminal for permission decisions in this release.
+available, the text stays in the composer. In this release, answer the CLI's own permission menu in the terminal.
 
 ## v0.2: Shared room
 
