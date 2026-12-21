@@ -1,6 +1,8 @@
-"""Verify the Linux UID of a connected local socket peer."""
+"""Helpers for local Unix domain sockets and peer UID verification."""
 
+import os
 import socket
+import socketserver
 import struct
 
 
@@ -8,3 +10,24 @@ def peer_uid(channel):
     credentials = struct.Struct("3i")
     _, uid, _ = credentials.unpack(channel.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, credentials.size))
     return uid
+
+
+def unix_server(path, handler):
+    """Bind a Unix stream server socket with mode 0o660 and no wider-mode window.
+
+    Callers are single-purpose processes that bind once at start, so changing
+    the process-wide umask around bind is safe.
+    """
+    # Restrict the umask before bind so the socket is never created with a
+    # wider mode between bind and chmod.
+    old_umask = os.umask(0o117)
+    try:
+        server = socketserver.UnixStreamServer(str(path), handler)
+    finally:
+        os.umask(old_umask)
+    try:
+        os.chmod(path, 0o660)
+    except BaseException:
+        server.server_close()
+        raise
+    return server

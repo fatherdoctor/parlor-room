@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 
 from .audit import audit
-from .local_socket import peer_uid
+from .local_socket import peer_uid, unix_server
 from .messages import MAX_JSON
 from .terminal_gate import DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate, read_registration
@@ -194,10 +194,9 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
 
 
 def serve(gate):
-    with socketserver.UnixStreamServer(str(gate.endpoint), ClaudeHandler) as server:
+    with unix_server(gate.endpoint, ClaudeHandler) as server:
         server.gate = gate
         try:
-            gate.endpoint.chmod(0o660)
             server.serve_forever()
         finally:
             gate.endpoint.unlink(missing_ok=True)

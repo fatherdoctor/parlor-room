@@ -11,7 +11,7 @@ import socketserver
 from pathlib import Path
 
 from .codex_adapter import CodexAdapter, CodexRejected
-from .local_socket import peer_uid
+from .local_socket import peer_uid, unix_server
 from .messages import MAX_JSON, validate_message
 from .snapshot import Snapshot
 
@@ -279,12 +279,11 @@ def main():
     if enable_file is not None and not Path(enable_file).is_absolute():
         parser.error("Configure an absolute owner switch path")
     adapter = HealthCodexAdapter(config["app_socket"], config["thread"], allow_send=enable_file is not None, allow_controls=enable_file is not None)
-    with socketserver.UnixStreamServer(str(endpoint), SnapshotRequest) as server:
+    with unix_server(endpoint, SnapshotRequest) as server:
         server.caller_uid = caller
         server.enable_file = enable_file
         server.adapter = adapter
         try:
-            endpoint.chmod(0o660)
             server.serve_forever()
         finally:
             adapter.close()
