@@ -20,6 +20,7 @@ All names and messages are invented. Nothing here opens a file, a socket or a da
 """
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 from parlor_room.room import members
 from parlor_room.room.pipeline import Decision, Delivery, Principal, Refusal, Stored, WakeAnswer
@@ -32,6 +33,14 @@ AGENT_B = Principal("gemini-b", "agent")
 
 # An invented time: the clock of every fake transaction until a test sets `room.store.now`.
 NOW = 1797724800.0
+
+
+@dataclass(frozen=True)
+class RoomRecord(RoomConfig):
+    """A `RoomConfig` with the room kind of the design, section 2.3, which `operator_post` reads. It works before
+    and after design task 35 gives `RoomConfig` that field."""
+
+    kind: str = "local"
 
 
 class FakeTransaction:
@@ -92,7 +101,7 @@ class FakeStore(Fake):
 
     def config(self, room_id):
         """The record of a room; an invented one for a room that no test configured."""
-        return self.rooms.get(room_id) or RoomConfig(room_id, "Room", "/nonexistent/room.sqlite3",
+        return self.rooms.get(room_id) or RoomRecord(room_id, "Room", "/nonexistent/room.sqlite3",
                                                      "/nonexistent/members.sock", ())
 
     # The default is for a test that needs a transaction and names no room. The pipelines always pass the room.

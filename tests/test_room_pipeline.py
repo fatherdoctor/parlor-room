@@ -20,36 +20,50 @@ from unittest.mock import patch
 from parlor_room import config_store, room, sessions
 from parlor_room.room import (api, cli, fanout, members, mentions, mutes, pipeline, policy, rate, settings_api,
                               store, triggers, wake, wake_ledger, wake_owner)
-from parlor_room.room.pipeline import Decision, PostContext, Principal, Refusal, Stored, WakeAnswer, WakeContext
+from parlor_room.room.pipeline import (Decision, Message, PostContext, Principal, Refusal, Stored, WakeAnswer,
+                                       WakeContext)
 from parlor_room.server import Server, main
 from parlor_room.sessions import Session, Settings
 from parlor_room.site_config import RoomConfig, RoomMember, load_site_config, parse_room
 
-from room_fakes import AGENT_A, AGENT_B, FAKES, OPERATOR, FakeRoom
+from room_fakes import AGENT_A, AGENT_B, FAKES, OPERATOR, FakeRoom, RoomRecord
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "ab" * 32
+IMAGE = "5f" * 16
+ACTION_KEY = "k-" + "ca" * 16
 
 OPERATOR_ORDER = ["store.begin", "store.find_duplicate", "rate.charge", "store.append", "fanout.stage",
-                  "store.commit", "wake.consider"]
+                  "mentions.whole_room", "store.commit", "wake.consider"]
+# The same with an image, in a message that asks the whole room.
+OPERATOR_FULL_ORDER = ["store.begin", "store.find_duplicate", "rate.charge", "store.append", "images.attach",
+                       "fanout.stage", "mentions.whole_room", "turns.open", "store.commit", "wake.consider"]
 MEMBER_ORDER = ["store.begin", "store.find_duplicate", "policy.healthy", "mutes.healthy", "triggers.healthy",
                 "rate.healthy", "members.active", "policy.gate_pause", "mutes.blocks_post", "policy.gate_window",
-                "triggers.consume", "policy.gate_budget", "store.append", "fanout.stage", "store.commit"]
-WAKE_DECISION_ORDER = ["store.begin", "policy.allows_wake", "mutes.hides", "wake_ledger.charge", "rate.charge",
-                       "wake.record", "store.commit"]
+                "triggers.consume", "policy.gate_budget", "store.append", "fanout.stage", "turns.advance",
+                "policy.allows_handoff", "store.commit", "wake.consider"]
+WORKING_ORDER = ["store.begin", "store.find_duplicate", "members.active", "policy.gate_pause", "policy.gate_window",
+                 "triggers.working", "store.append", "fanout.stage", "turns.extend", "store.commit"]
+DECLINE_ORDER = ["store.begin", "members.active", "triggers.decline", "turns.advance", "store.commit",
+                 "wake.consider"]
+WAKE_DECISION_ORDER = ["store.begin", "policy.allows_wake", "policy.reply_allowed", "mutes.hides",
+                       "wake_ledger.charge", "members.roster", "rate.charge", "wake.record", "store.commit"]
+# An operator-caused wake has no room cap.
+OPERATOR_WAKE_ORDER = [call for call in WAKE_DECISION_ORDER if call not in ("members.roster", "rate.charge")]
 
 
 # An invented time for the clock of the pipeline.
 CLOCK_NOW = 1797724860.0
 
 
-def operator_ctx(client_msg_id="c1" * 16, body="@claude-a please review the plan", sender=OPERATOR):
-    return PostContext("desk", sender, client_msg_id, body, device_owner="device-1")
+def operator_ctx(client_msg_id="c1" * 16, body="@claude-a please review the plan", sender=OPERATOR, **fields):
+    return PostContext("desk", sender, client_msg_id, body, device_owner="device-1", **fields)
 
 
-def member_ctx(fakes, client_msg_id="c2" * 16, body="Reviewed. Two notes follow.", sender=AGENT_A):
-    """A reply of an agent to a trigger that is open for it."""
-    return PostContext("desk", sender, client_msg_id, body, trigger_id=fakes.triggers.add(sender.member_id))
+def member_ctx(fakes, client_msg_id="c2" * 16, body="Reviewed. Two notes follow.", sender=AGENT_A, **fields):
+    """A reply of an agent to a trigger that is open for it, opened by message 412."""
+    return PostContext("desk", sender, client_msg_id, body, trigger_id=fakes.triggers.add(sender.member_id, 412),
+                       **fields)
 
 
 def wake_ctx(member_id="claude-a", attempt_id="a1" * 16, **fields):
@@ -132,6 +146,46 @@ class OperatorPostTests(unittest.TestCase):
         self.assertEqual(pipeline.operator_post(self.fakes, operator_ctx()).seq, 1)
         self.assertEqual(len(self.fakes.store.messages), 1)
 
+    def test_an_image_and_a_whole_room_turn_have_their_places_in_the_order(self):
+        self.fakes.mentions.whole = True
+        stored = pipeline.operator_post(self.fakes, operator_ctx(body="@everyone please answer", image=IMAGE))
+        self.assertEqual(self.fakes.calls, OPERATOR_FULL_ORDER)
+        log = dict(self.fakes.log)
+        self.assertEqual(log["images.attach"], (IMAGE, stored, OPERATOR))
+        self.assertEqual(log["mentions.whole_room"], ("@everyone please answer",))
+        # The turn gets the delivery records of the fanout, so it parses no text.
+        opened, deliveries = log["turns.open"]
+        self.assertEqual((opened, [delivery.member_id for delivery in deliveries]),
+                         (stored, ["claude-a", "gemini-b"]))
+
+    def test_the_standing_is_the_kind_of_the_room(self):
+        for kind in ("local", "shared"):
+            with self.subTest(kind=kind):
+                fakes = FakeRoom()
+                fakes.store.configure((RoomRecord("desk", "Desk", "/nonexistent/desk.sqlite3",
+                                                  "/nonexistent/desk.sock", (), kind=kind),))
+                pipeline.operator_post(fakes, operator_ctx())
+                self.assertEqual(fakes.store.messages[0][1].standing, kind)
+
+    def test_a_refused_image_or_turn_rolls_the_post_back(self):
+        for module, call, refusal in (("images", "attach", Refusal(422, "invalid_image")),
+                                      ("turns", "open", Refusal(409, "turn_running")),
+                                      ("turns", "open", Refusal(409, "outside_active_window", 3600))):
+            with self.subTest(error=refusal.error):
+                fakes = FakeRoom()
+                fakes.mentions.whole = True
+                fakes.fanout.mentioned = ["claude-a"]
+                getattr(fakes, module).refuse[call] = refusal
+                with self.assertRaises(Refusal) as caught:
+                    pipeline.operator_post(fakes, operator_ctx(image=IMAGE))
+                self.assertIs(caught.exception, refusal)
+                self.assertEqual(fakes.calls[-2:], [f"{module}.{call}", "store.rollback"])
+                # Nothing is left: no message, image, delivery, trigger, turn or charge, and no wake.
+                self.assertEqual((fakes.store.messages, fakes.images.attached, fakes.fanout.staged,
+                                  fakes.triggers.states, fakes.turns.opened, fakes.wake.considered),
+                                 ([], [], [], {}, [], []))
+                self.assertEqual(fakes.rate.charges["human_post:device-1"], [])
+
     def test_only_an_operator_enters(self):
         for sender in (AGENT_A, Principal("operator", "agent"), Principal("claude-a", "")):
             with self.subTest(sender=sender), self.assertRaises(Refusal) as caught:
@@ -167,17 +221,71 @@ class MemberPostTests(unittest.TestCase):
                          ("claude-a", "agent", ctx.trigger_id))
         self.assertEqual(self.fakes.triggers.states[ctx.trigger_id], "consumed")
 
-    def test_a_member_post_wakes_nobody_and_opens_no_trigger(self):
-        # Even when the reply names another agent.
-        self.fakes.fanout.mentioned = ["gemini-b"]
+    def test_with_handoffs_off_a_member_post_opens_no_trigger(self):
+        # Even when the reply names another agent. An unclear answer of the policy counts as off.
+        for handoffs in (0, -1, None, True, "2"):
+            with self.subTest(handoffs=handoffs):
+                self.fakes = FakeRoom()
+                self.fakes.policy.handoffs = handoffs
+                self.fakes.fanout.mentioned = ["gemini-b"]
+                pipeline.member_post(self.fakes, member_ctx(self.fakes, body="@gemini-b what do you think?"))
+                self.assertEqual(self.fakes.calls, MEMBER_ORDER)
+                staged = next(args for name, args in self.fakes.log if name == "fanout.stage")
+                self.assertEqual(staged[1].role, "agent")
+                self.assertEqual(list(self.fakes.triggers.states.values()), ["consumed"])
+
+    def test_with_handoffs_on_the_reply_is_handed_to_the_triggers(self):
+        self.fakes.policy.handoffs = 2
         ctx = member_ctx(self.fakes, body="@gemini-b what do you think?")
+        stored = pipeline.member_post(self.fakes, ctx)
+        place = MEMBER_ORDER.index("policy.allows_handoff") + 1
+        self.assertEqual(self.fakes.calls, MEMBER_ORDER[:place] + ["triggers.handoff"] + MEMBER_ORDER[place:])
+        trigger_id, handed, deliveries = dict(self.fakes.log)["triggers.handoff"]
+        self.assertEqual((trigger_id, handed), (ctx.trigger_id, stored))
+        self.assertEqual([delivery.member_id for delivery in deliveries], ["gemini-b"])
+
+    def test_the_wake_is_considered_only_after_the_commit(self):
+        pipeline.member_post(self.fakes, member_ctx(self.fakes))
+        self.assertEqual(self.fakes.calls.count("wake.consider"), 1)
+        self.assertEqual(self.fakes.calls[-2:], ["store.commit", "wake.consider"])
+        self.assertEqual(self.fakes.wake.considered, [("desk", 1)])
+
+    def test_a_failing_wake_signal_does_not_fail_the_stored_reply(self):
+        self.fakes.wake.refuse["consider"] = RuntimeError("invented")
+        self.assertEqual(pipeline.member_post(self.fakes, member_ctx(self.fakes)).seq, 1)
+        self.assertEqual(len(self.fakes.store.messages), 1)
+
+    def test_everyone_from_an_agent_is_text(self):
+        self.fakes.mentions.whole = True
+        self.fakes.policy.handoffs = 5
+        pipeline.member_post(self.fakes, member_ctx(self.fakes, body="@everyone please answer"))
+        self.assertNotIn("mentions.whole_room", self.fakes.calls)
+        self.assertNotIn("turns.open", self.fakes.calls)
+        self.assertEqual(self.fakes.turns.opened, [])
+
+    def test_the_reply_keeps_its_outcome_and_its_reference(self):
+        ctx = member_ctx(self.fakes, outcome="uncertain", outcome_key=ACTION_KEY, ref_kind="mail", ref_id="t-4821a")
         pipeline.member_post(self.fakes, ctx)
-        self.assertNotIn("wake.consider", self.fakes.calls)
-        self.assertNotIn("triggers.open", self.fakes.calls)
-        self.assertEqual(self.fakes.wake.considered, [])
-        staged = next(args for name, args in self.fakes.log if name == "fanout.stage")
-        self.assertEqual(staged[1].role, "agent")
-        self.assertEqual(list(self.fakes.triggers.states.values()), ["consumed"])
+        message = self.fakes.store.messages[0][1]
+        self.assertEqual((message.kind, message.outcome, message.outcome_key, message.ref_kind, message.ref_id),
+                         ("message", "uncertain", ACTION_KEY, "mail", "t-4821a"))
+        # An agent's message never has a standing.
+        self.assertIsNone(message.standing)
+        self.assertEqual(dict(self.fakes.log)["turns.advance"], (ctx.trigger_id,))
+
+    def test_a_failure_after_the_reply_is_stored_rolls_it_back(self):
+        self.fakes.policy.handoffs = 1
+        for module, call in (("turns", "advance"), ("policy", "allows_handoff"), ("triggers", "handoff")):
+            with self.subTest(call=call):
+                fake = getattr(self.fakes, module)
+                fake.refuse[call] = Refusal(503, "policy_unavailable")
+                ctx = member_ctx(self.fakes)
+                with self.assertRaises(Refusal):
+                    pipeline.member_post(self.fakes, ctx)
+                self.assertEqual(self.fakes.calls[-2:], [f"{module}.{call}", "store.rollback"])
+                self.assertEqual((self.fakes.store.messages, self.fakes.wake.considered), ([], []))
+                self.assertEqual(self.fakes.triggers.states[ctx.trigger_id], "open")
+                fake.refuse.clear()
 
     def test_a_check_that_cannot_run_refuses(self):
         for name in ("policy", "mutes", "triggers", "rate"):
@@ -277,6 +385,152 @@ class MemberPostTests(unittest.TestCase):
         self.assertEqual(self.fakes.calls, [])
 
 
+class MemberWorkingTests(unittest.TestCase):
+    def setUp(self):
+        self.fakes = FakeRoom()
+
+    def refused(self, ctx, code, error, last_gate):
+        """The acknowledgement is refused at `last_gate`: no later gate ran and nothing is left of it."""
+        with self.assertRaises(Refusal) as caught:
+            pipeline.member_working(self.fakes, ctx)
+        self.assertEqual((caught.exception.code, caught.exception.error), (code, error))
+        self.assertEqual(self.fakes.calls,
+                         WORKING_ORDER[:WORKING_ORDER.index(last_gate) + 1] + ["store.rollback"])
+        self.assertEqual((self.fakes.store.messages, self.fakes.fanout.staged, self.fakes.triggers.acknowledged),
+                         ([], [], []))
+
+    def test_the_gates_run_in_the_fixed_order(self):
+        ctx = member_ctx(self.fakes, body="On it.", ref_kind="mail", ref_id="t-4821a")
+        stored = pipeline.member_working(self.fakes, ctx)
+        self.assertEqual(self.fakes.calls, WORKING_ORDER)
+        self.assertEqual(self.fakes.log[0], ("store.begin", ("desk",)))
+        self.assertEqual(self.fakes.store.messages, [(stored, Message(
+            "claude-a", "agent", ctx.client_msg_id, "On it.", kind="working", for_seq=412, ref_kind="mail",
+            ref_id="t-4821a"))])
+        self.assertEqual(dict(self.fakes.log)["turns.extend"], (ctx.trigger_id,))
+
+    def test_it_consumes_nothing_and_opens_nothing(self):
+        # With handoffs on, a text that names a member and the whole room, and a budget with no room.
+        self.fakes.policy.handoffs = 5
+        self.fakes.policy.budget_wait = 42
+        self.fakes.mentions.whole = True
+        self.fakes.fanout.mentioned = ["gemini-b"]
+        ctx = member_ctx(self.fakes, body="On it, @gemini-b and @everyone.")
+        pipeline.member_working(self.fakes, ctx)
+        self.assertEqual(self.fakes.calls, WORKING_ORDER)
+        self.assertEqual(self.fakes.triggers.states, {ctx.trigger_id: "open"})
+        self.assertEqual((self.fakes.turns.opened, self.fakes.wake.considered), ([], []))
+        # The final reply still uses the trigger.
+        self.fakes.policy.budget_wait = None
+        reply = PostContext("desk", AGENT_A, "c4" * 16, "Done.", trigger_id=ctx.trigger_id)
+        self.assertEqual(pipeline.member_post(self.fakes, reply).seq, 2)
+        self.assertEqual(self.fakes.triggers.states, {ctx.trigger_id: "consumed"})
+
+    def test_a_repeat_returns_the_first_acknowledgement(self):
+        ctx = member_ctx(self.fakes, body="On it.")
+        first = pipeline.member_working(self.fakes, ctx)
+        self.fakes.clear()
+        self.assertEqual(pipeline.member_working(self.fakes, ctx), first)
+        self.assertEqual(self.fakes.calls, ["store.begin", "store.find_duplicate", "store.commit"])
+        self.assertEqual(len(self.fakes.store.messages), 1)
+
+    def test_a_member_that_is_not_active_is_refused(self):
+        self.fakes.members.active_ids = {"gemini-b"}
+        self.refused(member_ctx(self.fakes), 403, "member_not_active", "members.active")
+
+    def test_a_paused_room_refuses(self):
+        self.fakes.policy.paused = True
+        self.refused(member_ctx(self.fakes), 409, "room_paused", "policy.gate_pause")
+
+    def test_outside_the_window_it_is_refused(self):
+        self.fakes.policy.in_window = False
+        self.refused(member_ctx(self.fakes), 409, "outside_active_window", "policy.gate_window")
+
+    def test_a_used_trigger_and_one_of_another_member_are_refused(self):
+        used = member_ctx(self.fakes)
+        self.fakes.triggers.states[used.trigger_id] = "consumed"
+        self.refused(used, 409, "trigger_consumed", "triggers.working")
+        self.fakes.clear()
+        other = PostContext("desk", AGENT_A, "c5" * 16, "On it.",
+                            trigger_id=self.fakes.triggers.add(AGENT_B.member_id, 412))
+        self.refused(other, 409, "trigger_consumed", "triggers.working")
+
+    def test_a_refused_message_leaves_the_trigger_unmarked(self):
+        self.fakes.store.refuse["append"] = Refusal(422, "invalid_message")
+        self.refused(member_ctx(self.fakes), 422, "invalid_message", "store.append")
+
+    def test_only_an_agent_enters(self):
+        for sender in (OPERATOR, Principal("claude-a", "operator"), Principal("claude-a", "")):
+            with self.subTest(sender=sender), self.assertRaises(Refusal) as caught:
+                pipeline.member_working(self.fakes, PostContext("desk", sender, "c3" * 16, "On it.", trigger_id="t"))
+            self.assertEqual((caught.exception.code, caught.exception.error), (403, "member_auth_refused"))
+        self.assertEqual(self.fakes.calls, [])
+
+
+class MemberDeclineTests(unittest.TestCase):
+    def setUp(self):
+        self.fakes = FakeRoom()
+
+    def test_the_gates_run_in_the_fixed_order(self):
+        # No budget gate: a budget with no room and a paused room do not stop a decline.
+        self.fakes.policy.budget_wait = 42
+        self.fakes.policy.paused = True
+        ctx = member_ctx(self.fakes, body="", reason="failed", outcome="uncertain", outcome_key=ACTION_KEY)
+        self.assertEqual(pipeline.member_decline(self.fakes, ctx), "cancelled")
+        self.assertEqual(self.fakes.calls, DECLINE_ORDER)
+        self.assertEqual(self.fakes.log, [
+            ("store.begin", ("desk",)), ("members.active", ("claude-a",)),
+            ("triggers.decline", (ctx.trigger_id, "claude-a", "failed", "uncertain", ACTION_KEY)),
+            ("turns.advance", (ctx.trigger_id,)), ("store.commit", ()), ("wake.consider", ("desk", None))])
+        self.assertEqual(self.fakes.triggers.reasons, {ctx.trigger_id: "failed"})
+        self.assertEqual(self.fakes.store.messages, [])
+
+    def test_the_state_word_is_the_one_of_the_triggers(self):
+        self.fakes.triggers.decline = lambda tx, *args: "invented"
+        self.assertEqual(pipeline.member_decline(self.fakes, member_ctx(self.fakes, reason="declined")), "invented")
+
+    def test_a_failing_wake_signal_does_not_fail_the_decline(self):
+        self.fakes.wake.refuse["consider"] = RuntimeError("invented")
+        ctx = member_ctx(self.fakes, reason="declined")
+        self.assertEqual(pipeline.member_decline(self.fakes, ctx), "cancelled")
+        self.assertEqual(self.fakes.triggers.states[ctx.trigger_id], "cancelled")
+
+    def test_a_member_that_is_not_active_is_refused(self):
+        self.fakes.members.active_ids = {"gemini-b"}
+        ctx = member_ctx(self.fakes, reason="declined")
+        with self.assertRaises(Refusal) as caught:
+            pipeline.member_decline(self.fakes, ctx)
+        self.assertEqual((caught.exception.code, caught.exception.error), (403, "member_not_active"))
+        self.assertEqual(self.fakes.calls, ["store.begin", "members.active", "store.rollback"])
+        self.assertEqual(self.fakes.triggers.states[ctx.trigger_id], "open")
+
+    def test_a_trigger_of_another_member_is_refused(self):
+        trigger_id = self.fakes.triggers.add(AGENT_B.member_id, 412)
+        ctx = PostContext("desk", AGENT_A, "c5" * 16, "", trigger_id=trigger_id, reason="declined")
+        with self.assertRaises(Refusal) as caught:
+            pipeline.member_decline(self.fakes, ctx)
+        self.assertEqual((caught.exception.code, caught.exception.error), (409, "trigger_consumed"))
+        self.assertEqual(self.fakes.calls, ["store.begin", "members.active", "triggers.decline", "store.rollback"])
+        self.assertEqual(self.fakes.triggers.states[trigger_id], "open")
+
+    def test_a_turn_that_cannot_move_rolls_the_decline_back(self):
+        self.fakes.turns.refuse["advance"] = Refusal(503, "policy_unavailable")
+        ctx = member_ctx(self.fakes, reason="declined")
+        with self.assertRaises(Refusal):
+            pipeline.member_decline(self.fakes, ctx)
+        self.assertEqual(self.fakes.calls[-1], "store.rollback")
+        self.assertEqual(self.fakes.triggers.states[ctx.trigger_id], "open")
+        self.assertEqual(self.fakes.wake.considered, [])
+
+    def test_only_an_agent_enters(self):
+        for sender in (OPERATOR, Principal("claude-a", "operator"), Principal("claude-a", "")):
+            with self.subTest(sender=sender), self.assertRaises(Refusal) as caught:
+                pipeline.member_decline(self.fakes, PostContext("desk", sender, "c3" * 16, "", trigger_id="t",
+                                                                reason="declined"))
+            self.assertEqual((caught.exception.code, caught.exception.error), (403, "member_auth_refused"))
+        self.assertEqual(self.fakes.calls, [])
+
+
 class WakeTests(unittest.TestCase):
     def setUp(self):
         self.fakes = FakeRoom()
@@ -333,6 +587,63 @@ class WakeTests(unittest.TestCase):
                 self.fakes = FakeRoom()
                 self.fakes.policy.wake = answer
                 self.denied("policy_unavailable", "policy.allows_wake")
+
+    def test_a_reply_that_would_be_refused_stops_before_every_charge(self):
+        for cause, source in (("auto", "handoff"), ("operator", "mention"), ("invented", "handoff")):
+            with self.subTest(cause=cause):
+                self.fakes = FakeRoom()
+                self.ctx = wake_ctx(cause=cause)
+                self.fakes.policy.reply = Decision(False, "reply_limit", 40.0)
+                self.denied("reply_limit", "policy.reply_allowed", 40.0)
+                self.assertEqual(self.fakes.calls, ["store.begin", "policy.allows_wake", "policy.reply_allowed",
+                                                    "wake.record", "store.commit"])
+                self.assertEqual(dict(self.fakes.log)["policy.reply_allowed"], ("claude-a", source))
+                self.assertEqual((self.fakes.rate.charges, self.fakes.wake_ledger.floors), ({}, {}))
+
+    def test_a_reply_answer_that_is_not_a_decision_denies(self):
+        for answer in (None, True, "yes"):
+            with self.subTest(answer=answer):
+                self.fakes = FakeRoom()
+                self.fakes.policy.reply = answer
+                self.denied("policy_unavailable", "policy.reply_allowed")
+
+    def test_an_operator_caused_wake_is_not_charged_to_the_room_cap(self):
+        self.ctx = wake_ctx(cause="operator")
+        full = [f"{number:032x}" for number in range(6)]
+        self.fakes.rate.charges[self.bucket] = list(full)
+        self.assertEqual(pipeline.wake_attempt(self.fakes, self.ctx), Decision(True))
+        self.assertEqual(self.fakes.calls[:len(OPERATOR_WAKE_ORDER)], OPERATOR_WAKE_ORDER)
+        self.assertNotIn("rate.charge", self.fakes.calls)
+        self.assertEqual(self.fakes.rate.charges[self.bucket], full)
+        # The rules of the member still hold.
+        self.assertEqual(self.fakes.wake_ledger.floors, {"claude-a": self.ctx.attempt_id})
+
+    def test_the_room_cap_grows_with_the_roster(self):
+        self.fakes.members.records = tuple(RoomMember(name, name, TOKEN) for name in ("claude-a", "gemini-b", "agy-c"))
+        self.fakes.rate.charges[self.bucket] = [f"{number:032x}" for number in range(8)]
+        self.assertEqual(pipeline.wake_attempt(self.fakes, self.ctx), Decision(True))
+        self.assertEqual(dict(self.fakes.log)["rate.charge"], (self.bucket, self.ctx.attempt_id, 9, 600))
+        # The ninth was the last one.
+        self.fakes.clear()
+        self.ctx = wake_ctx(member_id="gemini-b", attempt_id="a2" * 16)
+        self.assertEqual(pipeline.wake_attempt(self.fakes, self.ctx), Decision(False, "room_cap", 7))
+        self.assertEqual(dict(self.fakes.log)["rate.retry_after"], (self.bucket, 9, 600))
+        self.assertNotIn("gemini-b", self.fakes.wake_ledger.floors)
+
+    def test_a_cause_that_is_not_known_counts_as_automatic(self):
+        self.ctx = wake_ctx(cause="invented")
+        pipeline.wake_attempt(self.fakes, self.ctx)
+        self.assertEqual(self.fakes.rate.charges[self.bucket], [self.ctx.attempt_id])
+
+    def test_a_room_cap_that_fails_gives_the_floor_back(self):
+        for module, call in (("members", "roster"), ("rate", "charge")):
+            with self.subTest(call=call):
+                self.fakes = FakeRoom()
+                getattr(self.fakes, module).refuse[call] = Refusal(503, "policy_unavailable")
+                with self.assertRaises(Refusal):
+                    pipeline.wake_attempt(self.fakes, self.ctx)
+                self.assertEqual(self.fakes.calls[-2:], ["wake_ledger.void", "store.rollback"])
+                self.assertEqual((self.fakes.wake_ledger.floors, self.fakes.wake.asked), ({}, []))
 
     def test_a_muted_member_is_not_woken(self):
         self.fakes.mutes.hidden_from = {"claude-a"}
@@ -537,6 +848,9 @@ class StubTests(unittest.TestCase):
         gates = self.gate_stubs()
         for call, ctx in ((pipeline.operator_post, operator_ctx()),
                           (pipeline.member_post, PostContext("desk", AGENT_A, "c2" * 16, "Hello.", "t" * 32)),
+                          (pipeline.member_working, PostContext("desk", AGENT_A, "c2" * 16, "On it.", "t" * 32)),
+                          (pipeline.member_decline, PostContext("desk", AGENT_A, "c2" * 16, "", "t" * 32,
+                                                                reason="declined")),
                           (pipeline.wake_attempt, wake_ctx())):
             with self.subTest(pipeline=call.__name__):
                 self.assert_refuses(503, "policy_unavailable", call, gates, ctx)
