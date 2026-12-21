@@ -20,6 +20,7 @@ from parlor_room.gemini_terminal import GeminiHandler
 from parlor_room.terminal_gate import Handler
 
 from parlor_room.access import Access
+from parlor_room.server import Handler as WebHandler
 from parlor_room.server import Server, Settings, main
 from parlor_room.transcript import MAX_HISTORY_SCAN, Receipt, TranscriptAdapter, matches_receipt
 
@@ -730,8 +731,8 @@ class WebTests(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
 
     def request(self, method, path, data=None, cookie=None, origin="http://parlor-room.test", host="parlor-room.test",
-                content_type="application/json"):
-        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=2)
+                content_type="application/json", timeout=2):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=timeout)
         headers = {"Host": host}
         if origin is not None:
             headers["Origin"] = origin
@@ -767,6 +768,81 @@ class WebTests(unittest.TestCase):
         self.access.rotate()
         self.check(401, "GET", "/api/sessions", cookie=cookie)
         self.check(401, "GET", "/api/sessions", cookie=second)
+
+    def test_unauthenticated_actions_do_not_wait_for_locks(self):
+        session = self.settings.sessions["demo"]
+        for path, lock in (("/api/send", session.lock), ("/api/control", self.access.locked())):
+            with self.subTest(path=path):
+                held = threading.Event()
+                release = threading.Event()
+
+                def hold_lock():
+                    with lock:
+                        held.set()
+                        release.wait()
+
+                worker = threading.Thread(target=hold_lock)
+                worker.start()
+                try:
+                    self.assertTrue(held.wait(2))
+                    self.check(401, "POST", path, data={"session": "demo"}, timeout=1)
+                finally:
+                    release.set()
+                    worker.join()
+
+    def test_unauthenticated_actions_do_not_read_body(self):
+        with patch.object(WebHandler, "body") as body:
+            for path in ("/api/send", "/api/decision", "/api/control"):
+                self.check(401, "POST", path, data={"session": "demo"})
+            body.assert_not_called()
+
+    def test_send_rechecks_access_after_revocation(self):
+        cookie = self.check(200, "POST", "/api/enroll", data={"key": self.access.issue()}).split(";", 1)[0]
+        session = self.settings.sessions["demo"]
+        authorized = WebHandler.authorized
+
+        body = Mock(wraps=WebHandler.body)
+
+        def revoke_after_authorizing(handler):
+            allowed = authorized(handler)
+            if allowed and not body.called:
+                self.access.rotate()
+            return allowed
+
+        with (patch.object(WebHandler, "body", lambda handler: body(handler)),
+              patch.object(WebHandler, "authorized", revoke_after_authorizing),
+              patch.object(session, "send") as send):
+            self.check(401, "POST", "/api/send", cookie=cookie,
+                       data={"session": "demo", "text": "Fixture", "generation": "a" * 32})
+            send.assert_not_called()
+
+    def test_access_cache_tracks_writes_and_expiry(self):
+        token = self.access.redeem(self.access.issue())
+        access = self.settings.access
+        with patch.object(access, "read", wraps=access.read) as read:
+            self.assertTrue(access.allows(token))
+            self.assertTrue(access.allows(token))
+            self.assertEqual(read.call_count, 1)
+            with patch("parlor_room.access.time.time", return_value=float("inf")):
+                self.assertFalse(access.allows(token))
+            self.assertEqual(read.call_count, 1)
+            self.access.issue()
+            self.assertTrue(access.allows(token))
+            self.assertEqual(read.call_count, 2)
+            self.access.rotate()
+            self.assertFalse(access.allows(token))
+            self.assertEqual(read.call_count, 3)
+
+    def test_access_cache_refuses_symlink_after_valid_read(self):
+        token = self.access.redeem(self.access.issue())
+        access = self.settings.access
+        self.assertTrue(access.allows(token))
+        target = access.path.with_name("other.json")
+        access.path.rename(target)
+        access.path.symlink_to(target)
+        for _ in range(2):
+            with self.assertRaises(OSError):
+                access.allows(token)
 
     def test_sessions_carry_the_site_defaults(self):
         cookie = self.check(200, "POST", "/api/enroll", data={"key": self.access.rotate()}).split(";", 1)[0]

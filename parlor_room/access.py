@@ -6,7 +6,9 @@ import hmac
 import json
 import os
 import secrets
+import stat
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -25,6 +27,8 @@ def digest(token):
 class Access:
     def __init__(self, path):
         self.path = Path(path)
+        self._cache_lock = threading.Lock()
+        self._cache = None
 
     @contextmanager
     def locked(self):
@@ -82,5 +86,27 @@ class Access:
                 and record.get("expires", 0) > time.time()
                 and hmac.compare_digest(record.get(kind, ""), digest(token)))
 
+    def _read_cached(self):
+        with self._cache_lock:
+            try:
+                info = os.stat(self.path, follow_symlinks=False)
+            except FileNotFoundError:
+                if self._cache is None or self._cache[0] is not None:
+                    self._cache = (None, {})
+                return self._cache[1]
+            except OSError:
+                self._cache = None
+                return self.read()
+
+            if stat.S_ISLNK(info.st_mode):
+                self._cache = None
+                return self.read()
+
+            # Atomic replacement changes the inode even when the timestamp and size match.
+            key = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+            if self._cache is None or self._cache[0] != key:
+                self._cache = (key, self.read())
+            return self._cache[1]
+
     def allows(self, token):
-        return any(self.matches(record, "session", token) for record in self.valid_sessions(self.read()))
+        return any(self.matches(record, "session", token) for record in self.valid_sessions(self._read_cached()))

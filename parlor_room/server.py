@@ -397,6 +397,8 @@ class Handler(BaseHTTPRequestHandler):
             if path not in ("/api/send", "/api/decision", "/api/control"):
                 self.json_response(404, {"error": "Unknown route"})
                 return
+            if not self.authorized():
+                return
             body = self.body()
             session_id = body.get("session")
             session = self.settings.sessions.get(session_id) if isinstance(session_id, str) else None
