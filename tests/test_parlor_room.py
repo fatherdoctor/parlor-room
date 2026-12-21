@@ -25,7 +25,7 @@ from parlor_room.terminal_gate import Handler
 from parlor_room.access import Access
 from parlor_room.server import Handler as WebHandler
 from parlor_room.server import Server, main
-from parlor_room.sessions import Settings
+from parlor_room.sessions import Session, Settings
 from parlor_room.transcript import MAX_HISTORY_SCAN, Receipt, TranscriptAdapter, matches_receipt
 
 
@@ -844,6 +844,70 @@ class WebTests(unittest.TestCase):
             self.check(401, "POST", "/api/send", cookie=cookie,
                        data={"session": "demo", "text": "Fixture", "generation": "a" * 32})
             send.assert_not_called()
+
+    def history_fixture(self):
+        """Enroll a device, count the scans of the demo session, and stop the clock."""
+        cookie = self.check(200, "POST", "/api/enroll", data={"key": self.access.issue()}).split(";", 1)[0]
+        scan = self.enterContext(patch.object(self.settings.sessions["demo"].adapter, "earlier_page",
+                                              return_value={"events": [], "earlier": None}))
+        clock = self.enterContext(patch("parlor_room.server.time.monotonic", return_value=time.monotonic()))
+        return cookie, scan, clock
+
+    def test_history_scans_are_limited_until_the_window_passes(self):
+        cookie, scan, clock = self.history_fixture()
+        path = "/api/history?session=demo"
+        for _ in range(4):
+            self.check(200, "GET", path, cookie=cookie)
+        connection, response = self.request("GET", path, cookie=cookie)
+        try:
+            self.assertEqual(response.status, 429)
+            self.assertEqual(response.getheader("Retry-After"), "2")
+            self.assertEqual(json.load(response), {"error": "Too many history requests", "retry_after": 2})
+        finally:
+            connection.close()
+        self.assertEqual(scan.call_count, 4)
+        clock.return_value += 1.9
+        connection, response = self.request("GET", path, cookie=cookie)
+        try:
+            self.assertEqual((response.status, response.getheader("Retry-After")), (429, "1"))
+            response.read()
+        finally:
+            connection.close()
+        self.assertEqual(scan.call_count, 4)
+        clock.return_value += 0.2
+        self.check(200, "GET", path, cookie=cookie)
+        self.assertEqual(scan.call_count, 5)
+
+    def test_history_limits_are_separate_for_each_session(self):
+        cookie, scan, _ = self.history_fixture()
+        other = Session({"id": "other", "provider": "claude", "label": "Other",
+                         "transcript": str(Path(self.temp.name) / "synthetic.jsonl")})
+        self.settings.static_sessions["other"] = other
+        for _ in range(4):
+            self.check(200, "GET", "/api/history?session=demo", cookie=cookie)
+        self.check(429, "GET", "/api/history?session=demo", cookie=cookie)
+        with patch.object(other.adapter, "earlier_page", return_value={"events": [], "earlier": None}) as second:
+            self.check(200, "GET", "/api/history?session=other", cookie=cookie)
+            second.assert_called_once()
+        self.assertEqual(scan.call_count, 4)
+
+    def test_unauthenticated_history_does_not_charge_the_limit(self):
+        cookie, scan, _ = self.history_fixture()
+        for _ in range(5):
+            self.check(401, "GET", "/api/history?session=demo")
+        scan.assert_not_called()
+        for _ in range(4):
+            self.check(200, "GET", "/api/history?session=demo", cookie=cookie)
+        self.assertEqual(scan.call_count, 4)
+
+    def test_a_full_history_window_is_refused_without_the_session_lock(self):
+        cookie, scan, _ = self.history_fixture()
+        for _ in range(4):
+            self.check(200, "GET", "/api/history?session=demo", cookie=cookie)
+        # The server answers on its own thread, so this lock would block it.
+        with self.settings.sessions["demo"].lock:
+            self.check(429, "GET", "/api/history?session=demo", cookie=cookie)
+        self.assertEqual(scan.call_count, 4)
 
     def test_access_cache_tracks_writes_and_expiry(self):
         token = self.access.redeem(self.access.issue())

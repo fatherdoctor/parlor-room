@@ -4,6 +4,7 @@ import argparse
 import http.cookies
 import ipaddress
 import json
+import math
 import os
 import socket
 import socketserver
@@ -11,6 +12,7 @@ import ssl
 import sys
 import threading
 import time
+from collections import deque
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,6 +27,7 @@ from .messages import MAX_JSON, MessageError
 from .registry import link, unlink
 from .room import cli as member_cli
 from .routes import ENROLL, Device, Request, Stream, load_table
+from .sessions_api import named_session
 
 
 # The page files come from the table assets.py scans once at start; WEB stays here so a test can point it elsewhere.
@@ -35,6 +38,10 @@ STREAM_POLL_SECONDS = 1
 REQUEST_READ_SECONDS = 10
 # Below the shared limit of 16, so one address cannot take every slot.
 PER_CLIENT_CONNECTIONS = 12
+# The scans of earlier messages one session allows in a window, for all devices together.
+HISTORY = "/api/history"
+HISTORY_SCANS = 4
+HISTORY_WINDOW_SECONDS = 2
 
 
 def close_quietly(request):
@@ -67,11 +74,33 @@ class ClientSlots:
                 del self.counts[client]
 
 
+class HistoryLimits:
+    """Limit the history scans of each session: one scan reads up to 1 MiB under the lock its stream and sends need."""
+
+    def __init__(self):
+        # Not session.lock: a refusal must not wait for the scan that filled the window.
+        self.lock = threading.Lock()
+        self.scans = {}
+
+    def charge(self, session_id):
+        """Count one scan and return 0, or return the whole seconds to wait when the window is full."""
+        with self.lock:
+            now = time.monotonic()
+            scans = self.scans.setdefault(session_id, deque())
+            while scans and now - scans[0] >= HISTORY_WINDOW_SECONDS:
+                scans.popleft()
+            if len(scans) >= HISTORY_SCANS:
+                return max(1, math.ceil(HISTORY_WINDOW_SECONDS - (now - scans[0])))
+            scans.append(now)
+            return 0
+
+
 class Server(ThreadingHTTPServer):
     # A cold page opens a burst of short connections for separate assets.
     request_queue_size = 32
 
-    def __init__(self, settings, address=None, connections=None, streams=None, client_slots=None):
+    def __init__(self, settings, address=None, connections=None, streams=None, client_slots=None,
+                 history_limits=None):
         self.settings = settings
         # Before the socket opens: a table with a path named twice must stop the start.
         self.routes = load_table()
@@ -80,6 +109,7 @@ class Server(ThreadingHTTPServer):
         self.connections = connections or threading.BoundedSemaphore(16)
         self.streams = streams or threading.BoundedSemaphore(8)
         self.client_slots = client_slots or ClientSlots()
+        self.history_limits = history_limits or HistoryLimits()
         self.reading = threading.local()
         super().__init__((str(self.bind_address), settings.port), Handler)
 
@@ -166,10 +196,12 @@ class Handler(BaseHTTPRequestHandler):
         if length is not None:
             self.send_header("Content-Length", str(length))
 
-    def json_response(self, code, data, token=None, fields=None):
+    def json_response(self, code, data, token=None, fields=None, retry_after=None):
         raw = json.dumps(data, ensure_ascii=True).encode()
         self.audit_response(code, fields)
         self.headers_for(code, "application/json; charset=utf-8", len(raw))
+        if retry_after is not None:
+            self.send_header("Retry-After", str(retry_after))
         if token:
             secure = "; Secure" if self.settings.scheme == "https" else ""
             self.send_header("Set-Cookie", f"{COOKIE}={token}; Path=/api; HttpOnly; SameSite=Strict; Max-Age={SESSION_SECONDS}{secure}")
@@ -218,12 +250,23 @@ class Handler(BaseHTTPRequestHandler):
         elif not route:
             self.json_response(404, {"error": "Unknown route"})
         elif self.authorized():
-            response = route.handler(self.checked_request(url))
+            request = self.checked_request(url)
+            if url.path == HISTORY and not self.history_allowed(request):
+                return
+            response = route.handler(request)
             if isinstance(response, Stream):
                 self.events(response.snapshots)
             # A read can take long enough for the device to be revoked, so content needs a second look.
             elif response.code != 200 or self.authorized():
                 self.json_response(response.code, response.data)
+
+    def history_allowed(self, request):
+        session = named_session(request)
+        # An unknown session scans nothing; its handler answers 404.
+        wait = self.server.history_limits.charge(session.id) if session else 0
+        if wait:
+            self.json_response(429, {"error": "Too many history requests", "retry_after": wait}, retry_after=wait)
+        return not wait
 
     def events(self, snapshots):
         if not self.server.streams.acquire(blocking=False):
@@ -388,8 +431,10 @@ def main(argv=None):
     connections = threading.BoundedSemaphore(16)
     streams = threading.BoundedSemaphore(8)
     client_slots = ClientSlots()
+    history_limits = HistoryLimits()
     with ExitStack() as listeners:
-        servers = [listeners.enter_context(Server(settings, address, connections, streams, client_slots))
+        servers = [listeners.enter_context(Server(settings, address, connections, streams, client_slots,
+                                                  history_limits))
                    for address in settings.binds]
         for server in servers:
             server.tls = tls
