@@ -133,7 +133,8 @@ Adding Windows support keeps the Linux code paths unchanged and stays strictly o
     `claude_receipt_text`), authenticates peers through `windows_pipe.py`, checks process identity (`PID`, creation
     time, user SID) and prompt readiness through the Win32 console interface (`ReadConsoleOutputCharacterW` /
     `WriteConsoleInputW` or equivalent host console gate, failing closed on attached modal prompts), and submits at
-    most one line under an exclusive lock. Interactive terminal approvals stay in the terminal.
+    most one line under an exclusive lock. A message from the gate is the owner's own input, approvals
+    included (#17). The CLI's own permission menu stays as it is until the page can answer it.
 - **Windows Codex read link (`windows_codex.py`):**
   - Reads one registered conversation from a Codex app-server that already runs. The bridge opens the server's local
     Unix socket through Winsock, because Python has no address type for it on Windows, and serves the conversation over

@@ -14,6 +14,8 @@ Run every command from the repository root.
   without them they fail at "installing backend dependencies", which is the machine, not the change.
   `test_generic_copy` reads the git-ignored vocabulary list `guard/terms.txt` (the maintainer gives it) and fails
   without it; where you cannot have the list, set `PARLOR_NO_TERMS=1` and say so in the pull request.
+- Test, one Python file: `python3 -m unittest discover -s tests -p "test_windows_codex.py"`. Use `discover`: the files
+  share helpers, so running one by its path needs `tests` on `PYTHONPATH`. The Windows tests skip on other systems.
 - Test, page: `for t in tests/test_*.js; do node "$t" >/dev/null || echo "FAILED $t"; done` - green prints nothing.
   Node 22. Four of them (`grep -l playwright tests/*.js`) need Playwright with Chromium.
 - Check, page syntax: `for f in parlor_room/web/*.js; do node --input-type=module --check < "$f"; done` - green

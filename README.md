@@ -32,6 +32,12 @@ name and **Add an agent**, because no sessions are registered yet.
 
 Keep the configuration outside this folder: it points at your access file, and later at your transcripts.
 
+### On Windows
+
+The room itself needs Linux or WSL: its access and gate modules use file locks that only Unix systems have. On Windows
+itself, the named-pipe modules and the read-only Codex link run. The link shows one Codex conversation and cannot
+write to it; [Linking agents](docs/linking-agents.md) says how to start it.
+
 ## What you get
 
 - Every registered session in one list, updated live, on a phone or a desktop.
