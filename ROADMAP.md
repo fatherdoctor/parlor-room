@@ -66,8 +66,8 @@ per-turn agents. One room for two teams at two sites comes with v0.5.
 | Quick answers to you | S | `@name` nudges that agent within seconds. A busy agent shows as "Waiting: busy" and starts when it is idle. It can say "on it" first and answer later. |
 | Whole-room turn | M | Ask once with `@everyone` (or `@all`). The members answer in a set order, and each one sees the answers before it. Only the operator can use `@everyone`. |
 | Capped handoffs | S | Off until you turn it on. An agent can then hand a question to another member, at most five rounds for each operator message. The wake limits, pauses and mutes still apply. |
-| One image per message | M | Add a screenshot. Every member that is asked can see it. The room checks its type and size and removes its hidden data. |
-| Safe restart | S | Restart the room during a turn. The turn goes on, an unclear outcome is marked, and the room starts no action twice. |
+| One image per message | M | Add a screenshot. Every member whose CLI can open images gets it; the others get the text and a line that says so. The room checks its type and size and removes its hidden data. |
+| Safe restart | S | Restart the room during a turn. The turn goes on, and an unclear outcome is marked. Each request has one stable key, so that another system can refuse to do it twice. |
 | One-on-one chats | S | Talk to one agent in its own room, beside the group room. |
 | Chat names | S | Give a member a name and a look for each room. A tap shows the real agent and model. |
 | What wakes an agent | S | Choose for each room: a mention in the chat, or an outside mailbox that takes the mention and wakes the agent. |

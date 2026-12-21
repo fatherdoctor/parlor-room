@@ -2770,6 +2770,7 @@ builder needs only it and the sections it names.
    set back one hour a full bucket is free again after one window.
    Source, learn only: relayledger · `inbox.py` (MIT), which refuses changed bytes under one ID, as
    `find_duplicate` does.
+    **Action key (12-21d):** `store.append` refuses an `outcome_key` that is not `k-` and 32 hex digits, with a test.
 
 8. **Member socket and caller identity.** Step: R1. After: 7, 35, 36, 62. Size: **deep**.
    Files: `parlor_room/room/members.py`, `parlor_room/local_socket.py` (one added function, `peer_identity`),
@@ -2795,6 +2796,7 @@ builder needs only it and the sections it names.
    (`member_post`, `member_working`, `member_decline`) or one function of `fanout`, and `idle` calls
    `wake.nudge`. `roster` and `owner_uid` read the configuration of task 35. The `read` answer is built to the
    shape of `tests/fixtures/room_read.json` by task 10; here the test uses a fake of `fanout.feed`.
+    **Action key (12-21d):** a `post` or `decline` with an `outcome_key` of another form gets `422 invalid_message`, with a test.
 
 9. **Operator routes and the stream snapshot.** Step: R1. After: 7, 35, 36, 62. Size: **build**.
    Files: `parlor_room/room/api.py`, `tests/test_room_api.py` (new).
