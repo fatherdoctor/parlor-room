@@ -5,8 +5,13 @@ replaces the old one in one rename. Before that rename, the file it replaces is 
 only when it still passes validation, so a recovery copy is always one that served. A file that fails to load
 can be put back from that copy with `restore_last_good`; the refused file is kept as `<name>.failed` for the owner
 to inspect.
+
+A linked configuration stays linked: the write goes to the real file, in its own folder, while the two recovery
+copies stay beside the path that was given. The new file and the copies keep the read and write bits of the
+current file, without group write or any access for others; with no current file the mode is 0600.
 """
 
+import errno
 import json
 import os
 import tempfile
@@ -20,6 +25,9 @@ class ConfigError(ValueError):
 # Settings reads required fields by key and checks their types as it builds, so a missing or mistyped field
 # arrives as one of these; each one is a refusal of the configuration, not a crash.
 REFUSALS = (ValueError, KeyError, TypeError)
+
+NEW_MODE = 0o600
+KEPT_MODE = 0o640  # The bits a replacement may keep: never group write, never any access for others.
 
 
 def validated(config, validate):
@@ -67,11 +75,27 @@ def checked(path, validate):
     return config
 
 
-def write_atomic(path, text):
+def resolved(path):
+    """Follow links once; return the real file and the mode for what replaces it. The file may not exist yet."""
+    real = Path(os.path.realpath(path))
+    try:
+        mode = real.stat().st_mode & KEPT_MODE
+    except FileNotFoundError:
+        mode = NEW_MODE
+    except OSError as exc:
+        if exc.errno != errno.ELOOP:
+            raise
+        raise ConfigError("The configuration path is a loop of symbolic links") from exc
+    return real, mode
+
+
+def write_atomic(path, text, *, mode=NEW_MODE):
+    """Replace `path` itself in one rename. A link at `path` is replaced too, so a caller resolves it first."""
     path = Path(path)
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as target:
+            os.fchmod(target.fileno(), mode)
             target.write(text)
             target.flush()
             os.fsync(target.fileno())
@@ -92,20 +116,20 @@ def save_config(path, config, validate):
     """
     validated(config, validate)
     text = json.dumps(config, indent=2, ensure_ascii=True) + "\n"
-    current = checked(path, validate)
+    real, mode = resolved(path)
+    current = checked(real, validate)
     if current is not None:
-        write_atomic(last_good_path(path), json.dumps(current, indent=2, ensure_ascii=True) + "\n")
-    write_atomic(path, text)
+        write_atomic(last_good_path(path), json.dumps(current, indent=2, ensure_ascii=True) + "\n", mode=mode)
+    write_atomic(real, text, mode=mode)
 
 
 def restore_last_good(path, validate):
     """Put the recovery copy back. The copy is validated first; the file it replaces is kept as `.failed`."""
-    backup = last_good_path(path)
-    config = checked(backup, validate)
+    real, mode = resolved(path)
+    config = checked(last_good_path(path), validate)
     if config is None:
         raise ConfigError("No valid recovery copy exists")
-    path = Path(path)
-    if path.exists():
-        write_atomic(failed_path(path), path.read_bytes().decode("utf-8", "replace"))
-    write_atomic(path, json.dumps(config, indent=2, ensure_ascii=True) + "\n")
+    if real.exists():
+        write_atomic(failed_path(path), real.read_bytes().decode("utf-8", "replace"), mode=mode)
+    write_atomic(real, json.dumps(config, indent=2, ensure_ascii=True) + "\n", mode=mode)
     return config
