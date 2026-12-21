@@ -42,7 +42,8 @@ including output with no individual timestamp. The conversation scrolls vertical
 
 The transcript view uses the message and output fields available from each provider. Claude tool calls show
 their recorded inputs and text output. An image-only tool result shows an “Image not shown” label. Older
-history still follows the session's normal history limits.
+history still follows the session's normal history limits. Rapid requests for earlier messages are limited; the
+page then says "Could not load earlier messages. Try again."
 
 ## Session details
 
