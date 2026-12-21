@@ -397,3 +397,72 @@ test().then(() => console.log("Send keeps focus and preserves new drafts when de
   assert.equal(cancellations, 1, "access loss must stop private audio");
   assert.equal(button.textContent, "Play");
 }
+
+(async () => {
+  const { env } = openComposer();
+  let voices = [];
+  const spoken = [];
+  const notices = [];
+  const listeners = new Map();
+  let cancellations = 0;
+  env.setTimeout = setTimeout;
+  env.clearTimeout = clearTimeout;
+  env.setNotice = (text, error) => notices.push({ text, error });
+  env.window = { speechSynthesis: {
+    getVoices: () => voices,
+    addEventListener(type, fn) { listeners.set(type, [...(listeners.get(type) ?? []), fn]); },
+    removeEventListener(type, fn) {
+      listeners.set(type, (listeners.get(type) ?? []).filter(item => item !== fn));
+    },
+    speak(speech) { spoken.push(speech.text); },
+    cancel() { cancellations++; spoken.push(null); },
+  } };
+  env.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+  vm.runInNewContext(declarations(["playMessage"]), env);
+
+  // Empty voices on first tap wait once for voiceschanged and speak once loaded.
+  const first = {};
+  env.playMessage(first, "First");
+  assert.equal(first.textContent, "Stop");
+  assert.equal(notices.length, 0);
+  assert.equal((listeners.get("voiceschanged") ?? []).length, 1);
+  voices = [{ localService: true }];
+  for (const fn of [...(listeners.get("voiceschanged") ?? [])]) fn();
+  assert.deepEqual(spoken, ["First"]);
+
+  // Switching playback cancels first, defers speak(), and a stop before the timeout cancels it.
+  const second = {};
+  env.playMessage(second, "Second");
+  assert.equal(first.textContent, "Play");
+  assert.equal(second.textContent, "Stop");
+  assert.equal(cancellations, 1);
+  assert.deepEqual(spoken, ["First", null]);
+  env.stopPlayback();
+  assert.equal(second.textContent, "Play");
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(spoken, ["First", null, null]);
+
+  // Switching playback without interrupting completes speech after the 0 ms timeout.
+  env.playMessage(first, "Keep playing");
+  assert.deepEqual(spoken, ["First", null, null, "Keep playing"]);
+  env.playMessage(second, "Queued next");
+  assert.deepEqual(spoken, ["First", null, null, "Keep playing", null]);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(spoken, ["First", null, null, "Keep playing", null, "Queued next"]);
+  env.stopPlayback();
+
+  // One empty voiceschanged retry stops once with a notice instead of waiting forever.
+  voices = [];
+  env.playMessage(first, "Missing");
+  for (const fn of [...(listeners.get("voiceschanged") ?? [])]) fn();
+  assert.equal(first.textContent, "Play");
+  assert.equal((listeners.get("voiceschanged") ?? []).length, 0);
+  assert.equal(notices.at(-1)?.error, true);
+
+  // Stopping while still waiting for voiceschanged removes the listener cleanly.
+  env.playMessage(first, "Canceled before voices");
+  assert.equal((listeners.get("voiceschanged") ?? []).length, 1);
+  env.stopPlayback();
+  assert.equal(first.textContent, "Play");
+  assert.equal((listeners.get("voiceschanged") ?? []).length, 0);
+})().catch(error => { console.error(error); process.exitCode = 1; });

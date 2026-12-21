@@ -380,21 +380,69 @@ export function stopPlayback() {
 function playMessage(button, text) {
   const synth = window.speechSynthesis;
   const previous = playing;
-  previous?.stop();
+  const canceled = Boolean(previous?.stop());
   if (previous?.button === button) return;
-  const voice = synth?.getVoices().find(item => item.localService);
-  if (!voice) return setNotice("No local playback voice is available.", true);
-  const speech = new SpeechSynthesisUtterance(text);
-  speech.voice = voice;
+  if (!synth) return setNotice("No local playback voice is available.", true);
+  let timer = null;
+  let onVoices = null;
+  let speech = null;
+  const entry = { button, stop: null };
+  const cleanup = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    if (onVoices) synth.removeEventListener?.("voiceschanged", onVoices);
+    onVoices = null;
+  };
   const finish = () => {
-    if (playing?.button !== button || playing.speech !== speech) return;
+    cleanup();
+    if (playing !== entry) return;
     playing = null;
     button.textContent = "Play";
   };
-  playing = { button, speech, stop() { finish(); synth.cancel(); } };
-  speech.onend = speech.onerror = finish;
+  entry.stop = () => {
+    const hadSpeech = Boolean(speech);
+    finish();
+    if (hadSpeech) synth.cancel();
+    return hadSpeech;
+  };
+  playing = entry;
   button.textContent = "Stop";
-  synth.speak(speech);
+
+  const speakVoices = voices => {
+    if (playing !== entry) return;
+    const voice = voices.find(item => item.localService);
+    if (!voice) {
+      finish();
+      return setNotice("No local playback voice is available.", true);
+    }
+    speech = new SpeechSynthesisUtterance(text);
+    speech.voice = voice;
+    speech.onend = speech.onerror = finish;
+    const startSpeech = () => {
+      timer = null;
+      if (playing !== entry) return;
+      synth.speak(speech);
+    };
+    // Defer speak() across a 0 ms turn after cancel() or while speech is tearing down so iOS does not drop it.
+    if (canceled || synth.speaking || synth.pending) {
+      timer = setTimeout(startSpeech, 0);
+    } else {
+      startSpeech();
+    }
+  };
+
+  const voices = synth.getVoices();
+  if (!voices.length && typeof synth.addEventListener === "function") {
+    onVoices = () => {
+      synth.removeEventListener?.("voiceschanged", onVoices);
+      onVoices = null;
+      if (playing !== entry) return;
+      speakVoices(synth.getVoices());
+    };
+    synth.addEventListener("voiceschanged", onVoices, { once: true });
+    return;
+  }
+  speakVoices(voices);
 }
 
 export function initReplyActions() {

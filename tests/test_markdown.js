@@ -45,4 +45,10 @@ assert.equal(descendants(hostile, 'code')[0].textContent, '**literal**');
 const mixedScheme = context.renderMarkdown('[mixed](HtTpS://example.org/path) [plain](HTTP://example.org)');
 assert.deepEqual(descendants(mixedScheme, 'a').map(node => node.href), ['HtTpS://example.org/path', 'HTTP://example.org']);
 assert.equal(context.renderMarkdown('unclosed **text').textContent, 'unclosed **text');
+const escapedTable = context.renderMarkdown('| Name \\| Alias | State |\n| --- | --- |\n| left \\| mid \\| end | Ready |');
+assert.deepEqual(descendants(escapedTable, 'th').map(node => node.textContent), ['Name | Alias', 'State']);
+assert.deepEqual(descendants(escapedTable, 'td').map(node => node.textContent), ['left | mid | end', 'Ready']);
+for (const file of fs.readdirSync(web).filter(name => name.endsWith('.js'))) {
+  assert.equal(/\(\?<[=!]/.test(fs.readFileSync(path.join(web, file), 'utf8')), false, `${file} must avoid lookbehind regex`);
+}
 console.log('Markdown fixtures cover all three providers, required elements, and unsafe HTML/links.');

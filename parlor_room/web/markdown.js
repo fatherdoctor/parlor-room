@@ -52,7 +52,17 @@ function inlineBlock(tag, text) {
 }
 
 function tableCells(line) {
-  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map(cell => cell.trim());
+  const parts = line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|');
+  const cells = [];
+  for (const part of parts) {
+    // Re-join escaped pipes without a regex lookbehind (unsupported before iOS Safari 16.4).
+    if (cells.length && cells[cells.length - 1].endsWith('\\')) {
+      cells[cells.length - 1] += '|' + part;
+    } else {
+      cells.push(part);
+    }
+  }
+  return cells.map(cell => cell.trim());
 }
 
 function tableStart(lines, index) {
