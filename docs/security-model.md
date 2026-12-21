@@ -52,7 +52,9 @@ The tests run as one account. They show that it cannot name another account as t
 
 ## Audit records
 
-The room writes action, UTC time, and result to standard error for sends, decisions, enrollments, and access resets. Those records omit keys, message text, and approval details.
+The room writes one JSON line to standard error with `action`, UTC `time`, and `result` for sends, decisions, enrollments, and access resets. The only optional fields are `room_id`, `member_id`, `correlation_id`, `code`, `duration_ms`, and `count`.
+
+The service drops any other fields. Tests can enable strict field checking, which raises before writing a record if a caller supplies an unlisted field such as `body`. Callers must keep keys, message text, and approval details out of audit values.
 
 ## Isolated input probe
 
