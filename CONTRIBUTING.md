@@ -57,6 +57,7 @@ with the reason it should stay as it is.
 
 ## Things to keep in mind
 
+- Your contribution is under the [MIT License](LICENSE) of this project.
 - No outside packages for the server, and no build step for the page.
 - If you copy or adapt code from another project, it must have a permissive license, and its copyright lines go
   into `NOTICE` in the same pull request.

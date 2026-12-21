@@ -21,8 +21,8 @@ names (the word list, id and address shapes read all three):
   - a link back to an agent session;
   - a household name of guard/names.txt in a pushed ref name (the copied guard reads files, messages and paths);
   - a commit whose message does not end with a `Co-Authored-By: <name> <address>` line;
-  - a file that adds a license (`LICENSE*`, `LICENCE*`, `COPYING*`, `UNLICENSE*`) anywhere: no license is chosen
-    yet, and third-party notices go in NOTICE;
+  - a file that adds a license (`LICENSE*`, `LICENCE*`, `COPYING*`, `UNLICENSE*`) anywhere, except the project's own
+    `LICENSE` at the root: third-party notices go in NOTICE;
   - a commit that adds the private lists (`names.txt`, `terms.txt`, or a copy with a suffix such as `.bak`);
   - a push to `main`: changes reach main by pull request;
   - a commit that leaves a copied guard file (COPIED) different from its recorded blob.
@@ -189,7 +189,7 @@ def line_findings(line, terms):
 def path_findings(path, terms):
     """The kinds a path a commit adds or changes carries."""
     kinds = []
-    if LICENSE_PATH.search(path):
+    if path != "LICENSE" and LICENSE_PATH.search(path):  # the maintainer chose MIT: one file, this exact path
         kinds.append("license file")
     if LIST_PATH.search(path):
         kinds.append("private list file")
