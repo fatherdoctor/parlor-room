@@ -12,7 +12,7 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
-from parlor_room import server
+from parlor_room import sessions
 from parlor_room.claude_terminal import ClaudeGate, ClaudeHandler
 from parlor_room.terminal_gate import FIELDS
 from parlor_room.transcript import TranscriptAdapter, process_start
@@ -311,8 +311,8 @@ class ClaudeGateTests(unittest.TestCase):
 
         adapter = TranscriptAdapter(self.transcript, str(self.gate.endpoint), provider="claude",
                                     input_uid=os.geteuid())
-        with patch.dict(server.ADAPTERS, {"claude": lambda cfg: adapter}):
-            session = server.Session({"id": "claude-1", "provider": "claude", "label": "Claude", "send": True})
+        with patch.dict(sessions.ADAPTERS, {"claude": lambda cfg: adapter}):
+            session = sessions.Session({"id": "claude-1", "provider": "claude", "label": "Claude", "send": True})
 
         # Before restart: read and send.
         before = json.loads(session.snapshot())

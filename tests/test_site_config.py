@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from parlor_room.server import Settings
+from parlor_room.sessions import Settings
 from parlor_room.site_config import DEFAULT_SITE, SCHEMA_VERSION, load_site_config, upgrade
 
 

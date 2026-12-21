@@ -21,7 +21,8 @@ from parlor_room.terminal_gate import Handler
 
 from parlor_room.access import Access
 from parlor_room.server import Handler as WebHandler
-from parlor_room.server import Server, Settings, main
+from parlor_room.server import Server, main
+from parlor_room.sessions import Settings
 from parlor_room.transcript import MAX_HISTORY_SCAN, Receipt, TranscriptAdapter, matches_receipt
 
 
@@ -689,6 +690,31 @@ class TranscriptTests(unittest.TestCase):
                 worker.join(2)
                 with self.assertRaises(ValueError):
                     adapter.send("Stale", first)
+
+
+class SessionsModuleTests(unittest.TestCase):
+    """Session, Settings and their helpers live in sessions.py; server.py only uses them."""
+
+    def test_the_classes_and_helpers_are_defined_in_sessions(self):
+        from parlor_room import sessions
+        for name in ("Session", "Settings", "codex_session", "transcript_session"):
+            self.assertEqual(getattr(sessions, name).__module__, "parlor_room.sessions", name)
+        self.assertEqual(set(sessions.ADAPTERS), {"codex", "claude", "gemini"})
+        self.assertIs(sessions.ADAPTERS["codex"], sessions.codex_session)
+
+    def test_server_defines_none_of_them(self):
+        from parlor_room import server
+        for name in ("Session", "Settings", "codex_session", "transcript_session", "ADAPTERS", "PRIVATE_NETS"):
+            self.assertFalse(hasattr(server, name), name)
+
+    def test_a_session_reads_its_provider_from_the_sessions_table(self):
+        from parlor_room import sessions
+        adapter = Mock(supports_approvals=False, multiline=False)
+        with patch.dict(sessions.ADAPTERS, {"sample": lambda config: adapter}):
+            session = sessions.Session({"id": "one", "label": "One", "provider": "sample"})
+        self.assertEqual(session.description()["provider"], "sample")
+        with self.assertRaises(ValueError):
+            sessions.Session({"id": "two", "label": "Two", "provider": "missing"})
 
 
 class TranscriptTimestampTests(unittest.TestCase):
