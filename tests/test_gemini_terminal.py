@@ -15,7 +15,7 @@ from unittest.mock import patch
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler
 from parlor_room.terminal_gate import FIELDS
 from parlor_room.transcript import TranscriptAdapter, process_start
-from parlor_room import server
+from parlor_room import sessions
 
 
 COMPOSER = {"cursor_x": 2, "empty_rows": ["❯ "], "above": ["────"], "below": ["────"],
@@ -330,8 +330,8 @@ class GeminiGateTests(unittest.TestCase):
         adapter.exchange = lambda request, **kwargs: (
             self.gate.status() if request["type"] == "status" else
             {"accepted": self.gate.send(request, os.geteuid())})
-        with patch.dict(server.ADAPTERS, {"gemini": lambda config: adapter}):
-            return server.Session({"id": "demo", "provider": "gemini", "label": "Demo", "send": True})
+        with patch.dict(sessions.ADAPTERS, {"gemini": lambda config: adapter}):
+            return sessions.Session({"id": "demo", "provider": "gemini", "label": "Demo", "send": True})
 
     def test_working_gemini_with_background_task_reads_busy_and_sends(self):
         self.task_gate()
@@ -512,8 +512,8 @@ class GeminiGateTests(unittest.TestCase):
 
         adapter = TranscriptAdapter(self.transcript, str(self.gate.endpoint), provider="gemini",
                                     input_uid=os.geteuid())
-        with patch.dict(server.ADAPTERS, {"gemini": lambda cfg: adapter}):
-            session = server.Session({"id": "gemini-1", "provider": "gemini", "label": "Gemini", "send": True})
+        with patch.dict(sessions.ADAPTERS, {"gemini": lambda cfg: adapter}):
+            session = sessions.Session({"id": "gemini-1", "provider": "gemini", "label": "Gemini", "send": True})
 
         # Before restart: read and send.
         before = json.loads(session.snapshot())

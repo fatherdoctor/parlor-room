@@ -38,10 +38,10 @@ PIPE_SESSION = {"id": "demo", "label": "Demo", "provider": "codex", "read_pipe":
 def room_session():
     """The room's own session class. Its module imports fcntl for other work, so Windows gets an empty one."""
     if os.name != "nt":
-        from parlor_room.server import Session
+        from parlor_room.sessions import Session
         return Session
     with patch.dict(sys.modules, fcntl=types.ModuleType("fcntl")):
-        from parlor_room.server import Session
+        from parlor_room.sessions import Session
         return Session
 
 

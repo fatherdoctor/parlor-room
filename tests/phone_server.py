@@ -7,7 +7,8 @@ import tempfile
 import threading
 from pathlib import Path
 
-from parlor_room.server import Handler, Server, Settings
+from parlor_room.server import Handler, Server
+from parlor_room.sessions import Settings
 
 
 class InterruptedStream(Handler):
