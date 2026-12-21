@@ -11,7 +11,9 @@ from unittest.mock import patch
 
 from parlor_room import server
 from parlor_room.access import Access
-from parlor_room.server import Server, Session, Settings
+from parlor_room import sessions
+from parlor_room.server import Server
+from parlor_room.sessions import Session, Settings
 from parlor_room.transcript import TranscriptAdapter
 
 
@@ -40,7 +42,7 @@ class FakeTerminal:
 
 
 def session_for(adapter, session_id="demo"):
-    with patch.dict(server.ADAPTERS, {"fake": lambda config: adapter}):
+    with patch.dict(sessions.ADAPTERS, {"fake": lambda config: adapter}):
         return Session({"id": session_id, "label": session_id, "provider": "fake", "send": True})
 
 
@@ -96,7 +98,7 @@ class ReloadTests(unittest.TestCase):
         self.adapter = FakeTerminal()
         self.adapter.phase = "busy"
         self.access = Access(root / "access.json")
-        with patch.dict(server.ADAPTERS, {"fake": lambda config: self.adapter}):
+        with patch.dict(sessions.ADAPTERS, {"fake": lambda config: self.adapter}):
             settings = Settings({"bind": "127.0.0.1", "port": 0, "hosts": ["parlor-room.test"],
                                  "clients": ["127.0.0.1/32"], "access_file": str(root / "access.json"),
                                  "sessions": [{"id": "demo", "provider": "fake", "label": "Demo", "send": True}]})

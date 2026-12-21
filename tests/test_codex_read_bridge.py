@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from parlor_room.codex_read_bridge import HealthCodexAdapter, CodexBridgeAdapter, SnapshotRequest, snapshot_bytes, wire_json
-from parlor_room.server import Session
+from parlor_room.sessions import Session
 from test_codex_adapter import ScriptedWebSocket, THREAD
 
 

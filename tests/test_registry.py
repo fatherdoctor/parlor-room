@@ -14,7 +14,8 @@ from unittest.mock import patch
 
 from parlor_room import registry
 from parlor_room.registry import Grant, link, parse_grants, unlink, verify
-from parlor_room.server import Settings, main
+from parlor_room.server import main
+from parlor_room.sessions import Settings
 from parlor_room.transcript import process_start
 
 

@@ -21,7 +21,8 @@ from parlor_room.terminal_gate import Handler
 
 from parlor_room.access import Access
 from parlor_room.server import Handler as WebHandler
-from parlor_room.server import Server, Settings, main
+from parlor_room.server import Server, main
+from parlor_room.sessions import Settings
 from parlor_room.transcript import MAX_HISTORY_SCAN, Receipt, TranscriptAdapter, matches_receipt
 
 
