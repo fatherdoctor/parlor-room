@@ -110,7 +110,9 @@ CORPUS = [
     ("link-allow-ignored", "shape", "line", f"{LINK}  # guard: allow reason here", "agent session link"),
     ("ok-link-other", "shape", "line", "https://claude.com/claude-code", None),
     # paths: license and the private lists
-    ("license", "git shapes", "path", "LICENSE", "license file"),
+    ("ok-project-license", "git shapes", "path", "LICENSE", None),
+    ("license-lower", "case and form", "path", "license", "license file"),
+    ("license-docs", "git shapes", "path", "docs/LICENSE", "license file"),
     ("license-md", "case and form", "path", "license.md", "license file"),
     ("licence", "case and form", "path", "LICENCE.txt", "license file"),
     ("license-deep", "git shapes", "path", "parlor_room/web/vendor/LICENSE-MIT", "license file"),
@@ -244,8 +246,8 @@ class Pushes(unittest.TestCase):
         self.assert_refused("work-item id")
 
     def test_license_added_then_removed(self):
-        self.commit("LICENSE", "text")
-        git(self.work, "rm", "-q", "LICENSE")
+        self.commit("COPYING", "text")
+        git(self.work, "rm", "-q", "COPYING")
         git(self.work, "commit", "-qm", "remove" + TRAILER)
         self.assert_refused("license file")
 

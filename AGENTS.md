@@ -74,8 +74,8 @@ Run every command from the repository root.
 - Sending and approvals default to off. A change to access, grants, input gates or the audit records says its
   safety reasoning in the pull request and adds tests that fail without it.
 - Commit messages end with a `Co-Authored-By:` line for the agent, never a link to an agent session.
-- No `LICENSE` file until the maintainer chooses a license; third-party notices go in `NOTICE`. The push guard
-  refuses a license file, the private lists, a push to `main`, a commit that does not end with its
+- The project license is `LICENSE` at the root (MIT); third-party notices go in `NOTICE`. The push guard
+  refuses any other license file, the private lists, a push to `main`, a commit that does not end with its
   `Co-Authored-By:` line, and work-item ids, private host addresses and listed words in any file, message, path or
   branch name. A false refusal of an id or an address gets
   `guard: allow <reason>` on that line; a listed word never does.
