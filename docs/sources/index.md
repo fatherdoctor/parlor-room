@@ -60,6 +60,46 @@ Each UI change should cite a source below or explain why none fits.
 | [Timed mutes and active mutes](../../ROADMAP.md#mute-controls) | [OpenClaw · `form-schedule.ts`](projects/openclaw.md#planned-windows) M | [Zulip · `muted_users.ts`](projects/zulip.md#sender-filter) M | Support planned breaks, extension, early end and an expiring scope banner. |
 | [Notifications and suppressed counts](../../ROADMAP.md#mute-controls) | [nanobot · `browser-notifications.ts`](projects/nanobot.md#notification-eligibility) M | [The Lounge · `Channel.vue`](projects/thelounge.md#room-badge) M | Suppress local delivery and wakes too. Count muted traffic without replay. |
 
+### Additions of December 21, 2026: runner, turns, handoffs, images
+
+A second static review, for the room changes of that date ([design](../designs/card-171.md), sections 3.4, 4.6,
+6.6 to 6.8). These projects have no project page yet, so each link goes to the upstream file at its pinned
+commit, with the lines. The license stands beside the name; the copyright lines are in the `LICENSE` or `NOTICE`
+file of that commit. No upstream code ran, no test ran and no headless CLI turn ran: each entry is a pointer to check. A
+verdict follows the effort: **adapt**, or **idea only** (study, copy no line). A port from Go or JavaScript to
+Python is a rewrite, and the architecture counts it as learn only.
+
+| Feature | Best source | Second choice | Parlor work |
+|---|---|---|---|
+| Per-turn runner: process control | [feishu-agent-bridge · `procs.py:50-192`](https://github.com/luca0211C57/feishu-agent-bridge/blob/8dd33a929b6d/agent_bridge/procs.py#L50-L192) (MIT) S adapt | [Crosstalk · `hub.py:1056-1109`](https://github.com/Difaverz/crosstalk/blob/82490f00c1aa/hub.py#L1056-L1109) (MIT) S adapt | Write output to a file, cap it, expose a stop request. Do not take `kill_orphans` (lines 107-118) or any function that ends processes by name or by a mark. |
+| Per-turn runner: CLI arguments and events | [Crosstalk · `hub.py:684-759, 878-1003`](https://github.com/Difaverz/crosstalk/blob/82490f00c1aa/hub.py#L684-L759) (MIT) M adapt | [feishu-agent-bridge · `cli.py:77-118`](https://github.com/luca0211C57/feishu-agent-bridge/blob/8dd33a929b6d/agent_bridge/backends/cli.py#L77-L118) (MIT) S idea only | Remove what the room does not use. Take no default argument that skips permissions or a sandbox. Check every flag again on the installed versions. |
+| Per-turn runner: fit the feed into a prompt | [Roundtable · `workbench.js:14-27`](https://github.com/ai-us-stock-lab/roundtable/blob/ec07e195e802/src/workbench.js#L14-L27) (MIT) S idea only | None | Keep whole recent messages inside a limit and say how many were left out. |
+| Whole-room turn | [AI Agent Room · `chat.go:750-874`](https://github.com/soft-jp-com/ai-agent-room/blob/48f9281b580b/src/chat.go#L750-L874) (Apache-2.0) M idea only | [Roundtable · `workbench.js:744-807`](https://github.com/ai-us-stock-lab/roundtable/blob/ec07e195e802/src/workbench.js#L744-L807) (MIT) M idea only | Write it in Python. Keep the position in the tables. Define busy and slow. |
+| Handoffs: the cap and the stop | [agentchattr · `router.py:6-113`](https://github.com/bcurts/agentchattr/blob/54736676d7df/router.py#L6-L113) (MIT) S adapt | [Crosstalk · `hub.py:1120-1133, 1642-1658, 2277-2294`](https://github.com/Difaverz/crosstalk/blob/82490f00c1aa/hub.py#L1642-L1658) (MIT) M idea only | Keep the count in the table. Count each wake, not each message. |
+| Images: receive and serve | [agent-huddle · `huddle.mjs:1760-1812`](https://github.com/Roy6801/agent-huddle/blob/cb7d4115b6e4/skills/agent-huddle/huddle.mjs#L1760-L1812) (MIT) M idea only | [agentchattr · `app.py:1564-1608, 2811-2828`](https://github.com/bcurts/agentchattr/blob/54736676d7df/app.py#L1564-L1608) (MIT) M idea only | Write it for `http.server`. Neither checks content; the second allows SVG and serves by a public address: take neither. |
+| Images: type by content | [filetype.py · `image.py:9-26, 122-187`](https://github.com/h2non/filetype.py/blob/3eae5cedad2d/filetype/types/image.py#L9-L26) (MIT) S adapt | None | Check the full 8-byte PNG signature. Keep PNG, JPEG and WebP only. A signature does not prove that an image is complete or safe. |
+| Images: pass to a CLI | [Roundtable · `profile.js:80-88`, `runner.js:114-118`](https://github.com/ai-us-stock-lab/roundtable/blob/ec07e195e802/src/profile.js#L80-L88) (MIT) S idea only | None | Covers Codex only. Prove Claude Code and Antigravity on a scratch member. |
+| A record before the act, with an uncertain state | [agent-outbox · `store.py:154-413`](https://github.com/itzKLAUS/agent-outbox/blob/a3f61de634ad/src/agent_outbox/store.py#L154-L413) (MIT) S idea only | [relayledger · `inbox.py`](https://github.com/ABRJrocks/relayledger/blob/5897e24de270/src/relayledger/inbox.py) (MIT) S idea only | Use the room's own transaction and state words. It gives at most one attempt, not one effect. |
+| Everyone in the mention picker | [Crosstalk · `app.js:804-845`](https://github.com/Difaverz/crosstalk/blob/82490f00c1aa/web/app.js#L804-L845) (MIT) S adapt | None | Write it as a Preact component. Let a handle hold a hyphen. |
+| Later designs: an outside connector, an outside waker | [relayledger · `signing.py`](https://github.com/ABRJrocks/relayledger/blob/5897e24de270/src/relayledger/signing.py) (MIT) S idea only | [agent-mailbox · `claude-rewake.sh`](https://github.com/nesquena/agent-mailbox/blob/b422b080869c/hooks/claude-rewake.sh) L idea only | Not in the v0.2 design. A wake carries a fixed command and never message text. |
+
+Notes that the build tasks need:
+
+- **Crosstalk** (Python standard library, SQLite; a young project with few commits). Its turn runner ends the
+  process group at a time limit; a child that makes its own session escapes that, and a read of its output can
+  wait past the limit. Its permission choices are its own. Its runs live in memory, so it has no uncertain state.
+- **feishu-agent-bridge**. `procs.py` uses the standard library only and has tests for a grandchild in its own
+  session, a clock jump and a tree that ignores `SIGTERM`. Its search for descendants is for Linux. Its default
+  CLI arguments skip permissions and sandboxes, and it puts one prompt on the command line: take neither.
+- **agentchattr**. The router keeps its state in memory, has no rule for code or quotes, and counts one hop for a
+  message that names several agents. The upload takes the type from the file name.
+- **AI Agent Room**, **Roundtable**. Both keep the turn in memory. Roundtable ends only the direct child of a
+  run: do not use it for process control.
+- **agent-outbox**. A worker commits a lease before it acts; an expired lease or an unclear failure becomes
+  `uncertain` and is not tried again.
+
+These rows are server-side and are not in the counts of "Framework fit" below.
+
 ## v0.3: Mail room
 
 | Feature | Best source | Second choice | Parlor work |

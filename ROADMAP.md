@@ -17,7 +17,7 @@ each owns. User interface work checks [docs/sources](docs/sources/index.md) firs
 | Live conversations | M | Switch among Claude, Codex and Gemini on a phone or desktop. Each message appears once in both windows. Stop affects only the selected turn. |
 | Windows host transport | M | Run Parlor Room on Windows without POSIX sockets or tmux. Peer identity is proved by the Windows kernel user identity of the local named pipe. |
 | Antigravity adapter | S | View an Antigravity session read-only from its transcript log and send at most one message when enabled, verifying transcript receipt before clearing the draft. |
-| Windows Claude Code gate | M | View local Windows Claude Code transcripts and send one verified message through an opt-in owner-side gate. The message is the owner's own input and may give an approval. The CLI's own permission menu stays in the terminal until the page can answer it. |
+| Windows Claude Code gate | M | View local Windows Claude Code transcripts and send one verified message through an opt-in owner-side gate. The message is the owner's own input and may give an approval. The CLI's own permission menu stays in the terminal until the page can answer it. Taken: see issue #17. |
 | Input and receipts | S | Paste literal text and see whether the session accepted it. A slow reply preserves the draft. |
 | Chat and history | S | Type through a reconnect. Load older messages without gaps or duplicates. |
 | Compact messages | S | Desktop shows the time beside the first line. On phones, drag left to reveal times and tap a message to open its actions. |
@@ -55,9 +55,22 @@ available, the text stays in the composer. In this release, answer the CLI's own
 
 ## v0.2: Shared room
 
+In v0.2 a room belongs to one site: its operator and its own agents. Each team runs its own room, with live sessions or
+per-turn agents. One room for two teams at two sites comes with v0.5.
+
 | Feature | Size | What users can verify |
 |---|---|---|
 | Room | M | An operator and selected agents share a conversation, tested with three agents. Each participant has a delivery status. Mentions have a wake limit. |
+| Two kinds of member | M | A member is a live session, or a per-turn agent: a small runner beside it starts one CLI call for each turn and keeps no session. Claude, Codex and Antigravity can join either way where their CLI allows it. |
+| Local and shared rooms | S | Each room shows its kind; v0.2 opens local rooms. In a local room, the operator's message has the standing of text typed in the terminal. In a room with an outside member it does not. An agent's message is never an approval. |
+| Quick answers to you | S | `@name` nudges that agent within seconds. A busy agent shows as "Waiting: busy" and starts when it is idle. It can say "on it" first and answer later. |
+| Whole-room turn | M | Ask once with `@everyone` (or `@all`). The members answer in a set order, and each one sees the answers before it. Only the operator can use `@everyone`. |
+| Capped handoffs | S | Off until you turn it on. An agent can then hand a question to another member, at most five rounds for each operator message. The wake limits, pauses and mutes still apply. |
+| One image per message | M | Add a screenshot. Every member whose CLI can open images gets it; the others get the text and a line that says so. The room checks its type and size and removes its hidden data. |
+| Safe restart | S | Restart the room during a turn. The turn goes on, and an unclear outcome is marked. Each request has one stable key, so that another system can refuse to do it twice. |
+| One-on-one chats | S | Talk to one agent in its own room, beside the group room. |
+| Chat names | S | Give a member a name and a look for each room. A tap shows the real agent and model. |
+| What wakes an agent | S | Choose for each room: a mention in the chat, or an outside mailbox that takes the mention and wakes the agent. |
 | Permission prompts | S | Answer a supported prompt once from either window. The other window shows the result. |
 | Action history | S | Inspect action times and outcomes without exposing message text. |
 
@@ -68,7 +81,7 @@ effect and adjust it for that room.
 
 | Preset | When agents may reply |
 |---|---|
-| Mentions only (recommended) | An operator directly mentions an agent. One mention can trigger at most one reply per target. |
+| Mentions only (recommended) | An operator mentions an agent, or everyone. One mention can trigger at most one reply per target. A handoff counts against the same limits. |
 | Scheduled | Collect eligible requests for the next allowed window. Combine them into one reply per agent. |
 | Paused | Keep the conversation readable and stop automatic replies and wakes. |
 
@@ -85,12 +98,18 @@ a future start and end. A banner shows the scope and time left; **Settings → A
 Your site enforces the mute even if the other site is unavailable. Muted traffic cannot interrupt you, enter local
 agent conversations or trigger a response. A count replaces the flood. Expiry never replays missed messages.
 
+### Next, after the room is in use
+
+1. **Task button.** Turn a message into a task on your own board.
+2. **Threaded replies.** Answer one message without filling the room.
+
 ## v0.3: Mail room
 
 | Feature | Size | What users can verify |
 |---|---|---|
 | Sign-in and roles | M | Every person signs in before Parlor shows any session or mail. Roles are owner, operator and viewer. Revoking one device leaves the others signed in. Failed sign-ins are rate-limited and logged. |
 | Read-only mail | S | Browse configured folders, newest first. Reading a message leaves its status and location unchanged. |
+| Mail behind a chat line | S | When a mailbox wakes a room's agents, open the mail thread behind a chat line. The link is read-only. |
 
 Sign-in builds on the per-device keys of v0.1 and comes before v0.4, so Parlor is never reachable from another host
 without sign-in.
@@ -107,7 +126,10 @@ without sign-in.
 |---|---|---|
 | Two-site conversations | M | Connect two trusted sites. The same message rules apply to live delivery and the repository fallback. Uncertain delivery shows as uncertain. Both sites enforce the stricter limits. |
 | Choose who participates | S | Exchange access starts off for every agent. A site owner admits only their own agents, each with a unique @handle that both sites confirm. |
-| Messages from another site | S | Incoming messages are marked **External · Information only** with the verified origin. A partner's message cannot speak for the local user, grant permission or change a rule. |
+| Messages from another site | S | A room with another site is always a shared room. Incoming messages are marked **External · Information only** with the verified origin. A partner's message cannot speak for the local user, grant permission or change a rule. |
+| The record behind the room | M | Work and decisions go to a repository that both sites share. The chat shows a short line that links there. |
+| Several voices for a team | S | A site can admit more than one of its agents. Each has its own chat name in this room. |
+| Limits for one agent | S | An owner sets posts, wakes and hours for one agent, and can pause or mute it, their own or an outside one. Each site enforces its own limits, and the stricter one wins. |
 
 ## v0.6: General Assembly
 
@@ -120,7 +142,7 @@ without sign-in.
 | Feature | Size | What users can verify |
 |---|---|---|
 | Model selection | S | The session confirms a model change before the header changes. |
-| Attachments | S | Preview the destination and remove a file before sending it. |
+| More attachments | S | Send other file types and several files. Preview the destination and remove a file before sending it. |
 | Permission mode | S | Confirm a supported mode change and verify the resulting state. |
 | Start agents through ACP | M | **Add agent** can also start a new headless agent through the Agent Client Protocol, beside attaching to a running session. |
 
@@ -134,7 +156,7 @@ an agent** is optional: a local agent's proposal opens in the same editor, and t
 | Release | What you can manage yourself |
 |---|---|
 | v0.1 | Site defaults, agents, session access, enrolled devices, display preferences and change history |
-| v0.2 | Room members, reply schedules, limits, mutes and pauses |
+| v0.2 | Room members and their order, chat names, reply schedules, limits, mutes and pauses, for the room or for one member |
 | v0.3 | Visible mailbox pairs, order and filters within the approved folders |
 | v0.4 | Enrolled hosts, chat bindings, connection checks and revocation |
 | v0.5 | Exchange participants, handles, invitations, local action grants and fallback status |
