@@ -13,6 +13,8 @@ From an operator terminal, run `./parlor-room key /path/to/local-config.json htt
 
 The room checks the device cookie before it waits for a session lock or the access lock. It reads the access file again whenever the file changes on disk, so a reset takes effect on the next request.
 
+The room closes a connection whose request has not fully arrived within 10 seconds, and it accepts at most 12 connections at once from one client address, so a slow client cannot lock out the others.
+
 ## First setup and recovery
 
 Run `./parlor-room setup /path/to/local-config.json` from the operator terminal to create a site with no sessions. It writes a loopback configuration on port 8447 and creates the `access_file` folder with mode `0700`. Use `--name`, `--time-zone`, `--text-size`, `--density` and `--theme` for the site fields, and `--port` or `--access-file` for a new file. A browser with no sessions shows the site name and **Add an agent**.
