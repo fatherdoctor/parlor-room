@@ -8,7 +8,8 @@ import unittest
 from pathlib import Path
 
 from parlor_room import assets
-from parlor_room.server import Server, Settings
+from parlor_room.server import Server
+from parlor_room.sessions import Settings
 
 JS = "text/javascript; charset=utf-8"
 CSS = "text/css; charset=utf-8"
