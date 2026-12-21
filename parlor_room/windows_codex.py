@@ -89,6 +89,18 @@ def unix_address(path):
     return UnixAddress(AF_UNIX, raw)
 
 
+def socket_paths(path):
+    """The path for the socket address, and the path for opening the file.
+
+    The address has little room, so it goes without the prefix. But without it, Windows drops a dot or a space at the end
+    of a name, and could connect in a folder that nobody checked. A path with such a name keeps the prefix in both.
+    """
+    plain = path.removeprefix(LITERAL)
+    if any(name.endswith((".", " ")) for name in plain.split("\\")):
+        return path, path
+    return plain, path
+
+
 class DeadlineSocket(socket.socket):
     """A socket whose waits all end by one deadline, however often a new wait starts."""
     deadline = math.inf
@@ -192,8 +204,9 @@ def open_socket(path, deadline):
     path = Path(path)
     sid = windows_pipe.process_identity(os.getpid()).sid
     with private_folder(path.parent, sid) as folder:
-        address = unix_address(str(folder / path.name))
-        with open_unfollowed(str(folder / path.name), FILE_READ_ATTRIBUTES) as entry:
+        address_path, file_path = socket_paths(str(folder / path.name))
+        address = unix_address(address_path)
+        with open_unfollowed(file_path, FILE_READ_ATTRIBUTES) as entry:
             if link_tag(entry) != IO_REPARSE_TAG_AF_UNIX:
                 raise ValueError("The path of the Codex socket does not point to a socket")
         channel = DeadlineSocket(AF_UNIX, socket.SOCK_STREAM)

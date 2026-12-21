@@ -16,7 +16,7 @@ import threading
 import time
 import types
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest.mock import Mock, patch
 
 from parlor_room import windows_codex, windows_pipe
@@ -167,6 +167,55 @@ class ReadOnlyTests(unittest.TestCase):
                 with self.subTest(decision), self.assertRaisesRegex(ValueError, "Answer in the terminal"):
                     session.decide("sample", decision)
         self.assertEqual(adapter.mock_calls, [])
+
+
+class SocketPathTests(unittest.TestCase):
+    """The two forms of the socket path. Every Windows call is replaced, so these run on every host."""
+
+    @staticmethod
+    def long_path(size):
+        start, end = "C:\\parlor\\", "\\sample.sock"
+        return start + "a" * (size - len(start) - len(end)) + end
+
+    def test_only_the_file_open_gets_the_prefix(self):
+        plain = self.long_path(104)
+        literal = windows_codex.LITERAL + plain
+        self.assertEqual(len(plain.encode()), 104)
+        self.assertEqual(windows_codex.socket_paths(literal), (plain, literal))
+        self.assertEqual(windows_codex.unix_address(plain).path, plain.encode())
+        with self.assertRaisesRegex(ValueError, "too long for Windows"):
+            windows_codex.unix_address(literal)
+
+    def test_a_name_that_windows_would_change_keeps_the_prefix(self):
+        for plain in ("C:\\parlor\\control.\\sample.sock", "C:\\parlor \\control\\sample.sock",
+                      "C:\\parlor\\sample.sock."):
+            with self.subTest(plain):
+                literal = windows_codex.LITERAL + plain
+                self.assertEqual(windows_codex.socket_paths(literal), (literal, literal))
+
+    def test_the_connection_uses_both_forms_while_the_folder_is_held(self):
+        plain, held, connected = self.long_path(104), [], []
+        literal = PureWindowsPath(windows_codex.LITERAL + plain)
+
+        @contextlib.contextmanager
+        def private_folder(*_):
+            held.append(True)
+            try:
+                yield literal.parent
+            finally:
+                held.clear()
+
+        def connect(_, address):
+            connected.append((address.path, list(held)))
+        with (patch.object(windows_pipe, "process_identity"), patch.object(windows_codex, "DeadlineSocket"),
+              patch.object(windows_codex, "private_folder", private_folder),
+              patch.object(windows_codex, "open_unfollowed") as opened,
+              patch.object(windows_codex, "link_tag", return_value=windows_codex.IO_REPARSE_TAG_AF_UNIX),
+              patch.object(windows_codex, "connect_socket", connect), patch.object(windows_codex, "check_server")):
+            windows_codex.open_socket(Path("control") / literal.name, math.inf)
+        opened.assert_called_once_with(windows_codex.LITERAL + plain, windows_codex.FILE_READ_ATTRIBUTES)
+        self.assertEqual(connected, [(plain.encode(), [True])])
+        self.assertEqual(held, [])
 
 
 class AppServer:
