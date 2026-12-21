@@ -1,17 +1,21 @@
 // The one place the tests learn which files make up the page. A new module or stylesheet needs no test edit:
-// the asset list comes from the server's ASSETS table, the scripts from the web folder, and the stylesheets from
-// the links in index.html, in page order.
+// the asset list comes from the table parlor_room/assets.py scans, the scripts from the web folder, and the
+// stylesheets from the links in index.html, in page order.
 const fs = require("node:fs");
 const path = require("node:path");
+const { execFileSync } = require("node:child_process");
 
-const web = path.join(__dirname, "../parlor_room/web");
-const server = fs.readFileSync(path.join(__dirname, "../parlor_room/server.py"), "utf8");
+const root = path.join(__dirname, "..");
+const web = path.join(root, "parlor_room/web");
 const html = fs.readFileSync(path.join(web, "index.html"), "utf8");
 
-// Every path the server answers with a page file, such as "/" and "/app.js".
-const assets = Array.from(server.slice(server.indexOf("ASSETS = {"), server.indexOf("\n}\n", server.indexOf("ASSETS = {")))
-  .matchAll(/^\s+"(\/[^"]*)": \("([^"]+)"/gm), ([, route, name]) => ({ route, name }));
-if (!assets.some(asset => asset.route === "/app.js")) throw new Error("server.py ASSETS was not read");
+// Every path the server answers with a page file, such as "/" and "/app.js". Python builds the table, so the tests
+// serve exactly what the server serves, with the same rules for links, dot files and file kinds.
+const table = JSON.parse(execFileSync("python3", ["-I", "-c",
+  "import json, sys; sys.path.insert(0, sys.argv[1]); from parlor_room.assets import TABLE; print(json.dumps(TABLE))",
+  root], { encoding: "utf8" }));
+const assets = Object.entries(table).map(([route, [name]]) => ({ route, name }));
+if (!assets.some(asset => asset.route === "/app.js")) throw new Error("parlor_room/assets.py TABLE was not read");
 
 // For a Playwright page.route handler: serve the page files as the server does, and 404 anything else.
 function serveApp(route, file) {

@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from . import assets
 from .access import COOKIE, SESSION_SECONDS, Access
 from .audit import audit
 from .codex_adapter import CodexAdapter
@@ -30,36 +31,8 @@ from .transcript import TRANSCRIPT_FORMATS, TranscriptAdapter
 from .windows_codex import PipeCodexAdapter
 
 
-ASSETS = {
-    "/": ("index.html", "text/html; charset=utf-8"),
-    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-    "/ui-dom.js": ("ui-dom.js", "text/javascript; charset=utf-8"),
-    "/ui-sessions.js": ("ui-sessions.js", "text/javascript; charset=utf-8"),
-    "/ui-messages.js": ("ui-messages.js", "text/javascript; charset=utf-8"),
-    "/ui-composer.js": ("ui-composer.js", "text/javascript; charset=utf-8"),
-    "/ui-connection.js": ("ui-connection.js", "text/javascript; charset=utf-8"),
-    "/ui-settings.js": ("ui-settings.js", "text/javascript; charset=utf-8"),
-    "/markdown.js": ("markdown.js", "text/javascript; charset=utf-8"),
-    "/transcript-view.js": ("transcript-view.js", "text/javascript; charset=utf-8"),
-    "/settings.js": ("settings.js", "text/javascript; charset=utf-8"),
-    "/device-prefs.js": ("device-prefs.js", "text/javascript; charset=utf-8"),
-    "/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
-    "/first-setup.js": ("first-setup.js", "text/javascript; charset=utf-8"),
-    "/session-details.js": ("session-details.js", "text/javascript; charset=utf-8"),
-    "/app.css": ("app.css", "text/css; charset=utf-8"),
-    "/sessions.css": ("sessions.css", "text/css; charset=utf-8"),
-    "/messages.css": ("messages.css", "text/css; charset=utf-8"),
-    "/queue.css": ("queue.css", "text/css; charset=utf-8"),
-    "/composer.css": ("composer.css", "text/css; charset=utf-8"),
-    "/settings.css": ("settings.css", "text/css; charset=utf-8"),
-    "/layout.css": ("layout.css", "text/css; charset=utf-8"),
-    "/markdown.css": ("markdown.css", "text/css; charset=utf-8"),
-    "/app.webmanifest": ("app.webmanifest", "application/manifest+json"),
-    "/icon-192.png": ("icon-192.png", "image/png"),
-    "/icon-512.png": ("icon-512.png", "image/png"),
-    "/icon-maskable-512.png": ("icon-maskable-512.png", "image/png"),
-}
-WEB = Path(__file__).with_name("web")
+# The page files come from the table assets.py scans once at start; WEB stays here so a test can point it elsewhere.
+WEB = assets.WEB
 PRIVATE_NETS = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fd00::/8")))
 STREAM_SECONDS = 25
 STREAM_POLL_SECONDS = 1
@@ -318,8 +291,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_request():
             return
         route = urlsplit(self.path)
-        if route.path in ASSETS:
-            name, content_type = ASSETS[route.path]
+        if route.path in assets.TABLE:
+            name, content_type = assets.TABLE[route.path]
             try:
                 raw = (WEB / name).read_bytes()
             except FileNotFoundError:

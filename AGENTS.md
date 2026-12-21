@@ -42,7 +42,7 @@ Run every command from the repository root.
 
 | Path | What is there |
 |---|---|
-| `parlor_room/` | the server: `server.py` (HTTP, routes, the `ASSETS` table, the command line), one module per concern (`access.py`, `registry.py`, `config_store.py`, `site_config.py`, `held_queue.py`, `audit.py`, ...) |
+| `parlor_room/` | the server: `server.py` (HTTP, routes, the command line), `assets.py` (the page-file table, scanned from `web/` at start), one module per concern (`access.py`, `registry.py`, `config_store.py`, `site_config.py`, `held_queue.py`, `audit.py`, ...) |
 | `parlor_room/*_adapter.py`, `*_terminal.py`, `codex_read_bridge.py`, `terminal_owner.py` | the provider adapters and the owner-side pieces |
 | `parlor_room/web/` | the page: `index.html`, `app.js` (a small entry module), one `ui-*.js` module and one stylesheet per feature, shared helpers in `ui-dom.js`, color tokens at the top of `app.css` |
 | `probes/` | test-only gates for scratch sessions; never wired into the server |
@@ -58,8 +58,11 @@ Run every command from the repository root.
 - New code goes into the module that owns it. A change that fits no module changes the design first; do not add a
   shared catch-all file.
 - The page has no build step. Today it is plain ES modules; new UI from v0.2 on uses Preact with htm, loaded as
-  files in the repository, still with no build step. A new script or stylesheet needs its row in `ASSETS` in
-  `server.py`, and tests reach it through `tests/web_source.js`.
+  files in the repository, still with no build step. A new script or stylesheet needs no table row: put it in
+  `parlor_room/web/` or one folder below it (such as `web/core/`), and `parlor_room/assets.py` serves it from the
+  table it scans at start. Only `.html`, `.js`, `.css`, `.webmanifest` and `.png` files with plain names
+  (`[A-Za-z0-9._-]`) are served; a link, a dot file, any other kind and anything deeper is left out. Tests reach
+  page files through `tests/web_source.js`.
 - Python uses the standard library only. No runtime package, no asset from another site, no call to an outside
   service.
 - Copied or adapted code comes only from a permissively licensed source, and its copyright lines and license go

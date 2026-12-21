@@ -16,4 +16,6 @@ parlor-room = "parlor_room.server:main"
 packages = ["parlor_room"]
 
 [tool.setuptools.package-data]
-parlor_room = ["web/*.html", "web/*.css", "web/*.js", "web/*.webmanifest", "web/*.png"]
+# The same five kinds and two levels that parlor_room/assets.py serves, so a file in web/core/ or web/vendor/ ships.
+parlor_room = ["web/*.html", "web/*.css", "web/*.js", "web/*.webmanifest", "web/*.png",
+               "web/*/*.html", "web/*/*.css", "web/*/*.js", "web/*/*.webmanifest", "web/*/*.png"]
