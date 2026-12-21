@@ -11,7 +11,7 @@ import ssl
 import sys
 import threading
 import time
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -23,6 +23,7 @@ from .config_store import ConfigError, read_config, validated
 from .first_setup import add_arguments as add_setup_arguments, run_check, run_setup
 from .messages import MAX_JSON, MessageError
 from .registry import link, unlink
+from .routes import ENROLL, Device, Request, Stream, load_table
 
 
 # The page files come from the table assets.py scans once at start; WEB stays here so a test can point it elsewhere.
@@ -33,7 +34,6 @@ STREAM_POLL_SECONDS = 1
 REQUEST_READ_SECONDS = 10
 # Below the shared limit of 16, so one address cannot take every slot.
 PER_CLIENT_CONNECTIONS = 12
-POST_ACTIONS = {"/api/enroll": "enroll", "/api/send": "send", "/api/decision": "decision", "/api/control": "turn_control"}
 
 
 def close_quietly(request):
@@ -72,6 +72,8 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, settings, address=None, connections=None, streams=None, client_slots=None):
         self.settings = settings
+        # Before the socket opens: a table with a path named twice must stop the start.
+        self.routes = load_table()
         self.bind_address = address or settings.binds[0]
         self.address_family = socket.AF_INET6 if self.bind_address.version == 6 else socket.AF_INET
         self.connections = connections or threading.BoundedSemaphore(16)
@@ -163,9 +165,9 @@ class Handler(BaseHTTPRequestHandler):
         if length is not None:
             self.send_header("Content-Length", str(length))
 
-    def json_response(self, code, data, token=None):
+    def json_response(self, code, data, token=None, fields=None):
         raw = json.dumps(data, ensure_ascii=True).encode()
-        self.audit_response(code)
+        self.audit_response(code, fields)
         self.headers_for(code, "application/json; charset=utf-8", len(raw))
         if token:
             secure = "; Secure" if self.settings.scheme == "https" else ""
@@ -200,9 +202,10 @@ class Handler(BaseHTTPRequestHandler):
         self.server.cancel_deadline()
         if not self.valid_request():
             return
-        route = urlsplit(self.path)
-        if route.path in assets.TABLE:
-            name, content_type = assets.TABLE[route.path]
+        url = urlsplit(self.path)
+        route = self.server.routes.get(("GET", url.path))
+        if url.path in assets.TABLE:
+            name, content_type = assets.TABLE[url.path]
             try:
                 raw = (WEB / name).read_bytes()
             except FileNotFoundError:
@@ -211,38 +214,17 @@ class Handler(BaseHTTPRequestHandler):
             self.headers_for(200, content_type, len(raw))
             self.end_headers()
             self.wfile.write(raw)
-        elif route.path in ("/api/sessions", "/api/events", "/api/history") and self.authorized():
-            if route.path == "/api/sessions":
-                include_summary = parse_qs(route.query).get("summary") == ["1"]
-                sessions = []
-                for item in self.settings.sessions.values():
-                    description = item.description()
-                    if include_summary:
-                        description["summary"] = item.summary()
-                    sessions.append(description)
-                if not include_summary or self.authorized():
-                    self.json_response(200, {"sessions": sessions, "site": self.settings.site.description()})
-            else:
-                session = self.settings.sessions.get(parse_qs(route.query).get("session", [""])[0])
-                if session and route.path == "/api/history":
-                    params = parse_qs(route.query)
-                    try:
-                        with session.lock:
-                            page = session.adapter.earlier_page(params.get("generation", [""])[0],
-                                                                params.get("before", [""])[0])
-                    except (ValueError, OSError, RuntimeError):
-                        self.json_response(409, {"error": "Refresh the conversation"})
-                        return
-                    if self.authorized():
-                        self.json_response(200, page)
-                elif session:
-                    self.events(session)
-                else:
-                    self.json_response(404, {"error": "Unknown session"})
-        elif route.path not in ("/api/sessions", "/api/events", "/api/history"):
+        elif not route:
             self.json_response(404, {"error": "Unknown route"})
+        elif self.authorized():
+            response = route.handler(self.checked_request(url))
+            if isinstance(response, Stream):
+                self.events(response.snapshots)
+            # A read can take long enough for the device to be revoked, so content needs a second look.
+            elif response.code != 200 or self.authorized():
+                self.json_response(response.code, response.data)
 
-    def events(self, session):
+    def events(self, snapshots):
         if not self.server.streams.acquire(blocking=False):
             self.json_response(503, {"error": "Too many streams"})
             return
@@ -254,8 +236,8 @@ class Handler(BaseHTTPRequestHandler):
             previous = None
             deadline = time.monotonic() + STREAM_SECONDS
             while time.monotonic() < deadline and self.settings.access.allows(token):
-                snapshot = session.snapshot()
-                if not self.settings.access.allows(token):
+                snapshot = next(snapshots, None)
+                if snapshot is None or not self.settings.access.allows(token):
                     break
                 self.wfile.write(b"event: snapshot\ndata: " + snapshot + b"\n\n" if snapshot != previous else b"event: heartbeat\ndata: {}\n\n")
                 self.wfile.flush()
@@ -283,63 +265,43 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Expected a JSON object")
         return body
 
-    def audit_response(self, code):
+    def checked_request(self, url, body=None):
+        """What a handler receives, once the Host, the Origin, the cookie and the body have passed."""
+        return Request(settings=self.settings, query=parse_qs(url.query), body=body,
+                       device=Device(self.settings.access, self.session_token()))
+
+    def audit_response(self, code, fields=None):
         action = getattr(self, "post_audit", None)
         if action:
             self.post_audit = None
             result = {200: "accepted", 401: "unauthorized", 403: "origin_refused",
                       409: "refused", 422: "invalid_input", 503: "unconfirmed"}.get(code, "error")
-            audit(action, result)
+            audit(action, result, **(fields or {}))
 
     def do_POST(self):
-        path = urlsplit(self.path).path
-        self.post_audit = POST_ACTIONS.get(path)
+        url = urlsplit(self.path)
+        route = self.server.routes.get(("POST", url.path))
+        # Set before the checks, so a refused write leaves its record too.
+        self.post_audit = "enroll" if url.path == ENROLL else route and route.action
         try:
             if self.valid_request(write=True):
-                self.post_action(path)
+                self.post_action(url, route)
         finally:
             self.audit_response(500)
 
-    def post_action(self, path):
+    def post_action(self, url, route):
         try:
-            if path == "/api/enroll":
+            if url.path == ENROLL:
                 token = self.settings.access.redeem(self.body().get("key"))
                 if token:
                     self.json_response(200, {"ok": True}, token)
                 else:
                     self.json_response(401, {"error": "Enrollment link expired or was already used"})
-                return
-            if path not in ("/api/send", "/api/decision", "/api/control"):
+            elif not route:
                 self.json_response(404, {"error": "Unknown route"})
-                return
-            if not self.authorized():
-                return
-            body = self.body()
-            session_id = body.get("session")
-            session = self.settings.sessions.get(session_id) if isinstance(session_id, str) else None
-            with session.lock if session else nullcontext(), self.settings.access.locked():
-                if not self.authorized():
-                    return
-                if not session:
-                    self.json_response(404, {"error": "Unknown session"})
-                    return
-                if path == "/api/send":
-                    message, generation = body.get("text"), body.get("generation")
-                    if not isinstance(generation, str) or len(generation) != 32:
-                        raise ValueError("The draft needs a current session")
-                    session.send(message, generation)
-                elif path == "/api/control":
-                    action, token, generation = body.get("action"), body.get("token"), body.get("generation")
-                    if (action != "stop" or
-                            any(not isinstance(field, str) or len(field) != 32 for field in (token, generation))):
-                        raise ValueError("Invalid turn control")
-                    session.control(action, token, generation)
-                else:
-                    request_id, decision = body.get("id"), body.get("decision")
-                    if not isinstance(request_id, str) or len(request_id) > 256 or decision not in ("accept", "decline"):
-                        raise ValueError("Invalid decision")
-                    session.decide(request_id, decision)
-            self.json_response(200, {"ok": True})
+            elif self.authorized():
+                response = route.handler(self.checked_request(url, self.body()))
+                self.json_response(response.code, response.data, fields=response.audit)
         except MessageError as exc:
             self.json_response(422, {"error": str(exc)})
         except (ValueError, RecursionError):
