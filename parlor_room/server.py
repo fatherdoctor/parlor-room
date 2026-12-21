@@ -23,6 +23,7 @@ from .config_store import ConfigError, read_config, validated
 from .first_setup import add_arguments as add_setup_arguments, run_check, run_setup
 from .messages import MAX_JSON, MessageError
 from .registry import link, unlink
+from .room import cli as member_cli
 from .routes import ENROLL, Device, Request, Stream, load_table
 
 
@@ -333,7 +334,15 @@ def main(argv=None):
     unlinker.add_argument("folder", type=Path)
     unlinker.add_argument("id")
     add_setup_arguments(commands)
+    member_cli.add_arguments(commands)
     args = parser.parse_args(argv)
+    if args.command == "member":
+        # The member command runs as an agent's own account. It reads no console configuration; room/cli.py
+        # owns its options and its exit status.
+        status = member_cli.run(args)
+        if status:
+            parser.exit(status)
+        return
     if args.command in ("link", "unlink"):
         try:
             if args.command == "unlink":

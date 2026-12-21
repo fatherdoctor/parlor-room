@@ -25,6 +25,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+Notices for code that one module takes or adapts are in the folder notices/, one file per module: see notices/.
+
 The push guard files `guard/push_guard.py`, `guard/selftest.py` and `guard/names.example.txt` are copied
 unchanged from the same author's guard (see ORIGINS.md) and are used under the MIT License above,
 Copyright (c) 2026 The Backshop.

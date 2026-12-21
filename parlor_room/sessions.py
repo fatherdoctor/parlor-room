@@ -6,11 +6,12 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from . import room
 from .access import Access
 from .codex_adapter import CodexAdapter
 from .codex_read_bridge import CodexBridgeAdapter
 from .registry import Registry, parse_grants
-from .site_config import load_site_config
+from .site_config import load_site_config, parse_room
 from .snapshot import Adapter, Snapshot
 from .transcript import TRANSCRIPT_FORMATS, TranscriptAdapter
 from .windows_codex import PipeCodexAdapter
@@ -48,6 +49,12 @@ class Session:
         self.label = config["label"]
         self.provider = config["provider"]
         self.send_enabled = config.get("send") is True
+        # Kept for owner(): the account that runs the session, as the configuration or the grant names it.
+        self._owner_uids = tuple(config[key] for key in ("owner_uid", "input_uid") if config.get(key) is not None)
+        self._owner_process = config.get("owner_process")
+        # A raw app-server socket and the Windows read link are not owner-filtered endpoints of the member's
+        # account, so such a session can be shown and never joins the room.
+        self.room_member_allowed = self.provider != "codex" or "read_socket" in config
         factory = ADAPTERS.get(self.provider)
         if factory is None:
             raise ValueError("Unknown provider")
@@ -62,6 +69,27 @@ class Session:
         return {"id": self.id, "label": self.label, "provider": self.provider,
                 "send": self.send_enabled, "approvals": self.approvals_enabled,
                 "multiline": self.adapter.multiline}
+
+    def owner(self):
+        """The account that owns this session and its pinned process: `(uid, owner_process or None)`.
+
+        The UID is None when the session names no owner, or names one that cannot be relied on: two different
+        UIDs, a UID that is not an unprivileged whole number, or an owner process that is not a PID with its
+        start ticks. A session with no owner UID cannot be a room member. A malformed owner process never reads
+        as "no owner process", because that would drop the ancestry check of a member's caller.
+        """
+        uids = self._owner_uids
+        if not uids or any(type(uid) is not int or uid <= 0 or uid != uids[0] for uid in uids):
+            return None, None
+        uid = uids[0]
+        # The transcript adapter adopts a new owner process from its gate, so its copy is the current one.
+        process = getattr(self.adapter, "owner_process", self._owner_process)
+        if process is None:
+            return uid, None
+        if (not isinstance(process, dict)
+                or any(type(process.get(key)) is not int or process[key] <= 0 for key in ("pid", "start_ticks"))):
+            return None, None
+        return uid, {"pid": process["pid"], "start_ticks": process["start_ticks"]}
 
     def summary(self):
         snapshot = json.loads(self.snapshot())
@@ -157,6 +185,25 @@ class Settings:
             session = Session(row)
             self.static_sessions[session.id] = session
         self.registry = Registry(parse_grants(config.get("registrations")), self.static_sessions, Session)
+        # No room block: no room, and nothing below runs.
+        self.room = parse_room(config["room"]) if "room" in config else None
+        if self.room is not None:
+            self.check_room()
+
+    def check_room(self):
+        """The start check of a configuration that names a room. Any refusal here stops the start."""
+        room.start_check()
+        for member in self.room.members:
+            session = self.static_sessions.get(member.session)
+            if session is None:
+                # An owner may link the session later; until then the member is offline. With no grant there
+                # is no later, so the name is a mistake.
+                if not self.registry.grants:
+                    raise ValueError("A room member names a session that is not configured")
+            elif not session.room_member_allowed:
+                raise ValueError("A room member's Codex session must use the owner read socket")
+            elif session.owner()[0] is None:
+                raise ValueError("A room member's session needs one unprivileged owner UID")
 
     @property
     def sessions(self):

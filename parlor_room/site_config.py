@@ -5,6 +5,7 @@ settings editor) passes through `load_site_config`, so one set of rules validate
 """
 
 import copy
+import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -21,6 +22,31 @@ MAX_NAME = 60
 MAX_SESSION_ID = 64
 MAX_LINK_LABEL = 60
 MAX_LINK_URL = 2048
+MAX_ROOM_MEMBERS = 8
+ROOM_KEYS = frozenset({"id", "label", "database", "member_socket", "members"})
+MEMBER_KEYS = frozenset({"session", "handle", "wake_socket", "token_sha256"})
+# Lower case only, so two handles that differ are still different without regard to case.
+ROOM_HANDLE = re.compile(r"[a-z0-9-]{2,24}")
+TOKEN_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+@dataclass(frozen=True)
+class RoomMember:
+    session: str
+    handle: str
+    token_sha256: str
+    wake_socket: str | None = None
+
+
+@dataclass(frozen=True)
+class RoomConfig:
+    """The `room` block: the one shared room and its roster of agent members."""
+
+    id: str
+    label: str
+    database: str
+    member_socket: str
+    members: tuple[RoomMember, ...]
 
 
 @dataclass(frozen=True)
@@ -157,8 +183,67 @@ def session_id(value):
     return value
 
 
+def room_text(value, what, limit):
+    if (not isinstance(value, str) or not 0 < len(value) <= limit or value != value.strip()
+            or not value.isprintable()):
+        raise ValueError(f"{what} is 1 to {limit} printable characters with no outer spaces")
+    return value
+
+
+def room_path(value, what):
+    if not isinstance(value, str) or not value.startswith("/") or "\x00" in value or len(value) > 4096:
+        raise ValueError(f"{what} must be an absolute path")
+    return value
+
+
+def parse_room(raw):
+    """Check the `room` block and return it as a RoomConfig. It checks the block alone: whether each member's
+    session exists and has an owner is checked where the sessions are built (`sessions.Settings`)."""
+    if not isinstance(raw, dict) or set(raw) != ROOM_KEYS:
+        raise ValueError("The room block holds exactly " + ", ".join(sorted(ROOM_KEYS)))
+    try:
+        identifier = session_id(raw["id"])
+    except ValueError:
+        raise ValueError(f"The room ID is 1 to {MAX_SESSION_ID} printable characters with no outer spaces") from None
+    label = room_text(raw["label"], "The room label", MAX_NAME)
+    database = room_path(raw["database"], "The room database")
+    member_socket = room_path(raw["member_socket"], "The room member socket")
+    if database == member_socket:
+        raise ValueError("The room database and the member socket need different paths")
+    rows = raw["members"]
+    if not isinstance(rows, list) or len(rows) > MAX_ROOM_MEMBERS:
+        raise ValueError(f"The room members are a list of at most {MAX_ROOM_MEMBERS}")
+    members = []
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) - MEMBER_KEYS
+                or not {"session", "handle", "token_sha256"} <= set(row)):
+            raise ValueError("A room member holds session, handle and token_sha256, and may hold wake_socket")
+        try:
+            session = session_id(row["session"])
+        except ValueError:
+            raise ValueError("A room member names its session by the session ID") from None
+        handle, token = row["handle"], row["token_sha256"]
+        if not isinstance(handle, str) or not ROOM_HANDLE.fullmatch(handle):
+            raise ValueError("A room member handle is 2 to 24 characters of a-z, 0-9 and -")
+        if not isinstance(token, str) or not TOKEN_SHA256.fullmatch(token):
+            raise ValueError("A room member token_sha256 is 64 lower-case hex digits")
+        wake_socket = row.get("wake_socket")
+        if "wake_socket" in row:
+            room_path(wake_socket, "A room member wake socket")
+        members.append(RoomMember(session, handle, token, wake_socket))
+    # Each of these names one member. A repeat would make two members answer to one name, one token or one
+    # wake endpoint.
+    for field, what in (("session", "session"), ("handle", "handle"), ("token_sha256", "token"),
+                        ("wake_socket", "wake socket")):
+        values = [getattr(member, field) for member in members if getattr(member, field) is not None]
+        if len(set(values)) != len(values):
+            raise ValueError(f"Two room members share one {what}")
+    return RoomConfig(identifier, label, database, member_socket, tuple(members))
+
+
 def load_site_config(config):
-    """Upgrade a configuration and validate its site block and session IDs; return both."""
+    """Upgrade a configuration and validate its site block, session IDs and room block; return the upgraded
+    configuration and the site."""
     upgraded = upgrade(config)
     site = parse_site(upgraded.get("site", {}))
     sessions = upgraded.get("sessions")
@@ -172,4 +257,7 @@ def load_site_config(config):
         if identifier in seen:
             raise ValueError("Repeated session ID")
         seen.add(identifier)
+    # A configuration without a room block runs as it did before the room existed.
+    if "room" in upgraded and parse_room(upgraded["room"]).id in seen:
+        raise ValueError("The room ID repeats a session ID")
     return upgraded, site
