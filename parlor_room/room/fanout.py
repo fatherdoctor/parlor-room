@@ -11,7 +11,8 @@ def ensure_schema(tx):
 
 
 def stage(tx, stored, sender):
-    """Write the delivery rows of a stored message; return them. The stub delivers nothing."""
+    """Write the delivery rows of a stored message; return them as a list of `Delivery`. The stub delivers
+    nothing."""
     return []
 
 
@@ -25,6 +26,10 @@ def ack(tx, member_id, through_seq):
 
 def receipts(tx, since_seq):
     return {}
+
+
+def prune(tx, below_seq):
+    """Delete the rows of the messages below `below_seq`; `store.prune` calls this. The stub holds none."""
 
 
 def summary(tx):
