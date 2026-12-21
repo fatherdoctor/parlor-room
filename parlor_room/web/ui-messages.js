@@ -1,8 +1,19 @@
 // The conversation: the transcript, the working row under it, approval cards, and the reply and code actions.
 import { elapsedLabel, eventRows, hasPeerResultChanges, isToolStep } from "./transcript-view.js";
-import { renderFooter, setNotice } from "./ui-composer.js";
-import { accessRequired, active, renderSessions, sessionStatus, states } from "./ui-sessions.js";
-import { approvals, conversationHistory, element, events, request, textElement } from "./ui-dom.js";
+import {
+  approvals, conversationHistory, element, events, followSessions, request, setNotice, textElement, upcalls,
+} from "./ui-dom.js";
+
+// The selected entry and the per-session states, read from the store. ui-sessions.js owns and writes them.
+let active;
+let states;
+followSessions((entry, chats) => {
+  active = entry;
+  states = chats;
+});
+// Calls into the modules above this one (see ui-dom.js). The names are bound through a pattern because each
+// function has one plain declaration, in the module that owns it.
+const { accessRequired, renderFooter, renderSessions } = upcalls("accessRequired", "renderFooter", "renderSessions");
 
 let workingClock = null;
 let workingSince = null;
@@ -34,6 +45,22 @@ function turnSteps(items) {
     if (isToolStep(items[index])) count++;
   }
   return count;
+}
+
+export function sessionStatus(state, label) {
+  if (state.connection === "connecting") return ["connecting", "Connecting…"];
+  if (state.connection === "disconnected") return ["offline", "Connection lost. Reconnecting…"];
+  if (state.connection === "stalled") return ["offline", "No recent updates. Waiting for connection…"];
+  if (state.status === "Terminal status is slow.") return ["connecting", state.status];
+  if (state.status?.includes("unavailable") || state.status?.startsWith("Session moved")) {
+    return ["offline", `${label} is unreachable`];
+  }
+  if ((state.pendingCount ?? state.pending?.length) > 0) return ["approval", "Waiting for approval"];
+  if (state.controls?.active || state.status === "Working" || state.status?.startsWith("The session is busy.")) {
+    return ["working", "Working"];
+  }
+  if (state.canSend && state.status === "Connected") return ["ready", "Ready for a message"];
+  return ["ready", state.status || "Connected"];
 }
 
 export function renderSessionStatus(state, label) {

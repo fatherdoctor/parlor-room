@@ -1,22 +1,48 @@
 // The session list (rail and drawer), the selected session, the shared per-session state, and the header menu.
+// This is the top feature module: it imports the others, and none of them imports it. They read what it knows
+// from the store, and reach its functions through the table in ui-dom.js.
 import { detailRows, renderContextChips } from "./session-details.js";
 import { rowClock, rowDate } from "./transcript-view.js";
+import { createSlice } from "./core/store.js";
 import { applySiteDisplay } from "./ui-settings.js";
 import { closeStream, connectSession, source } from "./ui-connection.js";
-import { displayedRecovery, setNotice, showDraftRecovery, syncComposer } from "./ui-composer.js";
-import { renderEvents, setSessionStatus, stopPlayback } from "./ui-messages.js";
+import { displayedRecovery, showDraftRecovery, syncComposer } from "./ui-composer.js";
+import { renderEvents, sessionStatus, setSessionStatus, stopPlayback } from "./ui-messages.js";
 import {
-  activityStatus, approvals, drawer, element, events, lists, message, rail, request, sendButton,
-  sessionsButton, stopButton, textElement,
+  activityStatus, answerUpcalls, approvals, drawer, element, events, lists, message, rail, request, sendButton,
+  sessionsButton, setNotice, stopButton, textElement,
 } from "./ui-dom.js";
 
-export let sessions = [];
-export let active = null;
-export let site = null;
-export const states = new Map();
+let sessions = [];
+let active = null;
+let site = null;
+const states = new Map();
 let refreshingSessions = false;
 let quickLinks = [];
 let shownQuickLinks = null;
+
+// The slices of docs/architecture.md, section 5.3, that the v0.1 page has. This module creates them, so it holds
+// their only writers. `chats[id]` is the v0.1 state of one session: the modules still change its fields in place
+// and redraw by a direct call, so a field change wakes no subscriber until that module is converted.
+const slices = {
+  site: createSlice("site", site),
+  sessions: createSlice("sessions", sessions),
+  chats: createSlice("chats", {}),
+  activeId: createSlice("activeId", null),
+};
+
+// Writes the variables above to the store. A function that changes one calls this before it calls into another
+// module, because that module reads the store. The call sits behind a `typeof` check: the page tests run one
+// function at a time, without this module's other declarations.
+function publishSessions() {
+  slices.site.update(() => site);
+  slices.sessions.update(() => sessions);
+  slices.chats.update(chats => states.size === Object.keys(chats).length
+    && [...states].every(([id, state]) => chats[id] === state) ? chats : Object.fromEntries(states));
+  slices.activeId.update(() => active?.id ?? null);
+}
+
+answerUpcalls({ accessRequired, refreshSessionSummaries, renderSessions });
 
 export function accessRequired(text = "Ask the console administrator for a new access link.", recoveredDrafts = displayedRecovery) {
   stopPlayback();
@@ -26,6 +52,7 @@ export function accessRequired(text = "Ask the console administrator for a new a
   quickLinks = [];
   for (const state of states.values()) state.recognition?.abort();
   states.clear();
+  if (typeof publishSessions === "function") publishSessions();
   message.value = "";
   showDraftRecovery({ recoveredDrafts });
   if (recoveredDrafts?.length) element("draft-recovery").open = true;
@@ -120,22 +147,6 @@ export function renderSessions() {
   renderQuickLinks();
 }
 
-export function sessionStatus(state, label) {
-  if (state.connection === "connecting") return ["connecting", "Connecting…"];
-  if (state.connection === "disconnected") return ["offline", "Connection lost. Reconnecting…"];
-  if (state.connection === "stalled") return ["offline", "No recent updates. Waiting for connection…"];
-  if (state.status === "Terminal status is slow.") return ["connecting", state.status];
-  if (state.status?.includes("unavailable") || state.status?.startsWith("Session moved")) {
-    return ["offline", `${label} is unreachable`];
-  }
-  if ((state.pendingCount ?? state.pending?.length) > 0) return ["approval", "Waiting for approval"];
-  if (state.controls?.active || state.status === "Working" || state.status?.startsWith("The session is busy.")) {
-    return ["working", "Working"];
-  }
-  if (state.canSend && state.status === "Connected") return ["ready", "Ready for a message"];
-  return ["ready", state.status || "Connected"];
-}
-
 export function selectSession(id) {
   drawer.close();
   if (active?.id === id) return;
@@ -148,6 +159,7 @@ export function selectSession(id) {
   }
   source?.close();
   active = sessions.find(session => session.id === id);
+  if (typeof publishSessions === "function") publishSessions();
   if (!active) return;
   rememberSession(id);
   const state = states.get(id);
@@ -215,6 +227,7 @@ function mergeSessionList(rows) {
     states.get(id).recognition?.abort();
     states.delete(id);
   }
+  if (typeof publishSessions === "function") publishSessions();
   if (!active && sessions.length) selectSession(sessions[0].id);
   else if (!sessions.length) showNoSessions();
 }
@@ -258,6 +271,7 @@ export function loadSessions(response) {
   renderQuickLinks();
   sessions = validSessions(response.sessions);
   for (const session of sessions) states.set(session.id, newSessionState());
+  if (typeof publishSessions === "function") publishSessions();
   if (sessions.length) {
     selectSession(startSessionId());
     void refreshSessionSummaries();

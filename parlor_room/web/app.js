@@ -1,8 +1,9 @@
 // The entry module: it wires each feature module to the page, then loads the sessions. Each feature lives in its
-// own ui-*.js module, so a change to one feature edits one file.
-import { initComposer, setNotice } from "./ui-composer.js";
+// own ui-*.js module, so a change to one feature edits one file. Imports run one way: this file imports the feature
+// modules, ui-sessions.js imports the other features, and shared state is read from core/store.js.
+import { initComposer } from "./ui-composer.js";
 import { initConnection } from "./ui-connection.js";
-import { request } from "./ui-dom.js";
+import { request, setNotice } from "./ui-dom.js";
 import { initReplyActions, setSessionStatus } from "./ui-messages.js";
 import { accessRequired, initMenu, initSessionDrawer, loadSessions } from "./ui-sessions.js";
 import { fitVisibleViewport, initDisplay } from "./ui-settings.js";
