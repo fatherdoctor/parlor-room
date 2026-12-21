@@ -1,11 +1,14 @@
 import contextlib
 import http.client
 import io
+import ipaddress
 import json
 import os
 import socket
+import ssl
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1056,6 +1059,131 @@ class WebTests(unittest.TestCase):
             self.assertEqual(response.read(), b"")
         finally:
             connection.close()
+
+    def connect(self):
+        client = socket.create_connection(("127.0.0.1", self.server.server_port), timeout=2)
+        self.addCleanup(client.close)
+        return client
+
+    def closed_while_trickling(self, client, piece, seconds=3):
+        """Send one piece every 0.2 s; return how long the server kept the connection, or None if it still does."""
+        client.settimeout(0.2)
+        started = time.monotonic()
+        while time.monotonic() - started < seconds:
+            try:
+                client.sendall(piece)
+                if not client.recv(4096):
+                    return time.monotonic() - started
+            except TimeoutError:
+                continue
+            except ConnectionError:
+                return time.monotonic() - started
+        return None
+
+    def wait_for_free_slots(self):
+        deadline = time.monotonic() + 2
+        while self.server.client_slots.counts and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(self.server.client_slots.counts, {})
+
+    def test_deadline_closes_slow_headers(self):
+        with patch("parlor_room.server.REQUEST_READ_SECONDS", 1):
+            client = self.connect()
+            client.sendall(b"GET /api/sessions HTTP/1.1\r\n")
+            elapsed = self.closed_while_trickling(client, b"X")
+        self.assertIsNotNone(elapsed)
+        self.assertGreater(elapsed, 0.5)
+        self.assertLess(elapsed, 2)
+        self.wait_for_free_slots()
+
+    def test_deadline_covers_the_tls_handshake(self):
+        self.settings.certificate = "unused: the handshake never gets that far"
+        self.server.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        with patch("parlor_room.server.REQUEST_READ_SECONDS", 1):
+            client = self.connect()
+            # The header of a 512-byte handshake record that never completes.
+            client.sendall(b"\x16\x03\x01\x02\x00")
+            elapsed = self.closed_while_trickling(client, b"\x01")
+        self.assertIsNotNone(elapsed)
+        self.assertGreater(elapsed, 0.5)
+        self.assertLess(elapsed, 2)
+        self.wait_for_free_slots()
+
+    def test_deadline_closes_a_stalled_body_without_acting_on_it(self):
+        key = self.access.issue()
+        # The part that arrives is valid JSON by itself, so only the length shows that it is cut.
+        part = json.dumps({"key": key}).encode()
+        with (patch("parlor_room.server.REQUEST_READ_SECONDS", 1),
+              patch.object(self.settings.access, "redeem") as redeem):
+            client = self.connect()
+            client.settimeout(3)
+            started = time.monotonic()
+            client.sendall(b"POST /api/enroll HTTP/1.1\r\nHost: parlor-room.test\r\n"
+                           b"Origin: http://parlor-room.test\r\nContent-Type: application/json\r\n"
+                           b"Content-Length: %d\r\n\r\n" % (len(part) + 50) + part)
+            self.assertEqual(client.recv(4096), b"")
+            self.assertLess(time.monotonic() - started, 2)
+            self.wait_for_free_slots()
+            redeem.assert_not_called()
+
+    def test_deadline_does_not_cut_an_open_stream(self):
+        cookie = self.check(200, "POST", "/api/enroll", data={"key": self.access.rotate()}).split(";", 1)[0]
+        with (patch("parlor_room.server.REQUEST_READ_SECONDS", 0.5),
+              patch("parlor_room.server.STREAM_SECONDS", 1.2),
+              patch("parlor_room.server.STREAM_POLL_SECONDS", 0.1)):
+            connection, response = self.request("GET", "/api/events?session=demo", cookie=cookie)
+            try:
+                body = response.read()
+            finally:
+                connection.close()
+        self.assertIn(b"event: heartbeat\ndata: {}\n\n", body)
+        self.assertTrue(body.endswith(b"event: rotate\ndata: {}\n\n"))
+
+    def test_one_address_cannot_take_every_connection(self):
+        self.settings.clients = (ipaddress.ip_network("127.0.0.0/8"),)
+        second = Server(self.settings, connections=self.server.connections, streams=self.server.streams,
+                        client_slots=self.server.client_slots)
+        self.addCleanup(second.server_close)
+        threading.Thread(target=second.serve_forever, daemon=True).start()
+        self.addCleanup(second.shutdown)
+
+        def status(port, source):
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2, source_address=(source, 0))
+            try:
+                connection.request("GET", "/", headers={"Host": "parlor-room.test"})
+                response = connection.getresponse()
+                response.read()
+                return response.status
+            finally:
+                connection.close()
+
+        ports = (self.server.server_port, second.server_port)
+        with patch("parlor_room.server.PER_CLIENT_CONNECTIONS", 2):
+            idle = [self.connect() for _ in range(2)]
+            deadline = time.monotonic() + 2
+            while self.server.client_slots.counts.get("127.0.0.1") != 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            for port in ports:
+                with self.subTest(listener=ports.index(port)):
+                    with self.assertRaises(ConnectionError):
+                        status(port, "127.0.0.1")
+                    self.assertEqual(status(port, "127.0.0.2"), 200)
+            for client in idle:
+                client.close()
+            self.wait_for_free_slots()
+            self.assertEqual(status(ports[0], "127.0.0.1"), 200)
+
+    def test_a_full_room_gives_the_client_slot_back(self):
+        held = 0
+        while self.server.connections.acquire(blocking=False):
+            held += 1
+        try:
+            with self.assertRaises(ConnectionError):
+                self.request("GET", "/")
+            self.wait_for_free_slots()
+        finally:
+            self.server.connections.release(held)
+        self.check(200, "GET", "/")
 
     def test_public_binding_and_public_clients_are_rejected(self):
         with self.assertRaises(ValueError):

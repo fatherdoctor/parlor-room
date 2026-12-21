@@ -29,19 +29,55 @@ from .registry import link, unlink
 WEB = assets.WEB
 STREAM_SECONDS = 25
 STREAM_POLL_SECONDS = 1
+# The whole request must arrive in this time: the socket timeout alone restarts with every byte.
+REQUEST_READ_SECONDS = 10
+# Below the shared limit of 16, so one address cannot take every slot.
+PER_CLIENT_CONNECTIONS = 12
 POST_ACTIONS = {"/api/enroll": "enroll", "/api/send": "send", "/api/decision": "decision", "/api/control": "turn_control"}
+
+
+def close_quietly(request):
+    try:
+        # SSLSocket.shutdown drops its TLS state, which the worker thread may still be using.
+        socket.socket.shutdown(request, socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
+class ClientSlots:
+    """Count the open connections of each client address."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.counts = {}
+
+    def acquire(self, client):
+        with self.lock:
+            count = self.counts.get(client, 0)
+            if count >= PER_CLIENT_CONNECTIONS:
+                return False
+            self.counts[client] = count + 1
+            return True
+
+    def release(self, client):
+        with self.lock:
+            self.counts[client] -= 1
+            if not self.counts[client]:
+                del self.counts[client]
 
 
 class Server(ThreadingHTTPServer):
     # A cold page opens a burst of short connections for separate assets.
     request_queue_size = 32
 
-    def __init__(self, settings, address=None, connections=None, streams=None):
+    def __init__(self, settings, address=None, connections=None, streams=None, client_slots=None):
         self.settings = settings
         self.bind_address = address or settings.binds[0]
         self.address_family = socket.AF_INET6 if self.bind_address.version == 6 else socket.AF_INET
         self.connections = connections or threading.BoundedSemaphore(16)
         self.streams = streams or threading.BoundedSemaphore(8)
+        self.client_slots = client_slots or ClientSlots()
+        self.reading = threading.local()
         super().__init__((str(self.bind_address), settings.port), Handler)
 
     def server_bind(self):
@@ -54,27 +90,51 @@ class Server(ThreadingHTTPServer):
         return any(ipaddress.ip_address(address[0]) in network for network in self.settings.clients)
 
     def process_request(self, request, address):
+        if not self.client_slots.acquire(address[0]):
+            self.shutdown_request(request)
+            return
         # Allow a short response to finish without raising the worker limit.
         if self.connections.acquire(timeout=0.25):
             try:
                 super().process_request(request, address)
             except BaseException:
                 self.connections.release()
+                self.client_slots.release(address[0])
                 raise
         else:
+            self.client_slots.release(address[0])
             self.shutdown_request(request)
 
     def process_request_thread(self, request, address):
         try:
             if self.settings.certificate:
                 try:
-                    request = self.tls.wrap_socket(request, server_side=True)
+                    # Wrapping detaches the plain socket, so the deadline needs the wrapped one before the handshake.
+                    request = self.tls.wrap_socket(request, server_side=True, do_handshake_on_connect=False)
+                    self.start_deadline(request)
+                    request.do_handshake()
                 except OSError:
                     self.close_request(request)
                     return
+            else:
+                self.start_deadline(request)
             super().process_request_thread(request, address)
         finally:
+            self.cancel_deadline()
             self.connections.release()
+            self.client_slots.release(address[0])
+
+    def start_deadline(self, request):
+        timer = threading.Timer(REQUEST_READ_SECONDS, close_quietly, (request,))
+        timer.daemon = True
+        timer.start()
+        self.reading.deadline = timer
+
+    def cancel_deadline(self):
+        """Stop the read deadline of the connection this thread serves."""
+        timer = getattr(self.reading, "deadline", None)
+        if timer:
+            timer.cancel()
 
     def handle_error(self, request, address):
         # An exception message or traceback can contain a request or private path.
@@ -136,6 +196,8 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self):
+        # A GET has no body: the request is read, and a stream may outlast the deadline.
+        self.server.cancel_deadline()
         if not self.valid_request():
             return
         route = urlsplit(self.path)
@@ -211,7 +273,12 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0))
         if self.headers.get_content_type() != "application/json" or not 0 < length <= MAX_JSON:
             raise ValueError("A bounded JSON request is required")
-        body = json.loads(self.rfile.read(length))
+        raw = self.rfile.read(length)
+        self.server.cancel_deadline()
+        if len(raw) != length:
+            # The deadline or the client cut the body; never act on the part that arrived.
+            raise ValueError("The request body is incomplete")
+        body = json.loads(raw)
         if not isinstance(body, dict):
             raise ValueError("Expected a JSON object")
         return body
@@ -349,8 +416,10 @@ def main(argv=None):
         tls.load_cert_chain(settings.certificate, settings.private_key)
     connections = threading.BoundedSemaphore(16)
     streams = threading.BoundedSemaphore(8)
+    client_slots = ClientSlots()
     with ExitStack() as listeners:
-        servers = [listeners.enter_context(Server(settings, address, connections, streams)) for address in settings.binds]
+        servers = [listeners.enter_context(Server(settings, address, connections, streams, client_slots))
+                   for address in settings.binds]
         for server in servers:
             server.tls = tls
         for server in servers[1:]:
