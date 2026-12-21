@@ -52,6 +52,11 @@ def parse(body, roster):
     return named
 
 
+def whole_room(body):
+    """The text asks for a whole-room turn. A stub until design task 61: no text does."""
+    return False
+
+
 class Block:
     """One paragraph, heading or list item of a message.
 

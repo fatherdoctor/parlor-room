@@ -10,9 +10,12 @@ import os
 from importlib import import_module
 
 
-# The module files, in the order of the table of section 4.1. `store.py` calls `ensure_schema` in this order.
-MODULES = ("pipeline", "store", "rate", "members", "api", "fanout", "triggers", "wake_owner", "cli", "mentions",
-           "wake", "wake_ledger", "policy", "settings_api", "mutes")
+# The module files, in the order of the design, section 4.7. `store.py` calls `ensure_schema` and the pruning
+# hooks in this order.
+MODULES = ("pipeline", "store", "image_check", "images", "rate", "members", "api", "api_images", "fanout",
+           "triggers", "wake_owner", "wake_stamp", "wake_watch", "wake_paste", "cli", "runner", "runner_proc",
+           "runner_cli", "mentions", "endpoint", "wake", "turns", "api_turn", "wake_ledger", "policy",
+           "settings_api", "mutes")
 
 # For tests only: run a half-built room over the fakes of tests/room_fakes.py. Nothing in the configuration, the
 # environment or the command line sets it.
@@ -38,6 +41,13 @@ def __getattr__(name):
     if name == "BUILT":
         return built()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def configure(rooms, wake_ledger_path):
+    """Give the configured rooms to the store and the path of the wake ledger to the ledger. `sessions.py` calls
+    this once, after `start_check()`."""
+    import_module(f"{__name__}.store").configure(rooms)
+    import_module(f"{__name__}.wake_ledger").configure(wake_ledger_path)
 
 
 def start_check():
