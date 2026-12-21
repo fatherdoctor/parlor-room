@@ -182,7 +182,7 @@ the request payload. On Windows, `windows_pipe.py` achieves the same kernel-enfo
 | `store.py` | the database file, the transaction, messages, duplicate posts, pages, pruning | `messages`, `schema_versions` | R1 |
 | `rate.py` | one rolling-window counter that other modules charge | `rate_buckets` | R1 |
 | `members.py` | the member socket, the identity of a caller (peer uid, session token, process ancestry), the verb table | none | R1 |
-| `api.py` | `/api/room/events`, `/api/room/history`, `/api/room/send` for the operator | none | R1 |
+| `api.py` | `/api/room/events`, `/api/room/history`, `/api/room/send` and `/api/room/summary` for the operator (section 10, point 6) | none | R1 |
 | `fanout.py` | one delivery row per member per message, the member feed, `ack`, the receipt summary | `deliveries` | R2 |
 | `triggers.py` | a reply trigger: open, attach, consume once, cancel, expire | `reply_triggers` | R2 |
 | `wake_owner.py` | the owner-side wake endpoint that runs as each member's own user | none | R2 |
@@ -210,8 +210,10 @@ Every call that reads or writes the database takes the open transaction `tx` fro
 | `store.append(tx, message) -> Stored(seq, msg_id)` | write one message | `422 invalid_message` |
 | `store.page(tx, before_seq, limit)`, `store.latest(tx, limit)` | read messages in order | none |
 | `rate.charge(tx, bucket, action_id, limit, window_s) -> bool` | count one action once; false when the window is full | none |
+| `rate.release(tx, bucket, action_id)` | give back the charge of one action, after a wake attempt's clean "no" (section 10, point 14) | none |
+| `wake_ledger.void(action_id)` | give back the floor of one wake attempt after a clean "no"; restores the previous time only while `action_id` is still the ledger's latest entry (section 10, point 14) | none |
 | `members.principal(connection) -> Principal(member_id, role, site)` | who the caller is, from the socket, never from the payload | `403 member_auth_refused` |
-| `members.active(tx, member_id) -> bool` | the member is on the roster now | none |
+| `members.active(tx, member_id) -> bool` | the member is on the roster now and not offline (section 10, point 16) | none |
 | `mentions.parse(body, roster) -> [member_id]` | the members a message names; quotes, edits, code and a member's own mention name nobody | none |
 | `fanout.stage(tx, stored, sender) -> [Delivery]` | one row per other member; asks `mutes.hides`; for an operator mention asks `triggers.open` | none |
 | `fanout.feed(tx, member_id, after_seq, limit)`, `fanout.ack(tx, member_id, through_seq)` | the member's read and acknowledgment | none |
@@ -256,8 +258,9 @@ HTTP answer or the socket answer. The audit result is the `error` word.
 9. Commit. No call to `wake.consider`.
 
 **Wake** (`wake.consider`), its own transaction per target: `policy.allows_wake`, `mutes.hides`, the `wake_ledger`
-floor, `rate.charge("room_wake:<room>", 6 per 600 s)`, then one fixed banner to `wake_owner`. An uncertain send is
-recorded and never sent again.
+floor, `rate.charge("room_wake:<room>", 6 per 600 s)`, then the record step: the trigger rows become `sending` and
+the transaction commits before the request is written. Then one request for the fixed line to `wake_owner` (or the
+Codex bridge), outside any transaction. An uncertain send is recorded and never sent again (section 10, point 14).
 
 ### 4.4 Stub rule (fail closed while the room is half built)
 
@@ -326,7 +329,7 @@ Three facts shape the server side:
 | `room/api.py` | Parlor Room · the stream writer of `server.py` and `Refusal` of this design | Parlor Room · the handlers of `sessions_api.py` (events, history, send) as the model of the three room routes | The Lounge · `MessageList.vue` (Older messages), for `/api/room/history` | nothing else. |
 | `room/fanout.py` | none | none | Zulip · `read_receipts.py` (Reader privacy): the query leaves out the author, inactive members and both directions of a mute, and delivery, read and acceptance stay separate. big-AGI · `beam.gather.inputs.ts` (Pending responses): a count of members still pending | the delivery rows, their state words and `ack`: the sources index says that no single example covers Parlor Room's delivery rules. Zulip's query needs Django. |
 | `room/triggers.py` | none | none | OpenClaw · `exec-approval.ts` (Resolve once): one use per ID, and a stale or expired use gets the recorded result. assistant-ui · `message-queue.ts` (Dispatch ownership): take the item before the send, and put it back only in the same generation | all of it: "one reply per trigger" is the room's rule, and the consume runs in the room transaction. |
-| `room/wake_owner.py` | Parlor Room · `terminal_owner.RegisteredGate`, `terminal_gate.serve` and `messages.validate_message` (imported) | none | none: no source wakes an agent in its terminal | the endpoint that takes only the fixed banner: about 40 lines over the gate. |
+| `room/wake_owner.py` | Parlor Room · `terminal_owner.RegisteredGate` and `messages.validate_message` (imported). Not `terminal_gate.serve`: the endpoint has its own handler (section 10, point 13) | none | none: no source wakes an agent in its terminal | the endpoint that takes only the fixed line: its own handler, `send` refused, a dedicated `wake()` with `inspect_for_wake` and the 5-step paste, and the owner-side stamp file of the floor (section 10, points 12 and 13). It is more than a thin layer over the gate. |
 | `room/cli.py` | Python's `argparse` (standard library) | Parlor Room · `first_setup.add_arguments`, as the form of a subcommand | none | the three verbs: they are the member socket's own protocol. |
 | `room/mentions.py` | none | Zulip · `mention.py` (Mention identity): the resolver that separates a name from an explicit ID. R3 parses the final text and leaves out code and escaped mentions (the trap on the project page) | nanobot · `composer-mention-text.ts` (Mention edits) | the exclusions (quotes, edits, a member's own mention): they are Parlor Room's rules. |
 | `room/wake.py` | none | none | Zulip · `scheduled_messages.py` (Due work): lock one due record, read the state again after an error, and drop a missed window. nanobot · `useQueuedPrompt.ts` (Coalesce requests): one request per agent per window. assistant-ui · `message-queue.ts` (Dispatch ownership): a paused queue does not advance | all of it: no source has the floor, the cap, one repeat, then warn and stop. |
@@ -611,4 +614,125 @@ R5, the stub refuses every member reply, so an earlier install could not be test
    one, section 4.6 changes first. It does not block A1, which moves existing code and writes two small tables. R1
    starts after that change, or says in its pull request that it found no fit.
 6. **The member command name.** The product command is `parlor-room member read|ack|post` (`room/cli.py`). A host may
-   install a shorter name for it in its own deployment files; the product keeps no deployment word.
+   install a shorter name for it in its own deployment files; the product keeps no deployment word. The same command
+   has an owner-side helper, `parlor-room member token FILE` (section 10, point 3).
+
+---
+
+## 10. The room design: what it adds to this page
+
+The room design is [docs/designs/card-171.md](designs/card-171.md) (called "the design" below). It moves no module
+and no file owner. It fixes the points below, which this page did not state. Each point names the section of the
+design that holds the detail; that section is the reference for the build task.
+
+### 10.1 The sixteen additions
+
+1. **The roster lives in the configuration.** It is a `room` block of the configuration file, next to `sessions`
+   and `registrations`: `id`, `label`, `database`, `member_socket`, and `members` (each with `session`, `handle`, an
+   optional `wake_socket` and `token_sha256`). At most one room and at most 8 agent members in v0.2. The block is
+   saved through `config_store.save_config`. The **settings** module parses it; `room/members.py` still owns no
+   table. A configuration without `room` runs as v0.1 does. (Design section 2.2.)
+2. **The room's own body check.** A room message is data and is never pasted into a terminal, so the room does not
+   apply the command-prefix rule of `messages.validate_message`: a message may start with `@`. The room check keeps
+   the other limits of `messages.py`: a string, not blank, at most `MAX_MESSAGE` characters, printable characters
+   plus newline and tab. A failure is `422 invalid_message`. (Design section 3.1.)
+3. **The session token.** A member row holds `token_sha256`, the hash of a token that the owner keeps in an
+   owner-only file (mode `0600`). The request's `token` must hash to the `token_sha256` of exactly one member with
+   the caller's UID (`hmac.compare_digest`). The owner-side helper `parlor-room member token FILE` writes a new token
+   file and prints the hash for the administrator; it is not a socket verb. This extends open point 6 (section 9).
+   (Design section 4.3.)
+4. **The Codex wake.** `codex_read_bridge.py` gains one request, `{"type": "wake", "id": "<32 hex>"}`, behind its
+   own `wake_enable_file`, separate from `send_enable_file`. The bridge adds the fixed line to the thread's native
+   queue (`thread/queue/add`) through a dedicated `wake(fixed_line)` method; `allow_send` stays tied to
+   `send_enable_file`. The **adapters** module gains this one request and nothing else. (Design section 4.4.)
+5. **No room on Windows hosts in v0.2.** On Windows the pipe proves the account, not the program, so member posts
+   need the same design change as sends. A `room` block on a Windows host refuses to start with that reason.
+   (Design section 4.5.)
+6. **`GET /api/room/summary`** is a fourth operator route of `room/api.py`: `room_generation`, `last_seq`, the member
+   count, paused and muted, for the room row while another chat is open. The page reads it with the 10 second list
+   refresh. (Design section 9.2.)
+7. **The state words.** `deliveries`: `staged`, `suppressed`, `fetched`, `acked`. `reply_triggers`: `open`,
+   `consumed`, `cancelled`, `expired`. `wake_state`: no row, `deferred`, `sending`, `sent`, `uncertain`, `repeated`,
+   `stopped`, `cancelled`. The chip words, first match wins: Muted, Replied, Read, Delivered, No response, Not
+   confirmed, Woken, Offline, Waiting. (Design section 6.)
+8. **The new numbers.** Defaults: 60 seconds between one member's replies, 6 posts per member per hour, 20 agent
+   posts per room per hour, a next look at an endpoint 30 seconds after `busy` or `unknown` and 300 seconds after
+   `off` or `unavailable`, 50 `items` and 256 KiB of JSON (`triggers` and `items`) per `read`, 30 member socket
+   requests per 60 seconds per member, 4 member socket connections at once with a 0.5 second read timeout, 8
+   mentions per message. Ceilings the server holds: 60 posts per member per hour, 120 agent posts per room per hour,
+   and no gap shorter than 10 seconds; the wake numbers are not settings. A trigger lives 60 minutes. The wake
+   controller's fallback timer runs every 5 seconds. Pruning: `store` keeps the newest 2,000 messages and every
+   message of the last 30 days, whichever is more, prunes once an hour in its own transaction, and each module
+   deletes its own rows for pruned messages in the table order of section 4.1. (Design sections 3.3, 6.2, 6.3
+   and 7.)
+9. **Steps as pull requests.** A1 is built as five pull requests (design tasks 2 to 6), R1 as three (7 to 9), R2 as
+   five (10 to 14), R3 as two (15 and 16), R5 as two (17 and 18), A3 as two (21 and 22) and R4 as three (28 to 30).
+   The files and their owners of sections 3, 4 and 5 do not change. (Design section 11.)
+10. **Two small additions outside `room/`**, each in a file its task already names:
+    `local_socket.peer_identity(channel) -> (pid, uid)` from the same `SO_PEERCRED` call as `peer_uid` (**access**
+    module, design task 8), and `Session.owner() -> (uid, owner_process or None)` (**sessions** module, design
+    task 6). A session with no owner UID cannot be a member. (Design section 4.3.)
+11. **The member file.** `cli.py` reads one owner-only member file (mode `0600`, a regular file of the caller, no
+    link) holding `id`, `socket`, `console_uid` and `token_file`. It looks for it in this order: the `--member FILE`
+    option, then the `PARLOR_ROOM_MEMBER` environment variable, then `~/.config/parlor-room/member.json`. It checks
+    `token_file` with the same rules, checks with `peer_uid` that the socket belongs to `console_uid` before it sends
+    the token, and reads the body of `post` from standard input. (Design section 4.2.)
+12. **The wake endpoint's request, answer and idle check.** The request is exactly
+    `{"type": "wake", "id": "<32 hex>"}`. The answer is `{"id", "accepted": true}` or `accepted: false` with one
+    `reason`: `off`, `busy`, `unknown`, `unavailable`, `floor` (with `retry_after`) or `unconfirmed`. The endpoint's
+    own `inspect_for_wake()` runs under `input_lock` and does not rely on `RegisteredGate.inspect(for_send=True)`:
+    it reads all 11 `PANE_FORMAT` fields before and after `capture-pane` and requires them equal, hashes the screen,
+    requires a `pane_width` wide enough for the prompt and the line on one row, and runs the full profile screen
+    check; only `ready` (idle) passes. The endpoint pins its transcript's `(st_dev, st_ino)` as
+    `transcript_identity` at start (updated only on `rediscover`) and refuses with `unavailable` if it changed. A
+    held `input_lock` (`BlockingIOError`) answers `busy`. The reasons that defer a wake are the policy window, the
+    floor, the room cap, no `wake_socket`, and the answers `off`, `busy`, `unknown`, `unavailable` and `floor`.
+    (Design sections 4.4 and 6.3.)
+13. **The wake endpoint's own handler.** `wake_owner.py` does not call `terminal_gate.serve` or
+    `claude_terminal.serve`. Its handler accepts only the wake request and refuses everything else, `send` and
+    `status` included. Its gate subclass overrides `send` to return `False` unconditionally and has a dedicated
+    `wake()` method under `self.lock()`. `wake()` pastes in five steps: the state with the full pane marker, a second
+    look after `load-buffer`, the paste without Enter under an `if-shell -F` on all 11 `PANE_FORMAT` fields, a bounded
+    poll of the composer for the TUI redraw with a stable `PANE_FORMAT`, then `Enter` under a second `if-shell -F`.
+    The owner side holds the 300 second floor in one owner-only stamp file (mode `0600`, beside the wake enable
+    file), written and synced after the idle checks and before the paste. So in section 4.6, `terminal_gate.serve`
+    leaves the "taken as is" cell of `room/wake_owner.py`, and "about 40 lines" no longer holds. (Design section
+    4.4.)
+14. **The wake controller.** The new wake state `sending` is committed before the request is written. An attempt is
+    one member, all of its open triggers, in three steps: decide and record in one transaction; ask, outside any
+    transaction, with a 4 second wait; record the outcome in one transaction. A clean "no" gives the charges back
+    with `rate.release(tx, bucket, action_id)` and `wake_ledger.void(action_id)`, which join section 4.2. A start
+    pass turns every `sending` row into `uncertain` before the timer runs. `wake.consider` signals a non-blocking,
+    asynchronous controller that serializes attempts per member, with a 5 second fallback timer, so a post never
+    waits on a wake. An `ack` covering the trigger's `seq` (not a `read`) ends the wake reminders; `stopped` follows
+    15 minutes after `repeated` with still no `ack` or `post`. The next look: 30 seconds after `busy` or `unknown`,
+    300 seconds after `off`, `unavailable` or no `wake_socket`, the `retry_after` of `floor`, and the start of a
+    policy window. The wake line of section 4.3 gains the record step before the request. (Design section 6.3.)
+15. **The read cursor.** `after: null` means "after my `acked_through`": the acknowledgment is the cursor, an item
+    repeats until it is acknowledged, and an explicit `after` never moves it. The `triggers` and `more` keys join the
+    `read` answer; `triggers` and `items` share one 256 KiB response budget, triggers first, and `more` says that
+    rows were left out. An `ack` covers no gap: `through` is cut to the end of the unbroken run of `fetched` rows,
+    a `staged` row stops it, and a `suppressed` or pruned row is skipped. Operator messages on the stream carry
+    their `client_msg_id`. `/api/room/history` returns `receipts` for its messages. `cli.py` derives the
+    `client_msg_id` of a `post` from the trigger ID (the first 32 hex digits of its SHA-256), and
+    `store.find_duplicate` refuses a repeated `client_msg_id` with a different `body` (`409 trigger_consumed`).
+    (Design sections 3.2, 4.2, 5 and 6.1.)
+16. **Offline members.** A member whose session is no longer listed, or whose pinned `owner_process` ended, is
+    offline. `fanout.stage` still writes its delivery row, with `offline` set, so it reads what it missed when it
+    returns. `members.active` is false for it: it gets no trigger and no wake, and its requests are refused with
+    `403 member_not_active`. (Design sections 2.2 and 6.1.)
+
+### 10.2 Differences between this page and the code
+
+The design found three differences between this page and the code at its snapshot. They change no module and no
+file owner; the tables of sections 3 to 5 stay as they are until the work that settles each one.
+
+1. **`parlor_room/held_queue.py` is not in the code.** Sections 3.1 and 4.6 (and `AGENTS.md`) name it in the
+   **sessions** module. The code has `tests/test_held_queue.py` and no such module; the queue code is reached
+   through `server.py`.
+2. **`web/ui-queue.js`, `antigravity_adapter.py` and `windows_claude_gate.py` are not in the code.** Sections 3.1,
+   3.5, 4.6 and 5.2 name them. They are planned work (the composer row of section 5.2 and steps W2 and W3 of section
+   8), not files of the snapshot. A room task names only files that exist or that the task creates.
+3. **Preact with htm is the choice.** [docs/sources/index.md](sources/index.md) recommends plain browser modules for
+   v0.2. This page, `AGENTS.md` and the issue choose Preact with htm, and the room design follows them (sections
+   1 and 5.1).
