@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 from parlor_room.audit import audit
-from parlor_room.local_socket import peer_uid
+from parlor_room.local_socket import peer_uid, unix_server
 from parlor_room.messages import MAX_JSON, MessageError, validate_message
 from .terminal_readiness import classify_terminal
 from parlor_room.transcript import TRANSCRIPT_FORMATS, matches_receipt
@@ -418,10 +418,9 @@ def main():
 
 
 def serve(gate):
-    with socketserver.UnixStreamServer(str(gate.endpoint), Handler) as server:
+    with unix_server(gate.endpoint, Handler) as server:
         server.gate = gate
         try:
-            gate.endpoint.chmod(0o660)
             server.serve_forever()
         finally:
             gate.endpoint.unlink(missing_ok=True)
