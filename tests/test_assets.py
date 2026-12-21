@@ -121,7 +121,10 @@ class ServedTypeTests(unittest.TestCase):
                 self.assertEqual(body, (assets.WEB / name).read_bytes())
 
     def test_a_path_outside_the_table_is_not_read(self):
-        for path in ("/assets.py", "/../server.py", "/core/../app.js", "/%2e%2e/server.py", "/app.js/", "//app.js"):
+        # http.server itself folds a leading "//" into "/" before the handler sees the path, so "//app.js" is
+        # the table's "/app.js"; these paths reach the lookup as written and are not keys of the table.
+        for path in ("/assets.py", "/../server.py", "/core/../app.js", "/%2e%2e/server.py", "/app.js/", "/./app.js",
+                     "/APP.JS", "/app.js%00", "/.hidden.js"):
             with self.subTest(path=path):
                 status, content_type, _ = self.get(path)
                 self.assertEqual((status, content_type), (404, "application/json; charset=utf-8"))
