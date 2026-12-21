@@ -1,10 +1,23 @@
 // The composer and the footer around it: the draft, Send and Stop, delivery notices and recovered drafts.
 import { renderContextChips } from "./session-details.js";
 import { recordSentMessage, renderApprovals, renderEvents, renderSessionStatus, sentBaseline } from "./ui-messages.js";
-import { accessRequired, active, states } from "./ui-sessions.js";
 import {
-  activityStatus, composer, element, events, message, notice, request, sendButton, stopButton, textElement,
+  activityStatus, answerUpcalls, composer, element, events, followSessions, message, notice, request, sendButton,
+  setNotice, stopButton, textElement, upcalls,
 } from "./ui-dom.js";
+
+// The selected entry and the per-session states, read from the store. ui-sessions.js owns and writes them.
+let active;
+let states;
+followSessions((entry, chats) => {
+  active = entry;
+  states = chats;
+});
+// A call into the module above this one (see ui-dom.js). The name is bound through a pattern because the function
+// has one plain declaration, in the module that owns it.
+const { accessRequired } = upcalls("accessRequired");
+// ui-messages.js is below this module and redraws the footer after a decision.
+answerUpcalls({ renderFooter });
 
 export let displayedRecovery;
 
@@ -12,12 +25,6 @@ export let displayedRecovery;
 // generation. A draft typed before that waits for the operator: one press of Send adopts it, a reload is never needed.
 export const STALE_DRAFT = "The session changed after you typed this. Check the conversation, then press Send to keep the draft.";
 export const STALE_DRAFT_KEPT = "Draft kept for the conversation shown now. Press Send again to send it.";
-
-export function setNotice(text, error = false) {
-  if (notice.textContent !== text) notice.textContent = text;
-  notice.hidden = !text;
-  notice.classList.toggle("error", error);
-}
 
 export function sendBlockReason(session, state, draft = "") {
   if (!session || !state) return "Select a session.";

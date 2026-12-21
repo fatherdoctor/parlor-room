@@ -1,8 +1,19 @@
 // The event stream of the selected session: connect, heartbeat and stall, rotation, reconnect, and page suspend.
 import { STALE_DRAFT, renderFooter } from "./ui-composer.js";
 import { clearSentMessages, reconcileSentMessages, renderEvents } from "./ui-messages.js";
-import { accessRequired, active, refreshSessionSummaries, renderSessions, states } from "./ui-sessions.js";
-import { message, request } from "./ui-dom.js";
+import { followSessions, message, request, upcalls } from "./ui-dom.js";
+
+// The selected entry and the per-session states, read from the store. ui-sessions.js owns and writes them.
+let active;
+let states;
+followSessions((entry, chats) => {
+  active = entry;
+  states = chats;
+});
+// Calls into the module above this one (see ui-dom.js). The names are bound through a pattern because each
+// function has one plain declaration, in the module that owns it.
+const { accessRequired, refreshSessionSummaries, renderSessions } =
+  upcalls("accessRequired", "refreshSessionSummaries", "renderSessions");
 
 export let source = null;
 // The server sends a heartbeat every second; this long without one marks the stream stalled, and twice this long
