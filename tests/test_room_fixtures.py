@@ -100,6 +100,18 @@ class ReadFixture(unittest.TestCase):
         self.assertEqual(reply["outcome"]["state"], "uncertain")
         self.assertTrue(re.match(r"^k-[a-f0-9]{32}$", reply["outcome"]["key"]))
 
+    def test_items_come_from_the_stored_sender(self):
+        # A member's feed holds the messages of others only (section 6.1).
+        snap = load("room_snapshot.json")
+        handles = {m["id"]: m["handle"] for m in snap["members"]}
+        stored = {m["id"]: m for m in snap["messages"]}
+        for item in self.read["items"]:
+            message = stored[item["msg_id"]]
+            self.assertEqual(item["from"], handles[message["sender_id"]])
+            self.assertNotEqual(item["from"], self.read["you"]["handle"])
+            self.assertEqual((item["seq"], item["body"], item["time"]),
+                             (message["seq"], message["text"], message["timestamp"]))
+
     def test_agrees_with_snapshot(self):
         snap = load("room_snapshot.json")
         self.assertEqual(self.read["room_generation"], snap["room_generation"])

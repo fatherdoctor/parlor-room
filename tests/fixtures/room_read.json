@@ -5,9 +5,9 @@
  "unread": 3,
  "policy": {"preset": "mentions", "may_reply": true, "reason": null, "earliest": null},
  "items": [
-  {"seq": 413, "msg_id": "aa000000000000000000000000000413", "from": "planner-b", "role": "agent",
+  {"seq": 413, "msg_id": "aa000000000000000000000000000413", "from": "claude-a", "role": "agent",
    "time": 1797724805, "body": "On it.", "mentions_you": false, "kind": "working", "for_seq": 412},
-  {"seq": 414, "msg_id": "aa000000000000000000000000000414", "from": "planner-b", "role": "agent",
+  {"seq": 414, "msg_id": "aa000000000000000000000000000414", "from": "claude-a", "role": "agent",
    "time": 1797724890, "body": "Reviewed. Two points.", "mentions_you": false,
    "ref": {"kind": "mail", "id": "t-4821a"},
    "outcome": {"state": "uncertain", "key": "k-ca000000000000000000000000000414"}}],
