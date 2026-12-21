@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from parlor_room import sessions
+from parlor_room import server, sessions
 from parlor_room.access import Access
 from parlor_room.server import Server
 from parlor_room.sessions import Session, Settings

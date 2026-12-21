@@ -704,9 +704,8 @@ class SessionsModuleTests(unittest.TestCase):
 
     def test_server_defines_none_of_them(self):
         from parlor_room import server
-        for name in ("Session", "codex_session", "transcript_session", "ADAPTERS", "PRIVATE_NETS"):
+        for name in ("Session", "Settings", "codex_session", "transcript_session", "ADAPTERS", "PRIVATE_NETS"):
             self.assertFalse(hasattr(server, name), name)
-        self.assertIs(server.Settings.__module__, "parlor_room.sessions")
 
     def test_a_session_reads_its_provider_from_the_sessions_table(self):
         from parlor_room import sessions

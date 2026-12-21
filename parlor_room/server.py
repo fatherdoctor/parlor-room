@@ -16,14 +16,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import assets
+from . import assets, sessions
 from .access import COOKIE, SESSION_SECONDS, Access
 from .audit import audit
 from .config_store import ConfigError, read_config, validated
 from .first_setup import add_arguments as add_setup_arguments, run_check, run_setup
 from .messages import MAX_JSON, MessageError
 from .registry import link, unlink
-from .sessions import Settings
 
 
 # The page files come from the table assets.py scans once at start; WEB stays here so a test can point it elsewhere.
@@ -321,12 +320,12 @@ def main(argv=None):
         return
     if args.command in ("setup", "check"):
         try:
-            (run_setup if args.command == "setup" else run_check)(args, Settings)
+            (run_setup if args.command == "setup" else run_check)(args, sessions.Settings)
         except (OSError, ConfigError) as exc:
             parser.exit(1, f"parlor-room: {exc}\n")
         return
     try:
-        settings = validated(read_config(args.config), Settings)
+        settings = validated(read_config(args.config), sessions.Settings)
     except ConfigError as exc:
         parser.exit(1, f"parlor-room: Refused: {exc}. Run: parlor-room check {args.config}\n")
     if args.command != "serve":
