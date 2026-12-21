@@ -86,8 +86,12 @@ def main():
     HTTPServer((config["binds"][0], config["port"]), Handler).serve_forever()
 ''')
         self.write("parlor_room/__init__.py", "")
-        self.write("parlor_room/server.py", 'ASSETS = {"/": ("index.html", "text/html"), '
-                   '"/fixture.png": ("fixture.png", "image/png")}\n')
+        self.write("parlor_room/assets.py", '''from pathlib import Path
+def scan(folder):
+    # The release check passes the snapshot's web folder, not the installed one.
+    assert "site-packages" not in str(folder) and (Path(folder) / "app.js").is_file()
+    return {"/": ("index.html", "text/html"), "/fixture.png": ("fixture.png", "image/png")}
+''')
         self.write("example.config.json", json.dumps({"marker": "example was used"}))
         self.write("tests/test_snapshot.py", '''import unittest
 from pathlib import Path
@@ -198,12 +202,25 @@ class SnapshotTest(unittest.TestCase):
         self.assert_failure("fixture_server.py", text, "Asset /fixture.png returned HTTP 404")
 
     def test_package_data_covers_every_static_asset(self):
-        from parlor_room.server import ASSETS
+        from parlor_room.assets import TABLE, TYPES
         config = tomllib.loads((SCRIPT.parents[1] / "pyproject.toml").read_text())
         patterns = config["tool"]["setuptools"]["package-data"]["parlor_room"]
-        for name, _ in ASSETS.values():
+
+        def packaged(name):
+            # A setuptools glob does not let "*" cross a "/", unlike fnmatch on the whole path.
+            parts = ("web/" + name).split("/")
+            return any(len(parts) == len(pattern.split("/")) and
+                       all(fnmatch.fnmatchcase(part, glob) for part, glob in zip(parts, pattern.split("/")))
+                       for pattern in patterns)
+
+        for name, _ in TABLE.values():
             with self.subTest(asset=name):
-                self.assertTrue(any(fnmatch.fnmatch("web/" + name, pattern) for pattern in patterns))
+                self.assertTrue(packaged(name))
+        # A later file one folder down, such as web/core/ or web/vendor/, ships without another edit here.
+        for folder in ("core", "vendor"):
+            for extension in TYPES:
+                with self.subTest(asset=f"{folder}/fixture{extension}"):
+                    self.assertTrue(packaged(f"{folder}/fixture{extension}"))
 
     def assert_refused(self, result, message):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)

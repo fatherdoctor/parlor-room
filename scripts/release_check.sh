@@ -93,7 +93,7 @@ cp -- "$terms" "$source_dir/guard/terms.txt"
 )
 # Run outside the source tree so the page check uses the installed distribution.
 cd -- "$work"
-"$python" - "$source_dir/example.config.json" <<'PY'
+"$python" - "$source_dir/example.config.json" "$source_dir/parlor_room/web" <<'PY'
 import http.client
 import json
 import socket
@@ -101,7 +101,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from parlor_room.server import ASSETS
+from parlor_room.assets import scan
 
 config = json.loads(Path(sys.argv[1]).read_text())
 with socket.socket() as reservation:
@@ -134,7 +134,9 @@ try:
             time.sleep(0.05)
         finally:
             connection.close()
-    for route in ASSETS:
+    # The installed table is scanned from the installed web folder, so a file left out of the wheel would just be
+    # missing from it. Ask for every route the snapshot's own web folder holds instead.
+    for route in scan(Path(sys.argv[2])):
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
         try:
             connection.request("GET", route)
