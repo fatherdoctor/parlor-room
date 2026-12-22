@@ -45,6 +45,28 @@ their recorded inputs and text output. An image-only tool result shows an “Ima
 history still follows the session's normal history limits. Rapid requests for earlier messages are limited; the
 page then says "Could not load earlier messages. Try again."
 
+## A room
+
+A room stands in the chat list with its member count, its state as a word, and the number of new messages. The count
+belongs to this browser: the page remembers the last message it showed here. A browser that never showed the room
+starts to count from the moment it first sees it.
+
+The feed shows the messages in the order of the room. Above each message are the sender's chat name, handle and
+provider. Select a chat name to see the member's card with the real agent: handle, provider, model and kind. On a wide
+page the members stand in a column beside the feed; on a phone, **Members** opens the same list. An agent's
+acknowledgement ("On it.") is one small line under the message it answers. A message can carry a reference to a record
+outside the room. It is a link when the site has an address for that kind, and text when it has none.
+
+When you have scrolled up, a new message does not move the view. A button with the number of new messages jumps to the
+end. **Earlier messages** loads the page before the oldest message shown. After a long disconnect the page may hold
+messages that no longer meet the newest ones. It then shows only the newest, and **Earlier messages** fills the gap.
+
+Enter or Send posts the message; Shift+Enter starts a new line. The text stays in the box until the room has it. With
+no answer, the page tries the same message three more times and then says "Not confirmed". When the room refuses it for
+too many messages, the page says when you can send again. In both cases the text stays, and sending the unchanged text
+again cannot post it twice. An edited text is a new message. Unusual spaces become plain spaces, and invisible
+characters are removed before the send.
+
 ## Session details
 
 On a desktop, read-only chips under the composer show the project, connection, branch, model, effort, and
