@@ -30,7 +30,7 @@ function ActivityRow({ items, folded, seconds, open }) {
         <span class="activity-caret" aria-hidden="true"></span>
         ${rowTime(items[0])}
         <span class="row-meta activity-done">${parts.join(" · ")}</span>
-        ${seconds > 0 && html`<span class="row-meta activity-time">· ${elapsedLabel(seconds)}</span>`}
+        ${seconds > 0 && html`<span class="row-meta activity-time">· ${seconds < 600 ? elapsedLabel(seconds) : elapsedLabel(seconds).replace(/ \d+s$/, "")}</span>`}
         <span class="row-meta activity-now"><b>Working</b> · ${now.join(" · ")}</span>
         <span class="row-meta activity-clock"></span>
       </summary>

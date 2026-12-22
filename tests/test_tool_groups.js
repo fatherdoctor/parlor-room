@@ -99,7 +99,7 @@ assert.equal(sentRows[0].children[1].children[1].dataset.activityId, "result");
 assert.match(textOf(sentRows[0].children[1].children[1]), /Result with \*\*literal\*\* markup\.\nFinal line\./);
 assert.equal(sentRows[2].children[1].children[0].dataset.activityId, "unrelated");
 assert.equal(sandbox.eventRows([sent, message, result]).length, 2, "a result that stands above leaves no empty line");
-assert.equal(lineOf(sandbox.eventRows([sent, result, { ...result, id: "duplicate" }])[0]), "1 failed · ran 1 tool · sent 1 message");
+assert.equal(lineOf(sandbox.eventRows([sent, result, { ...result, id: "duplicate" }])[0]), "1 failed · ran 1 tool · sent 1");
 assert.equal(sandbox.hasPeerResultChanges([sent, message], [result]), true);
 assert.equal(sandbox.hasPeerResultChanges([sent, result], [{ ...result, id: "duplicate" }]), true);
 assert.equal(sandbox.hasPeerResultChanges([sent, message], [unrelated]), false);
@@ -113,7 +113,7 @@ const note = { id: "note", kind: "notice", role: "system", text: "[Request inter
 const from = direction => ({ id: direction, kind: "peer", role: "system", text: "Text", direction, timestamp: at + 8 });
 const busy = [step("a", "Bash", at + 2), step("b", "Read", at + 3), from("received"), from("sent"), { ...from("received"), id: "more" }, note];
 assert.equal(lineOf(sandbox.eventRows([ask, ...busy, reply("r", at + 40)])[1]),
-  "Ran 2 tools · sent 1 message · got 2 messages · 1 note · 40s");
+  "Ran 2 tools · sent 1 · got 2 · 1 note · 40s");
 assert.equal(lineOf(sandbox.eventRows([ask, ...busy, reply("r", at + 40, { duration_seconds: 41.4 })])[1]).split(" · ").at(-1), "41s", "the time of the turn");
 assert.equal(lineOf(sandbox.eventRows([ask, note])[1]), "[Request interrupted by user]", "a notice alone says what it is");
 const longAgo = reply("old", at - 9000, { duration_seconds: 5 });
