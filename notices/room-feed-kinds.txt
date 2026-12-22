@@ -1,0 +1,13 @@
+Sources of the room kinds, the chat list headings and the direct room:
+parlor_room/web/room-feed/row.js, direct.js, direct.css and index.js
+
+No code of another project is in this part. One source was used for its behavior, as its page in this repository
+describes it (docs/sources/projects/thelounge.md, "Room badge"). No line of it was copied or adapted.
+
+- The Lounge (MIT), commit 70db8bcb6faf, client/components/Channel.vue, lines 3 to 16: one row of the list shows what
+  the entry is, its state and its unread count together.
+
+The two headings, the words of a room's kind and the direct room follow Parlor Room's own design
+(docs/designs/card-171.md, section 9.3).
+
+A later change that takes code from the source adds its copyright lines and its license here.
