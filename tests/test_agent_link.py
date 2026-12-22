@@ -29,6 +29,8 @@ class LinkCase(unittest.TestCase):
         self.home = Path(self.room.temp.name) / "home"
         self.home.mkdir(mode=0o700)
         self.enterContext(patch.dict(os.environ, {"HOME": str(self.home)}))
+        # A person can run the tests from an agent of a running copy. Its member file is not the one of this test.
+        os.environ.pop("PARLOR_ROOM_MEMBER", None)
         self.own = self.home / ".config" / "parlor-room"
 
     def link(self, name="rivet", *more, first=True, handle=True, pinned=True):
