@@ -168,6 +168,13 @@ def queued_messages(rows):
     return texts
 
 
+def folded(text):
+    """A text of several lines as one row can show it whole: its words in their order, with one space between
+    them. Two texts with the same words in the same order fold to the same row, so the caller counts the rows
+    from before its own paste."""
+    return " ".join(text.split())
+
+
 def _line(value):
     return isinstance(value, str) and value.replace("\u00a0", " ").isprintable() and "\ufffd" not in value
 

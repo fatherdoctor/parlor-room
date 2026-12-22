@@ -3,7 +3,8 @@
 import unittest
 
 from parlor_room.messages import (
-    COMMAND_PREFIXES, MAX_MESSAGE, MAX_TEXT, MessageError, approval_field, display_text, validate_message,
+    COMMAND_PREFIXES, MAX_MESSAGE, MAX_TEXT, MessageError, approval_field, display_text, line_form, needs_paste,
+    typed_text, validate_message,
 )
 
 FAMILY = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
@@ -97,6 +98,36 @@ class ValidateMessageTests(unittest.TestCase):
     def test_newline_needs_multiline(self):
         validate_message("one\ntwo", multiline=True)
         self.assert_refused("one\ntwo", multiline=False)
+
+    def test_several_lines_take_a_line_feed_and_a_tab_and_no_other_control(self):
+        # A command sign counts only at the start of the whole text, as in the programs themselves.
+        for message in ("one\n\ntwo", "one  \ntwo", "one\ttwo", "one\n/two", "one\n!two", "one\n#two",
+                        "\n".join(f"line {number}" for number in range(40))):
+            with self.subTest(message=ascii(message[:20])):
+                validate_message(message, multiline=True)
+        end_mark = "[201~"
+        for message in ("one\rtwo", f"one\n\x1b{end_mark}two", f"one\n\u009b{end_mark[1:]}two", "one\n\x07two",
+                        "one\x0btwo", "one\u2028two", "\n/one\ntwo", "\n!one"):
+            self.assert_refused(message, multiline=True)
+
+    def test_the_typed_text_has_one_line_feed_for_cr_lf_and_none_around_it(self):
+        for message, typed in (("one\r\ntwo", "one\ntwo"), ("\none\n\ntwo\r\n\n", "one\n\ntwo"), ("one", "one"),
+                               ("one  \ntwo ", "one  \ntwo "), ("one\rtwo", "one\rtwo"), (None, None), (7, 7)):
+            with self.subTest(message=ascii(message)):
+                self.assertEqual(typed_text(message), typed)
+        self.assertEqual([needs_paste(text) for text in ("one", "one\ntwo", "one\ttwo", "one two")],
+                         [False, True, True, False])
+
+    def test_the_lines_of_a_recorded_paste(self):
+        sent = "one  \n\n\ttwo three\nfour"
+        for recorded in (sent, "one\n\n    two three\nfour", "one\r\r two three\rfour",
+                         "one\r\n\r\n two three\r\nfour\n"):
+            with self.subTest(recorded=ascii(recorded)):
+                self.assertEqual(line_form(recorded), line_form(sent))
+        for other in ("one\n two three\nfour", "one\n\n two three", "one\n\n two\nthree\nfour", "one\n\n twothree\nfour",
+                      "four\n\n two three\none"):
+            with self.subTest(other=ascii(other)):
+                self.assertNotEqual(line_form(other), line_form(sent))
 
 
 if __name__ == "__main__":

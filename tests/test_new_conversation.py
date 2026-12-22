@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from parlor_room.messages import MessageError
 from parlor_room.room import wake_owner
 from parlor_room.terminal_gate import AgentEnded, DeliveryUnconfirmed
 from parlor_room.transcript import NEW, TranscriptAdapter, process_start
@@ -109,6 +110,21 @@ class FirstMessageTests(NewConversationCase):
         self.assertEqual(list(shown["sent_as"].values()), ["first"])
         self.assertTrue(shown["events"][0]["id"].startswith(next(iter(shown["sent_as"]))))
         self.assertNotIn("taken_back", shown)
+
+    def test_a_first_message_of_several_lines_is_one_entry_or_stays_with_the_page(self):
+        text = "Hello, Rivet  \n\nAnd a line for Moss"
+        empty = self.adapter.snapshot()
+        self.assertEqual(self.adapter.send(text, empty["generation"], message_id="first"), "confirmed")
+        self.assertEqual((self.terminal.entered, self.texts()), ([text], [text]))
+        shown = self.adapter.snapshot()
+        self.assertEqual(list(shown["sent_as"].values()), ["first"])
+        self.assertEqual(len(shown["events"]), 1)
+        # The program has no bracketed paste now: nothing is typed, and the page gets a sentence for the person.
+        self.terminal.paste_flag = "0"
+        with self.assertRaises(MessageError):
+            self.adapter.send("Hello, Kite\nAnd a second line", shown["generation"], message_id="second")
+        self.assertEqual((self.terminal.entered, self.texts()), ([text], [text]))
+        self.assertNotIn("second", self.adapter.snapshot()["sent_as"].values())
 
     def test_the_file_that_the_first_message_makes(self):
         text = "Hello, Moss"

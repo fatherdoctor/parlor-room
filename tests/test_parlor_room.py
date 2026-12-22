@@ -1335,18 +1335,25 @@ class WebTests(unittest.TestCase):
         self.assertEqual(record["action"], "enroll")
         self.assertEqual(record["result"], "accepted")
 
-    def test_terminal_provider_rejects_multiline_with_clear_error(self):
+    def test_terminal_provider_takes_several_lines_and_refuses_other_controls(self):
+        # Before #307 a line break was refused here with "accepts one line". Now the text rule takes a line feed
+        # (CR LF as one) and a tab, and keeps refusing every other control with a sentence (422). The session of
+        # this test has no gate, so a text that passes the rule ends as "not current" (409).
+        self.assertIs(self.settings.sessions["demo"].description()["multiline"], True)
         self.settings.sessions["demo"].send_enabled = True
         key = self.access.rotate()
         cookie = self.check(200, "POST", "/api/enroll", data={"key": key}).split(";", 1)[0]
-        connection, response = self.request("POST", "/api/send", cookie=cookie,
-                                            data={"session": "demo", "generation": "0" * 32,
-                                                  "text": "Line one\nLine two"})
-        try:
-            self.assertEqual(response.status, 422)
-            self.assertIn("accepts one line", json.load(response)["error"])
-        finally:
-            connection.close()
+        end_mark = "[201~"
+        for text, status in (("Line one\nLine two", 409), ("Line one\r\nLine two", 409), ("One\ttwo", 409),
+                             ("Line one\rLine two", 422), (f"Line one\n\x1b{end_mark}Line two", 422)):
+            with self.subTest(text=ascii(text)):
+                connection, response = self.request("POST", "/api/send", cookie=cookie,
+                                                    data={"session": "demo", "generation": "0" * 32, "text": text})
+                try:
+                    self.assertEqual(response.status, status)
+                    self.assertTrue(json.load(response)["error"])
+                finally:
+                    connection.close()
 
     def test_event_stream_delivers_snapshot_and_ends_on_reset(self):
         cookie = self.check(200, "POST", "/api/enroll", data={"key": self.access.rotate()}).split(";", 1)[0]

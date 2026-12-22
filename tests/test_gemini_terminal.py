@@ -16,7 +16,7 @@ from unittest.mock import patch
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler
 from parlor_room.terminal_gate import FIELDS, DeliveryUnconfirmed
 from parlor_room.terminal_readiness import queued_messages
-from parlor_room.transcript import TranscriptAdapter, process_start
+from parlor_room.transcript import TranscriptAdapter, process_start, user_text
 from parlor_room import sessions
 
 
@@ -64,6 +64,10 @@ class FakeGeminiTerminal:
         self.waiting = None       # a list: a pasted message waits in it, as Antigravity CLI 1.5.30 shows it
         self.before_paste = None  # runs between the last look and the paste
         self.step = 0
+        # What tmux says for `#{bracket_paste_flag}`: "1", "0", or "" from a tmux that does not know the format.
+        self.paste_flag = "1"
+        self.recorded = lambda text: text  # what the program writes into its record for a typed text
+        self.queue_row = lambda text: " ".join(text.split()) if "\n" in text else text  # one row for a message
 
     def record(self, text, step=None):
         if step is None:
@@ -137,6 +141,8 @@ class FakeGeminiTerminal:
                 raise OSError("can't find pane")
             if args[-1] == "#{pane_current_command}":
                 return (self.program + "\n").encode()
+            if args[-1] == "#{bracket_paste_flag}":
+                return (self.paste_flag + "\n").encode()
             return (self.marker() + "\n").encode()
         if command == "capture-pane":
             if "-t" in args and args[args.index("-t") + 1] != self.pane_id:
@@ -160,16 +166,24 @@ class FakeGeminiTerminal:
             if (self.stale or ":#{pane_current_command}," not in args[3]
                     or f":{self.program}}}," not in args[3]):
                 return b"stale\n"
+            # The condition of a text with a line break also compares the flag with 1, as the real tmux does.
+            asks = ":#{bracket_paste_flag}:" in args[3] and f":1:{self.program}}}," in args[3]
+            if pastes and (b"\n" in self.buffer or b"\t" in self.buffer):
+                if not asks:
+                    raise AssertionError("a line break with no check of bracketed paste")
+                if self.paste_flag != "1":
+                    return b"stale\n"
             if pastes:
                 self.typed = self.buffer.decode()
                 self.pasted.append(self.typed)
                 return b"pasted\n"
             if self.waiting is not None:
                 limit = self.width - len("▸  (alt+m to send immediately)")
-                self.waiting.append(self.typed if len(self.typed) <= limit else self.typed[:limit - 3] + "...")
+                shown = self.queue_row(self.typed)
+                self.waiting.append(shown if len(shown) <= limit else shown[:limit - 3] + "...")
                 self.typed = ""
                 return b"sent\n"
-            self.record(self.typed)
+            self.record(self.recorded(self.typed))
             self.typed = ""
             self.status_line = ("esc to cancel · auto · Gemini 4 Neon · high"
                                 if self.status_line == "auto · Gemini 4 Neon · high" else
@@ -288,6 +302,101 @@ class GeminiGateTests(unittest.TestCase):
                 with self.assertRaises(DeliveryUnconfirmed):
                     self.send(text)
                 self.assertFalse(self.gate.queued)
+
+    # A text of several lines
+
+    SEVERAL = (
+        ("two lines", "one\ntwo"),
+        ("forty lines", "\n".join(f"line {number}" for number in range(40))),
+        ("a blank line in the middle", "one\n\ntwo"),
+        ("spaces at the end of a line", "one  \ntwo \nthree"),
+        ("a tab", "one\ttwo"),
+        ("command signs on later lines", "one\n/two\n!three\n#four"),
+    )
+
+    def fresh(self):
+        self.terminal = FakeGeminiTerminal(os.getpid(), self.tag, self.transcript)
+        self.gate = self.make_gate()
+        self.transcript.write_text("")
+
+    def test_a_text_of_several_lines_is_one_paste_and_one_record(self):
+        for name, text in (*self.SEVERAL, ("CR LF from the page", "one\r\ntwo\r\n")):
+            with self.subTest(name):
+                self.fresh()
+                typed = text.replace("\r\n", "\n").strip("\n")
+                self.assertTrue(self.send(text))
+                self.assertEqual(self.terminal.pasted, [typed])
+                self.assertEqual([user_text(row, "gemini") for row in self.rows()], [typed])
+
+    def test_a_line_break_is_typed_only_into_a_bracketed_paste(self):
+        def turned_off():
+            self.terminal.paste_flag = "0"
+
+        for name, flag, before_paste, word in (
+                ("a program that did not ask for it", "0", None, "no"),
+                ("a tmux that cannot say", "", None, "tmux"),
+                ("turned off after the first look", "1", turned_off, "no")):
+            for label, text in self.SEVERAL:
+                with self.subTest(name, text=label):
+                    self.fresh()
+                    self.terminal.paste_flag, self.terminal.before_paste = flag, before_paste
+                    self.assertFalse(self.send(text))
+                    self.assertEqual((self.terminal.pasted, self.rows()), ([], []))
+                    self.assertEqual(self.gate.status().get("lines"), word)
+            with self.subTest(name, text="one line, as before"):
+                self.fresh()
+                self.terminal.paste_flag = flag if before_paste is None else "0"
+                self.assertTrue(self.send("one line"))
+                self.assertEqual(self.terminal.pasted, ["one line"])
+        end_mark = "[201~"
+        self.fresh()
+        for text in (f"one\n\x1b{end_mark}two", f"one\n\u009b{end_mark[1:]}two", "one\rtwo"):
+            with self.subTest(text=ascii(text)):
+                self.assertFalse(self.send(text))
+        self.assertEqual((self.terminal.pasted, self.rows()), ([], []))
+
+    def test_the_receipt_of_several_lines_is_the_record_of_that_text(self):
+        text = "one  \n\n\ttwo three\nfour"
+        for name, recorded, matches in (
+                ("as it was typed", lambda typed: typed, True),
+                ("the ends of the lines cut", lambda typed: "\n".join(line.rstrip(" ") for line in typed.split("\n")), True),
+                ("a tab as spaces", lambda typed: typed.replace("\t", "    "), True),
+                ("a line is missing", lambda typed: typed.replace("\nfour", ""), False),
+                ("only the first line", lambda typed: typed.split("\n")[0], False)):
+            with self.subTest(name):
+                self.fresh()
+                self.terminal.recorded = recorded
+                self.gate.send_seconds = 0.5
+                if matches:
+                    self.assertTrue(self.send(text))
+                else:
+                    with self.assertRaises(DeliveryUnconfirmed):
+                        self.send(text)
+                self.assertEqual(self.terminal.pasted, [text])
+
+    def test_several_lines_in_the_queue_count_only_on_a_row_that_holds_all_of_them(self):
+        text = "Say the word blue.  \n\nThen say green."
+        row = "Say the word blue. Then say green."
+        for name, waiting, width, queue_row, sure in (
+                ("the whole text on one row", lambda: [], 100, None, True),
+                ("an equal row from before, and the new one", lambda: [row], 100, None, True),
+                ("a row that is cut", lambda: [], 4, None, False),
+                ("a row with only the first line", lambda: [], 100, lambda typed: typed.split("\n")[0], False),
+                ("an equal row from before, and no new one", lambda: Stubborn([row]), 100, None, False)):
+            with self.subTest(name):
+                self.fresh()
+                self.terminal.waiting, self.terminal.width = waiting(), width
+                if queue_row is not None:
+                    self.terminal.queue_row = queue_row
+                if sure:
+                    self.assertTrue(self.send(text))
+                else:
+                    with patch("parlor_room.terminal_gate.time.sleep"), \
+                            patch("parlor_room.terminal_gate.time.monotonic",
+                                  side_effect=(at / 10 for at in range(10_000))), \
+                            self.assertRaises(DeliveryUnconfirmed):
+                        self.send(text)
+                self.assertEqual((self.gate.queued, self.terminal.pasted, self.rows()), (sure, [text], []))
 
     def test_only_the_box_of_the_queue_is_read(self):
         rule = "─" * 40

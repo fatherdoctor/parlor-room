@@ -146,7 +146,8 @@ test("the page's own session box keeps the phone layout while idle, busy and aft
     assert.equal((await input.boundingBox()).y, row, "the text does not move when a turn starts");
     await input.fill("A message");
     assert.deepEqual(await checkLayout(page, form, "busy with a draft"), ["Send"]);
-    await input.press("Enter");
+    // Enter makes a line on a phone (#307). Ctrl+Enter sends on every device.
+    await input.press("Control+Enter");
     await page.locator('.message.user .receipt[data-word="Sent"]').waitFor({ state: "attached" });
     assert.deepEqual(await checkLayout(page, form, "after the press"), ["Stop"]);
     assert.equal(await input.inputValue(), "");
@@ -226,9 +227,10 @@ for (const width of [360, 1280]) {
       await page.waitForTimeout(second);
       await page.mouse.up();
       await asked(1, "a press in the first second does nothing, also when it is held");
-      await page.locator("#message").press("Enter");
-      await asked(1, "Enter in the empty box stops nothing");
-      assert.equal(await notice.isVisible(), true, "Enter in the empty box says why");
+      // The key that sends: on a phone Enter makes a line (#307).
+      await page.locator("#message").press(width < 700 ? "Control+Enter" : "Enter");
+      await asked(1, "the sending key in the empty box stops nothing");
+      assert.equal(await notice.isVisible(), true, "the sending key in the empty box says why");
       await emit({});
       await emit(working("two"));
       await press();
@@ -297,6 +299,118 @@ test("ComposerBox passes on what the person does, and a blocked Send still answe
     await send.tap({ force: true });
     assert.deepEqual(await calls(), [["submit", "Hello"]]);
     assert.equal(await field.evaluate(node => node === document.activeElement), true, "a press on Send keeps the focus");
+  });
+});
+
+// The main pointer is what the test says: `window.setFinger(true)` is a phone, `false` a mouse. The page asks with the
+// media query `(pointer: coarse)`, and a change reaches those that listen, as when a tablet gets a mouse.
+async function choosePointer(page) {
+  await page.evaluate(() => {
+    const real = window.matchMedia.bind(window);
+    const lists = new Set();
+    let finger = false;
+    window.matchMedia = query => {
+      if (query !== "(pointer: coarse)") return real(query);
+      const list = new EventTarget();
+      Object.defineProperties(list, { matches: { get: () => finger }, media: { value: query } });
+      lists.add(list);
+      return list;
+    };
+    window.setFinger = value => {
+      finger = value;
+      for (const list of lists) list.dispatchEvent(new Event("change"));
+    };
+  });
+}
+
+test("Enter makes a line under a finger and sends with a mouse; Ctrl+Enter and Cmd+Enter send everywhere", async () => {
+  await withPage([], async page => {
+    await choosePointer(page);
+    const field = page.locator("#box-host textarea");
+    const calls = () => page.evaluate(() => window.calls.splice(0).filter(([name]) => name !== "input"));
+    const setFinger = value => page.evaluate(finger => window.setFinger(finger), value);
+    const hint = () => field.getAttribute("enterkeyhint");
+    const sent = [["submit", "Hello"]];
+
+    for (const finger of [true, false]) {
+      await setFinger(finger);
+      for (const kind of ["session", "room"]) {
+        for (const [key, sends] of [["Enter", !finger], ["Shift+Enter", false], ["Control+Enter", true], ["Meta+Enter", true]]) {
+          const name = `${finger ? "a finger" : "a mouse"}, ${kind}, ${key}`;
+          await mount(page, { kind, viewId: name, draft: "Hello" });
+          assert.equal(await hint(), finger ? "enter" : "send", name);
+          await field.evaluate(node => { node.focus(); node.setSelectionRange(node.value.length, node.value.length); });
+          await field.press(key);
+          assert.deepEqual(await calls(), sends ? sent : [], name);
+          assert.equal(await field.inputValue(), sends ? "Hello" : "Hello\n", name);
+        }
+      }
+    }
+
+    // The pointer is asked at the press, not at the start: the same box, and a mouse that came since.
+    await setFinger(true);
+    await mount(page, { kind: "session", draft: "Hello" });
+    await setFinger(false);
+    await field.press("Enter");
+    assert.deepEqual(await calls(), sent);
+    await page.waitForFunction(() => document.querySelector("#box-host textarea").getAttribute("enterkeyhint") === "send");
+
+    // A view that takes one line: no key makes a line, so Enter sends under a finger too.
+    await setFinger(true);
+    await mount(page, { kind: "session", draft: "Hello", controls: { multiline: false } });
+    assert.equal(await hint(), "send");
+    await field.press("Enter");
+    assert.deepEqual(await calls(), sent);
+    await field.press("Shift+Enter");
+    assert.deepEqual(await calls(), [["refused"]]);
+
+    for (const finger of [true, false]) {
+      await setFinger(finger);
+      // An input method in the middle of a word: its Enter takes the word, and the box does nothing.
+      await mount(page, { kind: "room", viewId: `word ${finger}`, draft: "Hello" });
+      for (const extra of [{ isComposing: true }, { keyCode: 229 }, { isComposing: true, ctrlKey: true }]) {
+        const stopped = await field.evaluate((node, init) => {
+          const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init });
+          node.dispatchEvent(event);
+          return event.defaultPrevented;
+        }, extra);
+        assert.deepEqual([stopped, await calls()], [false, []], JSON.stringify(extra));
+      }
+      // An open mention list takes Enter on the way down and marks it (room-feed/mention-picker.js): the box
+      // neither sends nor makes a line.
+      await page.evaluate(() => document.querySelector("#box-host form").addEventListener("keydown", event => {
+        if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey) event.preventDefault();
+      }, true));
+      await field.press("Enter");
+      assert.deepEqual([await calls(), await field.inputValue()], [[], "Hello"], `an open list, finger ${finger}`);
+    }
+  });
+});
+
+test("a text of several lines that the server refuses comes back into the box, with the server's sentence", async () => {
+  await withPage([session], async (page, sends) => {
+    await page.waitForFunction(() => window.testStream);
+    await page.evaluate(data => window.testEmit(data), ready);
+    const input = page.locator("#message");
+    const sentence = "An invented sentence of the server.";
+    const refuse = async (index, text) => {
+      await input.fill(text);
+      await input.press("Control+Enter");
+      for (let round = 0; sends.length <= index && round < 500; round += 1) await page.waitForTimeout(10);
+      assert.equal(sends[index].request().postDataJSON().text, text);
+      await sends[index].fulfill({ status: 422, json: { error: sentence } });
+    };
+
+    await refuse(0, "One\n\nTwo");
+    await page.waitForFunction(text => document.querySelector("#message").value === text, "One\n\nTwo");
+    assert.equal(await page.locator("#notice").textContent(), sentence);
+    assert.equal(await page.locator(".message.user").count(), 0, "no row for a text that is back in the box");
+
+    // One line that the server refuses stays a row that was not sent, as before.
+    await refuse(1, "One line");
+    await page.getByText("Not sent.", { exact: false }).first().waitFor();
+    assert.equal(await input.inputValue(), "");
+    assert.equal(await page.locator(".message.user").count(), 1);
   });
 });
 

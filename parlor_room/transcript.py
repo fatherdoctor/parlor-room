@@ -16,7 +16,7 @@ from uuid import UUID
 
 from .local_socket import peer_uid
 from .snapshot import SHORTENED, Snapshot, session_context, shown_answer, transcript_detail
-from .messages import MessageError, display_text, validate_message
+from .messages import MessageError, display_text, line_form, needs_paste, typed_text, validate_message
 
 
 MAX_TAIL = 256 * 1024
@@ -45,6 +45,12 @@ RECEIPT_CLOCK_MARGIN = 2
 # the watch: a later send, or the terminal, is the place to check after that.
 LATE_RECEIPT_SECONDS = 120
 ENDED = "The agent has ended."
+# Why a gate typed nothing of a text with a line break or a tab, by its word (`Gate.lines_word`).
+LINES_REFUSED = {
+    "no": "The agent's program takes no pasted line break now. Send one line, or type the text in the terminal.",
+    "tmux": ("This tmux cannot say whether the agent takes a pasted line break; tmux 3.7 can. "
+             "Send one line, or type the text in the terminal."),
+}
 # In the place of a transcript's device and inode: the conversation has no file yet. Claude Code makes the file with
 # the first message, and after `/clear` the same process starts another one.
 NEW = "new"
@@ -496,8 +502,18 @@ def recorded_time(value):
 
 
 def same_text(found, message, provider):
-    """A row of Claude Code is read without the marks of a paste, so a message that holds such marks itself is too."""
-    return found is not None and (found == message or (provider == "claude" and found == claude_typed(message)))
+    """A row of Claude Code is read without the marks of a paste, so a message that holds such marks itself is too.
+
+    A text of one line is the recorded text, character for character. A text with a line break or a tab went in as
+    a paste, and a program can record a paste with other blanks: the end of a line cut, a tab as spaces, CR for a
+    line feed. For such a message the lines count (`line_form`), in their order and with the blank ones between
+    them, so another text is never taken for it."""
+    if found is None:
+        return False
+    sent = (message, claude_typed(message)) if provider == "claude" else (message,)
+    if found in sent:
+        return True
+    return needs_paste(message) and line_form(found) in map(line_form, sent)
 
 
 def matches_receipt(row, provider, message, sent_at):
@@ -568,7 +584,13 @@ class SentMessage:
     def is_part_of(self, content, provider):
         """True when the message is the text, or whole lines of it."""
         texts = {self.message, claude_typed(self.message)} if provider == "claude" else {self.message}
-        return isinstance(content, str) and any(f"\n{text}\n" in f"\n{content}\n" for text in texts)
+        if not isinstance(content, str):
+            return False
+        if any(f"\n{text}\n" in f"\n{content}\n" for text in texts):
+            return True
+        # As in `same_text`: the lines of a pasted text count.
+        return needs_paste(self.message) and any(
+            f"\n{line_form(text)}\n" in f"\n{line_form(content)}\n" for text in texts)
 
     def replaced_by(self, younger, provider):
         """True when the person sent the text again after it was taken back. The new rows are about the younger message."""
@@ -713,7 +735,8 @@ class GateUnreachable(OSError, RuntimeError):
 
 
 class TranscriptAdapter:
-    multiline = False
+    # The gate types a text of several lines as one bracketed paste, or nothing of it (`Gate.paste`).
+    multiline = True
     queued_input = False
     supports_approvals = False
 
@@ -1184,7 +1207,18 @@ class TranscriptAdapter:
         if now - self.receipt.idle_since >= RECEIPT_MARGIN:
             self.finish_receipt("unconfirmed", late=True)
 
+    def lines_refused(self):
+        """The sentence for a text with a line break that the gate did not type, or None when the gate names no
+        such reason. The gate remembers the word of its last send, and its status holds it."""
+        try:
+            word = self.exchange({"type": "status"}, timeout=0.7).get("lines")
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return LINES_REFUSED.get(word) if isinstance(word, str) else None
+
     def send(self, message, generation, message_id=None):
+        # The page, this server and the gate agree on the text: the gate does the same before its own check.
+        message = typed_text(message)
         validate_message(message, multiline=self.multiline)
         if not self.input_socket:
             raise ValueError("This session accepts input in the terminal")
@@ -1223,6 +1257,10 @@ class TranscriptAdapter:
             # The page shows the words of a MessageError and puts the text back into the field.
             raise MessageError(ENDED)
         else:
+            # A refusal with no word typed nothing. For a text with a line break the gate can say why.
+            sentence = self.lines_refused() if needs_paste(message) else None
+            if sentence:
+                raise MessageError(sentence)
             raise ValueError("The operator input gate did not accept the message")
         if message_id:
             if all(sent.over for sent in self.followed):

@@ -177,7 +177,7 @@ the request payload. On Windows, `windows_pipe.py` achieves the same kernel-enfo
 | Off by default | Grants default to `send: false`; every gate also requires an explicit owner-only regular enable file (`enabled\n`, owner ACL, no reparse point) and refuses when missing or changed. |
 | Idle / state check | Section 3.6 holds here too. The idle check is for a wake. A send checks the pane or console, the process (`PID`, start time, user SID) and the conversation (generation token, bound transcript identity). `unavailable` and `off` fail closed. |
 | One message | Acquires an exclusive non-blocking file lock, validates one bounded JSON request (`MAX_JSON`, `validate_message`), consumes any one-shot ticket, and dispatches at most one submission. |
-| Receipt checked | Records transcript byte offset and UTC timestamp before dispatch, then tails only newly appended lines (`MAX_TRANSCRIPT_DELTA`) for exact text and timestamp match before answering `accepted: true`. |
+| Receipt checked | Records transcript byte offset and UTC timestamp before dispatch, then tails only newly appended lines (`MAX_TRANSCRIPT_DELTA`) for exact text and timestamp match before answering `accepted: true`. A text that went in as a paste of several lines matches by its lines (`messages.line_form`): a program can record such a paste with other blanks at the ends of the lines. |
 | No blind retry | Any timeout or unclear send outcome returns `{accepted: false, reason: "unconfirmed"}`, logs a payload-free audit record (`gate_send`), keeps the passive watch bounded (`LATE_RECEIPT_SECONDS`), and never replays automatically. |
 
 ### 3.6 How a message reaches an agent
@@ -185,7 +185,11 @@ the request payload. On Windows, `windows_pipe.py` achieves the same kernel-enfo
 The owner of the project decided this rule. A change of it needs the owner's decision first.
 
 1. **Send types the message into the agent's own session at once, and presses Enter.** It is the same as text that
-   the owner types in that terminal (`terminal_gate.py`, `Gate.send` and `Gate.paste`).
+   the owner types in that terminal (`terminal_gate.py`, `Gate.send` and `Gate.paste`). A text with a line break or a
+   tab is one message only inside the marks of a bracketed paste, and tmux writes those marks only for a program that
+   asked for them. So such a text is pasted only while tmux says that the program has bracketed paste on
+   (`#{bracket_paste_flag}`, tmux 3.7 or newer), in the same tmux command as the check; with an older tmux, or a
+   program that did not ask, nothing is typed and the page says why. Enter stays a key of its own.
 2. **The state of the agent is no reason to wait or refuse.** The message is typed during a turn, over a draft and at
    an open question. The agent's own program decides when it reads it. Parlor Room keeps no queue, and nothing is sent
    later.
@@ -512,7 +516,9 @@ Two components are imported directly, because the room must look and act like a 
 - `messages/bubble.js`: `Bubble`, the bubble of a message. The room feed and `MessageRow({ item })` of `messages/row.js`, which
   the one-on-one chats use, both draw with it, and `bubble.css` has its layout once.
 - `composer/box.js`: `ComposerBox({ viewId, kind, onSubmit, controls })`. The room view uses it with `kind: "room"`:
-  no Stop, no Voice, no slash hints.
+  no Stop, no Voice, no slash hints. The keys are the same in both: with a finger as the main pointer
+  (`(pointer: coarse)`, asked at each press) Enter makes a line and the arrow sends; else Enter sends and Shift+Enter
+  makes a line; Ctrl+Enter and Cmd+Enter send on every device.
 
 Their props are part of this design. A change that needs another prop changes this section first.
 

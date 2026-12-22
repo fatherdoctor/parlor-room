@@ -1,6 +1,7 @@
 """Live input for one registered Gemini session.
 
-Send pastes one literal line into the verified foreground session. The
+Send pastes the literal text into the verified foreground session, also a
+text of several lines while the program has bracketed paste on. The
 transcript confirms delivery, which may happen after the current reply.
 Browser Stop is unsupported because Escape cannot target a specific turn.
 """
@@ -16,12 +17,12 @@ from pathlib import Path
 
 from .audit import audit
 from .local_socket import clear_socket, peer_uid, unix_server
-from .messages import MAX_JSON
+from .messages import MAX_JSON, needs_paste
 from .pictures import owner_sweeps
 from .snapshot import session_context
 from .terminal_gate import AgentEnded, DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate, read_registration
-from .terminal_readiness import plain_rows, queued_messages
+from .terminal_readiness import folded, plain_rows, queued_messages
 from .transcript import MAX_TAIL, gemini_user_text
 
 
@@ -163,11 +164,18 @@ class GeminiGate(RegisteredGate):
     # The queue. The record gets a message only at the turn that takes it, so the screen is the only sign before that.
 
     def shown_in_queue(self, message):
+        """How many rows of the queue show the whole message. A text of one line is compared as it is. The queue
+        has one row for a message, so a text of several lines counts only on a row that holds all of its words in
+        their order (`folded`); a row that is cut, or that shows only the first line, is not this message. Then
+        the answer of the send is `unconfirmed`, and the record confirms the message later."""
         try:
             rows = plain_rows(self.call("capture-pane", "-e", "-p", "-t", self.pane))
         except (OSError, subprocess.SubprocessError):
             return 0
-        return queued_messages(rows).count(message)
+        shown = queued_messages(rows)
+        if not needs_paste(message):
+            return shown.count(message)
+        return [folded(text) for text in shown].count(folded(message))
 
     def paste(self, message, state, deadline):
         # An equal text from before is not this message.
