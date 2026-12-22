@@ -83,6 +83,27 @@ class PrintTests(MemberCase):
         self.server.answer = {**FIXTURE, "waiting": [{"id": 7}]}
         self.assertNotEqual(self.command("read")[0], 0)
 
+    def test_new_lines_of_the_person_are_named_once_under_the_handle(self):
+        plain = self.read().splitlines()
+        lines = self.read(person_new=[100, 103]).splitlines()
+        place = next(number for number, line in enumerate(lines) if line.startswith("You are @")) + 1
+        self.assertIn("[100], [103]", lines.pop(place))
+        self.assertEqual(lines, plain, "every other line stays as it is")
+        for nothing in ([], None, "103", ["103"]):
+            with self.subTest(person_new=nothing):
+                self.assertEqual(self.read(person_new=nothing).splitlines(), plain)
+
+    def test_a_note_says_on_standard_error_how_many_wait(self):
+        for fields, count in (({"person_new": [100, 103]}, "2 "), ({"person_new": [100]}, "1 "), ({"person_new": []}, None),
+                              ({}, None), ({"person_new": 7}, None)):
+            with self.subTest(fields=fields):
+                self.server.answer = {"seq": 9, "msg_id": "aa" * 16, **fields}
+                status, out, error = self.command("note", stdin="Hello.")
+                self.assertEqual((status, out, len(error.splitlines())), (0, "", 0 if count is None else 1))
+                if count is not None:
+                    self.assertTrue(error.startswith(count), error)
+                    self.assertIn("parlor-room member read", error)
+
 
 del MemberCase
 

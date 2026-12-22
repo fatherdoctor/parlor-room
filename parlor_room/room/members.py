@@ -91,6 +91,8 @@ MAX_WORKING = 200
 MAX_TOKEN = 512
 FEED_KEYS = ("acked_through", "unread", "items", "triggers", "more", "notes")
 MAX_NOTE = 400
+# The numbers in `person_new` of one answer.
+MAX_PERSON_NEW = 20
 # The verbs that change the room: each success is one audit record.
 WRITES = ("post", "working", "decline", "note")
 
@@ -1150,9 +1152,24 @@ class Listener:
                       "acked_through": feed["acked_through"], "unread": feed["unread"],
                       "policy": {"preset": preset, "may_reply": allowed, "reason": reason, "earliest": earliest},
                       "items": feed["items"], "triggers": feed["triggers"], "more": feed["more"],
-                      "notes": feed["notes"]}
+                      "notes": feed["notes"], **self.person_new(tx, member.member_id)}
             self.count_read(gates, tx, answer)
             return answer, None
+
+    @staticmethod
+    def person_new(tx, member_id):
+        """The field `person_new` of an answer: the numbers of the person's messages that this member has not acknowledged
+        and that opened no ask for it, the oldest first. Without such a message there is no field, as from an older room.
+
+        A message that joined an open ask (the preset "Scheduled") is part of that ask: it lies between the message that
+        opened the ask and `asked_seq`, the last one that joined."""
+        found = [row["seq"] for row in tx.execute(
+            "SELECT m.seq FROM deliveries AS d JOIN messages AS m ON m.seq = d.seq"
+            " WHERE d.member_id = :member AND d.state IN ('staged', 'fetched') AND m.sender_role = 'operator'"
+            " AND NOT (d.mentioned = 1 AND EXISTS (SELECT 1 FROM reply_triggers AS t WHERE t.member_id = :member"
+            " AND m.seq BETWEEN t.trigger_seq AND COALESCE(t.asked_seq, t.trigger_seq)))"
+            " ORDER BY m.seq LIMIT :limit", {"member": member_id, "limit": MAX_PERSON_NEW})]
+        return {"person_new": found} if found else {}
 
     @staticmethod
     def count_read(gates, tx, answer):
@@ -1212,7 +1229,13 @@ class Listener:
     def note(self, gates, caller, fields):
         stored = pipeline.member_note(gates, PostContext(
             self.room.id, caller, fields["client_msg_id"], fields["body"], to=fields.get("to")))
-        return {"seq": stored.seq, "msg_id": stored.msg_id}, stored.msg_id
+        try:
+            with gates.store.transaction(self.room.id) as tx:
+                new = self.person_new(tx, caller.member_id)
+        except Exception:
+            # The note is stored, so the answer is a yes. Only the hint is missing.
+            new = {}
+        return {"seq": stored.seq, "msg_id": stored.msg_id, **new}, stored.msg_id
 
     def decline(self, gates, caller, fields):
         trigger = fields["trigger"]

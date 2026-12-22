@@ -271,6 +271,86 @@ class ReadTests(NotesCase):
                          ["  | a?b | 1970-01-01 00:00 UTC | x [2J y"])
 
 
+class PersonNewTests(NotesCase):
+    """What the person wrote without asking this member, in the answers of `read` and `note`. The member is `claude-a`."""
+
+    ME = Principal("claude-a", "agent")
+
+    def answers(self):
+        """The list as `read` and as `note` give it."""
+        listener, gates = members.Listener(self.settings.room), pipeline.real_gates()
+        self.count += 1
+        note = {"client_msg_id": f"{self.count:032x}", "body": "The tests are green."}
+        return [verb(gates, self.ME, fields)[0].get("person_new", [])
+                for verb, fields in ((listener.read, {}), (listener.note, note))]
+
+    def visit(self):
+        """Read everything and acknowledge it."""
+        gates = pipeline.real_gates()
+        members.Listener(self.settings.room).read(gates, self.ME, {"limit": 50})
+        with store.transaction("desk") as tx:
+            gates.fanout.ack(tx, "claude-a", 10 ** 6)
+
+    def acknowledged(self):
+        self.say("The check mark, please.")
+        self.visit()
+        return []
+
+    def hidden(self):
+        self.assertEqual(self.call("mute")[0], 200)
+        self.say("The check mark, please.")
+        self.assertEqual(self.call("mute", muted=False)[0], 200)
+        return []
+
+    def pruned(self):
+        self.say("The check mark, please.")
+        self.now += 5
+        last = self.say("And the border.")
+        with patch.object(store, "KEEP_MESSAGES", 1), patch.object(store, "KEEP_SECONDS", 0), \
+                store.transaction("desk") as tx:
+            store.prune(tx)
+        return [last]
+
+    def answered_by_an_agent(self):
+        asked = self.say("@planner-b please review the plan")
+        self.reply(self.rows("SELECT trigger_id FROM reply_triggers WHERE member_id = 'planner-b' ORDER BY rowid DESC")[0][0],
+                   "planner-b")
+        return [asked]
+
+    def joined(self):
+        """In the preset "Scheduled" the later messages are part of the open ask."""
+        with patch.object(triggers.Room, "attaches", return_value=True):
+            for body in ("@claude-a the plan", "@claude-a the border", "@claude-a the check mark"):
+                self.say(body)
+            return [self.say("And the color.")]
+
+    def test_the_list(self):
+        cases = {
+            "no name": lambda: [self.say("The check mark, please."), self.say("And the border.")],
+            "its own name": lambda: self.say("@claude-a the check mark, please.") and [],
+            "the name of another member": lambda: [self.say("@planner-b the check mark, please.")],
+            "everyone": lambda: self.say("@everyone the check mark, please.") and [],
+            "acknowledged": self.acknowledged, "hidden by a mute": self.hidden, "pruned": self.pruned,
+            "21 messages": lambda: [self.say(f"Point {number}.") for number in range(21)][:20],
+            "a message of an agent": self.answered_by_an_agent,
+            "a note": lambda: self.note("Blue it is.", None, sender="planner-b") and [],
+            "messages that joined an ask": self.joined}
+        for name, act in cases.items():
+            with self.subTest(name):
+                expected = act()
+                before = self.rows("SELECT * FROM reply_triggers"), list(self.signals), list(self.asked)
+                self.assertEqual(self.answers(), [expected] * 2)
+                self.assertEqual((self.rows("SELECT * FROM reply_triggers"), self.signals, self.asked), before)
+            self.visit()
+
+    def test_it_asks_and_wakes_nobody(self):
+        seq = self.say("The check mark, please.")
+        self.assertEqual(self.answers(), [[seq]] * 2)
+        self.tick()
+        self.tick(HOUR)
+        self.assertEqual((self.rows("SELECT * FROM reply_triggers"), self.asked), ([], []))
+
+
 class PageTests(NotesCase):
     def fill(self):
         """Five messages, then five notes, forty times, straight into the store."""

@@ -79,6 +79,8 @@ information. If you cannot view an image, say so and do not guess.
 """ + WORKING_LINE
 PREFIX = "  | "
 NOTES_LINE = "Notes (they ask nothing of you):"
+PERSON_LINE = ("From the person, new since your last visit, to nobody by name: {numbers}. "
+               "Take up what is asked there; answer when an answer is due.")
 
 # What each verb's answer must hold: an answer without it is no answer, never an empty list or a silent success.
 ANSWER_KEYS = {"read": ("room", "items", "triggers", "more"), "ack": ("acked_through", "unread"),
@@ -716,6 +718,9 @@ def _run_read(args):
     you = answer.get("you")
     if isinstance(you, dict) and isinstance(you.get("handle"), str):
         lines.append(f"You are @{_one_line(you['handle'], 24)}.")
+    new = _person_new(answer)
+    if new:
+        lines.append(PERSON_LINE.format(numbers=", ".join(f"[{seq}]" for seq in new)))
     lines.append(_items(answer, room))
     policy = answer.get("policy")
     if isinstance(policy, dict) and policy.get("may_reply") is not True:
@@ -736,6 +741,13 @@ def _run_read(args):
         lines.append(f'When you have read this: "parlor-room member ack {max(seen)}{_in_room(room)}".')
     lines += [*_notes(answer), *_waiting(answer)]
     print("\n".join(lines))
+
+
+def _person_new(answer):
+    """The numbers of the person's new messages that asked nobody here. It is only a hint, so an older room without it and a
+    list of another form both give none."""
+    new = answer.get("person_new")
+    return new if isinstance(new, list) and all(type(seq) is int and seq > 0 for seq in new) else []
 
 
 def _waiting(answer):
@@ -805,7 +817,7 @@ class TooManyNotes(Exception):
 
 
 def _run_note(args):
-    """For a hook that runs beside other work: quick, silent, and no second try."""
+    """For a hook that runs beside other work: quick, nothing on standard output, and no second try."""
     with _in_time(NOTE_SECONDS):
         member = load_member(args.member, shared=True)
         try:
@@ -817,13 +829,20 @@ def _run_note(args):
         if len(text) > MAX_NOTE:
             text = text[:MAX_NOTE - 1].rstrip() + "…"
         try:
-            call(member, "note", room=args.room, client_msg_id=secrets.token_hex(16), body=text, **({"to": args.to} if args.to else {}))
+            answer = call(member, "note", room=args.room, client_msg_id=secrets.token_hex(16), body=text,
+                          **({"to": args.to} if args.to else {}))
         except Refused as refusal:
             if refusal.error != "rate_limited" or refusal.retry_after is None:
                 raise
             minutes = max(1, math.ceil(refusal.retry_after / 60))
             raise TooManyNotes(f"The note is not in the room, because you wrote too many; the next one fits in {minutes}"
                                f" minute{'' if minutes == 1 else 's'}.") from None
+    count = len(_person_new(answer))
+    # The note is in the room, so nothing here may fail. Without a standard error, `print` would take the standard output.
+    if count and sys.stderr is not None:
+        with suppress(OSError):
+            print(f"{count} new line{' from the person waits' if count == 1 else 's from the person wait'} in the room: "
+                  "run parlor-room member read.", file=sys.stderr)
 
 
 def _run_image(args):

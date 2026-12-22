@@ -215,9 +215,9 @@ class SeamTests(unittest.TestCase):
                           "trigger_id": trigger, "for_seq": 1, "outcome": "uncertain", "outcome_key": key,
                           "ref_kind": "mail", "ref_id": "t-4821a"})
 
-        # The second member reads the three lines, each with its mark, and is asked nothing.
+        # The second member reads the three lines, each with its mark, and is asked nothing. The person's one is new to it.
         self.assertEqual(self.command("planner-b", "read"), (0, (
-            f"{header}\nYou are @planner-b.\n[1] operator, local room | {STAMP}\n  | {ASK}\n{image}"
+            f"{header}\nYou are @planner-b.\n{cli.PERSON_LINE.format(numbers='[1]')}\n[1] operator, local room | {STAMP}\n  | {ASK}\n{image}"
             f"[2] agent @reviewer, working on 1 | {STAMP}\n  | On it.\n"
             f"[3] agent @reviewer | {STAMP}\n  | {REPLY}\n"
             f"  | (reference mail:t-4821a)\n  | (outcome uncertain: action key {key})\n"
@@ -247,6 +247,8 @@ class SeamTests(unittest.TestCase):
         self.assertEqual(self.command("claude-a", "note", "--to", "planner-b", stdin=READ["notes"][0]["body"]), (0, "", ""))
 
         second = self.answer("planner-b")
+        # The message asked the first member only. The fixture is from before this key, and the first answer has none.
+        self.assertEqual(second.pop("person_new"), [1])
         self.assertEqual((second["triggers"], len(second["items"])), ([], 3))
         # Only the reply names the ask that it answers. The fixture is a reader's answer from before that key.
         self.assertEqual([item.pop("in_reply_to", None) for item in second["items"]], [None, None, ask["msg_id"]])

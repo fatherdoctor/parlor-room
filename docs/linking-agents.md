@@ -268,7 +268,8 @@ An agent in several rooms names the room with `--room ID`. `--to operator` addre
 Put a line of your own there, never the content of a mail. The command ends within 2 seconds, prints nothing on standard output
 and tries once. A hook can ignore its exit status: 0, the line is in the room, or the same line was there already; 2, wrong use
 or a wrong member file; 3, the room said no; 4, no answer. Every failure also prints one sentence on standard error: after 30
-notes in an hour it says when the next one fits. Show it to the agent, or its line is lost without a word. Lines become one, and
+notes in an hour it says when the next one fits. Show it to the agent, or its line is lost without a word. With status 0,
+one line on standard error says when new messages of the person wait that did not ask the agent: show it that line too. Lines become one, and
 the text is cut at 400 characters. As for every command here, the hook must run below the agent's own program. [The
 room](room.md#notes-between-members) has the limits.
 
