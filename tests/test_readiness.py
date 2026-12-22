@@ -1,10 +1,52 @@
 import unittest
 
 from probes.readiness import classify
-from parlor_room.terminal_readiness import classify_terminal, plain_rows
+from parlor_room.terminal_readiness import classify_terminal, on_empty_prompt, plain_rows
 
 
 RULE = "\x1b[38;5;244m────────"
+
+
+class EmptyPromptTests(unittest.TestCase):
+    """The screens of the Stop trial (docs/designs/stop-a-turn.md, section 6), redrawn with invented text."""
+
+    def test_busy_alone_does_not_prove_an_empty_prompt(self):
+        box = ["────────", "❯\u00a0", "────────"]
+        spinner = "✻ Brewing… (esc to interrupt)"
+        # name, rows, cursor, the classifier's word, whether the cursor is on an empty prompt.
+        cases = (
+            ("a command runs", [spinner, "", *box, "  ? for shortcuts"], (2, 3), "busy", True),
+            ("a notice row above the box", ["  An invented notice", *box, "  esc to interrupt"], (2, 2), "busy", True),
+            ("idle", ["Done.", "", *box, "  ? for shortcuts"], (2, 3), "ready", True),
+            ("the effort sign of an idle start", ["◐ medium · /effort", "", *box, "  ? for shortcuts"], (2, 3),
+             "ready", True),
+            ("the effort sign beside a notice", ["  An invented notice   ◐ high · /effort", *box], (2, 2),
+             "ready", True),
+            ("a spinner of the same shape", ["◐ Working…", "", *box], (2, 3), "busy", True),
+            ("text in the box", [spinner, "", "────────", "❯\u00a0half a", "────────"], (8, 3), "draft", False),
+            ("a permission for a file", ["⠋ Working", "────────", " Create file notes.txt", " ❯ 1. Yes", "   2. No",
+                                         "────────"], (0, 5), "busy", False),
+            ("a question of the agent", [spinner, "────────", " Blue or green?", "❯ 1. Blue", "  2. Green",
+                                         "────────", " Enter to select"], (0, 6), "busy", False),
+            ("the transcript viewer", ["  Moss asked for a list.", "  Showing detailed transcript", spinner],
+             (0, 2), "busy", False),
+            ("a prompt row with no rule line under it", ["✳ Working…", "❯", "  1. Yes"], (2, 1), "busy", False),
+            ("the cursor under the rows", [spinner, *box], (2, 9), "busy", False),
+            ("the cursor behind the prompt", [spinner, *box], (5, 2), "draft", False),
+        )
+        for name, rows, (cursor_x, cursor_y), word, empty in cases:
+            with self.subTest(name):
+                self.assertEqual(classify_terminal(rows, cursor_x, cursor_y), word)
+                self.assertIs(on_empty_prompt(rows, cursor_x, cursor_y), empty)
+
+    def test_a_reviewed_empty_row_counts_with_its_cursor(self):
+        rows = ["────", "> Type your message", "────"]
+        hints = {"empty_rows": ("> Type your message",), "prompt_cursor_x": 2}
+        self.assertTrue(on_empty_prompt(rows, 2, 1, **hints))
+        self.assertFalse(on_empty_prompt(rows, 3, 1, **hints))
+        self.assertFalse(on_empty_prompt(rows, 2, 1))
+        for bad in ((None, 2, 1), (rows, True, 1), (rows, 2, "1"), (rows, -1, 1), (rows, 2, -1)):
+            self.assertFalse(on_empty_prompt(*bad))
 
 
 class PlainRowsTests(unittest.TestCase):

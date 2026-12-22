@@ -51,6 +51,12 @@ class FakeTerminal:
         self.before_paste = None  # runs between the last look and the paste
         self.after_paste = None   # runs between the paste and the look before Enter
         self.before_enter = None  # runs between that look and Enter
+        self.rows = None          # another screen than the composer, with `cursor` as (x, y)
+        self.cursor = None
+        self.keys = []            # each Escape and Ctrl+U that reached the pane
+        self.before_escape = None  # runs between the look and Escape
+        self.on_escape = None     # what the program does with Escape
+        self.before_clear = None  # runs between the second look and Ctrl+U
 
     def record(self, text, uuid=None):
         row = {"type": "user", "uuid": uuid or secrets.token_hex(8) + "-0000",
@@ -64,6 +70,8 @@ class FakeTerminal:
         self.above_line = None
 
     def screen(self):
+        if self.rows is not None:
+            return list(self.rows)
         rule = "─" * self.width
         middle = "Do you want to proceed?" if self.dialog else rule
         shown = self.draft or (f"\x1b[2m{self.suggestion}\x1b[0m" if self.suggestion else "")
@@ -72,13 +80,28 @@ class FakeTerminal:
             rows.insert(0, self.above_line)
         return rows
 
-    def marker(self):
+    def values(self):
         values = dict.fromkeys(FIELDS, 0)
-        cursor_y = 2 if self.above_line is not None else 1
+        cursor = self.cursor or (2 + len(self.draft), 2 if self.above_line is not None else 1)
         values.update(pane_pid=self.pid, pane_dead=1 if self.dead else 0,
                       session_attached=1, server_sessions=1, session_windows=1,
-                      window_panes=1, cursor_x=2 + len(self.draft), cursor_y=cursor_y)
+                      window_panes=1, cursor_x=cursor[0], cursor_y=cursor[1])
+        return values
+
+    def marker(self):
+        values = self.values()
         return ":".join(str(values[name]) for name in FIELDS)
+
+    def condition_holds(self, condition):
+        """What tmux answers to the condition of `if-shell -F`: the pane fields and the program that it names
+        are the present ones, and the owner tag is this server's."""
+        found = re.fullmatch(r"#\{&&:#\{==:([^,]*),([^,]*)\}\},#\{==:#\{@parlor_room_owner\},([a-f0-9]*)\}\}",
+                             condition)
+        if not found:
+            return False
+        values = {**self.values(), "pane_current_command": self.program}
+        shown = re.sub(r"#\{(\w+)\}", lambda name: str(values[name[1]]), found[1])
+        return shown == found[2] and found[3] == self.tag
 
     def call(self, command, *args, data=None, timeout=0.6):
         if self.silent:
@@ -109,19 +132,28 @@ class FakeTerminal:
             return b""
         if command == "if-shell":
             submit = args[4]
-            pastes, enters = "paste-buffer" in submit, "send-keys" in submit
-            if pastes == enters:
+            pastes = "paste-buffer" in submit
+            key = re.match(rf"send-keys -t {self.pane_id} (\S+) ; display-message -p \w+$", submit)
+            key = key[1] if key else None
+            if pastes == (key is not None) or key not in (None, "Enter", "Escape", "C-u"):
                 raise AssertionError("unexpected terminal input")
-            before = self.before_paste if pastes else self.before_enter
+            before = (self.before_paste if pastes else
+                      {"Enter": self.before_enter, "Escape": self.before_escape, "C-u": self.before_clear}[key])
             if before is not None:
                 before()
             if self.silent:
                 raise subprocess.TimeoutExpired("tmux", timeout)
-            # The condition compares `#{pane_current_command}` with the name at the end of the marker.
-            if (self.stale or ":#{pane_current_command}," not in args[3]
-                    or f":{self.program}}}," not in args[3]
-                    or f"#{{==:#{{@parlor_room_owner}},{self.tag}}}" not in args[3]):
+            if self.stale or ":#{pane_current_command}," not in args[3] or not self.condition_holds(args[3]):
                 return b"stale\n"
+            if key == "Escape":
+                self.keys.append(key)
+                if self.on_escape is not None:
+                    self.on_escape()
+                return b"pressed\n"
+            if key == "C-u":
+                self.keys.append(key)
+                self.draft = ""
+                return b"cleared\n"
             if pastes:
                 self.typed = self.buffer.decode()
                 self.pasted.append(self.typed)
@@ -540,7 +572,8 @@ class ClaudeGateTests(unittest.TestCase):
         self.assertEqual(self.gate.status()["reason"], "off")
         self.assertFalse(self.send("disabled"))
 
-    def test_handler_refuses_stop_without_dispatching_terminal_input(self):
+    def test_handler_refuses_edit_delete_run_and_steer_without_terminal_input(self):
+        # Stop has its own tests in test_stop_turn.py.
         server = socketserver.UnixStreamServer(str(self.gate.endpoint), ClaudeHandler)
         server.gate = self.gate
         self.addCleanup(server.server_close)
@@ -556,21 +589,17 @@ class ClaudeGateTests(unittest.TestCase):
 
         turn = self.start_turn()
         with redirect_stderr(StringIO()) as log:
-            for action in ("edit", "delete", "run", "steer"):
-                self.assertEqual(ask({"type": action, "text": "x"})["reason"], "unsupported")
             status = ask({"type": "status"})
             with patch.object(self.gate, "call") as terminal_call:
-                reply = ask({"type": "stop", "turn": turn, "transcript": self.identity(),
-                             "owner_generation": self.gate.generation})
+                for action in ("edit", "delete", "run", "steer"):
+                    reply = ask({"type": action, "turn": turn, "transcript": self.identity(), "text": "x",
+                                 "owner_generation": self.gate.generation})
+                    self.assertEqual((reply["accepted"], reply["reason"]), (False, "unsupported"))
+                    self.assertIn(f'"action":"gate_{action}","result":"unsupported"', log.getvalue())
                 terminal_call.assert_not_called()
-        self.assertFalse(status["controls"]["stop"])
         self.assertEqual(status["turn"], turn)
-        self.assertFalse(reply["accepted"])
-        self.assertEqual(reply["reason"], "unsupported")
         self.assertFalse(any(status["controls"][key] for key in ("edit", "delete", "run", "steer")))
-        self.assertIn('"action":"gate_edit","result":"unsupported"', log.getvalue())
-        self.assertIn('"action":"gate_stop","result":"unsupported"', log.getvalue())
-        self.assertEqual(self.terminal.pasted, [])
+        self.assertEqual((self.terminal.pasted, self.terminal.keys), ([], []))
 
 
 if __name__ == "__main__":
