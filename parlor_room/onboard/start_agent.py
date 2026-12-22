@@ -194,8 +194,8 @@ def open_pane(program, folder, options):
     name = f"{program}-{handle_from(find.suggested_name(folder, program)) or 'agent'}"
     where = inside()
     if where:
-        beside = ["-a", "-t", os.environ["TMUX_PANE"]] if os.environ.get("TMUX_PANE") else []
-        done = tmux(where, "new-window", "-d", *beside, "-n", name, *end)
+        # Beside the window of this terminal, which tmux knows by TMUX_PANE. It takes no pane as the target of a new window.
+        done = tmux(where, "new-window", "-d", "-a", "-n", name, *end)
     else:
         size = shutil.get_terminal_size((120, 40))
         for number in range(1, MAX_NAMES):
