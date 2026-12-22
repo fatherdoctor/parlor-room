@@ -84,7 +84,7 @@
   /* The space for the round corners of a phone comes from shell/layout.css. */
   min-height: calc(var(--bar-height) + var(--corner-top));
   padding: calc(.2rem + var(--corner-top)) var(--head-side) .2rem;
-  background: var(--panel);
+  background: var(--header, var(--panel));
 }
 
 h1, h2, p { margin: 0; }

@@ -54,6 +54,7 @@ States are attributes:
 |---|---|---|
 | `data-kind` | a message | `message` or `notice` |
 | `data-role` | a message or a member | `operator` (a person) or `agent`. The sender of a person's message is a button as well, and its look can fill the message: `--mine` is the ground and `--on-mine` all the text on it |
+| `data-colors` | the root element | the name of the ready color set that the person chose, or none for a color of their own. A set can also give `--header`, `--theirs` (the ground of the agents' messages) and `--busy`; read them with `var(--header, var(--panel))`, because most sets have none |
 | `data-color` | a message, a member or a face | the member's color, one of the eight names |
 | `data-busy` | a face | the member's session works now. The look draws a small sign; the word "busy" stands beside it for a screen reader |
 | `data-away` | a face | no message reaches the member: it is offline, paused or muted. The word stands beside it for a screen reader |

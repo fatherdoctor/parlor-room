@@ -26,7 +26,7 @@ The page draws every color from the tokens at the top of `app.css`. `tests/test_
 
 ## Colors
 
-Open the **⋮** menu and select **Settings**. **Colors** has six ready sets: **Soft blue** (the standard), **Warm**, **Green**, **Violet**, **Gray** and **Lime**. A swatch shows the main color for dark and for light. **Your own** opens a color picker. The page then works out the other shades: the grounds, the lines and your own messages take the same hue.
+Open the **⋮** menu and select **Settings**. **Colors** has seven ready sets: **Soft blue** (the standard), **Warm**, **Green**, **Violet**, **Gray**, **Lime** and **Charcoal**. A swatch shows the main color for dark and for light. **Your own** opens a color picker. The page then works out the other shades: the grounds, the lines and your own messages take the same hue. **Charcoal** has plain grays of its own, with a deep blue for your messages and a head that is darker than the talk.
 
 The change shows at once. The server keeps the choice, so all your devices show it; a page that is open elsewhere follows within about 10 seconds. **Back to the standard** removes the choice. The theme (System, Light, Dark) stays a choice of each device.
 
