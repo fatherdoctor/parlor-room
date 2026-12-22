@@ -56,6 +56,11 @@ class GeminiStepTests(unittest.TestCase):
         for row, shown in (
                 (model(2), ("Tool result", "", False)),
                 (model(2, status="ERROR", content="It broke."), ("It broke.", "Tool failed", True)),
+                (model(2, status="ERROR", content="Rivet broke.", error="Moss broke."), ("Rivet broke.", "Tool failed", True)),
+                (model(2, status="ERROR", content=" \n", error="Moss broke."), ("Moss broke.", "Tool failed", True)),
+                (model(2, status="ERROR", content=answer(""), error="Moss broke."), ("Moss broke.", "Tool failed", True)),
+                (model(2, status="ERROR", error="Moss", truncated_fields=["error"]), ("Moss\n[shortened]", "Tool failed", True)),
+                (model(2, status="ERROR", content="", error=""), ("Tool failed", "", True)),
                 (model(2, status="CANCELED", content="Stopped."), ("Stopped.", "Tool canceled", False)),
                 (model(2, status="RUNNING", content="half"), ("half", "Tool output so far", False)),
                 (model(2, status="RUNNING"), None),
@@ -70,6 +75,16 @@ class GeminiStepTests(unittest.TestCase):
             with self.subTest(row=row):
                 events = [(event["text"], event.get("summary", ""), event.get("failed", False)) for event in self.events(row)]
                 self.assertEqual(events, [shown] if shown else [])
+
+    def test_a_canceled_reply_has_the_notice_of_an_interrupted_turn(self):
+        notice = ("notice", "system", "[Request interrupted by user]")
+        for status, content, shown in (
+                ("CANCELED", "Kite is half", [("message", "assistant", "Kite is half"), notice]),
+                ("CANCELED", "", [notice]),
+                ("DONE", "Kite is whole", [("message", "assistant", "Kite is whole")])):
+            with self.subTest(status=status, content=content):
+                events = self.events(model(1, "PLANNER_RESPONSE", status, content=content))
+                self.assertEqual([(event["kind"], event["role"], event["text"]) for event in events], shown)
 
     def test_calls_of_another_form_and_messages_that_the_log_cut(self):
         for fields, shown in (

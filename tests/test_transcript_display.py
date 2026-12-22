@@ -63,6 +63,22 @@ class TranscriptDisplayTests(unittest.TestCase):
             self.assertEqual(show("x" * limit), "x" * limit)
             self.assertEqual(show("x" * (limit + 1)), "x" * limit + "\n\n[shortened]")
 
+    def test_a_long_message_of_the_person_says_that_it_is_cut(self):
+        def claude(body):
+            return display({"type": "user", "message": {"role": "user", "content": body}})
+
+        def claude_mid_turn(body):
+            return display({"type": "attachment", "attachment": {"type": "queued_command", "prompt": body}})
+
+        def gemini(body):
+            return display_gemini({"step_index": 1, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": body})
+
+        for show in (claude, claude_mid_turn, gemini):
+            for length, end in ((5999, ""), (6000, ""), (6001, "\n\n[shortened]")):
+                with self.subTest(show=show.__name__, length=length):
+                    self.assertEqual([(row.role, row.text) for row in show("x" * length)],
+                                     [("user", "x" * min(length, 6000) + end)])
+
     def test_claude_history_keeps_received_peers_and_native_durations(self):
         def message(role, content, **more):
             return {"type": role, "message": {"role": role, "content": content}, **more}
