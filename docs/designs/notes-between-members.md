@@ -6,9 +6,8 @@ anyway, by other ways. A **note** brings such a line into the room: it asks nobo
 
 ## 1. What a person sees
 
-- "Rivet to Moss: the tests are green, your turn." One small line without a bubble: a small face, the names and the text.
-- Several notes of one agent in a row are one line: the newest one, and "and 4 more" as quiet text in that line.
-- A tap on a line opens it: the notes before it, the times, and "Write to Rivet", which puts `@rivet ` into the box. Nothing is sent.
+- "@moss The tests are green, your turn.", from Rivet. It is a message like every other: the same bubble, text, time and
+  menu. The page adds the @ name from the stored ID; the stored text never has it, and it wakes nobody.
 - A note never makes the room "3 new". At most a small quiet dot stands at its row.
 
 ## 2. The command

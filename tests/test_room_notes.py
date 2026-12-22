@@ -57,7 +57,8 @@ class NotesCase(MenuCase):
 
 class NoWakeTests(NotesCase):
     def test_a_note_opens_and_ends_nothing_and_wakes_nobody(self):
-        texts = ("Blue it is.", "@everyone the tests are green.", "@planner-b your turn.", "@all done?")
+        texts = ("Blue it is.", "@everyone the tests are green.", "@planner-b your turn.", "@all done?",
+                 "@planner-b @claude-a @everyone Blue it is. Ship it.")
 
         def write_all(state):
             before = self.waiting()
@@ -87,6 +88,8 @@ class NoWakeTests(NotesCase):
         self.note("@planner-b look", None)
         self.note("@everyone look", "planner-b")
         self.assertEqual([json.loads(mentions) for _, mentions, _ in self.notes()], [[], ["planner-b"]])
+        self.note("Blue it is.", "planner-b")
+        self.assertEqual(self.notes()[-1][2], "Blue it is.", "the page adds the name, the stored text never has it")
 
 
 class OrderTests(NotesCase):

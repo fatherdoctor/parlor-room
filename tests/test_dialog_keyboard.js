@@ -138,12 +138,12 @@ for (const [width, height] of [[412, 892], [360, 640]]) {
     });
   }
 
-  // Neither has a field. The keyboard of the message box can still be open below them.
-  test(`at ${width} x ${height}: the sheet "Limits", and "Write to" in a note`, async () => {
+  // It has no field. The keyboard of the message box can still be open below it.
+  test(`at ${width} x ${height}: the sheet "Limits"`, async () => {
     const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
     try {
       const free = Math.round(height * .55);
-      let page = await open(browser, { width, height, id: "demo" });
+      const page = await open(browser, { width, height, id: "demo" });
       await page.locator(".usage-ring").tap();
       await keyboard(page, free);
       const sheet = await page.locator(".usage-sheet").boundingBox();
@@ -154,22 +154,6 @@ for (const [width, height] of [[412, 892], [360, 640]]) {
       assert.ok(y + tall <= free, "Close can be reached");
       await close.tap();
       await page.locator(".usage-sheet").waitFor({ state: "detached" });
-      await page.close();
-
-      page = await open(browser, { width, height, id: "desk" });
-      const [{ id: sender }] = fixture.members;
-      const note = { id: "bb".repeat(16), seq: 900, kind: "note", role: "assistant", text: "The tests are green.", timestamp: 1797724800,
-        sender_id: sender, mentions: [] };
-      await page.evaluate(value => window.testStream.dispatchEvent(new MessageEvent("snapshot", { data: JSON.stringify(value) })),
-        { ...snapshot, messages: [...snapshot.messages, note] });
-      await page.locator('.message[data-kind="note"] .copy').tap();
-      await page.getByRole("button", { name: /^Write to / }).tap();
-      await keyboard(page, free);
-      const field = page.locator(".room .composer textarea");
-      assert.match(await field.inputValue(), /^@[a-z0-9-]+ $/);
-      assert.equal(await field.evaluate(node => node === document.activeElement), true);
-      const box = await page.locator(".room .composer").boundingBox();
-      assert.ok(box.y >= 0 && box.y + box.height <= free + .5, "the box stands above the keyboard");
     } finally {
       await browser.close();
     }

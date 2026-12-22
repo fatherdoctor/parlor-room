@@ -278,10 +278,6 @@
 [data-look="clubhouse"] .message[data-role="operator"] .body pre code { background: none; }
 [data-look="clubhouse"] .message[data-kind="notice"] .body { padding: 2px 12px; border: 0; background: none; }
 [data-look="clubhouse"] .message[data-kind="notice"] .copy { font-size: .8125rem; text-align: center; }
-[data-look="clubhouse"] .message[data-kind="note"] { --face: 1.25rem; }
-[data-look="clubhouse"] .message[data-kind="note"] .body { padding: 0; border: 0; background: none; }
-[data-look="clubhouse"] .message[data-kind="note"] :is(.name, .copy) { font-size: inherit; line-height: inherit; }
-[data-look="clubhouse"] .message[data-kind="note"] .name { font-weight: 700; }
 [data-look="clubhouse"] .message[data-new] .body { border-inline-start: 4px solid var(--signal); }
 [data-look="clubhouse"] .new-line { color: var(--signal); font-size: .8125rem; font-weight: 700; }
 
