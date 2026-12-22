@@ -24,7 +24,9 @@ UNAUTHORIZED = (401, {"error": "Open a one-time Parlor Room link"})
 REFUSED_ORIGIN = (403, {"error": "Request origin is not allowed"})
 
 
-class LogoutTests(unittest.TestCase):
+class ServedCase(unittest.TestCase):
+    """A served room with one session and two signed-in devices. test_settings_api.py uses it too."""
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -79,6 +81,8 @@ class LogoutTests(unittest.TestCase):
             return results[0]
         return result
 
+
+class LogoutTests(ServedCase):
     def test_only_this_device_is_signed_out(self):
         self.access.issue()  # A link that nobody used yet.
         before = json.loads(self.path.read_text())

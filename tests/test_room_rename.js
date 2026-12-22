@@ -1,5 +1,5 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
-// The Rename dialog of the menu at a face. The test plays the route, and no request leaves it.
+// The dialog "Name and icon" of the menu at a face. The test plays the route, and no request leaves it.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -53,7 +53,7 @@ async function withRoom(run, { list = members, removed = [], answer = () => ({ j
     const dialog = page.locator("dialog.rename[open]");
     const open = async face => {
       await face.click();
-      await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Name and icon", exact: true }).click();
       await dialog.waitFor();
       await page.waitForFunction(() => [...document.styleSheets].some(({ href }) => href?.endsWith("/rename.css")));
     };
@@ -70,13 +70,13 @@ async function withRoom(run, { list = members, removed = [], answer = () => ({ j
   }
 }
 
-test("Rename sends the three values once, and the room shows them with the next snapshot", async () => {
+test("the dialog sends the three values once, and the room shows them with the next snapshot", async () => {
   let release;
   const waiting = new Promise(resolve => { release = resolve; });
   await withRoom(async ({ page, emit, sends, dialog, open, face, field, button, hasFocus }) => {
     await open(face(1));
     assert.equal(await field.inputValue(), "");
-    assert.equal(await button("Default").first().getAttribute("aria-pressed"), "true");
+    assert.equal(await button("Standard").first().getAttribute("aria-pressed"), "true");
     await field.fill("<i>Critic</i>");
     await button("Rose").click();
     // One face that is free, and one that the other member has.
@@ -99,10 +99,10 @@ test("Rename sends the three values once, and the room shows them with the next 
     assert.equal(await page.locator(`.face-row .face[data-face="${free}"][data-color="rose"]`).count(), 1);
     assert.equal(await page.locator(".room i, .room-side i").count(), 0);
 
-    // An empty name and Default ask for the values of the configuration.
+    // An empty name and Standard ask for the values of the configuration.
     await open(face(1));
     await field.fill("  ");
-    for (const part of ["look", "face"]) await dialog.locator(`[data-part="${part}"]`).getByRole("button", { name: "Default" }).click();
+    for (const part of ["look", "face"]) await dialog.locator(`[data-part="${part}"]`).getByRole("button", { name: "Standard" }).click();
     await button("Save").click();
     await dialog.waitFor({ state: "detached" });
     assert.deepEqual(sends[1][1], { room: "desk", member: "planner-b", ...NONE });
@@ -196,8 +196,9 @@ test("the dialog works by keyboard, and Escape and Cancel send nothing and give 
   await withRoom(async ({ page, sends, dialog, open, face, field, button, hasFocus }) => {
     for (const leave of [() => page.keyboard.press("Escape"), () => button("Cancel").press("Enter")]) {
       await open(face(0));
-      assert.equal(await hasFocus(field), true);
-      await page.keyboard.type("Other");
+      assert.equal(await dialog.evaluate(node => node.contains(document.activeElement)), true);
+      assert.equal(await hasFocus(field), false, "no keyboard of a phone covers the faces");
+      await field.fill("Other");
       await leave();
       await dialog.waitFor({ state: "detached" });
       assert.equal(await hasFocus(face(0)), true);
@@ -205,15 +206,14 @@ test("the dialog works by keyboard, and Escape and Cancel send nothing and give 
     assert.deepEqual(sends, []);
 
     await face(0).press("Enter");
-    const entry = page.getByRole("menuitem", { name: "Rename" });
+    const entry = page.getByRole("menuitem", { name: "Name and icon" });
     for (let press = 0; press < 5 && !await hasFocus(entry); press++) await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     await dialog.waitFor();
     await field.fill("Critic");
+    await button("Teal").focus();
     await page.keyboard.press("Tab");
-    await page.keyboard.press("Tab");
-    assert.equal(await hasFocus(button("Teal")), true, "after Default");
-    await page.keyboard.press("Tab");
+    assert.equal(await hasFocus(button("Blue")), true);
     await page.keyboard.press("Space");
     assert.equal(await button("Blue").getAttribute("aria-pressed"), "true");
     await field.press("Enter");
@@ -226,6 +226,7 @@ test("the dialog works by keyboard, and Escape and Cancel send nothing and give 
 test("the offer and the @ name work by keyboard", async () => {
   await withRoom(async ({ page, sends, dialog, open, face, at, offer, button, hasFocus }) => {
     await open(face(0));
+    await dialog.getByLabel("Name", { exact: true }).focus();
     await page.keyboard.press("Control+A");
     await page.keyboard.type("Juniper the Gardener");
     await offer.waitFor();
@@ -238,7 +239,7 @@ test("the offer and the @ name work by keyboard", async () => {
     await page.keyboard.press("End");
     await page.keyboard.type("-2");
     await page.keyboard.press("Tab");
-    assert.equal(await hasFocus(button("Default").first()), true);
+    assert.equal(await hasFocus(button("Cancel")), true);
     await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Enter");
     await dialog.waitFor({ state: "detached" });
@@ -258,14 +259,43 @@ test("with eight members on a phone every control is a full target on the page, 
     const box = await dialog.boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= height, JSON.stringify(box));
     assert.equal(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), true, "nothing scrolls sideways");
-    assert.deepEqual(await dialog.locator(".colors button").allTextContents(),
-      ["Default", "Teal", "Blue", "Violet", "Rose", "Amber", "Green", "Slate", "Brown"]);
+    assert.deepEqual(await dialog.locator(".colors button").evaluateAll(nodes => nodes.map(node => node.title)),
+      ["Teal", "Blue", "Violet", "Rose", "Amber", "Green", "Slate", "Brown"]);
+    const order = await dialog.locator("[data-part]").evaluateAll(nodes => nodes.map(node => node.dataset.part));
+    assert.deepEqual(order, ["face", "look", "name", "handle"], "the faces come first");
+    assert.ok(await dialog.locator(".face-choices button").count() >= 24);
     for (const control of await dialog.locator("button, input").all()) {
       const { width, height } = await control.boundingBox();
       assert.ok(width >= 44 && height >= 44, `${await control.evaluate(node => node.outerHTML)}: ${width} x ${height}`);
     }
     assert.equal(await dialog.locator(".face-choices button:disabled").count(), 7);
   }, { list: eight, viewport: { width, height } });
+});
+
+test("the person's own dialog saves name, color and face, and the room shows them at once", async () => {
+  const own = { name: "Juniper", look: "green", face: "fox" };
+  await withRoom(async ({ page, sends, dialog, field, button, hasFocus }) => {
+    const name = page.locator('.message[data-role="operator"] button.name').first();
+    await name.click();
+    await dialog.getByRole("heading", { name: "Your name and icon" }).waitFor();
+    assert.equal(await button("Curls").getAttribute("aria-pressed"), "true", "the standard face");
+    await button("Fox").click();
+    await button("Green").click();
+    await field.fill("Juniper");
+    await button("Save").click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(sends, [["/api/room/person", own]]);
+    assert.equal(await name.textContent(), "Juniper");
+    assert.equal(await hasFocus(name), true);
+    for (const place of ['.message[data-role="operator"]', '.room-side .member[data-role="operator"]']) {
+      assert.equal(await page.locator(`${place}[data-color="green"] .face[data-face="fox"]`).first().isVisible(), true, place);
+    }
+    await page.locator("#open-menu").click();
+    await page.getByRole("menuitem", { name: "Settings" }).click();
+    await page.locator(".person-choice", { hasText: "Juniper" }).click();
+    await dialog.waitFor();
+    assert.equal(await field.inputValue(), "Juniper");
+  }, { answer: async () => ({ json: { person: own } }) });
 });
 
 test("the dialog of a member that leaves closes for good, and a server that cannot rename gets no entry", async () => {
@@ -279,6 +309,6 @@ test("the dialog of a member that leaves closes for good, and a server that cann
     await emit(fixture.members);
     await face(1).click();
     await page.getByRole("menuitem", { name: "Nudge" }).waitFor();
-    assert.equal(await page.getByRole("menuitem", { name: "Rename" }).count(), 0);
+    assert.equal(await page.getByRole("menuitem", { name: "Name and icon" }).count(), 0);
   });
 });

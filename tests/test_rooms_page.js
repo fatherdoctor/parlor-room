@@ -486,11 +486,15 @@ for (const width of WIDTHS) {
   test(`at ${width} px the open room that another device deletes says so, and the page goes to the list`, async () => {
     await withPage(async ({ page, server, emit, dialog }) => {
       await emit(snapshotOf(garden));
+      await page.locator(".room .composer textarea").fill("Half a thought");
+      const kept = () => page.evaluate(id => [...Object.keys(localStorage), ...Object.keys(sessionStorage)].filter(key => key.includes(id)), garden.id);
+      assert.notDeepEqual(await kept(), []);
       server.rooms = [];
       server.gone.add(garden.id);
       // The server ends the stream, and the page looks at once.
       await page.evaluate(() => window.testStream.dispatchEvent(new Event("error")));
-      await dialog.getByText('Another device deleted "Garden".').waitFor();
+      await dialog.getByText('Another device deleted "Garden". Your text that was not sent went with it.').waitFor();
+      assert.deepEqual(await kept(), [], "this browser keeps nothing of the room");
       await dialog.getByRole("button", { name: "Go to the list" }).click();
       await dialog.waitFor({ state: "detached" });
       await page.locator(`${width === 360 ? "#mobile-session-list" : "#session-list"} [data-session="demo"]`).waitFor();
@@ -515,4 +519,41 @@ test("a deletion with files that wait is a deletion, with one line in the list",
       return answer;
     } });
   }
+});
+
+test("two taps on Create, on a tick and on Delete are one request each", async () => {
+  const twice = locator => locator.evaluate(node => { node.click(); node.click(); });
+  await withPage(async ({ page, server, dialog, button, choose, emit }) => {
+    await button.click();
+    await dialog.getByLabel("Name", { exact: true }).fill("Garden");
+    await dialog.getByRole("checkbox", { name: /Rivet/ }).click();
+    await twice(dialog.getByRole("button", { name: "Create" }));
+    await page.waitForFunction(() => window.testStream.url === "/api/room/events?room=r-00000001");
+    await emit(snapshotOf(server.rooms[0]));
+    await choose("Agents");
+    await twice(dialog.getByRole("checkbox", { name: /Moss/ }));
+    await dialog.getByText(/^Moss joined/).waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator(".rooms-dialog").waitFor({ state: "detached" });
+    await choose("Delete room");
+    await twice(dialog.getByRole("button", { name: "Delete", exact: true }));
+    await page.waitForFunction(() => window.testStream.url.startsWith("/api/events"));
+    assert.deepEqual(server.posts.map(([route]) => route), ["/api/rooms", "/api/room/add", "/api/rooms/delete"]);
+  });
+});
+
+test("on a phone the room's menu is a sheet at the lower edge, and Rename has room beside four agents", async () => {
+  await withPage(async ({ page, dots, emit }) => {
+    await emit(snapshotOf({ ...garden, agents: ["rivet", "moss", "kite", "scout"] }));
+    await page.locator(".face-row button").nth(3).waitFor();
+    await dots.click();
+    const { x, y, width, height } = await page.locator("dialog.member-menu[open]").boundingBox();
+    assert.ok(x === 0 && width === 360 && Math.abs(y + height - 740) <= 1, JSON.stringify([x, y, width, height]));
+    await page.getByRole("menuitem", { name: "Rename" }).click();
+    const [form, cancel, save] = await page.locator(".name-edit, .name-edit button").evaluateAll(nodes => nodes.map(node => {
+      const { left, right } = node.getBoundingClientRect();
+      return { left, right };
+    }));
+    assert.ok(form.left <= cancel.left && cancel.right <= save.left && save.right <= form.right, JSON.stringify([form, cancel, save]));
+  }, { width: 360, rooms: [garden] });
 });

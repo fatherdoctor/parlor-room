@@ -12,6 +12,7 @@
   min-width: 2.75rem;
   max-width: var(--image-limit);
   padding: 0;
+  border: 0;
   background: none;
 }
 /* The stored ratio also holds after the load: a file with another one must not move the feed. */

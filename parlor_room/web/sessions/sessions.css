@@ -7,6 +7,8 @@
   row-gap: .25rem;
   min-height: 3.25rem;
   padding: .45rem .65rem;
+  border-width: 1px;
+  border-radius: .5rem;
   text-align: left;
   background: transparent;
   color: inherit;
@@ -39,6 +41,13 @@
   font-weight: 480;
 }
 
+/* The icon of an agent stands before its name and its state. A long press belongs to the page, not to a text selection. */
+.session-button:has(> .face) { --face: 2.25rem; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: .65rem; }
+.session-button > .face { grid-row: 1 / span 2; align-self: center; }
+.session-button:has(> .face) :is(.session-list-time, .unread) { grid-column: 3; }
+.session-button:has(> .face) .session-list-status { grid-column: 2 / -1; }
+.session-button { -webkit-touch-callout: none; user-select: none; }
+
 /* The owner's quick links, below the sessions in the rail and the drawer. */
 .quick-links {
   margin-block-start: .9rem;
@@ -69,12 +78,14 @@
 }
 
 .topbar {
+  /* The icon, and not the space for the finger around it, stands on the line of the text below. */
+  --icon-inset: .7rem;
   display: flex;
   align-items: center;
-  gap: .6rem;
+  gap: .25rem;
   /* The space for the round corners of a phone comes from shell/layout.css. */
   min-height: calc(var(--bar-height) + var(--corner-top));
-  padding: calc(.65rem + var(--corner-top)) max(clamp(.8rem, 4vw, 2rem), var(--corner-side)) .65rem;
+  padding: calc(.2rem + var(--corner-top)) max(clamp(.8rem, 4vw, 2rem) - var(--icon-inset), var(--corner-side) - var(--icon-inset)) .2rem;
   background: var(--panel);
 }
 
@@ -95,18 +106,15 @@ h2 { font-size: 1.02rem; }
   display: inline-grid;
   place-items: center;
   flex: none;
-  inline-size: 2.75rem;
-  block-size: 2.75rem;
-  min-height: 0;
+  inline-size: var(--tap);
+  block-size: var(--tap);
   padding: 0;
   border-radius: 50%;
-  background: var(--raised);
-  color: var(--text);
 }
 
-/* The bars, arrows, dots and squares are drawn in CSS so they need no icon font. */
+/* The bars, crosses, arrows, dots and squares are drawn in CSS so they need no icon font. */
 .menu-bars, .menu-bars::before, .menu-bars::after {
-  inline-size: 1.1rem;
+  inline-size: 1.25rem;
   block-size: 2px;
   border-radius: 1px;
   background: currentColor;
@@ -115,6 +123,17 @@ h2 { font-size: 1.02rem; }
 .menu-bars::before, .menu-bars::after { content: ""; position: absolute; left: 0; }
 .menu-bars::before { top: -.35rem; }
 .menu-bars::after { top: .35rem; }
+.close-cross { position: relative; inline-size: 1.25rem; block-size: 1.25rem; }
+.close-cross::before, .close-cross::after {
+  content: "";
+  position: absolute;
+  inset: calc(50% - 1px) .06rem auto;
+  block-size: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  transform: rotate(45deg);
+}
+.close-cross::after { transform: rotate(-45deg); }
 .send-arrow {
   position: relative;
   inline-size: 1.1rem;
@@ -139,8 +158,8 @@ h2 { font-size: 1.02rem; }
   background: currentColor;
 }
 .menu-dots, .menu-dots::before, .menu-dots::after {
-  inline-size: .3rem;
-  block-size: .3rem;
+  inline-size: .25rem;
+  block-size: .25rem;
   border-radius: 50%;
   background: currentColor;
 }

@@ -157,7 +157,7 @@ export function useNameless(roomId, members) {
 export function FirstPage({ roomId, members, about, onAsk, onName }) {
   const root = useRef(null);
   useLayoutEffect(() => {
-    // The Rename dialog is one press away.
+    // The dialog "Name and icon" is one press away.
     loadRenameStyle();
     const node = root.current;
     const feed = node.closest(".feed");

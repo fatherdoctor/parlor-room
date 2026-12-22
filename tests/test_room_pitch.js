@@ -161,7 +161,7 @@ test("the first page asks, names or skips, and sends nothing by itself", async (
     assert.equal((await draft()).split("[pitch]").length, 2, "one request");
 
     await button("Name them yourself").click();
-    await page.locator("dialog.rename[open]").getByRole("heading", { name: "Rename Claude desk" }).waitFor();
+    await page.locator("dialog.rename[open]").getByRole("heading", { name: "Name and icon of Claude desk" }).waitFor();
     await page.keyboard.press("Escape");
 
     await button("Skip").click();

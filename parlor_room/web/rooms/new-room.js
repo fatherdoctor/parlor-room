@@ -14,7 +14,7 @@ export const FAILED = "This did not work. Try again.";
 // `state` is "loading", "ready", "off" (503: `line` says why) or "none" (404: an older server). `read` is true once
 // `sessions`, the agents that can be ticked, came from the server. `takes` is true when an agent can read in a room that is
 // made here: until the server says so (`takes_agents`), nothing offers a new room. `open` is true while the dialog is open.
-// `deleted` is the name of the open room that another device deleted, and `pending` a line about the files of a deleted one.
+// `deleted` is { name, unsent } of the open room that another device deleted, and `pending` a line about the files of a deleted one.
 const slice = createSlice("ui.rooms", { state: "loading", line: "", read: false, takes: false, sessions: [], open: false,
   deleted: null, pending: "" });
 export const roomsState = state => state["ui.rooms"];
@@ -233,14 +233,14 @@ function NewRoomDialog() {
 }
 
 // Another device deleted the room that was open here. The page shows another entry already.
-function DeletedDialog({ name }) {
+function DeletedDialog({ name, unsent }) {
   const dialog = useRef(null);
   return html`
     <${RoomsDialog} dialog=${dialog} title="This room was deleted" onClose=${() => {
       change({ deleted: null });
       showList();
     }}>
-      <p>Another device deleted "${name}".</p>
+      <p>Another device deleted "${name}".${unsent && " Your text that was not sent went with it."}</p>
       <div class="actions"><button type="button" class="primary" onClick=${() => dialog.current.close()}>Go to the list</button></div>
     </${RoomsDialog}>
   `;
@@ -248,6 +248,6 @@ function DeletedDialog({ name }) {
 
 export function NewRoom() {
   const { open, deleted } = useStore(roomsState);
-  if (deleted !== null) return html`<${DeletedDialog} name=${deleted} />`;
+  if (deleted !== null) return html`<${DeletedDialog} ...${deleted} />`;
   return open ? html`<${NewRoomDialog} />` : null;
 }

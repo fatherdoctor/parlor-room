@@ -74,36 +74,43 @@
 .row-time {
   white-space: nowrap;
 }
-/* The delivery mark of a sent message: an open circle with a check, a filled one, or a warning sign with its word. */
-.row-meta .receipt { display: inline-flex; gap: .25rem; align-items: center; vertical-align: middle; white-space: nowrap; }
+/* The delivery mark of a sent message: an open circle with a check, a filled one, or a warning sign with its word. It
+   lies half on the lower right edge of the bubble and takes no height; only the word of a warning has a line. */
+.marked { min-width: 0; }
+.receipt { display: block; position: relative; }
 .receipt .sign {
   display: grid;
-  flex: none;
+  position: absolute;
+  inset-block-start: -9px;
+  inset-inline-end: .75rem;
   place-items: center;
-  box-sizing: border-box;
-  inline-size: .875rem;
-  block-size: .875rem;
+  inline-size: 18px;
+  block-size: 18px;
   border: 1px solid var(--muted);
   border-radius: 50%;
+  background: var(--page);
+  /* The ring parts the mark from the bubble, whatever the color of the bubble is. */
+  box-shadow: 0 0 0 2px var(--page);
 }
 .receipt .sign::before {
   content: "";
-  box-sizing: border-box;
-  inline-size: .3rem;
-  block-size: .5rem;
+  inline-size: 5px;
+  block-size: 9px;
   border: solid var(--muted);
   border-width: 0 1.5px 1.5px 0;
-  transform: translateY(-.05rem) rotate(45deg);
+  transform: translateY(-1px) rotate(45deg);
 }
 .receipt[data-word="Received"] .sign { background: var(--muted); }
 .receipt[data-word="Received"] .sign::before { border-color: var(--page); }
-.receipt[data-word="Not confirmed"] { color: var(--amber); }
-.receipt[data-word="Not confirmed"] .sign { border: 0; }
+.receipt[data-word="Not confirmed"] { padding-inline-end: calc(.75rem + 26px); color: var(--amber); font-size: .75rem; line-height: 1.4; text-align: end; }
+.receipt[data-word="Not confirmed"] .sign { border-color: var(--amber); }
 .receipt[data-word="Not confirmed"] .sign::before {
-  content: "\26A0\FE0E";
+  content: "!";
   inline-size: auto;
   block-size: auto;
   border: 0;
+  font-size: 13px;
+  font-weight: 800;
   line-height: 1;
   transform: none;
 }
@@ -141,10 +148,9 @@
 .message-actions { display: flex; gap: .25rem; }
 .message-actions button {
   padding: .2rem .35rem;
-  background: var(--panel);
+  background-color: transparent;
   color: var(--muted);
   font-size: .8rem;
-  border-radius: .4rem;
 }
 .message-actions button:is(:hover, :focus-visible), .message-actions button[data-done] { color: var(--accent); }
 .row-time { user-select: none; }
@@ -155,15 +161,14 @@
     column-gap: .5rem;
     align-items: start;
   }
-  .message .copy { grid-area: 1 / 1; }
+  .message > :is(.copy, .marked) { grid-area: 1 / 1; }
   .message .row-meta { grid-area: 1 / 2; line-height: 1.5rem; }
-  .message .row-meta > span:not(.receipt) { display: block; }
-  .message .row-time + .receipt { margin-inline-start: .35rem; }
+  .message .row-meta > span { display: block; }
   .message-actions { grid-area: 1 / 3; }
   .message.user :is(.row-meta, .message-actions) { margin-top: .625rem; }
   /* With a sender, the time and the actions sit on the sender's line and the text starts below it. */
   .message .message-sender { grid-area: 1 / 1; }
-  .message .message-sender ~ .copy { grid-area: 2 / 1; }
+  .message > .message-sender ~ :is(.copy, .marked) { grid-area: 2 / 1; }
   .message .message-sender ~ :is(.row-meta, .message-actions) { margin-top: 0; }
   .message .message-chip { grid-area: 3 / 1; }
   .activity .row-time { margin-right: .5rem; }

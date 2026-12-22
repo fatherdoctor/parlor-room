@@ -109,12 +109,15 @@ test("a slot shows its components by order, and refuses a wrong name, a repeat a
 test("the room modules fill their slots, and what is not built or has no room draws nothing", async () => {
   const { useSlot } = await page("core/slots.js");
   for (const name of ["room-feed", "room-controls", "room-mute"]) (await page(`${name}/index.js`)).init();
-  const filled = { "view:room": 1, "list-row:room": 1, "composer-extra:room": 1, "menu:room": 3, settings: 2, banner: 1 };
+  const filled = { "view:room": 1, "list-row:room": 1, "composer-extra:room": 1, "menu:room": 4, settings: 3, banner: 1 };
   for (const [slot, count] of Object.entries(filled)) {
     assert.equal(useSlot(slot).length, count, slot);
     // The picker is built and needs a page to draw in: tests/test_room_mentions.js.
     if (slot === "composer-extra:room") continue;
-    for (const component of useSlot(slot)) assert.equal(component({}), null, slot);
+    for (const component of useSlot(slot)) {
+      // The person's own icon needs a page as well: tests/test_room_menu.js.
+      if (component.name !== "PersonSetting") assert.equal(component({}), null, slot);
+    }
   }
 });
 
@@ -331,6 +334,7 @@ test("Connection details lists the selected session, or only the status with non
   await until(() => panel.hidden);
 });
 
+globalThis.matchMedia ??= () => ({ matches: false }); // A wide page.
 test("a slot entry renders in the menu: menu:all always, menu:session and menu:room by the selected kind", async () => {
   const { panel, open, activeId } = await startMenu();
   const { provide } = await page("core/slots.js");

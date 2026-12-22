@@ -13,25 +13,24 @@ answers `open_asks`. Its refusals are `409 not_linked`, `handle_taken` and `limi
 value of the configuration back. A refusal names its field: `422 invalid_name`, `invalid_look` or `invalid_face`, and
 `409 name_taken`. It works in every room, so it is no word of `api.offers`.
 
+`POST /api/room/person` takes the same three values for the person who runs the rooms, and no room and no member
+(`person.py`). Two chat names in the rooms never look like one: a member cannot get the person's name either.
+
 `GET` and `POST /api/room/settings` (sections, preview, apply with a revision check) are not built yet.
 """
 
-import re
 import secrets
 from dataclasses import replace
 
+from ..person import KEYS, read_person, write_person, wrong_field
 from ..routes import Response, Route
-from ..site_config import LOOKS, MAX_CHAT_NAME, RESERVED_CHAT_NAMES, chat_name_key, room_text
-from . import catalog, pipeline
+from ..site_config import chat_name_key
+from . import catalog, members, pipeline
 from .api import configured_room, offers, refusal_response, refusing
 from .pipeline import Message, Principal, Refusal
 
 
 BUILT = True
-
-# The names of the person and of the whole room, and the empty key of a name that is only "@".
-NO_MEMBER_NAMES = RESERVED_CHAT_NAMES | {"everyone", "all", ""}
-FACE = re.compile(r"[a-z]{2,16}")
 
 
 def mute(gates, room_id, member_id, body):
@@ -106,20 +105,51 @@ def change_roster(act, settings, gates, room_id, member_id, body):
 
 
 def profile(gates, room_id, member_id, body):
-    try:
-        # The rule of a chat name in the configuration. A bidi mark or another invisible character is not printable.
-        if body["name"] is not None and chat_name_key(
-                room_text(body["name"], "A chat name", MAX_CHAT_NAME)) in NO_MEMBER_NAMES:
-            raise ValueError("This name is no member's")
-    except (KeyError, ValueError):
-        raise Refusal(422, "invalid_name") from None
-    if "look" not in body or body["look"] not in (None, *LOOKS):
-        raise Refusal(422, "invalid_look")
-    face = body.get("face")
-    if "face" not in body or not (face is None or isinstance(face, str) and FACE.fullmatch(face)):
-        raise Refusal(422, "invalid_face")
+    if wrong := wrong_field(body):
+        raise Refusal(422, f"invalid_{wrong}")
     with gates.store.transaction(room_id) as tx:
-        return {"profile": gates.members.set_profile(tx, member_id, body["name"], body["look"], face)}
+        return {"profile": gates.members.set_profile(tx, member_id, *(body[key] for key in KEYS))}
+
+
+def same_name(first, second):
+    return isinstance(first, str) and second is not None and chat_name_key(first) == chat_name_key(second)
+
+
+@refusing
+def person(request):
+    """Keep how the person is shown. A name that a reader can take for a member of any room here is refused."""
+    if wrong := wrong_field(request.body):
+        raise Refusal(422, f"invalid_{wrong}")
+    values = {key: request.body[key] for key in KEYS}
+    gates, access = pipeline.real_gates(), request.settings.access
+    # As for a send: the device can be revoked while the request waits, and nothing changes then.
+    with access.locked():
+        if not request.device.allowed():
+            return Response(401, {"error": "Open a one-time Parlor Room link"})
+        if values["name"] is not None:
+            for room in catalog.open_rooms(request.settings):
+                with gates.store.transaction(room.id) as tx:
+                    if gates.members.has_name(tx, values["name"]):
+                        raise Refusal(409, "name_taken")
+        write_person(access, values)
+    return Response(200, {"person": values})
+
+
+def icons(room):
+    """The members of a room with their colors and faces for the chat list, or None when the room cannot be read: the
+    list then shows the rest."""
+    try:
+        with pipeline.real_gates().store.transaction(room.id) as tx:
+            return members.icons(tx)
+    except Refusal:
+        return None
+
+
+def set_icon(rooms, member_id, look, face):
+    """Give an agent one color and one face in every one of these rooms."""
+    for room in rooms:
+        with pipeline.real_gates().store.transaction(room.id) as tx:
+            members.set_icon(tx, member_id, look, face)
 
 
 def may_be_new(settings, room, member_id):
@@ -151,6 +181,8 @@ def member_route(word, act):
             with request.settings.access.locked():
                 if not request.device.allowed():
                     return Response(401, {"error": "Open a one-time Parlor Room link"}, audit=audit)
+                if word == "profile" and same_name(request.body.get("name"), read_person(request.settings.access)["name"]):
+                    raise Refusal(409, "name_taken")
                 if act in (add, remove):
                     answer = change_roster(act, request.settings, pipeline.real_gates(), room.id, member_id, request.body)
                 else:
@@ -165,3 +197,4 @@ def member_route(word, act):
 
 ROUTES = {("POST", f"/api/room/{act.__name__}"): member_route(act.__name__, act)
           for act in (mute, nudge, remove, add, profile)}
+ROUTES["POST", "/api/room/person"] = Route(handler=person, action="room_person")

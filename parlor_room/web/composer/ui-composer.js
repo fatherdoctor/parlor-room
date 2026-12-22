@@ -83,11 +83,10 @@ export function syncComposer() {
   drawBox({
     text: message.value,
     // Only a missing or read-only session locks the field. A field locked while connecting or sending drops
-    // focus, closes the phone keyboard and resets voice entry and spell check; Send carries the block instead.
+    // focus, closes the phone keyboard and resets spell check; Send carries the block instead.
     disabled: !active?.send,
     reason,
     working: Boolean(state?.controls?.active || state?.status === "Working"),
-    voice: active?.send ? { listening: Boolean(state.recognition), disabled: Boolean(state.sending) } : null,
     multiline: active?.multiline !== false,
     placeholder: !active ? "Select a session" : !active.send ? "Read-only session" :
       state.sending ? "Sending…" : state.connection !== "connected" ? "Waiting for connection…" :
@@ -105,7 +104,7 @@ export function syncComposer() {
 function drawBox(controls) {
   const stop = active && !stopButton.hidden ? { disabled: stopButton.disabled } : null;
   render(html`<${ComposerBox} viewId=${active?.id ?? ""} kind="session" onSubmit=${sendMessage} controls=${{
-    ...controls, stop, onStop: stopTurn, onVoice: toggleVoice, onInput: editDraft, onRefusedLine: refuseLine,
+    ...controls, stop, onStop: stopTurn, onInput: editDraft, onRefusedLine: refuseLine,
   }} />`, composer.parentNode, composer);
 }
 
@@ -270,61 +269,10 @@ async function sendMessage() {
   }
 }
 
-function toggleVoice() {
-  if (!active?.send || message.value.trim()) return;
-  const state = states.get(active.id);
-  if (state.sending) return;
-  if (state.recognition) {
-    state.recognition.abort();
-    state.recognition = null;
-    syncComposer();
-    return;
-  }
-  const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
-  const recognition = Recognition && new Recognition();
-  // Never fall back to sending microphone audio to a remote recognition service.
-  if (!recognition || !("processLocally" in recognition)) {
-    setNotice("Local voice input unavailable. Use keyboard dictation.", true);
-    message.focus({ preventScroll: true });
-    return;
-  }
-  recognition.processLocally = true;
-  const generation = state.generation;
-  const current = () => active && states.get(active.id) === state && state.recognition === recognition;
-  recognition.onresult = event => {
-    if (!current() || !active.send || generation !== state.generation || message.value.trim()) return;
-    const text = event.results?.[event.resultIndex]?.[0]?.transcript ?? "";
-    if (!text.trim()) return;
-    message.value = text;
-    message.dispatchEvent(new Event("input", { bubbles: true }));
-  };
-  recognition.onerror = () => {
-    if (current()) setNotice("Voice input unavailable. Use keyboard dictation.", true);
-  };
-  recognition.onend = () => {
-    if (!current()) return;
-    state.recognition = null;
-    syncComposer();
-  };
-  state.recognition = recognition;
-  syncComposer();
-  try {
-    recognition.start();
-  } catch {
-    recognition.onerror();
-    recognition.onend();
-  }
-}
-
-// After each edit of the field: typing, a paste, or dictated text.
+// After each edit of the field: typing, a paste, or the dictation of the keyboard.
 function editDraft() {
   if (!active) return;
   const state = states.get(active.id);
-  if (state.recognition) {
-    const recognition = state.recognition;
-    state.recognition = null;
-    recognition.abort();
-  }
   if (!state.draft?.trim() || !message.value) {
     state.draftGeneration = message.value ? (state.generation ?? state.lastGeneration) : null;
     state.feedback = null;

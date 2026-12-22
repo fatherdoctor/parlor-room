@@ -84,10 +84,10 @@ function parts(value) {
 }
 
 // A page as { px }, which gives a length in pixels at the standard text size.
-function pageOf({ full = false, width = 390, safe = {} } = {}) {
-  const [base, corners] = bodies("shell/layout.css", ":root");
+function pageOf({ full = false, installed = full, width = 390, safe = {} } = {}) {
+  const [base, corners, above] = bodies("shell/layout.css", ":root");
   const bar = bodies("shell/app.css", ":root").find(body => "--bar-height" in body);
-  const names = { ...bar, ...base, ...full && corners };
+  const names = { ...bar, ...base, ...installed && corners, ...full && above, ...bodies("sessions/sessions.css", ".topbar")[0] };
   const px = value => {
     let text = value;
     while (text.includes("var(")) {
@@ -117,7 +117,8 @@ function chatEdges(options = {}) {
   const [column] = bodies("messages/messages.css", ".events, .conversation-footer");
   return {
     top: Math.round((top + (px(topbar["min-height"]) - top - bottom - BUTTON) / 2) * 100) / 100,
-    side,
+    // The icon counts at the side, not the space for the finger around it.
+    side: Math.round((side + px(topbar["--icon-inset"])) * 100) / 100,
     boxSide: px(column["padding-inline"]),
     below: px(((options.width ?? 390) <= 704 ? narrow : wide)["padding-bottom"]),
     typing: px(typing["padding-bottom"]),
@@ -127,17 +128,19 @@ function chatEdges(options = {}) {
 const drawerEdges = options => parts(bodies("shell/layout.css", ".drawer-panel")[0].padding).map(pageOf(options).px);
 
 test("a tab keeps the edges that it had", () => {
-  assert.deepEqual(chatEdges(), { top: 11.2, side: 15.6, boxSide: 16, below: 0, typing: 0 });
-  assert.deepEqual(chatEdges({ width: 1280 }), { top: 11.2, side: 32, boxSide: 32, below: 13.6, typing: 0 });
+  assert.deepEqual(chatEdges(), { top: 4, side: 15.6, boxSide: 16, below: 0, typing: 0 });
+  assert.deepEqual(chatEdges({ width: 1280 }), { top: 4, side: 32, boxSide: 32, below: 13.6, typing: 0 });
   assert.deepEqual(drawerEdges(), [12, 12, 12, 12]);
 });
 
 test("in full screen a one-to-one chat and the drawer keep clear of the round corners", () => {
   assert.deepEqual(chatEdges({ full: true }), { top: 20, side: 20, boxSide: 20, below: 18, typing: 18 });
   assert.deepEqual(drawerEdges({ full: true }), [18, 20, 18, 20]);
+  const installed = chatEdges({ installed: true });
+  assert.deepEqual([installed.top, installed.side], [4, 20], "an installed page starts below the status bar");
   // The larger one of the least space and the safe area counts, never both together.
   const { below, top } = chatEdges({ full: true, safe: { bottom: 34, top: 47 } });
-  assert.deepEqual([below, top], [34, 11.2]);
+  assert.deepEqual([below, top], [34, 4]);
   assert.equal(chatEdges({ full: true, safe: { left: 44 } }).side, 20, "the other side has corners too");
   assert.equal(pageOf({ full: true, safe: { left: 44, right: 44 } }).px("var(--corner-side)"), 0);
 });
@@ -156,6 +159,6 @@ test("a room takes the space for the corners from the same place", () => {
   const [base] = bodies("room-feed/room-feed.css", ".conversation");
   const spaces = full => ["--room-side", "--room-top", "--room-gap"].map(name => pageOf({ full }).px(base[name]));
   assert.deepEqual(spaces(false), [12, 0, 8]);
-  assert.deepEqual(spaces(true), [20, 8.8, 20]);
+  assert.deepEqual(spaces(true), [20, 16, 20]);
   assert.equal(bodies("room-feed/room-feed.css", ".conversation").at(-1)["--room-bottom"], "var(--corner-bottom)");
 });

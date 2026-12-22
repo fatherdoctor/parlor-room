@@ -43,7 +43,7 @@
         <h1 id="session-title">Parlor Room</h1>
         <span id="status-dot" class="status-dot" data-state="connecting" role="img" title="Connecting…"></span>
         <div class="menu-anchor">
-          <button type="button" id="open-menu" class="icon-button" title="More" aria-haspopup="menu"
+          <button type="button" id="open-menu" class="icon-button" title="More" aria-label="More" aria-haspopup="menu"
                   aria-expanded="false" aria-controls="app-menu"><span class="menu-dots" aria-hidden="true"></span></button>
           <div id="app-menu" class="app-menu" role="menu" hidden>
             <button type="button" id="open-text-size" role="menuitem" aria-haspopup="dialog"
@@ -83,7 +83,6 @@
           <textarea id="message" name="message" rows="1" placeholder="Message" autocorrect="on" autocapitalize="sentences" spellcheck="true" disabled></textarea>
           <div class="composer-actions">
             <button type="button" id="stop-turn" class="icon-button stop-turn" title="Stop current reply" aria-label="Stop" hidden><span class="stop-symbol" aria-hidden="true"></span></button>
-            <button type="button" id="voice" class="secondary" hidden>Voice</button>
             <button type="submit" id="send" class="icon-button send-button" title="Send" aria-label="Send" aria-disabled="true" hidden><span class="send-arrow" aria-hidden="true"></span></button>
           </div>
         </form>
@@ -96,7 +95,7 @@
     <div class="drawer-panel">
       <div class="drawer-header">
         <h2 id="drawer-title">Chats</h2>
-        <form method="dialog"><button type="submit" class="secondary" autofocus>Close</button></form>
+        <form method="dialog"><button type="submit" class="icon-button" title="Close" aria-label="Close" autofocus><span class="close-cross" aria-hidden="true"></span></button></form>
       </div>
       <nav aria-label="Mobile sessions" id="mobile-session-list"></nav>
       <nav aria-label="Mobile quick links" id="mobile-quick-links" class="quick-links" hidden></nav>

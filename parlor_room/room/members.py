@@ -208,6 +208,12 @@ class Profiles:
         return {chat_name_key(name) for name in names if name is not None}
 
     @classmethod
+    def has_name(cls, tx, name):
+        """Whether a reader can take this name for a member of the room, also for a removed one."""
+        stored = cls.stored(tx)
+        return any(chat_name_key(name) in cls.names(member, stored) for member in Roster.of(tx.room))
+
+    @classmethod
     def set(cls, tx, member_id, name, look, face):
         """Keep the three values, each checked by the caller, and return the profile as it is shown now. None gives
         the value of the configuration back. A name that a reader can take for another member, also for a removed
@@ -230,9 +236,26 @@ class Profiles:
             tx.execute("DELETE FROM room_profile WHERE member_id = ?", (member_id,))
         return cls.shown(member, {member_id: row})
 
+    @classmethod
+    def set_icon(cls, tx, member_id, look, face):
+        """The color and the face alone, as the chat list changes them: the name in the room stays."""
+        return cls.set(tx, member_id, cls.stored(tx).get(member_id, {}).get("name"), look, face)
 
-# `set_profile(tx, member_id, name, look, face)`, for the operator's route.
+    @classmethod
+    def icons(cls, tx):
+        """The members of the room with what the chat list needs to draw the same face as the room."""
+        stored = cls.stored(tx)
+        return [{"id": member.member_id, "session": member.session,
+                 **{key: value for key, value in cls.shown(member, stored).items() if key != "name"}}
+                for member in roster(tx)]
+
+
+# `set_profile(tx, member_id, name, look, face)` and `has_name(tx, name)`, for the operator's routes.
 set_profile = Profiles.set
+has_name = Profiles.has_name
+# `set_icon(tx, member_id, look, face)` and `icons(tx)`, for the chat list.
+set_icon = Profiles.set_icon
+icons = Profiles.icons
 
 
 class Roster:
