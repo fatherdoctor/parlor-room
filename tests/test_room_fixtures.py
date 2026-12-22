@@ -8,7 +8,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 SNAPSHOT_KEYS = {
     "room_generation", "room", "messages", "earlier", "allowance", "automation",
-    "policy", "mute", "members", "images",
+    "policy", "mute", "members", "images", "removed", "offers",
 }
 MEMBER_KEYS = {
     "id", "handle", "label", "kind", "site", "provider", "model", "profile", "state", "paused", "muted", "wake",
@@ -41,6 +41,12 @@ class SnapshotFixture(unittest.TestCase):
             self.assertEqual(set(member), MEMBER_KEYS)
         self.assertEqual({m["kind"]: m["session"] for m in self.snap["members"]},
                          {"live": "claude-a", "runner": None})
+
+    def test_a_removed_member_is_not_among_the_members(self):
+        (agent,) = self.snap["removed"]
+        self.assertEqual(set(agent), {"id", "handle", "label", "provider"})
+        self.assertNotIn(agent["id"], [member["id"] for member in self.snap["members"]])
+        self.assertEqual(self.snap["offers"], ["nudge", "mute", "remove", "add"])
 
     def test_messages_have_row_keys(self):
         self.assertEqual(len(self.snap["messages"]), 4)

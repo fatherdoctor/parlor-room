@@ -66,12 +66,19 @@ def describe_room(room):
             "links": {link.kind: {"label": link.label, "url": link.url} for link in room.links}}
 
 
+def offers(room):
+    """What the operator can do with a member of this room. Each word is a route of `settings_api.py`, which refuses
+    what is not here. A one-to-one chat is its one member, so nobody leaves it."""
+    return ["nudge", "mute"] if room.form == "direct" else ["nudge", "mute", "remove", "add"]
+
+
 def snapshot(gates, room_id):
     """One stream snapshot in bytes."""
     with gates.store.transaction(room_id) as tx:
         wakes = gates.wake.summary(tx) or {}
         data = {**gates.store.summary(tx), "room": describe_room(tx.room),
-                "allowance": wakes.get("allowance") or {}, "automation": wakes.get("automation") or {}}
+                "allowance": wakes.get("allowance") or {}, "automation": wakes.get("automation") or {},
+                "removed": gates.members.removed(tx), "offers": offers(tx.room)}
         for key, module, empty in SUMMARY_KEYS:
             value = getattr(gates, module).summary(tx)
             data[key] = empty() if value is None else value
@@ -161,7 +168,7 @@ def summary(request):
         stored = gates.store.summary(tx)
         policy = gates.policy.summary(tx) or {}
         mutes = (gates.mutes.summary(tx) or {}).get("active", [])
-        members = len(tx.room.members)
+        members = len(gates.members.roster(tx))
     messages = stored["messages"]
     return Response(200, {"room_generation": stored["room_generation"],
                           "last_seq": messages[-1]["seq"] if messages else 0, "member_count": members,

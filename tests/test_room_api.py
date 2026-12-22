@@ -28,7 +28,7 @@ FIXTURE = json.loads((Path(__file__).resolve().parent / "fixtures" / "room_snaps
 # Every key of a snapshot, written out and not read from the fixture: a key too many or too few in the fixture
 # cannot loosen the check of what the server sends.
 KEYS = {"room_generation", "room", "messages", "earlier", "allowance", "automation", "policy", "mute", "members",
-        "images"}
+        "images", "removed", "offers"}
 IMAGE = "5f" * 16
 RECORD = {"image_id": IMAGE, "type": "image/png", "bytes": 48213, "width": 1280, "height": 720}
 UNKNOWN_ROOM = (404, {"error": "unknown_room", "retry_after": None})
@@ -90,6 +90,7 @@ class ApiCase(unittest.TestCase):
                            {"runner": {"id": "planner-b", "label": "Planner", "provider": "codex", "uid": 4243},
                             "handle": "planner-b", "wake_socket": "/nonexistent/runner.sock",
                             "token_sha256": "cd" * 32}]}]})
+        self.gates.members.records = self.settings.room.members
         self.access = self.settings.access
         self.token = self.access.redeem(self.access.issue())
         # The audit records of the writes go to standard error.
@@ -182,7 +183,12 @@ class RouteTests(ApiCase):
 
 
 class SnapshotTests(ApiCase):
-    def test_the_snapshot_has_exactly_its_ten_keys(self):
+    def test_the_removed_members_and_the_offers_have_the_form_of_the_fixture(self):
+        self.gates.members.out = FIXTURE["removed"]
+        snapshot = self.snapshot()
+        self.assertEqual((snapshot["removed"], snapshot["offers"]), (FIXTURE["removed"], FIXTURE["offers"]))
+
+    def test_the_snapshot_has_exactly_its_keys(self):
         self.append()
         self.assertEqual(set(self.snapshot()), KEYS)
         self.give_summaries()
@@ -470,6 +476,10 @@ class SummaryTests(ApiCase):
     def test_the_row_of_an_empty_room(self):
         self.assertEqual(self.summary(), {"room_generation": self.snapshot()["room_generation"], "last_seq": 0,
                                           "member_count": 2, "paused": False, "muted": False})
+
+    def test_a_removed_member_is_not_counted(self):
+        self.gates.members.records = self.settings.room.members[:1]
+        self.assertEqual(self.summary()["member_count"], 1)
 
     def test_the_last_seq_is_the_newest_message(self):
         self.append(90)
