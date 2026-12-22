@@ -31,6 +31,7 @@ test("a message that was taken out of the queue and sent again has one row, and 
       const errors = [];
       page.on("pageerror", error => errors.push(error.message));
       await page.goto(link);
+      await page.getByRole("button", { name: "Sign in" }).click();
       await page.getByText("Fixture message").waitFor();
       await page.locator("#message:enabled").waitFor();
 

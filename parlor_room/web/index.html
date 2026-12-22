@@ -27,6 +27,7 @@
   <link rel="stylesheet" href="/access/people.css">
   <link rel="stylesheet" href="/access/devices.css">
   <link rel="stylesheet" href="/mail/mail.css">
+  <link rel="stylesheet" href="/onboard/onboard.css">
   <!-- The default look. The script after it sets the look of this device before the first paint. -->
   <link rel="stylesheet" id="default-look" href="/look-clubhouse/look.css">
   <script src="/look-start.js"></script>
@@ -107,16 +108,7 @@
   <dialog id="details-dialog" class="text-size-dialog" aria-labelledby="details-title">
     <h2 id="details-title">Connection details</h2>
     <dl id="connection-details" class="connection-details"></dl>
-    <form method="dialog"><button type="submit" class="secondary" autofocus>Done</button></form>
-  </dialog>
-  <dialog id="add-agent-dialog" class="text-size-dialog add-agent-dialog" aria-labelledby="add-agent-title">
-    <h2 id="add-agent-title">Add an agent</h2>
-    <p>Parlor Room shows agent sessions that already run on the host. It never starts one.</p>
-    <ol>
-      <li>On the host, start the agent session as usual.</li>
-      <li>As the session owner, register it with Parlor Room. The README section "Add an agent" gives the steps.</li>
-      <li>Reload this page. The agent appears read-only until its owner turns on input.</li>
-    </ol>
+    <div id="agent-powers" class="agent-powers"></div>
     <form method="dialog"><button type="submit" class="secondary" autofocus>Done</button></form>
   </dialog>
   <dialog id="text-size-dialog" class="text-size-dialog" aria-labelledby="text-size-title">
