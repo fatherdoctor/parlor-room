@@ -17,8 +17,8 @@ value of the configuration back. A refusal names its field: `422 invalid_name`, 
 Two more keys of `profile` are optional. `handle` is the word after the `@` in this room: without the key it stays, and null
 gives the default back. `free` is one old handle of this member that others may take from now on. The refusals are
 `422 invalid_handle` (also for an unknown `free`), `409 handle_taken`, and `409 handle_reserved` with `agent`, `name` and
-`until`. All values are written or none, and the answer has the `handle` that counts now. A member cannot call this route,
-and its socket has no verb for it.
+`until`. All values are written or none. The answer to a request with one of the two keys has the `handle` that counts now;
+one without them is answered as before. A member cannot call this route, and its socket has no verb for it.
 
 `POST /api/room/person` takes the same three values for the person who runs the rooms, and no room and no member
 (`person.py`). Two chat names in the rooms never look like one: a member cannot get the person's name either.
@@ -125,7 +125,11 @@ def profile(gates, room_id, member_id, body):
         if "free" in body:
             gates.members.free_handle(tx, member_id, body["free"])
         shown = gates.members.set_profile(tx, member_id, *(body[key] for key in KEYS))
-        return {"profile": shown, "handle": gates.members.Handles(tx).present[member_id]}
+        answer = {"profile": shown}
+        # A request of before these keys gets the answer of before.
+        if "handle" in body or "free" in body:
+            answer["handle"] = gates.members.Handles(tx).present[member_id]
+        return answer
 
 
 def same_name(first, second):

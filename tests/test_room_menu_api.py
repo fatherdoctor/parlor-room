@@ -183,8 +183,8 @@ class PressTests(MenuCase):
                                      ("mute", {"muted": False}, {"muted": False}),
                                      ("remove", {}, {"in_room": False, "needs_mention": False}),
                                      ("add", {}, {"in_room": True, "open_asks": 0, "needs_mention": True}),
-                                     ("profile", {}, {"profile": CRITIC, "handle": "claude-a"}),
-                                     ("profile", NO_PROFILE, {"profile": NO_PROFILE, "handle": "claude-a"})):
+                                     ("profile", {}, {"profile": CRITIC}),
+                                     ("profile", NO_PROFILE, {"profile": NO_PROFILE})):
             with self.subTest(word=word, fields=fields):
                 self.log.truncate(0)
                 self.log.seek(0)
@@ -264,11 +264,11 @@ class ProfileTests(MenuCase):
         self.assertEqual(self.rows("SELECT member_id FROM reply_triggers"), [])
         self.say("@claude-a hello")
         self.assertEqual(self.rows("SELECT member_id FROM reply_triggers"), [("claude-a",)])
-        self.assertEqual(self.call("profile", **NO_PROFILE), (200, {"profile": NO_PROFILE, "handle": "claude-a"}))
+        self.assertEqual(self.call("profile", **NO_PROFILE), (200, {"profile": NO_PROFILE}))
         self.assertEqual(self.profiles(), [NO_PROFILE] * 2)
 
     def test_a_name_belongs_to_one_room_and_a_one_to_one_chat_takes_it_too(self):
-        self.assertEqual(self.call("profile", room="solo"), (200, {"profile": CRITIC, "handle": "claude-a"}))
+        self.assertEqual(self.call("profile", room="solo"), (200, {"profile": CRITIC}))
         self.assertEqual((self.profiles("solo"), self.profiles()), ([CRITIC], [NO_PROFILE] * 2))
 
 

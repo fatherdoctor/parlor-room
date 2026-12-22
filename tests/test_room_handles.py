@@ -25,9 +25,6 @@ class HandleCase(MenuCase):
         status, answer = self.call("profile", member=member, **NO_PROFILE, handle=handle, **more)
         return status, answer["handle"] if status == 200 else answer["error"]
 
-    def free(self, handle, member="claude-a"):
-        return self.call("profile", member=member, **NO_PROFILE, free=handle)[0]
-
     def names(self, text):
         """The members that a new message with this text names."""
         self.say(text)
@@ -63,7 +60,8 @@ class ChangeTests(HandleCase):
         self.give("juniper")
         self.assertEqual(self.give("helper", "planner-b"), (409, "handle_reserved"))
         for _ in range(2):
-            self.assertEqual(self.free("helper"), 200)
+            self.assertEqual(self.call("profile", **NO_PROFILE, free="helper"),
+                             (200, {"profile": NO_PROFILE, "handle": "juniper"}))
             self.assertEqual(self.shown()[2], ["claude-a"])
         self.assertEqual(self.names("@helper hello"), ["claude-a"], "free, and nobody took it yet")
         self.assertEqual(self.give("helper", "planner-b"), (200, "helper"))
@@ -111,7 +109,8 @@ class ChangeTests(HandleCase):
     def test_capital_letters_a_null_and_a_missing_key(self):
         self.assertEqual(self.give("Juniper"), (200, "juniper"))
         changed = self.state()
-        self.assertEqual(self.call("profile", **NO_PROFILE), (200, {"profile": NO_PROFILE, "handle": "juniper"}))
+        self.assertEqual(self.call("profile", **NO_PROFILE), (200, {"profile": NO_PROFILE}), "answered as before")
+        self.assertEqual(self.shown()[0], "juniper")
         self.assertEqual(self.give("juniper"), (200, "juniper"))
         self.assertEqual(self.state(), changed)
         self.assertEqual(self.give(None), (200, "claude-a"))
