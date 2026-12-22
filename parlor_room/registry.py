@@ -14,20 +14,23 @@ import os
 import re
 import secrets
 import stat
+import sys
 import threading
 import time
 from pathlib import Path
 
 from .audit import audit
-from .site_config import MAX_NAME, RESERVED_HANDLES, ROOM_HANDLE, TOKEN_SHA256, RoomMember, session_id
+from .site_config import (MAX_NAME, RESERVED_HANDLES, ROOM_HANDLE, TOKEN_SHA256, RoomMember, chosen_handle, handle_from,
+                          session_id)
 from .transcript import TRANSCRIPT_FORMATS, process_start
 
 
 PROVIDERS = ("codex", *TRANSCRIPT_FORMATS)
 GRANT_KEYS = {"uid", "dir", "providers", "roots", "max_sessions", "send"}
-# What `link --room` adds, all three or none. The folder can be readable for a group, so the file has the hash of the token
-# and never the token.
+# What `link --room` adds. The last two belong together, and a handle never comes without them. The folder can be readable
+# for a group, so the file has the hash of the token and never the token.
 ROOM_KEYS = ("handle", "token_sha256", "wake_socket")
+LINK_KEYS = ROOM_KEYS[1:]
 FILE_KEYS = {"id", "label", "provider", "transcript", "owner_process", "input_socket", "read_socket", "send", *ROOM_KEYS}
 # The owner's own files, made once by the first `link --room` of an account.
 OWNER_FOLDER = "~/.config/parlor-room"
@@ -104,14 +107,17 @@ def process_owner(pid):
 
 
 def room_fields(grant, row):
-    """The checked fields of `link --room`, or {}. The rules are those of a member row of the configuration."""
-    given = [key for key in ROOM_KEYS if key in row]
-    if not given:
+    """The checked fields of `link --room`, or {}. The rules are those of a member row of the configuration, but the handle
+    can be missing: the server then keeps the one that it accepted before, or the agent has none yet."""
+    if not any(key in row for key in ROOM_KEYS):
         return {}
-    if len(given) != len(ROOM_KEYS):
-        raise ValueError("A registration for the rooms holds " + ", ".join(ROOM_KEYS))
-    handle, digest = row["handle"], row["token_sha256"]
-    check_handle(handle)
+    if any(key not in row for key in LINK_KEYS):
+        raise ValueError("A registration for the rooms holds " + " and ".join(LINK_KEYS))
+    named = {}
+    if "handle" in row:
+        check_handle(row["handle"])
+        named["handle"] = row["handle"]
+    digest = row["token_sha256"]
     if not isinstance(digest, str) or not TOKEN_SHA256.fullmatch(digest):
         raise ValueError("The token_sha256 is 64 lower-case hex digits")
     path = absolute(row["wake_socket"], "The wake socket")
@@ -122,7 +128,7 @@ def room_fields(grant, row):
         raise ValueError("The wake socket must lie inside a grant root or the registration folder")
     if os.path.lexists(path) and not owned_by(path, grant.uid, stat.S_ISSOCK):
         raise ValueError("The wake socket must be a socket of the owner")
-    return {"handle": handle, "token_sha256": digest, "wake_socket": os.path.realpath(path)}
+    return {**named, "token_sha256": digest, "wake_socket": os.path.realpath(path)}
 
 
 def check_handle(handle):
@@ -244,20 +250,27 @@ class Registry:
         self.links = {}  # session ID -> the RoomMember of a registration for the rooms
         self.taken = {}  # the same for one whose handle another agent has: its session is shown, and it is not linked
         self.handles = {}  # the handles of the configuration -> member ID; the start of the rooms sets it
+        self.kept = {}  # session ID -> the handle that was accepted before; the catalog of the rooms sets it
 
     def linked(self):
         """The agents that registered for the rooms, by session ID."""
         self.current()
         return self.links
 
+    def handle_of(self, row):
+        """The handle of a registration for the rooms: its own, or the one that was accepted before."""
+        return (row.get("handle") or self.kept.get(row["id"])) if "token_sha256" in row else None
+
     def is_free(self, row, rows):
-        """Whether no other agent has the handle of this row: one of the configuration, one that is linked already, or one
-        that was read before in this scan. The one that has it keeps it, whatever the names of the files are."""
-        handle = row.get("handle")
+        """Whether no other agent has the handle of this row: one of the configuration, one that is linked already, one that
+        was linked before, or one that was read before in this scan. The one that has it keeps it, whatever the names of the
+        files are."""
+        handle = self.handle_of(row)
         if handle is None:
             return True
         holders = {self.handles.get(handle), *(member_id for member_id, member in self.links.items() if member.handle == handle),
-                   *(other["id"] for other in rows if other.get("handle") == handle and other["id"] not in self.refused)}
+                   *(member_id for member_id, kept in self.kept.items() if kept == handle),
+                   *(other["id"] for other in rows if self.handle_of(other) == handle and other["id"] not in self.refused)}
         return not holders - {None, row["id"]}
 
     def current(self):
@@ -341,8 +354,9 @@ class Registry:
             session = kept or self.make_session(row)
             sessions[session.id] = session
             fingerprints[key] = (fingerprint, session.id, verified)
-            if "handle" in verified:
-                (taken if session.id in self.refused else links)[session.id] = RoomMember(session.id, *(verified[key] for key in ROOM_KEYS))
+            if "token_sha256" in verified:
+                (taken if session.id in self.refused else links)[session.id] = RoomMember(
+                    session.id, self.handle_of(verified), *(verified[key] for key in LINK_KEYS))
         self.sessions, self.fingerprints, self.links, self.taken = sessions, fingerprints, links, taken
 
     def report(self, key, result, fingerprint=None):
@@ -367,10 +381,63 @@ def default_id(folder, provider):
     return f"{stem}-{number}"
 
 
+def at_terminal():
+    """A person can read a question of this command and answer it."""
+    return bool(sys.stdin and sys.stdout and sys.stdin.isatty() and sys.stdout.isatty())
+
+
+def suggestion(*names):
+    """The first of these names that gives a handle, as that handle, or None."""
+    for name in names:
+        try:
+            return chosen_handle(handle_from(name or ""))
+        except ValueError:
+            continue
+    return None
+
+
+def ask_handle(label, identifier):
+    """The handle that the person at the terminal says yes to, or None. The label can come from the agent, so nothing is
+    taken from it without that yes: Enter, the end of the input and a script all mean no."""
+    if not at_terminal():
+        return None
+    suggested = suggestion(label, identifier)
+    question = f"Use @{suggested}? [y/N, or another name] " if suggested else "The @ name of this agent? [Enter for none] "
+    while True:
+        try:
+            answer = input(question).strip().removeprefix("@")
+        except EOFError:
+            return None
+        if answer.lower() in ("", "n", "no"):
+            return None
+        if answer.lower() in ("y", "yes"):
+            if suggested:
+                return suggested
+            continue
+        try:
+            check_handle(answer)
+        except ValueError as error:
+            print(error)
+            continue
+        return answer
+
+
+def accepted_handle(target):
+    """The handle in the registration that this link replaces, or None. It got there by --handle or by a yes."""
+    try:
+        with open(os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+            handle = json.loads(source.read(MAX_FILE))["handle"]
+        check_handle(handle)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return None
+    return handle
+
+
 def link(folder, provider, *, transcript=None, read_socket=None, input_socket=None, pid=None,
          identifier=None, label=None, send=False, room=None):
     """Write a registration as the owner and return its session ID; the room verifies it on its next read. `room` has the
-    values of ROOM_KEYS (`join`)."""
+    values of ROOM_KEYS (`join`). When it has no handle, the one of the registration before stays, or the person at the
+    terminal is asked."""
     folder = Path(absolute(str(folder), "The registration folder"))
     if provider not in PROVIDERS:
         raise ValueError(f"Choose a provider from: {', '.join(PROVIDERS)}")
@@ -392,8 +459,14 @@ def link(folder, provider, *, transcript=None, read_socket=None, input_socket=No
             if ticks is None:
                 raise ValueError("The owner process is not running")
             row["owner_process"] = {"pid": pid, "start_ticks": ticks}
-    raw = json.dumps(row, indent=2).encode() + b"\n"
     target = folder / f"{identifier}.json"
+    if room is not None and "handle" not in room:
+        handle = accepted_handle(target) or ask_handle(label, identifier)
+        if handle is not None:
+            row["handle"] = handle
+        else:
+            print("No @ name was given. An agent that has none yet can join no room: link it once with --handle.")
+    raw = json.dumps(row, indent=2).encode() + b"\n"
     temporary = folder / f".{identifier}.{os.getpid()}.tmp"
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
     try:
@@ -423,7 +496,8 @@ def own_file(path, text):
 
 
 def join(folder, identifier, handle, *, pinned=True, wake_socket=None, read_socket=None, member_socket=None, console_uid=None, wake=True):
-    """What `link --room` does as the owner: return the member file, the values of ROOM_KEYS and the lines to print.
+    """What `link --room` does as the owner: return the member file, the values of ROOM_KEYS and the lines to print. Without a
+    handle the values have none, and `link` asks for one.
 
     The first time, while the account has no member file, it makes three files: the token, the wake switch (not with `wake`
     false) and last the member file. With a member file nothing of the owner is changed. The link runs at every start of a
@@ -436,9 +510,8 @@ def join(folder, identifier, handle, *, pinned=True, wake_socket=None, read_sock
     from .room import cli
     if not identifier or not LINK_ID.fullmatch(identifier):
         raise ValueError("--room needs --id: a room remembers an agent by it, so it must be the same at each start")
-    if handle is None:
-        raise ValueError("--room needs --handle: the name after the @ in the rooms")
-    check_handle(handle)
+    if handle is not None:
+        check_handle(handle)
     home = Path(os.path.expanduser(OWNER_FOLDER))
     name = ("member", "agent") if pinned else (f"agent-{identifier}",) * 2
     member_file, token_file, switch = home / f"{name[0]}.json", home / f"{name[1]}.token", home / "wake.enabled"
@@ -475,7 +548,8 @@ def join(folder, identifier, handle, *, pinned=True, wake_socket=None, read_sock
         lines.append("Start its wake endpoint with: python3 -m parlor_room.room.wake_owner WAKE_FILE, where the wake file has "
                      f'"wake_socket": "{wake_socket}" and "enable_file": "{switch}".')
     digest = hashlib.sha256(cli.read_token(member.token_file).encode()).hexdigest()
-    return member_file, {"handle": handle, "token_sha256": digest, "wake_socket": absolute(wake_socket, "The wake socket")}, lines
+    named = {} if handle is None else {"handle": handle}
+    return member_file, {**named, "token_sha256": digest, "wake_socket": absolute(wake_socket, "The wake socket")}, lines
 
 
 def confirm(member_file, identifier, handle):
@@ -491,8 +565,8 @@ def confirm(member_file, identifier, handle):
             return None
         except cli.Refused as refusal:
             if refusal.error == "handle_taken":
-                raise ValueError(f"The handle {handle} belongs to another agent of the site. The session is shown, but it can "
-                                 "join no room: link it again with another --handle") from None
+                raise ValueError(f"The handle {handle or 'of this link'} belongs to another agent of the site. The session is "
+                                 "shown, but it can join no room: link it again with another --handle") from None
             if refusal.error == "member_not_active":
                 return None  # Known, and in no room yet.
         except cli.NoAnswer:

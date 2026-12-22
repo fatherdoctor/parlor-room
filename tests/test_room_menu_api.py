@@ -128,7 +128,7 @@ class MenuCase(unittest.TestCase):
     def state(self):
         """All that a press can change."""
         return (self.rows("SELECT * FROM mutes"), self.rows("SELECT * FROM room_removed"),
-                self.rows("SELECT * FROM room_profile"),
+                self.rows("SELECT * FROM room_profile"), self.rows("SELECT * FROM room_handles ORDER BY rowid"),
                 self.rows("SELECT trigger_id, state FROM reply_triggers"),
                 self.rows("SELECT trigger_id, state FROM wake_state"),
                 self.rows("SELECT * FROM delivery_marks"), list(self.signals))

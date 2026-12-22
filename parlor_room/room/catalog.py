@@ -15,7 +15,10 @@ between any two steps leaves the old state, or one that the next start finishes:
   no room has. Its name is not used again, and nothing deletes it.
 - *Add an agent that was never here:* (1) the database of the room notes it as out, (2) the catalog gets its row, (3) one
   transaction of the room lets it in, moves it to the newest message and writes the notice. Until (3) it is not in the
-  room, and the same call again finishes. A post beside it sees the state before or after (3).
+  room, and the same call again finishes. A post beside it sees the state before or after (3). When its handle is not free
+  in the room, (1) also notes the one with a number that it gets there.
+- *A new default handle:* (1) each room of the agent notes its old one, (2) the catalog gets the new one. After a stop
+  between them the old one still counts, and the next look does both again.
 - *Delete:* (1) the row becomes `deleted`, with the word whether the messages go too, (2) the room closes: a new
   transaction is `410 room_deleted`, and the open ones end, (3) its asks are cancelled, (4) the images move, then the
   database, (5) they are erased when that was asked, (6) the row says that the files are gone. After (1) the room is
@@ -39,7 +42,7 @@ import threading
 import time
 import unicodedata
 from contextlib import closing, contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -72,13 +75,18 @@ SCHEMA = (
         deleted_at REAL,
         erase INTEGER NOT NULL DEFAULT 0,
         files TEXT NOT NULL DEFAULT 'here')""",
-    # The handle is the last one that is known: an agent that is not linked any more keeps its place and its name.
+    # The handle is the default of the agent in this room, the last one that is known: an agent that is not linked any more
+    # keeps its place and its name. `room_handles` of the room says what the owner chose instead.
     """CREATE TABLE IF NOT EXISTS room_agents (
         room_id TEXT NOT NULL,
         agent_id TEXT NOT NULL,
         handle TEXT NOT NULL,
         added_at REAL NOT NULL,
         PRIMARY KEY (room_id, agent_id))""",
+    # The handle that was accepted for each agent that linked itself. It stays when the registration goes.
+    """CREATE TABLE IF NOT EXISTS agent_handles (
+        agent_id TEXT PRIMARY KEY,
+        handle TEXT NOT NULL)""",
 )
 
 
@@ -209,6 +217,8 @@ class Catalog:
         # One deletion puts its files away at a time. That can take long, so nothing else waits for this lock.
         self.finishing = threading.Lock()
         self.rows = {}  # room ID -> Row. A change puts a new dict here, so a reader needs no lock
+        self.following = False  # `follow` runs, and asks for the linked agents itself
+        self.unkept = False  # the last `follow` could not write the catalog
         self.trouble = None  # the line for the page while the catalog cannot be used
         self.closed = None  # the line for the page while no agent could reach a room: the site has no member socket
         self.database = store.Database(SimpleNamespace(id="", database=str(self.folder / CATALOG_NAME)))
@@ -229,11 +239,16 @@ class Catalog:
                 connection.execute(f"PRAGMA user_version = {VERSION}")
                 yield connection
                 rows = self.read(connection)
+                kept = {row["agent_id"]: row["handle"] for row in connection.execute("SELECT agent_id, handle FROM agent_handles")}
                 connection.commit()
             except BaseException:
                 connection.rollback()
                 raise
             self.rows = rows
+            registry = self.settings.registry
+            if registry.kept != kept:
+                # The registrations are read again with these: one without a handle gets the one that it had.
+                registry.kept, registry.scanned = kept, None
 
     @staticmethod
     def read(connection):
@@ -257,17 +272,95 @@ class Catalog:
     def path(self, row):
         return Path(row.database or self.folder / f"{row.id}.sqlite")
 
+    def block(self, row):
+        """The group room of the configuration with the ID of this row, or None."""
+        return next((room for room in self.settings.rooms if room.id == row.id and room.form == "group"), None)
+
+    @staticmethod
+    def record(agent_id, block, linked):
+        """What the configuration or the link says of an agent in this room now, or None. A runner is only in its block."""
+        own = next((member for member in block.members if member.member_id == agent_id), None) if block else None
+        member = own or linked.get(agent_id)
+        return member if member is None or member is own or member.kind == "live" else None
+
     def config(self, row):
         """The `RoomConfig` of a row. An agent that is not linked now keeps its place, with a token that nobody has and no
-        wake socket."""
+        wake socket. The handle of each is that of the row: a new default counts when `follow` has noted the old one."""
         from . import agents
-        block = next((room for room in self.settings.rooms if room.id == row.id and room.form == "group"), None)
-        own = {member.member_id: member for member in block.members} if block else {}
-        linked = {agent_id: member for agent_id, member in agents.linked().items() if member.kind == "live"}
-        members = tuple(own.get(agent_id) or linked.get(agent_id) or RoomMember(agent_id, handle, "")
-                        for agent_id, handle in row.agents)
+        block, linked = self.block(row), agents.linked()
+        # That call can bring a new default, so the handles are those of the row after it.
+        row = self.rows.get(row.id, row)
+        members = []
+        for agent_id, handle in row.agents:
+            member = self.record(agent_id, block, linked) or RoomMember(agent_id, handle, "")
+            members.append(member if member.handle == handle else replace(member, handle=handle))
         kept = {"waker": block.waker, "links": block.links} if block else {}
-        return RoomConfig(row.id, row.label, str(self.path(row)), block.member_socket if block else "", members, **kept)
+        return RoomConfig(row.id, row.label, str(self.path(row)), block.member_socket if block else "", tuple(members), **kept)
+
+    # The handles that the links and the configuration bring.
+
+    def news(self, linked):
+        """What `follow` has to write: the accepted handles by agent ID, and `(room ID, agent ID, handle)` for each new
+        default."""
+        registry = self.settings.registry
+        holders = {handle: agent_id for agent_id, handle in registry.kept.items()}
+        # A registration that was read before the kept handles were known can still have one of another agent.
+        wrong = {agent_id for agent_id, member in registry.links.items() if holders.get(member.handle, agent_id) != agent_id}
+        accepted = {agent_id: member.handle for agent_id, member in registry.links.items()
+                    if agent_id not in wrong and member.handle not in (None, registry.kept.get(agent_id))}
+        defaults = []
+        for row in self.rows.values():
+            block = self.block(row)
+            for agent_id, handle in row.agents if row.state == "open" else ():
+                member = self.record(agent_id, block, linked)
+                if (member is not None and member.handle not in (None, handle)
+                        and not (agent_id in wrong and member is registry.links.get(agent_id))):
+                    defaults.append((row.id, agent_id, member.handle))
+        return accepted, defaults
+
+    def follow(self, linked):
+        """Keep the handle of each agent that linked itself, and bring a new default into its rooms. `agents.linked` calls
+        this each time, so it opens no file while nothing is new. What fails now is done at a later call. No caller has a
+        transaction open."""
+        # Without a wait: the change that holds the lock can itself wait for what this thread holds.
+        if self.trouble is not None or not any(self.news(linked)) or not self.lock.acquire(blocking=False):
+            return
+        try:
+            if self.following:
+                return
+            self.following = True
+            try:
+                self.bring(*self.news(linked))
+            except (*store.DATABASE_ERRORS, Refusal):
+                # Each look at the agents tries again, so only the first failure is a record.
+                if not self.unkept:
+                    audit("agent_handles", "failed")
+                self.unkept = True
+            else:
+                self.unkept = False
+            finally:
+                self.following = False
+        finally:
+            self.lock.release()
+
+    def bring(self, accepted, defaults):
+        from . import members
+        done = []
+        for room_id, agent_id, handle in defaults:
+            try:
+                with store.transaction(room_id) as tx:
+                    members.Handles.new_default(tx, agent_id, handle)
+            except Refusal:
+                # A room that cannot be read keeps nobody from the handle in another one.
+                continue
+            done.append((handle, room_id, agent_id))
+        if not accepted and not done:
+            return
+        with self.change() as connection:
+            connection.executemany("INSERT OR REPLACE INTO agent_handles (agent_id, handle) VALUES (?, ?)", accepted.items())
+            connection.executemany("UPDATE room_agents SET handle = ? WHERE room_id = ? AND agent_id = ?", done)
+        for room_id in {room_id for _, room_id, _ in done}:
+            self.renew(room_id)
 
     def direct(self):
         return tuple(room for room in self.settings.rooms if room.form == "direct")
@@ -344,8 +437,8 @@ class Catalog:
         """The record of a linked agent that can come into one more room."""
         from . import agents
         member = agents.linked().get(agent_id)
-        # A runner stays in the room of its block.
-        if member is None or member.kind != "live":
+        # A runner stays in the room of its block. An agent without a handle cannot be named in a room.
+        if member is None or member.kind != "live" or member.handle is None:
             raise No(409, "not_linked", agent=agent_id)
         return member
 
@@ -439,9 +532,9 @@ class Catalog:
         if any(member.member_id == agent_id for member in room.members):
             return
         member = self.agent(agent_id)
-        self.free_handle(member, room.members)
         with store.transaction(room_id) as tx:
             tx.execute("INSERT OR IGNORE INTO room_removed (member_id, since) VALUES (?, ?)", (agent_id, tx.now))
+            members.Handles.admit(tx, member)
         with self.change() as connection:
             connection.execute("INSERT INTO room_agents (room_id, agent_id, handle, added_at) VALUES (?, ?, ?, ?)",
                                (room_id, agent_id, member.handle, CLOCK()))
@@ -521,6 +614,7 @@ class Catalog:
 def open_catalog(settings):
     """Open the catalog of the server. When it cannot be used, the rooms of the configuration open as they stand, and
     the page gets a line that says why. Two rooms with one database file are a ValueError and stop the start."""
+    from . import agents
     catalog = Catalog(settings)
     try:
         catalog.start()
@@ -532,6 +626,8 @@ def open_catalog(settings):
     else:
         catalog.enter()
     Catalog.current = catalog
+    # A handle can have changed in the configuration or in a registration while the server was away.
+    catalog.follow(agents.linked())
 
 
 def close_catalog():

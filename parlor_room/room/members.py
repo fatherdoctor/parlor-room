@@ -19,7 +19,11 @@ methods of `Removal` with a module name beside them, as `mutes.set_muted` is. A 
 newest message, so `Removal` writes its rows in `deliveries` and `delivery_marks`, the tables of `fanout.py`.
 
 How a member is shown (its chat name, color and face) comes from the configuration, and the table `room_profile` lies
-over it. `set_profile` writes that table. It never touches the handle, so mentions and old messages stay right.
+over it. `set_profile` writes that table, and it never touches the handle.
+
+The handle of a member is the one of its configuration or its link, until the owner chooses another one for this room:
+the table `room_handles`. `Handles` is the one place that says who has which handle now and whom an old one names; every
+reader takes it from there. Messages, triggers and wakes hold the ID of a member, so a new handle moves none of them.
 
 The owner of a live member is the owner of its session, so the code that starts the server sets `Site.settings` to
 its `Settings` before it calls `serve`. Until then no live member has an owner, and every caller of one is refused.
@@ -42,13 +46,14 @@ import socketserver
 import stat
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from .. import terminal_owner
 from ..audit import audit
 from ..local_socket import peer_identity, unix_server
 from ..messages import MAX_JSON, MAX_MESSAGE
-from ..site_config import chat_name_key
+from ..site_config import chat_name_key, chosen_handle, numbered_handle
 from . import pipeline, triggers
 from .pipeline import Decision, PostContext, Principal, Refusal
 
@@ -98,6 +103,19 @@ SCHEMA = (
         name TEXT,
         look TEXT,
         face TEXT)""",
+    # One row for each handle that a member has or had here. A member without a row that is current has its default. A
+    # NULL in `reserved_until` is an old handle that the owner freed. Each write makes a new row, so the row numbers say
+    # who had a handle last, whatever the clock did.
+    """CREATE TABLE IF NOT EXISTS room_handles (
+        handle TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        since REAL NOT NULL,
+        "current" INTEGER NOT NULL,
+        reserved_until REAL,
+        automatic INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (handle, member_id))""",
+    'CREATE UNIQUE INDEX IF NOT EXISTS room_handles_of_one ON room_handles (handle) WHERE "current" = 1',
+    'CREATE UNIQUE INDEX IF NOT EXISTS room_handles_one_each ON room_handles (member_id) WHERE "current" = 1',
     "INSERT OR IGNORE INTO schema_versions (module, version) VALUES ('members', 1)",
 )
 
@@ -122,6 +140,175 @@ class Site:
         except Exception:
             # A list that cannot be read lists nobody.
             return None
+
+
+class Handles:
+    """The handles of a room as one transaction sees them: the table `room_handles` over the defaults, which come from the
+    configuration or the link. A member that was taken out keeps its handle, so it counts here like any other."""
+
+    RESERVED_SECONDS = 30 * 24 * 3600
+    # The old handles that a member keeps beside the reserved ones.
+    KEPT = 8
+
+    def __init__(self, tx):
+        self.tx = tx
+        self.members = Roster.of(getattr(tx, "room", None))
+        self.load()
+
+    def load(self):
+        self.rows = self.stored() if self.members else []
+        self.chosen = {row["member_id"]: row["handle"] for row in self.rows if row["current"]}
+        # The members whose current handle is a number form that nobody chose. A new default replaces it.
+        self.automatic = {row["member_id"] for row in self.rows if row["current"] and row["automatic"]}
+        self.present = dict(self.chosen)  # member ID -> the handle that it has now
+        used = set(self.present.values())
+        for member in self.members:
+            if member.member_id not in self.present:
+                # `Catalog.follow` settles a default that is taken. Two members never answer to one handle before it either.
+                handle = numbered_handle(member.handle, used.__contains__) if member.handle in used else member.handle
+                used.add(handle)
+                self.present[member.member_id] = handle
+        self.used = used
+        # Whom an old handle names: the member that had it last, and nobody while it is a present one.
+        self.holders = {row["handle"]: row["member_id"] for row in self.rows
+                        if not row["current"] and row["handle"] not in used}
+
+    def stored(self):
+        """The rows in the order in which they were written. A table that cannot be read is never read as an empty one."""
+        try:
+            return [dict(row) for row in self.tx.execute(
+                'SELECT handle, member_id, "current", reserved_until, automatic FROM room_handles ORDER BY rowid').fetchall()]
+        except Exception as error:
+            raise Refusal(503, "policy_unavailable") from error
+
+    # What the readers ask.
+
+    def old(self, member_id):
+        """Every old handle of a member that is kept, the last one first."""
+        return [row["handle"] for row in reversed(self.rows)
+                if row["member_id"] == member_id and not row["current"] and row["handle"] != self.present.get(member_id)]
+
+    def record(self, member):
+        """The record of a member with its present handle, and with the old ones that still name it."""
+        handle = self.present[member.member_id]
+        former = tuple(old for old in self.old(member.member_id) if self.holders.get(old) == member.member_id)
+        return member if (member.handle, member.former) == (handle, former) else replace(member, handle=handle, former=former)
+
+    def is_reserved(self, row):
+        return not row["current"] and row["reserved_until"] is not None and row["reserved_until"] > self.tx.now
+
+    def reserved(self, member_id):
+        """The old handles that no other member can take now, each with the time when that ends."""
+        return [{"handle": row["handle"], "until": int(row["reserved_until"])} for row in reversed(self.rows)
+                if row["member_id"] == member_id and self.is_reserved(row) and row["handle"] not in self.used]
+
+    def refusal(self, member_id, handle):
+        """Why this member cannot have this handle now, as a `Refusal`, or None."""
+        if any(other != member_id and used == handle for other, used in self.present.items()):
+            return Refusal(409, "handle_taken")
+        profiles = Profiles.stored(self.tx)
+        others = {member.member_id: member for member in self.members if member.member_id != member_id}
+        if any(handle in Profiles.names(other, profiles, self.present[other_id]) for other_id, other in others.items()):
+            return Refusal(409, "handle_taken")
+        for row in self.rows:
+            if row["member_id"] != member_id and row["handle"] == handle and self.is_reserved(row):
+                refusal, other = Refusal(409, "handle_reserved"), others.get(row["member_id"])
+                refusal.more = {"agent": row["member_id"], "until": int(row["reserved_until"]),
+                                "name": row["member_id"] if other is None else
+                                Profiles.shown(other, profiles)["name"] or Roster.names(other)["label"]}
+                return refusal
+        return None
+
+    # The changes. Each one is part of the caller's transaction.
+
+    def write(self, member_id, handle, current, automatic=False):
+        """One new row, the last one. A plain INSERT: a handle that another member has now is an error and no exchange."""
+        self.tx.execute("DELETE FROM room_handles WHERE handle = ? AND member_id = ?", (handle, member_id))
+        self.tx.execute('INSERT INTO room_handles (handle, member_id, since, "current", reserved_until, automatic)'
+                        ' VALUES (?, ?, ?, ?, ?, ?)', (handle, member_id, self.tx.now, int(current),
+                        None if current else self.tx.now + self.RESERVED_SECONDS, int(automatic)))
+
+    def leave(self, member_id):
+        """The present handle becomes an old one, and is reserved for its member from now on."""
+        self.write(member_id, self.present[member_id], False)
+
+    def prune(self, member_id):
+        """Drop what is over the limit. The older rows of such a handle go too, or it would name a member from before."""
+        old = self.tx.execute('SELECT rowid AS place, handle, "current", reserved_until FROM room_handles'
+                              ' WHERE member_id = ? AND "current" = 0 ORDER BY rowid DESC', (member_id,)).fetchall()
+        for row in old[self.KEPT:]:
+            if not self.is_reserved(row):
+                self.tx.execute('DELETE FROM room_handles WHERE handle = ? AND "current" = 0 AND rowid <= ?',
+                                (row["handle"], row["place"]))
+
+    @classmethod
+    def set(cls, tx, member_id, handle):
+        """Give a member another handle in this room; None gives its default back. Return the handle that it has now.
+
+        A bad form is `422 invalid_handle`. The handle, the chat name or the label of another member, also of a removed
+        one, is `409 handle_taken`. An old handle of another member is `409 handle_reserved` while it is reserved."""
+        handles, member = cls(tx), Roster.find(tx.room, member_id)
+        if member is None:
+            raise Refusal(404, "unknown_member")
+        present = handles.present[member_id]
+        if handle is None:
+            wanted = member.handle
+        elif isinstance(handle, str) and handle.isascii() and handle.lower() == present:
+            # One of a configuration can be longer than a chosen one. It stays valid.
+            wanted = present
+        else:
+            try:
+                wanted = chosen_handle(handle)
+            except ValueError:
+                raise Refusal(422, "invalid_handle") from None
+        if wanted != present:
+            refusal = handles.refusal(member_id, wanted)
+            if refusal is not None:
+                raise refusal
+            handles.leave(member_id)
+            # As for a chat name: one that is equal to the default is not kept, so a later default still shows.
+            if wanted != member.handle:
+                handles.write(member_id, wanted, True)
+            handles.prune(member_id)
+        elif wanted == member.handle:
+            tx.execute('DELETE FROM room_handles WHERE member_id = ? AND "current" = 1', (member_id,))
+        return wanted
+
+    @classmethod
+    def free(cls, tx, member_id, handle):
+        """Let other members take an old handle of this one before its time. It still names this one until somebody does."""
+        word = handle.lower() if isinstance(handle, str) and handle.isascii() else None
+        if word not in cls(tx).old(member_id):
+            raise Refusal(422, "invalid_handle")
+        tx.execute("UPDATE room_handles SET reserved_until = NULL WHERE handle = ? AND member_id = ?", (word, member_id))
+
+    @classmethod
+    def admit(cls, tx, member):
+        """An agent comes into the room for the first time. When its handle is not free here, it gets a number behind it.
+        The record of the room does not hold the agent yet."""
+        handles = cls(tx)
+        if member.member_id not in handles.chosen and handles.refusal(member.member_id, member.handle) is not None:
+            handles.write(member.member_id, numbered_handle(
+                member.handle, lambda word: handles.refusal(member.member_id, word) is not None), True, automatic=True)
+
+    @classmethod
+    def new_default(cls, tx, member_id, handle):
+        """The default of a member changes, and the record of the room still holds the one from before. A handle that was
+        chosen here stays. Else the old one is reserved, as after a choice, and a new one that is not free here gets a number."""
+        handles = cls(tx)
+        chosen = member_id in handles.chosen and member_id not in handles.automatic
+        if chosen or member_id not in handles.present or handles.present[member_id] == handle:
+            return
+        handles.leave(member_id)
+        if handles.refusal(member_id, handle) is not None:
+            handles.write(member_id, numbered_handle(handle, lambda word: handles.refusal(member_id, word) is not None),
+                          True, automatic=True)
+        handles.prune(member_id)
+
+
+# `set_handle(tx, member_id, handle)` and `free_handle(tx, member_id, handle)`, for the operator's routes.
+set_handle = Handles.set
+free_handle = Handles.free
 
 
 class Removal:
@@ -173,7 +360,8 @@ class Removal:
         """The key `removed` of the stream snapshot, in the order of the configuration."""
         listed = Roster.of(getattr(tx, "room", None))
         out = cls.ids(tx) if listed else ()
-        return [{"id": member.member_id, "handle": member.handle, **Roster.names(member)}
+        present = Handles(tx).present if out else {}
+        return [{"id": member.member_id, "handle": present[member.member_id], **Roster.names(member)}
                 for member in listed if member.member_id in out]
 
 
@@ -207,17 +395,18 @@ class Profiles:
         return {key: value if row.get(key) is None else row[key] for key, value in cls.configured(member).items()}
 
     @classmethod
-    def names(cls, member, stored):
-        """Every name that a reader can take for this member, now or after a null gave its configured name back."""
-        names = (member.handle, Roster.names(member)["label"], cls.configured(member)["name"],
+    def names(cls, member, stored, handle):
+        """Every name that a reader can take for this member with this present handle, now or after a null gave its
+        configured name back."""
+        names = (handle, Roster.names(member)["label"], cls.configured(member)["name"],
                  stored.get(member.member_id, {}).get("name"))
         return {chat_name_key(name) for name in names if name is not None}
 
     @classmethod
     def has_name(cls, tx, name):
         """Whether a reader can take this name for a member of the room, also for a removed one."""
-        stored = cls.stored(tx)
-        return any(chat_name_key(name) in cls.names(member, stored) for member in Roster.of(tx.room))
+        stored, present = cls.stored(tx), Handles(tx).present
+        return any(chat_name_key(name) in cls.names(member, stored, present[member.member_id]) for member in Roster.of(tx.room))
 
     @classmethod
     def set(cls, tx, member_id, name, look, face):
@@ -227,8 +416,8 @@ class Profiles:
         member = Roster.find(tx.room, member_id)
         if member is None:
             raise Refusal(404, "unknown_member")
-        stored = cls.stored(tx)
-        if name is not None and any(chat_name_key(name) in cls.names(other, stored)
+        stored, present = cls.stored(tx), Handles(tx).present
+        if name is not None and any(chat_name_key(name) in cls.names(other, stored, present[other.member_id])
                                     for other in Roster.of(tx.room) if other is not member):
             raise Refusal(409, "name_taken")
         # A value equal to the configured one is not kept, so a later change of the configuration still shows.
@@ -366,19 +555,23 @@ class Roster:
     def describe(cls, tx):
         """The key `members` of the stream snapshot. `muted` is always false here: the page reads the
         mutes from the key `mute`. `profile` always has
-        its three keys, and the page offers Rename for a member whose `profile` has the key `face`."""
+        its three keys, and the page offers Rename for a member whose `profile` has the key `face`. `handles` starts with
+        the present one; the old ones after it mark old messages, also when another member has one of them now."""
         room = getattr(tx, "room", None)
         listed = roster(tx)
         owners = {member.member_id: cls.owner(member)[0] for member in listed}
         calls = cls.calls(tx) if any(member.kind == "runner" for member in listed) else set()
         profiles = Profiles.stored(tx) if listed else {}
+        handles = Handles(tx)
         described = []
         for member in listed:
             session = cls.listed_session(member)
             names = cls.names(member)
             uid = owners[member.member_id]
             described.append({
-                "id": member.member_id, "handle": member.handle, "label": names["label"],
+                "id": member.member_id, "handle": handles.present[member.member_id],
+                "handles": [handles.present[member.member_id], *handles.old(member.member_id)],
+                "reserved": handles.reserved(member.member_id), "label": names["label"],
                 "kind": member.kind, "site": member.site, "provider": names["provider"], "model": None,
                 "profile": Profiles.shown(member, profiles),
                 "state": "active" if cls.is_active(room, member.member_id) else "offline",
@@ -913,7 +1106,7 @@ class Listener:
             room = tx.room
             return {"room": {"id": room.id, "label": room.label, "kind": room.kind, "form": room.form},
                     "room_generation": generation[0],
-                    "you": {"id": member.member_id, "handle": member.handle},
+                    "you": {"id": member.member_id, "handle": Handles(tx).present[member.member_id]},
                     "acked_through": feed["acked_through"], "unread": feed["unread"],
                     "policy": {"preset": preset, "may_reply": allowed, "reason": reason, "earliest": earliest},
                     "items": feed["items"], "triggers": feed["triggers"], "more": feed["more"]}, None
@@ -1117,10 +1310,12 @@ def active(tx, member_id):
 
 
 def roster(tx):
-    """The `RoomMember` records of the room of `tx` without the removed members, as a tuple."""
+    """The `RoomMember` records of the room of `tx` without the removed members, as a tuple. Each has its present handle
+    and in `former` the old ones that still name it."""
     listed = Roster.of(getattr(tx, "room", None))
     out = Removal.ids(tx) if listed else ()
-    return tuple(member for member in listed if member.member_id not in out)
+    handles = Handles(tx)
+    return tuple(handles.record(member) for member in listed if member.member_id not in out)
 
 
 def owner_uid(tx, member_id):
