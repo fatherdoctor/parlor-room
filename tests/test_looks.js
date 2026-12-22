@@ -167,6 +167,10 @@ async function openTab(storage, { extra = {}, scheme = "dark", without = [] } = 
     link.remove = () => doc.head.removeChild(link);
     doc.head.appendChild(link);
     const loaded = fs.existsSync(path.join(folder, link.href));
+    if (loaded) {
+      const { rules } = parse(fs.readFileSync(path.join(folder, link.href), "utf8"));
+      link.sheet = { cssRules: rules.map(({ selectors }) => ({ selectorText: selectors.join(", ") })) };
+    }
     setTimeout(() => (loaded ? link.onload() : link.onerror()), link.href.includes("slow") ? 30 : 1);
   };
   const watchers = [];
@@ -238,6 +242,7 @@ async function checkChoice() {
   select.fire("change");
   for (let turn = 0; turn < 50 && tab.look() !== "empty"; turn += 1) await settle();
   assert.equal(tab.look(), "empty");
+  assert.equal(tab.looks.groupFace(tab.current()), "blank", "a look that draws no group sign gets the blank face");
   assert.equal(storage.values.get(tab.looks.LOOK_KEY), "empty");
   assert.equal(tab.looks.chooseLook("nowhere"), undefined);
   assert.equal(tab.look(), "empty");
@@ -277,6 +282,19 @@ async function checkChoice() {
 async function checkFaces() {
   const { looks, current } = await openTab(memoryStorage());
   const look = current();
+  // "Everyone" has the group sign when the look has the word, else the blank face. The word is no face of an agent.
+  assert.equal(looks.groupFace(look), "group", "the default look draws the sign, and the page finds it");
+  assert.equal(looks.groupFace({ ...look, group: undefined }), "blank");
+  assert.equal(looks.groupFace({ faces: [] }), "blank");
+  assert.equal(looks.groupFace(null), "blank");
+  assert(!look.faces.includes("group"));
+  // The sign stands out from its ground. Both have fixed colors, so this holds in each scheme.
+  const { rules } = parse(read(`look-${look.name}/look.css`));
+  const bodyOf = end => rules.find(({ selectors }) => selectors.includes(`[data-look="${look.name}"] ${end}`)).body;
+  const [, ground] = bodyOf(".face").match(/var\(--ground, (#[0-9a-f]{6})\)/);
+  const { ink, skin } = tokensOf(bodyOf('.face[data-face="group"]'));
+  assert(contrast(ink, ground) >= 3, "the heads stand out from the ground");
+  assert(contrast(ink, skin) >= 3, "each face stands out from its hair");
   const agents = Array.from({ length: 8 }, (_, index) => ({ id: `agent-${index}`, role: "agent" }));
   const words = looks.faceWords([{ id: "operator", role: "operator" }, ...agents], look);
   assert.equal(words.get("operator"), look.person);

@@ -229,21 +229,24 @@ function MessageBar({ roomId, snapshot, direct, field }) {
 
 // What the operator's words count for in this room. Only the `room` key of the snapshot decides it. The word opens the
 // details with the whole sentence; for a shared room the short form of it is always in sight.
-function RoomKind({ kind, onOpen }) {
+// A one-to-one chat is no room for the reader, so its head says "chat".
+const kindTitle = (words, direct) => direct ? words.title.replace(/room$/, "chat") : words.title;
+
+function RoomKind({ kind, direct, onOpen }) {
   const words = roomKind(kind);
   if (!words) return null;
   // A phone has room for the brief form only. room-feed.css shows one of the two, on the page and to a screen reader.
   return html`<button type="button" class="room-kind quiet" aria-haspopup="dialog" title="What this means"
-    onClick=${onOpen}><strong>${words.title}</strong>${words.short && html` · <span class="short">${words.short}</span><span
-      class="brief">${words.brief}</span>`}</button>`;
+    onClick=${onOpen}><strong>${kindTitle(words, direct)}</strong>${words.short && html` · <span
+      class="short">${words.short}</span><span class="brief">${words.brief}</span>`}</button>`;
 }
 
-function RoomDetails({ room, members }) {
+function RoomDetails({ room, members, direct }) {
   const words = roomKind(room.kind);
   return html`
     ${words && html`<p>${words.line}</p>`}
     <dl class="facts">
-      ${words && html`<dt>Kind</dt><dd>${words.title}</dd>`}
+      ${words && html`<dt>Kind</dt><dd>${kindTitle(words, direct)}</dd>`}
       <dt>Members</dt><dd>${peopleWords(members.length)}</dd>
     </dl>
   `;
@@ -416,7 +419,7 @@ function Room({ entry }) {
           ${site?.name && html`<span class="site">${site.name}</span>`}
           <h1 id="room-title">${label}</h1>
           <p class="room-about">
-            <${RoomKind} kind=${room.kind} onOpen=${() => setDialog("details")} />
+            <${RoomKind} kind=${room.kind} direct=${direct} onOpen=${() => setDialog("details")} />
             ${paused && html`<span class="room-state">Paused</span>`}
           </p>
         </div>
@@ -429,7 +432,7 @@ function Room({ entry }) {
         }} />
       <${MessageBar} roomId=${roomId} snapshot=${snapshot} direct=${direct} field=${field} />
       ${dialog === "details" && html`<${RoomDialog} key="details" title=${label} onClose=${() => setDialog(null)}>
-        <${RoomDetails} room=${room} members=${members} /></${RoomDialog}>`}
+        <${RoomDetails} room=${room} members=${members} direct=${direct} /></${RoomDialog}>`}
       ${dialog === "members" && html`<${RoomDialog} key="members" title="Members" onClose=${() => setDialog(null)}>
         <${MemberList} members=${members} onMember=${openMenu} /></${RoomDialog}>`}
       ${adding && html`<${RoomDialog} key="add" title="Add an agent" onClose=${() => setRoomUi("adding", roomId, undefined)}>
