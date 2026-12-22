@@ -1,0 +1,476 @@
+"""`parlor-room join`, `leave` and `stop` with real processes: a tmux server of the test, a stand-in agent in it, the real
+rooms service over real links, and a stand-in for the helper that only opens the sockets.
+
+A person runs a command in this process, or in a pane of its own when the command needs a terminal. An agent runs it as
+its child. Every name is invented, and only processes with the home folder of the test are looked at.
+
+This file is also the program of the helper (`--helper ID`) and of a command outside this process (`--run ...`).
+"""
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+import select
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from parlor_room import registry
+from parlor_room.first_setup import new_config
+from parlor_room.main import main
+from parlor_room.onboard import allow_api, find, join, member_files, paths
+from parlor_room.onboard.person import REFUSAL
+from parlor_room.onboard.words import say
+from parlor_room.room import service, store
+from parlor_room.routes import Request
+from parlor_room.sessions import Settings
+
+
+FILE = Path(__file__).resolve()
+WAIT = 20
+OWN_VARIABLES = ("XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "PARLOR_ROOM_HOME", "PARLOR_ROOM_MEMBER", "CLAUDE_CONFIG_DIR",
+                 "CODEX_HOME", "TMUX", "TMUX_PANE")
+# It keeps the record of its session as Claude Code does, and runs each command that the test puts in its box.
+AGENT = r'''
+import json, subprocess, sys, time
+from pathlib import Path
+
+session, box = sys.argv[1], Path(sys.argv[2])
+ticks = Path("/proc/self/stat").read_bytes().rsplit(b")", 1)[1].split()[19].decode()
+home = Path.home() / ".claude"
+for name in ("projects/work", "sessions"):
+    (home / name).mkdir(parents=True, exist_ok=True)
+(home / "projects" / "work" / f"{session}.jsonl").touch()
+
+
+def put(path, value):
+    path.with_suffix(".new").write_text(json.dumps(value))
+    path.with_suffix(".new").rename(path)
+
+
+pid = int(Path("/proc/self").resolve().name)
+put(home / "sessions" / f"{pid}.json", {"pid": pid, "procStart": ticks, "sessionId": session, "cwd": str(Path.cwd())})
+task = box / f"{session}.task"
+while True:
+    if task.exists():
+        words, terminal = json.loads(task.read_text())
+        task.unlink()
+        with open(box / "out", "wb") as out, open(box / "err", "wb") as err:
+            done = subprocess.run(words, stdin=None if terminal else subprocess.DEVNULL, stdout=None if terminal else out,
+                                  stderr=err)
+        put(box / "done", done.returncode)
+    time.sleep(0.02)
+'''
+
+
+# What the commands of these tests do not take from the computer.
+
+real_processes = find.read_processes
+
+
+def own_processes(proc):
+    return {pid: process for pid, process in real_processes(proc).items()
+            if (find.environment(proc, pid) or {}).get("HOME") == os.environ["HOME"]}
+
+
+@contextlib.contextmanager
+def prepared():
+    with (patch.object(find, "read_processes", own_processes), patch.object(join, "start_service", return_value=False),
+          patch.object(join, "helper_command", lambda identifier: [sys.executable, "-B", str(FILE), "--helper", identifier])):
+        yield
+
+
+def serve_as_helper(identifier):
+    """Open the sockets that the files name, until the agent ends. Its gate knows the screen, unless a file says no."""
+    record = next(record for record in member_files.records() if record.id == identifier)
+    session, channels = record.read("session.json"), []
+    for path in (session["gate_socket"], record.read("helper.json")["wake"]["wake_socket"]):
+        Path(path).unlink(missing_ok=True)
+        channels.append(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+        channels[-1].bind(path)
+        channels[-1].listen()
+    while member_files.is_alive(session["owner_process"]):
+        for channel in select.select(channels, [], [], 0.1)[0]:
+            with channel.accept()[0] as caller, contextlib.suppress(OSError):
+                caller.settimeout(1)
+                if caller.recv(4096):
+                    reason = "unknown" if record.path("strange").exists() else None
+                    caller.sendall(json.dumps({"reason": reason}).encode() + b"\n")
+
+
+@unittest.skipUnless(shutil.which("tmux") and os.path.exists("/proc/self/stat") and hasattr(socket, "SO_PEERCRED")
+                     and os.geteuid(), "requires non-root tmux, /proc and SO_PEERCRED")
+class JoinTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="join-"))).resolve()
+        self.home, self.box = self.root / "home", self.root / "box"
+        for folder in (self.home, self.box):
+            folder.mkdir(mode=0o700)
+        environ = {key: value for key, value in os.environ.items() if key not in OWN_VARIABLES}
+        environ.update(HOME=str(self.home), TMUX_TMPDIR=str(self.root), SHELL="/bin/sh", PYTHONPATH=str(FILE.parents[1]),
+                       PYTHONDONTWRITEBYTECODE="1")
+        self.enterContext(patch.dict(os.environ, environ, clear=True))
+        self.enterContext(prepared())
+        self.enterContext(patch.object(registry, "SCAN_SECONDS", 0))
+        self.log = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        self.count = 0
+        self.agents = []
+        (self.root / "claude").symlink_to(os.path.realpath(sys.executable))
+        (self.root / "agent.py").write_text(AGENT)
+        self.tmux("new-session", "-d", "-s", "hold", "sleep 600")
+        self.addCleanup(self.end_all)
+
+        path = paths.site_file()
+        (path.parent / "access").mkdir(mode=0o700, parents=True)
+        path.parent.chmod(0o700)
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            config = new_config(path, free.getsockname()[1], None)
+        self.links = paths.link_folder()
+        self.links.mkdir(mode=0o700)
+        config["registrations"] = [{"uid": os.geteuid(), "dir": str(self.links), "providers": ["claude"],
+                                    "roots": [str(self.home)], "max_sessions": 8, "send": True}]
+        path.write_text(json.dumps(config))
+        path.chmod(0o600)
+        self.addCleanup(store.configure, ())
+        self.settings = Settings(config)
+        self.server = contextlib.ExitStack()
+        self.server.enter_context(service.running(self.settings))
+        self.addCleanup(self.server.close)
+
+    # The terminal and the agents.
+
+    def tmux(self, *words):
+        return subprocess.run(["tmux", "-S", str(self.root / "tmux"), "-f", "/dev/null", *words], capture_output=True,
+                              text=True, timeout=10, check=True).stdout.strip()
+
+    def until(self, look, what):
+        deadline = time.monotonic() + WAIT
+        while not (found := look()):
+            self.assertLess(time.monotonic(), deadline, what)
+            time.sleep(0.02)
+        return found
+
+    def agent(self, folder, plain=False):
+        """Start a stand-in agent in this folder of the home folder, in a pane or with no terminal of its own."""
+        self.count += 1
+        session, work = f"session-{self.count}", self.home / folder
+        work.mkdir(parents=True, exist_ok=True)
+        words = shlex.join([str(self.root / "claude"), str(self.root / "agent.py"), session, str(self.box)])
+        if plain:
+            self.tmux("run-shell", "-b", f"cd {shlex.quote(str(work))} && exec {words}")
+        else:
+            self.tmux("new-session", "-d", "-s", session, "-c", str(work), words)
+
+        def record():
+            for path in (self.home / ".claude" / "sessions").glob("*.json"):
+                if json.loads(path.read_text())["sessionId"] == session:
+                    return int(path.stem)
+            return None
+
+        started = SimpleNamespace(session=session, pid=self.until(record, "the agent did not start"))
+        self.agents.append(started)
+        return started
+
+    def end(self, agent):
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(agent.pid, signal.SIGKILL)
+        self.until(lambda: member_files.read_stat(agent.pid) is None, "the agent did not end")
+
+    def end_all(self):
+        for agent in self.agents:
+            self.end(agent)
+        for record in member_files.records():
+            join.end_helper(record.id)
+        self.tmux("kill-server")
+
+    # The commands.
+
+    def checked(self, code, out, err):
+        """The result of a command, when no output and no log holds what an agent must keep to itself."""
+        shown = out + err + self.log.getvalue()
+        for record in member_files.records():
+            log = record.path("helper.log")
+            text = shown + (log.read_text() if log.exists() else "")
+            hidden = [record.read("tag.json").get("tag")]
+            if record.path("token").exists():
+                value = record.path("token").read_text().strip()
+                hidden += [value, hashlib.sha256(value.encode()).hexdigest()]
+            for value in filter(None, hidden):
+                self.assertFalse(value in text, "a secret stands in an output")
+        return code, out.splitlines(), err
+
+    def run_command(self, *words):
+        """A person runs it, with no terminal."""
+        code, out, err = 0, io.StringIO(), io.StringIO()
+        with (contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), patch.object(sys, "stdin", io.StringIO()),
+              patch.object(join, "under_agent", return_value=False)):
+            try:
+                main(list(map(str, words)))
+            except SystemExit as end:
+                code = end.code
+        return self.checked(code, out.getvalue(), err.getvalue())
+
+    def finished(self):
+        done = self.box / "done"
+        self.until(done.exists, "the command did not end")
+        code = json.loads(done.read_text())
+        done.unlink()
+        out = self.box / "out"
+        return self.checked(code, out.read_text() if out.exists() else "", (self.box / "err").read_text())
+
+    def in_agent(self, agent, *words, terminal=False):
+        """The agent runs it. With `terminal` it has the terminal of the agent, and its output is not read."""
+        new = self.box / "task.new"
+        new.write_text(json.dumps([[sys.executable, "-B", str(FILE), "--run", *map(str, words)], terminal]))
+        new.rename(self.box / f"{agent.session}.task")
+        return self.finished()
+
+    def at_terminal(self, *words):
+        """A person runs it in a pane of their own."""
+        command = shlex.join([sys.executable, "-B", str(FILE), "--run", *map(str, words)])
+        box = shlex.quote(str(self.box))
+        self.tmux("new-window", "-d", "-t", "hold:", f"{command} 2>{box}/err; echo $? >{box}/new; mv {box}/new {box}/done")
+        return self.finished()
+
+    # What they left.
+
+    def record(self, identifier):
+        return next(record for record in member_files.records() if record.id == identifier)
+
+    def link(self, identifier):
+        return json.loads((self.links / f"{identifier}.json").read_text())
+
+    def powers(self, identifier):
+        tap = self.settings.powers.look().taps.get(identifier)
+        return None if tap is None else (tap.state, tap.write, tap.wake)
+
+    def tap(self, word, identifier, **fields):
+        handler = allow_api.ROUTES["POST", f"/api/agents/{word}"].handler
+        answer = handler(Request(self.settings, {}, {"agent": identifier, **fields}, SimpleNamespace(allowed=lambda: True)))
+        self.assertEqual(answer.code, 200, answer.data)
+
+    def join(self, *words, identifier="claude-rivet", name="Rivet"):
+        """A run that links an agent which waits: it has no power after it."""
+        code, out, err = self.run_command("join", *words)
+        self.assertEqual(code, 0, err)
+        self.assertIn(say("join_asks", name=name), out)
+        self.assertEqual(self.powers(identifier), ("asks", False, False))
+        return out
+
+    # The tests.
+
+    def test_a_first_run_a_second_and_a_new_start(self):
+        agent = self.agent("rivet")
+        self.join()
+        link = self.link("claude-rivet")
+        self.assertEqual((link["asks"], link["send"], link["handle"], link["owner_process"]["pid"]),
+                         ({"program": "claude", "folder": "~/rivet", "wake": True}, True, "rivet", agent.pid))
+        record = self.record("claude-rivet")
+        files = {path.name: path.read_bytes() for path in record.folder.iterdir()}
+        helper, = join.helpers(record.id)
+        self.join("rivet")
+        self.assertEqual({path.name: path.read_bytes() for path in record.folder.iterdir()}, files)
+        self.assertEqual((self.link(record.id), [process.pid for process in join.helpers(record.id)]), (link, [helper.pid]))
+
+        self.end(agent)
+        again = self.agent("rivet")
+        self.join()
+        after = self.link(record.id)
+        self.assertEqual((after["token_sha256"], after["owner_process"]["pid"]), (link["token_sha256"], again.pid))
+        self.assertEqual(len(member_files.records()), 1)
+
+    def test_a_run_goes_on_after_one_that_broke_off(self):
+        self.agent("rivet")
+        steps = [(join.Join, name) for name in join.Join.STEPS[1:]] + [(join, "report")]
+        for owner, step in steps:
+            with self.subTest(before=step):
+                with patch.object(owner, step, side_effect=join.Stop("It broke off.")):
+                    self.assertEqual(self.run_command("join")[0], 1)
+                record = self.record("claude-rivet")
+                path = record.path("token")
+                value = path.read_text() if path.exists() else None
+                self.join()
+                self.assertEqual([record.id for record in member_files.records()], ["claude-rivet"])
+                if value is not None:
+                    self.assertTrue(path.read_text() == value, "the value of the agent was replaced")
+                self.assertEqual(self.run_command("leave")[0], 0)
+                shutil.rmtree(record.folder)
+
+    def test_two_agents_in_one_folder(self):
+        first, second = self.agent("rivet"), self.agent("rivet")
+        code, out, err = self.run_command("join")
+        self.assertEqual((code, len(out), say("several", command="join") in err), (1, 2, True))
+        self.assertEqual(list(self.links.glob("*.json")), [])
+        for _ in range(2):
+            self.join("rivet")
+            self.join("rivet-2", identifier="claude-rivet-2", name="Rivet 2")
+        links = [self.link(identifier) for identifier in ("claude-rivet", "claude-rivet-2")]
+        self.assertEqual([link["owner_process"]["pid"] for link in links], [first.pid, second.pid])
+        self.assertNotEqual(links[0]["token_sha256"], links[1]["token_sha256"])
+
+    def test_an_agent_acts_for_itself_alone_and_gives_no_power(self):
+        rivet, _ = self.agent("rivet"), self.agent("moss")
+        code, out, err = self.in_agent(rivet, "join")
+        self.assertEqual((code, say("join_asks", name="Rivet") in out, "Moss" in "".join(out)), (0, True, False), err)
+        self.assertEqual([record.id for record in member_files.records()], ["claude-rivet"])
+        self.assertEqual(self.powers("claude-rivet"), ("asks", False, False))
+        # Its member command finds its own file. The room knows it, and lets nobody in who waits.
+        code, _, err = self.in_agent(rivet, "member", "read")
+        self.assertEqual((code, "member_not_active" in err), (1, True), err)
+
+        self.join("moss", identifier="claude-moss", name="Moss")
+        for command in ("join", "leave"):
+            code, _, err = self.in_agent(rivet, command, "moss")
+            self.assertEqual((code, say("own_only") in err), (1, True), err)
+        self.assertTrue((self.links / "claude-moss.json").exists())
+
+        # Anybody stops an agent, and only a person at a terminal ends that or lets another account in.
+        moss = self.record("claude-moss")
+        self.assertEqual(self.in_agent(rivet, "stop", "moss")[0], 0)
+        for words in (("stop", "moss", "--off"), ("join", "--site", self.links, "--write"),
+                      ("join", "--site", self.links, "--wake")):
+            for who, (code, _, err) in (("an agent with a terminal", self.in_agent(rivet, *words, terminal=True)),
+                                        ("no terminal", self.run_command(*words))):
+                with self.subTest(who, words=words[0]):
+                    self.assertEqual((code, REFUSAL in err), (1, True), err)
+        self.assertEqual((moss.stopped("write"), moss.stopped("wake")), (True, True))
+        self.assertEqual(list(member_files.agents_folder().glob("*/*.enabled")), [])
+        self.assertEqual(self.at_terminal("stop", "moss", "--wake", "--off")[0], 0)
+        self.assertEqual((moss.stopped("write"), moss.stopped("wake")), (True, False))
+
+    def test_the_line_of_each_state(self):
+        self.agent("rivet")
+        name = "claude-rivet"
+        self.join()
+        cases = [("asks", None, {}, False), ("not_now", "not-now", {}, False),
+                 ("allowed", "allow", {"handle": "rivet", "write": False, "wake": True}, True),
+                 ("taken_back", "take-back", {}, False)]
+        for state, word, fields, wakes in cases:
+            if word:
+                self.tap(word, name, **fields)
+            for run in ("again", "once more", "after leave"):
+                with self.subTest(state, run=run):
+                    if run == "after leave":
+                        self.assertEqual(self.run_command("leave")[0], 0)
+                        self.assertIsNone(self.powers(name))
+                    code, out, err = self.run_command("join")
+                    self.assertEqual((code, say(f"join_{state}", name="Rivet") in out), (0, True), err)
+                    off = say("switch_off", switch="You can write to it")
+                    self.assertEqual((off in out, self.powers(name)), (state == "allowed", (state, False, wakes)))
+
+        self.assertEqual(self.run_command("leave")[0], 0)
+        with patch.object(registry, "link"):
+            code, out, _ = self.run_command("join")
+        self.assertEqual((code, say("join_unknown", name="Rivet") in out), (1, True))
+        self.server.close()
+        code, out, _ = self.run_command("join")
+        self.assertEqual((code, say("server_down") in out), (1, True))
+
+    def test_another_folder_with_the_same_name_is_another_agent(self):
+        first = self.agent("one/rivet")
+        self.join()
+        self.tap("allow", "claude-rivet", handle="rivet", write=True, wake=True)
+        self.assertEqual(self.run_command("leave")[0], 0)
+        self.end(first)
+        self.agent("two/rivet")
+        self.join(identifier="claude-rivet-2", name="Rivet 2")
+        self.assertFalse((self.links / "claude-rivet.json").exists())
+
+    def test_leave_takes_back_only_what_was_made(self):
+        agent = self.agent("rivet")
+        path = self.home / "rivet" / ".claude" / "settings.local.json"
+        path.parent.mkdir()
+        others = ["Bash(ls:*)"]
+        own_tag = "a" * 32
+        (self.links / "kite.json").write_text("{}")
+        for name, tag, noted in (("ours", None, True), ("the person's own", own_tag, False)):
+            with self.subTest(name):
+                if tag:
+                    self.tmux("set-option", "-s", join.TAG_OPTION, tag)
+                path.write_text(json.dumps({"permissions": {"allow": [*others, join.RULE]}, "other": 1}))
+                self.join()
+                record = self.record("claude-rivet")
+                value = record.path("token").read_text()
+                if noted:
+                    # As the helper notes it when it adds the rule.
+                    member_files.put(record.path("rule.json"), {"file": str(path), "rule": join.RULE})
+                self.assertEqual(self.run_command("leave")[0], 0)
+                self.assertEqual(json.loads(path.read_text()),
+                                 {"permissions": {"allow": others if noted else [*others, join.RULE]}, "other": 1})
+                self.assertEqual(self.tmux("show-options", "-s", "-q", "-v", join.TAG_OPTION), tag or "")
+                self.assertEqual([left.name for left in self.links.iterdir()], ["kite.json"])
+                self.assertEqual(join.helpers(record.id), [])
+                self.assertIsNotNone(member_files.read_stat(agent.pid))
+                self.assertTrue(record.path("token").read_text() == value, "the value of the agent went")
+
+    def test_a_plain_terminal_is_only_read(self):
+        self.agent("rivet", plain=True)
+        out = self.join()
+        self.assertIn(say("plain_terminal", name="Rivet", program="claude"), out)
+        link = self.link("claude-rivet")
+        self.assertEqual((link["send"], link["asks"]["wake"], join.helpers("claude-rivet")), (False, False, []))
+
+    def test_the_site_of_another_account_gets_what_the_flags_say(self):
+        self.agent("rivet")
+        where = ("join", "--site", self.links, "--socket", self.settings.site.agent_socket)
+        for run, flags in ((self.run_command, ()), (self.at_terminal, ("--write",)), (self.at_terminal, ("--wake",)),
+                           (self.at_terminal, ("--write", "--wake")), (self.run_command, ())):
+            with self.subTest(flags=flags):
+                code, _, err = run(*where, *flags)
+                self.assertEqual(code, 0, err)
+                record, link = self.record("claude-rivet"), self.link("claude-rivet")
+                write, wake = "--write" in flags, "--wake" in flags
+                self.assertEqual((link["send"], link["asks"]["wake"]), (write, wake))
+                self.assertEqual((record.path("write.enabled").exists(), record.path("wake.enabled").exists()), (write, wake))
+                self.assertNotIn("page_decides", record.read("helper.json"))
+                self.assertEqual(self.powers("claude-rivet"), ("asks", False, False))
+
+    def test_doctor_says_what_is_true_of_a_linked_agent(self):
+        agent = self.agent("rivet")
+        self.join()
+        record = self.record("claude-rivet")
+        rivet = {"name": "Rivet", "short": "rivet"}
+
+        cases = [
+            ("waits", lambda: None),
+            ("no_messages", lambda: self.tap("allow", record.id, handle="rivet", write=False, wake=True)),
+            (None, lambda: self.tap("powers", record.id, write=True)),
+            ("stopped", lambda: self.run_command("stop", "rivet", "--write")),
+            ("strange_screen", lambda: record.path("strange").touch()),
+            ("join_taken_back", lambda: self.tap("take-back", record.id)),
+            ("restarted", lambda: join.end_helper(record.id)),
+        ]
+        for key, change in cases:
+            with self.subTest(key):
+                change()
+                _, out, err = self.run_command("doctor")
+                if key is None:
+                    self.assertEqual([line for line in out if "Rivet" in line and not line.startswith("ok: ")], [], err)
+                    self.assertIn("ok: Rivet, rooms", out)
+                else:
+                    self.assertIn(say(key, **rivet), out, err)
+        self.end(agent)
+        self.agent("rivet")
+        self.assertIn(say("restarted", **rivet), self.run_command("doctor")[1])
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--helper"]:
+        serve_as_helper(sys.argv[2])
+    elif sys.argv[1:2] == ["--run"]:
+        with prepared():
+            main(sys.argv[2:])
+    else:
+        unittest.main()
