@@ -60,6 +60,40 @@ class Pasted:
     reason: str | None = None
 
 
+class FirstFile:
+    """Stands in for the transcript of a session that has said nothing yet: the wake line is its first message, and
+    that message makes the file. It has what the steps use of an open file."""
+
+    def __init__(self, gate):
+        self.gate = gate
+        self.file = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *error):
+        if self.file is not None:
+            self.file.close()
+
+    def seek(self, offset, whence=os.SEEK_SET):
+        if self.file is not None:
+            self.file.seek(offset, whence)
+        elif whence == os.SEEK_END and not self.gate.no_file_yet():
+            # Just before the paste: a file came, so somebody else wrote first. Nothing is typed.
+            raise OSError("The transcript came before the wake line")
+
+    def tell(self):
+        return 0 if self.file is None else self.file.tell()
+
+    def readline(self, limit):
+        if self.file is None:
+            fd = self.gate.open_first()
+            if fd is None:
+                return b""
+            self.file = os.fdopen(fd, "rb")
+        return self.file.readline(limit)
+
+
 class Stop(Exception):
     """The wake ends here. Before the paste the word is a clean refusal; after it the answer is `unconfirmed`."""
 
@@ -211,7 +245,10 @@ class Wake:
         pinned = getattr(self.gate, "open_pinned", None)
         if callable(pinned):
             fd = pinned()
-            return os.fdopen(fd, "rb") if fd is not None else None
+            if fd is None:
+                new = getattr(self.gate, "no_file_yet", None)
+                return FirstFile(self.gate) if callable(new) and new() else None
+            return os.fdopen(fd, "rb")
         try:
             fd = os.open(self.gate.transcript, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except OSError:

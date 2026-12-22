@@ -769,6 +769,8 @@ Section 10.3 holds the changes of 2026-12-21. Where one changes a point below, i
     requires a `pane_width` wide enough for the prompt and the line on one row, and runs the full profile screen
     check; only `ready` (idle) passes. The endpoint pins its transcript's `(st_dev, st_ino)` as
     `transcript_identity` at start (updated only on `rediscover`) and refuses with `unavailable` if it changed. A
+    Claude session with no file yet can be woken while its registered process is in front of the pane: the wake
+    line makes the file, and the endpoint pins it then. Without the file no other process is taken. A
     held `input_lock` (`BlockingIOError`) answers `busy`. The reasons that defer a wake are the policy window, the
     floor, the room cap, no `wake_socket`, and the answers `off`, `busy`, `unknown`, `unavailable` and `floor`.
     (Design sections 4.4 and 6.3.)

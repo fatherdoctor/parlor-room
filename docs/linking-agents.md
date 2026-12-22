@@ -315,6 +315,8 @@ Then start the endpoint and leave it running:
 - `member` is the session ID of the agent. It is needed only when the member file has no `id`, as the one of
   `link --room`.
 - `operator_wakes_per_hour` is 1 to 336, by default 120.
+- A session that has said nothing yet has no transcript file. The endpoint starts all the same, and the wake line is
+  then the first message. Until the file is there, only the registered process gets a wake.
 
 The endpoint types only at an idle, empty prompt, and only when the line fits in one row of the pane. A turn, a draft
 or a dialog gives the answer `busy`, and the room looks again later.

@@ -643,8 +643,11 @@ class WakeTests(WakeCase):
             self.assertEqual(self.gate.wake("auto"), {"accepted": False, "reason": "unavailable"})
         self.assert_nothing_typed()
 
-    def test_the_endpoint_does_not_start_without_its_transcript(self):
+    def test_the_endpoint_starts_without_a_transcript_only_for_a_first_message(self):
+        # What may come where no file is has its tests in test_room_wake_first.py.
         self.transcript.unlink()
+        self.assertIsNone(self.make_gate().transcript_identity)
+        self.transcript.mkdir()
         with self.assertRaisesRegex(ValueError, "transcript"):
             self.make_gate()
 

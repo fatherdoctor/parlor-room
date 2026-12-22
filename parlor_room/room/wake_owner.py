@@ -29,6 +29,7 @@ from ..local_socket import clear_socket, peer_uid, unix_server
 from ..messages import MAX_JSON, MessageError, validate_message
 from ..site_config import session_id
 from ..terminal_owner import read_registration
+from ..transcript import new_place
 from . import cli, wake_paste, wake_stamp, wake_watch
 from .wake_paste import WAKE_LINE
 
@@ -44,6 +45,8 @@ CLEAN = ("off", "busy", "unknown", "unavailable", "floor")
 BUSY_WORDS = ("stale", "draft", "dialog")
 # The wait of a `floor` answer whose stamp named none: the shortest rule of the stamp file.
 FLOOR_SECONDS = 10
+# The pin after another process was found and its file was gone again: no file has this identity.
+NO_FILE = (-1, -1)
 
 
 class Held:
@@ -78,7 +81,7 @@ class WakeGate:
         self.watch = None
         self.watch_fd = None
         self.transcript_identity = self.pin()
-        if self.transcript_identity is None:
+        if self.transcript_identity is None and not self.no_file_yet():
             raise ValueError("The registered transcript must be a regular file of the owner")
 
     # No arbitrary text
@@ -135,11 +138,44 @@ class WakeGate:
             return None
         return fd
 
+    def no_file_yet(self):
+        """True for a Claude session that has said nothing yet: Claude Code makes the file with the first message.
+
+        `transcript_identity` is None only while no file was ever seen, so a file that is gone is not a new one. With
+        no file, whose terminal it is rests on the process alone: `owner_current` finds the registered process,
+        with its start time, in front of the registered pane, and `ClaudeGate.rediscover` takes no other one.
+        """
+        return (self.provider == "claude" and self.transcript_identity is None
+                and not os.path.lexists(self.transcript) and new_place(self.transcript, os.geteuid()))
+
+    def open_first(self):
+        """The file that came where there was none: pinned from here on, and open at its first byte. None when there
+        is no file, when it is no plain file of the owner, when a part of its path is a link, or when the registered
+        process is no longer the one in front of the pane. The caller holds `input_lock`."""
+        if self.provider != "claude" or self.transcript_identity is not None:
+            return None
+        fd, identity = self.transcript_file()
+        if fd is None:
+            return None
+        if not new_place(self.transcript, os.geteuid()) or not self.owner_current():
+            os.close(fd)
+            return None
+        self.transcript_identity = identity
+        return fd
+
+    def transcript_ready(self):
+        """True while the transcript is the pinned file, or while the first message has yet to make it."""
+        fd = self.open_first() if self.transcript_identity is None else self.open_pinned()
+        if fd is None:
+            return self.no_file_yet()
+        os.close(fd)
+        return True
+
     def rediscover(self):
         found = super().rediscover()
         if found:
-            # The only place where the pin changes after the start.
-            self.transcript_identity = self.pin()
+            # Beside the first file and `follow`, the only place where the pin changes after the start.
+            self.transcript_identity = self.pin() or NO_FILE
         return found
 
     # The lock
@@ -200,10 +236,8 @@ class WakeGate:
     def attempt_locked(self, cause):
         if not self.owner_current() and not self.rediscover():
             return "unavailable", None
-        fd = self.open_pinned()
-        if fd is None:
+        if not self.transcript_ready():
             return "unavailable", None
-        os.close(fd)
         cause = "operator" if cause == "operator" and self.honors_operator() else "auto"
         taken = []
 
