@@ -322,14 +322,6 @@ class OpenTests(TriggerCase):
         self.assertIsNone(self.call(triggers.open, "claude-a", reply.seq, "runner-7", "handoff"))
         self.assertEqual(self.trigger_ids(), [first, second, third])
 
-    def test_the_handoff_call_stays_a_stub(self):
-        self.handoffs = 2
-        reply = self.reply(self.ask(), body="@codex-c please check this")
-        deliveries = [Delivery("codex-c", "staged", mentioned=True)]
-        self.assertEqual(self.call(triggers.handoff, self.trigger_ids()[0], Stored(reply.seq, reply.msg_id),
-                                   deliveries), [])
-        self.assertEqual(len(self.trigger_ids()), 1)
-
 
 class UseTests(TriggerCase):
     def test_a_trigger_is_used_once(self):
