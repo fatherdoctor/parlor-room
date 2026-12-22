@@ -401,22 +401,19 @@ class Notes:
 
     @staticmethod
     def news(tx, after_seq):
-        """What the row of the room in the chat list shows: the newest line that is no note, the newest note, and with
-        `after_seq` the number of messages after it."""
+        """What the row of the room in the chat list shows: the newest line that is no note, the newest note, the
+        time of the newest line of the kind `message` (None without one), and with `after_seq` the number of messages
+        after it."""
         last = {kind: tx.execute(f"SELECT COALESCE(MAX(seq), 0) FROM messages WHERE kind {rule} 'note'").fetchone()[0]
                 for kind, rule in (("last_seq", "<>"), ("last_note", "="))}
         if not Notes.on(tx):
             last["last_note"] = 0
+        last["last_at"] = tx.execute("SELECT (SELECT created_at FROM messages WHERE kind = 'message'"
+                                     " ORDER BY seq DESC LIMIT 1)").fetchone()[0]
         if after_seq is not None:
             last["new"] = tx.execute("SELECT COUNT(*) FROM messages WHERE kind = 'message' AND seq > ?",
                                      (after_seq,)).fetchone()[0]
         return last
-
-    @staticmethod
-    def last_at(tx):
-        """The time of the newest line of the kind `message`, or None: a note or a notice does not move it."""
-        row = tx.execute("SELECT created_at FROM messages WHERE kind = 'message' ORDER BY seq DESC LIMIT 1").fetchone()
-        return None if row is None else row["created_at"]
 
     # What the notes cost, for `parlor-room notes`: numbers by the hour, no text and no name.
 

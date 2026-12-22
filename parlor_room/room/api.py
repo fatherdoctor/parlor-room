@@ -178,9 +178,8 @@ def summary(request):
         mutes = (gates.mutes.summary(tx) or {}).get("active", [])
         members = len(gates.members.roster(tx))
         news = gates.store.Notes.news(tx, None if after is None else int(after))
-        last_at = gates.store.Notes.last_at(tx)
     return Response(200, {"room_generation": stored["room_generation"],
-                          **news, "last_at": last_at, "member_count": members,
+                          **news, "member_count": members,
                           "paused": policy.get("paused") is True,
                           # A mute that names a member leaves the rest of the room as it is.
                           "muted": any(mute.get("member") is None for mute in mutes)})
