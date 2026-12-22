@@ -181,14 +181,20 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(list(self.scratch.iterdir()), [], result.stdout + result.stderr)
         return result
 
+    def assert_checked(self, result, head, tag="v1-test"):
+        """The last lines of a green run. Without a browser it says so, and never that the commit is verified."""
+        browser = self.node_has_playwright(self.env)
+        self.assertIn(f"{'Verified' if browser else 'Checked'} commit: {head[:12]}", result.stdout)
+        self.assertEqual(f"Verified tag: {tag}" in result.stdout, browser)
+        self.assertEqual("NOT VERIFIED: the browser tests did not run" in result.stdout, not browser)
+
     @real_environment
     def test_tag_checks_clean_snapshot_and_installed_page(self):
         self.write("untracked-marker", "caller data stays outside the clone")
         self.write("tests/test_snapshot.py", "raise AssertionError('dirty caller must not run')\n")
         result = self.run_check("v1-test")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn(f"Verified commit: {self.head[:12]}", result.stdout)
-        self.assertIn("Verified tag: v1-test", result.stdout)
+        self.assert_checked(result, self.head)
         self.assertIn("Installed page: HTTP 200", result.stdout)
         if self.node_has_playwright(self.env):
             self.assertNotIn("Not run (browser required):", result.stdout)
@@ -219,8 +225,7 @@ class SnapshotTest(unittest.TestCase):
         head = self.commit()
         result = self.run_check(head[:12])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn(f"Verified commit: {head[:12]}", result.stdout)
-        self.assertIn("Verified tag: none", result.stdout)
+        self.assert_checked(result, head, "none")
 
     def test_branch_and_missing_tag_are_rejected(self):
         for revision in (self.git("branch", "--show-current"), "missing-tag"):
@@ -303,7 +308,7 @@ class SnapshotTest(unittest.TestCase):
         elsewhere.write_text(FIXTURE_TERM + "\n")
         result = self.run_check("v1-test", env={**self.env, "PARLOR_TERMS": str(elsewhere)})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn(f"Verified commit: {self.head[:12]}", result.stdout)
+        self.assert_checked(result, self.head)
 
     def test_caller_terms_setting_does_not_reach_the_snapshot_tests(self):
         # A release check of this repository runs these tests inside the snapshot; with the caller's

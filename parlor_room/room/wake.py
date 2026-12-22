@@ -518,12 +518,14 @@ class Controller:
 
     @classmethod
     def note(cls, room_id, member_id):
-        """An `idle` note of a member. It is honored once in 5 seconds."""
+        """An `idle` note of a member. It causes a pass at once, at most one in 5 seconds. A note that comes sooner
+        waits for the next pass of the timer: a session often turns idle twice, and the second time is the true one."""
         room = cls.of(room_id)
         now = MONOTONIC()
         with cls.guard:
             last = room.notes.get(member_id)
             if last is not None and 0 <= now - last < NOTE_SECONDS:
+                room.nudged.add(member_id)
                 return
             room.notes[member_id] = now
         cls.signal(room_id, member_id)

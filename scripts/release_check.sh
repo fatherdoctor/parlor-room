@@ -166,4 +166,9 @@ finally:
         process.kill()
         process.wait()
 PY
-printf 'Verified commit: %.12s\nVerified tag: %s\n' "$commit" "$tag"
+# A page that no browser opened is not verified. The subshell of the tests cannot set a variable here.
+if node -e "require.resolve('playwright')" >/dev/null 2>&1; then
+    printf 'Verified commit: %.12s\nVerified tag: %s\n' "$commit" "$tag"
+else
+    printf 'NOT VERIFIED: the browser tests did not run, because Node finds no playwright.\nChecked commit: %.12s\n' "$commit"
+fi
