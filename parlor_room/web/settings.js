@@ -1,2 +1,2 @@
-// Start tool groups expanded. A reader can always open or close any group.
-export const showToolSteps = false;
+// The v0.1 address of this module. The page loads the moved file: change `showToolSteps` there, not here.
+export * from "./settings/settings.js";

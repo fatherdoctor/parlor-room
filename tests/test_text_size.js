@@ -45,7 +45,7 @@ function openPage(prefs, storage, site) {
 }
 
 (async () => {
-  const prefs = await import(pathToFileURL(path.join(web, "device-prefs.js")).href);
+  const prefs = await import(pathToFileURL(path.join(web, "lib/device-prefs.js")).href);
   const phone = new Map();
   const laptop = new Map();
   const phonePage = openPage(prefs, phone);

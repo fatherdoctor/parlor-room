@@ -46,7 +46,7 @@ test("phone loads a real session and reconnects with its cookie", async t => {
       page.off("response", record);
       assert.equal(new URL(page.url()).hash.includes("key="), false);
       assert.equal(responses.get("/api/enroll"), first ? 200 : undefined);
-      for (const path of ["/", "/app.js", "/ui-messages.js", "/ui-connection.js",
+      for (const path of ["/", "/app.js", "/messages/ui-messages.js", "/core/stream.js",
                           "/api/sessions", "/api/events"]) {
         assert.equal(responses.get(path), 200, path);
       }

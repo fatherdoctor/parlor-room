@@ -89,7 +89,8 @@ cp -- "$terms" "$source_dir/guard/terms.txt"
     done
     [[ ${#js_tests[@]} -gt 0 ]] || { echo 'No JavaScript checks found' >&2; exit 1; }
     for test_file in "${js_tests[@]}"; do node "$test_file"; done
-    for asset in parlor_room/web/*.js; do node --input-type=module --check < "$asset"; done
+    # The page has one folder level; nullglob drops a pattern that matches nothing.
+    for asset in parlor_room/web/*.js parlor_room/web/*/*.js; do node --input-type=module --check < "$asset"; done
 )
 # Run outside the source tree so the page check uses the installed distribution.
 cd -- "$work"

@@ -27,7 +27,7 @@ const env = {
   }),
 };
 vm.createContext(env);
-const view = fs.readFileSync(path.join(__dirname, "../parlor_room/web/transcript-view.js"), "utf8");
+const view = fs.readFileSync(path.join(__dirname, "../parlor_room/web/messages/transcript-view.js"), "utf8");
 vm.runInContext(declarations(["isToolStep", "elapsedLabel"], view), env);
 vm.runInContext(code, env);
 const state = { connection: "connected", generation: "g", status: "Connected", sending: true };
@@ -188,3 +188,53 @@ assert.equal(stream, resumedStream, "a hidden page must not create a new stream"
 lifecycleDoc.hidden = false;
 lifecycleEnv.resumeConnection();
 assert.notEqual(stream, resumedStream);
+
+// The entry's kind picks the stream. A room's snapshot goes to the store with the server's keys, never to the
+// one-to-one conversation, and its connection goes through the same states as a session's.
+const opened = [];
+const roomState = { draft: "", events: [], pending: [], resolved: new Set() };
+const chatState = { draft: "", events: [], pending: [], resolved: new Set() };
+let rooms = {};
+let silence;
+let drawn = 0;
+const kindEnv = {
+  source: null, active: null, document: { hidden: false }, message: { value: "" }, console: { info() {} },
+  sessions: [{ id: "codex", label: "Codex", kind: "session" }, { id: "side table", label: "Side table", kind: "room" }],
+  states: new Map([["codex", chatState], ["side table", roomState]]),
+  drawer: { close() {} }, approvals: { replaceChildren() {} }, element: () => ({}), stopPlayback() {},
+  renderFooter() {}, renderSessions() {}, renderEvents() { drawn += 1; }, request: async () => ({}), rememberSession() {},
+  roomsSlice: { update(change) { rooms = change(rooms); } },
+  setTimeout(callback) { silence = callback; return 1; },
+  clearTimeout() {},
+  EventSource: class {
+    constructor(url) { this.url = url; this.listeners = {}; opened.push(this); }
+    close() { this.closed = true; }
+    addEventListener(name, fn) { this.listeners[name] = fn; }
+  },
+};
+vm.runInNewContext(declarations(["STALL_MS", "STALE_DRAFT", "writeRoom", "selectSession", "suspendConnection",
+  "connectSession"]) + '\nselectSession("side table");', kindEnv);
+assert.equal(opened[0].url, "/api/room/events?room=side%20table");
+assert.equal(rooms["side table"].connection, "connecting");
+drawn = 0;
+const roomSnapshot = { room_generation: "r1", messages: [{ seq: 1, body: "Hello" }], earlier: null };
+opened[0].listeners.snapshot({ data: JSON.stringify(roomSnapshot) });
+assert.deepEqual(JSON.parse(JSON.stringify(rooms)), { "side table": { ...roomSnapshot, connection: "connected" } });
+assert.equal(drawn, 0, "a room's snapshot draws nothing in the one-to-one conversation");
+assert.equal(roomState.connection, "connected");
+silence();
+assert.equal(rooms["side table"].connection, "stalled");
+assert.equal(rooms["side table"].messages.length, 1, "a stall keeps the messages");
+opened[0].listeners.heartbeat();
+assert.equal(rooms["side table"].connection, "connected");
+const heldRoom = rooms["side table"];
+kindEnv.selectSession("codex");
+assert.equal(opened[0].closed, true, "a switch closes the room's stream");
+assert.equal(opened[1].url, "/api/events?session=codex");
+opened[1].listeners.snapshot({ data: JSON.stringify({ status: "Connected", send: true, generation: "g1", events: [{ id: 1 }] }) });
+assert.equal(chatState.events.length, 1);
+assert.equal(rooms["side table"], heldRoom, "a session's snapshot writes no room");
+kindEnv.selectSession("side table");
+kindEnv.suspendConnection();
+assert.equal(rooms["side table"].connection, "disconnected");
+console.log("The active entry's kind picks a session's or a room's stream.");

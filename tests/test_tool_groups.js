@@ -26,13 +26,13 @@ function textOf(node) {
   return node.textContent + node.children.map(textOf).join("");
 }
 
-const file = fs.readFileSync(process.env.BASELINE_APP ?? path.join(__dirname, "../parlor_room/web/transcript-view.js"), "utf8");
+const file = fs.readFileSync(process.env.BASELINE_APP ?? path.join(__dirname, "../parlor_room/web/messages/transcript-view.js"), "utf8");
 const source = process.env.BASELINE_APP ? file.slice(file.indexOf("function isToolStep("), file.indexOf("function renderEvents(")) : file;
 const part = source.replace(/^import .*;$/gm, "").replaceAll("export ", "");
-assert.match(fs.readFileSync(path.join(__dirname, "../parlor_room/web/settings.js"), "utf8"), /export const showToolSteps = false;/);
+assert.match(fs.readFileSync(path.join(__dirname, "../parlor_room/web/settings/settings.js"), "utf8"), /export const showToolSteps = false;/);
 const sandbox = { document: { createElement: node }, textElement: node, active: { label: "Assistant" } };
 vm.createContext(sandbox);
-vm.runInContext(fs.readFileSync(path.join(__dirname, "../parlor_room/web/markdown.js"), "utf8").replaceAll("export ", ""), sandbox);
+vm.runInContext(fs.readFileSync(path.join(__dirname, "../parlor_room/web/lib/markdown.js"), "utf8").replaceAll("export ", ""), sandbox);
 vm.runInContext("let showToolSteps = false;", sandbox);
 vm.runInContext(part, sandbox);
 const longOutput = "Example output\\n\n".repeat(180) + "The final line.";

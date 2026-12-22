@@ -18,8 +18,8 @@ Run every command from the repository root.
   share helpers, so running one by its path needs `tests` on `PYTHONPATH`. The Windows tests skip on other systems.
 - Test, page: `for t in tests/test_*.js; do node "$t" >/dev/null || echo "FAILED $t"; done` - green prints nothing.
   Node 22. Four of them (`grep -l playwright tests/*.js`) need Playwright with Chromium.
-- Check, page syntax: `for f in parlor_room/web/*.js; do node --input-type=module --check < "$f"; done` - green
-  prints nothing.
+- Check, page syntax: `for f in parlor_room/web/*.js parlor_room/web/*/*.js; do node --input-type=module --check <
+  "$f"; done` - green prints nothing.
 - Check, a release: `scripts/release_check.sh REPOSITORY COMMIT_OR_TAG [LOCAL_WHEELHOUSE]` - clones that exact
   commit, installs it offline, runs both suites and the installed page; exit 0 is green. It refuses to run without
   the vocabulary list (`guard/terms.txt` in a local REPOSITORY, or the file `PARLOR_TERMS` names), and verifies a
@@ -46,7 +46,7 @@ Run every command from the repository root.
 |---|---|
 | `parlor_room/` | the server: `server.py` (HTTP, routes, the command line), `assets.py` (the page-file table, scanned from `web/` at start), one module per concern (`access.py`, `registry.py`, `config_store.py`, `site_config.py`, `held_queue.py`, `audit.py`, ...) |
 | `parlor_room/*_adapter.py`, `*_terminal.py`, `codex_read_bridge.py`, `terminal_owner.py` | the provider adapters and the owner-side pieces |
-| `parlor_room/web/` | the page: `index.html`, `app.js` (a small entry module), one `ui-*.js` module and one stylesheet per feature, shared helpers in `ui-dom.js`, color tokens at the top of `app.css` |
+| `parlor_room/web/` | the page: `index.html` (the stylesheet links and the v0.1 markup), `app.js` (a small entry module), `modules.js` (the list of modules), `core/` (store, requests, stream, slots, and the v0.1 helpers in `legacy-dom.js`), `lib/`, `vendor/`, and one folder per feature with its `index.js` and stylesheets: `shell/` (color tokens at the top of `shell/app.css`), `sessions/`, `messages/`, `composer/`, `approvals/`, `menu/`, `settings/`, and the stubs `room-feed/`, `room-controls/`, `room-mute/`. The other scripts and stylesheets directly in `web/` only forward a v0.1 address to the moved file; `theme.js` there holds the browser bar colors |
 | `probes/` | test-only gates for scratch sessions; never wired into the server |
 | `tests/` | `test_*.py` (unittest) and `test_*.js` (plain Node scripts); `tests/web_source.js` is how tests find page files |
 | `scripts/release_check.sh` | the release check |
@@ -60,8 +60,8 @@ Run every command from the repository root.
 - New code goes into the module that owns it. A change that fits no module changes the design first; do not add a
   shared catch-all file.
 - The page has no build step. Today it is plain ES modules; new UI from v0.2 on uses Preact with htm, loaded as
-  files in the repository, still with no build step. A new script or stylesheet needs no table row: put it in
-  `parlor_room/web/` or one folder below it (such as `web/core/`), and `parlor_room/assets.py` serves it from the
+  files in the repository, still with no build step. A new script or stylesheet needs no table row: put it in the
+  folder of its module under `parlor_room/web/`, one level deep, and `parlor_room/assets.py` serves it from the
   table it scans at start. Only `.html`, `.js`, `.css`, `.webmanifest` and `.png` files with plain names
   (`[A-Za-z0-9._-]`) are served; a link, a dot file, any other kind and anything deeper is left out. Tests reach
   page files through `tests/web_source.js`.

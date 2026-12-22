@@ -24,8 +24,13 @@ function serveApp(route, file) {
   return route.fulfill({ status: 404 });
 }
 
-// The page's own scripts: the entry module and the feature modules it loads.
-const appModules = ["app.js", ...fs.readdirSync(web).filter(name => /^ui-.+\.js$/.test(name)).sort()];
+// Every script of the page except the vendored one, in web/ and in its folders.
+const scripts = assets.map(asset => asset.name).filter(name => name.endsWith(".js") && !name.startsWith("vendor/"));
+
+// The page's own scripts: the entry module, the core files that came from v0.1, and the ui-*.js file of each feature
+// folder. A ui-*.js file directly in web/ only forwards its v0.1 address, so it holds nothing to read.
+const appModules = ["app.js", "core/api.js", "core/legacy-dom.js", "core/stream.js",
+  ...scripts.filter(name => /^[^/]+\/ui-[^/]+\.js$/.test(name)).sort()];
 
 // The app's scripts as one text, without import lines or export keywords, for tests that match the source.
 function appSource() {
@@ -56,4 +61,4 @@ function css() {
   return stylesheets.map(name => fs.readFileSync(path.join(web, name), "utf8")).join("\n");
 }
 
-module.exports = { web, assets, serveApp, appModules, appSource, declarations, stylesheets, css };
+module.exports = { web, assets, serveApp, scripts, appModules, appSource, declarations, stylesheets, css };

@@ -16,13 +16,13 @@ class Node {
   append(...items) { this.children.push(...items); }
 }
 
-const source = fs.readFileSync(path.join(__dirname, "../parlor_room/web/transcript-view.js"), "utf8");
+const source = fs.readFileSync(path.join(__dirname, "../parlor_room/web/messages/transcript-view.js"), "utf8");
 const context = vm.createContext({
   active: { label: "Agent" },
   textElement: (tag, text, className) => new Node(tag, text, className),
   document: { createElement: tag => new Node(tag) },
 });
-vm.runInContext(fs.readFileSync(path.join(__dirname, "../parlor_room/web/markdown.js"), "utf8").replaceAll("export ", ""), context);
+vm.runInContext(fs.readFileSync(path.join(__dirname, "../parlor_room/web/lib/markdown.js"), "utf8").replaceAll("export ", ""), context);
 vm.runInContext("const showToolSteps = false;", context);
 vm.runInContext(source.replace(/^import .*;$/gm, "").replaceAll("export ", ""), context);
 
@@ -54,7 +54,7 @@ const events = {
 const selection = { isCollapsed: true };
 const phone = { matches: true };
 const { declarations } = require("./web_source.js");
-const messages = fs.readFileSync(path.join(__dirname, "../parlor_room/web/ui-messages.js"), "utf8");
+const messages = fs.readFileSync(path.join(__dirname, "../parlor_room/web/messages/ui-messages.js"), "utf8");
 vm.runInNewContext(declarations(["initReplyActions"], messages) + "\ninitReplyActions();", {
   events, window: { matchMedia: () => phone }, getSelection: () => selection,
 });

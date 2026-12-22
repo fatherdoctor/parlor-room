@@ -28,7 +28,7 @@ function container() {
 }
 
 (async () => {
-  const { showFirstSetup } = await import(pathToFileURL(path.join(web, "first-setup.js")).href);
+  const { showFirstSetup } = await import(pathToFileURL(path.join(web, "settings/first-setup.js")).href);
 
   const doc = fakeDocument();
   const events = container();
@@ -57,7 +57,7 @@ function container() {
   assert.match(html, /README section "Add an agent"/);
   assert.match(app, /\} else showNoSessions\(\);/);
   assert.match(app, /else if \(!sessions\.length\) showNoSessions\(\);/, "unlinking the last agent shows it too");
-  assert.match(app, /import\("\.\/first-setup\.js"\)\.then\(setup => setup\.showFirstSetup\(document, events, site, setSessionStatus\)\);/);
+  assert.match(app, /import\("\.\.\/settings\/first-setup\.js"\)\.then\(setup => setup\.showFirstSetup\(document, events, site, setSessionStatus\)\);/);
   console.log("first setup: ok");
 })().catch(error => {
   console.error(error);

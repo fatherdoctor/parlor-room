@@ -1,27 +1,2 @@
-/* Dialogs: text size, theme, connection details, and the first-setup panel with Add an agent. */
-dialog { color: inherit; border: 1px solid var(--line); background: var(--panel); }
-dialog::backdrop { background: var(--backdrop); }
-.text-size-dialog {
-  width: min(20rem, calc(100% - 2rem));
-  padding: 1rem;
-  border-radius: .75rem;
-}
-.text-size-dialog select {
-  width: 100%;
-  min-height: 2.75rem;
-  margin-block: .75rem;
-  padding: .35rem .5rem;
-  border: 1px solid var(--line);
-  border-radius: .5rem;
-  background: var(--raised);
-  color: inherit;
-  font-size: max(1rem, 16px);
-}
-.text-size-dialog form { text-align: end; }
-.dialog-note { margin-block-start: .4rem; color: var(--muted); font-size: .85rem; }
-.first-setup { margin-top: 1.75rem; }
-.first-setup h2 { margin: 0 0 .5rem; font-size: 1.25rem; }
-.first-setup p { margin: 0 0 1rem; color: var(--muted); }
-.add-agent-dialog { width: min(28rem, calc(100% - 2rem)); }
-.add-agent-dialog h2 { margin: 0 0 .5rem; }
-.add-agent-dialog ol { padding-inline-start: 1.25rem; line-height: 1.5; }
+/* The v0.1 address of this stylesheet. The page links the moved file. */
+@import "/settings/settings.css";
