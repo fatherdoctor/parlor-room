@@ -117,14 +117,56 @@ class Transaction:
 
 
 class Database:
-    """The file of one configured room."""
+    """The file of one room."""
 
-    configured = {}  # room ID -> Database
+    # room ID -> Database. Other threads read it while a room comes, so a change puts a new dict here. A deleted room
+    # stays in it as closed.
+    configured = {}
+    guard = threading.Lock()
     files = threading.Lock()
 
     def __init__(self, room):
         self.room = room
         self.ready = False  # the tables were checked since the start of the server
+        self.closed = False
+        self.users = 0  # the transactions that are open
+        self.idle = threading.Condition()
+
+    @classmethod
+    def enter(cls, room, closed=False):
+        """Let the store open the database of one more room. A file that an open room has already is a ValueError."""
+        database = cls(room)
+        database.closed = closed
+        with cls.guard:
+            path = os.path.realpath(room.database)
+            if not closed and any(os.path.realpath(other.room.database) == path
+                                  for other in cls.configured.values() if not other.closed):
+                raise ValueError(f"The room {room.id} has the database file of another room")
+            cls.configured = {**cls.configured, room.id: database}
+
+    @contextmanager
+    def used(self):
+        """Hold the room open for one transaction. A closed room is `410 room_deleted`."""
+        with self.idle:
+            if self.closed:
+                raise Refusal(410, "room_deleted")
+            self.users += 1
+        try:
+            yield
+        finally:
+            with self.idle:
+                self.users -= 1
+                self.idle.notify_all()
+
+    def close(self):
+        """Let no new transaction in."""
+        with self.idle:
+            self.closed = True
+
+    def wait(self, seconds):
+        """Wait until the open transactions ended; False when one is still open after this time."""
+        with self.idle:
+            return self.idle.wait_for(lambda: self.users == 0, seconds)
 
     @staticmethod
     def check_private(info, name):
@@ -156,6 +198,33 @@ class Database:
                                      timeout=BUSY_SECONDS, isolation_level=None)
         connection.row_factory = sqlite3.Row
         return connection
+
+    @contextmanager
+    def transaction(self):
+        """The one open transaction of this file. `store.transaction` is the way in for every room call; the catalog uses
+        this one for a room that is not open yet, or not any more."""
+        try:
+            connection = self.connect()
+        except DATABASE_ERRORS as error:
+            raise Refusal(503, "policy_unavailable") from error
+        with closing(connection):
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                # The clock is read after the wait for the writer before, so the times follow the order of `seq`. So is the
+                # record of the room: it can change while this waits.
+                tx = Transaction(self.room, connection, CLOCK())
+                known = self.holds_room(tx)
+            except DATABASE_ERRORS as error:
+                raise Refusal(503, "policy_unavailable") from error
+            try:
+                if not (known and self.ready):
+                    ensure_schema(tx)
+                yield tx
+            except BaseException:
+                tx.rollback()
+                raise
+            tx.commit()
+            self.ready = True
 
     def holds_room(self, tx):
         """The file already holds this room; False for a new file. The file of another room is refused."""
@@ -256,31 +325,12 @@ def ensure_schema(tx):
 @contextmanager
 def transaction(room_id):
     """The one open transaction of a room, which every room call takes as `tx` (`BEGIN IMMEDIATE`). It commits at
-    the end of the block and rolls back when the block raises."""
+    the end of the block and rolls back when the block raises. A deleted room is `410 room_deleted`."""
     database = Database.configured.get(room_id) if isinstance(room_id, str) else None
     if database is None:
         raise Refusal(404, "unknown_room")
-    try:
-        connection = database.connect()
-    except DATABASE_ERRORS as error:
-        raise Refusal(503, "policy_unavailable") from error
-    with closing(connection):
-        try:
-            connection.execute("BEGIN IMMEDIATE")
-            # The clock is read after the wait for the writer before, so the times follow the order of `seq`.
-            tx = Transaction(database.room, connection, CLOCK())
-            known = database.holds_room(tx)
-        except DATABASE_ERRORS as error:
-            raise Refusal(503, "policy_unavailable") from error
-        try:
-            if not (known and database.ready):
-                ensure_schema(tx)
-            yield tx
-        except BaseException:
-            tx.rollback()
-            raise
-        tx.commit()
-        database.ready = True
+    with database.used(), database.transaction() as tx:
+        yield tx
 
 
 def find_duplicate(tx, sender_id, client_msg_id, body):

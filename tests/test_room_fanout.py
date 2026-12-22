@@ -240,6 +240,39 @@ class DirectRoomTests(FanoutCase):
         self.assertEqual(self.opened, [])
 
 
+class OneAgentTests(FanoutCase):
+    """A group room with exactly one agent asks it without a name."""
+
+    roster = ROSTER[:1]
+
+    def test_a_message_that_names_nobody_asks_the_one_agent_once(self):
+        for text in ("Please look at the plan.", "@claude-a please look", "@everyone please look"):
+            with self.subTest(text=text):
+                before = len(self.opened)
+                stored, deliveries = self.post(text)
+                self.assertEqual(deliveries, [Delivery("claude-a", "staged", mentioned=True)])
+                self.assertEqual(self.opened[before:], [("claude-a", stored.seq)])
+
+    def test_a_muted_or_offline_agent_is_the_one_and_is_not_asked(self):
+        self.hidden = {"claude-a"}
+        self.assertEqual(self.post()[1], [Delivery("claude-a", "suppressed", mentioned=True)])
+        self.hidden, self.active = set(), set()
+        self.assertEqual(self.post()[1], [Delivery("claude-a", "staged", offline=True, mentioned=True)])
+        self.assertEqual(self.opened, [])
+
+    def test_the_roster_of_the_transaction_decides(self):
+        with patch.object(members, "roster", lambda tx: ROSTER[:2]):
+            self.assertEqual([delivery.mentioned for delivery in self.post()[1]], [False, False])
+        with patch.object(members, "roster", lambda tx: ()):
+            self.assertEqual(self.post()[1], [])
+        self.assertEqual(self.opened, [])
+
+    def test_a_notice_and_a_post_of_an_agent_ask_nobody(self):
+        self.post("Moss left the room.", sender="room", kind="notice")
+        self.post("Dry.", sender="codex-c")
+        self.assertEqual(self.opened, [])
+
+
 class FeedTests(FanoutCase):
     def test_a_fetched_item_comes_again_until_it_is_acknowledged(self):
         self.post()

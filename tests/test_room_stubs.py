@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MODULES = ("pipeline", "store", "image_check", "images", "rate", "members", "api", "api_images", "fanout",
            "triggers", "wake_owner", "wake_stamp", "wake_watch", "wake_paste", "cli", "runner", "runner_proc",
            "runner_cli", "mentions", "endpoint", "wake", "wake_ledger", "policy", "settings_api", "mutes",
-           "service")
+           "service", "agents", "catalog", "rooms_api")
 GATE_MODULES = ("store", "rate", "members", "mentions", "fanout", "triggers", "policy", "mutes", "wake",
                 "wake_ledger", "images")
 NEW_FILES = ("images", "image_check", "runner", "runner_proc", "runner_cli", "endpoint", "wake_stamp",

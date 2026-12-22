@@ -123,6 +123,16 @@ class Page:
         return taken
 
 
+class Audience:
+    """For whom a message of the operator is that names nobody."""
+
+    @staticmethod
+    def one(tx):
+        """Every message is for the one agent: in a direct room, and in a group room while exactly one agent is in it. A
+        muted or offline agent is in it too. The transaction of the post decides."""
+        return tx.room.form == "direct" or len(members.roster(tx)) == 1
+
+
 def ensure_schema(tx):
     """Create this module's tables."""
     for statement in SCHEMA:
@@ -139,8 +149,7 @@ def stage(tx, stored, sender):
     """
     message = store.get(tx, stored.seq)
     asks = sender.role == "operator" and message["kind"] == "message"
-    # In a direct room every message of the operator is for the one member.
-    everyone = asks and (tx.room.form == "direct" or mentions.whole_room(message["body"]) is True)
+    everyone = asks and (Audience.one(tx) or mentions.whole_room(message["body"]) is True)
     deliveries = []
     for member in members.roster(tx):
         member_id = member.member_id

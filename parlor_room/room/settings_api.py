@@ -5,6 +5,10 @@ Each takes `{"room": ID, "member": ID}`, and `mute` also `"muted": true or false
 Each request leaves one audit record with the room and the member. The rules are those of `mutes.py`, `wake.py` and
 `members.py`; the same call twice gives the same answer and changes nothing.
 
+`add` and `remove` write a notice into the room, once for each change, and answer `needs_mention`: whether a message must
+name an agent to ask it. `add` takes every linked agent of the site into a room of the catalog (`catalog.py`), and
+answers `open_asks`. Its refusals are `409 not_linked`, `handle_taken` and `limit`.
+
 `profile` also takes `name`, `look` and `face`: how the member is shown. All three must be there, and null gives the
 value of the configuration back. A refusal names its field: `422 invalid_name`, `invalid_look` or `invalid_face`, and
 `409 name_taken`. It works in every room, so it is no word of `api.offers`.
@@ -13,13 +17,14 @@ value of the configuration back. A refusal names its field: `422 invalid_name`, 
 """
 
 import re
+import secrets
 from dataclasses import replace
 
 from ..routes import Response, Route
 from ..site_config import LOOKS, MAX_CHAT_NAME, RESERVED_CHAT_NAMES, chat_name_key, room_text
-from . import pipeline
+from . import catalog, pipeline
 from .api import configured_room, offers, refusal_response, refusing
-from .pipeline import Refusal
+from .pipeline import Message, Principal, Refusal
 
 
 BUILT = True
@@ -42,16 +47,62 @@ def nudge(gates, room_id, member_id, body):
     return gates.wake.nudge(room_id, member_id, by_operator=True)
 
 
+def notice(gates, tx, text):
+    """One line of the room itself. The agents that are in the room at this moment get it, and it asks nobody."""
+    stored = gates.store.append(tx, Message("room", "system", secrets.token_hex(16), text, kind="notice"))
+    gates.fanout.stage(tx, stored, Principal("room", "system"))
+
+
+def shown_name(gates, tx, member_id):
+    """The name that the page shows for a member of the room, also for one that is out."""
+    member = next(member for member in tx.room.members if member.member_id == member_id)
+    profile = gates.members.Profiles.shown(member, gates.members.Profiles.stored(tx))
+    return profile["name"] or gates.members.Roster.names(member)["label"]
+
+
+def is_out(gates, tx, member_id):
+    return any(row["id"] == member_id for row in gates.members.removed(tx))
+
+
 def remove(gates, room_id, member_id, body):
     with gates.store.transaction(room_id) as tx:
-        gates.members.set_in_room(tx, member_id, False)
-    return {"in_room": False}
+        # The agent is out first, so that the notice is for the others.
+        changed = gates.members.set_in_room(tx, member_id, False)
+        if changed:
+            notice(gates, tx, f"{shown_name(gates, tx, member_id)} left the room.")
+        return {"in_room": False, "needs_mention": not gates.fanout.Audience.one(tx)}, changed
 
 
 def add(gates, room_id, member_id, body):
+    """Let an agent in at the newest message. `open_asks` counts the messages that still wait for an answer: the agent
+    does not see them."""
     with gates.store.transaction(room_id) as tx:
-        gates.members.set_in_room(tx, member_id, True)
-    return {"in_room": True}
+        changed = is_out(gates, tx, member_id)
+        if changed:
+            alone = len(gates.members.roster(tx)) == 1
+            # Before the agent is in: it starts after these lines, so it has nothing to read.
+            notice(gates, tx, f"{shown_name(gates, tx, member_id)} joined. It sees the room from here on.")
+            if alone:
+                notice(gates, tx, "Two agents are here now. Write @name or @everyone to ask.")
+            gates.members.set_in_room(tx, member_id, True)
+        gates.triggers.expire(tx)
+        # No call of `triggers` counts them. One message that asks three agents is one ask here.
+        asks = tx.execute("SELECT COUNT(DISTINCT trigger_seq) FROM reply_triggers WHERE state = 'open'"
+                          " AND member_id <> ?", (member_id,)).fetchone()[0]
+        return {"in_room": True, "open_asks": asks, "needs_mention": not gates.fanout.Audience.one(tx)}, changed
+
+
+def change_roster(act, settings, gates, room_id, member_id, body):
+    """`add` or `remove`, one at a time on the site. `add` also takes a linked agent that was never in the room."""
+    owner = catalog.usable(settings)
+    in_catalog = owner is not None and any(row.id == room_id for row in owner.rows.values())
+    with catalog.changing(settings):
+        if in_catalog and act is add:
+            owner.let_in(room_id, member_id)
+        answer, changed = act(gates, room_id, member_id, body)
+        if in_catalog and changed:
+            owner.changed(room_id)
+    return answer
 
 
 def profile(gates, room_id, member_id, body):
@@ -71,6 +122,14 @@ def profile(gates, room_id, member_id, body):
         return {"profile": gates.members.set_profile(tx, member_id, body["name"], body["look"], face)}
 
 
+def may_be_new(settings, room, member_id):
+    """A session or an agent of the site that can come into a room of the catalog. What it needs for that is checked by
+    `Catalog.let_in`, which says what is missing."""
+    from . import agents
+    return room.form == "group" and catalog.usable(settings) is not None and (
+        member_id in settings.sessions or member_id in agents.linked())
+
+
 def member_route(word, act):
     """The route of `profile` or of one word of `api.offers`."""
     @refusing
@@ -81,7 +140,8 @@ def member_route(word, act):
             member_id = request.body.get("member")
             if not isinstance(member_id, str):
                 raise Refusal(422, "invalid_setting")
-            if all(member.member_id != member_id for member in room.members):
+            if (all(member.member_id != member_id for member in room.members)
+                    and not (word == "add" and may_be_new(request.settings, room, member_id))):
                 raise Refusal(404, "unknown_member")
             # Only now: the name of an unknown member is free text, and the audit record holds none.
             audit["member_id"] = member_id
@@ -91,7 +151,10 @@ def member_route(word, act):
             with request.settings.access.locked():
                 if not request.device.allowed():
                     return Response(401, {"error": "Open a one-time Parlor Room link"}, audit=audit)
-                answer = act(pipeline.real_gates(), room.id, member_id, request.body)
+                if act in (add, remove):
+                    answer = change_roster(act, request.settings, pipeline.real_gates(), room.id, member_id, request.body)
+                else:
+                    answer = act(pipeline.real_gates(), room.id, member_id, request.body)
         except Refusal as refusal:
             response = refusal_response(refusal)
             return replace(response, audit={**audit, **response.audit})
