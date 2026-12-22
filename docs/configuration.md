@@ -24,7 +24,7 @@ Each session `id` is its stable identifier for links, drafts, history, receipts 
 
 ## Usage
 
-The page can show how much of its limits an agent's family has used: a ring around the status dot of a one-on-one chat, and
+The page can show how much of its limits an agent's family has used: a ring with a number in the head of a one-on-one chat, and
 behind it the sheet **Limits**. Parlor Room asks no provider and reads no sign-in. A program of your own writes the
 numbers into one JSON file, and `usage_file` names it:
 

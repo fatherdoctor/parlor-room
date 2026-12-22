@@ -15,13 +15,18 @@ const PAIRS = [
   ...["page", "panel", "raised", "current", "bubble"].map(ground => ["muted", ground, 4.5]),
   ...["page", "bubble"].map(ground => ["hover-muted", ground, 4.5]),
   ...["page", "panel", "raised", "bubble", "mark", "current"].map(ground => ["main", ground, 4.5]),
-  ["on-main", "main", 4.5], ["on-mine", "mine", 4.5], ["mine", "page", 2], ["on-mark", "mark", 4.5], ["person", "bubble", 4.5],
+  ["on-main", "main", 4.5], ["on-mine", "mine", 4.5], ["on-send", "send", 4.5], ["on-mark", "mark", 4.5], ["person", "bubble", 4.5],
   ...["page", "panel", "approval"].map(ground => ["amber", ground, 4.5]),
   ...["page", "panel", "bubble"].map(ground => ["error", ground, 4.5]),
   ...["page", "panel", "raised"].flatMap(ground => MEMBERS.map(name => [name, ground, 4.5])),
   ...["page", "panel", "raised"].map(ground => ["edge", ground, 3]),
   ...["ok", "amber", "error", "muted"].map(dot => [dot, "panel", 3]), ["ok", "raised", 3],
 ];
+// The person's message stands out by its ground, but not in a set that chose a quiet one.
+const WORKED_OUT = [["mine", "page", 2]];
+const OWN_SHADES = [["text", "header", 4.5], ["muted", "header", 4.5], ["busy", "page", 4.5], ["send", "panel", 3],
+  ...["ok", "amber", "error"].map(dot => [dot, "header", 3]), ["main", "header", 3],
+  ...["text", "muted", ...MEMBERS].map(name => [name, "theirs", 4.5])];
 
 // The tokens of the default look in each scheme.
 function tokens() {
@@ -41,7 +46,7 @@ async function main() {
   try {
     fs.cpSync(path.join(web, "lib"), folder, { recursive: true });
     fs.writeFileSync(path.join(folder, "package.json"), '{"type": "module"}');
-    const { COLOR_SETS, GROUNDS, MINIMUM, STANDARD, TINTED, contrast, knownChoice, readable, shadesOf } =
+    const { CHOSEN, COLOR_SETS, GROUNDS, MINIMUM, STANDARD, TINTED, contrast, knownChoice, readable, shadesOf } =
       await import(pathToFileURL(path.join(folder, "colors.js")).href);
     const look = tokens();
     assert.equal(MINIMUM, 4.5);
@@ -62,16 +67,23 @@ async function main() {
           const other = /^var\(--([a-z-]+)\)$/.exec(value)?.[1];
           if (other) page[token] = page[other];
         }
-        for (const [front, back, minimum] of PAIRS) {
+        for (const [front, back, minimum] of [...PAIRS, ...(COLOR_SETS[choice]?.shades ? OWN_SHADES : WORKED_OUT)]) {
           const ratio = contrast(page[front], page[back]);
           assert(ratio >= minimum, `${name}, ${scheme}: ${front} on ${back} is ${ratio.toFixed(2)}, not ${minimum}`);
         }
         // A ready set is chosen well: the page does not have to correct it.
         if (COLOR_SETS[choice]) assert.equal(page.main, COLOR_SETS[choice][scheme], `${name}, ${scheme}`);
         // The members, the status dots, errors and approvals keep their colors.
-        for (const token of Object.keys(shades)) assert.doesNotMatch(token, /^(look-|ok|amber|error|failed|approval|person$)/);
+        const kept = COLOR_SETS[choice]?.shades ? /^(look-|ok|error|failed|person$)/ : /^(look-|ok|amber|error|failed|approval|person$)/;
+        for (const token of Object.keys(shades)) assert.doesNotMatch(token, kept);
       }
     }
+    // A set with shades of its own gives the same tokens in both schemes, and the page clears each of them again.
+    for (const { shades } of Object.values(COLOR_SETS)) {
+      if (shades) assert.deepEqual(Object.keys(shades.dark), Object.keys(shades.light));
+      for (const name of Object.keys(shades?.dark ?? {})) assert(CHOSEN.includes(name), name);
+    }
+
     // The grounds follow the choice: warm ones are redder than blue, green ones greener than red, and gray ones gray.
     const ground = choice => [1, 3, 5].map(at => parseInt(shadesOf(choice, "dark", look.dark).bubble.slice(at, at + 2), 16));
     assert(ground("warm")[0] > ground("warm")[2] && ground("green")[1] > ground("green")[0]);
@@ -110,11 +122,13 @@ async function main() {
       new Function("document", "localStorage", "matchMedia", read("look-start.js"))(
         { documentElement: root, getElementById: () => null },
         { getItem: key => (key === "parlor-room-colors" ? copy : null) }, () => ({ matches: true }));
+      if (root.dataset.colors) set.colors = root.dataset.colors;
       return set;
     };
     assert.match(read("settings/colors.js"), /COLORS_KEY = "parlor-room-colors"/);
     const copy = { choice: "warm", dark: shadesOf("warm", "dark", look.dark), light: shadesOf("warm", "light", look.light) };
-    assert.deepEqual(start(JSON.stringify(copy)), Object.fromEntries(Object.entries(copy.dark).map(([name, color]) => [`--${name}`, color])));
+    assert.deepEqual(start(JSON.stringify(copy)), { colors: "warm",
+      ...Object.fromEntries(Object.entries(copy.dark).map(([name, color]) => [`--${name}`, color])) });
     for (const bad of [null, "", "{", "null", "7", '{"dark":{"main":"red","page":"url(x)","a b":"#ffffff"}}']) {
       assert.deepEqual(start(bad), {}, String(bad));
     }

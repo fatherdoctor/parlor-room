@@ -11,7 +11,7 @@
   font-size: .75rem;
   line-height: 1.4;
 }
-.status-row:is([data-state="working"], [data-state="approval"]) #session-status-text, .activity-now b { color: var(--amber); font-weight: 600; }
+.status-row:is([data-state="working"], [data-state="approval"]) #session-status-text, .activity-now b { color: var(--busy, var(--amber)); font-weight: 600; }
 .status-row[data-state="offline"] #session-status-text { color: var(--error); }
 .working-detail { flex: none; margin-inline-start: .3em; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .working-dots { flex: 0 0 14px; }
@@ -21,7 +21,7 @@
   inline-size: .4rem;
   block-size: .4rem;
   border-radius: 50%;
-  background: var(--amber);
+  background: var(--busy, var(--amber));
 }
 @media (prefers-reduced-motion: no-preference) {
   .working-dots > span, .activity[data-live] > summary > .activity-caret::before { animation: working-pulse 1.35s ease-in-out infinite; }

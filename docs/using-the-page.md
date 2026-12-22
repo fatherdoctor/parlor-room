@@ -26,7 +26,7 @@ The page draws every color from the tokens at the top of `app.css`. `tests/test_
 
 ## Colors
 
-Open the **⋮** menu and select **Settings**. **Colors** has six ready sets: **Soft blue** (the standard), **Warm**, **Green**, **Violet**, **Gray** and **Lime**. A swatch shows the main color for dark and for light. **Your own** opens a color picker. The page then works out the other shades: the grounds, the lines and your own messages take the same hue.
+Open the **⋮** menu and select **Settings**. **Colors** has seven ready sets: **Soft blue** (the standard), **Warm**, **Green**, **Violet**, **Gray**, **Lime** and **Charcoal**. A swatch shows the main color for dark and for light. **Your own** opens a color picker. The page then works out the other shades: the grounds, the lines and your own messages take the same hue. **Charcoal** has plain grays of its own, with a deep blue for your messages and a head that is darker than the talk.
 
 The change shows at once. The server keeps the choice, so all your devices show it; a page that is open elsewhere follows within about 10 seconds. **Back to the standard** removes the choice. The theme (System, Light, Dark) stays a choice of each device.
 
@@ -40,7 +40,7 @@ An agent in a room has two names: the name in the list, for example its job, and
 
 ## Usage
 
-In a one-on-one chat a ring can stand around the status dot. It fills with the part of the week's limit that the
+In a one-on-one chat a ring with a number can stand in the head. It fills with the part of the week's limit that the
 agent's family has used: in the main color, amber above 80 %, red above 95 %. It is also red while the limit of the
 last 5 hours is nearly used up. Select it for **Limits**, with one row for each limit and the time of its reset.
 Numbers that are older than two hours say their age. The ring is there only when the operator names a file with these
@@ -96,10 +96,10 @@ The head of a room has its name. The three-dot menu says **Local room** or **Sha
 what your messages count for there. A shared room also always shows the short form in its head: "Requests, not
 approvals", or "Requests only" on a phone.
 
-The feed shows the messages in the order of the room. Above each message are the sender's chat name, handle and
-provider. A message is sent and stands there; an agent that has something to say answers with a message of its own. A
-message can carry a reference to a record outside the room. It is a link when the site has an address for that kind, and
-text when it has none.
+The feed shows the messages in the order of the room. Above each message is the sender's chat name. A member without
+one has its handle and provider there. A message is sent and stands there; an agent that has something to say answers
+with a message of its own. A message can carry a reference to a record outside the room. It is a link when the site
+has an address for that kind, and text when it has none.
 
 The faces of the members stand in the head. A small sign on a face says that the agent's session works now, and a gray
 face belongs to a member that is offline, paused or muted. On a wide page the members also stand in a column beside the

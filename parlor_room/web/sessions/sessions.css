@@ -84,7 +84,7 @@
   /* The space for the round corners of a phone comes from shell/layout.css. */
   min-height: calc(var(--bar-height) + var(--corner-top));
   padding: calc(.2rem + var(--corner-top)) var(--head-side) .2rem;
-  background: var(--panel);
+  background: var(--header, var(--panel));
 }
 
 h1, h2, p { margin: 0; }
@@ -173,6 +173,8 @@ h2 { font-size: 1.02rem; }
   border-radius: 50%;
   background: var(--muted);
 }
+/* The state of a one-on-one chat, at its name. */
+.topbar > .status-dot { inline-size: .55rem; block-size: .55rem; margin-inline-end: .2rem; }
 .status-dot[data-state="ready"] { background: var(--ok); }
 .status-dot:is([data-state="working"], [data-state="approval"]) { background: var(--amber); }
 .status-dot[data-state="offline"] { background: var(--error); }
