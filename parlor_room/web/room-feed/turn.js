@@ -3,8 +3,21 @@
 import { request } from "../core/api.js";
 import { useStore } from "../core/store.js";
 import { html, useState } from "../vendor/preact-htm.js";
-// feed.js imports this file too. Use its names only inside functions: at load time they may not be there yet.
-import { Face, memberColor, memberName, roomUi } from "./feed.js";
+
+// --- A member ---
+
+// feed.js imports this file, and page imports run one way. So the messages it holds are read from its slice of the
+// store, and the few words about a member are read here by the same rules as there; tests/test_room_turn.js compares
+// the two.
+const feedOf = (state, roomId) => state["ui.room-feed"]?.feeds[roomId];
+const text = value => typeof value === "string" && value.trim() ? value : null;
+const lookWord = value => typeof value === "string" && /^[a-z]{2,16}$/.test(value) ? value : undefined;
+const memberName = member => text(member.profile?.name) ?? text(member.label) ?? text(member.handle) ?? member.id;
+
+// An empty slot: the look draws the face.
+function Face({ member }) {
+  return html`<span class="face" data-face=${lookWord(member.profile?.face) ?? "blank"} aria-hidden="true"></span>`;
+}
 
 // --- Ask everyone ---
 
@@ -109,7 +122,7 @@ export function StopTurn({ turn, roomId }) {
 // TurnStrip({ turn, members, roomId }), under the message that started the turn. It draws `ol.turn` with one
 // `li[data-state]` for each step.
 export function TurnStrip({ turn, members, roomId }) {
-  const feed = useStore(state => roomUi(state).feeds[roomId]);
+  const feed = useStore(state => feedOf(state, roomId));
   const steps = stepsOf(turn);
   if (!steps.length) return null;
   const asked = feed?.messages.find(item => item.seq === turn.seq);
@@ -123,7 +136,7 @@ export function TurnStrip({ turn, members, roomId }) {
       const member = memberOf(step.member);
       const { state, sign, word } = stepWords(turn, step, receipts?.[step.member]);
       return html`
-        <li key=${step.member} data-state=${state} data-color=${memberColor(member)}
+        <li key=${step.member} data-state=${state} data-color=${lookWord(member.profile?.look)}
           data-working=${turn.state === "running" && ["asking", "working"].includes(state) ? "true" : undefined}
           aria-current=${step === active ? "step" : undefined}>
           <${Face} member=${member} />

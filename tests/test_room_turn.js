@@ -167,6 +167,34 @@ test("the strip stands under its message, in the order of the turn, with empty f
   });
 });
 
+test("the strip does not import the feed, which imports it", () => {
+  const source = fs.readFileSync(path.join(web, "room-feed/turn.js"), "utf8");
+  const imports = Array.from(source.matchAll(/^import\s[^;]*?"([^"]+)";$/gm), ([, name]) => name);
+  assert.deepEqual(imports, ["../core/api.js", "../core/store.js", "../vendor/preact-htm.js"]);
+});
+
+test("the strip shows each member as the member list does", async () => {
+  const base = fixture.members[0];
+  const profiles = [
+    { name: "Reviewer", look: "teal", face: "owl" }, { name: "  ", look: "Teal<", face: "../x" }, null,
+    { name: 7, look: "x", face: 7 },
+  ];
+  const varied = profiles.map((profile, index) => ({ ...base, id: `m-${index}`, handle: `m-${index}`, label: `Label ${index}`, profile }));
+  varied.push({ ...base, id: "m-4", handle: "m-4", label: "", profile: null });
+  await withRoom(async ({ page, emit }) => {
+    await emit(snapshotOf(turnOf(varied.map(({ id }) => ({ member: id, state: "next" }))), { members: varied }));
+    await step(page, 4).waitFor();
+    const drawn = selector => page.locator(selector).evaluateAll(nodes => nodes.map(node => ({
+      color: node.dataset.color ?? null, face: node.querySelector(".face").outerHTML,
+      name: node.querySelector(".name").textContent, handle: node.querySelector(".handle").textContent,
+    })));
+    const strip = await drawn("ol.turn > li");
+    assert.deepEqual(strip, await drawn(".room-side .member"));
+    assert.deepEqual(strip.map(({ name, color }) => [name, color]),
+      [["Reviewer", "teal"], ["Label 1", null], ["Label 2", null], ["Label 3", null], ["m-4", null]]);
+  });
+});
+
 test("a turn that ended keeps its words and has no title and no button", async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(snapshotOf(turnOf([{ member: "claude-a", state: "replied" }, { member: "gone-d", state: "no_answer" }],
