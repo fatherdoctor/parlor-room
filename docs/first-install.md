@@ -139,8 +139,11 @@ Now make the chat. `Garden team` is its name: write your own.
 ./scripts/parlor-agent team "Garden team" anna ben
 ```
 
-**You see** `The team chat "Garden team" is ready`. Now reload the page: on a computer press **F5**, on a phone pull
-the page down or use the reload sign of the browser. In the list of chats, your team chat stands under **Rooms**. Open it. It offers to give the agents names: select **Skip**. Then send this:
+**You see** `The team chat "Garden team" is ready`.
+
+Now reload the page: on a computer press **F5**; on a phone pull the page down, or use the reload sign of the browser. In the
+list of chats, your team chat stands under **Rooms**. Open it. It offers to give the agents names: select **Skip**. Then
+send this:
 
 ```
 @everyone please say hello
