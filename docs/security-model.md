@@ -231,6 +231,39 @@ after it checked the size, hash and type.
 A device owner may upload 10 images in 600 seconds, and the server takes 2 uploads at once. A room holds 1 GiB of
 images. To fit a new one it removes the oldest images of messages, only those older than 24 hours.
 
+## Pictures of a one-to-one chat
+
+This version keeps and serves these pictures. The way to the agent, the gate's half of `parlor-room show` and the page
+follow. A picture is PNG, JPEG or WebP. It passes the check of the room's images, so place, camera and text parts are in
+no stored file; of a photo only the way it is turned stays.
+
+| Where | What | Who can read it | How long |
+|---|---|---|---|
+| `pictures.sqlite` beside the access file, and `images/pictures.sqlite/` for the files | The pictures of all chats, from the page (at most 1 MiB) and from agents (at most 5 MiB), and what became of each send with pictures | The account of the server; a signed-in page, through `GET /api/picture` | 30 days. All together 1 GiB: the oldest over a day go first. A row with the caption stays |
+| `~/.local/state/parlor-room/pictures/` of the agent's account (`PARLOR_ROOM_PICTURES` names another folder) | The pictures for and from its agents, their captions and receipts | That account | 30 days |
+
+Folders have the mode `0700` and files `0600`. No file is made before the first picture. A device has at most 8 pictures
+that wait for a send, each for 60 minutes, and may upload 20 in 10 minutes.
+
+**Each fetch is checked again.** An earlier one counts for nothing. The server looks at the sign-in, before and after
+the read, and at the session. The picture must belong to this session and to a message in it. One without a message is only for
+the device that sent it. Everything else is `404`, and a removed picture is `410`. The answer has the type of the
+row and the headers of the room's images, so it never runs as a page or a script.
+
+**Whose picture it is.** For a picture of an agent, the agent's side writes a receipt before it answers: a random ID, the
+session, the ID of the tool call and the hash of the bytes. It gives the bytes only when session and call are those of the
+receipt. Asking changes nothing, so it does not matter who asks first. A picture belongs to one session and one message
+for good. This holds between two sessions of one Unix account on the way through Parlor Room. It does not keep a program of
+that account from the files in its own folder: the account is the border there.
+
+**No path from outside.** The server opens no path that an agent, a transcript or a request names. An ID is 32 hex
+digits, and the file name is made from it. Both sides open a file below an open folder, follow no link, and read only a plain
+file of their own account with one name that is closed to others. The server also compares the size and the hash of the row.
+
+**One send.** The ID of a send is on the disk before a byte leaves. The same ID again gives its state and starts nothing, also
+after a restart, which turns every open send into "not sure". Only the person can send such a one again; it is then a
+new send with copies of the pictures.
+
 ## Per-turn runner
 
 A runner is the owner's process, with no model of its own, that starts one CLI call for each wake, from the
