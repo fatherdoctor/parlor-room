@@ -6,6 +6,7 @@ agents are invented: each has a wake socket of its own and answers with the real
 file and socket lies in a temporary folder. No provider and no session is started.
 """
 
+import contextlib
 import hashlib
 import http.client
 import json
@@ -13,6 +14,7 @@ import os
 import signal
 import socket
 import socketserver
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -172,6 +174,10 @@ class ServeTests(unittest.TestCase):
         self.assertEqual(status, 200, answer)
         return [message["text"] for message in answer["messages"]]
 
+    def wake_states(self, statement="SELECT state FROM wake_state"):
+        with contextlib.closing(sqlite3.connect(self.folder / "desk.sqlite3", timeout=5)) as database, database:
+            return [row[0] for row in database.execute(statement)]
+
     def test_everyone_is_asked_and_a_restart_keeps_the_room(self):
         self.assertEqual(self.listed()[1:], [
             {"id": "desk", "label": "Desk", "kind": "room", "form": "group", "room_kind": "local"}])
@@ -205,7 +211,12 @@ class ServeTests(unittest.TestCase):
         here, away = self.folder / "scout.wake", self.folder / "scout.away"
         here.rename(away)
         self.say("@scout please look at the plan", 1)
+        self.until(lambda: self.wake_states() == ["deferred"], "the room did not try to wake the member")
         self.end(signal.SIGKILL)
+        # As if the crash came before the first attempt. A kill at a moment of its own would sometimes hit the attempt,
+        # and a wake that was on its way is never repeated.
+        self.wake_states("DELETE FROM wake_state")
+        (self.folder / "wakes.jsonl").unlink(missing_ok=True)
         away.rename(here)
         self.assertEqual(self.agents["scout"].wakes, [])
         self.start()
