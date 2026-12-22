@@ -29,7 +29,7 @@ async function withBrowser(run, { me = person(), channel = true } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const context = await browser.newContext();
-    const server = { me, enrolls: me, signedIn: true, wait: {} };
+    const server = { me, enrolls: me, signedIn: true, sessions, wait: {} };
     await context.addInitScript(hasChannel => {
       if (!hasChannel) delete window.BroadcastChannel;
       window.streams = [];
@@ -72,7 +72,7 @@ async function withBrowser(run, { me = person(), channel = true } = {}) {
           }
           if (pathname === "/api/me") return server.me;
           if (pathname === "/api/sessions") {
-            return server.signedIn ? { json: { site: { name: "Example site" }, sessions } } : refused(401);
+            return server.signedIn ? { json: { site: { name: "Example site" }, sessions: server.sessions } } : refused(401);
           }
           return undefined;
         };
@@ -178,6 +178,18 @@ test("on focus another identity empties the page, and anything else changes noth
       else await tab.untouched(name);
     });
   }
+});
+
+test("a signed-in page with no chat still ends on a 401", async () => {
+  await withBrowser(async ({ server, open }) => {
+    server.sessions = [];
+    const tab = await open(`${origin}/`);
+    await until(() => tab.count("/api/sessions"), "the list");
+    await pause(200);
+    server.me = refused(401);
+    await tab.focus();
+    await until(() => tab.loads === 2, "the page loads again");
+  });
 });
 
 test("a sign-out in one tab empties the other one", async () => {

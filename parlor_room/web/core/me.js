@@ -153,14 +153,15 @@ async function check() {
   if (ended) return;
   // The sign-in screen can show drafts for recovery after a refused request. A second refusal says nothing new and must
   // not take them. This is read before the question: a refusal that another request gets meanwhile does not count.
-  const onSignInScreen = getState().sessions?.length === 0;
+  // An empty list alone does not say so: a person who is signed in can have no chat.
+  const keepsDrafts = getState().sessions?.length === 0 && document.getElementById("draft-recovery")?.hidden === false;
   let gone = false;
   try {
     const answer = await askMe();
     gone = answer !== null && identityOf(answer) !== known;
   } catch (error) {
     // Any other failure says nothing about the person.
-    gone = error.status === 401 && !onSignInScreen;
+    gone = error.status === 401 && !keepsDrafts;
   }
   if (!gone || ended) return;
   tabs()?.postMessage(LOOK);
