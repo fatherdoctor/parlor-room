@@ -63,7 +63,8 @@ after step 4. Until you connect an agent, the browser shows "No agents yet" and 
 **You see** Claude Code. If it asks whether you trust the folder, say yes. Write `hello` and wait for the answer. Then
 leave the agent, but let it run: press **Ctrl-b**, let go, and press **d**.
 
-**If not:** when the command says that `anna` has stopped, run `claude` by itself to see why.
+**If not:** when the command says that `anna` has stopped, run `claude` by itself to see why. When you have a tmux session
+`anna` of your own, choose another name for the agent.
 
 To look at the agent again, run the same command again.
 
@@ -120,6 +121,8 @@ Now make a second link. This one is for the phone: open it there, not on the box
   Wi-Fi often blocks it too.
 - The address is not the one of your network: `hostname -I` shows all of them. Run the first command again with the right
   one after `phone`.
+- You run `phone` again later: with the same address, the phone goes on as before. With another address, the page needs a
+  new certificate, and the phone must trust the new file. The command asks you first.
 
 ## 7. Make the team chat
 
@@ -192,6 +195,22 @@ then leave it with **Ctrl-b** and **d**:
 
 When only one agent stopped, run `start` and `connect` for that one. Do not use `/clear` or `/resume` in these agents:
 Claude Code then writes to another conversation, and the page keeps showing the old one.
+
+## Take it away again
+
+```sh
+./scripts/parlor-agent remove
+```
+
+**You see** what goes and what stays, and a question. Write `yes`. The page stops. Its settings, its sign-ins, its
+certificate and the messages of the team chat are deleted. Your agents, their conversations and their folders stay, and so
+does every tmux session that these commands did not start.
+
+After that, three things are left for you:
+
+- End each agent with the `tmux kill-session` line that the command prints.
+- On the phone, delete the certificate "Parlor Room" at the place where you installed it.
+- Delete the program with `rm -rf ~/parlor-room`.
 
 ## Good to know
 
