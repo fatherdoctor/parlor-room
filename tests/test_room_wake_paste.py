@@ -69,6 +69,7 @@ class Pane:
     def __init__(self, pid, tag, transcript, provider):
         self.pid, self.tag, self.transcript, self.provider = pid, tag, transcript, provider
         self.pane_id = "%1"
+        self.program = "claude" if provider == "claude" else "agy"
         self.prompt = "> " if provider == "claude" else "❯ "
         self.width = 80
         self.top = []          # rows far above the composer
@@ -141,6 +142,7 @@ class Pane:
                       cursor_x=len(self.prompt) + len(self.draft) + self.cursor_shift,
                       cursor_y=len(self.top) + (2 if self.above_line is not None else 1))
         values["pane_width"] = self.width
+        values["pane_current_command"] = self.program
         values[OPTION] = self.tag
         return values
 
@@ -353,6 +355,9 @@ NOT_IDLE = (
     ("a provider that restarted", lambda case: setattr(case.gate, "owner_ticks", case.gate.owner_ticks + 1),
      "unavailable"),
     ("the wake switch off", lambda case: case.switch.write_text("disabled\n"), "off"),
+    ("a shell in front", lambda case: setattr(case.pane, "program", "bash"), "ended"),
+    ("a provider that ended", lambda case: (setattr(case.gate, "owner_ticks", case.gate.owner_ticks + 1),
+                                            setattr(case.pane, "program", "bash")), "ended"),
 )
 # What changes a pane between two commands without drawing anything new.
 MOVES = (
@@ -627,7 +632,40 @@ class PasteTests(PaneCase):
                 self.assertEqual(self.wake(), Pasted("refused", "stale"))
                 self.assert_nothing_typed(stamps=1)
                 self.assertEqual(self.stamp.given_back, [STAMP_LINE])
-                self.assertEqual(self.commands()[-2:], ["if-shell", "delete-buffer"])
+                # After `stale` one more read asks which program is in front.
+                self.assertEqual(self.commands()[-3:], ["if-shell", "display-message", "delete-buffer"])
+
+    def test_a_program_that_ends_before_the_paste_gets_no_text(self):
+        for name, match, stamps in (("during the first look", is_capture, 0), ("before the second look", is_load, 0),
+                                    ("just before the paste", is_paste, 1)):
+            with self.subTest(ended=name):
+                self.start()
+                self.pane.before(match, lambda: setattr(self.pane, "program", "bash"))
+                self.assertEqual(self.wake(), Pasted("refused", "ended"))
+                self.assert_nothing_typed(stamps=stamps)
+                self.assertEqual(self.stamp.given_back, [STAMP_LINE] * stamps)
+
+    def test_a_program_that_ends_after_the_paste_gets_no_enter(self):
+        def end():
+            self.pane.program = "bash"
+
+        self.pane.after_paste = end
+        self.assertEqual(self.wake().result, "unconfirmed")
+        self.assert_no_enter()
+        self.start()
+        self.pane.before(is_enter, end)
+        self.assertEqual(self.wake(), Pasted("unconfirmed", "enter"))
+        self.assert_no_enter()
+
+    def test_the_interpreter_of_the_provider_takes_the_line(self):
+        self.pane.program = "node"
+        for command, result in ((("node", ["node", "/opt/bin/claude"]), Pasted("accepted")),
+                                (("node", ["node", "/opt/server.js"]), Pasted("refused", "ended"))):
+            with self.subTest(command=command), patch("parlor_room.terminal_owner.process_command",
+                                                      return_value=command):
+                self.pane.status_line = "Ready"
+                self.assertEqual(self.wake(), result)
+        self.assertEqual(self.pane.pasted, [WAKE_LINE])
 
     def test_stale_is_a_clean_refusal_even_when_the_stamp_line_cannot_go_back(self):
         self.pane.before(is_paste, lambda: setattr(self.pane, "history", 1))
@@ -937,8 +975,11 @@ class ScratchTmuxTests(unittest.TestCase):
         self.fail(f"the scratch pane never showed {shown!r}")
 
     def start(self, mode="plain", width=100):
+        # The link gives the interpreter the name of the provider's command in tmux.
+        command = self.root / "claude"
+        command.symlink_to(os.path.realpath(sys.executable))
         self.tmux("new-session", "-d", "-s", "scratch", "-x", str(width), "-y", "12",
-                  sys.executable, str(self.fixture), str(self.transcript), mode)
+                  str(command), str(self.fixture), str(self.transcript), mode)
         self.addCleanup(self.tmux_try, "kill-server")
         tag = secrets.token_hex(16)
         self.tmux("set-option", "-s", OPTION, tag)

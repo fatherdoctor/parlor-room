@@ -58,7 +58,7 @@ export function sendBlockReason(session, state, draft = "") {
 
 export function hasPermissionPrompt(state) {
   return (state.pendingCount ?? state.pending?.length ?? 0) > 0 ||
-    state.status === "Respond to the dialog in the terminal.";
+    ["A question is open in the terminal.", "Respond to the dialog in the terminal."].includes(state.status);
 }
 
 // One console line each time the reason changes, so a report of a stuck Send names its cause.
@@ -166,7 +166,9 @@ export function renderFooter() {
   } else if (state.delivery === "unconfirmed") {
     setNotice("Delivery could not be confirmed. Check the terminal before sending again.", true);
   } else if (state.delivery === "confirmed") {
-    setNotice("Delivered.");
+    // "Delivered." stays until the next send, so it must not hide a question that is open now.
+    const question = state.connection === "connected" && state.status === "A question is open in the terminal.";
+    setNotice(question ? `Delivered. ${state.status}` : "Delivered.");
   } else if (state.connection === "connected" && !active.approvals && hasPermissionPrompt(state)) {
     setNotice("Answer permission prompts in the terminal.");
   } else {
