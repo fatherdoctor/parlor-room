@@ -218,9 +218,10 @@ for (const width of [390, 1280]) {
       assert.equal(await input.inputValue(), "Keyboard");
       await submit("Enter", "/api/send", 204, "Keyboard");
       await emit({ status: "Working", controls: { active: true, stop: "fixture-stop" } });
+      assert.equal(await page.locator("#stop-turn").isVisible(), true);
       await input.fill("Second draft");
       assert.equal(await page.locator("#send").getAttribute("aria-label"), "Send");
-      assert.equal(await page.locator("#stop-turn").isVisible(), true);
+      assert.equal(await page.locator("#stop-turn").isVisible(), false);
       assert.equal(await page.locator("#queue").count(), 0);
       await submit("#send", "/api/send", 503, "Second draft");
       await submit("#send", "/api/send", 204, "Second draft");
@@ -230,6 +231,7 @@ for (const width of [390, 1280]) {
       assert.equal(await input.inputValue(), "Pasted");
       await submit("#send", "/api/send", 503, "Pasted");
       await submit("#send", "/api/send", 204, "Pasted");
+      await page.waitForTimeout(1100); // Stop takes no press in its first second.
       await press("#stop-turn");
       await waitForSends(sends, 6);
       assert.equal(sends[5].file, "/api/control");

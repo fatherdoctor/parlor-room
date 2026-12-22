@@ -10,7 +10,7 @@ const code = declarations(["stopPlayback", "accessRequired", "closeStream", "STA
 function fakeBox(env) {
   return ({ disabled, placeholder, reason }) => {
     Object.assign(env.message, { disabled, placeholder });
-    Object.assign(env.sendButton, { hidden: disabled, title: reason || "Send" });
+    env.sendButton.title = reason || "Send";
     if (reason) env.sendButton.setAttribute("aria-disabled", "true");
     else env.sendButton.removeAttribute("aria-disabled");
   };
@@ -42,7 +42,6 @@ function openComposer() {
   const env = {
     active, states: new Map([[active.id, state]]), message, sendButton,
     source: null, sessions: [active], drawer: { close() {} },
-    stopButton: {},
     approvals: { replaceChildren() {} }, events: { replaceChildren() {} },
     turnControls: {}, activityStatus: {}, setNotice() {}, setSessionStatus() {}, renderSessions() {},
     renderContextChips() {},
@@ -92,7 +91,6 @@ async function test() {
         await pending;
         assert.equal(message.focused, !(touch && success));
         assert.equal(message.value, success ? "" : "First");
-        assert.equal(env.sendButton.hidden, false);
         assert.equal(env.sendButton.getAttribute("aria-disabled"), success ? "true" : null);
         assert.deepEqual(cleared, touch && success ? ["--visible-top", "--visible-height"] : []);
         if (!success) assert.deepEqual(message.restored, [1, 4]);

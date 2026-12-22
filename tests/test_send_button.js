@@ -58,7 +58,7 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
     // would show on the plain objects above.
     drawBox({ disabled, placeholder, reason }) {
       Object.assign(message, { disabled, placeholder });
-      Object.assign(sendButton, { hidden: disabled, disabled: false, title: reason || "Send" });
+      Object.assign(sendButton, { disabled: false, title: reason || "Send" });
       sendButton.setAttribute("aria-label", "Send");
       if (reason) {
         sendButton.setAttribute("aria-disabled", "true");
@@ -291,7 +291,6 @@ function testEdits() {
   const { env, state, message, sendButton, requests } = makeHarness({}, {}, "");
   vm.runInContext(declarations(["editDraft"]), env);
   env.syncComposer();
-  assert.equal(sendButton.hidden, false, "an empty box keeps its Send");
   assert.equal(sendButton.getAttribute("aria-disabled"), "true");
   message.value = "Pasted text";
   env.editDraft();
