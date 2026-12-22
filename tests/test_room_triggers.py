@@ -1,8 +1,8 @@
 """Reply triggers over the real store in a temporary folder, through the real pipelines.
 
-The store, the rate counter, the fanout and the triggers are the real modules. The policy, the members, the mutes,
-the turns and the wake controller are stand-ins that a test sets, so these tests hold while those modules are stubs
-and after they are built. The table `wake_state` is a stand-in with the columns of the room design, section 6.3.
+The store, the rate counter, the fanout and the triggers are the real modules. The policy, the members, the mutes
+and the wake controller are stand-ins that a test sets, so these tests hold while those modules are stubs and after
+they are built. The table `wake_state` is a stand-in with the columns of the room design, section 6.3.
 All members, rooms and messages are invented.
 """
 
@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from parlor_room.room import members, mentions, mutes, pipeline, policy, store, triggers, turns, wake
+from parlor_room.room import members, mentions, mutes, pipeline, policy, store, triggers, wake
 from parlor_room.room.pipeline import Delivery, PostContext, Principal, Refusal, Stored
 from parlor_room.site_config import RoomConfig, RoomMember
 
@@ -50,7 +50,7 @@ class TriggerCase(unittest.TestCase):
                 (members, "active", lambda tx, member_id: member_id in self.active),
                 (mentions, "parse", lambda body, roster: [
                     member.member_id for member in roster if "@" + member.handle in body]),
-                (mentions, "whole_room", lambda body: False),
+                (mentions, "whole_room", lambda body: "@everyone" in body),
                 (mutes, "healthy", lambda tx: True),
                 (mutes, "hides", lambda tx, member_id, message: False),
                 (mutes, "blocks_post", lambda tx, ctx: False),
@@ -60,8 +60,6 @@ class TriggerCase(unittest.TestCase):
                 (policy, "gate_budget", self.gate_budget),
                 (policy, "allows_handoff", lambda tx, ctx: self.handoffs),
                 (policy, "summary", lambda tx: self.settings),
-                (turns, "advance", nothing),
-                (turns, "extend", nothing),
                 (wake, "consider", nothing),
                 (wake, "ensure_schema", self.wake_schema if self.wake_table else nothing)):
             stand_in = patch.object(target, name, value)
@@ -195,6 +193,38 @@ class OpenTests(TriggerCase):
                           {"member_id": "codex-c", "trigger_seq": seq}])
         self.assertEqual(len(set(self.trigger_ids())), 2)
 
+    def test_everyone_opens_one_trigger_for_each_member_and_a_repeat_opens_nothing(self):
+        ctx = PostContext("desk", OPERATOR, "c1" * 16, "@everyone and @claude-a, please answer.",
+                          device_owner="device-1")
+        stored = pipeline.operator_post(self.gates, ctx)
+        opened = self.rows("SELECT * FROM reply_triggers ORDER BY rowid")
+        self.assertEqual([(row["member_id"], row["trigger_seq"], row["root_seq"], row["source"], row["state"])
+                          for row in opened],
+                         [(member_id, stored.seq, stored.seq, "mention", "open")
+                          for member_id in ("claude-a", "runner-7", "codex-c")])
+        self.assertEqual(self.pending_ids(), [row["trigger_id"] for row in opened])
+        self.assertEqual(pipeline.operator_post(self.gates, ctx), stored)
+        self.assertEqual(self.rows("SELECT * FROM reply_triggers ORDER BY rowid"), opened)
+        self.assertEqual(self.messages(), 1)
+
+    def test_a_refused_post_to_everyone_opens_nothing(self):
+        self.refused(422, "invalid_message", self.say, "@everyone \x07")
+        with patch.object(self.gates.rate, "charge", return_value=False):
+            self.refused(429, "rate_limited", self.say, "@everyone please answer")
+        self.assertEqual((self.trigger_ids(), self.messages()), ([], 0))
+
+    def test_everyone_does_not_ask_a_paused_or_an_offline_member(self):
+        self.paused = {"claude-a"}
+        self.active.discard("runner-7")
+        self.say("@everyone please answer")
+        self.assertEqual(self.rows("SELECT member_id FROM reply_triggers"), [{"member_id": "codex-c"}])
+
+    def test_everyone_from_an_agent_opens_nothing(self):
+        trigger_id = self.ask()
+        self.handoffs = 5
+        self.reply(trigger_id, body="@everyone please answer")
+        self.assertEqual(self.trigger_ids(), [trigger_id])
+
     def test_one_mention_opens_one_trigger_however_often_it_is_asked(self):
         first = self.ask()
         seq = self.trigger(first)["trigger_seq"]
@@ -221,7 +251,7 @@ class OpenTests(TriggerCase):
         stored = self.reply(trigger_id, body="@codex-c please check my notes")
         self.assertEqual(self.rows("SELECT member_id, state FROM reply_triggers"),
                          [{"member_id": "claude-a", "state": "consumed"}])
-        for source in ("mention", "turn", "handoff"):
+        for source in ("mention", "handoff"):
             with self.subTest(source=source):
                 self.assertIsNone(self.call(triggers.open, "codex-c", stored.seq, "claude-a", source))
         # The word of the caller does not make it an operator message: the stored sender decides.
@@ -269,19 +299,10 @@ class OpenTests(TriggerCase):
 
     def test_an_unknown_source_raises(self):
         seq = self.say("Hello all.")
-        with self.assertRaises(ValueError):
-            self.call(triggers.open, "claude-a", seq, "operator", "invented")
+        for source in ("invented", "turn"):
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                self.call(triggers.open, "claude-a", seq, "operator", source)
         self.assertEqual(self.trigger_ids(), [])
-
-    def test_a_turn_step_has_the_operators_message_as_its_root(self):
-        seq = self.say("Everyone please answer.")
-        trigger_id = self.call(triggers.open, "runner-7", seq, "operator", "turn")
-        row = self.trigger(trigger_id)
-        self.assertEqual((row["source"], row["root_seq"], row["round"], row["expires_at"]),
-                         ("turn", seq, 0, NOW + 60 * MINUTE))
-        self.assertEqual(self.call(triggers.pending), [
-            {"trigger_id": trigger_id, "member_id": "runner-7", "trigger_seq": seq, "source": "turn",
-             "root_seq": seq}])
 
     def test_a_handoff_takes_its_root_and_its_round_from_the_used_trigger(self):
         self.handoffs = 2
@@ -526,12 +547,14 @@ class ScheduledTests(TriggerCase):
         self.assertNotEqual(first, second)
         self.assertEqual((self.state(first), self.state(second)), ("expired", "open"))
 
-    def test_a_turn_step_has_its_own_trigger(self):
+    def test_everyone_attaches_as_a_mention_of_each_member_does(self):
         first = self.ask()
-        seq = self.say("Everyone please answer.")
-        step = self.call(triggers.open, "claude-a", seq, "operator", "turn")
-        self.assertIsNotNone(step)
-        self.assertEqual(self.trigger_ids(), [first, step])
+        seq = self.say("@everyone please answer")
+        self.assertEqual(self.rows("SELECT member_id, trigger_seq, asked_seq FROM reply_triggers ORDER BY rowid"),
+                         [{"member_id": "claude-a", "trigger_seq": seq - 1, "asked_seq": seq},
+                          {"member_id": "runner-7", "trigger_seq": seq, "asked_seq": None},
+                          {"member_id": "codex-c", "trigger_seq": seq, "asked_seq": None}])
+        self.assertEqual(self.trigger_ids()[0], first)
 
     def test_a_handoff_attaches_and_changes_no_wake_state(self):
         self.handoffs = 1
@@ -571,7 +594,7 @@ class ScheduledTests(TriggerCase):
 class CancelTests(TriggerCase):
     def test_each_reason_of_the_room_cancels_and_is_kept(self):
         self.assertEqual(triggers.CANCEL_REASONS,
-                         ("paused", "member_paused", "muted", "removed", "stopped", "turn_skipped"))
+                         ("paused", "member_paused", "muted", "removed", "stopped"))
         for reason in triggers.CANCEL_REASONS:
             with self.subTest(reason=reason):
                 trigger_id = self.ask()
@@ -639,28 +662,26 @@ class CancelTests(TriggerCase):
         self.assertEqual(self.wake_states(), {mine[0]: "cancelled", mine[1]: "cancelled", other: "deferred"})
         self.assertEqual(self.pending_ids(), [other])
 
-    def test_a_cancel_by_root_takes_the_handoffs_and_the_passed_turn_steps(self):
+    def test_a_cancel_by_root_takes_the_handoffs_and_every_open_ask_of_everyone(self):
         self.handoffs = 2
-        root = self.say("Everyone please answer.")
-        # The step of a member that was woken and stayed silent: the turn passed it, and its trigger is open.
-        passed = self.call(triggers.open, "claude-a", root, "operator", "turn")
-        asking = self.call(triggers.open, "runner-7", root, "operator", "turn")
-        answered = self.call(triggers.open, "codex-c", root, "operator", "turn")
+        root = self.say("@everyone please answer")
+        # Two members have not answered, and the third one has.
+        silent, asking, answered = self.trigger_ids()
         reply = self.reply(answered, "codex-c", body="@claude-a what do you think?")
         handed = self.call(triggers.open, "claude-a", reply.seq, "codex-c", "handoff")
         # An ask of its own, with another root.
         other = self.ask("@planner-b a separate question", "runner-7")
-        for trigger_id in (passed, asking, handed, other):
+        for trigger_id in (silent, asking, handed, other):
             self.set_wake(trigger_id, "sent")
         self.assertEqual(self.trigger(handed)["root_seq"], root)
         self.assertEqual(self.call(triggers.cancel, {"root": root}, "stopped"),
-                         [(passed, "claude-a"), (asking, "runner-7"), (handed, "claude-a")])
+                         [(silent, "claude-a"), (asking, "runner-7"), (handed, "claude-a")])
         found = {row["trigger_id"]: (row["state"], row["reason"])
                  for row in self.rows("SELECT trigger_id, state, reason FROM reply_triggers")}
-        self.assertEqual(found, {passed: ("cancelled", "stopped"), asking: ("cancelled", "stopped"),
+        self.assertEqual(found, {silent: ("cancelled", "stopped"), asking: ("cancelled", "stopped"),
                                  handed: ("cancelled", "stopped"), answered: ("consumed", None),
                                  other: ("open", None)})
-        self.assertEqual(self.wake_states(), {passed: "cancelled", asking: "cancelled", handed: "cancelled",
+        self.assertEqual(self.wake_states(), {silent: "cancelled", asking: "cancelled", handed: "cancelled",
                                               other: "sent"})
         self.assertEqual(self.pending_ids(), [other])
 

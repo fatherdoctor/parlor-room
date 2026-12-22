@@ -2,7 +2,7 @@
 
 Every route names its room, and a room that is not configured is `404 unknown_room`. The snapshot has the keys of
 the design, section 9.2, each from the `summary(tx)` of the module that owns it, all read in one transaction. The
-image routes and the turn routes are in files of their own.
+image routes are in a file of their own.
 """
 
 import json
@@ -26,7 +26,7 @@ HEX_ID = re.compile(r"[0-9a-f]{32}")
 CURSOR = re.compile(r"[0-9]{1,18}")
 
 # The snapshot keys that are the whole `summary(tx)` of one module: the key, the module, and the empty value for a
-# module that has nothing to say. `store` and `wake` give several keys, and an empty `turn` is None.
+# module that has nothing to say. `store` and `wake` give several keys.
 SUMMARY_KEYS = (("receipts", "fanout", dict), ("policy", "policy", dict), ("mute", "mutes", dict),
                 ("members", "members", list), ("images", "images", dict))
 # What the page gets of an image record, in the snapshot and in a page of `/history` alike.
@@ -71,8 +71,7 @@ def snapshot(gates, room_id):
     with gates.store.transaction(room_id) as tx:
         wakes = gates.wake.summary(tx) or {}
         data = {**gates.store.summary(tx), "room": describe_room(tx.room),
-                "allowance": wakes.get("allowance") or {}, "automation": wakes.get("automation") or {},
-                "turn": gates.turns.summary(tx)}
+                "allowance": wakes.get("allowance") or {}, "automation": wakes.get("automation") or {}}
         for key, module, empty in SUMMARY_KEYS:
             value = getattr(gates, module).summary(tx)
             data[key] = empty() if value is None else value

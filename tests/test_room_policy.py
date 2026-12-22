@@ -239,7 +239,7 @@ class ModuleTests(PolicyCase):
         self.refused(503, "policy_unavailable", policy.SECTION.apply, {"room": {"handoffs": 1}}, 0)
         for cause in ("operator", "auto"):
             self.assertEqual(self.wake(cause=cause), UNAVAILABLE)
-        for source in ("mention", "turn", "handoff"):
+        for source in ("mention", "handoff"):
             self.assertEqual(self.may_reply(source=source), UNAVAILABLE)
         self.assertEqual(self.call(policy.allows_handoff, self.post()), 0)
 
@@ -278,7 +278,7 @@ class PresetTests(PolicyCase):
         self.reply(source="mention")
         for cause in ("operator", "auto"):
             self.assertEqual(self.wake(cause=cause), Decision(True))
-        for source in ("mention", "turn", "handoff"):
+        for source in ("mention", "handoff"):
             self.assertEqual(self.may_reply(source=source), Decision(True))
         # No preset turns handoffs on.
         self.assertEqual(self.call(policy.allows_handoff, ctx), 0)
@@ -315,7 +315,7 @@ class PresetTests(PolicyCase):
 
     def test_a_paused_room_cancels_open_triggers(self):
         opened = [self.trigger("claude-a", "mention"), self.trigger("codex-c", "handoff"),
-                  self.trigger("claude-a", "turn")]
+                  self.trigger("claude-a", "mention")]
         applied = self.apply(room={"preset": "paused"})
         self.assertEqual(self.cancels, [({"all": True}, "paused")])
         self.assertEqual([self.state(trigger_id) for trigger_id in opened], [("cancelled", "paused")] * 3)
@@ -564,10 +564,10 @@ class BudgetTests(PolicyCase):
             self.now = NOW + 10 * number
             self.reply(source="mention")
         self.assertEqual(self.may_reply(source="mention"), Decision(True))
-        # A step of a turn is the operator's ask too, and the replies before it do not count against a handoff.
+        # Six more in one second pass too, and the replies before it do not count against a handoff.
         for number in range(6):
-            self.reply(source="turn")
-        self.assertEqual(self.may_reply(source="turn"), Decision(True))
+            self.reply(source="mention")
+        self.assertEqual(self.may_reply(source="mention"), Decision(True))
         self.assertEqual(self.may_reply(source="handoff"), Decision(True))
         self.reply(source="handoff")
 
@@ -678,7 +678,6 @@ class BudgetTests(PolicyCase):
         waiting = self.trigger(source="mention")
         # `reply_allowed` says no first, with the time, so the room wakes nobody for this reply.
         self.assertEqual(self.may_reply(source="mention"), Decision(False, "reply_limit", 90.0))
-        self.assertEqual(self.may_reply(source="turn"), Decision(False, "reply_limit", 90.0))
         self.assertEqual(self.limited(source="mention", trigger_id=waiting), 90)
         # Another member, and a handoff reply of this one, are not held by it.
         self.assertEqual(self.may_reply("codex-c", "mention"), Decision(True))
@@ -692,7 +691,7 @@ class BudgetTests(PolicyCase):
         self.reply(source="mention")
         self.now = NOW + 100
         self.assertEqual(self.may_reply(source="mention"), Decision(True))
-        self.reply(source="turn")
+        self.reply(source="mention")
         self.now = NOW + 200
         self.assertEqual(self.may_reply(source="mention"), Decision(False, "reply_limit", float(HOUR - 200)))
         self.assertEqual(self.limited(source="mention"), HOUR - 200)
@@ -780,7 +779,7 @@ class MemberPauseTests(PolicyCase):
         self.refused(409, "member_paused", policy.gate_pause, self.post("claude-a"))
         for cause in ("operator", "auto"):
             self.assertEqual(self.wake("claude-a", cause), Decision(False, "member_paused"))
-        for source in ("mention", "turn", "handoff"):
+        for source in ("mention", "handoff"):
             self.assertEqual(self.may_reply("claude-a", source), Decision(False, "member_paused"))
         self.assertIs(self.call(policy.SECTION.describe)["members"]["claude-a"]["paused"], True)
         # The room itself is not paused.
@@ -842,7 +841,7 @@ class MemberPauseTests(PolicyCase):
         self.assertEqual(applied.cancelled, ((first, "planner-b"), (live, "claude-a"), (second, "planner-b")))
 
     def test_a_pause_of_a_runner_member_returns_it(self):
-        held = self.trigger("planner-b", "turn")
+        held = self.trigger("planner-b", "mention")
         self.trigger("claude-a", "mention")
         applied = self.apply(planner_b={"paused": True})
         self.assertEqual((applied.runners, applied.cancelled), (("planner-b",), ((held, "planner-b"),)))

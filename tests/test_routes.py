@@ -67,8 +67,8 @@ class TableTests(unittest.TestCase):
 
     def test_the_table_is_built_from_the_room_modules_too(self):
         self.assertEqual(routes.MODULES, ("sessions_api", "approvals_api", "settings_api", "room.api",
-                                          "room.settings_api", "room.api_images", "room.api_turn"))
-        for name in ("api", "settings_api", "api_images", "api_turn"):
+                                          "room.settings_api", "room.api_images"))
+        for name in ("api", "settings_api", "api_images"):
             key = ("GET", "/api/room/sample")
             route = Route(handler=Mock())
             with (self.subTest(module=name),

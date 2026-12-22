@@ -10,6 +10,7 @@ All members, rooms and messages are invented. No test opens a file, a socket or 
 import dataclasses
 import inspect
 import json
+import re
 import tempfile
 import time
 import unittest
@@ -19,8 +20,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room import room
-from parlor_room.room import (api_images, api_turn, endpoint, fanout, image_check, images, members, mentions,
-                              pipeline, policy, runner, runner_cli, runner_proc, store, triggers, turns, wake,
+from parlor_room.room import (api_images, endpoint, fanout, image_check, images, members, mentions, mutes,
+                              pipeline, policy, runner, runner_cli, runner_proc, store, triggers, wake,
                               wake_ledger, wake_paste, wake_stamp, wake_watch)
 from parlor_room.room.pipeline import (Decision, Delivery, Message, PostContext, Principal, Refusal, Stored,
                                        WakeAnswer, WakeContext)
@@ -33,12 +34,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 MODULES = ("pipeline", "store", "image_check", "images", "rate", "members", "api", "api_images", "fanout",
            "triggers", "wake_owner", "wake_stamp", "wake_watch", "wake_paste", "cli", "runner", "runner_proc",
-           "runner_cli", "mentions", "endpoint", "wake", "turns", "api_turn", "wake_ledger", "policy",
-           "settings_api", "mutes")
+           "runner_cli", "mentions", "endpoint", "wake", "wake_ledger", "policy", "settings_api", "mutes")
 GATE_MODULES = ("store", "rate", "members", "mentions", "fanout", "triggers", "policy", "mutes", "wake",
-                "wake_ledger", "images", "turns")
-NEW_FILES = ("images", "image_check", "turns", "runner", "runner_proc", "runner_cli", "endpoint", "wake_stamp",
-             "wake_watch", "wake_paste", "api_images", "api_turn")
+                "wake_ledger", "images")
+NEW_FILES = ("images", "image_check", "runner", "runner_proc", "runner_cli", "endpoint", "wake_stamp",
+             "wake_watch", "wake_paste", "api_images")
+# A use of the modules of the whole-room turn, which are gone. "turns" alone is also a common English word.
+TURN_MODULES = re.compile(r"""\bturns\.\w|["'`]turns\b|import\b[^\n]*\bturns\b|room/turns""")
+TURN_NAMES = re.compile(r"api_turn|turn_running")
 
 # Every function of each gate module, as the table of section 4.7 has it. A gate module has exactly these, and
 # `ensure_schema(tx)` and `summary(tx)` where the lists below name it.
@@ -74,14 +77,11 @@ GATES = {
     "images": {"healthy": "(tx)", "save": "(tx, uploader, client_msg_id, image, data)",
                "attach": "(tx, image_id, stored, sender)", "describe": "(tx, seqs)",
                "open_for_member": "(tx, member_id, seq)", "sweep": "(tx)", "prune": "(tx, below_seq)"},
-    "turns": {"healthy": "(tx)", "open": "(tx, stored, deliveries)", "advance": "(tx, trigger_id)",
-              "extend": "(tx, trigger_id)", "tick": "(tx)", "skip": "(tx, turn_id)", "stop": "(tx, turn_id)",
-              "prune": "(tx, below_seq)"},
 }
 # The modules with a table. The merged `rate.py` has no `summary` and the merged `members.py` has one and no
 # table; neither file changes in this step, so the lists follow the code.
-WITH_SCHEMA = ("store", "rate", "fanout", "triggers", "policy", "mutes", "wake", "images", "turns")
-WITH_SUMMARY = ("store", "members", "fanout", "triggers", "policy", "mutes", "wake", "images", "turns")
+WITH_SCHEMA = ("store", "rate", "fanout", "triggers", "policy", "mutes", "wake", "images")
+WITH_SUMMARY = ("store", "members", "fanout", "triggers", "policy", "mutes", "wake", "images")
 
 # "The other files" of section 4.7. `cli.py` is the merged stub; design task 12 adds its other calls.
 OTHERS = {
@@ -226,9 +226,24 @@ class InterfaceTests(unittest.TestCase):
                 self.assertEqual(str(inspect.signature(getattr(wake_watch.Watch, call))), "(self)")
 
     def test_a_route_file_has_a_table(self):
-        for routes in (api_images, api_turn):
-            with self.subTest(module=routes.__name__):
-                self.assertIsInstance(routes.ROUTES, dict)
+        self.assertIsInstance(api_images.ROUTES, dict)
+
+    def test_no_name_of_the_whole_room_turn_is_left(self):
+        package = ROOT / "parlor_room"
+        files = sorted(package.rglob("*.py"))
+        self.assertIn(package / "room" / "pipeline.py", files)
+        for path in files:
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(file=str(path.relative_to(ROOT))):
+                self.assertNotIn(path.stem, ("turns", "api_turn"))
+                self.assertIsNone(TURN_NAMES.search(text))
+                # Outside the room, a Codex thread has turns of its own.
+                if path.parent.name == "room" or path.name == "routes.py":
+                    self.assertIsNone(TURN_MODULES.search(text))
+        # The pattern finds each form that the modules were used in.
+        for used in ("gates.turns.tick(tx)", '"images", "turns")', "`turns.open`", "from . import store, turns"):
+            with self.subTest(used=used):
+                self.assertIsNotNone(TURN_MODULES.search(used))
 
     def test_every_record_is_frozen_and_has_the_fields_of_the_design(self):
         for (owner, name), expected in RECORDS.items():
@@ -301,7 +316,7 @@ class GateStubTests(StubCase):
         with self.assertRaises(RuntimeError):
             members.serve("desk")
 
-    def test_no_text_asks_for_a_whole_room_turn(self):
+    def test_no_text_asks_every_member(self):
         self.is_stub(mentions)
         for body in ("@everyone please answer", "@all", "", "@claude-a please review the plan"):
             with self.subTest(body=body):
@@ -313,7 +328,7 @@ class GateStubTests(StubCase):
 
     def test_no_trigger_of_any_source_opens(self):
         self.is_stub(triggers)
-        for source in ("mention", "turn", "handoff"):
+        for source in ("mention", "handoff"):
             with self.subTest(source=source):
                 self.assertIsNone(triggers.open(None, "claude-a", 412, "operator", source))
         self.assertEqual(triggers.handoff(None, "t" * 32, Stored(414, "m" * 32),
@@ -339,7 +354,7 @@ class GateStubTests(StubCase):
         self.is_stub(policy)
         handoffs = policy.allows_handoff(None, post_ctx())
         self.assertEqual((type(handoffs), handoffs), (int, 0))
-        for source in ("mention", "turn", "handoff"):
+        for source in ("mention", "handoff"):
             with self.subTest(source=source):
                 self.assertEqual(policy.reply_allowed(None, "claude-a", source),
                                  Decision(False, "policy_unavailable"))
@@ -387,21 +402,6 @@ class GateStubTests(StubCase):
             with self.subTest(call=call.__name__):
                 self.assertIsNone(call(*args))
 
-    def test_no_whole_room_turn_opens(self):
-        self.is_stub(turns)
-        deliveries = [Delivery("claude-a", "staged"), Delivery("planner-b", "staged")]
-        self.assert_refuses(503, "policy_unavailable", turns.open, None, Stored(412, "m" * 32), deliveries)
-        self.assertEqual(turns.stop(None, "u" * 32), [])
-
-    def test_the_turn_module_holds_nothing(self):
-        self.is_stub(turns)
-        self.assertIs(turns.healthy(None), True)
-        for call, args in ((turns.ensure_schema, (None,)), (turns.advance, (None, "t" * 32)),
-                           (turns.extend, (None, "t" * 32)), (turns.tick, (None,)), (turns.skip, (None, "u" * 32)),
-                           (turns.prune, (None, 380)), (turns.summary, (None,))):
-            with self.subTest(call=call.__name__):
-                self.assertIsNone(call(*args))
-
     def test_an_automatic_wake_is_denied_over_the_real_stubs(self):
         gates = pipeline.real_gates()
         self.is_stub(*(getattr(gates, name) for name in GATE_MODULES))
@@ -427,11 +427,9 @@ class OtherStubTests(StubCase):
         self.assert_not_built(image_check.inspect, b"\x89PNG\r\n\x1a\n")
         self.assert_not_built(image_check.clean, b"\x89PNG\r\n\x1a\n")
 
-    def test_there_are_no_image_and_no_turn_routes(self):
-        for routes in (api_images, api_turn):
-            with self.subTest(module=routes.__name__):
-                self.is_stub(routes)
-                self.assertEqual(routes.ROUTES, {})
+    def test_there_are_no_image_routes(self):
+        self.is_stub(api_images)
+        self.assertEqual(api_images.ROUTES, {})
 
     def test_no_request_goes_to_an_endpoint(self):
         self.is_stub(endpoint)
@@ -533,8 +531,8 @@ class StartCheckTests(unittest.TestCase):
     def test_a_missing_mark_counts_as_false(self):
         with ExitStack() as stack:
             self.mark_all(stack)
-            stack.enter_context(patch.object(turns, "BUILT", None))
-            with self.assertRaisesRegex(ValueError, r"unfinished: turns\)"):
+            stack.enter_context(patch.object(mutes, "BUILT", None))
+            with self.assertRaisesRegex(ValueError, r"unfinished: mutes\)"):
                 room.start_check()
 
     def test_this_version_refuses_a_room_block_while_it_has_a_stub(self):
@@ -614,13 +612,6 @@ class FakeTests(unittest.TestCase):
                 "images.describe": room_.images.describe(tx, [412]),
                 "images.sweep": room_.images.sweep(tx),
                 "images.prune": room_.images.prune(tx, 380),
-                "turns.healthy": room_.turns.healthy(tx),
-                "turns.advance": room_.turns.advance(tx, "t" * 32),
-                "turns.extend": room_.turns.extend(tx, "t" * 32),
-                "turns.tick": room_.turns.tick(tx),
-                "turns.skip": room_.turns.skip(tx, "u" * 32),
-                "turns.stop": room_.turns.stop(tx, "u" * 32),
-                "turns.prune": room_.turns.prune(tx, 380),
             }
         self.assertEqual(room_.calls, ["store.begin", *answers, "store.commit"])
         self.assertEqual(answers, {
@@ -628,10 +619,9 @@ class FakeTests(unittest.TestCase):
             "mentions.whole_room": False, "fanout.prune": None, "triggers.handoff": [], "triggers.cancel": [],
             "triggers.pending": [], "triggers.expire": None, "triggers.prune": None, "policy.allows_handoff": 0,
             "wake.prune": None, "wake_ledger.next_allowed": 0, "images.healthy": True, "images.describe": {},
-            "images.sweep": None, "images.prune": None, "turns.healthy": True, "turns.advance": None,
-            "turns.extend": None, "turns.tick": None, "turns.skip": None, "turns.stop": [], "turns.prune": None})
+            "images.sweep": None, "images.prune": None})
         self.assertEqual(dict(room_.log)["wake_ledger.next_allowed"], ("claude-a", "auto", "live", NOW))
-        self.assertEqual(dict(room_.log)["turns.skip"], ("u" * 32,))
+        self.assertEqual(dict(room_.log)["images.prune"], (380,))
 
     def test_a_test_sets_an_attribute_to_change_an_answer(self):
         room_ = self.room
@@ -640,7 +630,6 @@ class FakeTests(unittest.TestCase):
         room_.mentions.whole = True
         room_.members.owner_uids["claude-a"] = 4242
         room_.wake_ledger.next = 140
-        room_.turns.stopped = [("t" * 32, "claude-a")]
         room_.images.described = {412: {"image_id": "5f" * 16}}
         with room_.store.transaction("desk") as tx:
             self.assertEqual(room_.policy.allows_handoff(tx, post_ctx()), 2)
@@ -648,39 +637,39 @@ class FakeTests(unittest.TestCase):
                              Decision(False, "reply_limit", 40.0))
             self.assertIs(room_.mentions.whole_room("@everyone"), True)
             self.assertEqual(room_.members.owner_uid(tx, "claude-a"), 4242)
-            self.assertEqual(room_.turns.stop(tx, "u" * 32), [("t" * 32, "claude-a")])
             self.assertEqual(room_.images.describe(tx, [412]), {412: {"image_id": "5f" * 16}})
             self.assertEqual(room_.wake_ledger.next_allowed("claude-a", "auto", "live", NOW), 140)
 
     def test_a_test_makes_a_new_call_refuse(self):
         room_ = self.room
-        room_.turns.refuse["open"] = Refusal(409, "turn_running")
+        room_.triggers.refuse["open"] = Refusal(503, "policy_unavailable")
         room_.images.refuse["attach"] = Refusal(422, "invalid_image")
         stored = Stored(412, "m" * 32)
-        for call, args, error in ((room_.turns.open, (stored, []), "turn_running"),
+        for call, args, error in ((room_.triggers.open, ("claude-a", 412, "operator"), "policy_unavailable"),
                                   (room_.images.attach, ("5f" * 16, stored, OPERATOR), "invalid_image")):
             with self.subTest(error=error), self.assertRaises(Refusal) as caught:
                 with room_.store.transaction("desk") as tx:
                     call(tx, *args)
             self.assertEqual(caught.exception.error, error)
-        self.assertEqual(room_.calls, ["store.begin", "turns.open", "store.rollback",
+        self.assertEqual(room_.calls, ["store.begin", "triggers.open", "store.rollback",
                                        "store.begin", "images.attach", "store.rollback"])
-        self.assertEqual((room_.turns.opened, room_.images.attached), ([], []))
+        self.assertEqual((room_.triggers.states, room_.images.attached), ({}, []))
 
-    def test_a_turn_and_an_image_roll_back_with_their_transaction(self):
+    def test_a_trigger_and_an_image_roll_back_with_their_transaction(self):
         room_ = self.room
         stored = Stored(412, "m" * 32)
         with self.assertRaises(Refusal):
             with room_.store.transaction("desk") as tx:
                 room_.images.attach(tx, "5f" * 16, stored, OPERATOR)
-                room_.turns.open(tx, stored, [Delivery("claude-a", "staged")])
-                self.assertEqual((room_.turns.opened, len(room_.images.attached)), ([412], 1))
+                room_.triggers.open(tx, "claude-a", 412, "operator")
+                self.assertEqual((len(room_.triggers.states), len(room_.images.attached)), (1, 1))
                 raise Refusal(409, "outside_active_window")
-        self.assertEqual((room_.turns.opened, room_.images.attached), ([], []))
+        self.assertEqual((room_.triggers.states, room_.images.attached), ({}, []))
         with room_.store.transaction("desk") as tx:
             room_.images.attach(tx, "5f" * 16, stored, OPERATOR)
-            self.assertIsNone(room_.turns.open(tx, stored, []))
-        self.assertEqual((room_.turns.opened, room_.images.attached), ([412], [("5f" * 16, 412, "operator")]))
+            trigger_id = room_.triggers.open(tx, "claude-a", 412, "operator")
+        self.assertEqual((room_.triggers.states, room_.images.attached),
+                         ({trigger_id: "open"}, [("5f" * 16, 412, "operator")]))
 
     def test_an_image_that_no_test_gave_is_not_there(self):
         room_ = self.room
@@ -695,9 +684,9 @@ class FakeTests(unittest.TestCase):
     def test_an_acknowledgement_uses_nothing_and_a_decline_ends_the_trigger(self):
         room_ = self.room
         with room_.store.transaction("desk") as tx:
-            trigger_id = room_.triggers.open(tx, "claude-a", 412, "operator", "turn")
+            trigger_id = room_.triggers.open(tx, "claude-a", 412, "operator")
             self.assertEqual(room_.triggers.pending(tx), [
-                {"trigger_id": trigger_id, "member_id": "claude-a", "trigger_seq": 412, "source": "turn",
+                {"trigger_id": trigger_id, "member_id": "claude-a", "trigger_seq": 412, "source": "mention",
                  "root_seq": 412}])
             self.assertEqual(room_.triggers.working(tx, trigger_id, "claude-a"), 412)
             self.assertEqual(room_.triggers.states[trigger_id], "open")
@@ -739,10 +728,17 @@ class FakeTests(unittest.TestCase):
             deliveries = room_.fanout.stage(tx, Stored(412, "m" * 32), OPERATOR)
         self.assertEqual(deliveries, [Delivery("claude-a", "staged", mentioned=True),
                                       Delivery("gemini-b", "staged")])
+        # `@everyone` names each member in an operator's message, and nobody in an agent's.
+        room_.mentions.whole = True
+        with room_.store.transaction("desk") as tx:
+            for sender, mentioned in ((OPERATOR, [True, True]), (AGENT_A, [False])):
+                room_.fanout.mentioned = []
+                deliveries = room_.fanout.stage(tx, Stored(413, "n" * 32), sender)
+                self.assertEqual([delivery.mentioned for delivery in deliveries], mentioned)
 
     def test_a_call_with_a_transaction_needs_the_open_one(self):
         room_ = self.room
-        for call, args in ((room_.turns.tick, ()), (room_.images.sweep, ()), (room_.members.roster, ()),
+        for call, args in ((room_.triggers.expire, ()), (room_.images.sweep, ()), (room_.members.roster, ()),
                            (room_.store.get, (412,)), (room_.triggers.pending, ()),
                            (room_.policy.reply_allowed, ("claude-a", "mention"))):
             with self.subTest(call=call.__qualname__), self.assertRaises(AssertionError):

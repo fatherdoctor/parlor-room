@@ -8,7 +8,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 SNAPSHOT_KEYS = {
     "room_generation", "room", "messages", "earlier", "receipts", "allowance", "automation",
-    "policy", "mute", "members", "images", "turn",
+    "policy", "mute", "members", "images",
 }
 READ_KEYS = {
     "room", "room_generation", "you", "acked_through", "unread", "policy", "items", "triggers", "more",
@@ -39,6 +39,8 @@ class SnapshotFixture(unittest.TestCase):
         self.snap = load("room_snapshot.json")
 
     def test_exact_keys(self):
+        # The file may still hold the key `turn`, always null, which the server no longer sends.
+        self.assertIsNone(self.snap.pop("turn", None))
         self.assertEqual(set(self.snap), SNAPSHOT_KEYS)
 
     def test_fifteen_words(self):

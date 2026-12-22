@@ -52,7 +52,6 @@ class FanoutCase(unittest.TestCase):
                 (members, "roster", lambda tx: tx.room.members),
                 (members, "active", lambda tx, member_id: member_id in self.active),
                 (mutes, "hides", lambda tx, member_id, message: member_id in self.hidden),
-                (mentions, "whole_room", lambda body: "@everyone" in body),
                 (mentions, "parse", lambda body, roster: [
                     member.member_id for member in roster if "@" + member.handle in body]),
                 (images, "describe", lambda tx, seqs: {
@@ -166,9 +165,28 @@ class StageTests(FanoutCase):
         self.assertEqual({delivery.state for delivery in deliveries}, {"suppressed"})
         self.assertEqual(self.opened, [])
 
-    def test_a_whole_room_message_opens_no_mention_trigger(self):
-        _, deliveries = self.post("@everyone please answer, @claude-a first")
-        self.assertEqual(len(deliveries), 3)
+    def test_everyone_and_a_name_open_one_trigger_for_each_member(self):
+        for body in ("@everyone please answer, @claude-a first", "@claude-a and @all"):
+            with self.subTest(body=body):
+                self.opened.clear()
+                self.execute("DELETE FROM reply_triggers")
+                stored, deliveries = self.post(body)
+                self.assertEqual([delivery.mentioned for delivery in deliveries], [True] * 3)
+                self.assertEqual(self.opened, [(member.member_id, stored.seq) for member in ROSTER])
+
+    def test_everyone_in_code_in_a_quote_or_escaped_opens_nothing(self):
+        for body in ("`@everyone`", "```\n@everyone\n```", "> @everyone please answer", "\\@everyone"):
+            with self.subTest(body=body):
+                _, deliveries = self.post(body)
+                self.assertEqual([delivery.mentioned for delivery in deliveries], [False] * 3)
+        self.assertEqual(self.opened, [])
+
+    def test_everyone_from_an_agent_or_in_a_notice_is_text(self):
+        for sender, kind in (("claude-a", "message"), ("claude-a", "working"), ("room", "notice"),
+                             ("operator", "notice")):
+            with self.subTest(sender=sender, kind=kind):
+                _, deliveries = self.post("@everyone please answer", sender=sender, kind=kind)
+                self.assertEqual({delivery.mentioned for delivery in deliveries}, {False})
         self.assertEqual(self.opened, [])
 
     def test_the_rows_roll_back_with_the_message(self):
@@ -177,9 +195,49 @@ class StageTests(FanoutCase):
         self.assertEqual(self.states(), {})
 
 
+class EveryoneTests(FanoutCase):
+    """Four members, one of them muted and one offline."""
+
+    roster = ROSTER + (RoomMember("gemini-d", "gemini-d", "0a" * 32),)
+
+    def setUp(self):
+        super().setUp()
+        self.hidden.add("claude-a")
+        self.active.discard("codex-c")
+
+    def test_every_member_that_is_active_and_not_muted_is_asked(self):
+        stored, deliveries = self.post("@everyone please answer")
+        self.assertEqual(deliveries, [Delivery("claude-a", "suppressed", mentioned=True),
+                                      Delivery("runner-7", "staged", mentioned=True),
+                                      Delivery("codex-c", "staged", offline=True, mentioned=True),
+                                      Delivery("gemini-d", "staged", mentioned=True)])
+        self.assertEqual(self.execute("SELECT member_id, mentioned FROM deliveries ORDER BY rowid"),
+                         [("claude-a", 1), ("runner-7", 1), ("codex-c", 1), ("gemini-d", 1)])
+        self.assertEqual(self.execute("SELECT member_id, trigger_seq, source FROM reply_triggers ORDER BY rowid"),
+                         [("runner-7", stored.seq, "mention"), ("gemini-d", stored.seq, "mention")])
+
+    def test_the_triggers_open_in_the_transaction_of_the_message(self):
+        def fail_at_the_second(tx, member_id, *args):
+            if self.opened:
+                raise RuntimeError("invented")
+            return self.open_trigger(tx, member_id, *args)
+
+        with patch.object(triggers, "open", fail_at_the_second), self.assertRaises(RuntimeError):
+            self.post("@everyone please answer")
+        # The first trigger was open, and nothing of the message is left.
+        self.assertEqual([member_id for member_id, _ in self.opened], ["runner-7"])
+        for table in ("messages", "deliveries", "reply_triggers"):
+            with self.subTest(table=table):
+                self.assertEqual(self.execute(f"SELECT COUNT(*) FROM {table}"), [(0,)])
+
+
 class DirectRoomTests(FanoutCase):
     roster = ROSTER[1:2]
     form = "direct"
+
+    def test_everyone_asks_the_one_member_once(self):
+        stored, _ = self.post("@everyone please look")
+        self.assertEqual(self.opened, [("runner-7", stored.seq)])
 
     def test_the_one_member_counts_as_mentioned(self):
         stored, deliveries = self.post("Please look at the plan.")
@@ -249,8 +307,8 @@ class FeedTests(FanoutCase):
 
     def test_an_acknowledged_trigger_is_still_open(self):
         self.post("@claude-a please look")
-        self.set_trigger(working_at=NOW, source="turn")
-        self.assertEqual(self.read()["triggers"][0]["ask"], "turn")
+        self.set_trigger(working_at=NOW, source="handoff")
+        self.assertEqual(self.read()["triggers"][0]["ask"], "handoff")
 
     def test_triggers_and_items_share_one_size_limit_that_the_command_can_read(self):
         # The longest message in JSON: each of these characters is two escapes of six bytes.

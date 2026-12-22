@@ -34,18 +34,17 @@ IMAGE = "5f" * 16
 ACTION_KEY = "k-" + "ca" * 16
 
 OPERATOR_ORDER = ["store.begin", "store.find_duplicate", "rate.charge", "store.append", "fanout.stage",
-                  "mentions.whole_room", "store.commit", "wake.consider"]
-# The same with an image, in a message that asks the whole room.
+                  "store.commit", "wake.consider"]
+# The same with an image, in a message that asks both members with `@everyone`.
 OPERATOR_FULL_ORDER = ["store.begin", "store.find_duplicate", "rate.charge", "store.append", "images.attach",
-                       "fanout.stage", "mentions.whole_room", "turns.open", "store.commit", "wake.consider"]
+                       "fanout.stage", "triggers.open", "triggers.open", "store.commit", "wake.consider"]
 MEMBER_ORDER = ["store.begin", "store.find_duplicate", "policy.healthy", "mutes.healthy", "triggers.healthy",
                 "rate.healthy", "members.active", "policy.gate_pause", "mutes.blocks_post", "policy.gate_window",
-                "triggers.consume", "policy.gate_budget", "store.append", "fanout.stage", "turns.advance",
+                "triggers.consume", "policy.gate_budget", "store.append", "fanout.stage",
                 "policy.allows_handoff", "store.commit", "wake.consider"]
 WORKING_ORDER = ["store.begin", "store.find_duplicate", "members.active", "policy.gate_pause", "policy.gate_window",
-                 "triggers.working", "store.append", "fanout.stage", "turns.extend", "store.commit"]
-DECLINE_ORDER = ["store.begin", "members.active", "triggers.decline", "turns.advance", "store.commit",
-                 "wake.consider"]
+                 "triggers.working", "store.append", "fanout.stage", "store.commit"]
+DECLINE_ORDER = ["store.begin", "members.active", "triggers.decline", "store.commit", "wake.consider"]
 WAKE_DECISION_ORDER = ["store.begin", "policy.allows_wake", "policy.reply_allowed", "mutes.hides",
                        "wake_ledger.charge", "members.roster", "rate.charge", "wake.record", "store.commit"]
 # An operator-caused wake has no room cap.
@@ -146,17 +145,20 @@ class OperatorPostTests(unittest.TestCase):
         self.assertEqual(pipeline.operator_post(self.fakes, operator_ctx()).seq, 1)
         self.assertEqual(len(self.fakes.store.messages), 1)
 
-    def test_an_image_and_a_whole_room_turn_have_their_places_in_the_order(self):
+    def test_an_image_and_everyone_have_their_places_in_the_order(self):
         self.fakes.mentions.whole = True
-        stored = pipeline.operator_post(self.fakes, operator_ctx(body="@everyone please answer", image=IMAGE))
+        ctx = operator_ctx(body="@everyone please answer", image=IMAGE)
+        stored = pipeline.operator_post(self.fakes, ctx)
         self.assertEqual(self.fakes.calls, OPERATOR_FULL_ORDER)
-        log = dict(self.fakes.log)
-        self.assertEqual(log["images.attach"], (IMAGE, stored, OPERATOR))
-        self.assertEqual(log["mentions.whole_room"], ("@everyone please answer",))
-        # The turn gets the delivery records of the fanout, so it parses no text.
-        opened, deliveries = log["turns.open"]
-        self.assertEqual((opened, [delivery.member_id for delivery in deliveries]),
-                         (stored, ["claude-a", "gemini-b"]))
+        self.assertEqual(dict(self.fakes.log)["images.attach"], (IMAGE, stored, OPERATOR))
+        # Each member is asked by a mention, and one signal follows for all of them.
+        self.assertEqual([args for name, args in self.fakes.log if name == "triggers.open"],
+                         [(member_id, stored.seq, "operator", "mention") for member_id in ("claude-a", "gemini-b")])
+        # A repeat of the post opens nothing.
+        self.fakes.clear()
+        self.assertEqual(pipeline.operator_post(self.fakes, ctx), stored)
+        self.assertEqual(self.fakes.calls, ["store.begin", "store.find_duplicate", "store.commit"])
+        self.assertEqual(len(self.fakes.triggers.states), 2)
 
     def test_the_standing_is_the_kind_of_the_room(self):
         for kind in ("local", "shared"):
@@ -167,11 +169,11 @@ class OperatorPostTests(unittest.TestCase):
                 pipeline.operator_post(fakes, operator_ctx())
                 self.assertEqual(fakes.store.messages[0][1].standing, kind)
 
-    def test_a_refused_image_or_turn_rolls_the_post_back(self):
+    def test_a_refused_image_delivery_or_trigger_rolls_the_post_back(self):
         for module, call, refusal in (("images", "attach", Refusal(422, "invalid_image")),
-                                      ("turns", "open", Refusal(409, "turn_running")),
-                                      ("turns", "open", Refusal(409, "outside_active_window", 3600))):
-            with self.subTest(error=refusal.error):
+                                      ("fanout", "stage", Refusal(503, "policy_unavailable")),
+                                      ("triggers", "open", Refusal(503, "policy_unavailable"))):
+            with self.subTest(call=f"{module}.{call}"):
                 fakes = FakeRoom()
                 fakes.mentions.whole = True
                 fakes.fanout.mentioned = ["claude-a"]
@@ -180,10 +182,9 @@ class OperatorPostTests(unittest.TestCase):
                     pipeline.operator_post(fakes, operator_ctx(image=IMAGE))
                 self.assertIs(caught.exception, refusal)
                 self.assertEqual(fakes.calls[-2:], [f"{module}.{call}", "store.rollback"])
-                # Nothing is left: no message, image, delivery, trigger, turn or charge, and no wake.
+                # Nothing is left: no message, image, delivery, trigger or charge, and no wake.
                 self.assertEqual((fakes.store.messages, fakes.images.attached, fakes.fanout.staged,
-                                  fakes.triggers.states, fakes.turns.opened, fakes.wake.considered),
-                                 ([], [], [], {}, [], []))
+                                  fakes.triggers.states, fakes.wake.considered), ([], [], [], {}, []))
                 self.assertEqual(fakes.rate.charges["human_post:device-1"], [])
 
     def test_only_an_operator_enters(self):
@@ -258,10 +259,14 @@ class MemberPostTests(unittest.TestCase):
     def test_everyone_from_an_agent_is_text(self):
         self.fakes.mentions.whole = True
         self.fakes.policy.handoffs = 5
-        pipeline.member_post(self.fakes, member_ctx(self.fakes, body="@everyone please answer"))
+        ctx = member_ctx(self.fakes, body="@everyone please answer")
+        pipeline.member_post(self.fakes, ctx)
         self.assertNotIn("mentions.whole_room", self.fakes.calls)
-        self.assertNotIn("turns.open", self.fakes.calls)
-        self.assertEqual(self.fakes.turns.opened, [])
+        self.assertNotIn("triggers.open", self.fakes.calls)
+        # The handoff gets the delivery records of the fanout: nobody is named in them.
+        _, _, deliveries = dict(self.fakes.log)["triggers.handoff"]
+        self.assertEqual([delivery.mentioned for delivery in deliveries], [False])
+        self.assertEqual(self.fakes.triggers.states, {ctx.trigger_id: "consumed"})
 
     def test_the_reply_keeps_its_outcome_and_its_reference(self):
         ctx = member_ctx(self.fakes, outcome="uncertain", outcome_key=ACTION_KEY, ref_kind="mail", ref_id="t-4821a")
@@ -271,11 +276,10 @@ class MemberPostTests(unittest.TestCase):
                          ("message", "uncertain", ACTION_KEY, "mail", "t-4821a"))
         # An agent's message never has a standing.
         self.assertIsNone(message.standing)
-        self.assertEqual(dict(self.fakes.log)["turns.advance"], (ctx.trigger_id,))
 
     def test_a_failure_after_the_reply_is_stored_rolls_it_back(self):
         self.fakes.policy.handoffs = 1
-        for module, call in (("turns", "advance"), ("policy", "allows_handoff"), ("triggers", "handoff")):
+        for module, call in (("fanout", "stage"), ("policy", "allows_handoff"), ("triggers", "handoff")):
             with self.subTest(call=call):
                 fake = getattr(self.fakes, module)
                 fake.refuse[call] = Refusal(503, "policy_unavailable")
@@ -407,7 +411,6 @@ class MemberWorkingTests(unittest.TestCase):
         self.assertEqual(self.fakes.store.messages, [(stored, Message(
             "claude-a", "agent", ctx.client_msg_id, "On it.", kind="working", for_seq=412, ref_kind="mail",
             ref_id="t-4821a"))])
-        self.assertEqual(dict(self.fakes.log)["turns.extend"], (ctx.trigger_id,))
 
     def test_it_consumes_nothing_and_opens_nothing(self):
         # With handoffs on, a text that names a member and the whole room, and a budget with no room.
@@ -419,7 +422,7 @@ class MemberWorkingTests(unittest.TestCase):
         pipeline.member_working(self.fakes, ctx)
         self.assertEqual(self.fakes.calls, WORKING_ORDER)
         self.assertEqual(self.fakes.triggers.states, {ctx.trigger_id: "open"})
-        self.assertEqual((self.fakes.turns.opened, self.fakes.wake.considered), ([], []))
+        self.assertEqual(self.fakes.wake.considered, [])
         # The final reply still uses the trigger.
         self.fakes.policy.budget_wait = None
         reply = PostContext("desk", AGENT_A, "c4" * 16, "Done.", trigger_id=ctx.trigger_id)
@@ -481,7 +484,7 @@ class MemberDeclineTests(unittest.TestCase):
         self.assertEqual(self.fakes.log, [
             ("store.begin", ("desk",)), ("members.active", ("claude-a",)),
             ("triggers.decline", (ctx.trigger_id, "claude-a", "failed", "uncertain", ACTION_KEY)),
-            ("turns.advance", (ctx.trigger_id,)), ("store.commit", ()), ("wake.consider", ("desk", None))])
+            ("store.commit", ()), ("wake.consider", ("desk", None))])
         self.assertEqual(self.fakes.triggers.reasons, {ctx.trigger_id: "failed"})
         self.assertEqual(self.fakes.store.messages, [])
 
@@ -513,8 +516,14 @@ class MemberDeclineTests(unittest.TestCase):
         self.assertEqual(self.fakes.calls, ["store.begin", "members.active", "triggers.decline", "store.rollback"])
         self.assertEqual(self.fakes.triggers.states[trigger_id], "open")
 
-    def test_a_turn_that_cannot_move_rolls_the_decline_back(self):
-        self.fakes.turns.refuse["advance"] = Refusal(503, "policy_unavailable")
+    def test_a_failure_after_the_trigger_ended_rolls_the_decline_back(self):
+        decline = self.fakes.triggers.decline
+
+        def end_and_fail(tx, *args):
+            decline(tx, *args)
+            raise Refusal(503, "policy_unavailable")
+
+        self.fakes.triggers.decline = end_and_fail
         ctx = member_ctx(self.fakes, reason="declined")
         with self.assertRaises(Refusal):
             pipeline.member_decline(self.fakes, ctx)
