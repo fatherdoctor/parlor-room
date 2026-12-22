@@ -105,7 +105,9 @@ def run_check(args, settings_type):
         if checked(args.config, settings_type) is not None:
             raise ConfigError("The configuration is valid; nothing was restored")
         config = restore_last_good(args.config, settings_type)
-        report(settings_type(config), config, "Restored the last good copy")
+        settings = settings_type(config)
+        report(settings, config, "Restored the last good copy")
+        report_rooms(settings, config)
         return
     try:
         config = read_served_config(args.config)
@@ -115,6 +117,20 @@ def run_check(args, settings_type):
                 if last_good_path(args.config).exists() else "")
         raise ConfigError(f"Refused: {exc}.{hint}") from exc
     report(settings, config, "Valid")
+    report_rooms(settings, config)
+
+
+def report_rooms(settings, config):
+    """At most one line: what the owner still has to know about the rooms of this configuration."""
+    if settings.room is not None:
+        print(f'Room "{settings.room.label}": after the first start the page owns it. Rename it, change its agents and '
+              "delete it there; its block then gives only the rows of its agents.")
+    elif config.get("registrations") and "agent_socket" not in config:
+        # The default socket lies in the private folder `room_data`, so no other account can reach it.
+        example = Path(config["access_file"]).absolute().parent / "agents.sock"
+        print("Rooms: only agents of this account can reach them now. For agents of other accounts add the key "
+              f'"agent_socket", for example "agent_socket": "{example}". Choose a folder that those accounts can enter '
+              "when this one is private.")
 
 
 def report(settings, config, outcome):
