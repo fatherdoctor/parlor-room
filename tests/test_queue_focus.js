@@ -253,9 +253,9 @@ async function testSentCopies() {
     states: new Map([[primary.id, state], [other.id, otherState]]),
     crypto, message, sendButton, events, conversationHistory, element: () => ({}),
     document: { activeElement: null },
-    isToolStep: () => false,
+    isStep: () => false,
     hasPeerResultChanges: () => false,
-    eventRows: items => items.map(item => ({
+    eventRows: (items, open, from = 0) => items.slice(from).map(item => ({
       id: item.id, role: item.role, text: item.text, delivery: item.delivery ?? null,
     })),
     setTimeout: () => 0, clearTimeout() {},

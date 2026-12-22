@@ -51,7 +51,7 @@ function PlayButton() {
 // sent in this page also has `delivery` (ui-outbox.js), and `line` and `again` when it did not arrive.
 export function MessageRow({ item }) {
   const text = typeof item.text === "string" ? item.text : "";
-  const role = item.role === "user" || item.role === "assistant" ? item.role : "system";
+  const role = item.role === "user" ? "user" : "assistant";
   const delivery = role === "user" ? item.delivery ?? (item.sent === true ? "sent" : null) : null;
   const sent = delivery === "sent";
   const marked = isMarked(delivery);
@@ -61,7 +61,7 @@ export function MessageRow({ item }) {
     ? elapsedLabel(Math.floor(item.duration_seconds)) : null;
   const after = html`
     ${marked && html`<${Receipt} delivery=${delivery} line=${item.line} again=${item.again} />`}
-    ${role !== "system" && text !== "" && html`
+    ${text !== "" && html`
       <div class="message-actions" onMouseDown=${keepFocus}>
         <button type="button" class="message-copy" onClick=${onPress(button => copyReply(button, text))}>Copy</button>
         <${PlayButton} />
@@ -69,12 +69,11 @@ export function MessageRow({ item }) {
     `}
   `;
   return html`
-    <${Bubble} id=${item.id != null ? String(item.id) : undefined} kind=${role === "system" ? "notice" : "message"}
-      role=${{ user: "operator", assistant: "agent" }[role]} name=${`${role}${sent ? " sent" : ""}`} after=${after}
+    <${Bubble} id=${item.id != null ? String(item.id) : undefined} 
+      role=${role === "user" ? "operator" : "agent"} name=${`${role}${sent ? " sent" : ""}`} after=${after}
       foot=${(time || duration) && html`<${Stamp} time=${time} duration=${duration} />`}
       data-sent=${sent ? "true" : undefined} data-raw-text=${text}>
-      ${role === "system" ? html`<p class="copy system-copy">${text}</p>`
-        : html`<${Markdown} text=${text} codeBars=${role === "assistant"} />`}
+      <${Markdown} text=${text} codeBars=${role === "assistant"} />
     </${Bubble}>
   `;
 }

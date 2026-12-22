@@ -232,6 +232,6 @@ A live member's session must be one the room can tie to one account:
 
 ## Tool steps
 
-Tool groups are collapsed by default and can be opened from the transcript. To start tool groups expanded,
+The line of steps between two messages is closed by default and can be opened in the transcript. To start with open lines,
 set `showToolSteps` to `true` in `parlor_room/web/settings.js`. Historical tool steps with a turn-start timestamp
-are marked approximate. A step with no timestamp remains available in its group.
+are marked approximate. A step with no timestamp remains available in its line.
