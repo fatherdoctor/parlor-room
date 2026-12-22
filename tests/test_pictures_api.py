@@ -2,6 +2,7 @@
 pictures are invented."""
 
 import contextlib
+import copy
 import http.client
 import io
 import json
@@ -125,6 +126,25 @@ class PictureRouteTests(unittest.TestCase):
         del self.settings.static_sessions["rivet"]
         self.assertEqual(self.fetch(picture_id), 404)
         self.assertEqual(self.fetch(picture_id, session="moss"), 404)
+
+    def test_a_session_that_goes_during_the_read_gives_nothing(self):
+        picture_id = self.upload()[1]["id"]
+        self.deliver(picture_id)
+        table, stored = self.settings.static_sessions, self.list.stored
+        session = table["rivet"]
+        for name, change in (("removed", lambda: table.pop("rivet")),
+                             ("replaced", lambda: table.update(rivet=copy.copy(session)))):
+            def read(row):
+                data = stored(row)
+                change()
+                return data
+
+            with self.subTest(name), patch.object(self.list, "stored", read):
+                response, body = self.call("GET", f"session=rivet&id={picture_id}")
+                self.assertEqual(response.status, 404)
+                self.assertEqual(json.loads(body)["error"], "no_picture")
+            table["rivet"] = session
+        self.assertEqual(self.fetch(picture_id), 200)
 
     def test_a_removed_picture_is_gone(self):
         picture_id = self.upload()[1]["id"]

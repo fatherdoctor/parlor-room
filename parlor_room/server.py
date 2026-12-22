@@ -333,6 +333,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def answer(self, response):
         if isinstance(response, Blob):
+            response = response.instead() or response
+        if isinstance(response, Blob):
             self.blob_response(response)
         else:
             self.json_response(response.code, response.data, fields=response.audit)

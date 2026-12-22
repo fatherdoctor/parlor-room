@@ -1,12 +1,12 @@
 """The routes of the pictures of a one-to-one chat: `POST` and `GET /api/picture`.
 
 An upload waits in the list of `pictures.py` until a submission takes it. A fetch is checked again each time: the
-sign-in by `server.py`, before and after the read, and here the session and whose picture it is. That one was served
-before counts for nothing.
+sign-in by `server.py`, before and after the read, and here whose picture it is and the session, which is looked up once
+more just before the bytes go. That one was served before counts for nothing.
 """
 
 from . import pictures
-from .room.api import refusing
+from .room.api import refusal_response, refusing
 from .room.api_images import HEADERS
 from .room.images import EXTENSIONS
 from .room.pipeline import Refusal
@@ -38,7 +38,11 @@ def fetch(request):
     record, data = pictures.of(request.settings.access).open(session.id, request.query.get("id", [""])[0],
                                                              request.device.id)
     name = f"picture.{EXTENSIONS[record['type']]}"
-    return Blob(200, data, record["type"], (*HEADERS, ("Content-Disposition", f'inline; filename="{name}"')))
+
+    def gone():
+        # The read takes time. A session that was removed meanwhile, or has a new one under its name, gives nothing.
+        return None if named_session(request) is session else refusal_response(pictures.no_picture())
+    return Blob(200, data, record["type"], (*HEADERS, ("Content-Disposition", f'inline; filename="{name}"')), gone)
 
 
 ROUTES = {

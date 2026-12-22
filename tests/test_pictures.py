@@ -3,6 +3,7 @@ pictures, devices and sessions are invented."""
 
 import os
 import secrets
+import socketserver
 import stat
 import struct
 import subprocess
@@ -11,9 +12,10 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room import pictures
+from parlor_room import claude_terminal, gemini_terminal, pictures, terminal_gate
 from parlor_room.pictures import MIB, Owner, Pictures
 from parlor_room.room.pipeline import Refusal
 
@@ -313,6 +315,50 @@ class OwnerTests(PictureCase):
         self.refused(404, self.owner.get, old)
         self.assertEqual(self.owner.get(new)[0], png(2))
         self.assertTrue(other.exists())
+
+    def test_after_30_days_nothing_is_given_out_without_a_sweep(self):
+        plain, shown = self.owner.put(png(1)), self.owner.issue(png(2), "The shelf", "rivet", "call-1")
+        written = [path.stat().st_mtime for path in self.own.iterdir()]
+        self.owner.clock = lambda: min(written) + 30 * DAY - 1
+        self.assertEqual(self.owner.get(plain)[0], png(1))
+        self.assertEqual(self.owner.redeem(shown, "rivet", "call-1"), (png(2), "The shelf"))
+        self.owner.clock = lambda: max(written) + 30 * DAY
+        self.refused(404, self.owner.get, plain)
+        self.refused(404, self.owner.redeem, shown, "rivet", "call-1")
+        # Each file counts: a new receipt or caption makes no old picture young.
+        for path in self.own.glob("*.[jt]*"):
+            os.utime(path, (NOW, max(written) + DAY))
+        self.refused(404, self.owner.redeem, shown, "rivet", "call-1")
+        self.assertEqual(len(list(self.own.iterdir())), 5)
+
+    def test_a_running_gate_sweeps_without_a_new_picture(self):
+        for module in (terminal_gate, claude_terminal, gemini_terminal):
+            with self.subTest(module.__name__), patch.dict(os.environ, {pictures.FOLDER_VARIABLE: str(self.own)}):
+                def old():
+                    picture_id = self.owner.issue(png(), "", "rivet", "call-1")
+                    for path in self.own.glob(f"{picture_id}.*"):
+                        os.utime(path, (NOW, path.stat().st_mtime - 30 * DAY - 1))
+
+                looks = []
+
+                def serve_forever(server):
+                    new = self.owner.put(png(2))
+                    for later in (0, pictures.SWEEP_SECONDS - 1, pictures.SWEEP_SECONDS):
+                        old()
+                        with patch.object(pictures.time, "monotonic", return_value=1000 + later):
+                            server.service_actions()
+                        looks.append(len(list(self.own.iterdir())))
+                    self.assertEqual(self.owner.get(new)[0], png(2))
+                    for path in self.own.iterdir():
+                        path.unlink()
+
+                with patch.object(socketserver.BaseServer, "serve_forever", serve_forever):
+                    module.serve(SimpleNamespace(endpoint=self.folder / "gate.sock"))
+                self.assertEqual(looks, [2, 5, 2])
+
+    def test_a_folder_that_cannot_be_used_ends_no_gate(self):
+        with patch.dict(os.environ, {pictures.FOLDER_VARIABLE: "not/a/whole/path"}):
+            pictures.owner_sweeps()()
 
     def test_a_receipt_is_for_one_session_and_one_call(self):
         first = self.owner.issue(png(1), "The shelf", "rivet", "call-1")

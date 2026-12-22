@@ -153,9 +153,10 @@ class Place(images.Folder):
         finally:
             os.close(folder)
 
-    def read(self, name, limit):
+    def read(self, name, limit, after=None):
         """The bytes of one file, or None. Only a plain file of this account with one name, not open to others and not
-        over the limit, is read. The checks are made on the open file, so nothing can change places after them."""
+        over the limit, is read; with `after`, only one that was written later than that time. The checks are made on the
+        open file, so nothing can change places after them."""
         if not FILE_NAME.fullmatch(name):
             return None
         try:
@@ -165,7 +166,7 @@ class Place(images.Folder):
                 try:
                     info = os.fstat(descriptor)
                     self.private(info, stat.S_ISREG)
-                    if info.st_nlink != 1 or info.st_size > limit:
+                    if info.st_nlink != 1 or info.st_size > limit or (after is not None and info.st_mtime <= after):
                         return None
                     with open(descriptor, "rb", closefd=False) as source:
                         data = source.read(limit + 1)
@@ -572,10 +573,14 @@ class Owner:
             raise Refusal(503, "pictures_unavailable") from error
         return picture_id
 
+    def read(self, name, limit):
+        """The bytes of one file. One that is 30 days old is as if it were not there, also before a sweep removes it."""
+        return self.place.read(name, limit, after=self.clock() - KEEP_SECONDS)
+
     def load(self, picture_id):
-        caption = self.place.read(f"{picture_id}.txt", MAX_RECORD)
+        caption = self.read(f"{picture_id}.txt", MAX_RECORD)
         for extension in images.EXTENSIONS.values():
-            data = self.place.read(f"{picture_id}.{extension}", SHOW_BYTES)
+            data = self.read(f"{picture_id}.{extension}", SHOW_BYTES)
             if data is not None and caption is not None:
                 return data, caption.decode("utf-8", "replace")
         raise no_picture()
@@ -603,7 +608,7 @@ class Owner:
         if not is_id(picture_id):
             raise no_picture()
         try:
-            receipt = json.loads(self.place.read(f"{picture_id}.json", MAX_RECORD) or b"null")
+            receipt = json.loads(self.read(f"{picture_id}.json", MAX_RECORD) or b"null")
         except (ValueError, RecursionError):
             receipt = None
         if (not isinstance(receipt, dict) or not is_name(session) or not is_name(call)
@@ -627,6 +632,21 @@ class Owner:
     def gate(self, pid):
         """The bytes of `gates/<pid>.json`, in which the gate of the agent with this process names its socket, or None."""
         return OwnPlace(self.place.path / "gates", outer=self.place.path).read(f"{pid}.json", MAX_RECORD)
+
+
+def owner_sweeps():
+    """The `service_actions` of a gate, which `serve_forever` calls about twice a second. The first call sweeps the owner's
+    folder, and then one call an hour does, so what is too old goes without a new picture."""
+    due = 0
+
+    def step():
+        nonlocal due
+        if time.monotonic() >= due:
+            due = time.monotonic() + SWEEP_SECONDS
+            # A folder that cannot be used must not end the gate.
+            with suppress(OSError, ValueError, RuntimeError):
+                Owner().sweep()
+    return step
 
 
 def issue(data, caption, session, call):

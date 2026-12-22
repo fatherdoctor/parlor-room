@@ -26,6 +26,7 @@ from pathlib import Path
 from .audit import audit
 from .local_socket import clear_socket, peer_uid, unix_server
 from .messages import MAX_JSON
+from .pictures import owner_sweeps
 from .terminal_gate import AgentEnded, DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate, read_registration
 from .transcript import CLAUDE_INTERRUPTS, MAX_TAIL, claude_hidden, claude_user_text, is_written, new_place
@@ -399,6 +400,7 @@ def serve(gate):
     clear_socket(gate.endpoint)
     with unix_server(gate.endpoint, ClaudeHandler) as server:
         server.gate = gate
+        server.service_actions = owner_sweeps()
         try:
             server.serve_forever()
         finally:

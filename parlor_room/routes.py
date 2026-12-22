@@ -78,6 +78,8 @@ class Blob:
     data: bytes
     content_type: str
     headers: tuple = ()  # (name, value) pairs
+    # Asked last, just before the bytes go: the Response to send in their place, or None.
+    instead: Callable = lambda: None
 
 
 @dataclass(frozen=True)

@@ -240,14 +240,14 @@ no stored file; of a photo only the way it is turned stays.
 | Where | What | Who can read it | How long |
 |---|---|---|---|
 | `pictures.sqlite` beside the access file, and `images/pictures.sqlite/` for the files | The pictures of all chats, from the page (at most 1 MiB) and from agents (at most 5 MiB), and what became of each send with pictures | The account of the server; a signed-in page, through `GET /api/picture` | 30 days. All together 1 GiB: the oldest over a day go first. A row with the caption stays |
-| `~/.local/state/parlor-room/pictures/` of the agent's account (`PARLOR_ROOM_PICTURES` names another folder) | The pictures for and from its agents, their captions and receipts | That account | 30 days |
+| `~/.local/state/parlor-room/pictures/` of the agent's account (`PARLOR_ROOM_PICTURES` names another folder) | The pictures for and from its agents, their captions and receipts | That account | 30 days. An older one is never given out; a running gate of the account removes it at its start and then once an hour |
 
 Folders have the mode `0700` and files `0600`. No file is made before the first picture. A device has at most 8 pictures
 that wait for a send, each for 60 minutes, and may upload 20 in 10 minutes.
 
-**Each fetch is checked again.** An earlier one counts for nothing. The server looks at the sign-in, before and after
-the read, and at the session. The picture must belong to this session and to a message in it. One without a message is only for
-the device that sent it. Everything else is `404`, and a removed picture is `410`. The answer has the type of the
+**Each fetch is checked again.** An earlier one counts for nothing. The server looks at the sign-in and at the
+session, before and after the read: a session that was removed or replaced meanwhile gives nothing. The picture must belong
+to this session and to a message in it. One without a message is only for the device that sent it. Everything else is `404`, and a removed picture is `410`. The answer has the type of the
 row and the headers of the room's images, so it never runs as a page or a script.
 
 **Whose picture it is.** For a picture of an agent, the agent's side writes a receipt before it answers: a random ID, the
@@ -259,6 +259,8 @@ that account from the files in its own folder: the account is the border there.
 **No path from outside.** The server opens no path that an agent, a transcript or a request names. An ID is 32 hex
 digits, and the file name is made from it. Both sides open a file below an open folder, follow no link, and read only a plain
 file of their own account with one name that is closed to others. The server also compares the size and the hash of the row.
+The command `parlor-room show` itself opens the file that the agent names with the agent's own rights, and there it follows
+a symbolic link.
 
 **One send.** The ID of a send is on the disk before a byte leaves. The same ID again gives its state and starts nothing, also
 after a restart, which turns every open send into "not sure". Only the person can send such a one again; it is then a
