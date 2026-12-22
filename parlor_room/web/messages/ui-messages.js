@@ -107,16 +107,27 @@ export function sentBaseline(state) {
   return { ids, userCount };
 }
 
+// The view got a new generation. A terminal that drops out for a moment causes that too, so the copies are held until
+// the next events show whether this is still the same conversation. The matched entries keep their mark: their IDs
+// belong to one conversation.
 export function clearSentMessages(state) {
   if (!state) return;
+  const ids = new Set((state.events ?? []).map(item => item.id).filter(id => id !== undefined && id !== null));
+  const held = state.heldMessages;
+  state.heldMessages = {
+    ids: ids.size || !held ? ids : held.ids,
+    sent: [...(held?.sent ?? []), ...(state.sentMessages ?? [])],
+    failed: [...(held?.failed ?? []), ...(state.failedMessages ?? [])],
+  };
   state.sentMessages = [];
+  state.failedMessages = [];
   state.liveDuringSend = undefined;
-  state.matchedEventIds?.clear();
   state.matchedUserIndices?.clear();
 }
 
+// Moves each message to its next delivery state: "sent", "unconfirmed" or "delivered". The gate reports only on the
+// newest message it took (`state.receipt`). Returns true when a row changed.
 export function reconcileSentMessages(state) {
-  const pending = state?.sentMessages;
   // Only rows observed live may follow the send into retained history.
   if (state?.sending) {
     state.liveDuringSend ??= new WeakSet();
@@ -124,12 +135,25 @@ export function reconcileSentMessages(state) {
       if (isUserTranscriptEntry(row) && row.id != null) state.liveDuringSend.add(row);
     }
   }
-  if (!pending?.length) return false;
+  const held = state?.heldMessages;
+  if (held && state.events?.length) {
+    state.heldMessages = undefined;
+    if (state.events.some(item => held.ids.has(item.id))) {
+      state.sentMessages = [...held.sent, ...(state.sentMessages ?? [])];
+      state.failedMessages = [...held.failed, ...(state.failedMessages ?? [])];
+    }
+  }
+  let changed = false;
+  if (state?.delivery === "unconfirmed" && state.receipt?.delivery === "sent") {
+    state.receipt.delivery = "unconfirmed";
+    changed = true;
+  }
+  const waiting = [...(state?.sentMessages ?? []), ...(state?.failedMessages ?? [])];
+  if (!waiting.length) return changed;
   const retained = state.older?.filter(row => state.liveDuringSend?.has(row)) ?? [];
   const normalize = text => text.replace(/\r\n?/g, "\n").replace(/[^\S\n]+/g, " ").trim();
   const matchedIds = state.matchedEventIds ?? (state.matchedEventIds = new Set());
   const matchedIndices = state.matchedUserIndices ?? (state.matchedUserIndices = new Set());
-  let changed = false;
   let userIndex = 0;
   for (const item of [...retained, ...(state.events ?? [])]) {
     if (!isUserTranscriptEntry(item)) continue;
@@ -137,42 +161,62 @@ export function reconcileSentMessages(state) {
     const target = normalize(item.text);
     const hasId = item.id !== undefined && item.id !== null;
     if (hasId ? matchedIds.has(item.id) : matchedIndices.has(index)) continue;
-    let matchedRange = null;
-    for (let start = 0; start < pending.length && !matchedRange; start++) {
-      let combined = "";
-      for (let end = start; end < pending.length; end++) {
-        const copy = pending[end];
-        const eligible = hasId ? !copy.baselineIds.has(item.id) : index >= copy.baselineUserCount;
-        if (!eligible) break;
-        combined = end === start ? copy.text : `${combined}\n${copy.text}`;
-        if (normalize(combined) === target) {
-          matchedRange = [start, end];
-          break;
+    const match = copies => {
+      for (let start = 0; start < copies.length; start++) {
+        let combined = "";
+        for (let end = start; end < copies.length; end++) {
+          const copy = copies[end];
+          const eligible = hasId ? !copy.baselineIds.has(item.id) : index >= copy.baselineUserCount;
+          if (!eligible) break;
+          combined = end === start ? copy.text : `${combined}\n${copy.text}`;
+          if (normalize(combined) === target) return copies.slice(start, end + 1);
         }
       }
-    }
-    if (matchedRange) {
-      pending.splice(matchedRange[0], matchedRange[1] - matchedRange[0] + 1);
+      return null;
+    };
+    // Of two messages with the same text, the one that is still on its way comes before the unconfirmed one.
+    const matched = match(waiting.filter(copy => copy.delivery === "sent")) ?? match(waiting);
+    if (matched) {
+      for (const copy of matched) {
+        waiting.splice(waiting.indexOf(copy), 1);
+        copy.delivery = "delivered";
+        // The line about a failed send has nothing left to ask once its text is here.
+        if (state.feedback?.sentText === copy.text) state.feedback = null;
+      }
       if (hasId) matchedIds.add(item.id);
       else matchedIndices.add(index);
       changed = true;
-      if (!pending.length) break;
+      if (!waiting.length) break;
     }
   }
+  const open = copy => copy.delivery !== "delivered";
+  state.sentMessages = (state.sentMessages ?? []).filter(open);
+  state.failedMessages = (state.failedMessages ?? []).filter(open);
   return changed;
 }
 
-export function recordSentMessage(state, text, generation, baseline) {
+// `delivery` is "sent" when the gate took the message, and "unconfirmed" when the send failed. The text of a failed
+// send goes back into the draft, so sending it again replaces its row.
+export function recordSentMessage(state, text, generation, baseline, delivery = "sent") {
   if (!state || state.generation !== generation) return false;
-  const pending = state.sentMessages ?? (state.sentMessages = []);
   state.nextSentId = (state.nextSentId ?? 0) + 1;
-  pending.push({
+  const copy = {
     id: `sent-${state.nextSentId}`,
+    order: state.nextSentId,
     text,
+    delivery,
     baselineIds: baseline?.ids ?? new Set(),
     baselineUserCount: baseline?.userCount ?? 0,
-  });
+  };
+  state.failedMessages = (state.failedMessages ?? []).filter(item => item.text !== text);
+  if (delivery === "sent") state.sentMessages = [...(state.sentMessages ?? []), copy];
+  else state.failedMessages.push(copy);
   reconcileSentMessages(state);
+  if (delivery === "sent") {
+    // Until the next snapshot, `state.delivery` is still the word on the message before this one.
+    if (state.delivery === "unconfirmed" && state.receipt?.delivery === "delivered") state.delivery = null;
+    state.receipt = copy;
+  }
   return true;
 }
 
@@ -206,10 +250,15 @@ function saveMessageSelection(selection, next) {
 }
 
 export function renderEvents(state, resetScroll = false) {
-  const sentRows = (state.sentMessages ?? []).map(item => ({
-    id: item.id, role: "user", text: item.text, sent: true,
-  }));
-  const rows = [...(state.older ?? []), ...state.events, ...sentRows];
+  const sentRows = [...(state.sentMessages ?? []), ...(state.failedMessages ?? [])]
+    .sort((first, second) => first.order - second.order)
+    .map(item => ({
+      id: item.id, role: "user", text: item.text, sent: item.delivery === "sent", delivery: item.delivery,
+    }));
+  // The entry that brought the text of a message sent in this page takes over its mark.
+  const transcript = [...(state.older ?? []), ...state.events]
+    .map(item => state.matchedEventIds?.has(item.id) ? { ...item, delivery: "delivered" } : item);
+  const rows = [...transcript, ...sentRows];
   const sameView = displayedActivity?.state === state && displayedActivity.generation === state.generation;
   const previous = sameView ? displayedActivity.rows : [];
   const append = !resetScroll && previous.length > 0 && previous.length <= rows.length
