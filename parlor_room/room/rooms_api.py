@@ -8,6 +8,9 @@ the ID of the room and never its label.
 A refusal has the word `error`, and beside it `agent` for the agent that it is about, `limit` and `most` for a limit, or
 `line`, one sentence for the page. A deleted room is `404 unknown_room` here: for a second device that deletes it too it is
 gone. The routes of a room answer `410 room_deleted`.
+
+A deletion answers `204`. It answers `200` with `files_pending` true and a `line` when the room is deleted but its files are
+still in their place.
 """
 
 from contextlib import contextmanager
@@ -105,7 +108,10 @@ def delete(owner, request, audit):
         room_id, revision = named(owner, request, audit)
         owner.delete(room_id, revision, erase)
     # The room is deleted. Its files need no device, and they can take a while.
-    service.closed(room_id)
+    line = service.closed(room_id)
+    if line is not None:
+        audit["code"] = "files_pending"
+        return Response(200, {"files_pending": True, "line": line})
     if erase:
         audit["code"] = "messages_removed"
     return Response(204, {})

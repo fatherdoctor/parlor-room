@@ -27,12 +27,14 @@ moved only when the file itself names this room. A folder below `deleted` has a 
 """
 
 import errno
+import filecmp
 import hashlib
 import os
 import re
 import secrets
 import shutil
 import stat
+import sys
 import threading
 import time
 import unicodedata
@@ -140,9 +142,16 @@ class Files:
 
     @classmethod
     def move(cls, source, target):
-        """Move one regular file. On another disk the copy has its name only when it is whole."""
+        """Move one regular file. On another disk the copy has its name only when it is whole. A target that is there stays
+        as it is: only when it holds the same bytes, the copy of a move that a stop cut off, the source goes."""
         if not stat.S_ISREG(os.lstat(source).st_mode):
             raise ValueError(f"{source} is a link or not a regular file")
+        if os.path.lexists(target):
+            if not stat.S_ISREG(os.lstat(target).st_mode) or not filecmp.cmp(source, target, shallow=False):
+                raise ValueError(f"{target} is there already, and it is another file")
+            os.unlink(source)
+            cls.sync(source.parent)
+            return
         try:
             os.rename(source, target)
         except OSError as error:
@@ -158,24 +167,33 @@ class Files:
             cls.sync(target.parent)
             os.unlink(source)
         cls.sync(target.parent)
+        cls.sync(source.parent)
 
     @classmethod
     def aside(cls, database, folder):
-        """Move the images of a room and then its database into its folder below `deleted`."""
-        images = database.parent / "images" / database.name
+        """Move the images of a room and then its database into its folder below `deleted`; return how many entries of the
+        image folder stay. The room writes only regular files there. Anything else is not its own: it stays where it is,
+        and it does not keep the deletion from its end."""
+        images, strange = database.parent / "images" / database.name, 0
         if os.path.lexists(images):
-            if not stat.S_ISDIR(os.lstat(images).st_mode):
-                raise ValueError(f"{images} is a link or not a folder")
-            for path in (folder / "images", folder / "images" / database.name):
-                cls.private_folder(path)
-            for name in sorted(os.listdir(images)):
-                cls.move(images / name, folder / "images" / database.name / name)
-            os.rmdir(images)
+            if stat.S_ISDIR(os.lstat(images).st_mode):
+                for path in (folder / "images", folder / "images" / database.name):
+                    cls.private_folder(path)
+                for name in sorted(os.listdir(images)):
+                    if stat.S_ISREG(os.lstat(images / name).st_mode):
+                        cls.move(images / name, folder / "images" / database.name / name)
+                    else:
+                        strange += 1
+                if not strange:
+                    os.rmdir(images)
+            else:
+                strange = 1
         # A journal that a stop left behind belongs to the database, so it goes first.
         for end in ("-journal", "-wal", "-shm", ""):
             source = database.with_name(database.name + end)
             if os.path.lexists(source):
                 cls.move(source, folder / source.name)
+        return strange
 
 
 class Catalog:
@@ -188,6 +206,8 @@ class Catalog:
         self.folder = Path(settings.site.room_data)
         # One change at a time: a limit is counted over several rooms.
         self.lock = threading.RLock()
+        # One deletion puts its files away at a time. That can take long, so nothing else waits for this lock.
+        self.finishing = threading.Lock()
         self.rows = {}  # room ID -> Row. A change puts a new dict here, so a reader needs no lock
         self.trouble = None  # the line for the page while the catalog cannot be used
         self.database = store.Database(SimpleNamespace(id="", database=str(self.folder / CATALOG_NAME)))
@@ -260,12 +280,29 @@ class Catalog:
         """Read the catalog, take in the configured group rooms that it does not know, and finish the deletions. With
         nothing to read and nothing to take in, no file is made."""
         blocks = [room for room in self.settings.rooms if room.form == "group"]
+        new = set()
         if blocks or os.path.lexists(self.folder / CATALOG_NAME):
             with self.change() as connection:
                 known = {row["id"] for row in connection.execute("SELECT id FROM rooms")}
                 for room in blocks:
                     if room.id not in known:
+                        new.add(room.id)
                         self.insert(connection, room.id, room.label, plain_path(room.database), room.members)
+
+        for room in blocks:
+            if room.id not in new:
+                self.tell_ignored(room, self.rows[room.id])
+
+    @staticmethod
+    def tell_ignored(block, row):
+        """Say in the log what a block of the configuration does not do any more. The line holds no name."""
+        known = {agent_id for agent_id, _ in row.agents}
+        other = [what for what, differs in (
+            ("label", block.label != row.label),
+            ("members", any(member.member_id not in known for member in block.members))) if differs]
+        if row.state == "open" and other:
+            print(f"parlor-room: The page keeps the room {row.id}. The {' and the '.join(other)} of its block in the "
+                  "configuration are not used: change the room on the page.", file=sys.stderr, flush=True)
 
     def enter(self):
         """Give the rooms to the store. A deleted one stays there as closed. Two rooms with one file are a ValueError."""
@@ -275,12 +312,8 @@ class Catalog:
         for row in self.rows.values():
             if row.state == "deleted":
                 store.Database.enter(self.config(row), closed=True)
-                if row.files != "gone":
-                    try:
-                        self.finish(row.id)
-                    except Refusal:
-                        # The room stays closed, and the next start tries again.
-                        pass
+                # What cannot be done now stays for the next start. The room is closed either way.
+                self.finish(row.id)
 
     # The changes. Each one is made with the lock, and a refusal changes nothing.
 
@@ -391,7 +424,8 @@ class Catalog:
             return self.rows[room_id]
 
     def let_in(self, room_id, agent_id):
-        """Steps (1) and (2) of an add. Afterwards the agent is known to the room and out of it, or in it as before."""
+        """Steps (1) and (2) of an add. Afterwards the agent is known to the room and out of it, or in it as before. The
+        caller holds `changing()` from before this call until step (3) is done, because the limits are counted here."""
         from . import members
         row = self.open_row(room_id)
         room = store.Database.configured[room_id].room
@@ -430,27 +464,31 @@ class Catalog:
             store.Database.configured[room_id].close()
 
     def finish(self, room_id):
-        """The other steps of a deletion. One that cannot be done now is `503 files_pending`: the room is closed, and the
-        next start tries again."""
-        with self.lock:
+        """The other steps of a deletion. Return None, or a line for the page when the files could not be put away now: the
+        room is deleted all the same, and the next start tries again. No other change waits for this."""
+        with self.finishing:
             row, database = self.rows[room_id], store.Database.configured[room_id]
             if row.state != "deleted" or row.files == "gone":
-                return
+                return None
             try:
                 if not database.wait(CLOSE_SECONDS):
                     raise ValueError("The room is still in use")
                 self.put_away(row, database)
                 with self.change() as connection:
                     connection.execute("UPDATE rooms SET files = 'gone' WHERE id = ?", (room_id,))
-            except (*store.DATABASE_ERRORS, Refusal) as error:
+            except (*store.DATABASE_ERRORS, Refusal):
                 audit("room_files", "failed", room_id=room_id)
-                raise No(503, "files_pending", line="The room is closed, but its files could not be "
-                         f"{'erased' if row.erase else 'moved'}. The next start of the server tries again.") from error
+                return (f"The room is deleted, but its files could not be {'erased' if row.erase else 'moved'} yet. "
+                        "The next start of the server tries again.")
+            return None
 
     def put_away(self, row, database):
         path = self.path(row)
         folder = self.deleted_folder(row.id)
-        if os.path.lexists(path):
+        if os.path.lexists(folder / path.name) and os.path.lexists(path):
+            # A stop on the way to another disk: the copy is whole. A write into the source would make the two differ.
+            Files.move(path, folder / path.name)
+        elif os.path.lexists(path):
             # No check of the tables first: it would write off the images that moved before a stop.
             database.ready = True
             # This refuses the file of another room, and a file that does not say whose it is stays where it is.
@@ -459,7 +497,9 @@ class Catalog:
                 triggers.cancel(tx, {"all": True}, "removed")
             for step in (folder.parent, folder):
                 Files.private_folder(step)
-            Files.aside(path, folder)
+            strange = Files.aside(path, folder)
+            if strange:
+                audit("room_files", "kept", room_id=row.id, count=strange)
         if row.erase and os.path.lexists(folder):
             Files.private_folder(folder.parent)
             if not stat.S_ISDIR(os.lstat(folder).st_mode):
