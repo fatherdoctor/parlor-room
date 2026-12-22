@@ -5,9 +5,11 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from parlor_room.room import runner_proc as proc
+from parlor_room.room import runner, runner_proc as proc
 
 
 @unittest.skipUnless(sys.platform == "linux", "Linux process records")
@@ -51,6 +53,69 @@ class RunnerTest(unittest.TestCase):
         with self.assertRaises(OSError):
             proc.start(call, self.root, 5)
         self.assertFalse((self.root / "call.json").exists())
+
+    def test_a_launcher_that_cannot_be_created_leaves_no_request(self):
+        call = self.call("report")
+        with patch.object(proc.sys, "executable", str(self.root / "missing")), self.assertRaises(OSError):
+            proc.start(call, self.root, 5)
+        for name in ("call.json", "call.pid"):
+            self.assertFalse((self.root / name).exists(), name)
+        self.assertEqual(proc.wait(proc.start(call, self.root, 5), .02), proc.Ended(7, "exit"))
+
+    def recover(self):
+        """The start of a new runner after one that died with its call `started`."""
+        journal = self.root / "journal.jsonl"
+        journal.write_text(json.dumps({"id": "a1" * 16, "state": "started", "at": time.time(),
+                                       "triggers": ["b2" * 16]}) + "\n")
+        journal.chmod(0o600)
+        config = runner.Config.checked({
+            "member_file": str(self.root / "member.json"), "endpoint": str(self.root / "runner.sock"),
+            "caller_uid": max(1, os.geteuid()), "enable_file": str(self.root / "runner.enabled"),
+            "state_dir": str(self.root), "provider": "codex", "command": "/nonexistent/agent-cli"})
+        made = runner.Runner(config, cli=SimpleNamespace(load_member=lambda path: None))
+        made.spawn = lambda *work: None  # The declines need a room.
+        try:
+            made.recover()
+        finally:
+            made.close()
+
+    def test_recover_clears_a_left_request(self):
+        request = self.root / "call.json"
+        request.write_text("left")
+        self.recover()
+        self.assertFalse(request.exists())
+        running = proc.start(self.call("report"), self.root, 5)
+        self.assertEqual(proc.wait(running, .02), proc.Ended(7, "exit"))
+
+    def test_recover_keeps_the_request_of_a_launcher_that_has_only_begun(self):
+        request = self.root / "call.json"
+        request.write_text("pending")
+        # The arguments of a launcher, held at the point before it writes `call.pid`.
+        launcher = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)",
+                                     "-m", "parlor_room.room.runner_proc", str(request.resolve())])
+        self.addCleanup(launcher.wait)
+        self.addCleanup(launcher.kill)
+        self.recover()
+        self.assertIsNone(launcher.poll())
+        self.assertEqual(request.read_text(), "pending")
+        with self.assertRaises(FileExistsError):
+            proc.start(self.call("report"), self.root, 5)
+        for name in ("call.pid", "call.out"):
+            self.assertFalse((self.root / name).exists(), name)
+        launcher.kill()
+        launcher.wait()
+        self.recover()
+        self.assertFalse(request.exists())
+
+    def test_the_request_stays_while_the_recorded_launcher_lives(self):
+        running = proc.start(self.call("sleep"), self.root, 15)
+        request = self.root / "call.json"
+        request.write_text("pending")
+        self.assertTrue(proc.end_recorded(self.root))
+        self.assertEqual(request.read_text(), "pending")
+        self.assertEqual(proc.wait(running, .02).reason, "stopped")
+        self.assertFalse(proc.end_recorded(self.root))
+        self.assertFalse(request.exists())
 
     def test_report(self):
         running = proc.start(self.call("report"), self.root, 5)
@@ -98,6 +163,10 @@ class RunnerTest(unittest.TestCase):
         subprocess.run([sys.executable, "-c", script], check=True)
         self.until(lambda: (self.root / "call.exit").exists(), 2)
         self.assertEqual(json.loads((self.root / "call.exit").read_text())["reason"], "stopped")
+        record = json.loads((self.root / "call.pid").read_text())
+        program = proc._stat(record["child_pid"])
+        # The kernel may have given the number to another process; the start ticks tell them apart.
+        self.assertFalse(program and program[1] == record["child_ticks"], "the program still runs")
 
     def test_lost(self):
         running = proc.start(proc.Call((sys.executable, "-c", "import time; time.sleep(.2)"), None, {}, str(self.root)), self.root, 5)
