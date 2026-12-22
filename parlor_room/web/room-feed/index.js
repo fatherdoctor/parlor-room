@@ -12,6 +12,7 @@ import { DraftImage, clearDraftImage, hasDraftImage, openPicker, uploadDraftImag
 import { MemberMenu, changeMember } from "./member-menu.js";
 import { Face, memberName, peopleWords, providerWords, stateWords, useMembers } from "./members.js";
 import { MentionPicker } from "./mention-picker.js";
+import { loadPitchStyle, withRequest } from "./pitch.js";
 import { RenameDialog } from "./rename.js";
 import { RoomRow, followSummaries, roomKind } from "./row.js";
 
@@ -398,8 +399,9 @@ function Room({ entry }) {
   const [menu, setMenu] = useState(null);
   const [renaming, setRenaming] = useState(null);
   const root = useRef(null);
+  useLayoutEffect(loadPitchStyle, []);
 
-  const room = snapshot.room ?? {};
+  const room =snapshot.room ?? {};
   const direct = isDirect(entry, snapshot);
   const label = roomLabel(entry, snapshot);
   const members = useMembers(snapshot);
@@ -448,6 +450,12 @@ function Room({ entry }) {
         direct=${direct ? members[0] : null} onMember=${openMenu} onChoose=${member => {
           if (!direct) writeDraft(roomId, text => `@${member.handle} ${text}`);
           field()?.focus();
+        }} onAsk=${() => {
+          writeDraft(roomId, withRequest);
+          field()?.focus();
+        }} onName=${member => {
+          pressed.current = member.id;
+          setRenaming(member.id);
         }} />
       <${MessageBar} roomId=${roomId} snapshot=${snapshot} direct=${direct} field=${field} />
       ${dialog === "details" && html`<${RoomDialog} key="details" title=${label} onClose=${() => setDialog(null)}>
