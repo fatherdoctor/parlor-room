@@ -7,11 +7,22 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
-from parlor_room.codex_read_bridge import HealthCodexAdapter, CodexBridgeAdapter, SnapshotRequest, snapshot_bytes, wire_json
+from parlor_room import codex_read_bridge as bridge
+from parlor_room import windows_codex
+from parlor_room.codex_adapter import UnixWebSocket
+from parlor_room.codex_read_bridge import (WAKE_LINE, CodexBridgeAdapter, CodexWake, HealthCodexAdapter,
+                                           SnapshotRequest, snapshot_bytes, wire_json)
+from parlor_room.messages import validate_message
+from parlor_room.room import endpoint, wake_paste
 from parlor_room.sessions import Session
 from test_codex_adapter import ScriptedWebSocket, THREAD
+
+
+NOW = 1797724800.0
+WAKE_ID = "a1" * 16
+READS = {"initialize", "initialized", "thread/read", "thread/items/list", "thread/turns/list", "thread/queue/list"}
 
 
 class SnapshotSizeTests(unittest.TestCase):
@@ -209,3 +220,388 @@ class CodexBridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "different user"):
             CodexBridgeAdapter(self.path, os.geteuid() + 1).snapshot()
         self.server.adapter.snapshot.assert_not_called()
+
+    def test_a_bridge_without_wake_settings_answers_off_and_never_passes_a_wake_to_submit(self):
+        self.server.enable_file.write_text("enabled\n")
+        self.server.enable_file.chmod(0o600)
+        with patch.object(bridge, "audit"):
+            reply = self.client.exchange(wake_line(), 1024)
+        self.assertEqual(reply, {"id": WAKE_ID, "accepted": False, "reason": "off"})
+        self.assertEqual([name for name, _, _ in self.server.adapter.mock_calls], [])
+
+
+def wake_line(cause="auto", wake_id=WAKE_ID, **more):
+    return json.dumps({"type": "wake", "id": wake_id, "cause": cause, **more}).encode() + b"\n"
+
+
+class WakeAppServer(ScriptedWebSocket):
+    """The fake app-server of the adapter tests. It also notes what the stamp file held at each
+    `thread/queue/add`, and it can lose or refuse that one call."""
+
+    def __init__(self, stamp):
+        super().__init__("/unused")
+        self.stamp = stamp
+        self.fail = None
+        self.stamp_at_add = []
+
+    def send(self, message):
+        if message.get("method") == "thread/queue/add":
+            self.stamp_at_add.append(self.stamp.read_text() if self.stamp.exists() else None)
+            if self.fail == "lost":
+                self.writes.append(message)
+                raise OSError("connection lost")
+            if self.fail == "rejected":
+                self.writes.append(message)
+                self.responses.append({"id": message["id"], "error": {"code": -32000, "message": "refused"}})
+                return
+        super().send(message)
+
+
+@unittest.skipUnless(os.geteuid(), "requires an unprivileged socket peer")
+class CodexWakeTests(unittest.TestCase):
+    """The wake request of the bridge. The thread, the member and every path are invented; each file and the
+    socket lie in the test's own temporary folder, and the app-server is the fake of the adapter tests."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="parlor-room-codex-wake-test-")
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.path = str(self.root / "snapshot.sock")
+        self.send_switch = self.root / "send-enable"
+        self.wake_switch = self.root / "wake-enable"
+        self.stamp = self.root / "wake.stamp"
+        self.member = self.root / "member.json"
+        self.now = NOW
+        self.enterContext(patch.object(bridge, "CLOCK", lambda: self.now))
+        self.audit = self.enterContext(patch.object(bridge, "audit"))
+        self.provider = WakeAppServer(self.stamp)
+        self.enterContext(patch("parlor_room.codex_adapter.UnixWebSocket", return_value=self.provider))
+        self.server = socketserver.UnixStreamServer(self.path, SnapshotRequest)
+        self.addCleanup(self.server.server_close)
+        self.server.caller_uid = os.geteuid()
+        self.start_bridge()
+        thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(self.server.shutdown)
+        self.client = CodexBridgeAdapter(self.path, os.geteuid())
+
+    def start_bridge(self, wake=True, **more):
+        """What `main` builds from the bridge's file: the settings and the adapter. A second call is a restart."""
+        config = {"app_socket": "/unused", "thread": THREAD, **more}
+        if wake:
+            config.update(wake_enable_file=str(self.wake_switch), stamp_file=str(self.stamp))
+        send = config.get("send_enable_file")
+        settings = CodexWake.from_config(config, send)
+        adapter = bridge.bridge_adapter(config, send, settings)
+        self.addCleanup(adapter.close)
+        self.server.enable_file, self.server.wake, self.server.adapter = send, settings, adapter
+        return adapter
+
+    @staticmethod
+    def switch_on(path, mode=0o600):
+        path.write_text("enabled\n")
+        path.chmod(mode)
+
+    def pin(self, kind, mode=0o600):
+        self.member.write_text(json.dumps({"id": "planner-b", "kind": kind}))
+        self.member.chmod(mode)
+
+    def wake(self, cause="auto", **more):
+        return self.client.exchange(wake_line(cause, **more), 1024)
+
+    def refused(self, reason, **more):
+        return {"id": WAKE_ID, "accepted": False, "reason": reason, **more}
+
+    def methods(self):
+        return [message.get("method") for message in self.provider.writes]
+
+    def adds(self):
+        return [message for message in self.provider.writes if message.get("method") == "thread/queue/add"]
+
+    def stamp_lines(self):
+        return self.stamp.read_text().splitlines() if self.stamp.exists() else []
+
+    ACCEPTED = {"id": WAKE_ID, "accepted": True}
+
+    # The request and the answer
+
+    def test_the_fixed_line_is_the_room_constant_and_one_plain_line(self):
+        self.assertEqual(WAKE_LINE, wake_paste.WAKE_LINE)
+        self.assertLessEqual(len(WAKE_LINE), 60)
+        validate_message(WAKE_LINE, multiline=False)
+
+    def test_exact_request_is_accepted_with_its_id_and_any_other_shape_is_refused(self):
+        self.switch_on(self.wake_switch)
+        self.assertEqual(self.wake(), self.ACCEPTED)
+        self.assertEqual(self.audit.call_args_list, [call("gate_wake", "accepted")])
+        self.now += 10
+        other = "b2" * 16
+        # The room's own client reads the same answer.
+        self.assertEqual(endpoint.ask(self.path, os.geteuid(), "wake", other, cause="auto"),
+                         endpoint.Answer("accepted", written=True))
+        self.assertEqual(len(self.adds()), 2)
+        self.now += 400
+        self.audit.reset_mock()
+        bad = [{"type": "wake", "id": WAKE_ID}, {"type": "wake", "cause": "auto"},
+               {"type": "wake", "id": WAKE_ID, "cause": "auto", "text": "Invented text"},
+               {"type": "wake", "id": WAKE_ID, "cause": "auto", "thread": "other-thread"},
+               {"type": "wake", "id": WAKE_ID, "cause": "auto", "generation": "a" * 32},
+               {"type": "wake", "id": WAKE_ID.upper(), "cause": "auto"},
+               {"type": "wake", "id": WAKE_ID + "0", "cause": "auto"}, {"type": "wake", "id": 5, "cause": "auto"},
+               {"type": "wake", "id": WAKE_ID, "cause": "other"}, {"type": "wake", "id": WAKE_ID, "cause": None},
+               {"type": "wake", "id": WAKE_ID, "cause": ["auto"]}]
+        for request in bad:
+            with self.subTest(request=request):
+                reply = self.client.exchange(json.dumps(request).encode() + b"\n", 1024)
+                self.assertEqual(reply, {"id": None, "accepted": False})
+        self.assertEqual(self.audit.call_args_list, [call("gate_request", "invalid")] * len(bad))
+        self.assertEqual(len(self.adds()), 2)
+        self.assertEqual(len(self.stamp_lines()), 2)
+
+    def test_the_wake_calls_queue_add_once_with_the_fixed_line_and_makes_no_other_write(self):
+        self.switch_on(self.wake_switch)
+        self.assertEqual(self.wake(), self.ACCEPTED)
+        self.assertEqual(self.methods(), ["initialize", "initialized", "thread/read", "thread/queue/add"])
+        params = self.adds()[0]["params"]
+        self.assertEqual(set(params), {"threadId", "clientUserMessageId", "input"})
+        self.assertEqual(params["threadId"], THREAD)
+        self.assertEqual(params["input"], [{"type": "text", "text": WAKE_LINE, "text_elements": []}])
+        self.assertEqual(self.provider.writes[2]["params"], {"threadId": THREAD, "includeTurns": False})
+
+    def test_root_peer_cannot_wake(self):
+        self.switch_on(self.wake_switch)
+        with patch("parlor_room.codex_read_bridge.peer_uid", return_value=0), \
+                socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+            peer.settimeout(1)
+            peer.connect(self.path)
+            peer.sendall(wake_line())
+            with peer.makefile("rb") as stream:
+                self.assertEqual(stream.readline(513), b"")
+        self.assertEqual(self.provider.writes, [])
+        self.assertEqual(self.stamp_lines(), [])
+
+    # The two switches
+
+    def test_the_send_switch_does_not_turn_wakes_on(self):
+        self.switch_on(self.send_switch)
+        adapter = self.start_bridge(wake=False, send_enable_file=str(self.send_switch))
+        self.assertTrue(adapter.allow_send)
+        self.assertFalse(adapter.allow_wake)
+        self.assertEqual(self.wake(), self.refused("off"))
+        take = Mock()
+        self.assertEqual(adapter.wake(WAKE_LINE, take, Mock()), ("off", None))
+        take.assert_not_called()
+        # Wake settings, a send switch that is on, and a wake switch that is missing, too open or a link.
+        self.start_bridge(send_enable_file=str(self.send_switch))
+        self.assertEqual(self.wake(), self.refused("off"))
+        self.switch_on(self.wake_switch, 0o644)
+        self.assertEqual(self.wake(), self.refused("off"))
+        self.wake_switch.unlink()
+        self.wake_switch.symlink_to(self.send_switch)
+        self.assertEqual(self.wake(), self.refused("off"))
+        self.assertEqual(self.audit.call_args_list, [call("gate_wake", "off")] * 4)
+        self.assertEqual(self.provider.writes, [])
+        self.assertFalse(self.stamp.exists())
+
+    def test_the_wake_switch_does_not_turn_sends_or_queue_controls_on(self):
+        self.switch_on(self.wake_switch)
+        adapter = self.server.adapter
+        self.assertTrue(adapter.allow_wake)
+        self.assertFalse(adapter.allow_send)
+        self.assertFalse(adapter.allow_controls)
+        self.provider.queue = [{"id": "queued-1", "input": [{"type": "text", "text": "Invented queued text"}]}]
+        state = self.client.snapshot()
+        self.assertFalse(state["send"])
+        self.assertNotIn("controls", state)
+        generation = state["generation"]
+        with self.assertRaises(ValueError):
+            self.client.send("Invented text", generation)
+        with self.assertRaises(ValueError):
+            self.client.control("delete", "b" * 32, generation)
+        with self.assertRaises(RuntimeError):
+            adapter.send("Invented text", generation)
+        with self.assertRaises(ValueError):
+            adapter.control("run", "b" * 32, generation)
+        # The wake method takes the one line and no other text.
+        take = Mock()
+        with self.assertRaises(ValueError):
+            adapter.wake("Invented text", take, Mock())
+        take.assert_not_called()
+        self.assertLessEqual(set(self.methods()), READS)
+        self.assertFalse(self.stamp.exists())
+
+    # The thread state comes before the stamp
+
+    def test_not_loaded_before_queue_add_is_unavailable_and_does_not_consume_the_floor(self):
+        self.switch_on(self.wake_switch)
+        self.provider.status = "notLoaded"
+        self.assertEqual(self.wake(), self.refused("unavailable"))
+        self.provider.status, self.provider.return_thread = "active", "other-thread"
+        self.assertEqual(self.wake(), self.refused("unavailable"))
+        self.assertEqual(self.adds(), [])
+        self.assertEqual(self.stamp_lines(), [])
+        # The floor was not used: the next wake goes out at the same second.
+        self.provider.return_thread = THREAD
+        self.assertEqual(self.wake(), self.ACCEPTED)
+        self.assertEqual(len(self.adds()), 1)
+
+    def test_a_connection_that_fails_before_queue_add_is_unavailable_and_does_not_consume_the_floor(self):
+        self.switch_on(self.wake_switch)
+        with patch("parlor_room.codex_adapter.UnixWebSocket", side_effect=OSError("offline")):
+            self.assertEqual(self.wake(), self.refused("unavailable"))
+        self.assertEqual(self.provider.writes, [])
+        self.assertEqual(self.stamp_lines(), [])
+        self.assertEqual(self.wake(), self.ACCEPTED)
+
+    def test_an_idle_thread_is_busy_without_a_stamp_until_the_proof_and_is_never_started(self):
+        self.switch_on(self.wake_switch)
+        self.provider.status = "idle"
+        self.assertFalse(bridge.IDLE_THREAD_STARTS_TURN)
+        self.assertEqual(self.wake(), self.refused("busy"))
+        self.assertEqual(self.adds(), [])
+        self.assertEqual(self.stamp_lines(), [])
+        with patch.object(bridge, "IDLE_THREAD_STARTS_TURN", True):
+            self.assertEqual(self.wake(), self.ACCEPTED)
+        self.assertEqual(self.methods().count("thread/queue/add"), 1)
+        self.assertNotIn("thread/queue/start", self.methods())
+
+    # The outcome of the queue call
+
+    def test_a_runtime_error_during_queue_add_is_unconfirmed_and_keeps_the_floor(self):
+        self.switch_on(self.wake_switch)
+        self.provider.fail = "lost"
+        self.assertEqual(self.wake(), self.refused("unconfirmed"))
+        self.assertEqual(self.stamp_lines(), [f"{NOW!r} a"])
+        self.assertEqual(len(self.adds()), 1)
+        self.provider.fail = None
+        self.now += 5
+        self.assertEqual(self.wake(), self.refused("floor", retry_after=5.0))
+        self.assertEqual(len(self.adds()), 1)
+        self.assertEqual(self.audit.call_args_list, [call("gate_wake", "unconfirmed"), call("gate_wake", "floor")])
+
+    def test_a_line_that_the_app_server_refused_is_unavailable_and_gives_the_stamp_back(self):
+        self.switch_on(self.wake_switch)
+        self.provider.fail = "rejected"
+        self.assertEqual(self.wake(), self.refused("unavailable"))
+        self.assertEqual(self.provider.stamp_at_add, [f"{NOW!r} a\n"])
+        self.assertEqual(self.stamp_lines(), [])
+        self.provider.fail = None
+        self.assertEqual(self.wake(), self.ACCEPTED)
+
+    # The stamp
+
+    def test_the_stamp_is_written_before_queue_add_and_holds_after_a_restart(self):
+        self.switch_on(self.wake_switch)
+        self.assertEqual(self.wake(), self.ACCEPTED)
+        self.assertEqual(self.provider.stamp_at_add, [f"{NOW!r} a\n"])
+        self.assertEqual(os.stat(self.stamp).st_mode & 0o777, 0o600)
+        self.server.adapter.close()
+        self.start_bridge()
+        self.now += 5
+        self.assertEqual(self.wake(), self.refused("floor", retry_after=5.0))
+        self.assertEqual(len(self.adds()), 1)
+
+    def test_a_third_auto_wake_in_300_seconds_answers_floor_also_after_a_restart(self):
+        self.switch_on(self.wake_switch)
+        self.assertEqual(self.wake(), self.ACCEPTED)
+        self.now += 10
+        self.assertEqual(self.wake(), self.ACCEPTED)
+        self.now += 10
+        self.assertEqual(self.wake(), self.refused("floor", retry_after=280.0))
+        self.server.adapter.close()
+        self.start_bridge()
+        self.assertEqual(self.wake(), self.refused("floor", retry_after=280.0))
+        self.assertEqual(len(self.adds()), 2)
+        self.assertEqual(self.stamp_lines(), [f"{NOW!r} a", f"{NOW + 10!r} a"])
+        self.now = NOW + 300
+        self.assertEqual(self.wake(), self.ACCEPTED)
+
+    def test_an_operator_wake_10_seconds_after_another_is_taken(self):
+        self.switch_on(self.wake_switch)
+        self.pin("local")
+        self.start_bridge(member_file=str(self.member))
+        self.assertEqual(self.wake("operator"), self.ACCEPTED)
+        self.now += 5
+        self.assertEqual(self.wake("operator"), self.refused("floor", retry_after=5.0))
+        self.now += 5
+        self.assertEqual(self.wake("operator"), self.ACCEPTED)
+        self.now += 10
+        self.assertEqual(self.wake("operator"), self.ACCEPTED)
+        self.assertEqual([line[-1] for line in self.stamp_lines()], ["o", "o", "o"])
+        self.assertEqual(len(self.adds()), 3)
+
+    def test_operator_counts_as_auto_unless_the_owners_member_file_pins_a_local_room(self):
+        self.switch_on(self.wake_switch)
+        for name, prepare, member in (("no member file", lambda: None, None),
+                                      ("shared room", lambda: self.pin("shared"), str(self.member)),
+                                      ("open member file", lambda: self.pin("local", 0o644), str(self.member)),
+                                      ("missing member file", self.member.unlink, str(self.member))):
+            with self.subTest(name):
+                prepare()
+                self.stamp.unlink(missing_ok=True)
+                self.server.adapter.close()
+                self.start_bridge(**({} if member is None else {"member_file": member}))
+                self.now += 400
+                self.assertEqual(self.wake("operator"), self.ACCEPTED)
+                self.now += 10
+                self.assertEqual(self.wake("operator"), self.ACCEPTED)
+                self.now += 10
+                self.assertEqual(self.wake("operator"), self.refused("floor", retry_after=280.0))
+                self.assertEqual([line[-1] for line in self.stamp_lines()], ["a", "a"])
+
+    def test_a_stamp_that_cannot_be_trusted_or_is_not_there_to_use_refuses_without_a_write(self):
+        self.switch_on(self.wake_switch)
+        self.stamp.write_text("invented line\n")
+        self.stamp.chmod(0o600)
+        self.assertEqual(self.wake(), self.refused("unavailable"))
+        self.stamp.unlink()
+        with patch.object(bridge, "wake_stamp", None):
+            self.assertEqual(self.wake(), self.refused("unavailable"))
+        self.assertEqual(self.adds(), [])
+        self.assertFalse(self.stamp.exists())
+
+    def test_wake_settings_refuse_shared_files_relative_paths_bad_numbers_and_an_open_folder(self):
+        wake, stamp, send = str(self.wake_switch), str(self.stamp), str(self.send_switch)
+        self.assertIsNone(CodexWake.from_config({"send_enable_file": send}, send))
+        open_folder = self.root / "open"
+        open_folder.mkdir()
+        open_folder.chmod(0o755)
+        for name, build in (
+                ("relative switch", lambda: CodexWake("wake-enable", stamp)),
+                ("relative stamp", lambda: CodexWake(wake, "wake.stamp")),
+                ("one file twice", lambda: CodexWake(wake, wake)),
+                ("the send switch", lambda: CodexWake(wake, stamp, send_enable_file=wake)),
+                ("the send switch through the settings",
+                 lambda: CodexWake.from_config({"wake_enable_file": send, "stamp_file": stamp}, send)),
+                ("member file is the switch", lambda: CodexWake(wake, stamp, wake)),
+                ("zero", lambda: CodexWake(wake, stamp, operator_wakes_per_hour=0)),
+                ("too many", lambda: CodexWake(wake, stamp, operator_wakes_per_hour=337)),
+                ("true", lambda: CodexWake(wake, stamp, operator_wakes_per_hour=True)),
+                ("no number", lambda: CodexWake(wake, stamp, operator_wakes_per_hour=None)),
+                ("open folder", lambda: CodexWake(wake, str(open_folder / "wake.stamp"))),
+                ("no stamp", lambda: CodexWake.from_config({"wake_enable_file": wake})),
+                ("no switch", lambda: CodexWake.from_config({"stamp_file": stamp}))):
+            with self.subTest(name), self.assertRaises(ValueError):
+                build()
+
+    # Windows
+
+    def test_the_windows_link_still_refuses_every_write(self):
+        adapter = Mock()
+        for request in (wake_line(), wake_line("operator")):
+            self.assertIsNone(windows_codex.answer(adapter, request))
+        self.assertEqual(adapter.mock_calls, [])
+        self.assertNotIn("thread/queue/add", windows_codex.READ_METHODS)
+        self.assertFalse(hasattr(windows_codex.WindowsCodexAdapter, "wake"))
+        self.assertFalse(hasattr(windows_codex.PipeCodexAdapter, "wake"))
+        with self.assertRaises(TypeError):
+            windows_codex.WindowsCodexAdapter("/unused", THREAD, allow_wake=True)
+        with self.assertRaises(ValueError):
+            windows_codex.check_config({"app_socket": "/unused", "thread": THREAD, "read_pipe": r"\\.\pipe\sample",
+                                        "wake_enable_file": str(self.wake_switch)})
+        channel = object.__new__(windows_codex.ReadOnlyWebSocket)
+        with patch.object(UnixWebSocket, "send") as sent, self.assertRaises(PermissionError):
+            channel.send({"id": 1, "method": "thread/queue/add", "params": {
+                "threadId": THREAD, "input": [{"type": "text", "text": WAKE_LINE, "text_elements": []}]}})
+        sent.assert_not_called()
