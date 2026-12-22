@@ -6,7 +6,7 @@ dialog::backdrop { background: var(--backdrop); }
   padding: 1rem;
   border-radius: .75rem;
 }
-.text-size-dialog select {
+:is(.text-size-dialog, .settings-dialog) select {
   width: 100%;
   min-height: 2.75rem;
   margin-block: .75rem;
@@ -26,6 +26,7 @@ dialog::backdrop { background: var(--backdrop); }
 }
 .settings-section { padding-block: .75rem; border-block-start: 1px solid var(--line); }
 .settings-section:empty { display: none; }
+.settings-section h3 { margin: 0; font-size: 1rem; }
 .settings-close { text-align: end; }
 /* With no section to show, the menu does not offer an empty dialog. */
 body:not(:has(.settings-section:not(:empty))) #open-settings { display: none; }

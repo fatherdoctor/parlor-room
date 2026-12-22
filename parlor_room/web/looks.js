@@ -1,0 +1,156 @@
+// The looks of the page. A look is one folder, look-NAME/, with a style file and a list of what it offers; docs/looks.md
+// says how to make one. This file lists the folders, loads the chosen look and gives each member of a room a face
+// word. It holds no color, and the default is the only look it treats differently from the others.
+import { provide } from "./core/slots.js";
+import { createSlice, getState, useStore } from "./core/store.js";
+import { browserStorage } from "./lib/device-prefs.js";
+import { html } from "./vendor/preact-htm.js";
+
+export const DEFAULT_LOOK = "clubhouse";
+// Every look folder. A new look adds its name here.
+export const LOOKS = Object.freeze([DEFAULT_LOOK]);
+export const LOOK_KEY = "parlor-room-look";
+
+// `current` is what the shown look offers, or null while the page has Parlor's own style. `choices` is every look
+// that can be chosen, with its label.
+const slice = createSlice("ui.look", { wanted: DEFAULT_LOOK, current: null, choices: [] });
+const lookState = state => state["ui.look"];
+export const currentLook = state => lookState(state).current;
+
+const styles = new Map();
+
+const known = name => (LOOKS.includes(name) ? name : DEFAULT_LOOK);
+
+function savedLook() {
+  try {
+    return known(browserStorage()?.getItem(LOOK_KEY));
+  } catch {
+    // Blocked storage reads as no saved choice.
+    return DEFAULT_LOOK;
+  }
+}
+
+async function describe(name) {
+  const { default: look } = await import(`./look-${name}/look.js`);
+  if (!Array.isArray(look?.schemes) || !Array.isArray(look.faces)) throw new Error(`look-${name}/look.js is incomplete.`);
+  // The folder is the name: the style file is written for it.
+  return Object.freeze({ ...look, name });
+}
+
+// Adds the style file once. A failed one is taken out again, so that a later choice can try it anew.
+function loadStyle(name) {
+  if (!styles.has(name)) {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = `/look-${name}/look.css`;
+    styles.set(name, new Promise((resolve, reject) => {
+      link.onload = resolve;
+      link.onerror = () => {
+        styles.delete(name);
+        link.remove();
+        reject(new Error(`look-${name}/look.css did not load.`));
+      };
+    }));
+    document.head.append(link);
+  }
+  return styles.get(name);
+}
+
+// The attribute goes on only when the style file is there and draws the scheme in use, so no page is half styled.
+function applyLook() {
+  const root = document.documentElement;
+  const look = currentLook(getState());
+  if (look?.schemes.includes(root.dataset.scheme)) root.dataset.look = look.name;
+  else delete root.dataset.look;
+  // The browser's bar has the color of the page's header.
+  const bar = getComputedStyle(root).getPropertyValue("--panel").trim();
+  if (bar) document.querySelector('meta[name="theme-color"]')?.setAttribute("content", bar);
+}
+
+// Shows a look. One that does not load gives way to the default, and a default that does not load leaves the page in
+// Parlor's own style.
+async function showLook(name) {
+  slice.update(state => ({ ...state, wanted: name }));
+  let look = null;
+  try {
+    [look] = await Promise.all([describe(name), loadStyle(name)]);
+  } catch (error) {
+    console.warn(error);
+  }
+  if (lookState(getState()).wanted !== name) return undefined; // A later choice is on its way.
+  if (!look && name !== DEFAULT_LOOK) return showLook(DEFAULT_LOOK);
+  slice.update(state => ({ ...state, current: look }));
+  return applyLook();
+}
+
+export function chooseLook(name) {
+  if (!LOOKS.includes(name)) return undefined;
+  try {
+    browserStorage()?.setItem(LOOK_KEY, name);
+  } catch {
+    // A refused save keeps the look for this page.
+  }
+  return showLook(name);
+}
+
+// A number that depends only on the text (FNV-1a), so one member has the same face on every device.
+function number(text) {
+  let hash = 0x811c9dc5;
+  for (const char of text) hash = Math.imul(hash ^ char.codePointAt(0), 0x01000193);
+  return hash >>> 0;
+}
+
+// The face word of each member, by id. `members` is the roster in its order: { id, role, face }. A member keeps a face
+// word that the look has. The others get one from their id; two members share a face only when none is left. An
+// earlier member never changes its face because a later one joined.
+export function faceWords(members, look) {
+  const faces = look?.faces ?? [];
+  const words = new Map();
+  const taken = new Set();
+  const own = member => member.role !== "operator" && faces.includes(member.face) && !taken.has(member.face);
+  for (const member of members) {
+    if (!own(member)) continue;
+    words.set(member.id, member.face);
+    taken.add(member.face);
+  }
+  for (const member of members) {
+    if (words.has(member.id)) continue;
+    if (member.role === "operator") {
+      words.set(member.id, look?.person ?? "blank");
+      continue;
+    }
+    const start = faces.length ? number(String(member.id)) % faces.length : 0;
+    const order = [...faces.slice(start), ...faces.slice(0, start)];
+    const word = order.find(face => !taken.has(face)) ?? order[0] ?? "blank";
+    words.set(member.id, word);
+    taken.add(word);
+  }
+  return words;
+}
+
+// The section of the Settings dialog. With one look there is nothing to choose, so it draws nothing.
+export function LookSetting() {
+  const { wanted, choices } = useStore(lookState);
+  if (choices.length < 2) return null;
+  return html`
+    <h3 id="look-title">Look</h3>
+    <p class="dialog-note">This device only.</p>
+    <select id="look" aria-labelledby="look-title" value=${wanted} onChange=${event => chooseLook(event.target.value)}>
+      ${choices.map(({ name, label }) => html`<option value=${name}>${label}</option>`)}
+    </select>
+  `;
+}
+
+async function readChoices() {
+  const found = await Promise.allSettled(LOOKS.map(describe));
+  const choices = found.flatMap(({ value }) => (value ? [{ name: value.name, label: value.label || value.name }] : []));
+  slice.update(state => ({ ...state, choices }));
+}
+
+// Called once, when the page starts. The scheme can change later, by a choice or by the device.
+export function startLooks() {
+  provide("settings", { id: "look", order: 10, component: LookSetting });
+  new MutationObserver(applyLook).observe(document.documentElement, { attributeFilter: ["data-scheme"] });
+  if (LOOKS.length > 1) void readChoices();
+  return showLook(savedLook());
+}

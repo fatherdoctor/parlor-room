@@ -20,6 +20,8 @@ const snapshot = {
 
 function serveApp(route, file) {
   if (file === "/api/sessions") return route.fulfill({ json: { sessions: [session] } });
+  // With no look to load, the page keeps the tokens of shell/app.css, which are what this test compares.
+  if (file.startsWith("/look-")) return route.fulfill({ status: 404 });
   return servePage(route, file);
 }
 
