@@ -63,7 +63,7 @@ States are attributes:
 
 `span.face` is an empty box with the member's face word in `data-face`. The look draws it, for example as a background image. `faceWords` in `web/looks.js` gives each member a word: from its ID, the same on every device, and never the same one twice in a room while faces are left. A look also draws `blank`, for a member with no word. The name beside the face always says who it is.
 
-"Everyone" in the mention picker is no member. A look can give it a sign of three heads: put `group: "group"` in `look.js`, beside `person`, and draw `.face[data-face="group"]` in the folder, in the same style as the other faces. `group` is not in `faces`, so no agent gets it. A look without the word shows the `blank` face there.
+"Everyone" in the mention picker is no member. A look can give it a sign of three heads with the word `group`: draw `.face[data-face="group"]` in `look.css`, outside `@media`, in the same style as the other faces. The rule is all it needs: `looks.js` finds it when the style file loads, and `look.js` does not name the word. Keep `group` out of `faces`, so that no agent gets it. A look without the rule shows the `blank` face there. The face has no member color, so the sign must stand out from the ground that the look gives a face without one.
 
 ## Colors of members
 

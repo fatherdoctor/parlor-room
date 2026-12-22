@@ -211,9 +211,12 @@ test("a row says busy and muted with a word and an attribute, and shows the face
     assert.equal(await rows.nth(1).getAttribute("data-color"), "teal");
     const faces = page.locator(".room-side .member[data-color] .face");
     assert.equal(await row.locator(".face").getAttribute("data-face"), await faces.nth(1).getAttribute("data-face"));
-    // Everyone has no member, so its face is the look's group sign, or the blank face when the look has none.
-    const { default: clubhouse } = await import(pathToFileURL(path.join(web, "look-clubhouse/look.js")).href);
-    assert.equal(await rows.nth(0).locator(".face").getAttribute("data-face"), clubhouse.group === "group" ? "group" : "blank");
+    // Everyone has no member, so its face is the group sign of the look.
+    assert.equal(await rows.nth(0).locator(".name").textContent(), "Everyone", "the sign adds no spoken word");
+    assert.equal(await rows.nth(0).locator(".face").getAttribute("aria-hidden"), "true");
+    assert.equal(await rows.nth(0).locator(".face").getAttribute("data-face"), "group");
+    assert.match(await rows.nth(0).locator(".face").evaluate(node => getComputedStyle(node).backgroundImage),
+      /^linear-gradient/, "the look draws the sign");
     assert.equal(await rows.nth(0).locator(".face").getAttribute("data-color"), null);
     assert.equal(await rows.nth(0).locator(".face").getAttribute("data-busy"), null);
   }, { snapshot: { ...fixture, mute: { members: ["planner-b"] }, members: [claude, { ...planner, muted: false, running: true }] } });

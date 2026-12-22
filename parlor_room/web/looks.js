@@ -37,14 +37,14 @@ async function describe(name) {
   return Object.freeze({ ...look, name });
 }
 
-// Adds the style file once. A failed one is taken out again, so that a later choice can try it anew.
+// Adds the style file once and gives its link. A failed one is taken out again, so that a later choice can try it anew.
 function loadStyle(name) {
   if (!styles.has(name)) {
     const link = document.createElement("link");
     link.rel = "stylesheet";
     link.href = `/look-${name}/look.css`;
     styles.set(name, new Promise((resolve, reject) => {
-      link.onload = resolve;
+      link.onload = () => resolve(link);
       link.onerror = () => {
         styles.delete(name);
         link.remove();
@@ -54,6 +54,12 @@ function loadStyle(name) {
     document.head.append(link);
   }
   return styles.get(name);
+}
+
+// The word `group` when the style file has a rule for that face. The drawing itself is the offer, so the two always agree.
+function groupWord(link) {
+  const drawn = [...(link.sheet?.cssRules ?? [])].some(rule => rule.selectorText?.includes('[data-face="group"]'));
+  return drawn ? "group" : undefined;
 }
 
 // The attribute goes on only when the style file is there and draws the scheme in use, so no page is half styled.
@@ -73,7 +79,8 @@ async function showLook(name) {
   slice.update(state => ({ ...state, wanted: name }));
   let look = null;
   try {
-    [look] = await Promise.all([describe(name), loadStyle(name)]);
+    const [offer, link] = await Promise.all([describe(name), loadStyle(name)]);
+    look = Object.freeze({ ...offer, group: groupWord(link) });
   } catch (error) {
     console.warn(error);
   }
@@ -129,8 +136,8 @@ export function faceWords(members, look) {
 const STRONG = ["teal", "amber", "blue", "rose", "green", "violet"];
 const QUIET = ["brown", "slate"];
 
-// The face word of "Everyone", which is no member. A look gives it the word `group` in its `group` field, beside `person`
-// and `blank`. A look without that word, or none, gets the blank face.
+// The face word of "Everyone", which is no member: `group` when the style file of the look draws it (see groupWord). A look
+// without that word, or none, gets the blank face.
 export function groupFace(look) {
   return look?.group === "group" ? "group" : "blank";
 }
