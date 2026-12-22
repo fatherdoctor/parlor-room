@@ -39,7 +39,7 @@ if (process.env.BASELINE_APP) {
   // The vendored module as a script: its exports become globals of the context, as the imports are in the page.
   vm.runInContext(`(() => {${fs.readFileSync(path.join(web, 'vendor/preact-htm.js'), 'utf8').replace(/export\s*\{([^}]*)\};?\s*$/,
     (_, names) => `Object.assign(globalThis, {${names.replace(/(\w+) as (\w+)/g, '$2: $1')}});`)}})();`, context);
-  for (const name of ['transcript-view.js', 'receipt.js', 'row.js', 'rows.js']) vm.runInContext(script(`messages/${name}`), context);
+  for (const name of ['transcript-view.js', 'receipt.js', 'bubble.js', 'row.js', 'rows.js']) vm.runInContext(script(`messages/${name}`), context);
 }
 function descendants(node, tag) {
   return node.children.filter(child => typeof child !== 'string').flatMap(child =>

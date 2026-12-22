@@ -3,6 +3,7 @@
 // face of that room here. The server keeps both (settings_api.py), and the dialog is the one of the rooms.
 import { request } from "../core/api.js";
 import { upcalls } from "../core/legacy-dom.js";
+import { can } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { colorWords, currentLook, faceWords } from "../looks.js";
 import { RenameDialog, loadRenameStyle } from "../room-feed/rename.js";
@@ -86,6 +87,9 @@ function NameDialog() {
 
 let host = null;
 
+// A name in the list is the same for everybody, so it is for an owner. The server checks it too.
+export const canName = state => can("administer", state);
+
 // Opens "Name and icon" for a row of the list. A room of several agents has none.
 export function openNames(id) {
   loadRenameStyle();
@@ -101,7 +105,7 @@ export function openNames(id) {
 export function NameEntry() {
   const { sessions = [], activeId } = getState();
   const entry = sessions.find(({ id }) => id === activeId);
-  if (!entry || (isRoom(entry) && !isDirect(entry))) return null;
+  if (!entry || !canName() || (isRoom(entry) && !isDirect(entry))) return null;
   return html`<button type="button" role="menuitem" aria-haspopup="dialog" onClick=${() => {
     // The entry goes with the menu, so the dialog gives the focus back to the menu's own button.
     document.getElementById("open-menu").focus();

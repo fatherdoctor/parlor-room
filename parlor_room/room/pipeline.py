@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from importlib import import_module
 from types import SimpleNamespace
 
+from ..site_config import OPERATOR_ID
+
 
 # Complete at A1 and frozen after it (architecture, section 4.1).
 BUILT = True
@@ -30,6 +32,8 @@ GATE_MODULES = ("store", "rate", "members", "mentions", "fanout", "triggers", "p
 # section 7). The wake rules of one member are those of `wake_ledger.charge`.
 HUMAN_POST_LIMIT, HUMAN_POST_WINDOW = 5, 60
 ROOM_WAKE_LIMIT, ROOM_WAKE_WINDOW = 6, 600
+# Notes of one member, and how long the same words to the same member are one note.
+NOTE_LIMIT, NOTE_WINDOW = 30, 3600
 
 
 class Refusal(Exception):
@@ -69,6 +73,7 @@ class Message:
     for_seq: int | None = None
     ref_kind: str | None = None
     ref_id: str | None = None
+    to: str | None = None  # of a note: the ID of the one member that it is for
 
 
 @dataclass(frozen=True)
@@ -104,7 +109,7 @@ class Delivery:
 class PostContext:
     """One post on its way through a pipeline. `device_owner` is set for an operator post, `trigger_id` for a
     member post. `body` is the text of a reply or of an acknowledgement; for a decline it is "" and `reason`
-    holds the word."""
+    holds the word. `to` is the handle that a note names."""
 
     room_id: str
     sender: Principal
@@ -118,6 +123,7 @@ class PostContext:
     ref_kind: str | None = None
     ref_id: str | None = None
     reason: str | None = None
+    to: str | None = None
 
 
 @dataclass(frozen=True)
@@ -186,6 +192,19 @@ def operator_post(gates, ctx):
     return stored
 
 
+def need_healthy(tx, *modules):
+    """A check that cannot run refuses. An error while asking counts as "cannot run"."""
+    for module in modules:
+        try:
+            healthy = module.healthy(tx)
+        except Refusal:
+            raise
+        except Exception:
+            healthy = False
+        if healthy is not True:
+            raise Refusal(503, "policy_unavailable")
+
+
 def member_post(gates, ctx):
     """Socket verb `post`: store one agent reply to one trigger; return its `Stored`. One transaction.
 
@@ -201,16 +220,8 @@ def member_post(gates, ctx):
         duplicate = gates.store.find_duplicate(tx, member_id, ctx.client_msg_id, ctx.body)
         if duplicate is not None:
             return duplicate
-        # 2. A check that cannot run refuses. An error while asking counts as "cannot run".
-        for module in (gates.policy, gates.mutes, gates.triggers, gates.rate):
-            try:
-                healthy = module.healthy(tx)
-            except Refusal:
-                raise
-            except Exception:
-                healthy = False
-            if healthy is not True:
-                raise Refusal(503, "policy_unavailable")
+        # 2.
+        need_healthy(tx, gates.policy, gates.mutes, gates.triggers, gates.rate)
         # 3.
         if gates.members.active(tx, member_id) is not True:
             raise Refusal(403, "member_not_active")
@@ -260,6 +271,53 @@ def member_working(gates, ctx):
                                                 kind="working", for_seq=for_seq, ref_kind=ctx.ref_kind,
                                                 ref_id=ctx.ref_id))
         gates.fanout.stage(tx, stored, ctx.sender)
+    return stored
+
+
+def member_note(gates, ctx):
+    """Socket verb `note`: store one line of a member that asks nobody; return its `Stored`. One transaction.
+
+    It never calls `fanout.stage`, `signal_wake` or anything of `triggers`: a note is no delivery, opens and ends no
+    ask, and wakes nobody. That is the whole promise of a note.
+    """
+    if ctx.sender.role != "agent":
+        raise Refusal(403, "member_auth_refused")
+    member_id = ctx.sender.member_id
+    with gates.store.transaction(ctx.room_id) as tx:
+        if getattr(tx.room, "notes", True) is not True:
+            raise Refusal(403, "notes_off")
+        duplicate = gates.store.find_duplicate(tx, member_id, ctx.client_msg_id, ctx.body)
+        if duplicate is not None:
+            return duplicate
+        need_healthy(tx, gates.policy, gates.mutes, gates.rate)
+        if gates.members.active(tx, member_id) is not True:
+            raise Refusal(403, "member_not_active")
+        gates.policy.gate_pause(tx, ctx)
+        if gates.mutes.blocks_post(tx, ctx):
+            raise Refusal(403, "muted")
+        gates.policy.gate_window(tx, ctx)
+        to = None
+        if ctx.to == OPERATOR_ID:
+            # The person has no seat that could be woken. The page shows the note as one to the person.
+            to = OPERATOR_ID
+        elif ctx.to is not None:
+            # A present handle comes before a former one, as in a mention.
+            roster = gates.members.roster(tx)
+            to = next((member.member_id for member in roster if member.handle == ctx.to), None)
+            to = to or next((member.member_id for member in roster if ctx.to in member.former), None)
+            if to is None or to == member_id:
+                raise Refusal(404, "unknown_member")
+        # The same words again are a yes: a hook in a loop fills nothing and pays nothing.
+        same = gates.store.Notes.repeat(tx, member_id, to, ctx.body, NOTE_WINDOW)
+        if same is not None:
+            return same
+        bucket = f"member_note:{member_id}"
+        if gates.rate.charge(tx, bucket, ctx.client_msg_id, NOTE_LIMIT, NOTE_WINDOW) is not True:
+            raise Refusal(429, "rate_limited", gates.rate.retry_after(tx, bucket, NOTE_LIMIT, NOTE_WINDOW))
+        stored = gates.store.append(tx, Message(member_id, ctx.sender.role, ctx.client_msg_id, ctx.body,
+                                                kind="note", to=to))
+        gates.store.Notes.trim(tx)
+        gates.store.Notes.count(tx, notes=1)
     return stored
 
 

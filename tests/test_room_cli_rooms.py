@@ -28,13 +28,15 @@ class SharedFileTests(MemberCase):
         self.command("read", "--room", "r-1a2b3c4d")
         self.assertEqual(self.request()["room"], "r-1a2b3c4d", "the option comes before the file")
 
-    def test_every_other_verb_needs_a_room_before_anything_is_sent(self):
-        for argv in (("ack", 3), ("post", TRIGGER), ("working", TRIGGER), ("decline", TRIGGER), ("image", 3)):
+    def test_every_other_verb_says_the_rooms_when_there_are_several(self):
+        self.server.answer = {"ok": False, "code": 409, "error": "room_needed", "retry_after": None, "rooms": [
+            {"id": "r-1a2b3c4d", "label": "Garden"}, {"id": "front desk", "label": "Front\ndesk"}]}
+        for argv in (("ack", 3), ("post", TRIGGER), ("working", TRIGGER), ("decline", TRIGGER), ("image", 3), ("note",)):
             with self.subTest(verb=argv[0]):
-                status, out, error = self.command(*argv, file=self.shared, stdin="Hello.")
-                self.assertNotEqual(status, 0)
-                self.assertIn("Name the room: --room ID", error)
-                self.assertTrue(self.server.seen.empty())
+                self.assertEqual(self.command(*argv, file=self.shared, stdin="Hello."), (
+                    2, "", "parlor-room: You are in 2 rooms. Name one: --room r-1a2b3c4d for \"Garden\","
+                           " --room 'front desk' for \"Front desk\"\n"))
+                self.assertNotIn("room", self.request())
         self.server.answer = {"seq": 9, "msg_id": "aa" * 16}
         self.assertEqual(self.command("post", TRIGGER, "--room", "r-1a2b3c4d", file=self.shared, stdin="Hello.")[0], 0)
         self.assertEqual(self.request()["room"], "r-1a2b3c4d")

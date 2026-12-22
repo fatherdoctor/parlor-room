@@ -32,7 +32,9 @@
 
   // The colors that the person chose (settings/colors.js). The server has the choice; this is the copy of this browser.
   try {
-    const shades = JSON.parse(saved("parlor-room-colors"))?.[root.dataset.scheme] ?? {};
+    const copy = JSON.parse(saved("parlor-room-colors"));
+    if (/^[a-z]+$/.test(copy?.choice)) root.dataset.colors = copy.choice;
+    const shades = copy?.[root.dataset.scheme] ?? {};
     for (const [name, color] of Object.entries(shades)) {
       if (/^[a-z-]+$/.test(name) && /^#[0-9a-f]{6}$/.test(color)) root.style.setProperty(`--${name}`, color);
     }

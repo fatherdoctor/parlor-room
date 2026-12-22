@@ -1,4 +1,4 @@
-// The working line: its words for each kind of step, and its button in a browser. The browser part needs Playwright and
+// The working line: its words for each kind of step, which the pointer shows, and its steps in a browser. The browser part needs Playwright and
 // Chromium (CHROMIUM_PATH for a system browser) and is skipped without them. All events are invented.
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
@@ -100,64 +100,58 @@ for (const [view, options] of views) {
         events, pending: [], ...more,
       });
       const row = page.locator("#session-status");
-      const button = page.locator("#working-activity");
       const groups = page.locator("details.activity");
-      const expanded = value => page.waitForFunction(value =>
-        document.getElementById("working-activity").getAttribute("aria-expanded") === value, String(value));
+      const live = page.locator(".activity[data-live] > summary");
       const isOpen = index => groups.nth(index).evaluate(node => node.open);
+      const hint = () => live.locator(".activity-now").getAttribute("title");
+      const isSeen = node => node.evaluate(element => !element.closest(".visually-hidden"));
 
       const talk = Array.from({ length: 20 }, (_, index) => says("assistant", `An older reply ${index}`));
       const events = [...talk, says("user", "Go")];
       await emit(events);
       await row.waitFor();
-      assert.equal(await button.isVisible(), false, "no step, nothing to press");
-      const plainHeight = (await row.boundingBox()).height;
+      assert.equal(await live.count(), 0, "no step, nothing to press");
+      assert.equal(await isSeen(row), true);
 
       events.push(step("Bash", "ls"), result());
       await emit(events);
-      await button.waitFor();
+      await live.waitFor();
       assert.equal(await isOpen(0), false);
       assert.equal(await page.locator("#session-status-text").textContent(), "Working");
-      if (options.isMobile) assert.ok((await button.boundingBox()).height >= 44, "a finger has 44 px");
-      else assert.ok(Math.abs((await row.boundingBox()).height - plainHeight) < 1, "the row is as high as before");
+      assert.equal(await isSeen(row), false, "one working line, and a screen reader still hears the state");
+      assert.equal(await hint(), "Runs a command");
 
-      await button.click();
-      await expanded(true);
+      await live.click();
       assert.equal(await isOpen(0), true);
       const [group, history] = [await groups.first().boundingBox(), await page.locator("#history").boundingBox()];
       assert.ok(group.y >= history.y - 1 && group.y < history.y + history.height, "the group is in view");
 
-      const before = await page.locator("#working-words").textContent();
       events.push(read("notes.txt"));
       await emit(events);
-      await page.waitForFunction(text => document.getElementById("working-words").textContent !== text, before);
+      await page.waitForFunction(() => document.querySelector(".activity[data-live] .activity-now")?.title === "Reads a file");
       assert.equal(await isOpen(0), true, "a new step leaves the group open");
-      await expanded(true);
-      await button.click();
-      await expanded(false);
+      await live.click();
       assert.equal(await isOpen(0), false);
 
       await groups.first().locator("summary").click();
-      await expanded(true);
       events.push(says("assistant", "Next part"), step("Bash", "pwd"));
       await emit(events);
       await groups.nth(1).waitFor();
-      await expanded(false);
       assert.deepEqual([await isOpen(0), await isOpen(1)], [true, false], "a new group does not open by itself");
+      assert.equal(await page.locator(".activity[data-live]").count(), 1, "only the newest one works");
 
-      // The longest words with a long time.
+      // Many steps with a long time.
       events.push(...Array.from({ length: 12 }, () => step("Bash", "ls")), sent());
       await emit(events);
-      await groups.nth(2).waitFor();
-      const [line, words, time] = await Promise.all([row, page.locator("#working-words"), page.locator("#working-time")]
+      await page.waitForFunction(() => document.querySelector(".activity[data-live] .activity-now")?.title === "Writes to another session");
+      const [line, words, time] = await Promise.all([live, live.locator(".activity-now"), live.locator(".activity-clock")]
         .map(node => node.boundingBox()));
       assert.ok(Math.abs(words.y + words.height / 2 - time.y - time.height / 2) < 3, "one line");
-      assert.ok(time.x + time.width <= line.x + line.width, "the time is whole");
-      assert.equal(await page.locator("#working-words").evaluate(node => node.scrollWidth > node.clientWidth),
-        Boolean(options.isMobile), "only a narrow row cuts the words");
+      assert.ok(time.width > 15 && time.x + time.width <= line.x + line.width, "the time is whole");
 
       await emit(events, { pending: [{ id: "one", summary: "Run it?" }] });
-      await button.waitFor({ state: "hidden" });
+      await page.waitForFunction(() => !document.querySelector(".activity[data-live]"));
+      assert.equal(await isSeen(row), true);
       assert.ok((await page.locator("#session-status-text").boundingBox()).width > 40, "another state has its own words");
     } finally {
       await browser.close();

@@ -23,6 +23,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from ..messages import MAX_MESSAGE
+from ..site_config import OPERATOR_ID
 from . import MODULES
 from .pipeline import Refusal, Stored
 
@@ -41,6 +42,14 @@ PRUNED_MODULES = ("images", "fanout", "triggers", "wake")
 
 # The number of messages in one stream snapshot.
 SNAPSHOT_MESSAGES = 80
+
+# A note is a line of an agent that asks nobody (design notes-between-members.md). It takes no place of a message: a
+# page holds its number of messages and at most so many notes between them. The oldest notes over the limit go.
+PAGE_NOTES, KEEP_NOTES = 60, 200
+# How long the hourly numbers of `Notes.count` stay.
+COUNT_HOURS = 24
+# They wait in memory for the next note, or for so many seconds, so that a read writes nothing for them.
+COUNT_SECONDS = 60
 
 DATABASE_ERRORS = (OSError, ValueError, sqlite3.Error)
 
@@ -131,6 +140,8 @@ class Database:
         self.closed = False
         self.users = 0  # the transactions that are open
         self.idle = threading.Condition()
+        self.counts = {}  # the numbers of `Notes.count` that wait
+        self.counted_at = None  # when they were written last
 
     @classmethod
     def enter(cls, room, closed=False):
@@ -269,7 +280,8 @@ class Check:
     def message(cls, message):
         return (cls.body(message.body)
                 and cls.matches(cls.ID, message.client_msg_id)
-                and message.kind in ("message", "working", "notice")
+                and message.kind in ("message", "working", "notice", "note")
+                and (message.to is None or message.kind == "note")
                 and message.standing in (None, "local", "shared")
                 and message.outcome in (None, "uncertain")
                 and (message.outcome_key is None or cls.matches(cls.ACTION_KEY, message.outcome_key))
@@ -301,6 +313,122 @@ class Row:
         if columns["outcome"] is not None:
             event["outcome"] = {"state": columns["outcome"], "key": columns["outcome_key"]}
         return event
+
+    @classmethod
+    def events(cls, tx, rows):
+        """`event` of each row, with `to_person` on a line of an agent that goes to the person: a reply to an ask of the
+        person, and a note to `operator`. It is for the page to draw, and nothing that asks or wakes reads it."""
+        used = [row["trigger_id"] for row in rows if row["trigger_id"] is not None]
+        others = import_module(f"{__package__}.triggers").Rows.asked_by_agents(tx, used) if used else frozenset()
+        events = []
+        for row in rows:
+            event = cls.event(row)
+            if row["sender_role"] == "agent" and (row["mentions"] == [OPERATOR_ID] if row["kind"] == "note" else
+                    row["kind"] == "message" and row["trigger_id"] is not None and row["trigger_id"] not in others):
+                event["to_person"] = True
+            events.append(event)
+        return events
+
+
+class Notes:
+    """The notes among the messages. A class, because every function of this file is part of its interface."""
+
+    @staticmethod
+    def on(tx):
+        return getattr(tx.room, "notes", True) is True
+
+    @staticmethod
+    def repeat(tx, sender_id, to, body, window_s):
+        """The `Stored` of a note with the same words from the same member to the same one in this time, or None."""
+        row = tx.execute("SELECT seq, msg_id FROM messages WHERE kind = 'note' AND sender_id = ? AND mentions = ?"
+                         " AND body = ? AND created_at > ? ORDER BY seq DESC LIMIT 1",
+                         (sender_id, json.dumps([] if to is None else [to]), body, tx.now - window_s)).fetchone()
+        return None if row is None else Stored(row["seq"], row["msg_id"])
+
+    @classmethod
+    def after(cls, tx, seq, limit, below=None, but=None):
+        """The newest `limit` notes after `seq`, oldest first, in the form of `get`; none while notes are off. `below`
+        is the first `seq` that is too new, and `but` a sender whose notes stay out."""
+        if not cls.on(tx):
+            return []
+        rows = tx.execute("SELECT * FROM messages WHERE kind = 'note' AND seq > :seq AND (:below IS NULL OR seq < :below)"
+                          " AND (:but IS NULL OR sender_id <> :but) ORDER BY seq DESC LIMIT :limit",
+                          {"seq": seq, "below": below, "but": but, "limit": limit}).fetchall()
+        return [Row.columns(row) for row in reversed(rows)]
+
+    @staticmethod
+    def older(tx, seq):
+        """Whether a message that is no note lies before `seq`: what "Earlier messages" can still bring."""
+        return tx.execute("SELECT 1 FROM messages WHERE kind <> 'note' AND seq < ? LIMIT 1", (seq,)).fetchone() is not None
+
+    @staticmethod
+    def page(tx, before_seq, limit):
+        """The newest `limit` messages below `before_seq` (None: of all) with the notes between them, oldest first."""
+        rows = tx.execute("SELECT * FROM messages WHERE kind <> 'note' AND (:before IS NULL OR seq < :before)"
+                          " ORDER BY seq DESC LIMIT :limit", {"before": before_seq, "limit": max(0, limit)}).fetchall()
+        # A page that is not full reaches the start of the room, so the notes before its oldest message belong to it.
+        start = rows[-1]["seq"] if rows and len(rows) == limit else 0
+        notes = Notes.after(tx, start, PAGE_NOTES, below=before_seq) if limit > 0 else []
+        return sorted([Row.columns(row) for row in rows] + notes, key=lambda message: message["seq"])
+
+    @staticmethod
+    def trim(tx):
+        tx.execute("DELETE FROM messages WHERE kind = 'note' AND seq NOT IN"
+                   " (SELECT seq FROM messages WHERE kind = 'note' ORDER BY seq DESC LIMIT ?)", (KEEP_NOTES,))
+
+    @staticmethod
+    def news(tx, after_seq):
+        """What the row of the room in the chat list shows: the newest line that is no note, the newest note, and with
+        `after_seq` the number of messages after it."""
+        last = {kind: tx.execute(f"SELECT COALESCE(MAX(seq), 0) FROM messages WHERE kind {rule} 'note'").fetchone()[0]
+                for kind, rule in (("last_seq", "<>"), ("last_note", "="))}
+        if not Notes.on(tx):
+            last["last_note"] = 0
+        if after_seq is not None:
+            last["new"] = tx.execute("SELECT COUNT(*) FROM messages WHERE kind = 'message' AND seq > ?",
+                                     (after_seq,)).fetchone()[0]
+        return last
+
+    # What the notes cost, for `parlor-room notes`: numbers by the hour, no text and no name.
+
+    @staticmethod
+    def count(tx, **amounts):
+        """Add to the numbers of this hour. They stand in `room_meta`, so no table is new. The one open transaction of
+        the room keeps two callers apart."""
+        database = Database.configured[tx.room.id]
+        for name, amount in amounts.items():
+            database.counts[name] = database.counts.get(name, 0) + amount
+        due = database.counted_at is None or not 0 <= tx.now - database.counted_at < COUNT_SECONDS
+        if not due and "notes" not in amounts:
+            return
+        amounts, database.counts, database.counted_at = database.counts, {}, tx.now
+        hour = int(tx.now // 3600)
+        key = f"notes_hour:{hour:010d}"
+        row = tx.execute("SELECT value FROM room_meta WHERE key = ?", (key,)).fetchone()
+        numbers = json.loads(row["value"]) if row else {}
+        for name, amount in amounts.items():
+            numbers[name] = numbers.get(name, 0) + amount
+        tx.execute("INSERT OR REPLACE INTO room_meta (key, value) VALUES (?, ?)", (key, json.dumps(numbers)))
+        tx.execute("INSERT OR IGNORE INTO room_meta (key, value) VALUES ('notes_since', ?)", (str(int(tx.now)),))
+        tx.execute("DELETE FROM room_meta WHERE key LIKE 'notes_hour:%' AND key <= ?",
+                   (f"notes_hour:{hour - COUNT_HOURS:010d}",))
+
+    @staticmethod
+    def report(tx):
+        """The numbers of the last day as one line."""
+        since = tx.execute("SELECT value FROM room_meta WHERE key = 'notes_since'").fetchone()
+        if since is None:
+            return "nothing is counted yet"
+        total = dict.fromkeys(("notes", "reads", "characters", "of_notes"), 0)
+        oldest = f"notes_hour:{int(tx.now // 3600) - COUNT_HOURS:010d}"
+        for row in tx.execute("SELECT value FROM room_meta WHERE key LIKE 'notes_hour:%' AND key > ?", (oldest,)):
+            for name, amount in json.loads(row["value"]).items():
+                total[name] += amount
+        hours = min(COUNT_HOURS, max(1, (tx.now - int(since["value"])) / 3600))
+        reads = max(1, total["reads"])
+        return (f"{total['notes']} notes in {hours:.1f} hours, {total['notes'] / hours:.1f} an hour; "
+                f"{total['reads']} reads of {total['characters'] / reads:,.0f} characters each, "
+                f"{(total['characters'] - total['of_notes']) / reads:,.0f} without the notes")
 
 
 def configure(rooms):
@@ -352,8 +480,9 @@ def append(tx, message):
     """
     if not Check.message(message):
         raise Refusal(422, "invalid_message")
-    named = []
-    # An acknowledgement and a notice name nobody: a name in one is text.
+    # A note names the one member that it is for. An acknowledgement and a notice name nobody. A name in the text of any
+    # of them is text.
+    named = [] if message.to is None else [message.to]
     if message.kind == "message":
         roster = import_module(f"{__package__}.members").roster(tx)
         others = [member for member in roster
@@ -377,16 +506,14 @@ def get(tx, seq):
 
 
 def page(tx, before_seq, limit):
-    """The newest `limit` messages below `before_seq`, oldest first, each in the form of `get`."""
-    rows = tx.execute("SELECT * FROM messages WHERE seq < ? ORDER BY seq DESC LIMIT ?",
-                      (before_seq, max(0, limit))).fetchall()
-    return [Row.columns(row) for row in reversed(rows)]
+    """The newest `limit` messages below `before_seq` and the notes between them, oldest first, each in the form of
+    `get`."""
+    return Notes.page(tx, before_seq, limit)
 
 
 def latest(tx, limit):
-    """The newest `limit` messages, oldest first, each in the form of `get`."""
-    rows = tx.execute("SELECT * FROM messages ORDER BY seq DESC LIMIT ?", (max(0, limit),)).fetchall()
-    return [Row.columns(row) for row in reversed(rows)]
+    """The newest `limit` messages and the notes between them, oldest first, each in the form of `get`."""
+    return Notes.page(tx, None, limit)
 
 
 def prune(tx):
@@ -413,6 +540,6 @@ def summary(tx):
     when the snapshot holds the oldest one."""
     generation = tx.execute("SELECT value FROM room_meta WHERE key = 'room_generation'").fetchone()["value"]
     messages = latest(tx, SNAPSHOT_MESSAGES)
-    older = messages and page(tx, messages[0]["seq"], 1)
-    return {"room_generation": generation, "messages": [Row.event(message) for message in messages],
+    older = messages and Notes.older(tx, messages[0]["seq"])
+    return {"room_generation": generation, "messages": Row.events(tx, messages),
             "earlier": messages[0]["seq"] if older else None}

@@ -156,7 +156,8 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
   // back to what opened the dialog.
   useLayoutEffect(() => {
     dialog.current.showModal();
-    dialog.current.querySelector('.face-choices [aria-pressed="true"], .name-form button')?.focus();
+    const { current } = dialog;
+    (current.querySelector('.face-choices [aria-pressed="true"]') ?? current.querySelector("button")).focus({ preventScroll: true });
   }, []);
   useLayoutEffect(() => {
     if (refused.field) dialog.current.querySelector(`[data-part="${refused.field}"] :is(input, button)`)?.focus();
@@ -244,6 +245,32 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
           <${Face} member=${drawn} />
           <h2 id="rename-title">${title ?? (person ? "Your name and icon" : `Name and icon of ${memberName(subject)}`)}</h2>
         </div>
+        <div data-part="name">
+          <div class="name-line">
+            <label for="rename-name">Name</label>
+            <input id="rename-name" type="text" autocomplete="off" value=${name} onInput=${event => { setName(event.target.value); setNameTyped(true); }}
+              placeholder=${person ? "You" : subject.label} aria-invalid=${refused.field === "name" ? "true" : "false"}
+              aria-describedby="rename-hint rename-note-name" />
+            <button type="button" class="quiet" aria-pressed=${String(!name.trim())} onClick=${() => { setName(""); setNameTyped(true); }}>Standard</button>
+          </div>
+          <p class="visually-hidden" id="rename-hint">${hint ?? (person ? 'Empty: "You". Only this page shows the name.'
+            : html`Empty: the name from the configuration. ${!hasHandles && subject.handle && `@${subject.handle} stays.`}`)}</p>
+          ${note("name")}
+          ${offer && offer !== handle.trim() && html`<button type="button" class="secondary offer"
+            onClick=${takeOffer}>Use @${offer}</button>`}
+        </div>
+        ${hasHandles && html`<div data-part="handle">
+          <div class="part-head"><label for="rename-handle">@ name</label></div>
+          <div class="at-name">
+            <span aria-hidden="true">@</span>
+            <input id="rename-handle" type="text" autocomplete="off" autocapitalize="none" spellcheck=${false}
+              value=${handle} onInput=${typeHandle} aria-invalid=${refused.field === "handle" ? "true" : "false"}
+              aria-describedby="rename-handle-hint rename-note-handle" />
+          </div>
+          <p class="hint" id="rename-handle-hint">2 to 20 letters, digits or -.${keepsOld && " The old name stays this agent's for 30 days."}</p>
+          ${note("handle")}
+          ${keepsOld && html`<${OldNames} name=${memberName(subject)} entries=${oldNames(subject)} free=${free} />`}
+        </div>`}
         ${faces.length > 0 && html`<div data-part="face" role="group" aria-labelledby="rename-face" aria-describedby="rename-note-face">
           <div class="part-head"><p id="rename-face">Icon</p>${standard(face, setFace)}</div>
           <div class="face-choices" data-role=${person ? "operator" : "agent"}>
@@ -266,31 +293,6 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
           </div>
           ${note("look")}
         </div>
-        <div data-part="name">
-          <div class="part-head"><label for="rename-name">Name</label>
-            <button type="button" class="quiet" aria-pressed=${String(!name.trim())}
-              onClick=${() => { setName(""); setNameTyped(true); }}>Standard</button></div>
-          <input id="rename-name" type="text" autocomplete="off" value=${name}
-            onInput=${event => { setName(event.target.value); setNameTyped(true); }}
-            aria-invalid=${refused.field === "name" ? "true" : "false"} aria-describedby="rename-hint rename-note-name" />
-          <p class="hint" id="rename-hint">${hint ?? (person ? 'Empty: "You". Only this page shows the name.'
-            : html`Empty: the name from the configuration. ${!hasHandles && subject.handle && `@${subject.handle} stays.`}`)}</p>
-          ${note("name")}
-          ${offer && offer !== handle.trim() && html`<button type="button" class="secondary offer"
-            onClick=${takeOffer}>Use @${offer}</button>`}
-        </div>
-        ${hasHandles && html`<div data-part="handle">
-          <div class="part-head"><label for="rename-handle">@ name</label></div>
-          <div class="at-name">
-            <span aria-hidden="true">@</span>
-            <input id="rename-handle" type="text" autocomplete="off" autocapitalize="none" spellcheck=${false}
-              value=${handle} onInput=${typeHandle} aria-invalid=${refused.field === "handle" ? "true" : "false"}
-              aria-describedby="rename-handle-hint rename-note-handle" />
-          </div>
-          <p class="hint" id="rename-handle-hint">2 to 20 letters, digits or -.${keepsOld && " The old name stays this agent's for 30 days."}</p>
-          ${note("handle")}
-          ${keepsOld && html`<${OldNames} name=${memberName(subject)} entries=${oldNames(subject)} free=${free} />`}
-        </div>`}
         ${note("")}
         <div class="actions">
           <button type="button" class="secondary" onClick=${() => dialog.current.close()}>Cancel</button>

@@ -10,6 +10,7 @@ const { serveApp, web } = require("./web_source.js");
 const origin = "http://localhost";
 const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
 const desk = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" };
+const moss = { id: "moss", label: "Moss", provider: "claude", kind: "session" };
 const nameless = fixture.members.map(member => ({ ...member, muted: false, session: null, profile: { name: null, look: null, face: null } }));
 const message = (seq, extra = {}) => ({
   id: `aa${String(seq).padStart(30, "0")}`, seq, kind: "message", role: "assistant", text: `Message ${seq}`,
@@ -49,7 +50,8 @@ async function withRoom(role, run, { width = 1280, kept = null } = {}) {
         sends.push(pathname);
         return route.fulfill({ json: { ok: true } });
       }
-      if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions: [desk] } });
+      if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions: [desk, moss] } });
+      if (pathname === "/api/rooms") return route.fulfill({ json: { rooms: [], sessions: [], takes_agents: true } });
       if (pathname === "/core/me.js") {
         // The person is known before anything is drawn, as after the answer of /api/me.
         const source = fs.readFileSync(path.join(web, "core/me.js"), "utf8");
@@ -72,11 +74,11 @@ async function withRoom(role, run, { width = 1280, kept = null } = {}) {
 
 // For each role: what is there.
 const EXPECTED = {
-  viewer: { viewOnly: 1, box: 0, roomMenu: 0, headFaces: 0, agentName: 0, ownName: 0, pitch: 0, entries: null,
+  viewer: { newRoom: 0, holds: 0, viewOnly: 1, box: 0, roomMenu: 0, headFaces: 0, agentName: 0, ownName: 0, pitch: 0, entries: null,
     empty: [], noAgents: [] },
-  operator: { viewOnly: 0, box: 1, roomMenu: 0, headFaces: 2, agentName: 1, ownName: 1, pitch: 0, entries: ["Nudge"],
+  operator: { newRoom: 0, holds: 0, viewOnly: 0, box: 1, roomMenu: 0, headFaces: 2, agentName: 1, ownName: 1, pitch: 0, entries: ["Nudge"],
     empty: ["Write to Claude desk", "Write to Planner"], noAgents: [] },
-  owner: { viewOnly: 0, box: 1, roomMenu: 1, headFaces: 2, agentName: 1, ownName: 1, pitch: 1,
+  owner: { newRoom: 1, holds: 1, viewOnly: 0, box: 1, roomMenu: 1, headFaces: 2, agentName: 1, ownName: 1, pitch: 1,
     entries: ["Nudge", "Mute", "Name and icon", "Remove from room"],
     empty: ["Ask them to pitch", "Name them yourself", "Skip"], noAgents: ["Agents"] },
 };
@@ -88,7 +90,10 @@ for (const width of [360, 1280]) {
         await emit(talk);
         await page.locator('.feed [data-seq="3"]').waitFor({ state: "attached" });
         const count = selector => page.locator(selector).count();
+        if (role === "owner") await page.locator("#session-list .new-room").waitFor({ state: "attached" });
+        else await page.waitForTimeout(200);
         const found = {
+          newRoom: await count("#session-list .new-room"), holds: await count('#session-list [title^="Hold for"]'),
           viewOnly: await page.getByText("View only", { exact: true }).count(), box: await count(".room .composer"),
           roomMenu: await count(".room-dots"), headFaces: await count(".face-row button"),
           agentName: await count('.feed [data-seq="2"] button.name'), ownName: await count('.feed [data-seq="1"] button.name'),
@@ -119,6 +124,22 @@ for (const width of [360, 1280]) {
     });
   }
 }
+
+test("who is no owner any more loses New room, with its dialog, and Name and icon", async () => {
+  await withRoom("owner", async ({ page, emit }) => {
+    await emit(talk);
+    await page.locator("#session-list .new-room").click();
+    await page.locator(".rooms-dialog[open]").waitFor();
+    await page.evaluate(async value => (await import("/core/me.js")).setMe(value), personOf("operator"));
+    await page.locator(".rooms-dialog").waitFor({ state: "detached" });
+    await page.locator("#session-list .new-room").waitFor({ state: "detached" });
+    await page.evaluate(() => { location.hash = "#s=moss"; });
+    await page.locator("#session-title", { hasText: "Moss" }).waitFor();
+    await page.locator("#open-menu").click();
+    await page.getByRole("menuitem", { name: "Settings" }).waitFor();
+    assert.equal(await page.getByRole("menuitem", { name: "Name and icon" }).count(), 0);
+  });
+});
 
 test("a viewer gets no draft and no unconfirmed post of the person before", async () => {
   const kept = { id: "c1".repeat(16), text: "A post of before", at: 1797724800, state: "unconfirmed", image: false };

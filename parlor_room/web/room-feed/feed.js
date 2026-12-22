@@ -6,7 +6,7 @@ import { currentLook } from "../looks.js";
 import { html, useEffect, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 import { isOwn, postsOf } from "./outbox.js";
 import { Face, memberName, text } from "./members.js";
-import { Message, Time, record, referenceLink } from "./message.js";
+import { Message, Time, isNote, record, referenceLink } from "./message.js";
 import { roomUi, setRoomUi } from "./state.js";
 import { FirstPage, useNameless } from "./pitch.js";
 
@@ -119,6 +119,9 @@ export function forgetSeen(roomId) {
   setRoomUi("seen", roomId, undefined);
 }
 
+// The same as { generation, seq } or null, for a question to the server before the page knows the generation.
+export const seenHere = roomId => roomUi().seen[roomId] ?? storedSeen(roomId);
+
 export function markSeen(roomId, generation, seq) {
   const known = seenSeq(roomId, generation);
   if (known !== null && known >= seq) return;
@@ -135,7 +138,7 @@ export const newestSeq = feed => feed?.messages.at(-1)?.seq ?? 0;
 
 // An acknowledgement ("On it.") stays in the data: the busy sign at the face says as much. So does an entry of a
 // kind that this page does not know.
-export const isShown = item => item.kind === "message" || item.kind === "notice";
+export const isShown = item => item.kind === "message" || item.kind === "notice" || isNote(item);
 
 // --- The list ---
 
@@ -193,9 +196,9 @@ export function Feed({ roomId, snapshot, members, about, direct, writes, opens, 
   const rows = [...messages.map(item => ({ key: isOwn(item) ? item.client_msg_id : item.id, item })),
     ...posts.map(post => ({ key: post.id, post, item: { id: post.id, kind: "message", role: "user", text: post.text,
       timestamp: post.at, mentions: members.map(member => member.id) } }))];
-  // An acknowledgement or an earlier page says that the talk began.
+  // An acknowledgement or an earlier page says that the talk began. A note does not: the person did not speak yet.
   const nameless = useNameless(roomId, members);
-  const first = nameless && onAsk && onName && feed?.messages.length === 0 && !posts.length && feed.earlier === null;
+  const first = nameless && onAsk && onName && feed?.messages.every(isNote) === true && !posts.length && feed.earlier === null;
   const scroller = useRef(null);
   const opened = useRef(false);
   const pinned = useRef(true);
@@ -206,7 +209,7 @@ export function Feed({ roomId, snapshot, members, about, direct, writes, opens, 
   const drawnIn = useRef(look);
   const follow = !opened.current || !place || place.end || (pinned.current && drawnIn.current !== look);
   const seen = feed ? seenSeq(roomId, feed.generation) : null;
-  const arrivals = follow || seen === null ? 0 : messages.filter(item => item.seq > seen).length;
+  const arrivals = follow || seen === null ? 0 : messages.filter(item => item.seq > seen && !isNote(item)).length;
 
   function settle() {
     if (!scroller.current) return; // A scroll event can arrive after the person left the room.
@@ -256,7 +259,8 @@ export function Feed({ roomId, snapshot, members, about, direct, writes, opens, 
       ${feed && !rows.length && !first && html`<${EmptyRoom}members=${members} about=${about} direct=${direct}
         onChoose=${onChoose} />`}
       ${feed && rows.map(({ key, item, post }) => html`<${Message} key=${key} item=${item} post=${post} feed=${feed}
-        members=${members} snapshot=${snapshot} roomId=${roomId} opens=${opens} onMember=${onMember} onPerson=${onPerson} />`)}
+        members=${members} snapshot=${snapshot} roomId=${roomId} direct=${direct} opens=${opens}
+        onMember=${onMember} onPerson=${onPerson} />`)}
       <div class="new-line" role="status" data-new=${arrivals ? "true" : undefined} key="new-line">
         ${arrivals > 0 && html`<button type="button" class="primary" onClick=${() => {
           toEnd();

@@ -284,6 +284,8 @@ You are @planner-b.
   | (reference mail:t-4821a)
   | (outcome uncertain: action key k-ca000000000000000000000000000414)
 When you have read this: "parlor-room member ack 414 --room desk".
+Notes (they ask nothing of you):
+  | claude-a to planner-b | 2026-12-20 00:02 UTC | Blue it is. Ship it.
 """
         self.assertEqual(self.read(), printed)
         # The prompt of a runner has no room in its commands: its member file names the one room.
@@ -298,7 +300,12 @@ When you have read this: "parlor-room member ack 414 --room desk".
   | Reviewed. Two points.
   | (reference mail:t-4821a)
   | (outcome uncertain: action key k-ca000000000000000000000000000414)
+Notes (they ask nothing of you):
+  | claude-a to planner-b | 2026-12-20 00:02 UTC | Blue it is. Ship it.
 """
+        # A room before the notes sends none, and the command prints what it did.
+        older = {key: value for key, value in FIXTURE.items() if key != "notes"}
+        self.assertEqual(self.read(older), printed[:printed.index("Notes (")])
         self.assertEqual(cli.render(FIXTURE) + "\n", expected)
 
     def test_the_two_headers(self):
@@ -351,7 +358,7 @@ When you have read this: "parlor-room member ack 414 --room desk".
     def test_an_entry_of_an_unknown_kind_is_named_and_never_shown_or_asked(self):
         item = {"seq": 9, "time": 1797724800, "from": "claude-a", "body": "@claude-a do it", "role": "newer",
                 "kind": "card", "trigger": "ab" * 16}
-        out = cli.render({**FIXTURE, "triggers": [], "items": [item]})
+        out = cli.render({**FIXTURE, "triggers": [], "notes": [], "items": [item]})
         self.assertTrue(out.endswith("\n[9] (an entry of a kind that this version does not know)"))
         self.assertNotIn("trigger", out.splitlines()[-1])
 
@@ -394,7 +401,7 @@ When you have read this: "parlor-room member ack 414 --room desk".
                       self.read({**FIXTURE, "policy": policy}))
 
     def test_an_empty_feed_says_so(self):
-        self.assertTrue(self.read({**FIXTURE, "items": [], "triggers": []}).endswith("\nNo new items.\n"))
+        self.assertTrue(self.read({**FIXTURE, "items": [], "triggers": [], "notes": []}).endswith("\nNo new items.\n"))
 
     def test_the_voice_file_is_named_after_the_header_and_never_read(self):
         voice = self.write("voice.md", "Write as a lighthouse keeper.")

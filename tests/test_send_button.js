@@ -53,7 +53,7 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
     renderApprovals() {},
     renderTurnControls() {},
     renderContextChips() {},
-    renderEvents() {}, conversationHistory: {}, setTimeout: () => 0, clearTimeout() {},
+    crypto, renderEvents() {}, conversationHistory: {}, setTimeout: () => 0, clearTimeout() {},
     async request(url, body) { requests.push([url, body]); },
     // Stands in for ComposerBox, which tests/test_composer_phone_width.js checks in a browser: it puts what the box
     // would show on the plain objects above.
@@ -75,7 +75,7 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
     declarations([
       "STALE_DRAFT", "STALE_DRAFT_KEPT", "setNotice", "sendBlockReason", "hasPermissionPrompt",
       "logBlockReason", "visibleBlockReason", "syncComposer", "renderActivity", "renderFooter", "keepStaleDraft",
-      "answered", "SEND_ANSWER_MS", "sendMessage", "showOwnMessage", "emptyOutbox", "put",
+      "answered", "SEND_ANSWER_MS", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put",
     ]) + moduleScript("messages/ui-outbox.js"),
     env,
   );
@@ -105,8 +105,6 @@ async function test() {
       "Terminal unavailable."],
     ["slow", { status: "Terminal status is slow." },
       "Terminal status is slow."],
-    ["receipt_pending", { delivery: "pending", status: "Connected" },
-      "Sent. Receipt pending."],
     ["codex_unavailable", { status: "Codex unavailable" },
       "Codex unavailable"],
     ["view_only", { status: "View only. Send from the terminal." },
@@ -130,6 +128,18 @@ async function test() {
     assert.equal(h.notice.hidden, false, `${name}: notice visible on click`);
     assert.equal(h.notice.textContent, expected, `${name}: notice text on click`);
   }
+
+  // A session that waits for the confirmation of the last message refuses none: the next one waits in its row.
+  const waiting = makeHarness({}, { canSend: false, delivery: "pending", status: "Connected" }, "The next one");
+  waiting.env.renderFooter();
+  assert.equal(waiting.sendButton.getAttribute("aria-disabled"), null);
+  waiting.env.sendMessage();
+  assert.equal(waiting.message.value, "");
+  assert.equal(waiting.requests.length, 0);
+  assert.equal(waiting.state.outbox[0].stage, "queued");
+  waiting.state.canSend = true;
+  waiting.env.renderFooter();
+  assert.equal(waiting.requests.length, 1);
 
   // 3. Other disabled reasons (read-only, connection states, stale draft, empty draft, no session).
   const otherCases = [
@@ -189,7 +199,9 @@ async function test() {
   assert.equal(stale.sendButton.getAttribute("aria-disabled"), null);
   assert.equal(stale.env.activityStatus.hidden, true);
   await stale.env.sendMessage();
-  assert.equal(JSON.stringify(stale.requests), JSON.stringify([["/api/send", { session: "gemini", text: "Hi", generation: "gen-2" }]]));
+  const [[path_, { id, ...body }]] = stale.requests;
+  assert.equal(JSON.stringify([path_, body]), JSON.stringify(["/api/send", { session: "gemini", text: "Hi", generation: "gen-2" }]));
+  assert.match(id, /^[a-f0-9]{32}$/);
 
   // A stale draft with no live conversation to keep it for stays blocked, with its reason.
   const noView = makeHarness({}, { draftGeneration: "old-gen", generation: null, canSend: false }, "Hi");

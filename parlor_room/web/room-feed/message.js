@@ -1,13 +1,14 @@
 // One message of a room: its row in the feed, with the sender, the text, the image and the mark.
 //
-// The row is drawn here and not with MessageRow of messages/row.js: a look needs the parts of a room message
-// (`.face`, `.body`, `.by`) in fixed places, and the props of MessageRow have no place for them. Both use
-// lib/markdown.js for the text, so model HTML stays plain text here too.
+// A row is the Bubble of messages/bubble.js, the same as in a one-on-one chat, with a face and the line of the sender.
+// lib/markdown.js draws the text, so model HTML stays plain text here too.
 import { can, me } from "../core/me.js";
 import { useStore } from "../core/store.js";
 import { renderMarkdown } from "../lib/markdown.js";
 import { currentLook } from "../looks.js";
+import { Bubble } from "../messages/bubble.js";
 import { Receipt } from "../messages/receipt.js";
+import { rowClock, rowDate } from "../messages/transcript-view.js";
 import { usePerson } from "../settings/person.js";
 import { html, useLayoutEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
 import { MessageImage, Preview } from "./image.js";
@@ -17,45 +18,77 @@ import { PitchCard, parse } from "./pitch.js";
 
 export const record = value => value && typeof value === "object" && !Array.isArray(value) ? value : {};
 
-const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-
 export function Time({ stamp }) {
   if (!Number.isSafeInteger(stamp) || stamp <= 0) return null;
   const date = new Date(stamp * 1000);
   if (!Number.isFinite(date.getTime())) return null;
-  return html`<time dateTime=${date.toISOString()} title=${fullDate.format(date)}>${clock.format(date)}</time>`;
+  return html`<time dateTime=${date.toISOString()} title=${rowDate.format(date)}>${rowClock.format(date)}</time>`;
 }
 
-function markMentions(node, handles) {
+const HANDLES = /(^|[^\w.@/-])(@([a-z0-9-]{2,24}))(?![\w-])/gi;
+const AT_PERSON = "mention at-person";
+// The person's name of today, and the word that agents know the person by.
+const personWords = name => [name, "operator"].map(word => word.toLowerCase());
+const personPattern = name => new RegExp(`(^|[^\\p{L}\\p{N}_.@/-])(@(${
+  personWords(name).map(word => word.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")).join("|")}))(?![\\p{L}\\p{N}_-])`, "giu");
+// What stands there: the person's name for that word, else the name as it was typed.
+const personShown = name => typed => typed.toLowerCase() === "@operator" ? `@${name}` : typed;
+
+function markMentions(node, words, pattern = HANDLES, mark = "mention", shown = typed => typed) {
   for (const child of [...node.childNodes]) {
     if (child.nodeType !== 3) {
-      // Text in code or in a link names nobody.
-      if (!["CODE", "PRE", "A"].includes(child.nodeName)) markMentions(child, handles);
+      // Text in code, in a link or in a quote names nobody, and a name that is marked is done.
+      if (!["CODE", "PRE", "A", "BLOCKQUOTE"].includes(child.nodeName) && !child.classList.contains("mention")) {
+        markMentions(child, words, pattern, mark, shown);
+      }
       continue;
     }
     const parts = [];
     let from = 0;
-    for (const match of child.data.matchAll(/(^|[^\w.@/-])(@([a-z0-9-]{2,24}))(?![\w-])/gi)) {
-      if (!handles.includes(match[3].toLowerCase())) continue;
+    for (const match of child.data.matchAll(pattern)) {
+      if (!words.includes(match[3].toLowerCase())) continue;
       const at = match.index + match[1].length;
       const mention = document.createElement("span");
-      mention.className = "mention";
-      mention.textContent = match[2];
+      mention.className = mark;
+      mention.textContent = shown(match[2]);
       parts.push(child.data.slice(from, at), mention);
       from = at + match[2].length;
     }
-    if (parts.length) child.replaceWith(...parts, child.data.slice(from));
+    if (parts.length) child.replaceWith(...[...parts, child.data.slice(from)].filter(part => part !== ""));
   }
 }
 
-function drawText(source, handles) {
+// Puts the name that a message goes to before its text. This is display only: the stored text never has it. A text that
+// begins with the same name keeps its own.
+function addressTo(box, name, mark) {
+  const start = document.createTreeWalker(box, NodeFilter.SHOW_TEXT).nextNode();
+  const own = start?.data.slice(0, name.length).toLowerCase() === name.toLowerCase() && !/^[\p{L}\p{N}_-]/u.test(start.data.slice(name.length));
+  if (own && start.parentNode.className === mark) return;
+  const mention = document.createElement("span");
+  if (mark) mention.className = mark;
+  mention.textContent = own ? start.data.slice(0, name.length) : name;
+  if (own) {
+    start.data = start.data.slice(name.length);
+    start.before(mention);
+  } else if (box.firstElementChild?.localName === "p") {
+    box.firstElementChild.prepend(mention, " ");
+  } else {
+    const line = document.createElement("p");
+    line.append(mention);
+    box.prepend(line);
+  }
+}
+
+// `person` is the person's name in a message of an agent, else null: each "@name" there is one to the person.
+function drawText(source, handles, to, person) {
   const box = renderMarkdown(source);
+  if (person) markMentions(box, personWords(person), personPattern(person), AT_PERSON, personShown(person));
+  if (to) addressTo(box, to.name, to.mark);
   if (handles.length) markMentions(box, handles);
   for (const table of box.querySelectorAll(".markdown-table")) table.classList.add("table-scroll");
   const short = box.children.length === 1 && box.firstElementChild.localName === "p"
-    && !box.querySelector("code, a, img") && [...source.trim()].length <= 40;
-  return { nodes: [...box.childNodes], short };
+    && !box.querySelector("code, a, img") && [...box.textContent.trim()].length <= 40;
+  return { nodes: [...box.childNodes], short, atPerson: box.querySelector(".at-person") !== null };
 }
 
 // Preact owns only the box: the nodes change only with the text, so another redraw leaves a selection alone.
@@ -85,6 +118,19 @@ function Reference({ item, links }) {
     : `${ref.kind}: ${ref.id}`}</p>`;
 }
 
+// A line between two agents that asks nobody. It looks like every other message; only its kind tells them apart.
+export const isNote = item => item.kind === "note";
+
+// Who a message goes to, with the name of today, or null: the person, for an answer to a message of the person; or the
+// member of a note. A member without a seat here has its ID as plain text.
+function addressee(item, members, person) {
+  if (item.to_person === true) return person && { name: `@${person.name}`, mark: AT_PERSON };
+  const id = isNote(item) && Array.isArray(item.mentions) ? item.mentions[0] : null;
+  if (typeof id !== "string") return null;
+  const handle = text(members.find(member => member.id === id)?.handle);
+  return { name: `@${handle ?? id}`, mark: handle !== null ? "mention" : "" };
+}
+
 // The name of another person. `people` has the label of each account by its ID. "operator" is the sender of every post
 // from before the accounts.
 function personLabel(id, people) {
@@ -101,9 +147,9 @@ function senderOf(item, { members, people, person, own, face }) {
   if (item.role !== "assistant") return { name: "Room" };
   const member = members.find(({ id }) => id === item.sender_id);
   if (!member) return { role: "agent", name: String(item.sender_id ?? "Unknown"), provider: "agent, not in this room now" };
-  return {
-    role: "agent", member, face: member, name: memberName(member), handle: text(member.handle), provider: providerWords(member),
-  };
+  // With a chat name of its own the member needs no more words here. Its menu has the handle and the provider.
+  const more = text(member.profile?.name) ? {} : { handle: text(member.handle), provider: providerWords(member) };
+  return { role: "agent", member, face: member, name: memberName(member), ...more };
 }
 
 // Long enough to push the talk around it off the screen.
@@ -111,58 +157,63 @@ const isLong = source => source.length > 1500 || source.split("\n").length > 24;
 
 // `opens(member)` says whether the menu of a member has anything to offer. `onPerson` is null for a person who changes
 // nothing. A name that opens nothing is no button.
-export function Message({ item, post, feed, members, snapshot, roomId, opens, onMember, onPerson }) {
+export function Message({ item, post, feed, members, snapshot, roomId, direct, opens, onMember, onPerson }) {
   const source = typeof item.text === "string" ? item.text : "";
   const kind = item.role === "system" ? "notice" : "message";
   const account = useStore(state => me(state).account);
   const renames = useStore(state => can("administer", state));
   const look = useStore(currentLook);
+  const person = usePerson();
   // Without an account there is one owner, who wrote every post. A post that the room did not show yet is of this page.
   const own = account === null || Boolean(post) || item.sender_id === account;
-  const sender = senderOf(item, { members, people: feed.people, person: usePerson(), own, face: look?.person });
-  const named = Array.isArray(item.mentions) ? item.mentions : [];
+  const sender = senderOf(item, { members, people: feed.people, person, own, face: look?.person });
+  // In a direct room every message is for the person, so none says it. Among several people the room does not say yet whose
+  // ask an answer is for, so the page does not guess.
+  const onlyOne = !direct && account === null;
+  const to = isNote(item) || onlyOne ? addressee(item, members, onlyOne ? person : null) : null;
+  const personName = sender.role === "agent" && onlyOne ? person.name : null;
+  // An @ in the text of a note names nobody.
+  const named = Array.isArray(item.mentions) && !isNote(item) ? item.mentions : [];
   // `handles` also holds the old handles that still work. A server from before has only `handle`.
   const handles = members.filter(member => named.includes(member.id))
     .flatMap(member => [member.handle, ...(Array.isArray(member.handles) ? member.handles : [])])
     .filter(text).map(handle => handle.toLowerCase());
   // Both words ask the whole room, in a message of a person only.
   if (sender.role === "operator") handles.push("everyone", "all");
-  const drawn = useMemo(() => drawText(source, handles), [source, handles.join(" ")]);
+  const drawn = useMemo(() => drawText(source, handles, to, personName), [source, handles.join(" "), to?.name, to?.mark, personName]);
   const [folded, setFolded] = useState(false);
   // Only a sender that is in the room now has a member, and a person never has one. The card renames the agent.
-  const pitched = Boolean(sender.member) && renames;
+  const pitched = Boolean(sender.member) && renames && !isNote(item);
   const pitch = useMemo(() => pitched ? parse(source) : null, [source, pitched]);
   const image = feed.images[item.id];
   const mark = markOf(item, post);
   const memberOpens = Boolean(sender.member) && opens(sender.member);
   const personOpens = Boolean(sender.person && onPerson);
+  const face = kind !== "notice" && html`<${Face} member=${sender.person ?? sender.face}
+    onClick=${memberOpens || personOpens ? pressName : undefined} />`;
+  const head = kind !== "notice" && html`<div class="by">
+      ${memberOpens ? html`<button type="button" class="name" aria-haspopup="menu"
+        onClick=${event => onMember(sender.member, event.currentTarget)}>${sender.name}</button>`
+        : personOpens ? html`<button type="button" class="name" aria-haspopup="dialog" title="Your name and icon"
+          onClick=${onPerson}>${sender.name}</button>`
+        : html`<span class="name">${sender.name}</span>`}
+      ${" "}${sender.handle && html`<span class="handle">@${sender.handle}</span>`}
+      ${" "}${sender.provider && html`<span class="provider">${sender.provider}</span>`}
+      ${" "}<${Time} stamp=${item.timestamp} />
+    </div>`;
   return html`
-    <article class="message" data-kind=${kind} data-role=${sender.role} data-color=${(sender.member ?? sender.person)?.color}
-      data-short=${drawn.short && !image && !item.ref && !pitch ? "true" : undefined} data-folded=${folded ? "true" : undefined}
-      data-message-id=${item.id} data-seq=${item.seq}>
-      ${kind !== "notice" && html`<${Face} member=${sender.person ?? sender.face}
-        onClick=${memberOpens || personOpens ? pressName : undefined} />`}
-      <div class="body">
-        ${kind !== "notice" && html`<div class="by">
-          ${memberOpens ? html`<button type="button" class="name" aria-haspopup="menu"
-            onClick=${event => onMember(sender.member, event.currentTarget)}>${sender.name}</button>`
-            : personOpens ? html`<button type="button" class="name" aria-haspopup="dialog" title="Your name and icon"
-              onClick=${onPerson}>${sender.name}</button>`
-            : html`<span class="name">${sender.name}</span>`}
-          ${" "}${sender.handle && html`<span class="handle">@${sender.handle}</span>`}
-          ${" "}${sender.provider && html`<span class="provider">${sender.provider}</span>`}
-          ${" "}<${Time} stamp=${item.timestamp} />
-        </div>`}
-        <${Copy} drawn=${drawn} />
-        ${kind === "notice" && html`<${Time} stamp=${item.timestamp} />`}
-        <${Reference} item=${item} links=${snapshot.room?.links} />
-        ${image && html`<${MessageImage} item=${item} image=${image} roomId=${roomId} senderName=${sender.name} />`}
-        ${isLong(source) && html`<button type="button" class="fold quiet" aria-expanded=${String(!folded)}
-          onClick=${() => setFolded(!folded)}>${folded ? "Show all" : "Show less"}</button>`}
-        ${pitch && html`<${PitchCard} roomId=${roomId} member=${sender.member} pitch=${pitch} />`}
-        ${post?.image && html`<figure class="image"><${Preview} file=${post.image} /></figure>`}
-      </div>
-      ${mark && html`<${Receipt} ...${mark} again=${() => sendPostAgain(roomId, item.id)} />`}
-    </article>
+    <${Bubble} id=${item.id} kind=${kind} role=${sender.role} face=${face} head=${head}
+      after=${mark && html`<${Receipt} ...${mark} again=${() => sendPostAgain(roomId, item.id)} />`} data-color=${(sender.member ?? sender.person)?.color}
+      data-short=${drawn.short && !image && !item.ref && !pitch ? "true" : undefined} data-folded=${folded ? "true" : undefined} data-seq=${item.seq}
+      data-note=${isNote(item) ? "true" : undefined} data-to-person=${drawn.atPerson ? "true" : undefined}>
+      <${Copy} drawn=${drawn} />
+      ${kind === "notice" && html`<${Time} stamp=${item.timestamp} />`}
+      <${Reference} item=${item} links=${snapshot.room?.links} />
+      ${image && html`<${MessageImage} item=${item} image=${image} roomId=${roomId} senderName=${sender.name} />`}
+      ${isLong(source) && html`<button type="button" class="fold quiet" aria-expanded=${String(!folded)}
+        onClick=${() => setFolded(!folded)}>${folded ? "Show all" : "Show less"}</button>`}
+      ${pitch && html`<${PitchCard} roomId=${roomId} member=${sender.member} pitch=${pitch} />`}
+      ${post?.image && html`<figure class="image"><${Preview} file=${post.image} /></figure>`}
+    </${Bubble}>
   `;
 }

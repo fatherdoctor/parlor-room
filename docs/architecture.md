@@ -508,7 +508,8 @@ useSlot(slot)                             // the components of a slot, by order
 | `composer-extra:room` | composer | room-feed (the mention picker) |
 
 Two components are imported directly, because the room must look and act like a chat:
-- `messages/row.js`: `MessageRow({ item, sender, chip })`. The room feed uses it for each message.
+- `messages/bubble.js`: `Bubble`, the bubble of a message. The room feed and `MessageRow({ item })` of `messages/row.js`, which
+  the one-on-one chats use, both draw with it, and `bubble.css` has its layout once.
 - `composer/box.js`: `ComposerBox({ viewId, kind, onSubmit, controls })`. The room view uses it with `kind: "room"`:
   no Stop, no Voice, no slash hints.
 

@@ -171,8 +171,7 @@ test("the view has its fixed parts with a room of two", async () => {
     assert.equal(await reply.getAttribute("data-role"), "agent");
     assert.equal(await reply.getAttribute("data-color"), "teal");
     assert.equal(await reply.locator("button.name").textContent(), "Reviewer");
-    assert.equal(await reply.locator(".handle").textContent(), "@claude-a");
-    assert.equal(await reply.locator(".provider").textContent(), "Claude agent");
+    assert.equal(await reply.locator(".handle, .provider").count(), 0, "a chat name is enough");
     const face = reply.locator(".face");
     assert.match(await face.evaluate(node => node.outerHTML),
       /^<span class="face" data-face="[a-z]+" data-color="teal" aria-hidden="true"><\/span>$/);
@@ -240,6 +239,12 @@ test("a post of another person has the label of its account, and an own one says
     assert.equal(new Set(faces).size, 1, faces.join());
     assert.notEqual(faces[0], "blank");
     assert.equal(await page.locator('.feed [data-seq="5"] .name').textContent(), "Reviewer");
+    // An answer to a person: with several people the room does not say to whom, so no name is guessed.
+    const answers = [...posts, message(6, { to_person: true })];
+    await emit(snapshotOf(answers, { people: { kite: "Kite" } }));
+    await waitForSeq(page, 6);
+    assert.equal(await page.locator(".at-person").count(), 0);
+    await emit(snapshotOf(posts, { people: { kite: "Kite", moss: "<b>Moss</b>" } }));
 
     // A post that the room did not show yet is of this page.
     await page.locator(".room .composer textarea").fill("Hello");

@@ -135,6 +135,8 @@ async function withRoom(width, run, { members = four, room = {} } = {}) {
 for (const width of [360, 1280]) {
   test(`at ${width} px the line says who is asked, and nothing moves`, async () => {
     await withRoom(width, async ({ page, emit, line, field, shows, places }) => {
+      // With the focus in the text, a phone has the box a little nearer to the keyboard.
+      await field.focus();
       const before = await places();
       const check = async name => {
         assert.deepEqual(await places(), before, name);
@@ -207,6 +209,8 @@ for (const width of [360, 1280]) {
 
 test("a screen reader hears each change once, a second after the last key", async () => {
   await withRoom(1280, async ({ page, field, shows }) => {
+    // The test is longer than a stream may be silent. Without a sign of life the reason of the send takes the line.
+    await page.evaluate(() => { setInterval(() => window.testStream.dispatchEvent(new Event("heartbeat")), 1000); });
     const said = page.locator(".asks-said");
     assert.equal(await said.getAttribute("role"), "status");
     await said.evaluate(node => {

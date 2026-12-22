@@ -14,7 +14,7 @@ from typing import Callable, Literal, NamedTuple
 from uuid import UUID
 
 from .local_socket import peer_uid
-from .snapshot import Snapshot, session_context, transcript_detail
+from .snapshot import SHORTENED, Snapshot, session_context, shown_answer, transcript_detail
 from .messages import MessageError, display_text, validate_message
 
 
@@ -64,6 +64,26 @@ def claude_hidden(row):
 def claude_peer(row):
     origin = row.get("origin")
     return row.get("type") == "user" and isinstance(origin, dict) and origin.get("kind") == "peer"
+
+
+def claude_queued(row):
+    """What a running turn of Claude took in, a queued_command attachment: (who, the raw text) or None.
+
+    Not only the person writes there: a peer or a program can, and the row names it in "origin". Older records name nobody."""
+    attachment = row.get("attachment") if row.get("type") == "attachment" else None
+    if (not isinstance(attachment, dict) or attachment.get("type") != "queued_command"
+            or attachment.get("commandMode", "prompt") != "prompt"):
+        return None
+    origin = attachment.get("origin")
+    if isinstance(origin, dict):
+        who = "human" if attachment.get("humanTurn") is True else origin.get("kind")
+    else:
+        who = "human" if origin is None and not attachment.get("isMeta") else None
+    prompt = attachment.get("prompt")
+    if (isinstance(prompt, list) and len(prompt) == 1 and isinstance(prompt[0], dict)
+            and prompt[0].get("type") == "text"):
+        prompt = prompt[0].get("text")
+    return who, prompt
 
 
 def claude_context(row):
@@ -124,10 +144,23 @@ class DisplayRow(NamedTuple):
     tool_result: bool = False
 
 
+# Claude Code marks a long paste, or one of several lines, for the model. The marks are not a part of the message.
+CLAUDE_PASTE = re.compile(r'<pasted_content id="([^"<>]*)">\n(.*?)\n</pasted_content id="\1">', re.DOTALL)
+
+
+def claude_typed(value):
+    """The text as the person sent it."""
+    return CLAUDE_PASTE.sub(lambda found: found[2], value) if isinstance(value, str) else value
+
+
 def claude_text_event(role, body):
+    if role == "user":
+        body = claude_typed(body)
     if role == "user" and claude_notice_text(body):
         return [DisplayRow("notice", "system", text(body))]
-    if role != "user" or claude_operator_text(body):
+    if role != "user":
+        return [DisplayRow("message", role, shown_answer(body, MAX_TEXT))]
+    if claude_operator_text(body):
         return [DisplayRow("message", role, text(body))]
     return []
 
@@ -137,6 +170,14 @@ def display(row):
     if claude_peer(row) and not (row.get("isSidechain") or row.get("isCompactSummary")):
         content = message.get("content", message.get("text")) if isinstance(message, dict) else None
         body = transcript_detail(content)
+        return [DisplayRow("peer", "system", body, "Peer message", "received")] if body else []
+    taken_in = claude_queued_text(row)
+    if taken_in is not None:
+        # The person wrote it while a turn ran, and the turn took it in.
+        return [DisplayRow("message", "user", text(taken_in))]
+    queued = claude_queued(row)
+    if queued and queued[0] == "peer" and not (row.get("isSidechain") or row.get("isCompactSummary")):
+        body = transcript_detail(queued[1])
         return [DisplayRow("peer", "system", body, "Peer message", "received")] if body else []
     if claude_hidden(row) or row.get("type") not in ("user", "assistant"):
         return []
@@ -237,43 +278,140 @@ def claude_user_text(row):
     if (isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict)
             and content[0].get("type") == "text" and not content[0].get("thought")):
         content = content[0].get("text")
+    content = claude_typed(content)
     return content if claude_operator_text(content) else None
 
 
 def claude_queued_text(row):
     """Text typed while a Claude turn runs: Claude Code records it as a queued_command attachment."""
-    if claude_hidden(row) or row.get("type") != "attachment":
+    queued = None if claude_hidden(row) else claude_queued(row)
+    if not queued or queued[0] != "human":
         return None
-    attachment = row.get("attachment")
-    if (not isinstance(attachment, dict) or attachment.get("type") != "queued_command"
-            or attachment.get("commandMode", "prompt") != "prompt"):
-        return None
-    prompt = attachment.get("prompt")
-    if (isinstance(prompt, list) and len(prompt) == 1 and isinstance(prompt[0], dict)
-            and prompt[0].get("type") == "text"):
-        prompt = prompt[0].get("text")
+    prompt = claude_typed(queued[1])
     return prompt if claude_operator_text(prompt) else None
 
 
-def claude_receipt_text(row):
-    """Operator text that proves a send arrived: a new prompt, or input absorbed mid-turn."""
+def claude_waiting_text(row):
+    """Text that waits in the queue of Claude Code: recorded at Enter, long before the turn that takes it."""
+    if row.get("type") != "queue-operation" or row.get("operation") != "enqueue":
+        return None
+    content = claude_typed(row.get("content"))
+    return content if claude_operator_text(content) else None
+
+
+def claude_prompt_text(row):
+    """Operator text that the model gets: a new prompt, or input absorbed mid-turn."""
     prompt = claude_user_text(row)
     return prompt if prompt is not None else claude_queued_text(row)
+
+
+def claude_receipt_text(row):
+    """Operator text that proves a send arrived in the session, also while it only waits in the queue."""
+    prompt = claude_prompt_text(row)
+    return prompt if prompt is not None else claude_waiting_text(row)
+
+
+# The rows of Antigravity that hold the answer of a tool. Newer versions write GENERIC for all of them. Other kinds are its own
+# notes: checkpoints, memory, messages of the system. They are not shown.
+GEMINI_TOOLS = frozenset("""GENERIC RUN_COMMAND SHELL_EXEC COMMAND_STATUS SEND_COMMAND_INPUT READ_TERMINAL VIEW_FILE VIEW_FILE_OUTLINE
+    VIEW_CODE_ITEM VIEW_CONTENT_CHUNK LIST_DIRECTORY GREP_SEARCH FIND CODE_SEARCH CODE_ACTION FILE_CHANGE MOVE DELETE_DIRECTORY
+    SEARCH_WEB READ_URL_CONTENT MCP_TOOL INVOKE_SUBAGENT GENERATE_IMAGE READ_RESOURCE LIST_RESOURCES TOOL_SEARCH""".split())
+GEMINI_ENDED = {"DONE": "Tool result", "ERROR": "Tool failed", "CANCELED": "Tool canceled", "INTERRUPTED": "Tool canceled",
+                "HALTED": "Tool canceled"}
+# The first lines of each answer: when the tool started and ended. The page shows the time of the step itself.
+GEMINI_TIMES = re.compile(r"(?:(?:Created|Completed) At: [^\n]*(?:\n|\Z))+")
+
+
+def gemini_shortened(row, name):
+    """Whether Antigravity itself cut this field when it wrote the record."""
+    fields = row.get("truncated_fields")
+    return isinstance(fields, (list, dict)) and any(
+        isinstance(field, str) and re.split(r"[.\[]", field, maxsplit=1)[0] == name for field in fields)
+
+
+def gemini_cut_prompt(row):
+    """A long message of the person that Antigravity cut in its record, so the end of its frame can be missing, or None. Only
+    for the page: no receipt is taken from it."""
+    content, prefix = row.get("content"), "<USER_REQUEST>\n"
+    if (row.get("source") != "USER_EXPLICIT" or row.get("type") != "USER_INPUT" or not gemini_shortened(row, "content")
+            or not isinstance(content, str) or not content.startswith(prefix)):
+        return None
+    request = content[len(prefix):].partition("\n</USER_REQUEST>")[0]
+    return f"{text(request)}\n\n{SHORTENED}"
+
+
+def gemini_pictures(row):
+    media = row.get("media")
+    return isinstance(media, list) and any(
+        isinstance(item, dict) and str(item.get("mime_type")).startswith("image/") for item in media)
+
+
+def gemini_calls(row):
+    """The tools that one answer of the model starts. Their answers are the next steps, in the same order: that number is what
+    a call and its answer have in common."""
+    calls = row.get("tool_calls")
+    rows = []
+    for number, call in enumerate(calls if isinstance(calls, list) else (), row["step_index"] + 1):
+        if not isinstance(call, dict) or not isinstance(call.get("name"), str) or not call["name"]:
+            continue
+        inputs = call.get("args")
+        if isinstance(inputs, dict):
+            inputs = {key: gemini_argument(value) for key, value in inputs.items()}
+        command = inputs.pop("CommandLine") if isinstance(inputs, dict) and isinstance(inputs.get("CommandLine"), str) else ""
+        body = "\n".join(filter(None, (transcript_detail(command), input_text(inputs) if inputs else "",
+                                       SHORTENED if gemini_shortened(row, "tool_calls") else "")))
+        name = text(call["name"])
+        rows.append(DisplayRow("tool", "system", body or name, name if body else "", call_id=f"step-{number}"))
+    return rows
+
+
+def gemini_argument(value):
+    """Antigravity writes each argument as JSON inside a text."""
+    try:
+        return json.loads(value) if isinstance(value, str) else value
+    except (ValueError, RecursionError):
+        return value
+
+
+def gemini_result(row):
+    status, code = row.get("status"), row.get("exit_code")
+    body = transcript_detail(row.get("content"))
+    body = body[found.end():] if (found := GEMINI_TIMES.match(body)) else body
+    if gemini_pictures(row) and (not body.strip() or body.startswith("Showing binary file")):
+        body = PICTURE_NOTICE
+    if status == "RUNNING":
+        if not body.strip():
+            return []  # The call stands above it and names the tool that runs.
+        label = "Tool output so far"
+    elif status in GEMINI_ENDED:
+        label = GEMINI_ENDED[status]
+    else:
+        return []
+    failed = status == "ERROR" or status == "DONE" and type(code) is int and code != 0
+    if failed:
+        label = "Tool failed" if type(code) is not int or code == 0 else f"Tool failed, exit code {code}"
+    if body.strip() and gemini_shortened(row, "content"):
+        body = f"{body.rstrip()}\n{SHORTENED}"
+    return [DisplayRow("tool", "system", body if body.strip() else label, label if body.strip() else "",
+                       call_id=f"step-{row['step_index']}", failed=failed, tool_result=True)]
 
 
 def display_gemini(row):
     if type(row.get("step_index")) is not int:
         return []
-    source, kind, status = row.get("source"), row.get("type"), row.get("status")
-    body = row.get("content")
+    source, kind = row.get("source"), row.get("type")
     user = gemini_user_text(row)
+    user = text(user) if user is not None else gemini_cut_prompt(row)
     if user is not None:
-        return [DisplayRow("message", "user", text(user))]
-    if source == "MODEL" and kind == "PLANNER_RESPONSE" and isinstance(body, str):
-        return [DisplayRow("message", "assistant", text(body))]
-    if source == "MODEL" and kind == "GENERIC" and status in ("DONE", "ERROR", "RUNNING"):
-        label = {"DONE": "Tool step completed", "ERROR": "Tool step failed", "RUNNING": "Tool step in progress"}[status]
-        return [DisplayRow("notice" if status == "ERROR" else "tool", "system", label)]
+        pictures = [DisplayRow("notice", "system", PICTURE_NOTICE)] if gemini_pictures(row) else []
+        return [DisplayRow("message", "user", user), *pictures]
+    if source == "MODEL" and kind == "PLANNER_RESPONSE":
+        content = row["content"] if isinstance(row.get("content"), str) else ""
+        body = shown_answer(content, MAX_TEXT, cut=gemini_shortened(row, "content"))
+        # An empty message keeps its place in the list, so the number of a tool does not depend on it. It is not shown.
+        return [DisplayRow("message", "assistant", body), *gemini_calls(row)]
+    if source == "MODEL" and kind in GEMINI_TOOLS:
+        return gemini_result(row)
     return []
 
 
@@ -289,7 +427,10 @@ class TranscriptFormat:
     def step(self, row, offset):
         if self.step_key:
             return row.get(self.step_key)
-        native_id = row.get("uuid")
+        attachment = row.get("attachment")
+        # A message that a running turn took in can be written twice, each time with the ID that it had in the queue.
+        native_id = attachment.get("source_uuid") if isinstance(attachment, dict) else None
+        native_id = native_id or row.get("uuid")
         if isinstance(native_id, str):
             try:
                 return str(UUID(native_id))
@@ -325,8 +466,13 @@ def recorded_time(value):
         return None
 
 
+def same_text(found, message, provider):
+    """A row of Claude Code is read without the marks of a paste, so a message that holds such marks itself is too."""
+    return found is not None and (found == message or (provider == "claude" and found == claude_typed(message)))
+
+
 def matches_receipt(row, provider, message, sent_at):
-    if receipt_text(row, provider) != message:
+    if not same_text(receipt_text(row, provider), message, provider):
         return False
     recorded = recorded_time(row.get(TRANSCRIPT_FORMATS[provider].timestamp_key))
     return recorded is None or sent_at - RECEIPT_CLOCK_MARGIN <= recorded <= time.time() + RECEIPT_CLOCK_MARGIN
@@ -366,6 +512,54 @@ class Receipt:
                 return True
         return False
 
+
+
+# How many sent messages are followed, and how much of the file one look reads for them.
+MAX_FOLLOWED = 20
+
+
+@dataclass
+class SentMessage:
+    """A message that the session took, until the transcript shows it as a prompt.
+
+    Claude Code confirms a message when it only waits in the queue. The person can still take it out there, and the session
+    can end with it inside. Then nobody has read it, and the page has to say so.
+    """
+    message_id: str
+    message: str
+    sent_at: float
+    queued: bool = False
+    # Out of the queue and no prompt.
+    taken_back: bool = False
+    # The key of the entry that shows it (`history` builds the ID of an event on it).
+    entry: str | None = None
+
+    def is_part_of(self, content, provider):
+        """True when the message is the text, or whole lines of it."""
+        texts = {self.message, claude_typed(self.message)} if provider == "claude" else {self.message}
+        return isinstance(content, str) and any(f"\n{text}\n" in f"\n{content}\n" for text in texts)
+
+    def replaced_by(self, younger, provider):
+        """True when the person sent the text again after it was taken back. The new rows are about the younger message."""
+        return self.taken_back and any(same_text(sent.message, self.message, provider) for sent in younger)
+
+    def see(self, row, provider, entry):
+        if self.entry is not None:
+            return
+        if provider == "claude" and row.get("type") == "queue-operation":
+            operation, content = row.get("operation"), claude_typed(row.get("content"))
+            if operation == "popAll":
+                # The whole queue went back into the box: a row for each message, one row for all of them, or no text.
+                if self.queued and (content is None or self.is_part_of(content, provider)):
+                    self.taken_back = True
+            elif not same_text(content, self.message, provider):
+                return
+            elif operation == "enqueue" and matches_receipt(row, provider, self.message, self.sent_at):
+                self.queued, self.taken_back = True, False
+            elif self.queued and operation == "remove" and row.get("reason") != "absorbed_mid_turn":
+                self.taken_back = True
+        elif matches_receipt(row, provider, self.message, self.sent_at):
+            self.entry, self.taken_back = entry, False
 
 
 def process_start(pid):
@@ -510,6 +704,9 @@ class TranscriptAdapter:
         # After a receipt times out: the same receipt keeps looking (late), and the warning ends at warn_until.
         self.late = None
         self.warn_until = None
+        # The messages of the page (SentMessage), oldest first, and where the next look at the file starts.
+        self.followed = []
+        self.follow_from = 0
         self.owner_generation = None
         self.registered_input = False
         self.format = TRANSCRIPT_FORMATS[provider]
@@ -558,8 +755,58 @@ class TranscriptAdapter:
         self.stop_shown = False
         if self.receipt:
             self.finish_receipt("unconfirmed")
+        self.end_queue()
         return Snapshot(events=[], pending=[], status="Session moved. Ask the administrator to reconnect it.",
-                        send=False, generation=None, delivery=self.delivery)
+                        send=False, generation=None, delivery=self.delivery, **self.followed_words())
+
+    def end_queue(self):
+        """The session is gone, or has another conversation: what waited in its queue is lost."""
+        for sent in self.followed:
+            if sent.queued and sent.entry is None:
+                sent.taken_back = True
+
+    def follow(self, source, info):
+        """Look at the new rows of the transcript for the messages that the page sent."""
+        if not self.followed:
+            return
+        if self.follow_from > info.st_size:
+            self.end_queue()
+            self.follow_from = info.st_size
+        source.seek(self.follow_from)
+        budget = MAX_TAIL
+        while budget > 0:
+            start = source.tell()
+            line = source.readline(MAX_TAIL + 1)
+            if not line.endswith(b"\n"):
+                # The end of the file, or a row that is too long to be a message: pass over it once it is whole.
+                if len(line) > MAX_TAIL:
+                    while line and not line.endswith(b"\n"):
+                        line = source.readline(MAX_TAIL + 1)
+                    if line:
+                        self.follow_from = source.tell()
+                return
+            self.follow_from = source.tell()
+            budget -= len(line)
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(row, dict):
+                step = self.format.step(row, start)
+                # One entry shows one message: of two with the same text, the older one that is not taken back.
+                for index, sent in enumerate(self.followed):
+                    if sent.replaced_by(self.followed[index + 1:], self.provider):
+                        continue
+                    before = sent.entry, sent.queued, sent.taken_back
+                    sent.see(row, self.provider, f"{info.st_ino}:{step}:0")
+                    if before != (sent.entry, sent.queued, sent.taken_back) and row.get("operation") != "popAll":
+                        break
+
+    def followed_words(self):
+        """What the page needs: which of its messages were taken back, and which entry shows which message."""
+        words = {"taken_back": [sent.message_id for sent in self.followed if sent.taken_back],
+                 "sent_as": {sent.entry: sent.message_id for sent in self.followed if sent.entry is not None}}
+        return {key: value for key, value in words.items() if value}
 
     def snapshot(self) -> Snapshot:
         self.expire_warning()
@@ -585,6 +832,10 @@ class TranscriptAdapter:
                 return self.moved()
             generation = f"{info.st_dev}:{info.st_ino}"
             if generation != self.generation:
+                if self.generation is not None:
+                    # Another file is another conversation.
+                    self.end_queue()
+                    self.follow_from = info.st_size
                 self.generation = generation
                 self.view = secrets.token_hex(16)
                 self.context = {}
@@ -598,6 +849,7 @@ class TranscriptAdapter:
                     self.late = None
                 elif self.late.find(source, self.provider):
                     self.finish_receipt("confirmed")
+            self.follow(source, info)
             events, earlier = self.history(source, info, info.st_size)
         can_send = False
         phase = None
@@ -653,7 +905,7 @@ class TranscriptAdapter:
             return self.moved()
         result = {"events": events, "pending": [], "status": status,
                   "send": can_send and (self.receipt is None or self.registered_input), "generation": self.view,
-                  "delivery": self.delivery, "earlier": earlier, "phase": phase}
+                  "delivery": self.delivery, "earlier": earlier, "phase": phase, **self.followed_words()}
         if self.context:
             result["context"] = dict(self.context)
         if self.stop_shown and stop:
@@ -828,7 +1080,7 @@ class TranscriptAdapter:
         if now - self.receipt.idle_since >= RECEIPT_MARGIN:
             self.finish_receipt("unconfirmed", late=True)
 
-    def send(self, message, generation):
+    def send(self, message, generation, message_id=None):
         validate_message(message, multiline=self.multiline)
         if not self.input_socket:
             raise ValueError("This session accepts input in the terminal")
@@ -860,6 +1112,11 @@ class TranscriptAdapter:
             raise MessageError(ENDED)
         else:
             raise ValueError("The operator input gate did not accept the message")
+        if message_id:
+            if not self.followed:
+                self.follow_from = info.st_size
+            self.followed = [*self.followed[1 - MAX_FOLLOWED:], SentMessage(message_id, message, sent_at,
+                                                                               queued=result.get("queued") is True)]
         return self.delivery
 
     def decide(self, approval_id, decision):

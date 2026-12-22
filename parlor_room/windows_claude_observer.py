@@ -7,7 +7,7 @@ transcript snapshot bytes). Fails closed on any mismatch or non-status action.
 import json
 from dataclasses import dataclass
 
-from parlor_room.transcript import claude_receipt_text
+from parlor_room.transcript import claude_prompt_text
 
 MAX_SNAPSHOT_BYTES = 65536
 
@@ -70,7 +70,7 @@ class Observer:
                     if not isinstance(row, dict) or row.get("sessionId") != key.session:
                         raise ValueError
                     self.proven = True
-                    if claude_receipt_text(row):
+                    if claude_prompt_text(row):
                         self.count += 1
             self.tail = data[: len(data) - len(partial)]
             self.partial = partial
