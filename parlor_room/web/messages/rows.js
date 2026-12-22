@@ -23,7 +23,7 @@ function ActivityItem({ item }) {
 // page shows the second one (showWork in ui-messages.js), so the line turns into the finished one in its place.
 function ActivityRow({ items, folded, seconds, open }) {
   const parts = stepParts(items, folded), tool = runningTool(items);
-  const now = [...(tool ? [tool] : []), parts[0].replace(/^(Ran|Sent) /, word => word.toLowerCase()), ...parts.slice(1)];
+  const now = [...(tool ? [tool] : []), parts[0].replace(/^(Ran|Sent|Got) /, word => word.toLowerCase()), ...parts.slice(1)];
   return html`
     <details class=${`activity${items.some(stepFailed) ? " failed" : ""}`} open=${open}>
       <summary>

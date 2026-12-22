@@ -76,7 +76,7 @@ assert.equal(lineOf(rows[0]), "1 failed · ran 18 tools");
 assert.equal(rows[0].children[1].children.length, 18);
 assert.equal(rows[0].children[1].children[0].children[1].children[0].children[0].textContent, longOutput);
 assert.equal(rows[1].tag, "article");
-assert.equal(lineOf(rows[2]), "Ran 2 tools · 1 message from a colleague");
+assert.equal(lineOf(rows[2]), "Ran 2 tools · got 1 message");
 assert.equal(rows[2].open, false);
 assert.equal(textOf(rows[2].children[1].children[2]), "Message from a colleagueA message from another session.");
 assert.equal(lineOf(sandbox.eventRows([{ ...peer, direction: "sent" }])[0]), "Sent 1 message");
@@ -113,12 +113,12 @@ const note = { id: "note", kind: "notice", role: "system", text: "[Request inter
 const from = direction => ({ id: direction, kind: "peer", role: "system", text: "Text", direction, timestamp: at + 8 });
 const busy = [step("a", "Bash", at + 2), step("b", "Read", at + 3), from("received"), from("sent"), { ...from("received"), id: "more" }, note];
 assert.equal(lineOf(sandbox.eventRows([ask, ...busy, reply("r", at + 40)])[1]),
-  "Ran 2 tools · sent 1 message · 2 from colleagues · 1 note · 40s");
+  "Ran 2 tools · sent 1 message · got 2 messages · 1 note · 40s");
 assert.equal(lineOf(sandbox.eventRows([ask, ...busy, reply("r", at + 40, { duration_seconds: 41.4 })])[1]).split(" · ").at(-1), "41s", "the time of the turn");
 assert.equal(lineOf(sandbox.eventRows([ask, note])[1]), "[Request interrupted by user]", "a notice alone says what it is");
 const longAgo = reply("old", at - 9000, { duration_seconds: 5 });
 assert.equal(lineOf(sandbox.eventRows([longAgo, step("a", "Bash", at), reply("r", at + 6)])[1]), "Ran 1 tool · 6s", "a pause is no work");
-assert.equal(lineOf(sandbox.eventRows([reply("old", at - 9000), from("received"), reply("r", at + 10)])[1]), "1 message from a colleague · 2s");
+assert.equal(lineOf(sandbox.eventRows([reply("old", at - 9000), from("received"), reply("r", at + 10)])[1]), "Got 1 message · 2s");
 assert.equal(lineOf(sandbox.eventRows([ask, step("a", "Bash", at + 4), { ...ask, id: "late", timestamp: at + 9000 }])[1]), "Ran 1 tool · 4s");
 assert.equal(lineOf(sandbox.eventRows([ask, step("a", "Bash", at, { time_source: "turn_start" }), { ...ask, id: "late" }])[1]), "Ran 1 tool");
 assert.equal(nowOf(sandbox.eventRows([ask, step("a", "mcp__harbor__tides", at + 2)])[1]), "Working · tides · ran 1 tool");
@@ -152,7 +152,7 @@ if (!process.env.BASELINE_APP) {
   state.events.push({ ...unrelated, id: "two", call_id: "two" }, { ...peer, id: "late" });
   sandbox.renderEvents(state);
   assert.equal(sandbox.events.children.length, 5);
-  assert.equal(lineOf(sandbox.events.lastElementChild), "Ran 2 tools · 1 message from a colleague", "new steps join the last line");
+  assert.equal(lineOf(sandbox.events.lastElementChild), "Ran 2 tools · got 1 message", "new steps join the last line");
   assert.equal(sandbox.events.lastElementChild.open, true, "and it stays open");
   assert.equal(sandbox.events.children[1], answer, "no other row is built again");
 

@@ -65,9 +65,9 @@ test("all steps of a turn are one line in one place, from the first second to th
     }
     const words = looks.map(({ lines }) => lines.map(line => line.text.replace(/· (\dm )?\d+s$/, "· time")));
     assert.deepEqual(words, [["Working · time"], ["Working · Bash · ran 1 tool · time"], ["Working · ran 2 tools · sent 1 message · time"],
-      ["Working · ran 3 tools · sent 1 message · 2 from colleagues · 1 note · time"],
-      ["Ran 3 tools · sent 1 message · 2 from colleagues · 1 note · time", "Working · time"],
-      ["Ran 3 tools · sent 1 message · 2 from colleagues · 1 note · time"]]);
+      ["Working · ran 3 tools · sent 1 message · got 2 messages · 1 note · time"],
+      ["Ran 3 tools · sent 1 message · got 2 messages · 1 note · time", "Working · time"],
+      ["Ran 3 tools · sent 1 message · got 2 messages · 1 note · time"]]);
     assert.match(looks[5].lines[0].text, /· 41s$/);
     const [first] = looks;
     for (const { bubbles, lines } of looks) {
@@ -104,6 +104,26 @@ test("a tap opens the line, new steps keep it open, and a long line stays one li
     const time = await page.locator(".activity-time").boundingBox();
     assert.ok(time.x + time.width <= 320 && time.width > 15, "the time is never cut");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("the longest usual line is not cut on a phone", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const page = await openChat(browser, 360);
+    const tools = Array.from({ length: 18 }, (_, index) => tool(`t${index}`, "Bash", index + 1)).flat();
+    tools[3].failed = true;
+    const many = [...tools, peer("out-1", "sent", 30), peer("out-2", "sent", 31), ...[1, 2, 3].map(index => peer(`in-${index}`, "received", 31 + index))];
+    await show(page, [{ ...ask, timestamp: at - 700 }, ...many, { ...reply, timestamp: at + 41, duration_seconds: 741 }], false);
+    const line = page.locator(".activity-done");
+    assert.equal(await line.textContent(), "1 failed · ran 18 tools · sent 2 messages · got 3 messages");
+    const { needs, has } = await line.evaluate(node => ({ needs: node.scrollWidth, has: node.clientWidth }));
+    assert.ok(needs <= has, `the words need ${needs} px and have ${has} px`);
+    const time = page.locator(".activity-time"), place = await time.boundingBox();
+    assert.equal(await time.textContent(), "· 12m 21s");
+    assert.ok(place.x + place.width <= 360);
   } finally {
     await browser.close();
   }
