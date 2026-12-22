@@ -1,44 +1,37 @@
 /* The conversation: the working row, messages, reply actions and tool activity. */
-/* The working row sits under the last message, in the conversation, as in the apps. */
-.status-row {
+/* The working row sits under the last message, in the conversation, as in the apps. It has the place and the height of the
+   line of steps that takes over from it: 4px below the bubble, over the lower padding of .events. */
+.status-row:not(.visually-hidden) {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: .4rem;
+  align-items: baseline;
   width: min(100%, 50rem);
-  margin: -1.2rem auto 0;
-  padding: 0 var(--room-side) 1.5rem;
+  margin: calc(4px - var(--events-end)) auto 0;
+  padding: 0 var(--room-side) var(--events-end);
   color: var(--muted);
+  font-size: .75rem;
   line-height: 1.4;
 }
-.status-row:is([data-state="working"], [data-state="approval"]) #session-status-text { color: var(--amber); font-weight: 600; }
+.status-row:is([data-state="working"], [data-state="approval"]) #session-status-text, .activity-now b { color: var(--busy, var(--amber)); font-weight: 600; }
 .status-row[data-state="offline"] #session-status-text { color: var(--error); }
-.working-detail { flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.working-dots {
-  display: inline-flex;
-  flex: none;
-  gap: .22rem;
-  align-items: center;
-  block-size: 1lh;
-  color: var(--amber);
-}
-.working-dots > span {
-  inline-size: .36rem;
-  block-size: .36rem;
+.working-detail { flex: none; margin-inline-start: .3em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.working-dots { flex: 0 0 14px; }
+.working-dots > span, .activity[data-live] > summary > .activity-caret::before {
+  content: "";
+  display: inline-block;
+  inline-size: .4rem;
+  block-size: .4rem;
   border-radius: 50%;
-  background: currentColor;
+  background: var(--busy, var(--amber));
 }
 @media (prefers-reduced-motion: no-preference) {
-  .working-dots > span { animation: working-pulse 1.35s ease-in-out infinite; }
-  .working-dots > span:nth-child(2) { animation-delay: .15s; }
-  .working-dots > span:nth-child(3) { animation-delay: .3s; }
+  .working-dots > span, .activity[data-live] > summary > .activity-caret::before { animation: working-pulse 1.35s ease-in-out infinite; }
   @keyframes working-pulse {
     0%, 70%, 100% { opacity: .45; }
     35% { opacity: 1; }
   }
 }
 /* A tap opens the bar of a code block below the finger. The browser must not move the text for it. */
-.history { overflow: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.history { --events-end: 2rem; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-gutter: stable; }
 
 /* The space for the round corners of a phone comes from shell/layout.css. The messages keep the line of the message box. */
 .events, .conversation-footer {
@@ -53,7 +46,7 @@
   display: grid;
   align-content: start;
   gap: .7rem;
-  padding-block: .8rem 2rem;
+  padding-block: .8rem var(--events-end);
 }
 .empty { margin-top: 1.75rem; color: var(--muted); }
 .activity-body .copy { font-size: .875rem; line-height: 1.55; }
@@ -133,35 +126,43 @@
 }
 .receipt .again::after { content: ""; position: absolute; inset: min(0px, (100% - 44px) / 2) 0; }
 .copy { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
-.system-copy { color: var(--muted); font-size: .88rem; }
-.activity { min-width: 0; }
-
+/* One quiet line between two bubbles, 4px from each: the gap of the list is taken back. */
+.activity { min-width: 0; margin-block: calc(4px - .7rem); }
+.activity:first-child, .load-earlier + .activity { margin-block-start: 0; }
+.activity:last-child { margin-block-end: 0; }
 .activity summary {
   display: flex;
+  position: relative;
+  /* Above the bubble that follows, for the finger. */
+  z-index: 1;
   align-items: baseline;
-  min-height: 1.5rem;
   list-style: none;
-  overflow-wrap: anywhere;
   cursor: pointer;
 }
 .activity summary::-webkit-details-marker { display: none; }
+.activity summary .row-meta { flex: none; margin: 0; white-space: nowrap; }
+.activity summary .row-meta:is(.activity-done, .activity-now) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.activity summary :is(.activity-time, .activity-clock) { margin-inline-start: .3em; }
+.activity:not([data-live]) :is(.activity-now, .activity-clock), .activity[data-live] :is(.activity-done, .activity-time) { display: none; }
+/* The mark of the message above lies on the right end of the line. */
+.message:has(> .receipt) + .activity summary { padding-inline-end: calc(.75rem + 26px); }
+/* The finger gets the line, the space around it and the empty edges of both bubbles, but not a press on "Tap again". */
 @media (pointer: coarse) {
-  .activity summary { min-height: 44px; align-items: center; }
+  .activity summary::after { content: ""; position: absolute; inset: -12px 0; }
+  .message:has(> .receipt > .again) + .activity summary::after { inset-block-start: 0; }
 }
 .activity summary:is(:hover, :focus-visible) .row-meta,
 .activity summary:is(:hover, :focus-visible) .activity-caret { color: var(--hover-muted); }
-.activity summary .row-meta { margin-block-end: 0; }
 .activity-caret { flex: 0 0 var(--transcript-gutter); color: var(--muted); font-size: .75rem; }
 .activity-caret::before { content: "▸"; }
 .activity[open] > summary > .activity-caret::before { content: "▾"; }
-.activity-body { margin: 2px 0 0 var(--transcript-gutter); min-width: 0; }
+.activity-body { margin: 4px 0 4px var(--transcript-gutter); min-width: 0; }
 .activity.failed > summary .activity-caret { color: var(--error); }
 .activity.failed > .activity-body { border-color: var(--failed-line); }
 .activity-item + .activity-item { margin-block-start: .75rem; }
 .activity-title { margin: 0 0 .25rem; color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
 .activity-failed .activity-title, .notice.error { color: var(--error); }
 
-.activity summary { position: relative; }
 .message-actions { display: flex; gap: .25rem; }
 .message-actions button {
   padding: .2rem .35rem;

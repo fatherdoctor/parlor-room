@@ -5,15 +5,24 @@ const vm = require("node:vm");
 
 const { declarations } = require("./web_source.js");
 const code = "let workingClock = null; let workingSince = null;\n" + declarations(["sessionStatus",
-  "showWorkingTime", "turnSteps", "renderSessionStatus", "setSessionStatus", "renderTurnControls",
+  "showWorkingTime", "workSince", "showWork", "renderSessionStatus", "setSessionStatus", "renderTurnControls",
   "STALE_DRAFT", "sendBlockReason", "visibleBlockReason", "renderActivity"]);
 const statusElements = {
-  "session-status": { dataset: {} }, "session-status-text": {}, "working-dots": {}, "working-time": { hidden: true },
-  "working-steps": {}, "status-dot": { dataset: {} },
+  "session-status": { dataset: {}, classList: { toggle(name, on) { statusElements["session-status"].covered = on; } } }, "session-status-text": {}, "working-dots": {}, "working-time": { hidden: true },
+  "status-dot": { dataset: {} },
 };
 let now = 1_000_000;
 let tick;
+// The last row of the conversation, as rows.js draws it: a line of steps or a message.
+const clock = {};
+const line = { dataset: {}, classList: { contains: name => name === "activity" }, querySelector: () => clock };
+const bubble = { classList: { contains: () => false } };
+const events = {
+  lastElementChild: bubble,
+  querySelector: () => line.dataset.live ? clock : null, querySelectorAll: () => line.dataset.live ? [line] : [],
+};
 const env = {
+  events, conversationHistory: { scrollHeight: 100, scrollTop: 0, clientHeight: 100 },
   Date: { now: () => now },
   setInterval(callback) { tick = callback; return 1; },
   clearInterval() { tick = null; },
@@ -28,7 +37,7 @@ const env = {
 };
 vm.createContext(env);
 const view = fs.readFileSync(path.join(__dirname, "../parlor_room/web/messages/transcript-view.js"), "utf8");
-vm.runInContext(declarations(["isToolStep", "elapsedLabel"], view), env);
+vm.runInContext(declarations(["isToolStep", "isStep", "elapsedLabel"], view), env);
 vm.runInContext(code, env);
 const state = { connection: "connected", generation: "g", status: "Connected" };
 state.controls = { active: true, queued: ["Message"], stop: "stop-token" };
@@ -41,7 +50,6 @@ assert.equal(statusElements["status-dot"].dataset.state, "working");
 assert.equal(statusElements["status-dot"].title, "Codex is working");
 assert.equal(statusElements["working-dots"].hidden, false);
 assert.equal(statusElements["working-time"].hidden, true);
-assert.equal(statusElements["working-steps"].hidden, true);
 assert.equal(env.stopButton.hidden, false);
 env.message.value = "Next idea";
 env.renderTurnControls(state);
@@ -56,16 +64,23 @@ state.events = [
   { id: 5, kind: "notice", role: "system", text: "Tool failed: exit 1" },
 ];
 env.renderSessionStatus(state, "Codex");
-assert.equal(statusElements["working-steps"].hidden, false);
-assert.equal(statusElements["working-steps"].textContent, "· 2 steps");
-assert.doesNotMatch(statusElements["working-steps"].textContent, /secret/);
-console.log("The working row counts this turn's steps without showing their text.");
+assert.equal(statusElements["session-status"].covered, false, "a bubble is last: the row below it says that the agent works");
+events.lastElementChild = line;
+env.renderSessionStatus(state, "Codex");
+assert.equal(statusElements["session-status"].covered, true, "a line of steps is last: it says so itself");
+assert.equal(line.dataset.live, "true");
 state.turnStartedAt = 939;
 env.renderSessionStatus(state, "Codex");
 assert.equal(statusElements["working-time"].textContent, "· 1m 01s");
 now += 2000;
 tick();
 assert.equal(statusElements["working-time"].textContent, "· 1m 03s");
+assert.equal(clock.textContent, "· 1m 03s", "both have the same time");
+state.events[4].timestamp = 990;
+env.renderSessionStatus(state, "Codex");
+assert.equal(clock.textContent, "· 12s", "the time counts from the last bubble of the turn");
+delete state.events[4].timestamp;
+env.renderSessionStatus(state, "Codex");
 assert.equal(env.elapsedLabel(7209), "2h 00m 09s");
 state.connection = "stalled";
 env.renderSessionStatus(state, "Codex");
@@ -73,6 +88,9 @@ assert.match(statusElements["session-status-text"].textContent, /No recent updat
 assert.equal(statusElements["working-dots"].hidden, true);
 assert.equal(statusElements["working-time"].hidden, true);
 assert.equal(tick, null);
+assert.equal(line.dataset.live, undefined, "the finished line, in the same place");
+assert.equal(statusElements["session-status"].covered, false);
+console.log("One line says that the agent works: the last line of steps, or the row below the last bubble.");
 state.connection = "connected";
 now += 3000;
 env.renderSessionStatus(state, "Codex");

@@ -160,12 +160,33 @@ function markMentions(node, handles) {
   }
 }
 
-function drawText(source, handles) {
+// Puts the name that a note goes to before its text. This is display only: the stored text never has it. A text that
+// begins with the same name keeps its own.
+function addressTo(box, name, seated) {
+  const start = document.createTreeWalker(box, NodeFilter.SHOW_TEXT).nextNode();
+  const own = start?.data.slice(0, name.length).toLowerCase() === name.toLowerCase() && !/^[\w-]/.test(start.data.slice(name.length));
+  const mention = document.createElement("span");
+  if (seated) mention.className = "mention";
+  mention.textContent = own ? start.data.slice(0, name.length) : name;
+  if (own) {
+    start.data = start.data.slice(name.length);
+    start.before(mention);
+  } else if (box.firstElementChild?.localName === "p") {
+    box.firstElementChild.prepend(mention, " ");
+  } else {
+    const line = document.createElement("p");
+    line.append(mention);
+    box.prepend(line);
+  }
+}
+
+function drawText(source, handles, to, seated) {
   const box = renderMarkdown(source);
   if (handles.length) markMentions(box, handles);
+  if (to) addressTo(box, to, seated);
   for (const table of box.querySelectorAll(".markdown-table")) table.classList.add("table-scroll");
   const short = box.children.length === 1 && box.firstElementChild.localName === "p"
-    && !box.querySelector("code, a, img") && [...source.trim()].length <= 40;
+    && !box.querySelector("code, a, img") && [...box.textContent.trim()].length <= 40;
   return { nodes: [...box.childNodes], short };
 }
 
@@ -196,14 +217,25 @@ function Reference({ item, links }) {
     : `${ref.kind}: ${ref.id}`}</p>`;
 }
 
+// A line between two agents that asks nobody. It looks like every other message; only its kind tells them apart.
+const isNote = item => item.kind === "note";
+
+// The member that a note goes to: its @ name of today, or its ID as plain text when it has no seat here. Or null.
+function noteTo(item, members) {
+  const id = isNote(item) && Array.isArray(item.mentions) ? item.mentions[0] : null;
+  if (typeof id !== "string") return null;
+  const handle = text(members.find(member => member.id === id)?.handle);
+  return { name: `@${handle ?? id}`, seated: handle !== null };
+}
+
 function senderOf(item, members, person) {
   if (item.role === "user") return { ...person, member: null, person };
   if (item.role !== "assistant") return { name: "Room" };
   const member = members.find(({ id }) => id === item.sender_id);
   if (!member) return { role: "agent", name: String(item.sender_id ?? "Unknown"), provider: "agent, not in this room now" };
-  return {
-    role: "agent", member, face: member, name: memberName(member), handle: text(member.handle), provider: providerWords(member),
-  };
+  // With a chat name of its own the member needs no more words here. Its menu has the handle and the provider.
+  const more = text(member.profile?.name) ? {} : { handle: text(member.handle), provider: providerWords(member) };
+  return { role: "agent", member, face: member, name: memberName(member), ...more };
 }
 
 // Long enough to push the talk around it off the screen.
@@ -213,15 +245,17 @@ function Message({ item, post, feed, members, snapshot, roomId, onMember, onPers
   const source = typeof item.text === "string" ? item.text : "";
   const kind = item.role === "system" ? "notice" : "message";
   const sender = senderOf(item, members, usePerson());
-  const named = Array.isArray(item.mentions) ? item.mentions : [];
+  const to = noteTo(item, members);
+  // An @ in the text of a note names nobody.
+  const named = Array.isArray(item.mentions) && !isNote(item) ? item.mentions : [];
   const handles = members.filter(member => named.includes(member.id) && text(member.handle))
     .map(member => member.handle.toLowerCase());
   // Both words ask the whole room, in a message of the person only.
   if (sender.role === "operator") handles.push("everyone", "all");
-  const drawn = useMemo(() => drawText(source, handles), [source, handles.join(" ")]);
+  const drawn = useMemo(() => drawText(source, handles, to?.name, to?.seated), [source, handles.join(" "), to?.name, to?.seated]);
   const [folded, setFolded] = useState(false);
   // Only a sender that is in the room now has a member, and the person never has one.
-  const pitch = useMemo(() => sender.member ? parse(source) : null, [source, !sender.member]);
+  const pitch = useMemo(() => sender.member && !isNote(item) ? parse(source) : null, [source, !sender.member, item.kind]);
   const image = feed.images[item.id];
   const mark = markOf(item, post);
   const face = kind !== "notice" && html`<${Face} member=${sender.person ?? sender.face} onClick=${(sender.member || sender.person) && pressName} />`;
@@ -238,7 +272,8 @@ function Message({ item, post, feed, members, snapshot, roomId, onMember, onPers
   return html`
     <${Bubble} id=${item.id} kind=${kind} role=${sender.role} face=${face} head=${head}
       after=${mark && html`<${Receipt} ...${mark} again=${() => sendPostAgain(roomId, item.id)} />`} data-color=${(sender.member ?? sender.person)?.color}
-      data-short=${drawn.short && !image && !item.ref && !pitch ? "true" : undefined} data-folded=${folded ? "true" : undefined} data-seq=${item.seq}>
+      data-short=${drawn.short && !image && !item.ref && !pitch ? "true" : undefined} data-folded=${folded ? "true" : undefined} data-seq=${item.seq}
+      data-note=${isNote(item) ? "true" : undefined}>
       <${Copy} drawn=${drawn} />
       ${kind === "notice" && html`<${Time} stamp=${item.timestamp} />`}
       <${Reference} item=${item} links=${snapshot.room?.links} />
@@ -248,74 +283,6 @@ function Message({ item, post, feed, members, snapshot, roomId, onMember, onPers
       ${pitch && html`<${PitchCard} roomId=${roomId} member=${sender.member} pitch=${pitch} />`}
       ${post?.image && html`<figure class="image"><${Preview} file=${post.image} /></figure>`}
     </${Bubble}>
-  `;
-}
-
-// --- Notes ---
-
-const isNote = item => item.kind === "note";
-
-// The rows of the feed: each message alone, and the notes of one agent that follow each other as one row.
-export function rowsOf(messages) {
-  const rows = [];
-  for (const item of messages) {
-    const last = rows.at(-1);
-    if (last && isNote(item) && isNote(last[0]) && last[0].sender_id === item.sender_id) last.push(item);
-    else rows.push([item]);
-  }
-  return rows;
-}
-
-function noteTo(item, members) {
-  const id = Array.isArray(item.mentions) ? item.mentions[0] : null;
-  if (typeof id !== "string") return null;
-  const member = members.find(other => other.id === id);
-  return member ? memberName(member) : id;
-}
-
-// One note in one line of text. `name` is the sender, before the first line only.
-function NoteLine({ item, name, open, members, children }) {
-  const source = typeof item.text === "string" ? item.text : "";
-  // An @ in a note is text: it names nobody.
-  const drawn = useMemo(() => drawText(source, []), [source]);
-  const to = noteTo(item, members);
-  return html`
-    <div class="note-line">
-      ${name}${(name || to) && html`<span class="note-to">${to && `${name ? " " : ""}to ${to}`}: </span>`}<${Copy} drawn=${drawn} />
-      ${" "}<span class=${open ? undefined : "visually-hidden"}><${Time} stamp=${item.timestamp} /></span>${children}
-    </div>
-  `;
-}
-
-// Lines between agents that ask nobody: small, without a bubble. The row has the newest note. A press opens it: the notes
-// before it, the times, and a way to write to the sender.
-function Note({ items, members, onMember, onChoose }) {
-  const [open, setOpen] = useState(false);
-  const sender = senderOf({ ...items[0], role: "assistant" }, members, null);
-  const before = items.length - 1;
-  function press(event) {
-    // A link, a name and a button do their own work, and a text that is being selected is no press.
-    if (!event.target.closest("a, button, .face") && !String(getSelection())) setOpen(!open);
-  }
-  const name = sender.member ? html`<button type="button" class="name" aria-haspopup="menu"
-    onClick=${event => onMember(sender.member, event.currentTarget)}>${sender.name}</button>` : html`<span class="name">${sender.name}</span>`;
-  // The first note names the row, so that the reader's place and an open row stay when another note joins.
-  return html`
-    <article class="message" data-kind="note" data-role="agent" data-color=${sender.member?.color}
-      data-message-id=${items[0].id} data-seq=${items.at(-1).seq} onClick=${press}>
-      <${Face} member=${sender.face} onClick=${sender.member && pressName} />
-      <div class="body">
-        ${(open ? items : items.slice(-1)).map((item, index) => html`<${NoteLine} key=${item.id} item=${item} open=${open}
-          members=${members} name=${index === 0 && name}>
-          ${!open && before > 0 && html` <button type="button" class="note-more" aria-expanded="false"
-            onClick=${() => setOpen(true)}>and ${before} more</button>`}
-        </${NoteLine}>`)}
-        ${open && html`<div class="note-line">
-          ${sender.member && html`<button type="button" class="note-more" onClick=${() => onChoose(sender.member)}>Write to ${sender.name}</button> `}
-          <button type="button" class="note-more" aria-expanded="true" onClick=${() => setOpen(false)}>Show less</button>
-        </div>`}
-      </div>
-    </article>
   `;
 }
 
@@ -370,9 +337,9 @@ export function Feed({ roomId, snapshot, members, about, direct, onMember, onPer
   // The person's messages that the room did not show yet stand at the end. The key of a message is the ID that this page
   // gave it, so the copy of the room takes over its row and nothing is drawn anew.
   const posts = useStore(state => postsOf(roomId, state)).filter(post => !messages.some(item => item.client_msg_id === post.id));
-  const rows = [...rowsOf(messages).map(items => ({ key: isOwn(items[0]) ? items[0].client_msg_id : items[0].id, items })),
-    ...posts.map(post => ({ key: post.id, post, items: [{ id: post.id, kind: "message", role: "user", text: post.text,
-      timestamp: post.at, mentions: members.map(member => member.id) }] }))];
+  const rows = [...messages.map(item => ({ key: isOwn(item) ? item.client_msg_id : item.id, item })),
+    ...posts.map(post => ({ key: post.id, post, item: { id: post.id, kind: "message", role: "user", text: post.text,
+      timestamp: post.at, mentions: members.map(member => member.id) } }))];
   // An acknowledgement or an earlier page says that the talk began. A note does not: the person did not speak yet.
   const first = useNameless(roomId, members) && feed?.messages.every(isNote) === true && !posts.length && feed.earlier === null;
   const scroller = useRef(null);
@@ -434,10 +401,8 @@ export function Feed({ roomId, snapshot, members, about, direct, onMember, onPer
       ${first && html`<${FirstPage} roomId=${roomId} members=${members} about=${about} onAsk=${onAsk} onName=${onName} />`}
       ${feed && !rows.length && !first && html`<${EmptyRoom}members=${members} about=${about} direct=${direct}
         onChoose=${onChoose} />`}
-      ${feed && rows.map(({ key, items, post }) => isNote(items[0])
-        ? html`<${Note} key=${key} items=${items} members=${members} onMember=${onMember} onChoose=${onChoose} />`
-        : html`<${Message} key=${key} item=${items[0]} post=${post} feed=${feed}
-          members=${members} snapshot=${snapshot} roomId=${roomId} onMember=${onMember} onPerson=${onPerson} />`)}
+      ${feed && rows.map(({ key, item, post }) => html`<${Message} key=${key} item=${item} post=${post} feed=${feed}
+        members=${members} snapshot=${snapshot} roomId=${roomId} onMember=${onMember} onPerson=${onPerson} />`)}
       <div class="new-line" role="status" data-new=${arrivals ? "true" : undefined} key="new-line">
         ${arrivals > 0 && html`<button type="button" class="primary" onClick=${() => {
           toEnd();

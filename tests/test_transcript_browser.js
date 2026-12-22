@@ -36,7 +36,8 @@ async function openTranscript(browser, options) {
     return serveApp(route, path);
   });
   await page.goto(origin);
-  await page.waitForFunction(() => window.testStream);
+  // The look brings its own spaces, so a place that is measured before it moves.
+  await page.waitForFunction(() => window.testStream && document.documentElement.dataset.look);
   return page;
 }
 
@@ -53,23 +54,18 @@ test("desktop actions align with the first line, and one click reveals every too
     const page = await openTranscript(browser, { viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
     await emit(page, items);
     const tool = page.locator("details.activity").first();
-    const peer = page.locator("details.activity").nth(1);
     const reply = page.locator(".message.assistant").first();
     await reply.waitFor();
     assert.match(await reply.locator(".stamp").textContent(), /^Worked for 1m 01s · \d{1,2}:\d{2}(\s[AP]M)?$/);
-    assert.match(await tool.locator("summary").textContent(), /Ran 2 tool calls/);
+    assert.match(await tool.locator("summary").textContent(), /Ran 2 tools · 1 message from a colleague/);
     assert.equal(await tool.locator(".activity-body").isVisible(), false);
-    assert.equal(await peer.locator(".activity-body").isVisible(), false);
+    assert.equal(await page.locator("details.activity").count(), 1);
     assert.equal(await page.locator(".activity script").count(), 0);
-    const positions = await Promise.all([
-      tool.locator("summary .row-meta").boundingBox(), peer.locator("summary .row-meta").boundingBox(),
-      reply.locator(".body").boundingBox(),
-    ]);
-    assert.ok(Math.abs(positions[0].x - positions[1].x) <= 1);
+    const body = await reply.locator(".body").boundingBox();
     for (const selector of [".message-copy", ".message-play"]) {
       const rect = await reply.locator(selector).boundingBox();
-      assert.ok(rect.x >= positions[2].x + positions[2].width);
-      assert.ok(Math.abs(rect.y - positions[2].y) < 10);
+      assert.ok(rect.x >= body.x + body.width);
+      assert.ok(Math.abs(rect.y - body.y) < 10);
     }
     assert.equal(await page.locator(".events").evaluate(node => getComputedStyle(node).rowGap), "11.2px", "the distance of a room");
     await tool.locator("summary").click();
@@ -88,12 +84,12 @@ test("desktop actions align with the first line, and one click reveals every too
   }
 });
 
-test("phone touches open and close a peer row with its full text", async () => {
+test("phone touches open and close a line with the full text of a peer message", async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await openTranscript(browser, { viewport: { width: 390, height: 844 }, hasTouch: true, colorScheme: "light" });
     await emit(page, items);
-    const peer = page.locator("details.activity").nth(1);
+    const peer = page.locator("details.activity");
     await peer.locator("summary").tap();
     await peer.getByText("The final peer paragraph.").waitFor();
     assert.equal(await peer.locator("strong").textContent(), "A peer update.");
@@ -122,11 +118,11 @@ test("a late sent peer result joins its open row and keeps focus", async () => {
     await summary.focus();
     await emit(page, [sent, items.at(-1), result, other]);
     await peer.getByText("Final result line.", { exact: false }).waitFor();
-    assert.match(await summary.textContent(), /Sent a message to another session · failed/);
+    assert.match(await summary.textContent(), /1 failed · sent 1 message/);
     assert.equal(await summary.evaluate(node => node === document.activeElement), true);
     assert.equal(await peer.locator("script").count(), 0);
     const tool = page.locator("details.activity").nth(1);
-    assert.match(await tool.locator("summary").textContent(), /Ran 1 tool call/);
+    assert.match(await tool.locator("summary").textContent(), /1 failed · ran 1 tool/);
     await tool.locator("summary").click();
     assert.equal(await tool.getByText("Unmatched result.", { exact: true }).isVisible(), true);
   } finally {
@@ -149,7 +145,7 @@ test("a long transcript preserves the open tool row when another message arrives
     assert.equal(await disclosure.locator(".activity-body").isVisible(), true);
     await emit(page, [...many, { id: "arrival", role: "assistant", text: "New reply arrived." }]);
     await page.getByText("New reply arrived.").waitFor();
-    assert.equal(await page.locator("#events > *").count(), 3001);
+    assert.equal(await page.locator("#events > *").count(), 2001);
     assert.equal(await disclosure.locator(".activity-body").isVisible(), true);
     await disclosure.locator("summary").click();
     assert.equal(await disclosure.locator(".activity-body").isVisible(), false);

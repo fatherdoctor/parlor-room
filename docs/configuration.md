@@ -24,7 +24,7 @@ Each session `id` is its stable identifier for links, drafts, history, receipts 
 
 ## Usage
 
-The page can show how much of its limits an agent's family has used: a ring around the status dot of a one-on-one chat, and
+The page can show how much of its limits an agent's family has used: a ring with a number in the head of a one-on-one chat, and
 behind it the sheet **Limits**. Parlor Room asks no provider and reads no sign-in. A program of your own writes the
 numbers into one JSON file, and `usage_file` names it:
 
@@ -232,6 +232,6 @@ A live member's session must be one the room can tie to one account:
 
 ## Tool steps
 
-Tool groups are collapsed by default and can be opened from the transcript. To start tool groups expanded,
+The line of steps between two messages is closed by default and can be opened in the transcript. To start with open lines,
 set `showToolSteps` to `true` in `parlor_room/web/settings.js`. Historical tool steps with a turn-start timestamp
-are marked approximate. A step with no timestamp remains available in its group.
+are marked approximate. A step with no timestamp remains available in its line.

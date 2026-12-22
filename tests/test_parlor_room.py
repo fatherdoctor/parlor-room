@@ -653,6 +653,36 @@ class TranscriptTests(unittest.TestCase):
             snapshot = adapter.snapshot()
             self.assertEqual(sorted(snapshot["sent_as"].values()), ["a" * 32, "b" * 32])
 
+    def test_the_rows_after_a_second_send_are_about_the_second_message(self):
+        first, second = "a" * 32, "b" * 32
+        with tempfile.TemporaryDirectory() as directory:
+            path, adapter = self.queue_session(directory, lambda busy, yes: [busy, yes, busy, yes, busy, busy, busy])
+            generation = adapter.snapshot()["generation"]
+            adapter.send("Ship it", generation, first)
+            self.append(path, {"type": "queue-operation", "operation": "enqueue", "content": "Ship it"})
+            self.append(path, {"type": "queue-operation", "operation": "popAll", "content": "Ship it"})
+            self.assertEqual(adapter.snapshot()["taken_back"], [first])
+            adapter.send("Ship it", generation, second)
+            self.append(path, {"type": "queue-operation", "operation": "enqueue", "content": "Ship it"})
+            self.assertEqual(adapter.snapshot()["taken_back"], [first], "the queue has the second one")
+            self.append(path, {"type": "queue-operation", "operation": "dequeue"})
+            self.append(path, {"type": "user", "message": {"role": "user", "content": "Ship it"}})
+            self.assertEqual(list(adapter.snapshot()["sent_as"].values()), [second])
+            self.append(path, {"type": "queue-operation", "operation": "popAll"})
+            self.assertEqual(adapter.snapshot()["taken_back"], [first], "a message that was read is not taken back")
+
+    def test_an_emptied_queue_takes_back_what_it_held_in_each_form(self):
+        a, b, c = "a" * 32, "b" * 32, "c" * 32
+        for content, taken in ((None, [a, b, c]), ("First\nSecond", [a, b]), ("Second", [b]), ("First Second", []), ("Firstly", [])):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as directory:
+                path, adapter = self.queue_session(directory, lambda busy, yes: [busy, yes, yes, yes, busy, busy])
+                generation = adapter.snapshot()["generation"]
+                for name, message in ((a, "First"), (b, "Second"), (c, "Third")):
+                    adapter.send(message, generation, name)
+                    self.append(path, {"type": "queue-operation", "operation": "enqueue", "content": message})
+                self.append(path, {"type": "queue-operation", "operation": "popAll", **({"content": content} if content else {})})
+                self.assertEqual(adapter.snapshot().get("taken_back", []), taken)
+
     def test_a_session_that_ends_or_changes_takes_its_queue_back(self):
         for end in ("process", "conversation"):
             with self.subTest(end=end), tempfile.TemporaryDirectory() as directory:

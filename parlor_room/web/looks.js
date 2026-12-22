@@ -86,7 +86,8 @@ function applyLook() {
     else delete root.dataset.look;
   }
   // The browser's bar has the color of the page's header.
-  const bar = getComputedStyle(root).getPropertyValue("--panel").trim();
+  const style = getComputedStyle(root);
+  const bar = style.getPropertyValue("--header").trim() || style.getPropertyValue("--panel").trim();
   if (bar) document.querySelector('meta[name="theme-color"]')?.setAttribute("content", bar);
 }
 

@@ -745,6 +745,10 @@ def _in_time(seconds):
         signal.signal(signal.SIGALRM, before)
 
 
+class TooManyNotes(Exception):
+    """The room has enough notes of this member for now. The text is the sentence for the one who wrote it."""
+
+
 def _run_note(args):
     """For a hook that runs beside other work: quick, silent, and no second try."""
     with _in_time(NOTE_SECONDS):
@@ -757,7 +761,14 @@ def _run_note(args):
             raise ValueError("The note is blank: write it to standard input")
         if len(text) > MAX_NOTE:
             text = text[:MAX_NOTE - 1].rstrip() + "…"
-        call(member, "note", client_msg_id=secrets.token_hex(16), body=text, **({"to": args.to} if args.to else {}))
+        try:
+            call(member, "note", client_msg_id=secrets.token_hex(16), body=text, **({"to": args.to} if args.to else {}))
+        except Refused as refusal:
+            if refusal.error != "rate_limited" or refusal.retry_after is None:
+                raise
+            minutes = max(1, math.ceil(refusal.retry_after / 60))
+            raise TooManyNotes(f"The note is not in the room, because you wrote too many; the next one fits in {minutes}"
+                               f" minute{'' if minutes == 1 else 's'}.") from None
 
 
 def _run_image(args):
@@ -861,6 +872,8 @@ def run(args):
         reason = f"refused: {refusal.code} {_one_line(refusal.error)}"
         if refusal.retry_after is not None:
             reason += f"; try again in {math.ceil(refusal.retry_after)} seconds"
+    except TooManyNotes as error:
+        status, reason = refused, str(error)
     except (NoAnswer, ValueError, OSError) as error:
         status = wrong if isinstance(error, ValueError) else silent
         reason = str(error)

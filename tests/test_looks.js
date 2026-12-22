@@ -93,7 +93,8 @@ async function checkFolder(name) {
   const { rules, keyframes } = parse(read(`look-${name}/look.css`));
   for (const { selectors } of rules) {
     for (const selector of selectors) {
-      assert(selector === root || selector.startsWith(`${root} `) || selector.startsWith(`${root}[data-scheme=`),
+      assert(selector === root || selector.startsWith(`${root} `) || selector.startsWith(`${root}[data-scheme=`)
+        || selector.startsWith(`${root}[data-colors=`),
         `look-${name}: "${selector}" reaches outside the look`);
     }
   }

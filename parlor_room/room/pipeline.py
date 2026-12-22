@@ -31,7 +31,7 @@ GATE_MODULES = ("store", "rate", "members", "mentions", "fanout", "triggers", "p
 HUMAN_POST_LIMIT, HUMAN_POST_WINDOW = 5, 60
 ROOM_WAKE_LIMIT, ROOM_WAKE_WINDOW = 6, 600
 # Notes of one member, and how long the same words to the same member are one note.
-NOTE_LIMIT, NOTE_WINDOW = 10, 3600
+NOTE_LIMIT, NOTE_WINDOW = 30, 3600
 
 
 class Refusal(Exception):
