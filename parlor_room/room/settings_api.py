@@ -7,11 +7,18 @@ Each request leaves one audit record with the room and the member. The rules are
 
 `add` and `remove` write a notice into the room, once for each change, and answer `needs_mention`: whether a message must
 name an agent to ask it. `add` takes every linked agent of the site into a room of the catalog (`catalog.py`), and
-answers `open_asks`. Its refusals are `409 not_linked`, `handle_taken` and `limit`.
+answers `open_asks`, and `handle` when the agent has another one here than its default. Its refusals are `409 not_linked` and
+`limit`.
 
 `profile` also takes `name`, `look` and `face`: how the member is shown. All three must be there, and null gives the
 value of the configuration back. A refusal names its field: `422 invalid_name`, `invalid_look` or `invalid_face`, and
 `409 name_taken`. It works in every room, so it is no word of `api.offers`.
+
+Two more keys of `profile` are optional. `handle` is the word after the `@` in this room: without the key it stays, and null
+gives the default back. `free` is one old handle of this member that others may take from now on. The refusals are
+`422 invalid_handle` (also for an unknown `free`), `409 handle_taken`, and `409 handle_reserved` with `agent`, `name` and
+`until`. All values are written or none, and the answer has the `handle` that counts now. A member cannot call this route,
+and its socket has no verb for it.
 
 `POST /api/room/person` takes the same three values for the person who runs the rooms, and no room and no member
 (`person.py`). Two chat names in the rooms never look like one: a member cannot get the person's name either.
@@ -88,7 +95,11 @@ def add(gates, room_id, member_id, body):
         # No call of `triggers` counts them. One message that asks three agents is one ask here.
         asks = tx.execute("SELECT COUNT(DISTINCT trigger_seq) FROM reply_triggers WHERE state = 'open'"
                           " AND member_id <> ?", (member_id,)).fetchone()[0]
-        return {"in_room": True, "open_asks": asks, "needs_mention": not gates.fanout.Audience.one(tx)}, changed
+        answer = {"in_room": True, "open_asks": asks, "needs_mention": not gates.fanout.Audience.one(tx)}
+        handle = gates.members.Handles(tx).present[member_id]
+        if handle != gates.members.Roster.find(tx.room, member_id).handle:
+            answer["handle"] = handle
+        return answer, changed
 
 
 def change_roster(act, settings, gates, room_id, member_id, body):
@@ -108,7 +119,13 @@ def profile(gates, room_id, member_id, body):
     if wrong := wrong_field(body):
         raise Refusal(422, f"invalid_{wrong}")
     with gates.store.transaction(room_id) as tx:
-        return {"profile": gates.members.set_profile(tx, member_id, *(body[key] for key in KEYS))}
+        if "handle" in body:
+            gates.members.set_handle(tx, member_id, body["handle"])
+        # After the change, so that one request can leave a handle and free it.
+        if "free" in body:
+            gates.members.free_handle(tx, member_id, body["free"])
+        shown = gates.members.set_profile(tx, member_id, *(body[key] for key in KEYS))
+        return {"profile": shown, "handle": gates.members.Handles(tx).present[member_id]}
 
 
 def same_name(first, second):
@@ -185,6 +202,10 @@ def member_route(word, act):
                     raise Refusal(409, "name_taken")
                 if act in (add, remove):
                     answer = change_roster(act, request.settings, pipeline.real_gates(), room.id, member_id, request.body)
+                elif act is profile:
+                    # An add and a new default choose a handle in one transaction and use it in the next. Nobody takes it between.
+                    with catalog.changing(request.settings):
+                        answer = profile(pipeline.real_gates(), room.id, member_id, request.body)
                 else:
                     answer = act(pipeline.real_gates(), room.id, member_id, request.body)
         except Refusal as refusal:

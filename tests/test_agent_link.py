@@ -110,8 +110,9 @@ class OwnerTests(LinkCase):
         self.assertEqual(self.registration()["token_sha256"], hashlib.sha256(("cd" * 32).encode()).hexdigest())
 
     def test_what_is_missing_is_named_and_nothing_is_made(self):
-        for more, first, handle, words in (((), False, True, "--socket"), ((), True, False, "--room needs --handle"),
+        for more, first, handle, words in (((), False, True, "--socket"),
                                            (("--handle", "everyone"), True, False, "A handle is"),
+                                           (("--handle", "x" * 25), True, False, "A handle is"),
                                            (("--handle", "Rivet"), True, False, "A handle is"),
                                            (("--socket", "agents.sock"), True, True, "absolute path"),
                                            (("--console-uid", "0"), True, True, "unprivileged")):
@@ -122,6 +123,35 @@ class OwnerTests(LinkCase):
                 self.assertEqual((self.files(), list(self.room.folder.iterdir())), ({}, []))
         with self.assertRaisesRegex(ValueError, "--room needs --id"):
             registry.join(self.room.folder, None, "rivet")
+
+    def asked(self, answers, label=None, terminal=True):
+        """One link without --handle by a person who gives these answers. Return the handle of the registration, or None."""
+        label = ("--label", label) if label else ()
+        with (patch.object(registry, "at_terminal", return_value=terminal),
+              patch("builtins.input", side_effect=answers) as question):
+            status, said = self.link("rivet", *label, handle=False)
+        self.assertEqual((status, question.call_count), (0, len(answers)), said)
+        return self.registration().get("handle")
+
+    def test_a_suggestion_counts_only_after_a_yes(self):
+        for label, answers, handle in (("Garden Helper", ["y"], "garden-helper"), ("Garden Helper", ["YES"], "garden-helper"),
+                                       ("Garden Helper", [""], None), ("Garden Helper", ["n"], None),
+                                       ("Garden Helper", [EOFError()], None), ("Garden Helper", ["@juniper"], "juniper"),
+                                       ("Garden Helper", ["everyone", "x" * 25, "Scout", "scout"], "scout"),
+                                       ("Everyone", ["y"], "rivet"), (None, ["y"], "rivet"),
+                                       # A label that looks like another agent gives nothing by itself.
+                                       ("Moss", [""], None)):
+            with self.subTest(label=label, answers=answers):
+                self.assertEqual(self.asked(answers, label), handle)
+                (self.room.folder / "rivet.json").unlink()
+        self.assertIsNone(self.asked([], "Garden Helper", terminal=False), "a script has nobody to ask")
+
+    def test_a_later_link_without_the_flag_asks_nothing_and_keeps_the_handle(self):
+        self.link("rivet", "--handle", "helper", handle=False)
+        self.assertEqual(self.asked([], "Moss"), "helper")
+        self.assertEqual(self.asked([], "Moss", terminal=False), "helper")
+        self.link("rivet", "--handle", "scout", handle=False)
+        self.assertEqual(self.asked([]), "scout")
 
     def test_a_stop_before_the_member_file_is_finished_by_the_next_link(self):
         real = registry.own_file
@@ -214,7 +244,7 @@ class ServerTests(LinkCase):
         (self.room.folder / "rivet.json").unlink()
         self.assertEqual(self.linked(settings), {})
 
-    def test_each_field_is_checked_and_all_three_belong_together(self):
+    def test_each_field_is_checked_and_the_token_and_the_wake_socket_belong_together(self):
         outside = self.room.outside / "wake.sock"
         plain = self.room.root / "plain"
         plain.write_text("")
@@ -227,12 +257,19 @@ class ServerTests(LinkCase):
             with self.subTest(change=change):
                 self.write({**self.row(), **change})
                 self.assertEqual((self.linked(settings), current(settings)), ({}, {}))
-        for missing in registry.ROOM_KEYS:
+        for missing in (("token_sha256",), ("wake_socket",), ("token_sha256", "wake_socket"), ("handle", "wake_socket")):
             with self.subTest(missing=missing):
-                self.write({key: value for key, value in self.row().items() if key != missing})
+                self.write({key: value for key, value in self.row().items() if key not in missing})
                 self.assertEqual(current(settings), {})
         self.write({**self.row(), "token": "secret"})
         self.assertEqual(current(settings), {})
+
+    def test_an_agent_without_a_handle_is_linked_and_can_join_no_room_yet(self):
+        settings = self.room.settings()
+        self.write({key: value for key, value in self.row().items() if key != "handle"})
+        self.assertIsNone(self.linked(settings)["rivet"].handle)
+        with patch.object(members.Site, "settings", settings):
+            self.assertEqual(agents.state(settings.sessions["rivet"]), {"state": "not_linked", "line": agents.NO_HANDLE})
 
     def test_the_wake_socket_may_come_later_and_must_be_the_owners_socket(self):
         settings = self.room.settings()

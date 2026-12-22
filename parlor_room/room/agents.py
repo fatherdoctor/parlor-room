@@ -23,11 +23,16 @@ NO_WAKE = ("off", "unavailable")
 
 
 HANDLE_TAKEN = "Its @ name belongs to another agent. Its owner links it again with another --handle."
+NO_HANDLE = "It has no @ name yet. Its owner runs link once with --handle."
 
 
 def linked():
     """The linked agents as `RoomMember` records by their ID: the handle, the token hash and the wake socket of each. A row
-    of the configuration comes before a registration, and the row of the group room before one of a direct room."""
+    of the configuration comes before a registration, and the row of the group room before one of a direct room.
+
+    The handle is the default of the agent, and None for one that linked itself and never got one. The catalog hears of a new
+    one here, because every look at the agents comes this way. So no caller has a transaction open."""
+    from . import catalog
     settings = members.Site.settings
     found = {}
     for room in sorted(getattr(settings, "rooms", None) or (), key=lambda room: room.form == "direct"):
@@ -37,6 +42,9 @@ def linked():
     if registry is not None:
         for member_id, member in registry.linked().items():
             found.setdefault(member_id, member)
+    owner = catalog.usable(settings)
+    if owner is not None:
+        owner.follow(found)
     return found
 
 
@@ -49,7 +57,7 @@ def taken():
 def state(session):
     """`{"state", "line"}` of a session: `ready`, `no_wake`, `not_running` or `not_linked`."""
     member = linked().get(session.id)
-    if member is None or member.kind != "live":
+    if member is None or member.kind != "live" or member.handle is None:
         word = "not_linked"
     elif not members.Roster.is_active(SimpleNamespace(members=(member,)), session.id):
         word = "not_running"
@@ -57,5 +65,9 @@ def state(session):
         word = "no_wake"
     else:
         word = "ready"
-    line = HANDLE_TAKEN if word == "not_linked" and session.id in taken() else LINES[word]
+    line = LINES[word]
+    if word == "not_linked" and member is not None and member.handle is None:
+        line = NO_HANDLE
+    elif word == "not_linked" and session.id in taken():
+        line = HANDLE_TAKEN
     return {"state": word, "line": line}

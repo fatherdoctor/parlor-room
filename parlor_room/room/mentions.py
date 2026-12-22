@@ -1,6 +1,6 @@
 """The mention parser, two pure functions: the member IDs a message names, and whether it asks the whole room.
 
-A mention is `@` and the handle of a roster member, matched without regard to case. Text in code or in a block
+A mention is `@` and the present or a former handle of a roster member, matched without regard to case. Text in code or in a block
 quote and an escaped `\\@handle` name nobody. Code and escapes are read as the page draws them (web/markdown.js).
 `@everyone` and `@all` follow the same rules and ask every member; they name no single one.
 """
@@ -41,8 +41,13 @@ def parse(body, roster):
     a member's own handle is plain text like any name that is not on the roster. An offline member stays on the
     roster and is named. An entry that is not a member record, or that has no ID, names nobody. A whole-room word
     is never a member.
+
+    A present handle comes before a former one. That a former handle names only the member that held it last, and nobody
+    while anybody has it, is the work of `members.Handles`, which also knows the members that the caller left out.
     """
-    members = {member.handle.lower(): member.member_id for member in roster if isinstance(member, RoomMember)}
+    known = [member for member in roster if isinstance(member, RoomMember)]
+    members = {former.lower(): member.member_id for member in known for former in member.former}
+    members.update({member.handle.lower(): member.member_id for member in known})
     named = []
     for block in Block.split(body):
         for handle in block.handles():

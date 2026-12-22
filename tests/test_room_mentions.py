@@ -115,6 +115,11 @@ class MentionTests(unittest.TestCase):
         self.named("@claude-a, then @Grok-D", ["claude-a", "runner-4"], ROSTER + (runner,))
         self.only_the_control("@runner-4", ROSTER + (runner,))
 
+    def test_an_old_handle_names_its_member_until_it_is_the_present_one_of_another(self):
+        rivet = RoomMember("rivet", "juniper", "ab" * 32, former=("helper", "gemini-b"))
+        for roster in ((rivet, GEMINI), (GEMINI, rivet)):
+            self.named("@Helper, then @gemini-b and @juniper",["rivet", "gemini-b"], roster)
+
     def test_a_record_without_an_id_names_nobody(self):
         self.only_the_control("@grok-d", ROSTER + (RoomMember(None, "grok-d", "ab" * 32),))
 

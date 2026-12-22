@@ -48,6 +48,9 @@ RESERVED_HANDLES = frozenset({"everyone", "all", "operator", "you", "room", "not
 RESERVED_CHAT_NAMES = frozenset({"you", "operator"})
 # Lower case only, so two handles that differ are still different without regard to case.
 ROOM_HANDLE = re.compile(r"[a-z0-9-]{2,24}")
+# A handle that is chosen in a room is shorter, so that a number fits behind it.
+MAX_CHOSEN_HANDLE = 20
+CHOSEN_HANDLE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,18}[a-z0-9])")
 ROOM_LINK_KIND = re.compile(r"[a-z]{2,16}")
 TOKEN_SHA256 = re.compile(r"[0-9a-f]{64}")
 WAKE_LEDGER_NAME = "wake-ledger.jsonl"
@@ -66,10 +69,13 @@ class Profile:
 @dataclass(frozen=True)
 class RoomMember:
     """One agent of a room. A live member names its session, and that is its `member_id`. A runner member has no
-    session: `session` is None, and `member_id`, `label`, `provider` and `uid` come from its row."""
+    session: `session` is None, and `member_id`, `label`, `provider` and `uid` come from its row.
+
+    `handle` is None only for an agent that is linked without one; no room has such a member. `former` holds the old
+    handles that still name this member in its room."""
 
     session: str | None
-    handle: str
+    handle: str | None
     token_sha256: str
     wake_socket: str | None = None
     member_id: str = ""
@@ -79,6 +85,7 @@ class RoomMember:
     provider: str | None = None
     uid: int | None = None
     profile: Profile | None = None
+    former: tuple[str, ...] = ()
 
     def __post_init__(self):
         if not self.member_id and self.session is not None:
@@ -277,6 +284,34 @@ def chat_name_key(name):
     """A chat name as a reader takes it: without regard to case, to a wide or styled form of a letter, or to a
     leading @. Two names with one key would look like one member."""
     return unicodedata.normalize("NFKC", name).casefold().lstrip("@ ")
+
+
+def handle_from(label):
+    """The handle that a label suggests: small letters, no accents, and a "-" for everything else. It can be empty, too
+    short or a reserved word, so `chosen_handle` checks it."""
+    plain = "".join(char for char in unicodedata.normalize("NFKD", label.lower()) if not unicodedata.combining(char))
+    return re.sub(r"[^a-z0-9]+", "-", plain).strip("-")[:MAX_CHOSEN_HANDLE].rstrip("-")
+
+
+def chosen_handle(value):
+    """A handle that somebody chooses for a room, in small letters. A ValueError when it breaks the rule."""
+    # `lower` makes a plain letter of a few signs that are none, so those are refused before it.
+    handle = value.lower() if isinstance(value, str) and value.isascii() else ""
+    if not CHOSEN_HANDLE.fullmatch(handle) or handle in RESERVED_HANDLES:
+        raise ValueError(f"A handle is 2 to {MAX_CHOSEN_HANDLE} characters of a-z, 0-9 and -, with a letter or digit at both "
+                         "ends, and not a reserved word")
+    return handle
+
+
+def numbered_handle(handle, is_taken):
+    """The handle with the first number from 2 behind it that is not taken ("helper-2")."""
+    base, number = handle.strip("-") or "agent", 2
+    while True:
+        end = f"-{number}"
+        found = base[:MAX_CHOSEN_HANDLE - len(end)].rstrip("-") + end
+        if not is_taken(found):
+            return found
+        number += 1
 
 
 def parse_room_links(raw):

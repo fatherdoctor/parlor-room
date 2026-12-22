@@ -12,7 +12,7 @@ SNAPSHOT_KEYS = {
 }
 MEMBER_KEYS = {
     "id", "handle", "label", "kind", "site", "provider", "model", "profile", "state", "paused", "muted", "wake",
-    "shared_account", "running", "session",
+    "shared_account", "running", "session", "handles", "reserved",
 }
 READ_KEYS = {
     "room", "room_generation", "you", "acked_through", "unread", "policy", "items", "triggers", "more",
@@ -39,6 +39,7 @@ class SnapshotFixture(unittest.TestCase):
     def test_a_member_names_its_own_chat_and_a_runner_has_none(self):
         for member in self.snap["members"]:
             self.assertEqual(set(member), MEMBER_KEYS)
+            self.assertEqual(member["handles"][0], member["handle"])
         self.assertEqual({m["kind"]: m["session"] for m in self.snap["members"]},
                          {"live": "claude-a", "runner": None})
 
