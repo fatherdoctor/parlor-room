@@ -19,7 +19,7 @@ from pathlib import Path
 from probes.owner_gate import DeliveryUnconfirmed, Gate, Handler, PANE_FORMAT
 from parlor_room.claude_terminal import ClaudeGate
 from parlor_room.terminal_gate import AgentEnded
-from parlor_room.terminal_owner import process_stat
+from parlor_room.terminal_owner import pane_descendants, process_stat
 from parlor_room.transcript import TranscriptAdapter, process_start, user_text
 
 
@@ -351,7 +351,8 @@ class ShellPaneTests(unittest.TestCase):
     def program(self):
         return self.tmux("display-message", "-p", "-t", self.pane, "#{pane_current_command}")
 
-    def start(self, program="claude", script="agent.py"):
+    def start(self, program="claude", script="agent.py", wrapped=False):
+        """Start the agent from the shell; `wrapped` puts a script between them that runs it and waits."""
         # A link gives the interpreter the name that the process then has in tmux.
         command = self.root / program
         command.symlink_to(os.path.realpath(sys.executable))
@@ -366,12 +367,19 @@ class ShellPaneTests(unittest.TestCase):
         tag = secrets.token_hex(16)
         self.tmux("set-option", "-s", "@parlor_room_owner", tag)
         self.pane = self.tmux("list-panes", "-t", "desk", "-F", "#{pane_id}")
-        self.tmux("send-keys", "-t", self.pane, f"{command} {source} {self.transcript}", "Enter")
+        line = f"{command} {source} {self.transcript}"
+        if wrapped:
+            wrapper = self.root / "wrapper.sh"
+            # The line after the agent keeps the shell from giving its own process to the agent.
+            wrapper.write_text(f"{line}\nexit 0\n", encoding="utf-8")
+            line = f"/bin/sh {wrapper}"
+        self.tmux("send-keys", "-t", self.pane, line, "Enter")
         self.until(lambda: "Agent ready" in self.tmux("capture-pane", "-p", "-t", self.pane).splitlines(), "the agent")
-        self.assertEqual(self.program(), program)
-        shell_pid = int(self.tmux("display-message", "-p", "-t", self.pane, "#{pane_pid}"))
-        self.agent = process_stat(shell_pid, os.geteuid())[3]  # the process group in front
-        self.assertNotEqual(self.agent, shell_pid)
+        self.assertEqual(self.program(), "sh" if wrapped else program)
+        self.shell = shell_pid = int(self.tmux("display-message", "-p", "-t", self.pane, "#{pane_pid}"))
+        # The agent is the last process of the chain: the shell, the script if there is one, the agent.
+        self.agent, _, depth = max(pane_descendants(shell_pid, os.geteuid()), key=lambda entry: entry[2])
+        self.assertEqual(depth, 2 if wrapped else 1)
         self.gate = ClaudeGate({
             "provider": "claude", "owner_tag": tag,
             "owner_process": {"pid": self.agent, "start_ticks": process_start(self.agent)},
@@ -383,20 +391,24 @@ class ShellPaneTests(unittest.TestCase):
 
     def end_agent(self):
         os.kill(self.agent, signal.SIGKILL)
-        self.until(lambda: self.program() == "sh", "the shell")
+        # A script has the shell's name too, so look at the process group in front.
+        self.until(lambda: process_stat(self.shell, os.geteuid())[3] == self.shell, "the shell")
 
     def send(self, text):
         info = self.transcript.stat()
         return self.gate.send({"type": "send", "text": text, "transcript": f"{info.st_dev}:{info.st_ino}",
                                "owner_generation": self.gate.generation}, os.geteuid())
 
-    def assert_the_shell_ran_nothing(self, wrong):
+    def assert_the_shell_ran_nothing(self, wrong, pasted=False):
         # The shell reads its input in order: once it ran this line, an earlier one would have run too.
         after = self.root / "after"
-        self.tmux("send-keys", "-t", self.pane, f"touch {after}", "Enter")
+        # A pasted text with no Enter may stand on the shell's line.
+        clear = ("C-u",) if pasted else ()
+        self.tmux("send-keys", "-t", self.pane, *clear, f"touch {after}", "Enter")
         self.until(after.exists, "the shell's own command")
         self.assertFalse(wrong.exists())
-        self.assertNotIn(str(wrong), self.tmux("capture-pane", "-p", "-t", self.pane))
+        if not pasted:
+            self.assertNotIn(str(wrong), self.tmux("capture-pane", "-p", "-t", self.pane))
         self.assertEqual(self.transcript.read_text(), "")
         self.assertEqual(self.tmux_try("list-buffers").stdout, "")
 
@@ -431,3 +443,27 @@ class ShellPaneTests(unittest.TestCase):
         with patch.object(self.gate, "call", side_effect=call), self.assertRaises(AgentEnded):
             self.send(f"touch {wrong}")
         self.assert_the_shell_ran_nothing(wrong)
+
+    def test_an_agent_in_a_script_takes_a_message_once(self):
+        self.start(wrapped=True)
+        self.assertTrue(self.send("an invented message"))
+        rows = [json.loads(line) for line in self.transcript.read_text().splitlines()]
+        self.assertEqual([row["message"]["content"] for row in rows], ["an invented message"])
+
+    def test_an_agent_in_a_script_that_ended_between_the_paste_and_enter(self):
+        self.start(wrapped=True)
+        wrong = self.root / "wrong"
+        native_call = self.gate.call
+        pastes = []
+
+        def call(command, *args, **kwargs):
+            answer = native_call(command, *args, **kwargs)
+            if command == "if-shell" and "paste-buffer" in args[4]:
+                pastes.append(answer.strip())
+                self.end_agent()
+            return answer
+
+        with patch.object(self.gate, "call", side_effect=call), self.assertRaises(AgentEnded):
+            self.send(f"touch {wrong}")
+        self.assertEqual(pastes, [b"pasted"])
+        self.assert_the_shell_ran_nothing(wrong, pasted=True)
