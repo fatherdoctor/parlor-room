@@ -36,7 +36,8 @@ async function openTranscript(browser, options) {
     return serveApp(route, path);
   });
   await page.goto(origin);
-  await page.waitForFunction(() => window.testStream);
+  // The look brings its own spaces, so a place that is measured before it moves.
+  await page.waitForFunction(() => window.testStream && document.documentElement.dataset.look);
   return page;
 }
 
@@ -121,7 +122,7 @@ test("a late sent peer result joins its open row and keeps focus", async () => {
     assert.equal(await summary.evaluate(node => node === document.activeElement), true);
     assert.equal(await peer.locator("script").count(), 0);
     const tool = page.locator("details.activity").nth(1);
-    assert.match(await tool.locator("summary").textContent(), /Ran 1 tool/);
+    assert.match(await tool.locator("summary").textContent(), /1 failed · ran 1 tool/);
     await tool.locator("summary").click();
     assert.equal(await tool.getByText("Unmatched result.", { exact: true }).isVisible(), true);
   } finally {
