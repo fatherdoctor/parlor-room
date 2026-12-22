@@ -55,3 +55,38 @@ jobs:
             timeout 60 node "$file" || { echo "::error::$file"; bad=1; }
           done
           exit "$bad"
+
+  browser:
+    name: Browser tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PARLOR_NO_TERMS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Playwright is a tool of the tests and never a part of the server. It lives outside the checkout.
+      - name: Install Chromium for the tests
+        run: |
+          mkdir "$RUNNER_TEMP/browser"
+          cd "$RUNNER_TEMP/browser"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund playwright@1.66.1
+          npx playwright install --with-deps chromium
+      - name: Every page test that needs a browser
+        env:
+          NODE_PATH: ${{ runner.temp }}/browser/node_modules
+        run: |
+          bad=0
+          for file in tests/test_*.js; do
+            grep -q playwright "$file" || continue
+            if timeout 400 node "$file" >"$RUNNER_TEMP/page.log" 2>&1; then
+              echo "ok $file"
+            else
+              echo "::error::$file"
+              tail -n 60 "$RUNNER_TEMP/page.log"
+              bad=1
+            fi
+          done
+          exit "$bad"
