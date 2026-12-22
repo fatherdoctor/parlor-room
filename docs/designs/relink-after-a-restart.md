@@ -116,7 +116,7 @@ the proof measures the time to return [NOT KNOWN → R3] and sets it to two time
 | Who looks | At what | How often | What it does by itself | Tries and pauses | When it gives up |
 |---|---|---|---|---|---|
 | The helper | Its session: proofs 1 to 7 | Each 10 seconds, and before each input as today. Each 2 seconds in the first 60 seconds away | Relinks, writes the three files, sends one `idle` note | No limit: a look costs nothing | Never. The row says it after 90 seconds |
-| The service manager | The helper process | At its end | Starts it again | 5 starts in 300 seconds, 5 seconds apart | The unit is `failed`. The row: "Its helper does not run. Its owner runs `parlor-room join`." |
+| The service manager | The helper process | At its end | Starts it again | 5 starts in 300 seconds, 5 seconds apart | The unit is `failed`. The row: "Its helper does not run. Its owner runs `parlor-room join`." systemd refuses a start by hand too while the limit holds, so `join` first runs `systemctl --user reset-failed` for this unit. When the unit still does not start, `join` stops with an error and starts no helper in the background. For a unit of the administrator, `join` prints the two commands for the administrator |
 | The page's server, one thread | Each helper socket of each linked session, with or without an open page | Each 10 seconds | Nothing but the row: it cannot start a process of another account | No limit | Never |
 | `parlor-room doctor` | All of it, when a person runs it | Once | Nothing | None | Its sentences |
 
@@ -159,9 +159,10 @@ that as one of its 5 starts, so there is no endless loop. The row: "Codex did no
 
 Yes. Most of it exists: the page reads the link folder each second (`registry.py:46`, `:326`), a link whose transcript
 changed keeps its session (`:389-405`), and the caller check of a room reads the adopted process (`sessions.py:127-128`).
-Two changes. `Registry.same_agent` also keeps the session when only `owner_process` changed, with the same token hash:
-today that makes a new session and loses the receipt of a message on its way. And no configuration names a process of a
-linked session any more: the helper writes the link, which also outlasts a restart of the page.
+Three changes. `Registry.same_agent` also keeps the session when only `owner_process` changed, with the same token hash:
+today that makes a new session and loses the receipt of a message on its way. No configuration names a process of a
+linked session any more: the helper writes the link. And **an away row**: today `verify` refuses a link whose process ended or whose
+send socket is gone (`registry.py:212-217`, `:223-227`), so after a restart of the page the row is missing. A link of `join` (with `asks`) that passes every other check then gives a row from its ID, name and program alone. It opens no transcript and no socket, sends nothing, lets nobody speak in a room (`not_running`), and shows only for an agent that the person allowed. The full session comes only when the link passes all of `verify`, as today.
 
 ## 10. A message on its way, and the permission to send
 
@@ -187,11 +188,11 @@ gate inside the page's service (section 5). A choice between two that fit.
 | What goes wrong | The answer |
 |---|---|
 | The helper writes `session.json`, and the note of the first wake names that file by its time (`room/wake_first.py:10-11`) | A relink needs a pinned transcript (`room/wake_owner.py:238-241`), so no unproven file becomes a proven one. A test holds it |
-| The session comes back while the helper restarts | The helper's first look finds it. The unit does not count a clean start |
+| The session comes back while the helper restarts | The helper's first look finds it. A start after a clean end, as at an upgrade, counts as one of the 5 too |
 | The process number is given out again | Start ticks beside each PID, as today (`onboard/member_files.py:95-98`) |
 | The helper ends between its three writes | Each file is one rename. `session.json` first, the link last. The next look writes the rest |
 | Two helpers for one agent | The socket is bound once (`local_socket.py:26-42`); the second one ends, and the unit stops after 5 starts |
-| The page restarts while a session is away | The link names an ended process and is refused, as today. The row comes with the next link of the helper |
+| The page restarts while a session is away, or the computer restarts | The row stays, as an away row (section 9). 90 seconds after the start of the page it says "<Name> did not come back." |
 | The owner tag was set by hand, and tmux restarted | No relink. The row names `join` |
 | A reboot | With linger, the units start; each waits for its session. Without it, `doctor` says so |
 | The look itself is slow | Each question has its time limit of today (0.7 and 4 seconds). The thread asks one helper at a time |
@@ -206,7 +207,8 @@ gate inside the page's service (section 5). A choice between two that fit.
 4. After each return, **a wake from the room reaches each member, and the member answers in the room**. "Connected" does
    not prove that: the member file must name the new process.
 5. A message is sent at the moment of the restart, 20 times. The new process gets it 0 times; the old one at most once.
-6. A session that does not come back says so after 90 seconds, with its reason. A helper that is ended 6 times says so.
+6. A session that does not come back says so after 90 seconds, with its reason, also when the page restarted meanwhile.
+   A helper that is ended 6 times says so, and `join` starts its unit again at once.
 
 **Tries.** R1: `claude --resume ID` goes on in the same file. R2: `agy` names its conversation, in a file or its command
 line. R3: the time to return of each program. R4: which process stands above the member command of a Codex thread.
@@ -218,8 +220,8 @@ line. R3: the time to return of each program. R4: which process stands above the
 | 1 | The seven proofs in `rediscover`; its answer is a word; the rule for a restarted tmux server; the proof of the conversation comes in as a function, so that no import goes in a circle | `terminal_owner.py`, `terminal_gate.py`, `claude_terminal.py`, `gemini_terminal.py`, `room/wake_owner.py`. Tests: `test_terminal_owner.py`, `test_new_conversation.py`, `test_room_wake_first.py`, `test_room_wake_owner.py`, `test_room_wake_owner_agy.py`, `test_claude_terminal.py`, `test_gemini_terminal.py`, `test_owner_gate.py` | T-HIGH, deep | M |
 | 2 | `status` of the wake endpoint | `room/wake_owner.py`, `room/endpoint.py`, `docs/security-model.md`. Tests: `test_room_wake_owner.py`, `test_room_wake_owner_agy.py`, `test_room_endpoint.py`, `test_stop_turn.py` | T-MED | S |
 | 3 | `attend`: both parts in one process, the look, the three writes, the `idle` note, the end at another version, the old buffers. It is card 5 of first-install with one line changed: it does not end with the agent | `onboard/attend.py` (new), `onboard/__init__.py`, `onboard/find.py`, `onboard/member_files.py`. Tests: `test_onboard_attend.py` (new), `test_onboard_find.py`, `test_onboard_join.py`, `test_room_cli_agent_file.py` | T-HIGH, deep | L |
-| 4 | The unit, the three kinds of computer, `leave` takes the unit away | `onboard/join.py`, `onboard/units.py` (new), `onboard/words.py`. Tests: `test_onboard_join.py` (it replaces `start_service` at line 89), `test_onboard_units.py` (new) | T-MED | M |
-| 5 | The page: the look of the server, the session that stays, the row words | `sessions.py`, `registry.py`, `transcript.py`, `room/agents.py`, `web/messages/ui-messages.js`, `web/sessions/ui-sessions.js`. Tests: `test_registry.py`, `test_parlor_room.py`, `test_send_gate_down.py`, `test_transcript_display.py`, `test_room_catalog.py`, `test_room_wake_rooms.py`, `test_chat_list.js`, `test_turn_controls.js`, `test_send_now.js`, `test_rooms_page.js` | T-MED, deep | M |
+| 4 | The unit, the three kinds of computer, `join` clears the count of starts, `leave` takes the unit away | `onboard/join.py`, `onboard/units.py` (new), `onboard/words.py`. Tests: `test_onboard_join.py` (it replaces `start_service` at line 89), `test_onboard_units.py` (new) | T-MED | M |
+| 5 | The page: the look of the server, the session that stays, the away row, the row words | `sessions.py`, `registry.py`, `transcript.py`, `room/agents.py`, `web/messages/ui-messages.js`, `web/sessions/ui-sessions.js`, `docs/security-model.md`. Tests: `test_registry.py`, `test_parlor_room.py`, `test_send_gate_down.py`, `test_transcript_display.py`, `test_room_catalog.py`, `test_room_wake_rooms.py`, `test_chat_list.js`, `test_turn_controls.js`, `test_send_now.js`, `test_rooms_page.js` | T-MED, deep | M |
 | 6 | Codex: the wait for the end, and the bridge's word for a thread that is not loaded | `codex_read_bridge.py`, `onboard/attend.py`, `docs/linking-agents.md`. Tests: `test_codex_read_bridge.py`, `test_codex_reconnect.py` | T-MED | S |
 | 7 | `doctor`: one function for the checks, and the three new ones | `onboard/doctor.py`, `onboard/words.py`. Tests: `test_onboard_doctor.py` | T-LOW | S |
 | 8 | The proof of section 11 as a test with invented agents, as `test_room_live.py:341` does it for the room; the run on the second copy; the pages | `tests/test_relink_live.py` (new), `docs/linking-agents.md` ("When a provider restarts"), `docs/security-model.md`, `docs/setup-and-recovery.md` | T-MED | M |
