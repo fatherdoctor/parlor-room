@@ -1,7 +1,8 @@
-"""The mention parser, a pure function: the member IDs a message names.
+"""The mention parser, two pure functions: the member IDs a message names, and whether it asks the whole room.
 
 A mention is `@` and the handle of a roster member, matched without regard to case. Text in code or in a block
 quote and an escaped `\\@handle` name nobody. Code and escapes are read as the page draws them (web/markdown.js).
+`@everyone` and `@all` follow the same rules and ask every member; they name no single one.
 """
 
 # Adapted from Zulip, zerver/lib/mention.py (the mention pattern and the name lookup).
@@ -14,11 +15,12 @@ from bisect import bisect_left
 from ..site_config import RoomMember
 
 
-# The parser below is complete. The flag stays False until tests/test_room_pipeline.py, which lists the finished
-# modules, changes with it. Until then the start check still counts this module as unfinished.
-BUILT = False
+BUILT = True
 
 MAX_MENTIONS = 8
+
+# The words that ask every member, in lower case. The configuration refuses both as handles.
+WHOLE_ROOM = frozenset({"everyone", "all"})
 
 # The handle rule of site_config.ROOM_HANDLE in either case. The letters are spelled out, because IGNORECASE would
 # also match a few letters outside ASCII. What stands before and after keeps an email address, a path and a longer
@@ -37,14 +39,16 @@ def parse(body, roster):
 
     `roster` holds the `RoomMember` records the sender can name: the caller leaves the sender's own record out, so
     a member's own handle is plain text like any name that is not on the roster. An offline member stays on the
-    roster and is named. An entry that is not a member record names nobody.
+    roster and is named. An entry that is not a member record, or that has no ID, names nobody. A whole-room word
+    is never a member.
     """
-    members = {member.handle.lower(): member.session for member in roster if isinstance(member, RoomMember)}
+    members = {member.handle.lower(): member.member_id for member in roster if isinstance(member, RoomMember)}
     named = []
     for block in Block.split(body):
         for handle in block.handles():
-            member_id = members.get(handle.lower())
-            if member_id is None or member_id in named:
+            word = handle.lower()
+            member_id = None if word in WHOLE_ROOM else members.get(word)
+            if not member_id or member_id in named:
                 continue
             named.append(member_id)
             if len(named) == MAX_MENTIONS:
@@ -53,8 +57,11 @@ def parse(body, roster):
 
 
 def whole_room(body):
-    """The text asks for a whole-room turn. A stub until design task 61: no text does."""
-    return False
+    """The text asks for a whole-room turn: it holds `@everyone` or `@all` where `parse` would read a mention.
+
+    Only the text is read. That the words count from the operator alone is the pipeline's rule.
+    """
+    return any(handle.lower() in WHOLE_ROOM for block in Block.split(body) for handle in block.handles())
 
 
 class Block:
