@@ -6,6 +6,9 @@ the process (`SO_PEERCRED`), the token narrows the account to one member, and th
 it to the member's own session. A caller that fails any of the three gets `403 member_auth_refused` and one audit
 record, and nothing else: no word about the request, no transaction, no charge.
 
+The one answer with more than its line is that of `image`: the bytes of the image follow it. They are sent by a
+transfer worker and not by the connection's own thread, so a slow reader never keeps another member from `read`.
+
 The roster is the configuration (`tx.room.members`); this module owns no table. The owner of a live member is the
 owner of its session, so the code that starts the server sets `Site.settings` to its `Settings` before it calls
 `serve`. Until then no live member has an owner, and every caller of one is refused.
@@ -22,6 +25,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import socketserver
 import stat
 import threading
@@ -47,6 +51,11 @@ READ_SECONDS = 0.5
 WRITE_SECONDS = 5
 # Connections that one room serves at once. One more is closed at once.
 CONNECTIONS = 4
+# Image transfers that one room runs at once, beside those connections, and one at a time for each member. One more
+# is refused. A transfer ends after this time in all, so a reader that takes a byte now and then holds nothing.
+TRANSFERS = 2
+TRANSFER_SECONDS = 10
+TRANSFER_PIECE = 64 * 1024
 # Requests of one member, counted before the verb runs.
 REQUEST_LIMIT, REQUEST_WINDOW = 30, 60
 # An `idle` note is honored once in this time for a member.
@@ -214,6 +223,7 @@ class Connection:
         self.room = room
         self.token = None
         self.verb = None
+        self.transfer = None  # the `Transfer` that follows the answer line of `image`
         self.refused = False
         try:
             self.pid, self.uid = peer_identity(channel)
@@ -305,11 +315,11 @@ class Request:
     REASONS = ("declined", "failed", "timeout", "stopped")
     MAX_SEQ = 10 ** 18
     BASE = frozenset({"id", "verb", "room", "token"})
-    # verb -> the fields it needs and the fields it may hold, beside those of BASE. The verb `image` is not here
-    # yet (design task 41).
+    # verb -> the fields it needs and the fields it may hold, beside those of BASE.
     FIELDS = {
         "read": ((), ("after", "limit")),
         "ack": (("through",), ()),
+        "image": (("seq",), ()),
         "post": (("trigger", "client_msg_id", "body"), ("outcome", "outcome_key", "ref")),
         "working": (("trigger",), ("client_msg_id", "body", "ref")),
         "decline": (("trigger", "reason"), ("outcome", "outcome_key")),
@@ -363,6 +373,10 @@ class Request:
         return cls.whole(fields["through"], 0, cls.MAX_SEQ)
 
     @classmethod
+    def image(cls, fields, room):
+        return cls.whole(fields["seq"], 1, cls.MAX_SEQ)
+
+    @classmethod
     def post(cls, fields, room):
         body = fields["body"]
         # The other limits of a body are those of `store.append`, with the same answer.
@@ -411,18 +425,86 @@ class Request:
         return verb
 
 
+class Transfer:
+    """The bytes of one image on their way to one member. It exists only while it holds its member's place in
+    `Listener.transfers`, and `close` gives that place back. `close` runs once."""
+
+    def __init__(self, listener, member_id, source, size):
+        self.listener = listener
+        self.member_id = member_id
+        self.source = source
+        self.size = size
+        self.channel = None
+
+    @staticmethod
+    def open(path, size):
+        """The stored file, when it is a regular file of the size that its record states."""
+        source = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
+        try:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+                raise ValueError("The stored image is not the one of its record")
+        except BaseException:
+            source.close()
+            raise
+        return source
+
+    def start(self, request):
+        """Take the socket away from its connection, which is then free for another caller, and send behind it."""
+        # After `detach` the end of the connection closes nothing: this object is the only owner of the socket.
+        self.channel = socket.socket(fileno=request.detach())
+        try:
+            threading.Thread(target=self.run, daemon=True).start()
+        except BaseException:
+            self.close()
+            raise
+
+    def run(self):
+        deadline = MONOTONIC() + TRANSFER_SECONDS
+        left = self.size
+        try:
+            while left:
+                piece = self.source.read(min(left, TRANSFER_PIECE))
+                wait = deadline - MONOTONIC()
+                if not piece or wait <= 0:
+                    break
+                self.channel.settimeout(wait)
+                self.channel.sendall(piece)
+                left -= len(piece)
+        except (OSError, ValueError):
+            # The caller is gone or reads too slowly. It sees a short stream and keeps nothing of it.
+            pass
+        finally:
+            self.close()
+
+    def close(self):
+        self.source.close()
+        # Before the socket closes: a caller that saw the end of one image may ask for the next at once.
+        self.listener.release(self.member_id)
+        if self.channel is not None:
+            self.channel.close()
+
+
 class Handler(socketserver.BaseRequestHandler):
     """One request, one answer."""
 
     def handle(self):
         listener = self.server.listener
-        answer = listener.answer(Connection(self.request, listener.room))
+        connection = Connection(self.request, listener.room)
+        answer = listener.answer(connection)
+        transfer = connection.transfer
         try:
             self.request.settimeout(WRITE_SECONDS)
             self.request.sendall(json.dumps(answer, separators=(",", ":")).encode("ascii") + b"\n")
+            if transfer is not None:
+                transfer.start(self.request)
         except (OSError, TypeError, ValueError):
             # The caller is gone or reads too slowly. Every verb is safe to repeat.
             pass
+        finally:
+            # A transfer that got the socket closes itself.
+            if transfer is not None and transfer.channel is None:
+                transfer.close()
 
 
 class Listener:
@@ -438,6 +520,7 @@ class Listener:
         self.lock = threading.Lock()
         self.idle_at = {}  # member ID -> the time of its last honored `idle` note
         self.declined = {}  # (member ID, trigger ID) -> the first answer of its decline
+        self.transfers = set()  # the members that an image is on its way to
 
     # The socket.
 
@@ -552,6 +635,8 @@ class Listener:
             gates = pipeline.real_gates()
             self.charge(gates, member_id)
             result, correlation_id = getattr(self, verb)(gates, caller, fields)
+            # The transfer of an image is for the handler and no field of the answer.
+            connection.transfer = result.pop("transfer", None)
         except Refusal as refusal:
             if not connection.refused:
                 self.record(action, refusal.error, member_id, request_id)
@@ -586,6 +671,17 @@ class Listener:
                 return False
             self.idle_at[member_id] = now
             return True
+
+    def reserve(self, member_id):
+        """Take the place of one image transfer, or refuse."""
+        with self.lock:
+            if member_id in self.transfers or len(self.transfers) >= TRANSFERS:
+                raise Refusal(429, "rate_limited", 1)
+            self.transfers.add(member_id)
+
+    def release(self, member_id):
+        with self.lock:
+            self.transfers.discard(member_id)
 
     # The verbs. Each gets the gates, the caller and the checked fields, and gives the fields of its answer and
     # the ID for its audit record.
@@ -628,6 +724,27 @@ class Listener:
             if not isinstance(state, dict) or any(key not in state for key in ("acked_through", "unread")):
                 raise Refusal(503, "policy_unavailable")
             return {"acked_through": state["acked_through"], "unread": state["unread"]}, None
+
+    def image(self, gates, caller, fields):
+        """The record of the image of one message, and the transfer that sends its bytes after the answer line."""
+        member_id, seq = caller.member_id, fields["seq"]
+        # Before the transaction: a transfer that is refused leaves no note that the member took the image.
+        self.reserve(member_id)
+        source = None
+        try:
+            with gates.store.transaction(self.room.id) as tx:
+                self.need_active(gates, tx, member_id)
+                record, path = gates.images.open_for_member(tx, member_id, seq)
+                # Opened inside the transaction, so no pruning takes the file away first. A file that cannot be
+                # opened rolls the note back.
+                source = Transfer.open(path, record["bytes"])
+            result = {"seq": seq, **{key: record[key] for key in ("image_id", "type", "bytes", "sha256")}}
+            return {**result, "transfer": Transfer(self, member_id, source, record["bytes"])}, None
+        except BaseException:
+            if source is not None:
+                source.close()
+            self.release(member_id)
+            raise
 
     def post(self, gates, caller, fields):
         ref = fields.get("ref") or {}
