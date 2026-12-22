@@ -1,7 +1,10 @@
-/* The look "clubhouse": a dark violet club at night with one lime signal color, pixel faces and names in color.
-   docs/looks.md says what a look may do. Lime marks what is live: the selected row, the work bar, Send. */
+/* The look "clubhouse": a dark violet club at night with one soft main color, pixel faces and names in color.
+   docs/looks.md says what a look may do. --main marks the selected row, links and Send. To give the look
+   another main color, change --main and --on-main in the two schemes. */
 [data-look="clubhouse"] {
   color-scheme: dark;
+  --main: #93c5fd;
+  --on-main: #0f172a;
   --page: #171326;
   --text: #f8f3ff;
   --panel: #211b34;
@@ -9,20 +12,20 @@
   --line: #564a70;
   --muted: #c7bdd7;
   --hover-muted: #f8f3ff;
-  --accent: #d3fc76;
-  --on-accent: #1d2111;
+  --accent: var(--main);
+  --on-accent: var(--on-main);
   --amber: #ffc775;
   --error: #ff9c94;
   --bubble: #3b2d54;
-  --ok: #d1ff7b;
+  --ok: #8fd19e;
   --mark: #3e305a;
   --mark-line: #564a70;
   --current: #372a50;
   --current-line: #564a70;
   --failed-line: #a1668a;
-  --send: #d3fc76;
-  --send-line: #d3fc76;
-  --on-send: #1d2111;
+  --send: var(--main);
+  --send-line: var(--main);
+  --on-send: var(--on-main);
   --approval: #33293a;
   --approval-line: #a07a3c;
   --shadow: rgb(0 0 0 / 45%);
@@ -41,11 +44,13 @@
   /* The edge of a control is lighter than a plain line, so that it can be seen. */
   --edge: #7a6a9c;
   --on-mark: #eadaff;
-  --signal: #d3fc76;
+  --signal: var(--main);
   --face: 40px;
 }
 [data-look="clubhouse"][data-scheme="light"] {
   color-scheme: light;
+  --main: #4840c0;
+  --on-main: #ffffff;
   --page: #f4f0fb;
   --text: #1f1733;
   --panel: #ffffff;
@@ -53,20 +58,20 @@
   --line: #867b9e;
   --muted: #5c5076;
   --hover-muted: #1f1733;
-  --accent: #456400;
-  --on-accent: #ffffff;
+  --accent: var(--main);
+  --on-accent: var(--on-main);
   --amber: #7d4b00;
   --error: #b3261e;
   --bubble: #e4d8fa;
-  --ok: #3f5c00;
+  --ok: #1e7438;
   --mark: #dccff7;
   --mark-line: #867b9e;
   --current: #e4d8fa;
   --current-line: #867b9e;
   --failed-line: #b0608e;
-  --send: #456400;
-  --send-line: #456400;
-  --on-send: #ffffff;
+  --send: var(--main);
+  --send-line: var(--main);
+  --on-send: var(--on-main);
   --approval: #fcf2e3;
   --approval-line: #a87a35;
   --shadow: rgb(31 23 51 / 18%);
@@ -83,12 +88,10 @@
   --person-line: #867b9e;
   --edge: #867b9e;
   --on-mark: #3a2270;
-  --signal: #456400;
+  --signal: var(--main);
 }
 
 /* What the look draws in every view: corners and marks. The colors above do the rest. */
-/* The line at the top goes where a control keeps clear of round corners (shell/layout.css): it would run into them. */
-[data-look="clubhouse"] .workspace { border-block-start: max(0px, 4px - var(--corner-x)) solid var(--signal); }
 [data-look="clubhouse"] .wordmark { font-weight: 800; letter-spacing: -.02em; }
 [data-look="clubhouse"] .topbar { border-block-end: 1px solid var(--line); }
 [data-look="clubhouse"] .topbar h1 { font-weight: 800; letter-spacing: -.02em; }
@@ -96,8 +99,11 @@
 [data-look="clubhouse"] .session-button { border-inline-start-width: 4px; border-radius: 12px; }
 [data-look="clubhouse"] .session-button[aria-current="true"] { border-inline-start-color: var(--signal); }
 [data-look="clubhouse"] .session-button strong { font-weight: 700; }
-[data-look="clubhouse"] .composer { border-color: var(--edge); border-radius: 14px; }
-[data-look="clubhouse"] .send-button { border-color: transparent; }
+[data-look="clubhouse"] .composer { border-color: var(--edge); border-radius: 14px; background: var(--panel); }
+[data-look="clubhouse"] .composer:focus-within { border-color: var(--main); }
+[data-look="clubhouse"] .composer .icon-button { border-color: transparent; background-color: transparent; color: var(--muted); font-size: 1.25rem; font-weight: 700; }
+[data-look="clubhouse"] .composer .send-button { border-radius: 50%; background-color: var(--send); color: var(--on-send); }
+[data-look="clubhouse"] .composer .send-button[aria-disabled="true"] { background-color: var(--raised); color: var(--muted); }
 [data-look="clubhouse"] .message.user .copy { border-radius: 4px 14px 14px; }
 [data-look="clubhouse"] dialog { border-radius: 12px; }
 [data-look="clubhouse"] #session-drawer { border-width: 0; border-inline-end-width: 1px; border-radius: 0; }
@@ -185,14 +191,6 @@
   font-weight: 500;
 }
 [data-look="clubhouse"] .room-head { border-block-end: 1px solid var(--line); background: var(--panel); }
-[data-look="clubhouse"] .room-title .site {
-  color: var(--signal);
-  font-size: .75rem;
-  font-weight: 700;
-  letter-spacing: .09em;
-  line-height: 1.3;
-  text-transform: uppercase;
-}
 [data-look="clubhouse"] .room-title h1 {
   /* At a very large text size the name still has to fit between two buttons. */
   font-size: min(1.375rem, 8.5vw);
@@ -304,27 +302,6 @@
   background: radial-gradient(circle, var(--on-accent) .8px, transparent 1.2px) 50% 50% / 3px 3px repeat-x, var(--ok);
 }
 
-/* The message box */
-[data-look="clubhouse"] .room .composer {
-  border-width: 1px 0 0;
-  border-color: var(--line);
-  border-radius: 0;
-  background: var(--panel);
-}
-[data-look="clubhouse"] .room .composer textarea {
-  border: 1px solid var(--edge);
-  border-radius: 12px;
-  background: var(--page);
-}
-[data-look="clubhouse"] .room .send-button {
-  border-color: transparent;
-  background: var(--send);
-  color: var(--on-send);
-  font-size: .875rem;
-  font-weight: 800;
-}
-[data-look="clubhouse"] .room .composer .icon-button:not(.send-button) { font-size: 1.25rem; font-weight: 700; }
-[data-look="clubhouse"] .send-line { color: var(--muted); font-size: .8125rem; }
 [data-look="clubhouse"] .picker {
   border: 1px solid var(--edge);
   border-radius: 12px;
@@ -346,12 +323,9 @@
 }
 [data-look="clubhouse"] .menu-note { font-size: .8125rem; }
 [data-look="clubhouse"] .draft-image {
-  border-block-start: 1px solid var(--line);
-  background: var(--panel);
   color: var(--muted);
   font-size: .8125rem;
 }
-[data-look="clubhouse"] .draft-place:not(:empty) + .composer { border-block-start-color: transparent; }
 [data-look="clubhouse"] .draft-image canvas { border-radius: 8px; }
 [data-look="clubhouse"] .picker [aria-selected="true"] {
   background: var(--current);
@@ -430,6 +404,12 @@
   [data-look="clubhouse"] .message[data-kind="message"] .copy { font-size: .9375rem; }
   [data-look="clubhouse"] .message[data-kind="message"] { max-inline-size: 710px; }
   [data-look="clubhouse"] .message[data-kind="message"][data-role="operator"] { max-inline-size: 600px; }
-  [data-look="clubhouse"] .room-title .site { font-size: .875rem; }
   [data-look="clubhouse"] .room-title h1 { font-size: 1.625rem; }
+}
+/* On a phone the face stands in the line of the name, so that the text has the width of the page. */
+@media (max-width: 44rem) {
+  [data-look="clubhouse"] .message[data-kind="message"] { grid-template-columns: minmax(0, 1fr); }
+  [data-look="clubhouse"] .message[data-kind="message"] > * { grid-area: 1 / 1; }
+  [data-look="clubhouse"] .message[data-kind="message"] > .face { --face: 26px; z-index: 1; margin: 7px 0 0 9px; }
+  [data-look="clubhouse"] .message[data-kind="message"] .by { min-block-size: 26px; margin-block-end: 3px; padding-inline-start: 34px; }
 }

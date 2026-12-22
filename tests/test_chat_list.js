@@ -55,7 +55,7 @@ const page = name => import(pathToFileURL(path.join(web, name)).href);
 async function testList() {
 const { html, render } = await page("vendor/preact-htm.js");
 const { provide } = await page("core/slots.js");
-const { rowClock, rowDate } = await page("messages/transcript-view.js");
+const { listClock, rowDate } = await page("messages/transcript-view.js");
 const { ChatList, QuickLinks } = await page("sessions/chat-list.js");
 (await page("sessions/index.js")).init();
 
@@ -66,7 +66,7 @@ const sessions = [
   { id: "b", label: "Release Desk", provider: "codex",
     summary: { status: "Working", working: true, pending: 1, lastActivity: 1765754700 } },
   { id: "c", label: "Evening Review", provider: "gemini", summary: { status: "Provider unavailable" } },
-  { id: "d", label: "Operations", provider: "claude", summary: { status: "The session is busy. Send from the terminal." } },
+  { id: "d", label: "Claude", provider: "claude", summary: { status: "The session is busy. Send from the terminal." } },
 ];
 const activeState = { connection: "connected", status: "Connected", lastActivity: 1765754400 };
 const states = new Map([["a", activeState]]);
@@ -89,7 +89,8 @@ env.renderSessions();
 
 for (const list of [rail, drawer]) {
   assert.deepEqual(list.children.map(button => button.children[0].children.map(node => node.textContent)),
-    [["Studio Planning", "claude"], ["Release Desk", "codex"], ["Evening Review", "gemini"], ["Operations", "claude"]]);
+    [["Studio Planning", "claude"], ["Release Desk", "codex"], ["Evening Review", "gemini"], ["Claude"]],
+    "a name that is the provider is not said twice");
   const [first, second, third, fourth] = list.children;
   assert.deepEqual([first, second, third, fourth].map(button => button.children[2].children[1].textContent),
     ["Connected", "Waiting for approval", "Unreachable", "Working"]);
@@ -97,7 +98,7 @@ for (const list of [rail, drawer]) {
     ["ready", "approval", "offline", "working"]);
   const activity = new Date(activeState.lastActivity * 1000);
   assert.equal(first.children[1].dateTime, activity.toISOString());
-  assert.equal(first.children[1].textContent, rowClock.format(activity));
+  assert.equal(first.children[1].textContent, listClock.format(activity));
   assert.equal(first.children[1].title, rowDate.format(activity));
   assert.equal(first.children[1].hidden, false);
   assert.equal(second.children[1].dateTime, new Date(sessions[1].summary.lastActivity * 1000).toISOString());

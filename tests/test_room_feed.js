@@ -152,8 +152,7 @@ test("the view has its fixed parts with a room of two", async () => {
     await waitForSeq(page, 415);
     assert.deepEqual(await page.locator(".room").evaluate(node => Array.from(node.children, child => child.classList[0])),
       ["room-head", "feed", "draft-place", "composer"]);
-    assert.equal(await page.locator(".room-title h1").textContent(), "Desk");
-    assert.equal(await page.locator(".room-title .site").textContent(), "Example site");
+    assert.equal(await page.locator(".room-title").textContent(), "Desk", "the head has the name alone");
     assert.equal(await page.locator(".send-line").textContent(), "");
     // Nobody follows the work of an agent here: no steps, no states of a delivery, no clock, no acknowledgement.
     assert.equal(await page.locator('.receipts, ol.turn, .activity-bar, .stop, [role=timer]').count(), 0);
@@ -324,7 +323,7 @@ const agents = count => Array.from({ length: count }, (_, index) => ({
   ...fixture.members[0], id: `agent-${index}`, handle: `agent-${index}`, label: `Agent ${index}`, profile: null }));
 
 for (const [width, height] of [[1280, 720], [390, 844], [320, 640]]) {
-  test(`at ${width} px a notice crosses the feed and the composer is one row`, async () => {
+  test(`at ${width} px a notice crosses the feed and the message box has its width`, async () => {
     await withRoom(async ({ page, emit }) => {
       await emit(fixture);
       await waitForSeq(page, 415);
@@ -336,16 +335,38 @@ for (const [width, height] of [[1280, 720], [390, 844], [320, 640]]) {
       assert.ok(Math.abs(middle(notice) - middle(feed)) < 8, "the notice is centered");
 
       const panel = await boxOf(page, ".room .composer");
-      assert.ok(Math.abs(panel.width - feed.width) <= 1, "the panel has the width of the feed column");
-      const parts = await Promise.all([".at-button", ".composer textarea", ".send-button"].map(part => boxOf(page, `.room ${part}`)));
-      for (const part of parts) {
-        assert.ok(Math.abs(part.bottom - parts[0].bottom) <= 1 && part.height >= 44 && part.width >= 44, JSON.stringify(parts));
+      const edge = await page.locator(".room > .feed").evaluate(node => 2 * parseFloat(getComputedStyle(node).paddingLeft));
+      assert.ok(Math.abs(panel.width + edge - feed.width) <= 1, "the box has the width of the messages");
+      const parts = await Promise.all([".composer textarea", ".at-button", ".add-button", ".send-button"].map(part => boxOf(page, `.room ${part}`)));
+      const [text, at, , send] = parts;
+      for (const part of parts) assert.ok(part.height >= 44 && part.width >= 44, JSON.stringify(parts));
+      for (const [index, part] of parts.slice(2).entries()) {
+        assert.ok(part.bottom === at.bottom && part.left >= parts[index + 1].right, "@, + and Send stand in one row");
       }
-      assert.ok(parts[0].right <= parts[1].left && parts[1].right <= parts[2].left, "@, the text, Send");
-      assert.ok(panel.height < 70, `no empty row: ${panel.height} px`);
+      if (width > 704) assert.ok(text.right <= at.left && text.bottom === at.bottom, "the text, then its buttons");
+      else assert.ok(text.bottom <= at.top && text.width >= width * 0.8, "the text above its buttons");
+      assert.ok(panel.right - send.right < 10 && panel.height < (width > 704 ? 60 : 110), `${panel.height} px`);
     }, { viewport: { width, height } });
   });
 }
+
+test("on a phone of 360 px the message box takes at least 85 % of the page, and the text grows to five lines", async () => {
+  await withRoom(async ({ page, emit }) => {
+    await emit(fixture);
+    await waitForSeq(page, 415);
+    await lookLoaded(page);
+    const lines = async () => (await boxOf(page, ".room .composer textarea")).height - 44;
+    assert.ok((await boxOf(page, ".room .composer")).width >= 360 * 0.85, "the box");
+    const field = page.locator(".room .composer textarea");
+    assert.ok((await boxOf(page, ".room .composer textarea")).width >= 360 * 0.85, "the text too");
+    for (const [count, more] of [[1, 0], [3, 48], [5, 96], [9, 96]]) {
+      await field.fill(Array(count).fill("A line").join("\n"));
+      assert.ok(Math.abs(await lines() - more) <= 1, `${count} lines: ${await lines()}`);
+    }
+    const outline = await field.evaluate(node => getComputedStyle(node).outlineStyle);
+    assert.equal(outline, "none", "the box has one line around it, not two");
+  }, { viewport: { width: 360, height: 740 }, touch: true });
+});
 
 test("nothing scrolls the page sideways at 320 px or at twice the text size", async () => {
   await withRoom(async ({ page, emit }) => {
@@ -447,23 +468,21 @@ test("on a touch screen the heads of all messages are equally high, and each con
 });
 
 test("in full screen the controls stay clear of the round corners of a phone, and a tab loses no space", async () => {
-  for (const height of [844, 480]) {
+  for (const [width, height] of [[390, 844], [390, 480]]) {
     await withRoom(async ({ page, emit }) => {
       await emit(snapshotOf(span(1, 9), { room: { ...fixture.room, label: "Signal Lab" }, members: agents(5), offers: ["nudge", "mute"] }));
       await waitForSeq(page, 9);
       await lookLoaded(page);
-      const corners = ["#open-sessions", "#open-menu", ".at-button", ".room .send-button"];
+      const corners = ["#open-sessions", "#open-menu", ".room .composer"];
       const boxes = () => Promise.all(corners.map(name => boxOf(page, name)));
-      const [menu, more, at, send] = await boxes();
-      assert.deepEqual([menu.left, 390 - more.right, at.left, 390 - send.right], [12, 12, 12, 12], "a tab");
-      assert.ok(menu.top < 16 && height - send.bottom === 8, `a tab: ${menu.top}, ${height - send.bottom}`);
-      assert.equal(await page.locator(".workspace").evaluate(node => getComputedStyle(node).borderTopWidth), "4px");
+      const [menu, more, box] = await boxes();
+      assert.deepEqual([menu.left, width - more.right, box.left, width - box.right], [12, 12, 12, 12], "a tab");
+      assert.ok(menu.top < 16 && height - box.bottom === 8, `a tab: ${menu.top}, ${height - box.bottom}`);
 
       // The browser allows full screen only after a press.
       await page.evaluate(() => document.addEventListener("click", () => document.documentElement.requestFullscreen(), { once: true }));
       await page.locator(".message .copy").last().click();
       await page.waitForFunction(() => matchMedia("(display-mode: fullscreen)").matches);
-      assert.equal(await page.locator(".workspace").evaluate(node => getComputedStyle(node).borderTopWidth), "0px");
       const away = async name => {
         for (const box of await page.locator(name).evaluateAll(nodes => nodes.filter(node => node.offsetWidth).map(node => {
           const { left, top, right, bottom } = node.getBoundingClientRect();
@@ -476,13 +495,24 @@ test("in full screen the controls stay clear of the round corners of a phone, an
       const full = await boxes();
       const lines = await page.locator(".room-title h1").evaluate(node => node.offsetHeight / parseFloat(getComputedStyle(node).lineHeight));
       assert.ok(lines < 1.5, "the title keeps one line");
-      assert.ok(full[0].top <= 21 && height - full[3].bottom <= 20, "no more space than that");
+      assert.ok(full[0].top <= 21 && height - full[2].bottom <= 20, "no more space than that");
+      assert.ok(full[2].right - full[2].left >= width * 0.85, "the box keeps its width");
 
       await page.locator(".open-members").click();
       await away("dialog.room-dialog");
       await page.locator(".room-dialog .member button.name").last().click();
       await away("dialog.member-menu");
-    }, { viewport: { width: 390, height }, touch: true });
+      await page.keyboard.press("Escape");
+      if (await page.locator("dialog[open]").count()) await page.keyboard.press("Escape");
+
+      // An upright page of 480 px has the keyboard below it, so the box has no round corners there. A long text stops
+      // at five lines and leaves a part of the messages in sight.
+      await page.locator(".room .composer textarea").fill("A line\n".repeat(12));
+      await page.locator(".room .composer textarea").focus();
+      const below = height - (await boxOf(page, ".room .composer")).bottom;
+      assert.ok(height === 480 ? below < 6 : below >= 17.5, `while typing: ${below}`);
+      assert.ok((await boxOf(page, ".feed")).height > 100, "messages stay in sight");
+    }, { viewport: { width, height }, touch: true });
   }
 });
 
@@ -539,8 +569,10 @@ test("the message box shows the keyboard focus, and code has a ground of its own
     await emit(snapshotOf([message(1, { text: "```\ncode\n```" })]));
     await waitForSeq(page, 1);
     await lookLoaded(page);
+    const line = () => page.locator(".room .composer").evaluate(node => getComputedStyle(node).borderTopColor);
+    const before = await line();
     await page.locator(".room .composer textarea").focus();
-    assert.equal(await page.locator(".room .composer textarea").evaluate(node => getComputedStyle(node).outlineStyle), "solid");
+    assert.notEqual(await line(), before, "the line around the box changes");
     const [bubble, pre, code] = await page.evaluate(() => [".message .body", ".message pre", ".message pre code"]
       .map(name => getComputedStyle(document.querySelector(name)).backgroundColor));
     assert.notEqual(pre, bubble);
