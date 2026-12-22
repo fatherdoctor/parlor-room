@@ -211,6 +211,19 @@ class Database:
         return connection
 
     @contextmanager
+    def look(self):
+        """Read the file from another process while the server has it open: nothing is made, changed or tidied. A file that
+        is not there is a FileNotFoundError."""
+        info = os.lstat(self.room.database)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("The database is a link or not a regular file")
+        self.check_private(info, "database file")
+        with closing(sqlite3.connect(f"file:{quote(str(self.room.database))}?mode=ro", uri=True, timeout=BUSY_SECONDS,
+                                     isolation_level=None)) as connection:
+            connection.row_factory = sqlite3.Row
+            yield Transaction(self.room, connection, CLOCK())
+
+    @contextmanager
     def transaction(self):
         """The one open transaction of this file. `store.transaction` is the way in for every room call; the catalog uses
         this one for a room that is not open yet, or not any more."""

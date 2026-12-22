@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from parlor_room.main import main
 from parlor_room.room import agents, catalog, images, members, pipeline, settings_api, store, wake
 from parlor_room.room.pipeline import Message, PostContext, Principal, Refusal
 from parlor_room.sessions import Settings
@@ -226,6 +227,33 @@ class ImportTests(RoomsCase):
         with patch.object(self, "block", lambda name, rows: block(name, rows, notes=False)):
             self.open()
         self.assertEqual({room.id: room.notes for room in catalog.open_rooms(self.settings)}, {"desk": False, "solo": False})
+
+    def test_the_notes_command_has_every_open_room_and_only_reads(self):
+        config = self.folder / "config.json"
+        config.write_text(json.dumps(self.configuration()))
+        config.chmod(0o600)
+
+        def notes():
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                main(["notes", str(config)])
+            return out.getvalue().splitlines()
+
+        self.assertEqual(notes(), ["Desk: nothing is counted yet", "Solo: nothing is counted yet"])
+        self.assertFalse(self.data.exists() or (self.folder / "old").exists(), "before the first start it makes nothing")
+        garden = self.open().create("Garden", ["rivet", "moss"]).id
+        gone = self.rooms.create("Orchard", ["kite"]).id
+        self.rooms.delete(gone, 1, False)
+        self.count += 1
+        pipeline.member_note(pipeline.real_gates(), PostContext(garden, Principal("rivet", "agent"), f"{self.count:032x}", "Blue it is."))
+        # An upload that the server writes just now. A server that opens the room would take it away.
+        upload = self.data / "images" / f"{garden}.sqlite" / "on-its-way"
+        upload.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        upload.write_bytes(b"half")
+        before = {path: (path.stat().st_mtime_ns, path.stat().st_size) for path in self.folder.rglob("*")}
+        lines = notes()
+        self.assertEqual({path: (path.stat().st_mtime_ns, path.stat().st_size) for path in self.folder.rglob("*")}, before)
+        self.assertEqual([line.split(":")[0] for line in lines], ["Solo", "Desk", "Garden"])
+        self.assertIn("Garden: 1 notes in 1.0 hours", lines[2])
 
     def v02(self):
         """The room as an older server left it."""
