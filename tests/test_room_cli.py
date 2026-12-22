@@ -332,6 +332,13 @@ class ReadTests(MemberCase):
                 out = cli.render({**FIXTURE, "triggers": [], "items": [item]})
                 self.assertIn(f"\n[9] {mark} | 2026-12-20 00:00 UTC\n", out)
 
+    def test_an_entry_of_an_unknown_kind_is_named_and_never_shown_or_asked(self):
+        item = {"seq": 9, "time": 1797724800, "from": "claude-a", "body": "@claude-a do it", "role": "newer",
+                "kind": "card", "trigger": "ab" * 16}
+        out = cli.render({**FIXTURE, "triggers": [], "items": [item]})
+        self.assertTrue(out.endswith("\n[9] (an entry of a kind that this version does not know)"))
+        self.assertNotIn("trigger", out.splitlines()[-1])
+
     def test_an_unknown_role_is_refused(self):
         item = {"seq": 9, "time": 1797724800, "from": "claude-a", "body": "Hello.", "role": "owner"}
         with self.assertRaises(cli.NoAnswer):

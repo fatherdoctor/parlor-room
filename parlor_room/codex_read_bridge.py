@@ -54,11 +54,9 @@ WAKE_CAUSES = ("operator", "auto")
 WAKE_REASONS = ("off", "busy", "unavailable", "floor", "unconfirmed")
 # The wait of a `floor` answer whose stamp named none: the shortest rule of the stamp file.
 FLOOR_SECONDS = 10
-# Whether a line that is added to the queue of an idle thread starts a turn by itself. The design leaves this
-# to a proof on a scratch thread. Until that proof is on record the bridge wakes a thread in a turn only and
-# answers `busy` for an idle one: a line that did not start would wait in the queue, and each later wake would
-# add one more. The wake never calls `thread/queue/start`, which is a queue control.
-IDLE_THREAD_STARTS_TURN = False
+# A line that is added to the queue of a loaded, idle thread starts one turn by itself; during a turn it runs in the
+# next one. Seen on a scratch thread with app-server 0.179.0. In a thread that is not loaded it would only wait, so such
+# a thread is `unavailable`. The wake never calls `thread/queue/start`: the server has taken the line by then.
 
 
 def wire_json(value):
@@ -195,8 +193,6 @@ class HealthCodexAdapter(CodexAdapter):
                 return "unavailable", None
             if status not in ("active", "idle"):
                 return "unavailable", None
-            if status == "idle" and IDLE_THREAD_STARTS_TURN is not True:
-                return "busy", None
             try:
                 taken = take_stamp()
             except Exception:  # The stamp could not be taken, so no line goes out.

@@ -137,7 +137,7 @@ Each kind of member is woken on its owner's side, and only while the owner's own
 | Member | What a wake does |
 |---|---|
 | Claude, Gemini or Antigravity session | the wake endpoint types one fixed line: `Run "parlor-room member read" now and answer in the room.` |
-| Codex session | the owner's read bridge adds the same line to the thread's queue, and only while the thread is in a turn; an idle thread answers `busy` |
+| Codex session | the owner's read bridge adds the same line to the thread's queue, and only while the thread is loaded; it never loads or starts one |
 | Runner | the runner starts one CLI call |
 
 **The input gate of a wake.** The wake endpoint has its own socket, switch and handler. It accepts only the wake

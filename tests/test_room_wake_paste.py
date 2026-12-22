@@ -16,6 +16,8 @@ import json
 import os
 import re
 import secrets
+import shlex
+import signal
 import socket
 import subprocess
 import sys
@@ -974,12 +976,17 @@ class ScratchTmuxTests(unittest.TestCase):
             time.sleep(0.02)
         self.fail(f"the scratch pane never showed {shown!r}")
 
-    def start(self, mode="plain", width=100):
+    def start(self, mode="plain", width=100, wrapper=False):
         # The link gives the interpreter the name of the provider's command in tmux.
         command = self.root / "claude"
         command.symlink_to(os.path.realpath(sys.executable))
-        self.tmux("new-session", "-d", "-s", "scratch", "-x", str(width), "-y", "12",
-                  str(command), str(self.fixture), str(self.transcript), mode)
+        program = [str(command), str(self.fixture), str(self.transcript), mode]
+        if wrapper:
+            script = self.root / "keep-running"
+            script.write_text(f"#!/bin/bash\n{shlex.join(program)}\nsleep 30\n")
+            script.chmod(0o700)
+            program = [str(script), "run"]  # With one word alone, tmux would put a shell of its own in front.
+        self.tmux("new-session", "-d", "-s", "scratch", "-x", str(width), "-y", "12", *program)
         self.addCleanup(self.tmux_try, "kill-server")
         tag = secrets.token_hex(16)
         self.tmux("set-option", "-s", OPTION, tag)
@@ -987,8 +994,10 @@ class ScratchTmuxTests(unittest.TestCase):
         pid = int(self.tmux("display-message", "-p", "-t", self.pane, "#{pane_pid}"))
         ticks = process_start(pid)
         self.wait_for("Ready", 2)
+        owner = pid if not wrapper else int(Path(f"/proc/{pid}/task/{pid}/children").read_text().split()[0])
         self.gate = ClaudeGate({
-            "provider": "claude", "owner_tag": tag, "owner_process": {"pid": pid, "start_ticks": ticks},
+            "provider": "claude", "owner_tag": tag,
+            "owner_process": {"pid": owner, "start_ticks": process_start(owner)},
             "tmux_socket": str(self.socket), "gate_socket": str(self.root / "send.sock"),
             "transcript": str(self.transcript), "input_lock": str(self.root / "input.lock"),
             "caller_uid": os.geteuid(), "pane": self.pane,
@@ -1020,6 +1029,18 @@ class ScratchTmuxTests(unittest.TestCase):
         self.assertTrue(any("> " + WAKE_LINE in rows for rows in self.screens))
         self.assertEqual((self.taken, self.given_back), ([STAMP_LINE], []))
         self.assertEqual(self.tmux_try("list-buffers").stdout, "")
+
+    def test_a_provider_in_a_wrapper_script_takes_the_line_until_it_ends(self):
+        self.start(wrapper=True)
+        self.assertEqual(self.gate.program(), "bash")
+        self.assertEqual(self.wake(), Pasted("accepted"))
+        self.assertEqual(self.records(), [WAKE_LINE])
+        os.kill(self.gate.owner_pid, signal.SIGKILL)
+        while self.gate.owner_current():
+            time.sleep(0.02)
+        self.assertEqual(self.gate.program(), "bash")
+        self.assertEqual(self.wake().result, "refused")
+        self.assertEqual(self.records(), [WAKE_LINE])
 
     def test_a_pane_that_shows_a_dim_suggestion_takes_the_line(self):
         self.start(mode="suggestion")

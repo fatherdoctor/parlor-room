@@ -14,7 +14,6 @@ import json
 import math
 import os
 import re
-import socket
 import socketserver
 import stat
 import sys
@@ -25,7 +24,7 @@ from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 from ..audit import audit
-from ..local_socket import peer_uid, unix_server
+from ..local_socket import clear_socket, peer_uid, unix_server
 from ..messages import MAX_JSON, MAX_MESSAGE
 from ..terminal_owner import read_registration
 from . import cli, runner_cli, runner_proc, wake_stamp
@@ -992,24 +991,8 @@ class Runner:
 
     # The socket
 
-    def clear_endpoint(self):
-        """Remove the socket file that a killed runner left. A socket that somebody serves stays."""
-        path = self.config.endpoint
-        try:
-            info = os.lstat(path)
-        except FileNotFoundError:
-            return
-        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
-            return  # The bind refuses it.
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-            probe.settimeout(1)
-            try:
-                probe.connect(path)
-            except ConnectionRefusedError:
-                os.unlink(path)
-
     def serve(self):
-        self.clear_endpoint()
+        clear_socket(self.config.endpoint)
         with unix_server(self.config.endpoint, RunnerHandler) as server:
             server.runner = self
             try:

@@ -95,6 +95,8 @@ tmux display-message -p -t "$PANE" 'pane #{pane_pid}  runs #{pane_current_comman
   pane starts the agent directly, and differ when it starts a shell.
 - The program is `claude`, or `agy` or `gemini` for Antigravity. When its command has another name, add
   `"owner_commands": ["its-name"]`, so that the endpoint finds it again after a restart of the pane.
+  A script that starts the agent, waits for it and starts it again is fine: the pane then shows the script's shell, and
+  the endpoint checks that the registered agent is alive in front of the terminal.
 - The start ticks of a process are its field 22 in `/proc/PID/stat`:
   `python3 -c 'import sys; print(open(f"/proc/{sys.argv[1]}/stat").read().rsplit(")", 1)[1].split()[19])' PID`
 - The tmux socket's folder belongs to you, and no other account may write in it. `/tmp/tmux-UID`, where tmux puts its
@@ -212,9 +214,8 @@ these keys to its owner config and start the bridge again:
 The last two are optional, with the same meaning as above. In the room, `wake_socket` is the bridge's `read_socket`.
 The wake line goes into the native queue of the thread.
 
-**The bridge wakes a Codex thread only during a turn.** For an idle thread it answers `busy`, because it is not proved
-yet that a queued line starts a turn by itself. An idle Codex member reads the room when somebody in its session runs
-the member command.
+In an idle thread the line starts a turn; during a turn it runs in the next one (seen with Codex 0.179.0). The thread must
+be loaded in the app-server, as it is while its terminal is open. For a closed one the bridge answers `unavailable`.
 
 ### Antigravity
 

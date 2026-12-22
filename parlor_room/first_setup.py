@@ -10,7 +10,7 @@ import os
 import stat
 from pathlib import Path
 
-from .config_store import (ConfigError, checked, last_good_path, read_config, restore_last_good, save_config,
+from .config_store import (ConfigError, checked, last_good_path, read_config, read_served_config, restore_last_good, save_config,
                            validated)
 from .site_config import DEFAULT_SITE, DISPLAY_CHOICES, SCHEMA_VERSION, upgrade
 
@@ -108,7 +108,7 @@ def run_check(args, settings_type):
         report(settings_type(config), config, "Restored the last good copy")
         return
     try:
-        config = read_config(args.config)
+        config = read_served_config(args.config)
         settings = validated(config, settings_type)
     except (OSError, ConfigError) as exc:
         hint = (f" A last good copy exists: parlor-room check {args.config} --restore"

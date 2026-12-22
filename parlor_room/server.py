@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import assets, logout_api, sessions
 from .access import COOKIE, SESSION_SECONDS, Access
 from .audit import audit
-from .config_store import ConfigError, read_config, validated
+from .config_store import ConfigError, read_served_config, validated
 from .first_setup import add_arguments as add_setup_arguments, run_check, run_setup
 from .logout_api import LOGOUT
 from .messages import MAX_JSON, MessageError
@@ -555,7 +555,7 @@ def main(argv=None):
             parser.exit(1, f"parlor-room: {exc}\n")
         return
     try:
-        settings = validated(read_config(args.config), sessions.Settings)
+        settings = validated(read_served_config(args.config), sessions.Settings)
     except ConfigError as exc:
         parser.exit(1, f"parlor-room: Refused: {exc}. Run: parlor-room check {args.config}\n")
     if args.command != "serve":

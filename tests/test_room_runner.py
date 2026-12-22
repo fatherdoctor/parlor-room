@@ -22,7 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room.local_socket import unix_server
+from parlor_room.local_socket import clear_socket, unix_server
 from parlor_room.messages import MAX_JSON
 from parlor_room.room import cli, endpoint, runner, runner_cli, wake_stamp
 from parlor_room.room.runner import Config, Journal, Runner, RunnerHandler
@@ -562,12 +562,12 @@ class RequestTests(RunnerCase):
         with socket.socket(socket.AF_UNIX) as old:
             old.bind(str(path))
             old.listen()
-            self.runner.clear_endpoint()
+            clear_socket(path)
             self.assertTrue(path.exists())
-        self.runner.clear_endpoint()
+        clear_socket(path)
         self.assertFalse(path.exists())
         path.write_text("a file of the owner")
-        self.runner.clear_endpoint()
+        clear_socket(path)
         self.assertTrue(path.exists())
 
 

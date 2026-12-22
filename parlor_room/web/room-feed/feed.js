@@ -269,8 +269,9 @@ function Message({ item, feed, members, snapshot, roomId, onMember }) {
   `;
 }
 
-// An acknowledgement ("On it.") stays in the data. The busy sign at the face says as much.
-export const isShown = item => item.kind !== "working";
+// An acknowledgement ("On it.") stays in the data: the busy sign at the face says as much. So does an entry of a
+// kind that this page does not know.
+export const isShown = item => item.kind === "message" || item.kind === "notice";
 
 // --- The list ---
 
@@ -331,6 +332,7 @@ export function Feed({ roomId, snapshot, members, about, direct, onMember, onCho
   const arrivals = follow || seen === null ? 0 : messages.filter(item => item.seq > seen).length;
 
   function settle() {
+    if (!scroller.current) return; // A scroll event can arrive after the person left the room.
     pinned.current = atEnd(scroller.current);
     if (pinned.current && feed) markSeen(roomId, feed.generation, newestSeq(feed));
   }

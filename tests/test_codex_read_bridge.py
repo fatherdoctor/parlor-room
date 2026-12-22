@@ -454,17 +454,13 @@ class CodexWakeTests(unittest.TestCase):
         self.assertEqual(self.stamp_lines(), [])
         self.assertEqual(self.wake(), self.ACCEPTED)
 
-    def test_an_idle_thread_is_busy_without_a_stamp_until_the_proof_and_is_never_started(self):
+    def test_an_idle_thread_gets_the_line_once_and_nothing_else(self):
         self.switch_on(self.wake_switch)
         self.provider.status = "idle"
-        self.assertFalse(bridge.IDLE_THREAD_STARTS_TURN)
-        self.assertEqual(self.wake(), self.refused("busy"))
-        self.assertEqual(self.adds(), [])
-        self.assertEqual(self.stamp_lines(), [])
-        with patch.object(bridge, "IDLE_THREAD_STARTS_TURN", True):
-            self.assertEqual(self.wake(), self.ACCEPTED)
+        self.assertEqual(self.wake(), self.ACCEPTED)
         self.assertEqual(self.methods().count("thread/queue/add"), 1)
-        self.assertNotIn("thread/queue/start", self.methods())
+        # Adding the line starts the turn. A start could come too late, and a resume could load a closed thread.
+        self.assertFalse({"thread/queue/start", "thread/resume", "turn/start"} & set(self.methods()))
 
     # The outcome of the queue call
 

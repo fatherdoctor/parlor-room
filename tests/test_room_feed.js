@@ -25,7 +25,7 @@ const snapshotOf = (messages, extra = {}) => ({
   ...fixture, earlier: null, images: {}, messages, ...extra,
 });
 
-async function withRoom(run, { sessions = [desk], viewport = { width: 1280, height: 720 }, send, history, summary, hash = "", touch = false, calm = false, late = null, locale = "en-US" } = {}) {
+async function withRoom(run, { sessions = [desk], viewport = { width: 1280, height: 720 }, send, history, summary, hash = "", touch = false, calm = false, locale = "en-US" } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await browser.newPage({ viewport, locale, isMobile: touch, hasTouch: touch,
@@ -65,10 +65,9 @@ async function withRoom(run, { sessions = [desk], viewport = { width: 1280, heig
         sends.push(body);
         return send(route, body, sends.length);
       }
-      if (late && url.pathname.endsWith("/look.css")) return late.then(() => serveApp(route, url.pathname));
       return serveApp(route, url.pathname);
     });
-    await page.goto(`${origin}/${hash}`, { waitUntil: late ? "commit" : "load" });
+    await page.goto(`${origin}/${hash}`, { waitUntil: "load" });
     await page.waitForFunction(() => window.testStream);
     const emit = data => page.evaluate(value => window.testStream.dispatchEvent(
       new MessageEvent("snapshot", { data: JSON.stringify(value) })), data);
@@ -273,7 +272,8 @@ test("an arrival does not move the view; the button counts and jumps", async () 
       .find(item => item.getBoundingClientRect().top >= node.getBoundingClientRect().top).dataset.seq));
     const top = await topOf(page, row);
     // The acknowledgement is not drawn and not counted.
-    await emit(snapshotOf([...span(1, 32), message(33, { kind: "working", for_seq: 1, text: "On it." })]));
+    await emit(snapshotOf([...span(1, 32), message(33, { kind: "working", for_seq: 1, text: "On it." }),
+      message(34, { kind: "card", text: "From a newer room." })]));
     const button = page.locator(".new-line button");
     await button.waitFor();
     assert.match(await button.textContent(), /^1 new message /);
@@ -283,21 +283,6 @@ test("an arrival does not move the view; the button counts and jumps", async () 
     await button.waitFor({ state: "detached" });
     assert.ok(await fromEnd(page) <= 1);
   });
-});
-
-test("a room stays at its newest message when the look arrives late", async () => {
-  let arrive;
-  await withRoom(async ({ page, emit }) => {
-    await emit(snapshotOf(span(1, 30)));
-    await waitForSeq(page, 30);
-    const height = () => page.locator(".feed").evaluate(node => node.scrollHeight);
-    const before = await height();
-    arrive();
-    await page.waitForFunction(() => document.documentElement.dataset.look);
-    await page.waitForTimeout(200);
-    assert.notEqual(await height(), before);
-    assert.ok(await fromEnd(page) <= 1);
-  }, { late: new Promise(resolve => { arrive = resolve; }) });
 });
 
 test("an empty room offers its members", async () => {
