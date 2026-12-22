@@ -23,6 +23,12 @@ async function test() {
   const env = {
     active, states: new Map([[active.id, state]]),
     message: { value: "Draft", focus() {} }, sendButton,
+    // Stands in for ComposerBox, which tests/test_composer_phone_width.js checks in a browser.
+    drawBox({ placeholder, reason }) {
+      env.message.placeholder = placeholder;
+      sendButton.title = reason || "Send";
+      sendButton.setAttribute("aria-label", "Send");
+    },
     renderFooter() { env.syncComposer(); },
     async request(url, body) {
       attempts.push([url, JSON.parse(JSON.stringify(body))]);
