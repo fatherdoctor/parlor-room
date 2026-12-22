@@ -130,7 +130,7 @@ class RouteTests(unittest.TestCase):
         self.log = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
         self.server = Server(self.settings)
         self.addCleanup(self.server.server_close)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(self.server.shutdown)
 
     def call(self, method, path, data=None, cookie=None, origin=ORIGIN, content_type="application/json"):

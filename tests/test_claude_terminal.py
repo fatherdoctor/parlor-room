@@ -471,7 +471,7 @@ class ClaudeGateTests(unittest.TestCase):
         server = socketserver.UnixStreamServer(str(self.gate.endpoint), ClaudeHandler)
         server.gate = self.gate
         self.addCleanup(server.server_close)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         self.addCleanup(server.shutdown)
 

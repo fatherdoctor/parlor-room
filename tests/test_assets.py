@@ -102,7 +102,7 @@ class ServedTypeTests(unittest.TestCase):
                              "sessions": []})
         self.server = Server(settings)
         self.addCleanup(self.server.server_close)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(self.server.shutdown)
 
     def get(self, path):
