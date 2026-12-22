@@ -45,6 +45,9 @@
   --edge: #7a6a9c;
   --on-mark: #eadaff;
   --signal: var(--main);
+  /* The person's own message, when it is filled: its ground and all the text on it. */
+  --mine: var(--main);
+  --on-mine: var(--on-main);
   --face: 40px;
 }
 [data-look="clubhouse"][data-scheme="light"] {
@@ -89,6 +92,9 @@
   --edge: #867b9e;
   --on-mark: #3a2270;
   --signal: var(--main);
+  /* The person's own message, when it is filled: its ground and all the text on it. */
+  --mine: var(--main);
+  --on-mine: var(--on-main);
 }
 
 /* What the look draws in every view: corners and marks. The colors above do the rest. */

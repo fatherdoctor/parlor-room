@@ -30,6 +30,16 @@
     else delete root.dataset.look;
   };
 
+  // The colors that the person chose (settings/colors.js). The server has the choice; this is the copy of this browser.
+  try {
+    const shades = JSON.parse(saved("parlor-room-colors"))?.[root.dataset.scheme] ?? {};
+    for (const [name, color] of Object.entries(shades)) {
+      if (/^[a-z-]+$/.test(name) && /^#[0-9a-f]{6}$/.test(color)) root.style.setProperty(`--${name}`, color);
+    }
+  } catch {
+    // A damaged copy gives the standard until the server answers.
+  }
+
   const choice = saved("parlor-room-look");
   const name = Object.hasOwn(LOOKS, choice) ? choice : DEFAULT_LOOK;
   if (name === DEFAULT_LOOK) {

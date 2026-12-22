@@ -172,7 +172,7 @@ for (const section of sections) {
   assert.equal(section.children.length, 0);
 }
 Object.assign(env, {
-  applySiteDisplay() {}, showNoSessions() {}, setInterval() {}, refreshSessionSummaries() {}, onHistoryChange() {},
+  applySiteDisplay() {}, applySiteColor() {}, showNoSessions() {}, setInterval() {}, refreshSessionSummaries() {}, onHistoryChange() {},
   window: { addEventListener() {}, removeEventListener() {} },
 });
 env.loadSessions({ sessions: [], site: { links: [

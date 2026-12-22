@@ -1,6 +1,7 @@
 """The routes of the one-to-one sessions: the chat list, the stream, earlier pages, send and stop."""
 
 from .routes import Response, Route, Stream, on_session
+from .settings_api import read_color
 
 
 def list_sessions(request):
@@ -16,7 +17,11 @@ def list_sessions(request):
     # message of a room from `/api/room/summary`.
     rows.extend({"id": room.id, "label": room.label, "kind": "room", "form": room.form, "room_kind": room.kind}
                 for room in request.settings.rooms)
-    return Response(200, {"sessions": rows, "site": request.settings.site.description()})
+    site = request.settings.site.description()
+    # Only a choice that was made: a site without one answers as it always did.
+    if color := read_color(request.settings.access):
+        site["color"] = color
+    return Response(200, {"sessions": rows, "site": site})
 
 
 def named_session(request):

@@ -81,7 +81,7 @@ const PAIRS = [
 // More pairs of one look: the tokens that only its own style file has.
 const OWN_PAIRS = {
   clubhouse: [
-    ["person", "bubble", 4.5], ["on-mark", "mark", 4.5], 
+    ["person", "bubble", 4.5], ["on-mine", "mine", 4.5], ["mine", "page", 3], ["on-mark", "mark", 4.5], 
     ["signal", "panel", 4.5], ["signal", "page", 4.5], ["on-accent", "signal", 4.5], 
     ["on-accent", "ok", 4.5], ["ok", "panel", 4.5], ["amber", "raised", 4.5],
     ["edge", "page", 3], ["edge", "panel", 3], ["edge", "raised", 3],
@@ -288,7 +288,7 @@ async function checkHead({ DEFAULT_LOOK, LOOK_KEY }) {
     assert.deepEqual([...list[name]].sort(), [...look.schemes].sort(), `look-start.js: the schemes of ${name}`);
   }
   const { DEVICE_PREFS } = await import(pathToFileURL(modulePath("lib/device-prefs.js")).href);
-  assert.deepEqual([...source.matchAll(/saved\("([^"]+)"\)/g)].map(([, key]) => key), [DEVICE_PREFS.theme.key, LOOK_KEY]);
+  assert.deepEqual([...source.matchAll(/saved\("([^"]+)"\)/g)].map(([, key]) => key), [DEVICE_PREFS.theme.key, "parlor-room-colors", LOOK_KEY]);
 }
 
 // What look-start.js does before any module runs, and how looks.js takes over.
