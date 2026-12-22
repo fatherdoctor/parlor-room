@@ -38,11 +38,17 @@ class Access:
             yield
 
     def read(self):
+        """The stored record; a damaged one counts as empty, so it admits nobody and a new link repairs it."""
         try:
-            with os.fdopen(os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW), encoding="utf-8") as source:
-                return json.load(source)
+            source = os.fdopen(os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW), encoding="utf-8")
         except FileNotFoundError:
             return {}
+        with source:
+            try:
+                record = json.load(source)
+            except (ValueError, RecursionError):  # Not UTF-8, not JSON, or nested too deeply.
+                return {}
+        return record if isinstance(record, dict) else {}
 
     def write(self, record):
         descriptor, path = tempfile.mkstemp(prefix="access-", dir=self.path.parent)
@@ -77,14 +83,26 @@ class Access:
             return session
 
     @staticmethod
-    def valid_sessions(record):
-        return [session for session in record.get("sessions", []) if session.get("expires", 0) > time.time()]
+    def current(record):
+        expires = record.get("expires")
+        return isinstance(expires, (int, float)) and not isinstance(expires, bool) and expires > time.time()
 
-    @staticmethod
-    def matches(record, kind, token):
+    @classmethod
+    def valid_sessions(cls, record):
+        rows = record.get("sessions")
+        # Only the two known fields are kept: a stray, deeply nested one could make write() fail.
+        return [{"session": row["session"], "expires": row["expires"]}
+                for row in (rows if isinstance(rows, list) else [])
+                if isinstance(row, dict) and isinstance(row.get("session"), str) and cls.current(row)]
+
+    @classmethod
+    def matches(cls, record, kind, token):
+        stored = record.get(kind)
+        # compare_digest raises TypeError for text that is not ASCII.
         return (isinstance(token, str) and len(token) == 43 and token.isascii()
-                and record.get("expires", 0) > time.time()
-                and hmac.compare_digest(record.get(kind, ""), digest(token)))
+                and isinstance(stored, str) and stored.isascii()
+                and cls.current(record)
+                and hmac.compare_digest(stored, digest(token)))
 
     def _read_cached(self):
         with self._cache_lock:
