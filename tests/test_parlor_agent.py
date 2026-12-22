@@ -17,6 +17,7 @@ if not hasattr(socket, "SO_PEERCRED"):
     raise unittest.SkipTest("the room needs a system that names the owner of a socket")
 
 from parlor_room.access import COOKIE, Access
+from parlor_room.onboard.person import agent_above
 from test_room_live import AGENT, ROOT, TMUX
 
 HELPER = ROOT / "scripts/parlor-agent"
@@ -206,6 +207,7 @@ class FirstInstallTests(unittest.TestCase):
         self.assertIn("./scripts/parlor-agent connect ben", self.helper("team", "Team", "ben", status=1))
         self.assertIn("connect NAME", self.helper("team", status=1))
 
+    @unittest.skipIf(agent_above(os.getppid()), "an agent runs the tests, and only a person gets a sign-in link")
     def test_the_phone_gets_a_certificate_that_it_can_check(self):
         import ssl
         self.helper("page", "--port", str(self.port))

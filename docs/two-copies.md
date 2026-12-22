@@ -23,6 +23,8 @@ From here, steps 3 to 8 of the first install work as they stand, with your port.
 sign-ins, messages and a tmux server. Look at an agent with `./scripts/parlor-agent start NAME FOLDER`; plain `tmux ls` shows
 only the everyday ones. Inside a tmux of yours, leave an agent with **Ctrl-b** two times and then **d**.
 
+Run `page` and `link` yourself: version 0.3 gives a sign-in link to a person at a terminal, never to an agent.
+
 If you forget the line, version 0.3 refuses to touch the folder of another clone, and prints the line. **Version 0.2 does
 not refuse:** never run its `parlor-agent` from a second clone without the line.
 
