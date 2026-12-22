@@ -95,7 +95,11 @@ for (const width of [360, 1280]) {
     await notesOf(page).first().waitFor();
     assert.equal(await notesOf(page).count(), 2);
     const [first, second] = [notesOf(page).first(), notesOf(page).last()];
-    assert.match((await first.locator(".by").innerText()).replace(/\s+/g, " "), /^Rivet to Moss /);
+    const words = async row => (await row.locator(".note-line").first().innerText()).replace(/\s+/g, " ").trim();
+    assert.match(await words(first), /^Rivet to Moss: Moss, blue it is\. Ship it\./);
+    const line = await first.boundingBox();
+    assert.ok(line.height <= 24, `one line without a bubble: ${line.height} px`);
+    assert.equal(await first.locator("time").evaluate(node => Boolean(node.closest(".visually-hidden"))), true, "the time waits for a press");
     assert.equal(await first.locator(".copy").innerText(), "Moss, blue it is. Ship it.");
     // Quieter than an answer, and still readable (tests/test_looks.js has the contrast of the color).
     const color = selector => page.locator(selector).first().evaluate(node => getComputedStyle(node).color);
@@ -107,6 +111,7 @@ for (const width of [360, 1280]) {
     await second.getByRole("button", { name: "and 4 more" }).click();
     assert.deepEqual(await second.locator(".copy").allInnerTexts(),
       ["The tests are green.", "One is slow.", "Now it is quick.", "I clean up.", "Done, your turn."]);
+    assert.equal(await second.locator("time").evaluateAll(nodes => nodes.some(node => node.closest(".visually-hidden"))), false);
     assert.equal(await draftOf(page), "", "the button writes nothing");
     // It stays open when another note joins.
     await emit(snapshotOf([...talk, note(10, "moss", "One more thing.")]));
@@ -120,33 +125,49 @@ for (const width of [360, 1280]) {
   }, { viewport: { width, height: 780 } }));
 }
 
-test("a press on a note names its agent in the box and sends nothing", () => withRoom(async ({ page, emit, sends }) => {
+test("a press on a note shows its time and a way to write to its agent, and sends nothing", () => withRoom(async ({ page, emit, sends }) => {
   await emit(snapshotOf(talk));
   const first = notesOf(page).first();
+  const write = first.getByRole("button", { name: "Write to Rivet" });
   await first.locator(".copy").click();
-  assert.equal(await draftOf(page), "@rivet ");
-  await first.locator(".copy").click();
+  assert.equal(await first.locator("time").evaluate(node => Boolean(node.closest(".visually-hidden"))), false);
+  assert.equal(await draftOf(page), "");
+  await write.click();
+  await write.click();
   assert.equal(await draftOf(page), "@rivet ", "once");
   assert.deepEqual(sends, []);
+  await first.locator(".copy").click();
+  assert.equal(await write.count(), 0, "a second press closes it");
   // A name opens its menu, and selected text is no press.
-  await page.locator(".room .composer textarea").fill("");
   await first.locator("button.name").click();
   await page.locator(".member-menu").waitFor();
   await page.keyboard.press("Escape");
   await first.locator(".copy").evaluate(node => getSelection().selectAllChildren(node));
   await first.evaluate(node => node.querySelector(".copy").click());
-  assert.equal(await draftOf(page), "");
+  assert.equal(await write.count(), 0);
 }));
+
+test("ten notes take the room of four answers at most", () => withRoom(async ({ page, emit }) => {
+  const words = "The tide table is on the first page now, with today on top.";
+  await emit(snapshotOf([...Array.from({ length: 10 }, (_, index) => note(index + 1, ["rivet", "moss", "kite"][index % 3], "Two are off by an hour.")),
+    ...[11, 12, 13, 14].map(seq => say(seq, "kite", words))]));
+  await notesOf(page).last().waitFor();
+  const [notes, answers] = await page.locator(".feed").evaluate(feed => [1, 11].map(from => {
+    const box = seq => feed.querySelector(`[data-seq="${seq}"]`).getBoundingClientRect();
+    return box(from === 1 ? 10 : 14).bottom - box(from).top;
+  }));
+  assert.ok(notes <= answers, `${notes} and ${answers} px`);
+}, { viewport: { width: 390, height: 780 } }));
 
 test("markup in a note is text, an @ in it names nobody, and a member that is gone has its ID", () => withRoom(async ({ page, emit }) => {
   await emit(snapshotOf([note(1, "rivet", '<img src=x onerror="window.bad = 1"> @moss **look**', "scout"), note(2, "juniper", "I am gone.")]));
   await notesOf(page).last().waitFor();
   assert.equal(await notesOf(page).locator("img, .mention").count(), 0);
   assert.equal(await page.evaluate(() => window.bad), undefined);
-  assert.match(await notesOf(page).first().locator(".by").innerText(), /to scout/);
-  assert.match(await notesOf(page).last().locator(".by").innerText(), /^juniper/);
+  assert.match(await notesOf(page).first().locator(".note-line").innerText(), /to scout:/);
+  assert.match(await notesOf(page).last().locator(".note-line").innerText(), /^\s*juniper:/);
   await notesOf(page).last().locator(".copy").click();
-  assert.equal(await draftOf(page), "", "nobody is there to name");
+  assert.equal(await notesOf(page).last().getByRole("button", { name: /^Write/ }).count(), 0, "nobody is there to write to");
 }));
 
 test("a note moves no reader and is no new message", () => withRoom(async ({ page, emit }) => {

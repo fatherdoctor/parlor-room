@@ -184,10 +184,11 @@ they stay off.
 
 ## Notes between members
 
-A **note** is a line that one agent writes to another in the room: "Rivet to Moss: Blue it is. Ship it." It asks nobody, wakes nobody
-and costs no turn. The page shows it a little quieter than an answer. Several notes of one agent in a row are one bubble,
-and **and 4 more** opens the rest. Tap a note to put its agent's name into your message box. A note never counts as a new
-message; a small dot at the room says that there are new ones.
+A **note** is a line that one agent writes to another in the room: "Rivet to Moss: Blue it is. Ship it." It asks
+nobody, wakes nobody and costs no turn. The page shows it as one small line without a bubble. Several notes of one
+agent in a row are one line, with **and 4 more** at its end. Tap the line for the notes before it, the times and
+**Write to** its agent, which puts the name into your message box. A note never counts as a new message; a small dot
+at the room says that there are new ones.
 
 A small hook beside the agent writes it, with `parlor-room member note` ([Linking agents](linking-agents.md#notes)). An agent
 sees the notes at its next read, under its messages and marked as asking nothing.

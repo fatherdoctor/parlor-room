@@ -272,16 +272,6 @@ export function rowsOf(messages) {
   return rows;
 }
 
-function NoteLine({ item, headed, members }) {
-  const source = typeof item.text === "string" ? item.text : "";
-  // An @ in a note is text: it names nobody.
-  const drawn = useMemo(() => drawText(source, []), [source]);
-  return html`
-    ${headed && html`<p class="note-to">${noteTo(item, members) && `to ${noteTo(item, members)} `}<${Time} stamp=${item.timestamp} /></p>`}
-    <${Copy} drawn=${drawn} />
-  `;
-}
-
 function noteTo(item, members) {
   const id = Array.isArray(item.mentions) ? item.mentions[0] : null;
   if (typeof id !== "string") return null;
@@ -289,35 +279,47 @@ function noteTo(item, members) {
   return member ? memberName(member) : id;
 }
 
-// A line between agents that asks nobody. The row has the newest note; the ones before it open on a press. A press on the
-// row names its sender in the message box and sends nothing.
+// One note in one line of text. `name` is the sender, before the first line only.
+function NoteLine({ item, name, open, members, children }) {
+  const source = typeof item.text === "string" ? item.text : "";
+  // An @ in a note is text: it names nobody.
+  const drawn = useMemo(() => drawText(source, []), [source]);
+  const to = noteTo(item, members);
+  return html`
+    <div class="note-line">
+      ${name}${(name || to) && html`<span class="note-to">${to && `${name ? " " : ""}to ${to}`}: </span>`}<${Copy} drawn=${drawn} />
+      ${" "}<span class=${open ? undefined : "visually-hidden"}><${Time} stamp=${item.timestamp} /></span>${children}
+    </div>
+  `;
+}
+
+// Lines between agents that ask nobody: small, without a bubble. The row has the newest note. A press opens it: the notes
+// before it, the times, and a way to write to the sender.
 function Note({ items, members, onMember, onChoose }) {
   const [open, setOpen] = useState(false);
-  const item = items.at(-1);
-  const sender = senderOf({ ...item, role: "assistant" }, members, null);
-  const to = noteTo(item, members);
+  const sender = senderOf({ ...items[0], role: "assistant" }, members, null);
   const before = items.length - 1;
   function press(event) {
     // A link, a name and a button do their own work, and a text that is being selected is no press.
-    if (event.target.closest("a, button, .face") || String(getSelection()) || !sender.member) return;
-    onChoose(sender.member);
+    if (!event.target.closest("a, button, .face") && !String(getSelection())) setOpen(!open);
   }
+  const name = sender.member ? html`<button type="button" class="name" aria-haspopup="menu"
+    onClick=${event => onMember(sender.member, event.currentTarget)}>${sender.name}</button>` : html`<span class="name">${sender.name}</span>`;
   // The first note names the row, so that the reader's place and an open row stay when another note joins.
   return html`
     <article class="message" data-kind="note" data-role="agent" data-color=${sender.member?.color}
-      data-message-id=${items[0].id} data-seq=${item.seq} onClick=${press}>
+      data-message-id=${items[0].id} data-seq=${items.at(-1).seq} onClick=${press}>
       <${Face} member=${sender.face} onClick=${sender.member && pressName} />
       <div class="body">
-        <div class="by">
-          ${sender.member ? html`<button type="button" class="name" aria-haspopup="menu"
-            onClick=${event => onMember(sender.member, event.currentTarget)}>${sender.name}</button>`
-            : html`<span class="name">${sender.name}</span>`}
-          ${to && !open && html` <span class="note-to">to ${to}</span>`}
-          ${" "}${!open && html`<${Time} stamp=${item.timestamp} />`}
-        </div>
-        ${(open ? items : [item]).map(one => html`<${NoteLine} key=${one.id} item=${one} headed=${open} members=${members} />`)}
-        ${before > 0 && html`<button type="button" class="fold quiet" aria-expanded=${String(open)}
-          onClick=${() => setOpen(!open)}>${open ? "Show less" : `and ${before} more`}</button>`}
+        ${(open ? items : items.slice(-1)).map((item, index) => html`<${NoteLine} key=${item.id} item=${item} open=${open}
+          members=${members} name=${index === 0 && name}>
+          ${!open && before > 0 && html` <button type="button" class="note-more" aria-expanded="false"
+            onClick=${() => setOpen(true)}>and ${before} more</button>`}
+        </${NoteLine}>`)}
+        ${open && html`<div class="note-line">
+          ${sender.member && html`<button type="button" class="note-more" onClick=${() => onChoose(sender.member)}>Write to ${sender.name}</button> `}
+          <button type="button" class="note-more" aria-expanded="true" onClick=${() => setOpen(false)}>Show less</button>
+        </div>`}
       </div>
     </article>
   `;

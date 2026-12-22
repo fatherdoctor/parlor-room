@@ -132,11 +132,17 @@
 /* In a cell, a word that breaks anywhere would make the column one letter wide. The table scrolls instead. */
 .room .table-scroll :is(th, td) { overflow-wrap: normal; }
 .room .by :is(.handle, .provider, time) { color: var(--muted); }
-/* A note between agents is quieter than an answer: its text has the color of the second words. */
-.room .message[data-kind="note"] { cursor: pointer; }
-.room .message[data-kind="note"] :is(.copy, .note-to) { color: var(--muted); }
-.room .message[data-kind="note"] .note-to { font-size: .75rem; }
-.room p.note-to { margin-block-start: .4rem; }
+/* A note between agents is one small line of text without a bubble, quieter than an answer. Notes stand close together. */
+.room .message[data-kind="note"] { cursor: pointer; column-gap: .4rem; color: var(--muted); font-size: .8125rem; line-height: 1.25rem; }
+.room .message[data-kind="note"] + .message[data-kind="note"] { margin-block-start: -.45rem; }
+.room .message[data-kind="note"] > .face { inline-size: 1.25rem; block-size: 1.25rem; }
+.note-line { overflow-wrap: anywhere; }
+.note-line :is(.copy, .copy > p) { display: inline; margin: 0; }
+/* Text in the line, so the target is the line. The rest of the row does the same work. */
+.room .note-line :is(.name, .note-more) { display: inline; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 0; line-height: inherit; }
+.room .note-line .note-more { background: none; color: var(--muted); font-size: .75rem; font-weight: 400; text-decoration: underline; }
+.room .note-line .note-more + .note-more { margin-inline-start: 1rem; }
+.room .note-line time { font-size: .75rem; }
 .room .mention, .room .reference a { color: var(--accent); }
 .room .reference { overflow-wrap: anywhere; }
 

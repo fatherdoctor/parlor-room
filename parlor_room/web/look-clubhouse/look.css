@@ -281,7 +281,10 @@
 [data-look="clubhouse"] :is(.message[data-role="operator"] .body, .message.user .copy) pre code { background: none; }
 [data-look="clubhouse"] .message[data-kind="notice"] .body { padding: 2px 12px; border: 0; background: none; }
 [data-look="clubhouse"] .message[data-kind="notice"] .copy { font-size: .8125rem; text-align: center; }
-[data-look="clubhouse"] .message[data-kind="note"] .body { background: none; }
+[data-look="clubhouse"] .message[data-kind="note"] { --face: 1.25rem; }
+[data-look="clubhouse"] .message[data-kind="note"] .body { padding: 0; border: 0; background: none; }
+[data-look="clubhouse"] .message[data-kind="note"] :is(.name, .copy) { font-size: inherit; line-height: inherit; }
+[data-look="clubhouse"] .message[data-kind="note"] .name { font-weight: 700; }
 [data-look="clubhouse"] .message[data-new] .body { border-inline-start: 4px solid var(--signal); }
 [data-look="clubhouse"] .new-line { color: var(--signal); font-size: .8125rem; font-weight: 700; }
 
@@ -418,16 +421,16 @@
 @media (min-width: 50rem) {
   [data-look="clubhouse"] { --face: 48px; }
   [data-look="clubhouse"] .message[data-kind] { column-gap: 12px; }
-  [data-look="clubhouse"] .message:is([data-kind="message"], [data-kind="note"]) .copy { font-size: .9375rem; }
-  [data-look="clubhouse"] .message:is([data-kind="message"], [data-kind="note"]) { max-inline-size: 710px; }
+  [data-look="clubhouse"] .message[data-kind="message"] .copy { font-size: .9375rem; }
+  [data-look="clubhouse"] .message[data-kind="message"] { max-inline-size: 710px; }
   [data-look="clubhouse"] .room-title h1 { font-size: 1.625rem; }
 }
 /* On a phone the face stands in the line of the name, so that the text has the width of the page. */
 @media (max-width: 44rem) {
-  [data-look="clubhouse"] .message:is([data-kind="message"], [data-kind="note"]) { grid-template-columns: minmax(0, 1fr); }
-  [data-look="clubhouse"] .message:is([data-kind="message"], [data-kind="note"]) > * { grid-area: 1 / 1; }
-  [data-look="clubhouse"] .message:is([data-kind="message"], [data-kind="note"]) > .face { --face: 26px; z-index: 1; margin: 7px 0 0 9px; }
-  [data-look="clubhouse"] .message:is([data-kind="message"], [data-kind="note"]) .by { min-block-size: 26px; margin-block-end: 3px; padding-inline-start: 34px; }
+  [data-look="clubhouse"] .message[data-kind="message"] { grid-template-columns: minmax(0, 1fr); }
+  [data-look="clubhouse"] .message[data-kind="message"] > * { grid-area: 1 / 1; }
+  [data-look="clubhouse"] .message[data-kind="message"] > .face { --face: 26px; z-index: 1; margin: 7px 0 0 9px; }
+  [data-look="clubhouse"] .message[data-kind="message"] .by { min-block-size: 26px; margin-block-end: 3px; padding-inline-start: 34px; }
   [data-look="clubhouse"] .message[data-kind="message"][data-role="operator"] > .face { justify-self: end; margin: 7px 9px 0 0; }
   [data-look="clubhouse"] .message[data-kind="message"][data-role="operator"] .by { padding-inline: 0 34px; }
 }
