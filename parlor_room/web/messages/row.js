@@ -57,12 +57,25 @@ function PlayButton() {
   return html`<button type="button" class="message-play" onClick=${onPress(play)}>${label}</button>`;
 }
 
-// `item` has the keys of an Event of snapshot.py: `id`, `kind`, `role`, `text` and `timestamp`. `sender` is shown above
-// the first line and `chip` under the text. Each is text or a Preact node; a session gives neither.
+const RECEIPT_WORDS = { sent: "Sent", delivered: "Received", unconfirmed: "Not confirmed" };
+
+// The mark beside the time. messages.css draws the sign, so the text holds only the word. Only "Not confirmed" is
+// also shown as a word, because the user has to act on it.
+function Receipt({ delivery }) {
+  const word = RECEIPT_WORDS[delivery];
+  return html`<span class="receipt" data-word=${word}><span class="sign" aria-hidden="true"></span><span
+    class=${delivery === "unconfirmed" ? "word" : "word visually-hidden"}>${word}</span></span>`;
+}
+
+// `item` has the keys of an Event of snapshot.py: `id`, `kind`, `role`, `text` and `timestamp`. A message that the user
+// sent in this page also has `delivery` (ui-messages.js). `sender` is shown above the first line and `chip` under the
+// text. Each is text or a Preact node; a session gives neither.
 export function MessageRow({ item, sender, chip }) {
   const text = typeof item.text === "string" ? item.text : "";
   const role = item.role === "user" || item.role === "assistant" ? item.role : "system";
-  const sent = role === "user" && item.sent === true;
+  const delivery = role === "user" ? item.delivery ?? (item.sent === true ? "sent" : null) : null;
+  const sent = delivery === "sent";
+  const marked = delivery !== null && Object.hasOwn(RECEIPT_WORDS, delivery);
   const stamp = rowTime(item);
   const duration = role === "assistant" && Number.isFinite(item.duration_seconds)
     && item.duration_seconds >= 0 && item.duration_seconds <= Number.MAX_SAFE_INTEGER
@@ -71,11 +84,11 @@ export function MessageRow({ item, sender, chip }) {
     <article class=${`message ${role}${sent ? " sent" : ""}`} data-sent=${sent ? "true" : undefined}
       data-message-id=${item.id != null ? String(item.id) : undefined} data-raw-text=${text}>
       ${sender != null && html`<div class="message-sender">${sender}</div>`}
-      ${(stamp || duration || sent) && html`
+      ${(stamp || duration || marked) && html`
         <p class="row-meta">
           ${stamp}
           ${duration && html`<span>${duration}</span>`}
-          ${sent && html`<span class="sent-label">Sent</span>`}
+          ${marked && html`<${Receipt} delivery=${delivery} />`}
         </p>
       `}
       ${role === "system" ? html`<p class="copy system-copy">${text}</p>`

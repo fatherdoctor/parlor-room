@@ -1,5 +1,6 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
-// The menu of a face, and adding an agent again. The test plays the four routes, and no request leaves it.
+// The menu of a face, and adding an agent again. The test plays the four routes, and no request leaves it. At the end: the
+// faces in the head after a touch, and the edges of a one-to-one chat and the drawer on a phone.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -10,15 +11,16 @@ const { serveApp } = require("./web_source.js");
 const origin = "http://localhost";
 const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
 const desk = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" };
-const chat = { id: "demo", label: "Demo chat", provider: "claude", kind: "session" };
+const chat = { id: "demo", label: "Demo chat", provider: "claude", kind: "session", send: true, approvals: false };
 const [reviewer, planner] = fixture.members;
 const members = [{ ...reviewer, running: true, session: "demo" }, { ...planner, running: false, muted: false, session: null }];
 const quiet = { ...fixture, turn: null, mute: { members: [] }, removed: [], offers: ["nudge", "mute", "remove", "add"], members };
 
-async function withRoom(run, { snapshot = quiet, answer = () => ({ json: { ok: true } }), viewport = { width: 1280, height: 720 } } = {}) {
+async function withRoom(run, { snapshot = quiet, answer = () => ({ json: { ok: true } }), viewport = { width: 1280, height: 720 },
+  touch = false } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
-    const page = await browser.newPage({ viewport });
+    const page = await browser.newPage({ viewport, isMobile: touch, hasTouch: touch });
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.addInitScript(() => {
@@ -209,7 +211,8 @@ for (const width of [360, 1280]) {
           await again();
           await page.waitForTimeout(50);
           assert.deepEqual(acts, [], `${part} of the row`);
-          if (await menu.count()) await page.keyboard.press("Escape");
+          assert.equal(await menu.getByText(/^Remove .+ from this room\?/).count(), 1, `the question stands: ${part}`);
+          await page.keyboard.press("Escape");
           await menu.waitFor({ state: "detached" });
           if (width === 360) await page.keyboard.press("Escape");
           await open();
@@ -275,3 +278,128 @@ test("on a phone the menu stays on the page, and each row is a full target", asy
     for (const row of await menu.locator("[role=menuitem]").all()) assert.ok((await row.boundingBox()).height >= 44);
   }, { viewport: { width: 320, height: 568 } });
 });
+
+test("a press beside the question, after the double press, still closes the menu", async () => {
+  await withRoom(async ({ page, menu, acts }) => {
+    await page.locator(".face-row button").last().click();
+    await menu.getByRole("menuitem", { name: "Remove from room" }).dblclick();
+    await menu.getByRole("button", { name: "Cancel" }).waitFor();
+    await page.mouse.click(5, 700);
+    await menu.waitFor({ state: "detached" });
+    assert.deepEqual(acts, []);
+  });
+});
+
+test("the order of the faces is free again 2 seconds after the last event of a pointer that never left", async () => {
+  await withRoom(async ({ page, emit }) => {
+    const row = page.locator(".open-members");
+    const signs = () => row.locator(".face").evaluateAll(nodes => nodes.map(node => node.dataset.busy ?? "").join());
+    const waitFor = words => page.waitForFunction(expected => expected === [...document.querySelectorAll(".open-members .face")]
+      .map(node => node.dataset.busy ?? "").join(), words);
+    await waitFor("true,");
+    for (const type of ["pointerenter", "pointerdown", "pointerup"]) await row.dispatchEvent(type, { pointerType: "touch" });
+    await emit({ ...quiet, members: members.map(member => ({ ...member, running: !member.running })) });
+    await waitFor(",true");
+    await page.waitForTimeout(1200);
+    await row.dispatchEvent("pointermove", { pointerType: "touch" });
+    await page.waitForTimeout(1200);
+    assert.equal(await signs(), ",true", "each event of the pointer starts the time again");
+    await waitFor("true,");
+  }, { viewport: { width: 390, height: 844 } });
+});
+
+// --- The edges of a one-to-one chat and the drawer ---
+
+async function openChat({ page, emit }) {
+  await page.evaluate(() => { location.hash = "#s=demo"; });
+  await page.waitForFunction(() => window.testStream.url.startsWith("/api/events"));
+  await emit({ status: "Ready", send: true, generation: "test-generation", events: [], pending: [] });
+  await page.waitForFunction(() => !document.querySelector("#message").disabled);
+  await page.locator("#message").fill("Hello");
+  await page.locator("#message").blur();
+}
+
+// The browser allows full screen only after a press.
+async function fullScreen(page) {
+  await page.evaluate(() => document.addEventListener("click", () => document.documentElement.requestFullscreen(), { once: true }));
+  await page.locator("#session-title").click();
+  await page.waitForFunction(() => matchMedia("(display-mode: fullscreen)").matches);
+}
+
+// The space from each visible element to the four edges of the page.
+async function edges(page, selector) {
+  const list = await page.locator(selector).evaluateAll(nodes => nodes.filter(node => node.offsetWidth).map(node => {
+    const { left, top, right, bottom } = node.getBoundingClientRect();
+    return { left, top, right: innerWidth - right, bottom: innerHeight - bottom };
+  }));
+  assert.ok(list.length, `${selector} is on the page`);
+  return list;
+}
+
+const HEAD = ".topbar button";
+const ROW = "#composer, #composer button";
+const DRAWER = ".drawer-panel :is(button, a)";
+const near = (value, expected, words) => assert.ok(Math.abs(value - expected) <= .6, `${words}: ${value}, not ${expected}`);
+
+test("in full screen a chat and the drawer stay clear of the round corners of a phone, and a tab loses no space", async () => {
+  await withRoom(async room => {
+    const { page } = room;
+    await openChat(room);
+    const line = () => page.locator(".workspace").evaluate(node => getComputedStyle(node).borderTopWidth);
+    const [menu] = await edges(page, "#open-sessions");
+    const [more] = await edges(page, "#open-menu");
+    const [box] = await edges(page, "#composer");
+    near(menu.left, 15.6, "Chats in a tab");
+    near(more.right, 15.6, "More in a tab");
+    assert.ok(menu.top < 16, `the head in a tab: ${menu.top}`);
+    for (const [side, expected] of [["left", 16], ["right", 16], ["bottom", 0]]) near(box[side], expected, `the box in a tab, ${side}`);
+    assert.equal(await line(), "4px");
+    await page.locator("#open-sessions").click();
+    near(Math.min(...(await edges(page, DRAWER)).map(({ left }) => left)), 12, "the drawer in a tab");
+    await page.locator(".drawer-header button").click();
+
+    await fullScreen(page);
+    assert.equal(await line(), "0px");
+    const away = async selector => {
+      for (const { left, top, right, bottom } of await edges(page, selector)) {
+        assert.ok(Math.min(left, right) >= 19.5 && Math.min(top, bottom) >= 16, `${selector}: ${[left, top, right, bottom]}`);
+      }
+    };
+    await away(HEAD);
+    await away(ROW);
+    await page.locator("#message").focus();
+    await away(ROW);
+    await page.locator("#open-sessions").click();
+    await away(DRAWER);
+  }, { viewport: { width: 390, height: 844 }, touch: true });
+});
+
+for (const [width, height] of [[844, 390], [667, 375]]) {
+  test(`on a phone on its side, ${width} x ${height}, nothing lies in the safe areas`, async () => {
+    await withRoom(async room => {
+      const { page } = room;
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 0, left: 44, bottom: 34, right: 44 } });
+      await openChat(room);
+      const free = async selector => {
+        for (const { left, right, bottom } of await edges(page, selector)) {
+          assert.ok(Math.min(left, right) >= 43.5 && bottom >= 33.5, `${selector}: ${[left, right, bottom]}`);
+        }
+      };
+      for (const full of [false, true]) {
+        if (full) await fullScreen(page);
+        assert.equal(await page.locator(".workspace").evaluate(node => getComputedStyle(node).paddingLeft), "44px",
+          "the browser gives the safe areas");
+        await free(HEAD);
+        await free(ROW);
+        // Up to 44rem the chats are in the drawer, else in the rail beside the chat.
+        if (width > 704) await free(".rail button");
+        else {
+          await page.locator("#open-sessions").click();
+          await free(DRAWER);
+          await page.locator(".drawer-header button").click();
+        }
+      }
+    }, { viewport: { width, height }, touch: true });
+  });
+}

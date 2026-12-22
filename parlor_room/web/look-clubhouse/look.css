@@ -87,7 +87,8 @@
 }
 
 /* What the look draws in every view: corners and marks. The colors above do the rest. */
-[data-look="clubhouse"] .workspace { border-block-start: 4px solid var(--signal); }
+/* The line at the top goes where a control keeps clear of round corners (shell/layout.css): it would run into them. */
+[data-look="clubhouse"] .workspace { border-block-start: max(0px, 4px - var(--corner-x)) solid var(--signal); }
 [data-look="clubhouse"] .wordmark { font-weight: 800; letter-spacing: -.02em; }
 [data-look="clubhouse"] .topbar { border-block-end: 1px solid var(--line); }
 [data-look="clubhouse"] .topbar h1 { font-weight: 800; letter-spacing: -.02em; }
@@ -422,10 +423,6 @@
 @keyframes clubhouse-breathe { 50% { opacity: .7; } }
 @media (prefers-reduced-motion: reduce) {
   [data-look="clubhouse"] .face[data-busy]::after { animation: none; }
-}
-/* In full screen the line at the top of a room would run into the round corners of the phone. */
-@media (display-mode: standalone) and (pointer: coarse), (display-mode: fullscreen) and (pointer: coarse) {
-  [data-look="clubhouse"] .workspace:has(.room) { border-block-start-width: 0; }
 }
 @media (min-width: 50rem) {
   [data-look="clubhouse"] { --face: 48px; }
