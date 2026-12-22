@@ -10,6 +10,7 @@ class ReconnectTest(unittest.TestCase):
     def setUp(self):
         self.first = ScriptedWebSocket("/fixture")
         self.second = ScriptedWebSocket("/fixture")
+        self.first.turns = self.second.turns = [{"id": "turn-1", "status": "inProgress"}]
         self.adapter = CodexAdapter("/fixture", THREAD, allow_send=True)
         self.addCleanup(self.adapter.close)
         sockets = patch("parlor_room.codex_adapter.UnixWebSocket", side_effect=[self.first, self.second])
@@ -32,7 +33,7 @@ class ReconnectTest(unittest.TestCase):
         receive = self.first.receive
 
         def broken(deadline):
-            if self.first.writes[-1]["method"] == "thread/queue/add":
+            if self.first.writes[-1]["method"] == "turn/steer":
                 raise ConnectionResetError()
             return receive(deadline)
 
@@ -40,14 +41,16 @@ class ReconnectTest(unittest.TestCase):
             self.adapter.send("once", self.old)
         self.assertEqual(self.connect.call_count, 1)
         self.assertTrue(self.adapter.snapshot()["send"])
-        self.assertFalse(any(row["method"] == "thread/queue/add" for row in self.second.writes))
+        sent = [row["method"] for row in self.first.writes + self.second.writes
+                if row["method"] in ("turn/steer", "thread/queue/add")]
+        self.assertEqual(sent, ["turn/steer"])
 
     def test_read_and_send_before_and_after_restart_stay_on_existing_thread(self):
         # Before restart: read and send on the registered thread.
         before = self.adapter.snapshot()
         self.assertTrue(before["send"])
         self.adapter.send("before restart", before["generation"])
-        self.assertTrue(any(row.get("method") == "thread/queue/add"
+        self.assertTrue(any(row.get("method") == "turn/steer"
                             and row["params"]["threadId"] == THREAD
                             for row in self.first.writes))
 
@@ -59,7 +62,7 @@ class ReconnectTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.adapter.send("stale draft", before["generation"])
         self.adapter.send("after restart", after["generation"])
-        self.assertTrue(any(row.get("method") == "thread/queue/add"
+        self.assertTrue(any(row.get("method") == "turn/steer"
                             and row["params"]["threadId"] == THREAD
                             for row in self.second.writes))
         self.assertFalse(any(row.get("method") == "thread/resume" for row in self.second.writes))

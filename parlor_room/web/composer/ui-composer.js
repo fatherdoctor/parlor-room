@@ -227,7 +227,14 @@ async function sendMessage() {
   message.focus({ preventScroll: true });
   renderFooter();
   try {
-    await request("/api/send", { session: session.id, text, generation });
+    const answer = await request("/api/send", { session: session.id, text, generation });
+    // Set before the copy is recorded: the message can be in the conversation already, and then the line goes at once.
+    // In a new generation the copy is not followed, so nothing could take the line away.
+    if (answer?.queued === true && state.generation === generation) {
+      state.feedback = {
+        text: "Queued: Codex reads it after this step.", error: false, queued: true, sentText: text,
+      };
+    }
     if (active === session && !state.draft && !message.value && globalThis.navigator?.maxTouchPoints > 0) {
       message.blur();
       // Some mobile browsers keep the keyboard offset until the next viewport event.
@@ -327,7 +334,8 @@ function editDraft() {
   }
   if (!state.draft?.trim() || !message.value) {
     state.draftGeneration = message.value ? (state.generation ?? state.lastGeneration) : null;
-    state.feedback = null;
+    // The line about a queued message stays until the next send or until the message shows.
+    if (!state.feedback?.queued) state.feedback = null;
   }
   state.draft = message.value;
   renderFooter();

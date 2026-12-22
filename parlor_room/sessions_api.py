@@ -50,13 +50,18 @@ def history(request):
 
 
 def send(request):
+    queued = False
+
     def act(session):
+        nonlocal queued
         message, generation = request.body.get("text"), request.body.get("generation")
         if not isinstance(generation, str) or len(generation) != 32:
             raise ValueError("The draft needs a current session")
-        session.send(message, generation)
+        queued = session.send(message, generation) == "queue"
 
-    return on_session(request, act)
+    answer = on_session(request, act)
+    # `on_session` drops what the action returns. `queued` is true only after a send that was taken.
+    return Response(200, {"ok": True, "queued": True}) if queued else answer
 
 
 def control(request):

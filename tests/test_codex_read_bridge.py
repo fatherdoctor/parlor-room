@@ -6,11 +6,13 @@ import socketserver
 import tempfile
 import threading
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from parlor_room import codex_read_bridge as bridge
-from parlor_room import windows_codex
+from parlor_room import sessions_api, windows_codex
 from parlor_room.codex_adapter import UnixWebSocket
 from parlor_room.codex_read_bridge import (WAKE_LINE, CodexBridgeAdapter, CodexWake, HealthCodexAdapter,
                                            SnapshotRequest, snapshot_bytes, wire_json)
@@ -159,6 +161,30 @@ class CodexBridgeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.client.send("Fixture", "a" * 32)
         self.server.adapter.send.assert_called_once()
+
+    def test_the_answer_of_a_send_says_when_the_message_waits(self):
+        self.server.enable_file.write_text("enabled\n")
+        self.server.enable_file.chmod(0o600)
+        provider = ScriptedWebSocket("/unused")
+        provider.turns = [{"id": "turn-1", "status": "inProgress"}]
+        self.enterContext(patch("parlor_room.codex_adapter.UnixWebSocket", return_value=provider))
+        self.server.adapter = HealthCodexAdapter("/unused", THREAD, allow_send=True)
+        self.addCleanup(self.server.adapter.close)
+        session = Session({"id": "demo", "provider": "codex", "label": "Demo", "send": True,
+                           "read_socket": self.path, "owner_uid": os.geteuid()})
+        settings = SimpleNamespace(sessions={"demo": session}, access=SimpleNamespace(locked=nullcontext))
+        for outcomes, answer in (({}, {"ok": True}), ({"turn/steer": "refused"}, {"ok": True, "queued": True}),
+                                 ({"turn/steer": "lost"}, None)):
+            with self.subTest(outcomes=outcomes):
+                provider.outcomes = outcomes
+                request = SimpleNamespace(settings=settings, device=SimpleNamespace(allowed=lambda: True), body={
+                    "session": "demo", "text": "Sample", "generation": session.adapter.snapshot()["generation"]})
+                if answer is None:
+                    # Not a ValueError: that would tell the page that nothing was sent.
+                    with self.assertRaises(RuntimeError):
+                        sessions_api.send(request)
+                else:
+                    self.assertEqual(sessions_api.send(request).data, answer)
 
     def test_send_request_cannot_select_thread_or_change_provider_options(self):
         path = self.server.enable_file
