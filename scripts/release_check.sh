@@ -110,6 +110,11 @@ with socket.socket() as reservation:
     port = reservation.getsockname()[1]
 config.update(binds=["127.0.0.1"], port=port, clients=["127.0.0.1/32"],
               hosts=[f"127.0.0.1:{port}"], access_file=str(Path.cwd() / "access.json"), sessions=[])
+# The example's room opens with the server, so its files move into this folder. Its agents are not there.
+for room in config.get("rooms", []):
+    room.update(database=str(Path.cwd() / f"{room['id']}.sqlite3"), member_socket=str(Path.cwd() / f"{room['id']}.sock"))
+if "wake_ledger" in config:
+    config["wake_ledger"] = str(Path.cwd() / "wake-ledger.jsonl")
 config_path = Path("example.config.json")
 config_path.write_text(json.dumps(config))
 process = subprocess.Popen([str(Path(sys.executable).with_name("parlor-room")), "serve", str(config_path)])
@@ -128,6 +133,10 @@ try:
             if process.poll() is not None:
                 raise RuntimeError("Installed server exited during the page check")
             print("Installed page: HTTP 200", flush=True)
+            for room in config.get("rooms", []):
+                if not Path(room["member_socket"]).is_socket():
+                    raise RuntimeError(f"The installed server did not open the room {room['id']}")
+                print(f"Installed room: {room['id']} is open", flush=True)
             break
         except OSError:
             if time.monotonic() >= deadline:
