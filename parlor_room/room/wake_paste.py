@@ -316,6 +316,17 @@ class Wake:
         except Exception:  # The place stays used: one wake fewer, never one more.
             audit("wake_stamp", "give_back_failed")
 
+    def readable(self, lines, row):
+        """True when each row that can hold a dialog is plain text. On any other screen the classifiers say
+        `unknown` before they look for a dialog, so such a screen must not get Enter."""
+        start = row - 3  # as in `classify_terminal`
+        for composer in self.anchored():
+            band = composer.get("band")
+            if isinstance(band, (list, tuple)) and band and type(band[0]) is int:
+                start = min(start, row + band[0])
+        return all(line.replace("\u00a0", " ").isprintable() and "\ufffd" not in line
+                   for line in lines[max(0, start):])
+
     def composer(self, first):
         """Step 4. The marker of the pane whose composer row holds the prompt and the line, with the cursor at
         the end. It raises `Stop` on a dialog, a busy marker, a changed pane and at the deadline."""
@@ -336,13 +347,15 @@ class Wake:
             if before == after:
                 lines = screen.decode("utf-8", errors="replace").splitlines()
                 row = pane["cursor_y"]
-                reason = gate.classify_screen(lines, pane["cursor_x"], row)
-                if reason == "dialog":
+                words = [gate.classify_screen(lines, pane["cursor_x"], row)]
+                # A reviewed profile can look for a dialog higher above the prompt than `classify_screen` does.
+                words += [classify(lines, pane["cursor_x"], row, composer) for composer in self.anchored()]
+                if "dialog" in words:
                     raise Stop("dialog")
-                if reason == "busy" or screen_busy(lines, cursor_y=row if row < len(lines) else None):
+                if "busy" in words or screen_busy(lines, cursor_y=row if row < len(lines) else None):
                     raise Stop("busy")
                 if (row == first.pane["cursor_y"] and pane["cursor_x"] == cursor_x and row < len(lines)
-                        and lines[row].rstrip() == wanted):
+                        and lines[row].rstrip() == wanted and self.readable(lines, row)):
                     return marker
             if self.deadline - MONOTONIC() <= POLL:
                 raise Stop("composer")

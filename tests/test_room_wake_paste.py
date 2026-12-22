@@ -71,6 +71,7 @@ class Pane:
         self.pane_id = "%1"
         self.prompt = "> " if provider == "claude" else "❯ "
         self.width = 80
+        self.top = []          # rows far above the composer
         self.above_line = None
         self.status_line = "Ready"
         self.dialog = None
@@ -125,7 +126,7 @@ class Pane:
         rows = [rule, (self.prompt + self.draft).rstrip(), self.dialog or rule, self.status_line]
         if self.above_line is not None:
             rows.insert(0, self.above_line)
-        return rows
+        return self.top + rows
 
     def values(self):
         values = dict.fromkeys(FIELDS, 0)
@@ -133,7 +134,7 @@ class Pane:
                       pane_input_off=int(self.input_off), session_attached=self.attached, server_sessions=1,
                       session_windows=1, window_panes=1, history_size=self.history,
                       cursor_x=len(self.prompt) + len(self.draft) + self.cursor_shift,
-                      cursor_y=2 if self.above_line is not None else 1)
+                      cursor_y=len(self.top) + (2 if self.above_line is not None else 1))
         values["pane_width"] = self.width
         values[OPTION] = self.tag
         return values
@@ -598,6 +599,30 @@ class PasteTests(PaneCase):
         self.assertEqual(self.wake().result, "unconfirmed")
         self.assert_no_enter()
         self.assertEqual(len([1 for command in self.commands() if command == "if-shell"]), 1)
+
+    def test_a_dialog_on_a_screen_that_cannot_be_read_gets_no_enter(self):
+        for icon in ("\ufffd", "\ue0b0"):
+            with self.subTest(icon=icon):
+                self.start()
+                self.short()
+
+                def draw(icon=icon):
+                    self.pane.dialog, self.pane.status_line = "Do you want to proceed?", icon
+
+                self.pane.after_paste = draw
+                self.assertEqual(self.wake().result, "unconfirmed")
+                self.assert_no_enter()
+
+    def test_a_dialog_high_in_the_band_of_a_reviewed_profile_gets_no_enter(self):
+        profiles = {"Ready": {"phase": "idle", "composer": {**COMPOSER, "band": [-6, 2]}}}
+        for shown, result in (("an earlier row", "accepted"), ("Do you want to proceed?", "unconfirmed")):
+            with self.subTest(shown=shown):
+                self.start(profiles=profiles)
+                self.pane.top = [""] * 5
+                self.pane.after_paste = lambda shown=shown: self.pane.top.__setitem__(0, shown)
+                self.assertEqual(self.wake().result, result)
+                if result == "unconfirmed":
+                    self.assert_no_enter()
 
     def test_a_turn_that_started_after_the_paste_gets_no_enter(self):
         for status in ("esc to interrupt", "Working"):
