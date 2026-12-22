@@ -342,7 +342,7 @@ class CodexAdapter:
             return
         if isinstance(text, str) and text:
             event = {"id": item_id, "kind": kind, "role": role,
-                     "text": text if kind != "message" else shown_answer(text, MAX_TEXT) if role == "assistant" else display_text(text)}
+                     "text": shown_answer(text, MAX_TEXT) if kind == "message" else text}
             if summary:
                 event["summary"] = summary
             if direction:
