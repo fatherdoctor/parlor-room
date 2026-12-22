@@ -719,6 +719,40 @@ class SessionsModuleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sessions.Session({"id": "two", "label": "Two", "provider": "missing"})
 
+    def test_the_last_working_word_is_kept_for_ten_seconds_and_read_without_the_provider(self):
+        from parlor_room import sessions
+        state = {"events": [], "pending": [], "status": "Ready", "send": True, "generation": None, "delivery": None}
+        adapter = Mock(supports_approvals=False, multiline=False)
+        with patch.dict(sessions.ADAPTERS, {"sample": lambda config: adapter}):
+            session = sessions.Session({"id": "one", "label": "One", "provider": "sample", "send": True})
+        clock = self.enterContext(patch("parlor_room.sessions.time.monotonic", return_value=1000.0))
+        # Nothing was read yet, and asking reads nothing.
+        self.assertIs(session.working_now(), False)
+        adapter.snapshot.assert_not_called()
+        for fields, working in (({"phase": "busy"}, True), ({"phase": "idle"}, False),
+                                ({"controls": {"active": True}}, True), ({}, False)):
+            with self.subTest(fields=fields):
+                adapter.snapshot.return_value = {**state, **fields}
+                clock.return_value += 60
+                self.assertIs(session.summary()["working"], working)
+                self.assertIs(session.working_now(), working)
+        adapter.snapshot.return_value = {**state, "phase": "busy"}
+        clock.return_value += 60
+        session.snapshot()
+        reads = adapter.snapshot.call_count
+        clock.return_value += 10
+        self.assertIs(session.working_now(), True)
+        clock.return_value += 0.5
+        self.assertIs(session.working_now(), False)
+        self.assertEqual(adapter.snapshot.call_count, reads)
+        # A provider that cannot be read is not busy.
+        session.snapshot()
+        self.assertIs(session.working_now(), True)
+        adapter.snapshot.side_effect = OSError("invented")
+        clock.return_value += 2
+        session.snapshot()
+        self.assertIs(session.working_now(), False)
+
 
 class TranscriptTimestampTests(unittest.TestCase):
     def test_provider_timestamps_are_normalized_without_inventing_missing_times(self):

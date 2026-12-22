@@ -286,10 +286,6 @@ class FakeFanout(Fake):
         self.called("ack", member_id, through_seq, tx=tx)
         self.acked[member_id] = through_seq
 
-    def receipts(self, tx, since_seq):
-        self.called("receipts", since_seq, tx=tx)
-        return {}
-
     def prune(self, tx, below_seq):
         self.called("prune", below_seq, tx=tx)
         self.pruned.append(below_seq)

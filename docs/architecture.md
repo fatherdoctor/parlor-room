@@ -195,7 +195,7 @@ the request payload. On Windows, `windows_pipe.py` achieves the same kernel-enfo
 | `rate.py` | one rolling-window counter that other modules charge | `rate_buckets` | R1 |
 | `members.py` | the member socket, the identity of a caller (peer uid, session token, process ancestry), the verb table | none | R1 |
 | `api.py` | `/api/room/events`, `/api/room/history`, `/api/room/send` and `/api/room/summary` for the operator (section 10, point 6) | none | R1 |
-| `fanout.py` | one delivery row per member per message, the member feed, `ack`, the receipt summary | `deliveries` | R2 |
+| `fanout.py` | one delivery row per member per message, the member feed, `ack` | `deliveries` | R2 |
 | `triggers.py` | a reply trigger: open, attach, consume once, cancel, expire | `reply_triggers` | R2 |
 | `wake_owner.py` | the owner-side wake endpoint that runs as each member's own user | none | R2 |
 | `wake_stamp.py`, `wake_watch.py`, `wake_paste.py` (2026-12-21, second round) | parts of the owner's side, each its own file: the stamp file with the wake limits by cause (also used by the Codex bridge and the runner), the watch that sends the `idle` note, and the idle check with the 5-step paste | none (files of the owner) | R2 |
@@ -241,7 +241,6 @@ own database file, so no call below needs a room argument beside `tx` (2026-12-2
 | `mentions.parse(body, roster) -> [member_id]` | the members a message names; quotes, edits, code and a member's own mention name nobody | none |
 | `fanout.stage(tx, stored, sender) -> [Delivery]` | one row per other member; asks `mutes.hides`; for an operator mention asks `triggers.open`; `@everyone` of the operator (`mentions.whole_room`) mentions every member. A `Delivery` is `(member_id, state, offline, mentioned)` (2026-12-21) | none |
 | `fanout.feed(tx, member_id, after_seq, limit)`, `fanout.ack(tx, member_id, through_seq)` | the member's read and acknowledgment | none |
-| `fanout.receipts(tx, since_seq) -> dict` | the receipt summary for the browser | none |
 | `triggers.open(tx, member_id, trigger_seq, source_sender_id, source="mention") -> trigger_id` | one open trigger per member per mention; `source` is `mention` or `handoff` (2026-12-21) | none |
 | `triggers.handoff(tx, consumed_trigger_id, stored, deliveries) -> [trigger_id]` (2026-12-21) | records the reply on the consumed trigger and opens the handoff triggers the reply may open, inside the cap of five for its root | none |
 | `policy.allows_handoff(tx, ctx) -> int` (2026-12-21) | the number of handoffs allowed for each operator message in this room: 0 to 5 | none |
@@ -336,11 +335,10 @@ half-built room with fakes. So no half-built room can run on a real host.
 | Key | Owner | Content |
 |---|---|---|
 | `room_generation`, `messages`, `earlier` | `store` | the newest 80 messages and the cursor |
-| `receipts` | `fanout` | per message and member: the state word |
 | `allowance`, `automation` | `wake` | wakes left in the window, the next wake time, a stop reason |
 | `policy` | `policy` | preset, revision, next allowed reply, the window |
 | `mute` | `mutes` | the active banner: scope, end time, suppressed count |
-| `members` | `members` | the roster with labels and handles, and from 2026-12-21 each member's `kind`, `site`, `profile`, and `running` for a runner |
+| `members` | `members` | the roster with labels and handles, and from 2026-12-21 each member's `kind`, `site` and `profile`, `running` (it works now) and `session` (the ID of its own chat, or null) (section 10.5) |
 | `room` (2026-12-21) | `members` | `id`, `label`, `kind`, `form` |
 | `images` (2026-12-21) | `images` | for each message with an image: its record, or that it was removed |
 
@@ -774,7 +772,7 @@ Section 10.3 holds the changes of 2026-12-21. Where one changes a point below, i
     `read` answer; `triggers` and `items` share one 256 KiB response budget, triggers first, and `more` says that
     rows were left out. An `ack` covers no gap: `through` is cut to the end of the unbroken run of `fetched` rows,
     a `staged` row stops it, and a `suppressed` or pruned row is skipped. Operator messages on the stream carry
-    their `client_msg_id`. `/api/room/history` returns `receipts` for its messages. `cli.py` derives the
+    their `client_msg_id`. `cli.py` derives the
     `client_msg_id` of a `post` from the trigger ID (the first 32 hex digits of its SHA-256), and
     `store.find_duplicate` refuses a repeated `client_msg_id` with a different `body` (`409 trigger_consumed`).
     (Design sections 3.2, 4.2, 5 and 6.1.)
@@ -884,3 +882,22 @@ each point "(12-21b)". Where a point of section 10.3 and this section differ, th
     the runner, and two fixture files. Each module sets `BUILT = True` in its own file; no task edits a list of
     finished modules. `Decision.earliest` is a delay in seconds. A stored time later than the clock is written
     back as the clock's time. The runner answers `accepted` before it reads, and `stop` names the wake it stops.
+
+### 10.5 Who is busy, and no receipts
+
+The page shows a busy sign at the face of a member and draws no delivery states. Where this section and an earlier
+one or the design differ, this section holds.
+
+1. **`running` of a live member** is the `working` word that the chat list shows for its session, as the server read
+   it last (`Session.working_now`). The room reads no terminal and no transcript for it and takes no lock. A state
+   that is older than 10 seconds or cannot be read is not busy.
+2. **`running` of a runner** is true while the room knows of an open call: its wake is `sent`, the trigger of that
+   wake is still open, and the wake is younger than 600 seconds, the default time limit of a call. The room does not
+   see the runner's own file, so a longer limit there does not count.
+3. **`session`** is the ID of the member's session in the chat list. It is null for a runner, for a member of another
+   site and for a session that is not listed.
+   `paused` is true while the policy holds a pause of that one member. `muted` stays false until R7.
+4. **No receipts.** The snapshot and `/api/room/history` have no key `receipts`, and `fanout` has no `receipts` and no
+   `summary`. The rows of `deliveries` stay: the member's `read`, `ack` and the wake need them.
+5. **The stream** looks once a second and sends a snapshot when it differs from the last one. So a member that becomes
+   busy or free gives at most one snapshot a second.

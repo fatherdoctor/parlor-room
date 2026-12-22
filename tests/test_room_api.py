@@ -10,6 +10,7 @@ import io
 import json
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -26,8 +27,8 @@ ORIGIN = "http://parlor-room.test"
 FIXTURE = json.loads((Path(__file__).resolve().parent / "fixtures" / "room_snapshot.json").read_text("utf-8"))
 # Every key of a snapshot, written out and not read from the fixture: a key too many or too few in the fixture
 # cannot loosen the check of what the server sends.
-KEYS = {"room_generation", "room", "messages", "earlier", "receipts", "allowance", "automation", "policy", "mute",
-        "members", "images"}
+KEYS = {"room_generation", "room", "messages", "earlier", "allowance", "automation", "policy", "mute", "members",
+        "images"}
 IMAGE = "5f" * 16
 RECORD = {"image_id": IMAGE, "type": "image/png", "bytes": 48213, "width": 1280, "height": 720}
 UNKNOWN_ROOM = (404, {"error": "unknown_room", "retry_after": None})
@@ -140,8 +141,8 @@ class ApiCase(unittest.TestCase):
 
     def give_summaries(self):
         """Every fake answers with its part of the fixture."""
-        for key, module in (("receipts", "fanout"), ("policy", "policy"), ("mute", "mutes"),
-                            ("members", "members"), ("images", "images")):
+        for key, module in (("policy", "policy"), ("mute", "mutes"), ("members", "members"),
+                            ("images", "images")):
             getattr(self.gates, module).summary = lambda tx, key=key: FIXTURE[key]
         self.gates.wake.summary = lambda tx: {key: FIXTURE[key] for key in ("allowance", "automation")}
 
@@ -181,7 +182,7 @@ class RouteTests(ApiCase):
 
 
 class SnapshotTests(ApiCase):
-    def test_the_snapshot_has_exactly_its_eleven_keys(self):
+    def test_the_snapshot_has_exactly_its_ten_keys(self):
         self.append()
         self.assertEqual(set(self.snapshot()), KEYS)
         self.give_summaries()
@@ -189,7 +190,7 @@ class SnapshotTests(ApiCase):
 
     def test_the_none_of_a_stub_is_the_empty_value_of_its_type(self):
         snapshot = self.snapshot()
-        for key in ("receipts", "allowance", "automation", "policy", "mute", "members", "images"):
+        for key in ("allowance","automation", "policy", "mute", "members", "images"):
             with self.subTest(key=key):
                 self.assertEqual(snapshot[key], type(FIXTURE[key])())
         self.assertNotIn("turn", snapshot)
@@ -198,7 +199,7 @@ class SnapshotTests(ApiCase):
     def test_each_key_comes_from_the_summary_of_its_module(self):
         self.give_summaries()
         snapshot = self.snapshot()
-        for key in ("receipts", "allowance", "automation", "policy", "mute", "members", "images"):
+        for key in ("allowance","automation", "policy", "mute", "members", "images"):
             with self.subTest(key=key):
                 self.assertEqual(snapshot[key], FIXTURE[key])
         self.assertEqual(snapshot["members"][0]["profile"], {"name": "Reviewer", "look": "teal"})
@@ -242,6 +243,95 @@ class StreamTests(ApiCase):
         self.assertIsNone(next(stream.snapshots, None))
 
 
+class BusyTests(ApiCase):
+    """`running` of the members in the snapshot and on the stream, with the real sessions of the server."""
+
+    def setUp(self):
+        super().setUp()
+        self.gates.members.summary = members.summary
+        self.enterContext(patch.object(members.Site, "settings", self.settings))
+        self.session = self.settings.sessions["claude-a"]
+        self.phase = "idle"
+        self.enterContext(patch.object(self.session.adapter, "snapshot", self.provider))
+
+    def provider(self):
+        return {"events": [], "pending": [], "status": "Ready", "send": False, "generation": None,
+                "delivery": None, "phase": self.phase}
+
+    def turn(self, phase):
+        """The provider changes its phase and the chat list reads the session."""
+        self.phase, self.session.refreshed = phase, 0
+        self.session.summary()
+
+    def call_runner(self):
+        with store.transaction("desk") as tx:
+            tx.execute("INSERT INTO reply_triggers (trigger_id, member_id, trigger_seq, source_sender_id, source,"
+                       ' root_seq, "round", state, opened_at, expires_at, life, wake_due)'
+                       " VALUES ('t1', 'planner-b', 1, 'operator', 'mention', 1, 0, 'open', ?, ?, 3600, 1)",
+                       (NOW, NOW + 3600))
+            tx.execute("INSERT INTO wake_state (trigger_id, state, member_id, trigger_seq, at)"
+                       " VALUES ('t1', 'sent', 'planner-b', 1, ?)", (NOW,))
+
+    @staticmethod
+    def running(snapshot):
+        return [member["running"] for member in snapshot["members"]]
+
+    def next_event(self, response):
+        """The name and the data of the next event of an open stream."""
+        while line := response.readline():
+            if line.startswith(b"event: "):
+                return line[7:].strip().decode(), json.loads(response.readline().removeprefix(b"data: "))
+        self.fail("the stream ended")
+
+    def test_a_member_runs_during_its_turn_and_names_its_chat(self):
+        self.assertEqual(self.running(self.snapshot()), [False, False])
+        self.turn("busy")
+        self.assertEqual(self.running(self.snapshot()), [True, False])
+        self.turn("idle")
+        self.assertEqual(self.running(self.snapshot()), [False, False])
+        listed = {row["id"] for row in self.call("GET", "/api/sessions")[1]["sessions"]}
+        chats = [member["session"] for member in self.snapshot()["members"]]
+        self.assertEqual(chats, ["claude-a", None])
+        self.assertIn(chats[0], listed)
+
+    def test_a_provider_that_hangs_delays_no_snapshot_and_is_not_busy(self):
+        self.turn("busy")
+        entered, release = threading.Event(), threading.Event()
+
+        def hang():
+            entered.set()
+            release.wait(10)
+            return self.provider()
+
+        with patch.object(self.session.adapter, "snapshot", hang):
+            self.session.refreshed = 0
+            reader = threading.Thread(target=self.session.snapshot, daemon=True)
+            reader.start()
+            self.addCleanup(reader.join, 5)
+            self.addCleanup(release.set)
+            self.assertTrue(entered.wait(5))
+            # The read holds the lock of the session. The word it had is now older than ten seconds.
+            self.session.last_working = (True, time.monotonic() - 10.5)
+            started = time.monotonic()
+            self.assertEqual(self.running(self.snapshot()), [False, False])
+            self.assertLess(time.monotonic() - started, 2)
+            self.assertTrue(reader.is_alive())
+
+    def test_two_changes_between_two_looks_are_one_snapshot(self):
+        # The stream looks once a second; a shorter time keeps the test short.
+        self.enterContext(patch.object(server, "STREAM_POLL_SECONDS", 0.5))
+        response = self.open("GET", "/api/room/events?room=desk")
+        name, data = self.next_event(response)
+        self.assertEqual((name, self.running(data)), ("snapshot", [False, False]))
+        # Just after a look, so both changes come before the next one.
+        self.assertEqual(self.next_event(response)[0], "heartbeat")
+        self.turn("busy")
+        self.call_runner()
+        name, data = self.next_event(response)
+        self.assertEqual((name, self.running(data)), ("snapshot", [True, True]))
+        self.assertEqual(self.next_event(response)[0], "heartbeat")
+
+
 class HistoryTests(ApiCase):
     def history(self, before):
         return self.call("GET", f"/api/room/history?room=desk&before={before}")
@@ -253,7 +343,7 @@ class HistoryTests(ApiCase):
         pages = 0
         while earlier is not None:
             status, page = self.history(earlier)
-            self.assertEqual((status, set(page)), (200, {"messages", "earlier", "receipts", "images"}))
+            self.assertEqual((status, set(page)), (200, {"messages", "earlier", "images"}))
             seqs = [message["seq"] for message in page["messages"]] + seqs
             earlier = page["earlier"]
             pages += 1
@@ -263,26 +353,16 @@ class HistoryTests(ApiCase):
         self.append(3)
         self.assertEqual(self.history(3)[1]["messages"], self.snapshot()["messages"][:2])
 
-    def test_a_page_holds_the_receipts_and_the_images_of_its_messages_only(self):
+    def test_a_page_holds_the_images_of_its_messages_only(self):
         first, second, third = self.append(3)
-        receipt = FIXTURE["receipts"]["aa000000000000000000000000000412"]
-        asked = []
-
-        def receipts(tx, since_seq):
-            asked.append(since_seq)
-            return {first.msg_id: receipt, third.msg_id: receipt}
-
-        self.gates.fanout.receipts = receipts
         self.gates.images.described = {first.seq: {**RECORD, "sha256": "ab" * 32}, second.seq: {"removed": True}}
         page = self.history(third.seq)[1]
-        self.assertEqual(page["receipts"], {first.msg_id: receipt})
         self.assertEqual(page["images"], {first.msg_id: RECORD, second.msg_id: {"removed": True}})
-        self.assertEqual(asked, [first.seq - 1])
         self.assertIn(("images.describe", ([first.seq, second.seq],)), self.gates.log)
 
     def test_a_page_before_the_oldest_message_is_empty(self):
         self.append()
-        self.assertEqual(self.history(1), (200, {"messages": [], "earlier": None, "receipts": {}, "images": {}}))
+        self.assertEqual(self.history(1), (200, {"messages": [], "earlier": None, "images": {}}))
 
     def test_a_cursor_that_is_no_number_is_refused(self):
         for before in ("", "-1", "1e3", "1.5", "%D9%A3", "5%0A", "9" * 19):

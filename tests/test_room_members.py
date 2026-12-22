@@ -73,6 +73,12 @@ class FakeSession:
 
     def __init__(self, uid, process=None, label="Claude desk", provider="claude"):
         self.uid, self.process, self.label, self.provider = uid, process, label, provider
+        self.working = False
+
+    def working_now(self):
+        if isinstance(self.working, Exception):
+            raise self.working
+        return self.working
 
     def owner(self):
         return self.uid, None if self.process is None else dict(self.process)
@@ -980,12 +986,17 @@ class RosterTests(unittest.TestCase):
         self.table = ProcessTable()
         self.room = RoomConfig("desk", "Desk", "/nonexistent/desk.sqlite3", "/nonexistent/desk.sock", (
             live(wake_socket="/nonexistent/wake.sock", profile=Profile("Reviewer", "teal")), runner()))
-        self.tx = SimpleNamespace(room=self.room)
+        self.tx = self.open(self.room)
         for owner, name, value in ((members.Site, "settings", SimpleNamespace(sessions=self.sessions)),
                                    (terminal_owner, "process_identity", self.table.identity)):
             stand_in = patch.object(owner, name, value)
             stand_in.start()
             self.addCleanup(stand_in.stop)
+
+    @staticmethod
+    def open(room):
+        """A transaction over a database that has no table yet."""
+        return SimpleNamespace(room=room, now=NOW, execute=lambda sql, params=(): SimpleNamespace(fetchall=list))
 
     def test_the_roster_is_the_configuration(self):
         self.assertEqual(members.roster(self.tx), self.room.members)
@@ -1025,7 +1036,7 @@ class RosterTests(unittest.TestCase):
         self.assertIs(members.active(SimpleNamespace(room=SimpleNamespace(id="desk")), "planner-b"), False)
 
     def test_the_summary_has_the_shape_of_the_members_key_of_the_fixture(self):
-        # `muted` and `running` are states of other modules; this module gives false for both.
+        # `muted` is a state of another module, and nobody works here: this module gives false for both.
         expected = [{**row, "muted": False, "running": False} for row in SNAPSHOT["members"]]
         self.assertEqual(members.summary(self.tx), expected)
         self.assertEqual(members.summary(SimpleNamespace(room=SimpleNamespace(id="desk"))), [])
@@ -1033,7 +1044,7 @@ class RosterTests(unittest.TestCase):
     def test_the_summary_says_who_is_offline_and_who_shares_an_account(self):
         self.table.silent = True
         self.sessions["claude-twin"] = FakeSession(RUNNER_UID, label="Twin", provider="codex")
-        tx = SimpleNamespace(room=RoomConfig("desk", "Desk", "/nonexistent/desk.sqlite3", "/nonexistent/desk.sock", (
+        tx = self.open(RoomConfig("desk", "Desk", "/nonexistent/desk.sqlite3", "/nonexistent/desk.sock", (
             *self.room.members, live("claude-twin", TOKEN_C), live("gemini-b", "d4" * 32))))
         rows = {row["id"]: row for row in members.summary(tx)}
         self.assertEqual({name: (row["state"], row["shared_account"], row["wake"]) for name, row in rows.items()}, {
@@ -1042,6 +1053,105 @@ class RosterTests(unittest.TestCase):
             "claude-twin": ("active", True, True), "gemini-b": ("offline", False, False)})
         self.assertEqual((rows["claude-twin"]["label"], rows["gemini-b"]["label"], rows["gemini-b"]["provider"]),
                          ("Twin", "gemini-b", None))
+
+    def test_a_live_member_runs_while_its_session_works(self):
+        running = lambda: members.summary(self.tx)[0]["running"]
+        session = self.sessions["claude-a"]
+        self.assertIs(running(), False)
+        session.working = True
+        self.assertIs(running(), True)
+        session.working = False
+        self.assertIs(running(), False)
+        # A state that cannot be read is not busy, and the rest of the record stays.
+        session.working = RuntimeError("invented")
+        self.assertIs(running(), False)
+        self.assertEqual(members.summary(self.tx)[0]["state"], "active")
+
+    def test_a_member_names_its_session_only_while_that_is_listed_here(self):
+        room = RoomConfig("desk", "Desk", "/nonexistent/desk.sqlite3", "/nonexistent/desk.sock", (
+            *self.room.members, live("gemini-b", "d4" * 32), live("codex-c", TOKEN_C, site="elsewhere")))
+        for session in self.sessions.values():
+            session.working = True
+        rows = {row["id"]: (row["session"], row["running"]) for row in members.summary(self.open(room))}
+        # The last one is of another site; that a session of this site has its ID changes nothing.
+        self.assertEqual(rows, {"claude-a": ("claude-a", True), "planner-b": (None, False),
+                                "gemini-b": (None, False), "codex-c": (None, False)})
+        del self.sessions["claude-a"]
+        row = members.summary(self.tx)[0]
+        self.assertEqual((row["session"], row["running"], row["state"]), (None, False, "offline"))
+
+
+class RunnerCallTests(unittest.TestCase):
+    """`running` of a runner member and `paused`, from the real tables of the triggers, the wakes and the policy."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.now = NOW
+        for owner, name, value in ((store, "CLOCK", lambda: self.now), (members.Site, "settings", None)):
+            self.enterContext(patch.object(owner, name, value))
+        self.addCleanup(store.configure, ())
+        store.configure((RoomConfig("desk", "Desk", str(Path(folder.name) / "rooms" / "desk.sqlite3"),
+                                    "/nonexistent/desk.sock", (live(), runner())),))
+
+    def execute(self, sql, params=()):
+        with store.transaction("desk") as tx:
+            tx.execute(sql, params)
+
+    def wake(self, member_id="planner-b", number=1, state="sent", borrowed=0):
+        self.execute(
+            "INSERT INTO reply_triggers (trigger_id, member_id, trigger_seq, source_sender_id, source, root_seq,"
+            ' "round", state, opened_at, expires_at, life, wake_due)'
+            " VALUES (?, ?, ?, 'operator', 'mention', ?, 0, 'open', ?, ?, 3600, 1)",
+            (f"{number:032x}", member_id, number, number, self.now, self.now + 3600))
+        self.execute("INSERT INTO wake_state (trigger_id, state, member_id, trigger_seq, borrowed, at)"
+                     " VALUES (?, ?, ?, ?, ?, ?)", (f"{number:032x}", state, member_id, number, borrowed, self.now))
+
+    def running(self):
+        with store.transaction("desk") as tx:
+            return {row["id"]: row["running"] for row in members.summary(tx)}
+
+    def test_a_runner_runs_from_its_wake_until_its_time_limit(self):
+        self.assertEqual(self.running(), {"claude-a": False, "planner-b": False})
+        self.wake()
+        self.assertEqual(self.running(), {"claude-a": False, "planner-b": True})
+        self.now += members.RUNNER_CALL_SECONDS - 1
+        self.assertIs(self.running()["planner-b"], True)
+        self.now += 1
+        self.assertIs(self.running()["planner-b"], False)
+
+    def test_a_runner_is_free_when_its_trigger_ended(self):
+        self.wake()
+        for state in ("consumed", "cancelled", "expired"):
+            with self.subTest(state=state):
+                # The row of the wake stays `sent` after a reply.
+                self.execute("UPDATE reply_triggers SET state = ?", (state,))
+                self.assertIs(self.running()["planner-b"], False)
+
+    def test_only_an_accepted_request_of_its_own_is_a_call(self):
+        self.wake()
+        for state in ("deferred", "sending", "uncertain", "stopped", "outside", "cancelled"):
+            with self.subTest(state=state):
+                self.execute("UPDATE wake_state SET state = ?", (state,))
+                self.assertIs(self.running()["planner-b"], False)
+        self.execute("UPDATE wake_state SET state = 'sent', borrowed = 1")
+        self.assertIs(self.running()["planner-b"], False)
+
+    def test_a_pause_of_one_member_shows_at_that_member_only(self):
+        def paused():
+            with store.transaction("desk") as tx:
+                return {row["id"]: row["paused"] for row in members.summary(tx)}
+
+        self.assertEqual(paused(), {"claude-a": False, "planner-b": False})
+        self.execute("INSERT INTO room_policy (member_id, key, value) VALUES ('planner-b', 'paused', 'true')")
+        self.assertEqual(paused(), {"claude-a": False, "planner-b": True})
+        # A pause of the whole room is said by the key `policy`, not at each face.
+        self.execute("INSERT INTO room_policy (member_id, key, value) VALUES ('', 'preset', '\"paused\"')")
+        self.assertEqual(paused(), {"claude-a": False, "planner-b": True})
+
+    def test_a_wake_of_a_live_member_is_no_sign_that_it_works(self):
+        self.wake("claude-a")
+        self.assertEqual(self.running(), {"claude-a": False, "planner-b": False})
 
 
 class RealProcessTests(MemberCase):

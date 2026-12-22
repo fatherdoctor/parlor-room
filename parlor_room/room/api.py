@@ -27,8 +27,8 @@ CURSOR = re.compile(r"[0-9]{1,18}")
 
 # The snapshot keys that are the whole `summary(tx)` of one module: the key, the module, and the empty value for a
 # module that has nothing to say. `store` and `wake` give several keys.
-SUMMARY_KEYS = (("receipts", "fanout", dict), ("policy", "policy", dict), ("mute", "mutes", dict),
-                ("members", "members", list), ("images", "images", dict))
+SUMMARY_KEYS = (("policy", "policy", dict), ("mute", "mutes", dict), ("members", "members", list),
+                ("images", "images", dict))
 # What the page gets of an image record, in the snapshot and in a page of `/history` alike.
 IMAGE_KEYS = ("image_id", "type", "bytes", "width", "height", "removed")
 
@@ -99,14 +99,14 @@ def events(request):
 
 @refusing
 def history(request):
-    """The page of messages before the `seq` in `before`, with their receipts and images. `earlier` is the next
-    `before`, or None when the page holds the oldest message."""
+    """The page of messages before the `seq` in `before`, with their images. `earlier` is the next `before`, or
+    None when the page holds the oldest message."""
     room = queried_room(request)
     before = request.query.get("before", [""])[0]
     if not CURSOR.fullmatch(before):
         raise Refusal(422, "invalid_cursor")
     gates = pipeline.real_gates()
-    data = {"messages": [], "earlier": None, "receipts": {}, "images": {}}
+    data = {"messages": [], "earlier": None, "images": {}}
     with gates.store.transaction(room.id) as tx:
         rows = gates.store.page(tx, int(before), HISTORY_MESSAGES)
         if rows:
@@ -115,9 +115,6 @@ def history(request):
             data["messages"] = [gates.store.Row.event(row) for row in rows]
             if gates.store.page(tx, oldest, 1):
                 data["earlier"] = oldest
-            # The receipts run to the newest message of the room; only those of this page go out.
-            receipts = gates.fanout.receipts(tx, oldest - 1)
-            data["receipts"] = {name: receipts[name] for name in names.values() if name in receipts}
             data["images"] = {names[seq]: {key: record[key] for key in IMAGE_KEYS if key in record}
                               for seq, record in gates.images.describe(tx, list(names)).items()}
     return Response(200, data)
