@@ -216,7 +216,7 @@ test("sent messages appear immediately marked sent, reconcile cleanly, and keep 
     assert.equal(await sentRow.locator(".copy").textContent(), "Hello");
     assert.equal(await page.locator("#message").inputValue(), "Newer typing");
     assert.equal(await page.evaluate(() => document.activeElement === document.getElementById("message")), true);
-    assert.equal(await page.locator("#stop-turn").isVisible(), true);
+    assert.equal(await page.locator("#stop-turn").isVisible(), false, "with a text the arrow has the place of Stop");
 
     // Replacing when a new user transcript entry arrives removes the sent copy.
     await emitLive([...history, { id: "u1", role: "user", kind: "message", text: "Hello", timestamp: timestamp + 5 }]);

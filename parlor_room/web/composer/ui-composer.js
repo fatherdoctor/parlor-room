@@ -86,7 +86,6 @@ export function syncComposer() {
     // focus, closes the phone keyboard and resets spell check; Send carries the block instead.
     disabled: !active?.send,
     reason,
-    working: Boolean(state?.controls?.active || state?.status === "Working"),
     multiline: active?.multiline !== false,
     placeholder: !active ? "Select a session" : !active.send ? "Read-only session" :
       state.sending ? "Sending…" : state.connection !== "connected" ? "Waiting for connection…" :
@@ -97,9 +96,8 @@ export function syncComposer() {
 }
 
 // The first draw takes over the form of index.html, so the elements that core/legacy-dom.js looked up stay the ones in
-// the page. Naming the form as the node to draw on also makes each draw compare with the attributes the page has now:
-// the v0.1 sessions module still writes some of them itself when access ends. The draw is done when this returns, so
-// a caller can focus the field next. An unchanged attribute of the field is never written: a phone keyboard can
+// the page. Naming the form as the node to draw on also makes each draw compare with the attributes the page has now.
+// The draw is done when this returns, so a caller can focus the field next. An unchanged attribute of the field is never written: a phone keyboard can
 // restart its input session on such a write.
 function drawBox(controls) {
   const stop = active && !stopButton.hidden ? { disabled: stopButton.disabled } : null;
@@ -120,8 +118,43 @@ function renderActivity(state) {
 }
 
 function renderTurnControls(state) {
-  stopButton.hidden = typeof state.controls?.stop !== "string";
-  stopButton.disabled = state.connection !== "connected" || Boolean(state.controlPending);
+  judgeStop(state);
+  const token = state.controls?.stop;
+  stopButton.hidden = typeof token !== "string";
+  // One press for each token.
+  stopButton.disabled = state.connection !== "connected" || Boolean(state.controlPending)
+    || state.stopPress?.token === token;
+}
+
+// A turn that still has its token this long after the server took the stop did not stop.
+const STOP_WAIT_MS = 8000;
+
+// Whether the last snapshot shows that the turn of `token` is over. A snapshot of a slow or lost provider has no
+// controls and cannot send: that says nothing about the turn.
+function turnIsOver({ controls, canSend, status }, token) {
+  if (typeof controls?.stop === "string") return controls.stop !== token;
+  return controls ? !controls.active : Boolean(canSend) && status !== "Working";
+}
+
+// The word on a stop that the server took comes from the stream alone, so a stream that is not connected gives none.
+// `state.stopPress` is the last press: its token, `given` once the server took it, and the line of a failed one.
+function judgeStop(state) {
+  const press = state.stopPress;
+  if (!press?.given) return;
+  press.timer ??= setTimeout(() => {
+    press.late = true;
+    if (active && states.get(active.id) === state) renderFooter();
+  }, STOP_WAIT_MS);
+  if (state.connection !== "connected") return;
+  if (turnIsOver(state, press.token)) {
+    clearTimeout(press.timer);
+    press.given = false;
+    // After "It still works." the end of the turn is not the work of the stop: the line only goes.
+    if (!press.failed) state.feedback = { text: "Stopped.", error: false };
+    else if (state.feedback === press.failed) state.feedback = null;
+  } else if (press.late && !press.failed && state.controls?.stop === press.token) {
+    state.feedback = press.failed = { text: "Could not stop. It still works.", error: true };
+  }
 }
 
 async function stopTurn() {
@@ -129,16 +162,23 @@ async function stopTurn() {
   if (!session) return;
   const state = states.get(session.id);
   const token = state.controls?.stop;
-  if (typeof token !== "string" || state.connection !== "connected" || state.controlPending) return;
+  if (typeof token !== "string" || state.connection !== "connected" || state.controlPending
+    || state.stopPress?.token === token) return;
+  const press = state.stopPress = { token };
   state.controlPending = true;
-  state.feedback = null;
+  state.feedback = { text: "Stopping…", error: false };
   renderFooter();
   try {
     await request("/api/control", { session: session.id, action: "stop", token, generation: state.generation });
-    state.feedback = { text: "Stop requested.", error: false };
+    press.given = true;
   } catch (error) {
     if (error.status === 401) return accessRequired();
-    state.feedback = { text: "Stop could not be confirmed. Check the session.", error: true };
+    // A 422 brings the whole sentence for the person. After it, and after no answer, the page judges nothing more.
+    state.feedback = {
+      text: error.status === 422 && typeof error.error === "string" ? error.error
+        : "Could not stop: no answer. Look at the session.",
+      error: true,
+    };
   } finally {
     state.controlPending = false;
     if (active?.id === session.id) renderFooter();

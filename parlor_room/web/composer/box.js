@@ -10,15 +10,16 @@
 //     reason                  why Send is blocked, or ""
 //     onInput(text)           after each edit
 //     multiline               false: Shift+Enter adds no line and calls onRefusedLine()
-//     text, working           session: the text in the field; a turn runs, so Send reads "Send now" on a desktop
-//     stop, onStop            session: { disabled } while a turn can be stopped, else null
+//     text                    session: the text in the field
+//     stop, onStop            session: { disabled } while a turn can be stopped, else null. Stop then has the place of
+//                             Send for as long as the text is blank
 //     actions                 room: more buttons for the row of Send
 //
 // The text of a room is `drafts[viewId]` in the store. The text of a session stays in the field itself, because the
 // v0.1 modules still read and write it there (core/legacy-dom.js).
 import { useSlot } from "../core/slots.js";
 import { createSlice, useStore } from "../core/store.js";
-import { html, useRef } from "../vendor/preact-htm.js";
+import { html, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 
 const draftsSlice = createSlice("drafts", {});
 
@@ -35,6 +36,38 @@ export function writeDraft(viewId, change) {
 // so its field gets an id of its own.
 const SESSION_IDS = { form: "composer", field: "message", stop: "stop-turn", send: "send" };
 
+// After a send the box is empty and the agent works, so Stop comes to the place under the finger. A press that began
+// sooner than this after that was meant for Send.
+const STOP_GUARD_MS = 1000;
+
+// The presses of Stop that count. `shown` says whether Stop has the place of the arrow now. An event's `timeStamp` is on
+// the clock of `performance.now()`, so a press that waited behind a slow draw still has the time when it began.
+function useStopGuard(shown, viewId, onStop) {
+  const shownAt = useRef(Infinity);
+  const pressedAt = useRef(null);
+  // The Stop of another chat is another button, also when no arrow was drawn in between.
+  useLayoutEffect(() => {
+    shownAt.current = shown ? performance.now() : Infinity;
+  }, [shown, viewId]);
+  return {
+    onPointerDown(event) {
+      pressedAt.current = event.timeStamp;
+    },
+    onKeyDown(event) {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      // A key that is held can have gone down on another element.
+      if (event.repeat) pressedAt.current ??= -Infinity;
+      else pressedAt.current = event.timeStamp;
+    },
+    onClick(event) {
+      // A screen reader can click with no pointer and no key before it. That click is the whole press.
+      const began = pressedAt.current ?? event.timeStamp;
+      pressedAt.current = null;
+      if (began - shownAt.current >= STOP_GUARD_MS) onStop();
+    },
+  };
+}
+
 export function ComposerBox({ viewId, kind, onSubmit, controls }) {
   const room = kind === "room";
   const ids = room ? { field: `message-${encodeURIComponent(viewId)}` } : SESSION_IDS;
@@ -44,7 +77,19 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
   const text = room ? draft : controls.text ?? "";
   const empty = !text.trim();
   const reason = controls.reason || (empty ? "Type a message to send." : "");
-  const { stop } = controls;
+  const stop = room ? null : controls.stop;
+  const stopShown = Boolean(stop) && empty;
+  const stopButton = useRef(null);
+  const sendButton = useRef(null);
+  const guard = useStopGuard(stopShown, viewId, () => {
+    if (!stop?.disabled) controls.onStop?.();
+  });
+  // Read before the draw: a browser can drop the focus of a button as soon as it is hidden.
+  const focused = document.activeElement;
+  useLayoutEffect(() => {
+    if (!focused || ![stopButton.current, sendButton.current].includes(focused)) return;
+    (stopShown ? stopButton : sendButton).current.focus({ preventScroll: true });
+  }, [stopShown]);
 
   function submit(event) {
     event.preventDefault();
@@ -66,9 +111,10 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
     }
   }
 
-  // Send is gray while the box is empty, and gone only where nobody can write.
-  // Send never gets the native `disabled`: a press on a blocked Send must still say why. Its mouse press is stopped so
-  // that the field keeps its focus and the phone keyboard stays open.
+  // Stop and Send share one place: one of the two is always hidden. Send is gray while the box is empty.
+  // Neither gets the native `disabled`: a press on a blocked Send must still say why, and a gray Stop keeps the focus of
+  // the keyboard. The mouse press is stopped so that the field keeps its focus and the phone keyboard stays open.
+  const keepFocus = event => event.preventDefault();
   return html`
     <form id=${ids.form} class="composer" aria-label="Send a message" onSubmit=${submit}>
       <label class="visually-hidden" for=${ids.field}>Message</label>
@@ -80,13 +126,14 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
         ref=${field} onInput=${edit} onKeyDown=${press} ...${room ? { value: text } : {}} />
       <div class="composer-actions">
         ${room ? controls.actions : html`
-          <button type="button" id=${ids.stop} class="icon-button stop-turn" title="Stop current reply" aria-label="Stop"
-            hidden=${!stop} disabled=${Boolean(stop?.disabled)} onClick=${() => controls.onStop?.()}>
+          <button type="button" id=${ids.stop} class="icon-button send-button stop-turn" title="Stop" aria-label="Stop"
+            ref=${stopButton} hidden=${!stopShown} aria-disabled=${stop?.disabled ? "true" : null}
+            onMouseDown=${keepFocus} ...${guard}>
             <span class="stop-symbol" aria-hidden="true"></span>
           </button>`}
         <button type="submit" id=${ids.send} class="icon-button send-button" title=${reason || "Send"} aria-label="Send"
-          aria-disabled=${reason ? "true" : null} data-reason=${reason || null} data-turn=${String(Boolean(controls.working))}
-          hidden=${!room && Boolean(controls.disabled)} onMouseDown=${event => event.preventDefault()}>
+          ref=${sendButton} aria-disabled=${reason ? "true" : null} data-reason=${reason || null}
+          hidden=${stopShown} onMouseDown=${keepFocus}>
           <span class="send-arrow" aria-hidden="true"></span>
         </button>
       </div>
