@@ -51,13 +51,29 @@ def claude_peer(row):
     return row.get("type") == "user" and isinstance(origin, dict) and origin.get("kind") == "peer"
 
 
+# What Claude Code writes into the transcript when a person interrupts a turn.
+CLAUDE_INTERRUPTS = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")
+# The limit of one stop request at the gate, and what the page reads for each word of a refusal.
+STOP_SECONDS = 1.5
+STOP_ENDED = "The turn ended."
+STOP_TEXT_LEFT = "Stopped. There is text in the terminal's box."
+STOP_REFUSALS = {
+    "ended": STOP_ENDED,
+    "dialog": "Could not stop: a question or a menu is open in the terminal.",
+    "draft": "Could not stop: there is text in the terminal's box.",
+    "busy": "Could not stop: try again in a moment.",
+    "again": "Could not stop: Stop works once for a turn, and not within 5 seconds of another.",
+    "off": "Could not stop: browser input is off.",
+    "unknown": "Could not stop: the terminal could not be checked.",
+    "unconfirmed": "Could not stop: the terminal did not confirm the key.",
+}
+
+
 def claude_notice_text(value):
     if not isinstance(value, str):
         return False
     body = value.strip()
-    return body.startswith(("<bash-input>", "<bash-stdout>", "<bash-stderr>")) or body in (
-        "[Request interrupted by user]", "[Request interrupted by user for tool use]",
-    )
+    return body.startswith(("<bash-input>", "<bash-stdout>", "<bash-stderr>")) or body in CLAUDE_INTERRUPTS
 
 
 def claude_operator_text(value):
@@ -409,6 +425,21 @@ class TranscriptAdapter:
         self.format = TRANSCRIPT_FORMATS[provider]
         self.generation = None
         self.view = None
+        # Stop: `(turn, owner generation, token)` of the last offer, and whether the last snapshot showed it.
+        self.stop_offer = None
+        self.stop_shown = False
+
+    def stop_token(self, gate, phase):
+        """The token of the turn that the gate offers to stop, or None. One token for one pair of turn and owner
+        generation; the turn's ID itself stays here."""
+        controls, turn = gate.get("controls"), gate.get("turn")
+        self.stop_shown = (phase == "busy" and isinstance(controls, dict) and controls.get("stop") is True
+                           and isinstance(turn, str) and bool(turn) and bool(self.owner_generation))
+        if not self.stop_shown:
+            return None
+        if self.stop_offer is None or self.stop_offer[:2] != (turn, self.owner_generation):
+            self.stop_offer = (turn, self.owner_generation, secrets.token_hex(16))
+        return self.stop_offer[2]
 
     def owner_current(self):
         owner = self.owner_process
@@ -432,6 +463,7 @@ class TranscriptAdapter:
     def moved(self) -> Snapshot:
         self.generation = None
         self.view = None
+        self.stop_shown = False
         if self.receipt:
             self.finish_receipt("unconfirmed")
         return Snapshot(events=[], pending=[], status="Session moved. Ask the administrator to reconnect it.",
@@ -476,6 +508,8 @@ class TranscriptAdapter:
             events, earlier = self.history(source, info, info.st_size)
         can_send = False
         phase = None
+        stop = None
+        self.stop_shown = False
         status = "View only. Send from the terminal."
         if self.input_socket:
             try:
@@ -489,6 +523,7 @@ class TranscriptAdapter:
                 self.registered_input = bool(owner) and isinstance(gate.get("owner_process"), dict)
                 can_send = gate.get("ready") is True
                 phase = gate.get("phase") if gate.get("phase") in ("idle", "busy") else None
+                stop = self.stop_token(gate, phase) if self.registered_input else None
                 self.check_receipt_deadline(phase)
                 if can_send:
                     if gate.get("reason") == "dialog":
@@ -520,9 +555,13 @@ class TranscriptAdapter:
                 self.check_receipt_deadline(None)
         if not self.owner_current():
             return self.moved()
-        return {"events": events, "pending": [], "status": status,
-                "send": can_send and (self.receipt is None or self.registered_input), "generation": self.view,
-                "delivery": self.delivery, "earlier": earlier, "phase": phase}
+        result = {"events": events, "pending": [], "status": status,
+                  "send": can_send and (self.receipt is None or self.registered_input), "generation": self.view,
+                  "delivery": self.delivery, "earlier": earlier, "phase": phase}
+        if self.stop_shown and stop:
+            # Only with a stop to offer; the other keys of `TurnControls` stay empty for a terminal.
+            result["controls"] = {"active": phase == "busy", "queued": [], "more": False, "stop": stop, "run": None}
+        return result
 
     def history(self, source, info, end, *, paging=False, before=None):
         cutoff = time.time() - 2 * 60 * 60
@@ -698,7 +737,39 @@ class TranscriptAdapter:
         raise ValueError("Answer in the terminal")
 
     def control(self, action, token, generation, message=None):
-        raise ValueError("Use the terminal controls")
+        """Stop the turn that the last snapshot offered: one request to the gate, never a second one.
+
+        It returns when the gate pressed the key. Every refusal is a `MessageError` whose sentence the page shows
+        as it is. An answer that did not come is a `RuntimeError`; the stream then shows what happened.
+        """
+        offer = self.stop_offer
+        if (action != "stop" or message is not None or not self.input_socket or not self.stop_shown
+                or offer is None or not self.owner_current()):
+            raise ValueError("Use the terminal controls")
+        turn, owner, current = offer
+        if (not isinstance(token, str) or not secrets.compare_digest(token.encode(), current.encode())
+                or not self.view or generation != self.view or owner != self.owner_generation
+                or not self.generation):
+            raise ValueError("The turn changed. Wait for the live view to refresh.")
+        try:
+            result = self.exchange({"type": "stop", "transcript": self.generation, "turn": turn,
+                                    "owner_generation": owner}, timeout=STOP_SECONDS)
+        except GateUnreachable as exc:
+            raise RuntimeError("Terminal unavailable") from exc
+        except (OSError, RuntimeError, ValueError) as exc:
+            # The key may have left. The offer ends here, so this press cannot go out again.
+            self.stop_shown = False
+            raise RuntimeError("Could not stop: no answer") from exc
+        if result.get("accepted") is True and result.get("result") == "pressed":
+            self.stop_shown = False
+            if result.get("text_left") is True:
+                raise MessageError(STOP_TEXT_LEFT)
+            return
+        reason = result.get("reason")
+        if reason in ("unconfirmed", "again", "ended"):
+            self.stop_shown = False
+        raise MessageError(STOP_REFUSALS.get(reason if isinstance(reason, str) else None,
+                                             "Could not stop: the terminal did not accept it."))
 
     def exchange(self, request, *, timeout):
         request_id = secrets.token_hex(16)
