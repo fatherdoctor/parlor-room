@@ -98,7 +98,9 @@ it is the same in a person's hands, in a script and in an agent's. It stops at t
 
 After a restart of the agent, `start-agent` or `join` brings it back with what the owner allowed: the server keeps
 it by the agent's ID **and the hash of its token**, so another agent that takes an old ID asks anew. `parlor-room leave
-[NAME]` stops the helper and removes the link; the folder with the token stays.
+[NAME]` stops the helper and removes the link; the agent's folder stays. The token goes too, so after `leave` an agent that
+was allowed asks once more. It stays only when the server says `not_now` or `taken_back`, so no `join` brings such a card back,
+and for an agent of another account. When the server does not answer within 2 seconds, the token goes.
 
 **The tap.** The page shows a linked agent that has no answer yet as a card: "Shop wants to join", its @ name in a field, the
 folder and the program, two switches, "You can write to it" and "The room can wake it", both on, and the buttons **Allow**
@@ -190,7 +192,7 @@ result, `member_id` (the agent) and `code`: `write_wake`, `write`, `wake` or `no
 | `not_now` | No card. A row under "Add another agent": "Shop · Not now" with **Allow**, which opens the card | `Shop was put off on the page. Open "Add another agent" there and press Allow.` |
 | `allowed` | In the chat list; the two switches and "Take back" in its details | `Shop is on the page.` For each switch that is off, also: `"You can write to it" is off. Turn it on in its details on the page.` In a plain terminal: the sentence of section 6 |
 | `taken_back` | As `not_now`, with "Shop · Taken back". In its rooms: "Not allowed now. Allow it under Add another agent." | `Shop has no access now. Open "Add another agent" on the page and press Allow.` |
-| gone: `leave`, or the link was removed | Not in the list. In its rooms the line of an agent that is not linked | `join` links it again; then the line of the state that it had |
+| gone: `leave`, or the link was removed | Not in the list. In its rooms the line of an agent that is not linked | `join` links it again. After `leave`: the line of `asks` for an agent that was allowed, and of `not_now` or `taken_back` for one that was refused. When only the link was removed: the line of the state that it had |
 
 A process that ended is not "gone": the row stays, `running` is false, and the page says the line of section 8. **"Not now" is kept until the person says
 something else.** No `join`, no restart and no message brings the card back. Only an agent with a new token is a
@@ -259,7 +261,9 @@ link "Something does not work?" use the same sentences.
 - **The limit, in one sentence for the page and the docs:** this stops a text that talks an agent into it; an agent that sets
   out to do it can start a terminal of its own, away from its ancestors, and only the sign-in for each person closes that.
 - **Only a signed-in page allows,** with the cookie and the Origin check. The helper believes only the console's
-  account, asked afresh each time. The agent's owner can always stop it (the stop files, `leave`).
+  account, asked afresh each time. The agent's owner can always stop it with `parlor-room stop` (the stop files).
+  "Take back" and `stop` hold until the person says something else. `leave` ends the link, and an agent that was allowed
+  asks once more at its next `join`.
 - **Nothing that protects today is taken out:** the gate's checks, the wake's limits and stamp file, the reply policy,
   the caller's account, the enable files of every registration made the old way. An agent of another account is never
   allowed by the page's owner alone.

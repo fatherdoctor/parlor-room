@@ -54,7 +54,9 @@ RULE = "Bash(parlor-room member:*)"
 SWITCHES = {"write": "You can write to it", "wake": "The room can wake it"}
 STOPPED = {"write": "messages", "wake": "wakes"}
 UNKNOWN = "unknown"  # beside ANSWERS: the server answers and does not know the link
+REFUSED = "refused"  # the file by which `leave` remembers a "Not now" or a "Take back"
 ASK_SECONDS = 5
+LEAVE_SECONDS = 2
 HELPER_SECONDS = 10
 END_SECONDS = 5
 WORD_SECONDS = 20
@@ -449,8 +451,8 @@ class Join:
         self.record = member_files.matched(self.found).get(self.agent.pid) or self.new_record()
 
     def new_record(self):
-        """A new folder. The number of a taken ID also counts when the agent that had it left: the server knows an agent
-        by its ID and its token, and both stay there."""
+        """A new folder. The number of a taken ID also counts when the agent that had it left: its folder stays, and
+        the server can still have its answer."""
         base = find.suggested_name(self.agent.folder, self.agent.program)
         name = unique_label(base, {record.name.casefold() for record in records()})
         stem = f"{self.agent.program}-{handle_from(base) or 'agent'}"
@@ -624,6 +626,8 @@ class Join:
             "wake_socket": self.sockets["wake"],
             "asks": {"program": agent.program, "folder": shown_folder(agent.folder), "wake": self.types and place.wake}},
             **where)
+        # From here on the server says what holds.
+        record.path(REFUSED).unlink(missing_ok=True)
 
 
 # The answer of the page.
@@ -755,11 +759,39 @@ def take_back_rule(record):
     record.path("rule.json").unlink(missing_ok=True)
 
 
+def asks_anew(record):
+    """Whether the token goes with the link, so that the next `join` asks again. Only a refusal of the page keeps it: with a
+    new token an agent could bring that card back again and again."""
+    if not os.path.lexists(record.path("helper.json")):
+        return False  # The last `leave` came to its end and decided.
+    told = record.read("helper.json")
+    if told and "page_decides" not in told:
+        return False  # The page of another account.
+    # The server knows a refusal only while the link is there. So it is noted before the link goes, a run that finds no link
+    # goes by the note, and the note stays until `join` wrote a new link.
+    note = record.path(REFUSED)
+    if record.link is None:
+        return not os.path.lexists(note)
+    try:
+        answer = ask(record, LEAVE_SECONDS)
+    except (ValueError, OSError):
+        answer = None
+    if answer is not None and answer["answer"] in ("not_now", "taken_back"):
+        make_once(note, "refused\n")
+        return False
+    note.unlink(missing_ok=True)
+    return True
+
+
 def run_leave(args):
     record = choose_record(args.name, "leave", own_only=True)
     with member_files.locked():
+        anew = asks_anew(record)
         end_helper(record.id)
         take_back_link(record)
+        if anew:
+            # After the link, which is known by it.
+            record.path("token").unlink(missing_ok=True)
         take_back_sockets(record)
         take_back_rule(record)
         take_back_tag(record)
