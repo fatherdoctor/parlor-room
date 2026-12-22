@@ -227,7 +227,7 @@ test("the row of the room counts messages, and a dot says that there are notes",
         await page.waitForTimeout(50);
       }
     };
-    await row.locator("small", { hasText: "3 agents" }).waitFor();
+    await row.locator(".session-list-status", { hasText: "3 agents" }).waitFor();
     assert.equal(await row.locator(".unread, .new-notes").count(), 0, "the first look starts the count");
     last = { last_seq: 4, last_note: 9, new: 0 };
     await refresh();

@@ -13,6 +13,7 @@ const env = {
   source: { close: () => { closed += 1; } },
   selectSession: id => { selected.push(id); env.active = env.sessions.find(session => session.id === id); },
   showNoSessions: () => { status = "first setup"; },
+  showChoice: () => { status = "choice"; },
 };
 vm.createContext(env);
 vm.runInContext("var sessions = globalThis.sessions, states = globalThis.states, active = globalThis.active, "
@@ -46,4 +47,21 @@ assert.deepEqual(selected, ["claude-2"]);
 env.mergeSessionList([]);
 assert.equal(status, "first setup", "an empty list shows the first-setup view");
 assert.equal(env.states.size, 0);
+
+// What a new list does to the page, one after the other: the chat that opens by itself, or what the page shows.
+const rowsOf = ids => ids.map(id => ({ id, label: id }));
+for (const [ids, opened, shown, why] of [
+  [["a"], ["a"], null, "the first chat of an empty list opens"],
+  [["a", "b", "c"], [], null, "a later one does not"],
+  [["b", "c"], [], "choice", "the open one goes, and two are left"],
+  [["b", "c", "d"], [], null, "who is choosing keeps the page"],
+  [["d"], ["d"], null, "one is left"],
+  [[], [], "first setup", "none is left"],
+  [["e", "f"], [], "choice", "two come at once"],
+]) {
+  selected.length = 0;
+  status = null;
+  env.mergeSessionList(rowsOf(ids));
+  assert.deepEqual([selected, status], [opened, shown], why);
+}
 console.log("session list merge: ok");

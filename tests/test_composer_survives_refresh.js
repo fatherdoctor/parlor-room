@@ -44,7 +44,7 @@ async function openPage(browser, width = 390) {
     }
     return serveApp(route, file);
   });
-  await page.goto(origin);
+  await page.goto(`${origin}/#s=${session.id}`); // Of two chats none opens by itself.
   await page.waitForFunction(() => window.testStream);
   return { page, sends, input: page.locator("#message") };
 }

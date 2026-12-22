@@ -48,6 +48,9 @@ export function providerWords(member) {
   return member.sleepLine ? `${words} · ${member.sleepLine}` : words;
 }
 
+// The list says only the agents. People are named when there are more than one (the server does not count them yet).
+export const agentsWords = count => `${count} ${count === 1 ? "agent" : "agents"}`;
+
 // The person who runs the room is not in the roster.
 export function peopleWords(count) {
   return `1 person · ${count} ${count === 1 ? "agent" : "agents"}`;

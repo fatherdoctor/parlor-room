@@ -5,7 +5,7 @@
 import { displayedRecovery, showDraftRecovery, syncComposer } from "../composer/ui-composer.js";
 import { request } from "../core/api.js";
 import {
-  activityStatus, answerUpcalls, approvals, drawer, element, events, lists, message, setNotice, textElement,
+  activityStatus, answerUpcalls, approvals, drawer, element, events, lists, message, rail, sessionsButton, setNotice, textElement,
 } from "../core/legacy-dom.js";
 import { createSlice } from "../core/store.js";
 import { closeStream, connectSession, source } from "../core/stream.js";
@@ -44,6 +44,16 @@ function publishSessions() {
   slices.chats.update(chats => states.size === Object.keys(chats).length
     && [...states].every(([id, state]) => chats[id] === state) ? chats : Object.fromEntries(states));
   slices.activeId.update(() => active?.id ?? null);
+  markChoice(!active && sessions.length > 1);
+}
+
+// `data-fresh` says that the person has to choose a chat: the list is then the page on a phone (sessions.css).
+function markChoice(choosing) {
+  const workspace = document.querySelector(".workspace");
+  if (workspace.hasAttribute("data-fresh") === choosing) return;
+  workspace.toggleAttribute("data-fresh", choosing);
+  // On a phone the list goes with the choice, and the row that was pressed would take the focus with it.
+  if (!choosing && rail.contains(document.activeElement) && rail.offsetWidth === 0) sessionsButton.focus();
 }
 
 answerUpcalls({ accessRequired, chatNamed, refreshSessionSummaries, renderSessions });
@@ -97,10 +107,11 @@ export function selectSession(id) {
     previous.draft = message.value;
   }
   source?.close();
+  const choosing = !active && sessions.length > 1;
   active = sessions.find(session => session.id === id);
   if (typeof publishSessions === "function") publishSessions();
   if (!active) return;
-  rememberSession(id);
+  rememberSession(id, choosing);
   const state = states.get(id);
   message.value = state.draft;
   approvals.replaceChildren();
@@ -109,27 +120,59 @@ export function selectSession(id) {
   connectSession();
 }
 
+// No chat is open and there are several: the person chooses one. The draft of the chat that was open stays with it.
+function showChoice() {
+  stopPlayback();
+  if (active) states.get(active.id).draft = message.value;
+  closeStream();
+  active = null;
+  publishSessions();
+  drawer.close();
+  // On a wide page the person can have put the list away. Without it there is nothing to choose from.
+  if (rail.hidden) {
+    rail.hidden = false;
+    sessionsButton.setAttribute("aria-expanded", String(!window.matchMedia("(max-width: 44rem)").matches));
+  }
+  message.value = "";
+  showDraftRecovery();
+  approvals.hidden = true;
+  approvals.replaceChildren();
+  setNotice("");
+  activityStatus.hidden = true;
+  renderContextChips(element("composer-context"), null, null);
+  element("session-title").textContent = "Parlor Room";
+  events.replaceChildren(textElement("p", "Choose a chat", "empty"));
+  setSessionStatus("plain", "No chat is open");
+  renderSessions();
+  syncComposer();
+}
+
 // The selected session lives in the address as #s=<id>, so a reload, a bookmark and the back button keep it.
 function hashSessionId() {
   return new URLSearchParams(location.hash.slice(1)).get("s");
 }
 
-// An address with no known session (the first visit, or a stale id) is replaced, so back never lands on it twice.
-function rememberSession(id) {
-  if (hashSessionId() === id) return;
-  const known = sessions.some(session => session.id === hashSessionId());
+// An address with no known session (the first visit, or a stale id) is replaced, so back never lands on it twice. Only the
+// plain address where the person was `choosing` stays behind the chat, because Back goes to the choice again.
+function rememberSession(id, choosing = false) {
+  const stored = hashSessionId();
+  if (stored === id) return;
+  const known = sessions.some(session => session.id === stored) || (choosing && stored === null);
   window.history[known ? "pushState" : "replaceState"](null, "", `#s=${encodeURIComponent(id)}`);
 }
 
-// Back or forward to an address with no known session shows the first session, as a fresh visit does.
+// Back or forward to an address with no known session does what a fresh visit does.
 function onHistoryChange() {
-  selectSession(startSessionId());
+  const id = startSessionId();
+  if (id !== null) selectSession(id);
+  else if (sessions.length) showChoice();
 }
 
-// The remembered session when the list still has it; otherwise the first one.
+// The remembered session when the list still has it, or the only one there is. Null: the person chooses.
 function startSessionId() {
   const stored = hashSessionId();
-  return sessions.some(session => session.id === stored) ? stored : sessions[0].id;
+  if (sessions.some(session => session.id === stored)) return stored;
+  return sessions.length === 1 ? sessions[0].id : null;
 }
 
 function newSessionState(id) {
@@ -168,7 +211,8 @@ function chatNamed(id, { look, face }, { given, agent }) {
 }
 
 // An owner can link or remove an agent while the page is open: the list follows the server, keeping the state
-// (draft, events) of every session that stays.
+// (draft, events) of every session that stays. The only chat opens by itself, so the first one of an empty list does. When
+// the open one goes and several stay, the person chooses.
 function mergeSessionList(rows) {
   const known = new Map(sessions.map(session => [session.id, session]));
   sessions = validSessions(rows).map(row => {
@@ -178,14 +222,17 @@ function mergeSessionList(rows) {
     return row;
   });
   const listed = new Set(sessions.map(session => session.id));
+  const lost = !known.size || (active && !listed.has(active.id));
   if (active && !listed.has(active.id)) {
     closeStream();
     active = null;
   }
   for (const id of [...states.keys()]) if (!listed.has(id)) states.delete(id);
   if (typeof publishSessions === "function") publishSessions();
-  if (!active && sessions.length) selectSession(sessions[0].id);
-  else if (!sessions.length) showNoSessions();
+  if (!sessions.length) showNoSessions();
+  else if (!active && sessions.length === 1) selectSession(sessions[0].id);
+  // Whoever is choosing already keeps the page as it is.
+  else if (!active && lost) showChoice();
 }
 
 export async function refreshSessionSummaries() {
@@ -238,7 +285,7 @@ export function loadSessions(response) {
   for (const session of sessions) states.set(session.id, newSessionState(session.id));
   if (typeof publishSessions === "function") publishSessions();
   if (sessions.length) {
-    selectSession(startSessionId());
+    onHistoryChange();
     void refreshSessionSummaries();
   } else showNoSessions();
   window.removeEventListener("popstate", onHistoryChange);

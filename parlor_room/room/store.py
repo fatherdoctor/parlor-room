@@ -412,6 +412,12 @@ class Notes:
                                      (after_seq,)).fetchone()[0]
         return last
 
+    @staticmethod
+    def last_at(tx):
+        """The time of the newest line of the kind `message`, or None: a note or a notice does not move it."""
+        row = tx.execute("SELECT created_at FROM messages WHERE kind = 'message' ORDER BY seq DESC LIMIT 1").fetchone()
+        return None if row is None else row["created_at"]
+
     # What the notes cost, for `parlor-room notes`: numbers by the hour, no text and no name.
 
     @staticmethod

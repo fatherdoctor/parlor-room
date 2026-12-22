@@ -104,6 +104,7 @@
 [data-look="clubhouse"] .session-button { border-inline-start-width: 4px; border-radius: 12px; }
 [data-look="clubhouse"] .session-button[aria-current="true"] { border-inline-start-color: var(--signal); }
 [data-look="clubhouse"] .session-button strong { font-weight: 700; }
+[data-look="clubhouse"] .list-heading { padding-inline-start: calc(.65rem + 4px); }
 [data-look="clubhouse"] .composer { border-color: var(--edge); border-radius: 14px; background: var(--panel); }
 [data-look="clubhouse"] .composer:focus-within { border-color: var(--main); }
 [data-look="clubhouse"] .composer .icon-button { color: var(--muted); font-size: 1.25rem; font-weight: 700; }
@@ -215,6 +216,74 @@
     calc(var(--unit) * 4) calc(var(--unit) * 3), calc(var(--unit) * 6) calc(var(--unit) * 6),
     calc(var(--unit) * 4) calc(var(--unit) * 3), calc(var(--unit) * 6) calc(var(--unit) * 6),
     calc(var(--unit) * 5) calc(var(--unit) * 11), calc(var(--unit) * 5) calc(var(--unit) * 11);
+}
+
+/* The pictures of the rooms in the list, from blocks on the same grid. Each line is one block: its color, its place and its
+   size in units. The first block is on top. */
+[data-look="clubhouse"] .face:is([data-face="house"], [data-face="table"], [data-face="lamp"], [data-face="plant"]) {
+  --ink: #211b34;
+  --cream: #ffe3cc;
+  --unit: calc(var(--face) / 20);
+}
+[data-look="clubhouse"] .face[data-face="house"] {
+  --roof: #8d5fd3;
+  background:
+    linear-gradient(#91e7ff 0 0) calc(var(--unit) * 6) calc(var(--unit) * 12) / calc(var(--unit) * 3) calc(var(--unit) * 3) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 11) calc(var(--unit) * 12) / calc(var(--unit) * 3) calc(var(--unit) * 6) no-repeat,
+    linear-gradient(var(--roof) 0 0) calc(var(--unit) * 9) calc(var(--unit) * 4) / calc(var(--unit) * 2) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--roof) 0 0) calc(var(--unit) * 7) calc(var(--unit) * 6) / calc(var(--unit) * 6) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--roof) 0 0) calc(var(--unit) * 5) calc(var(--unit) * 8) / calc(var(--unit) * 10) calc(var(--unit) * 1) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 9) calc(var(--unit) * 2) / calc(var(--unit) * 2) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 7) calc(var(--unit) * 4) / calc(var(--unit) * 6) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 5) calc(var(--unit) * 6) / calc(var(--unit) * 10) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 3) calc(var(--unit) * 8) / calc(var(--unit) * 14) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--cream) 0 0) calc(var(--unit) * 5) calc(var(--unit) * 10) / calc(var(--unit) * 10) calc(var(--unit) * 8) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 4) calc(var(--unit) * 10) / calc(var(--unit) * 12) calc(var(--unit) * 9) no-repeat,
+    var(--ground, #c3cbdc);
+}
+[data-look="clubhouse"] .face[data-face="table"] {
+  --wood: #b5653a;
+  background:
+    linear-gradient(var(--cream) 0 0) calc(var(--unit) * 8) calc(var(--unit) * 4) / calc(var(--unit) * 3) calc(var(--unit) * 4) no-repeat,
+    linear-gradient(var(--ground, #c3cbdc) 0 0) calc(var(--unit) * 12) calc(var(--unit) * 5) / calc(var(--unit) * 1) calc(var(--unit) * 1) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 7) calc(var(--unit) * 3) / calc(var(--unit) * 5) calc(var(--unit) * 6) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 12) calc(var(--unit) * 4) / calc(var(--unit) * 2) calc(var(--unit) * 3) no-repeat,
+    linear-gradient(var(--wood) 0 0) calc(var(--unit) * 3) calc(var(--unit) * 10) / calc(var(--unit) * 14) calc(var(--unit) * 1) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 2) calc(var(--unit) * 9) / calc(var(--unit) * 16) calc(var(--unit) * 3) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 4) calc(var(--unit) * 12) / calc(var(--unit) * 2) calc(var(--unit) * 7) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 14) calc(var(--unit) * 12) / calc(var(--unit) * 2) calc(var(--unit) * 7) no-repeat,
+    var(--ground, #c3cbdc);
+}
+[data-look="clubhouse"] .face[data-face="lamp"] {
+  --light: #fff6b0;
+  background:
+    linear-gradient(var(--light) 0 0) calc(var(--unit) * 8) calc(var(--unit) * 3) / calc(var(--unit) * 4) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--light) 0 0) calc(var(--unit) * 6) calc(var(--unit) * 5) / calc(var(--unit) * 8) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--light) 0 0) calc(var(--unit) * 5) calc(var(--unit) * 7) / calc(var(--unit) * 10) calc(var(--unit) * 1) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 7) calc(var(--unit) * 2) / calc(var(--unit) * 6) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 5) calc(var(--unit) * 4) / calc(var(--unit) * 10) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 4) calc(var(--unit) * 6) / calc(var(--unit) * 12) calc(var(--unit) * 3) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 13) calc(var(--unit) * 9) / calc(var(--unit) * 1) calc(var(--unit) * 3) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 9) calc(var(--unit) * 9) / calc(var(--unit) * 2) calc(var(--unit) * 8) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 5) calc(var(--unit) * 17) / calc(var(--unit) * 10) calc(var(--unit) * 2) no-repeat,
+    var(--ground, #c3cbdc);
+}
+[data-look="clubhouse"] .face[data-face="plant"] {
+  --leaf: #2f8a4c;
+  --pot: #c8553d;
+  background:
+    linear-gradient(var(--leaf) 0 0) calc(var(--unit) * 9) calc(var(--unit) * 2) / calc(var(--unit) * 2) calc(var(--unit) * 4) no-repeat,
+    linear-gradient(var(--leaf) 0 0) calc(var(--unit) * 4) calc(var(--unit) * 5) / calc(var(--unit) * 3) calc(var(--unit) * 3) no-repeat,
+    linear-gradient(var(--leaf) 0 0) calc(var(--unit) * 13) calc(var(--unit) * 5) / calc(var(--unit) * 3) calc(var(--unit) * 3) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 8) calc(var(--unit) * 1) / calc(var(--unit) * 4) calc(var(--unit) * 6) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 3) calc(var(--unit) * 4) / calc(var(--unit) * 5) calc(var(--unit) * 5) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 12) calc(var(--unit) * 4) / calc(var(--unit) * 5) calc(var(--unit) * 5) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 7) calc(var(--unit) * 8) / calc(var(--unit) * 6) calc(var(--unit) * 1) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 9) calc(var(--unit) * 7) / calc(var(--unit) * 2) calc(var(--unit) * 5) no-repeat,
+    linear-gradient(var(--pot) 0 0) calc(var(--unit) * 7) calc(var(--unit) * 14) / calc(var(--unit) * 6) calc(var(--unit) * 4) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 5) calc(var(--unit) * 12) / calc(var(--unit) * 10) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 6) calc(var(--unit) * 14) / calc(var(--unit) * 8) calc(var(--unit) * 5) no-repeat,
+    var(--ground, #c3cbdc);
 }
 
 /* The frame of a room */

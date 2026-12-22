@@ -24,7 +24,8 @@ const replaced = {
     export function MentionPicker() { return html\`<ul class="picker"><li>Test picker</li></ul>\`; }`,
 };
 
-async function withPage(sessions, run, { hash = "", viewport = { width: 1280, height: 720 } } = {}) {
+// `fresh` is true for a page that opens no chat. `summaries` is what the server says of a room beside the usual, by its ID.
+async function withPage(sessions, run, { hash = "", viewport = { width: 1280, height: 720 }, fresh = false, summaries = {} } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await browser.newPage({ viewport });
@@ -49,8 +50,9 @@ async function withPage(sessions, run, { hash = "", viewport = { width: 1280, he
         return route.fulfill({ json: { site: { name: "Example site" }, sessions: server.sessions } });
       }
       if (url.pathname === "/api/room/summary") {
+        const room = url.searchParams.get("room");
         return route.fulfill({ json: { room_generation: fixture.room_generation, last_seq: 0,
-          member_count: url.searchParams.get("room") === direct.id ? 1 : 2, paused: false, muted: false } });
+          member_count: room === direct.id ? 1 : 2, paused: false, muted: false, ...summaries[room] } });
       }
       if (Object.hasOwn(replaced, url.pathname)) {
         return route.fulfill({ contentType: "text/javascript", body: replaced[url.pathname] });
@@ -58,7 +60,8 @@ async function withPage(sessions, run, { hash = "", viewport = { width: 1280, he
       return serveApp(route, url.pathname);
     });
     await page.goto(`${origin}/${hash}`);
-    await page.waitForFunction(() => window.testStream);
+    if (fresh) await page.locator("#session-list [data-session]").first().waitFor();
+    else await page.waitForFunction(() => window.testStream);
     const emit = data => page.evaluate(value => window.testStream.dispatchEvent(
       new MessageEvent("snapshot", { data: JSON.stringify(value) })), data);
     // The page skips a refresh while another one runs, so this asks until the new list was read.
@@ -95,22 +98,22 @@ const kindText = page => page.locator(".room-kind").innerText();
 
 test("the rooms have a heading, and a direct room stands above it with the chats, whatever the order of the server", async () => {
   await withPage([desk, chat, direct], async ({ page, emit, refresh }) => {
-    const all = ["demo", "planner-chat", "h2 Rooms", "desk"];
+    const all = ["h2 Agents", "demo", "planner-chat", "h2 Rooms", "desk"];
     await waitForList(page, all);
     await waitForList(page, all, "#mobile-session-list");
 
     await refresh([direct, desk, chat, { ...chat, id: "late", label: "Late chat" }]);
-    await waitForList(page, ["planner-chat", "demo", "late", "h2 Rooms", "desk"]);
+    await waitForList(page, ["h2 Agents", "planner-chat", "demo", "late", "h2 Rooms", "desk"]);
     await refresh([desk, direct]);
-    await waitForList(page, ["planner-chat", "h2 Rooms", "desk"]);
+    await waitForList(page, ["h2 Agents", "planner-chat", "h2 Rooms", "desk"]);
     await refresh([desk]);
     await waitForList(page, ["h2 Rooms", "desk"]);
     // This server has no route for rooms, so without a room there is no heading and no button.
     await refresh([chat]);
-    await waitForList(page, ["demo"]);
+    await waitForList(page, ["h2 Agents", "demo"]);
 
     await refresh([chat, desk]);
-    await waitForList(page, ["demo", "h2 Rooms", "desk"]);
+    await waitForList(page, ["h2 Agents", "demo", "h2 Rooms", "desk"]);
     await rowOf(page, "desk").click();
     await page.waitForFunction(() => window.testStream.url === "/api/room/events?room=desk");
     await emit(fixture);
@@ -120,7 +123,7 @@ test("the rooms have a heading, and a direct room stands above it with the chats
 
 test("a new draw of the list moves no row and keeps the focus", async () => {
   await withPage([desk, chat, direct], async ({ page, emit }) => {
-    await waitForList(page, ["demo", "planner-chat", "h2 Rooms", "desk"]);
+    await waitForList(page, ["h2 Agents", "demo", "planner-chat", "h2 Rooms", "desk"]);
     await emit(fixture);
     await rowOf(page, "desk").focus();
     await page.evaluate(() => {
@@ -138,13 +141,195 @@ test("a new draw of the list moves no row and keeps the focus", async () => {
 test("the kind is a word in the text of the row, and an unknown kind is not called local", async () => {
   const odd = { ...desk, id: "odd", label: "Odd", room_kind: "constructor" };
   await withPage([chat, desk, direct, odd], async ({ page }) => {
-    await rowOf(page, "desk").getByText("Local · 1 person · 2 agents", { exact: true }).waitFor();
-    assert.doesNotMatch(await rowOf(page, "planner-chat").textContent(), /Local|person/, "a direct room is a chat with one agent");
-    await page.getByRole("button", { name: /^Desk Local · 1 person · 2 agents/ }).first().waitFor();
-    await rowOf(page, "odd").getByText("1 person · 2 agents", { exact: true }).waitFor();
+    await rowOf(page, "desk").getByText("Connected · 2 agents", { exact: true }).waitFor();
+    assert.doesNotMatch(await rowOf(page, "desk").textContent(), /Local|person/, "the usual kind is not said");
+    assert.doesNotMatch(await rowOf(page, "planner-chat").textContent(), /Local|person|agents/, "a direct room is a chat with one agent");
+    await page.getByRole("button", { name: /^Desk Connected · 2 agents/ }).first().waitFor();
+    await rowOf(page, "odd").getByText("Connected · 2 agents", { exact: true }).waitFor();
     assert.doesNotMatch(await rowOf(page, "odd").textContent(), /Local|Shared/);
   }, { hash: "#s=demo" });
 });
+
+const VIEWS = [{ width: 412, height: 892 }, { width: 1440, height: 900 }];
+const talkedAt = 1797724890;
+const longName = "A room for the plan of the garden and of the house beside it."; // 61 with the dot
+const writable = { ...chat, send: true, summary: { status: "Connected", lastActivity: talkedAt } };
+const second = { ...writable, id: "late", label: longName.slice(0, 60) };
+
+for (const viewport of VIEWS) {
+  test(`at ${viewport.width} px every row has one height and one left edge, in the usual and in the largest text`, async () => {
+    const orchard = { ...desk, id: "orchard", label: longName.slice(0, 60), room_kind: "shared" };
+    const summaries = { desk: { last_at: talkedAt, last_seq: 2 }, orchard: { last_at: talkedAt } };
+    await withPage([writable, second, direct, desk, orchard], async ({ page, refresh }) => {
+      await rowOf(page, "orchard").getByText("Connected · Shared · 2 agents", { exact: true }).waitFor();
+      await rowOf(page, "desk").getByText("Connected · 2 agents", { exact: true }).waitFor();
+      await rowOf(page, "desk").locator('[data-face="house"]').waitFor();
+      // The room with a count and the ones without have one height too, and a chat that comes is not opened.
+      summaries.desk = { last_at: talkedAt, last_seq: 5 };
+      await refresh([writable, second, { ...writable, id: "third", label: "Third chat" }, direct, desk, orchard]);
+      await rowOf(page, "desk").getByText("3 new").waitFor();
+      await rowOf(page, "third").waitFor();
+      assert.equal(await page.locator('#session-list [aria-current="true"]').count(), 0);
+
+      for (const size of ["standard", "extra-large"]) {
+        await page.evaluate(value => { document.documentElement.dataset.textSize = value; }, size);
+        const { rows, headings, wide } = await page.locator("#session-list").evaluate(list => {
+          const box = node => node.getBoundingClientRect();
+          return {
+            wide: document.documentElement.scrollWidth,
+            headings: [...list.querySelectorAll("h2")].map(node => {
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              return box(range).left;
+            }),
+            rows: [...list.querySelectorAll("[data-session]")].map(row => {
+              const [name, time, face] = ["strong", "time", ".face"].map(part => row.querySelector(part));
+              return { id: row.dataset.session, height: box(row).height, left: box(row).left, right: box(row).right, face: box(face).left,
+                name: [box(name).left, box(name).right], time: [box(time).left, box(time).right], hidden: time.hidden,
+                cut: name.scrollWidth > name.clientWidth && getComputedStyle(name).textOverflow === "ellipsis",
+                title: name.closest("[title]").title, picture: face.dataset.face };
+            }),
+          };
+        });
+        const words = `${size}: ${JSON.stringify(rows)}`;
+        assert.equal(rows.length, 6);
+        assert.ok(wide <= viewport.width, words);
+        for (const row of rows) {
+          for (const part of ["height", "left", "face"]) assert.ok(Math.abs(row[part] - rows[0][part]) <= .5, `${part}, ${words}`);
+          assert.ok(Math.abs(row.name[0] - rows[0].name[0]) <= .5, words);
+          if (row.id === direct.id) continue; // Nobody wrote in it, so it has no time.
+          assert.equal(row.hidden, false, words);
+          assert.ok(row.name[1] <= row.time[0] && row.time[1] <= row.right, words);
+        }
+        for (const left of headings) assert.ok(Math.abs(left - rows[0].face) <= 1, `a heading at ${left}, ${words}`);
+        for (const row of rows.filter(({ id }) => ["late", "orchard"].includes(id))) {
+          assert.deepEqual([row.cut, row.title], [true, longName.slice(0, 60)], words);
+        }
+        const [one, two] = ["desk", "orchard"].map(id => rows.find(row => row.id === id).picture);
+        assert.deepEqual([one, two], ["house", "table"]);
+      }
+    }, { viewport, fresh: true, summaries });
+  });
+
+  test(`at ${viewport.width} px the time of a room does not jump when it is opened and left`, async () => {
+    const later = { ...fixture.messages[2], seq: 416, id: "aa000000000000000000000000000416", kind: "note", timestamp: talkedAt + 600 };
+    await withPage([writable, desk], async ({ page, emit }) => {
+      const list = viewport.width < 700 ? "#mobile-session-list" : "#session-list";
+      const press = async id => {
+        if (viewport.width < 700) await page.locator("#open-sessions").click();
+        await page.locator(`${list} [data-session="${id}"]`).click();
+      };
+      const timeIs = seconds => page.waitForFunction(iso =>
+        document.querySelector('#session-list [data-session="desk"] time').getAttribute("datetime") === iso,
+      new Date(seconds * 1000).toISOString(), { timeout: 5000 });
+      await timeIs(talkedAt);
+      await page.evaluate(() => {
+        window.times = new Set();
+        const read = () => window.times.add(document.querySelector('#session-list [data-session="desk"] time').getAttribute("datetime"));
+        read();
+        new MutationObserver(read).observe(document.querySelector("#session-list"), { subtree: true, childList: true, attributes: true });
+      });
+      await press("desk");
+      await page.waitForFunction(() => window.testStream.url.startsWith("/api/room/events"));
+      await emit({ ...fixture, messages: [...fixture.messages, later] });
+      await page.locator('.feed [data-seq="416"]').waitFor({ state: "attached" });
+      await press("demo");
+      await page.waitForFunction(() => window.testStream.url.startsWith("/api/events"));
+      await page.waitForTimeout(100);
+      assert.equal(await page.evaluate(() => window.times.size), 1, "before, during and after the visit");
+
+      // A message that comes during a visit counts, also after it, when the last summary is older.
+      await press("desk");
+      await page.waitForFunction(() => window.testStream.url.startsWith("/api/room/events"));
+      await emit({ ...fixture, messages: [...fixture.messages, later, { ...fixture.messages[0], seq: 417,
+        id: "aa000000000000000000000000000417", timestamp: talkedAt + 900 }] });
+      await timeIs(talkedAt + 900);
+      await press("demo");
+      await page.waitForFunction(() => window.testStream.url.startsWith("/api/events"));
+      await timeIs(talkedAt + 900);
+    }, { viewport, hash: "#s=demo", summaries: { desk: { last_at: talkedAt, last_seq: 414 } } });
+  });
+}
+
+// --- A fresh page ---
+
+for (const viewport of VIEWS) {
+  const phone = viewport.width < 700;
+
+  for (const hash of ["", "#s=gone"]) {
+    test(`at ${viewport.width} px a page at "${hash}" with two chats opens none, and the list, the menu and the keys work`, async () => {
+      await withPage([writable, second], async ({ page }) => {
+        const focused = () => page.evaluate(() => document.activeElement === document.body ? null
+          : document.activeElement.dataset.session ?? document.activeElement.id);
+        await page.waitForTimeout(200);
+        assert.equal(await page.evaluate(() => window.testStream), undefined, "no stream");
+        assert.equal(await page.locator('#session-list [aria-current="true"]').count(), 0);
+        assert.equal(await focused(), null);
+        assert.equal(await page.locator("#composer").isVisible(), false);
+        const rail = await page.locator("#session-rail").boundingBox();
+        assert.equal(await page.locator("#events").getByText("Choose a chat").isVisible(), !phone);
+        if (phone) assert.deepEqual([rail.x, rail.width], [0, viewport.width], "the list is the page");
+        await page.keyboard.press("Tab");
+        assert.equal(await focused(), "demo", "the first Tab is in the list");
+
+        await page.locator("#open-menu").click();
+        await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+        await page.locator("#settings-dialog[open]").waitFor();
+        await page.keyboard.press("Escape");
+        await page.locator("#settings-dialog[open]").waitFor({ state: "detached" });
+
+        await rowOf(page, "demo").focus();
+        await page.keyboard.press("Enter");
+        await page.waitForFunction(() => window.testStream?.url === "/api/events?session=demo");
+        assert.equal(new URL(page.url()).hash, "#s=demo");
+        assert.equal(await page.locator("#message").isVisible(), true);
+        assert.equal(await focused(), phone ? "open-sessions" : "demo", "the focus is not lost");
+      }, { viewport, hash, fresh: true });
+    });
+  }
+
+  test(`at ${viewport.width} px a reload keeps the chat, Back shows the choice again, and the draft stays`, async () => {
+    await withPage([writable, second], async ({ page }) => {
+      const opened = () => page.waitForFunction(() => window.testStream?.url === "/api/events?session=late");
+      await rowOf(page, "late").click();
+      await opened();
+      await page.locator("#message").fill("Half a thought");
+      await page.goBack();
+      const choice = phone ? page.locator("#session-rail") : page.locator("#events").getByText("Choose a chat");
+      await choice.waitFor();
+      assert.equal(new URL(page.url()).hash, "");
+      assert.equal(await page.locator('#session-list [aria-current="true"]').count(), 0);
+      assert.equal(await page.locator("#message").isVisible(), false);
+      await page.goForward();
+      await page.locator("#message").waitFor();
+      assert.equal(await page.locator("#message").inputValue(), "Half a thought");
+      await page.reload();
+      await opened();
+      assert.equal(await rowOf(page, "late").getAttribute("aria-current"), "true");
+    }, { viewport, fresh: true });
+  });
+
+  test(`at ${viewport.width} px one chat opens by itself, and an open one that goes leaves the choice or the last one`, async () => {
+    for (const hash of ["", "#s=gone"]) {
+      await withPage([writable], async ({ page, refresh }) => {
+        const url = () => page.evaluate(() => window.testStream.url);
+        assert.equal(await url(), "/api/events?session=demo");
+        assert.equal(new URL(page.url()).hash, "#s=demo");
+        await refresh([writable, second, desk]);
+        await rowOf(page, "desk").waitFor({ state: "attached" });
+        assert.equal(await url(), "/api/events?session=demo");
+        await refresh([second, desk]);
+        await page.locator(".workspace[data-fresh]").waitFor();
+        assert.equal(await rowOf(page, "late").isVisible(), true);
+        assert.equal(await page.locator('#session-list [aria-current="true"]').count(), 0);
+        assert.equal(await url(), "/api/events?session=demo", "no other chat is opened");
+        await refresh([second]);
+        await page.waitForFunction(() => window.testStream.url === "/api/events?session=late");
+        assert.equal(new URL(page.url()).hash, "#s=late");
+      }, { viewport, hash });
+    }
+  });
+}
 
 // --- The head of the view ---
 
@@ -177,7 +362,7 @@ test("the head follows the room key of the snapshot", async () => {
     await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 1280, height: 720 });
     assert.equal(await page.locator(".room-title h1").textContent(), "Annex");
-    assert.match(await rowOf(page, "desk").textContent(), /Shared · 1 person · 2 agents/);
+    assert.match(await rowOf(page, "desk").textContent(), /Connected · Shared · 2 agents/);
 
     await emit({ ...fixture, room: { ...fixture.room, kind: "other" } });
     await page.locator(".room-kind").waitFor({ state: "detached" });

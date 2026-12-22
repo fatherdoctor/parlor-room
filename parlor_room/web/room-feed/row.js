@@ -2,11 +2,12 @@
 // time the list is refreshed. The unread count belongs to this device: the last `seq` it showed against the newest one.
 import { request } from "../core/api.js";
 import { getState, useStore } from "../core/store.js";
+import { rowClock, rowDate } from "../messages/transcript-view.js";
 import { RoomsHeading, canMakeRooms } from "../rooms/new-room.js";
 import { html, render, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 import { isDirect, roomLabel } from "./direct.js";
 import { markSeen, roomUi, seenHere, seenSeq, setRoomUi } from "./feed.js";
-import { Face, peopleWords, roster } from "./members.js";
+import { Face, agentsWords, roster } from "./members.js";
 
 // --- The kind of a room ---
 
@@ -27,10 +28,10 @@ export const needsMention = (entry, snapshot) => !isDirect(entry, snapshot) && s
 
 const isGroup = entry => entry.kind === "room" && !isDirect(entry);
 
-// The list owns its rows and has no place for a heading, so it is put beside them here. The chats above need none: the
-// page calls the whole list "Chats". Preact leaves elements alone that it did not make. The heading holds the button "New
+// The list draws its rows and the heading "Agents" above them (sessions/chat-list.js). The heading of the rooms is put beside
+// them here. Preact leaves elements alone that it did not make. The heading holds the button "New
 // room", so where the server can make rooms it also stands below a list without one. What has the focus never moves, or it
-// would lose it: the heading goes to its place, but with the focus in it the rows go around it.
+// would lose it: the heading goes to its place, but with the focus in it the others go around it.
 export function placeHeading(list) {
   const groups = new Set((getState().sessions ?? []).filter(isGroup).map(({ id }) => id));
   const rows = [...list.children].filter(node => node.dataset.session !== undefined);
@@ -45,7 +46,7 @@ export function placeHeading(list) {
   if (heading?.contains(document.activeElement)) {
     const place = [...list.children];
     const isAbove = node => place.indexOf(node) < place.indexOf(heading);
-    heading.before(...rows.filter(node => !rooms.includes(node) && !isAbove(node)));
+    heading.before(...place.filter(node => node !== heading && !rooms.includes(node) && !isAbove(node)));
     heading.after(...rooms.filter(isAbove));
     return;
   }
@@ -126,7 +127,19 @@ function rowStatus(current, room, summary) {
   return CONNECTIONS.connected;
 }
 
-function Row({ entry, current, agent }) {
+// The time of the newest message in seconds, or null. The feed of a room that was open can be newer than the last summary,
+// and the other way round, so the later one counts: the time does not jump when the room is opened or left. Two generations
+// are two rooms, and then only the one in view counts.
+function talkedAt(feed, summary, current) {
+  const inFeed = feed?.messages.filter(item => item.kind === "message").at(-1)?.timestamp;
+  const read = summary?.last_at;
+  const other = feed && summary?.room_generation && summary.room_generation !== feed.generation;
+  const times = (other ? [current ? inFeed : read] : [inFeed, read]).filter(time => Number.isSafeInteger(time) && time > 0);
+  return times.length ? Math.max(...times) : null;
+}
+
+// `picture` is { face, color } of a group room, and `agent` the member of a direct one.
+function Row({ entry, current, agent, picture }) {
   const room = useStore(state => state.rooms?.[entry.id]);
   const feed = useStore(state => roomUi(state).feeds[entry.id]);
   const summary = useStore(state => roomUi(state).summaries[entry.id]);
@@ -137,7 +150,12 @@ function Row({ entry, current, agent }) {
   const seen = seenSeq(entry.id, fromFeed ? feed.generation : summary?.room_generation);
   const { unread, notes } = newsOf({ feed, summary, seen, fromFeed });
   const known = roomKind(room?.room?.kind ?? entry.room_kind);
-  const members = Number.isSafeInteger(count) ? peopleWords(count) : null;
+  // A direct room is a chat with one agent, and its state says enough. A local room says nothing of its kind, as in its head.
+  const line = isDirect(entry, room) ? words
+    : [words, known?.short && known.word, Number.isSafeInteger(count) && agentsWords(count)].filter(Boolean).join(" · ");
+  const label = roomLabel(entry, room);
+  const stamp = talkedAt(feed, summary, current);
+  const date = stamp === null ? null : new Date(stamp * 1000);
 
   const root = useRef(null);
   // After each draw, because the list draws every row again when an entry comes or goes.
@@ -149,18 +167,20 @@ function Row({ entry, current, agent }) {
   }, []);
 
   return html`
-    ${agent && html`<${Face} member=${agent} />`}
-    <span ref=${root}><strong>${roomLabel(entry, room)}</strong>${!isDirect(entry, room) && html` <small>${members
-      ? [known?.word, members].filter(Boolean).join(" · ") : known?.title ?? "Room"}</small>`}</span>
-    ${unread > 0 && html`<span class="unread" data-new="true">${unread > 99 ? "99+" : unread} new</span>`}
-    ${unread === 0 && notes && html`<span class="new-notes"><span class="visually-hidden">new notes</span></span>`}
+    <${Face} member=${agent ?? picture} />
+    <span class="session-name" title=${label} ref=${root}><strong>${label}</strong></span>
+    <time class="session-list-time" hidden=${!date} dateTime=${date?.toISOString()}
+      title=${date ? rowDate.format(date) : undefined}>${date && rowClock.format(date)}</time>
     <span class="session-list-status" data-paused=${kind === "paused" ? "true" : undefined}
       data-muted=${kind === "muted" ? "true" : undefined}>
-      <span class="status-dot" data-state=${kind} aria-hidden="true"></span> <span>${words}</span>
+      <span class="status-dot" data-state=${kind} aria-hidden="true"></span> <span>${line}</span>
     </span>
+    ${unread > 0 && html`<span class="unread" data-new="true"><span class="visually-hidden">${unread} new</span><span
+      aria-hidden="true">${unread > 99 ? "99+" : unread}</span></span>`}
+    ${unread === 0 && notes && html`<span class="new-notes"><span class="visually-hidden">new notes</span></span>`}
   `;
 }
 
-export function RoomRow({ entry, current, agent }) {
-  return entry ? html`<${Row} entry=${entry} current=${current === true} agent=${agent} />` : null;
+export function RoomRow({ entry, current, agent, picture }) {
+  return entry ? html`<${Row} entry=${entry} current=${current === true} agent=${agent} picture=${picture} />` : null;
 }

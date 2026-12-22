@@ -74,7 +74,8 @@ async function main() {
     assert.equal(await nameOf(desktop, "moss"), "Claude");
     assert.equal(await row(desktop, "moss").locator("small").count(), 0, "no second line");
     assert.equal(await faceOf(desktop, "moss"), "owl", "the face of the room");
-    assert.equal(await row(desktop, "desk").locator(".face").count(), 0, "a room of several has no face");
+    assert.equal(await row(desktop, "desk").locator(".face").count(), 1);
+    assert.equal(await faceOf(desktop, "desk"), "house", "a room of several has a picture and no face of an agent");
 
     // The three dots of the open chat.
     await desktop.locator("#open-menu").click();

@@ -256,7 +256,23 @@
 }
 
 /* The room's row in the chat list, and the headings of the list. */
-.session-button .unread { grid-column: 2; grid-row: 1; color: var(--accent); white-space: nowrap; }
-.session-button .new-notes { grid-column: 2; grid-row: 1; align-self: center; inline-size: .45rem; block-size: .45rem; background: var(--muted); clip-path: circle(); }
-.list-heading { padding-inline: .65rem; color: var(--muted); font-size: .77rem; }
+.session-button .unread {
+  grid-column: 3;
+  grid-row: 2;
+  justify-self: end;
+  min-inline-size: 1.25rem;
+  /* It is higher than the words beside it, and must not make its row higher than the others. */
+  margin-block: -.15rem;
+  padding: 0 .4rem;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: .75rem;
+  font-weight: 700;
+  line-height: 1.25rem;
+  text-align: center;
+  white-space: nowrap;
+}
+.session-button .new-notes { grid-column: 3; grid-row: 2; justify-self: end; inline-size: .45rem; block-size: .45rem; background: var(--muted); clip-path: circle(); }
+/* The headings have the indent of the rows: the border of the row, and its padding. */
+.list-heading { padding-inline: calc(.65rem + 1px); color: var(--muted); font-size: .77rem; font-weight: 700; line-height: 1.4; }
 .session-button ~ .list-heading { margin-block-start: .6rem; }

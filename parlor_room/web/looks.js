@@ -155,6 +155,27 @@ export function faceWords(members, look, person = null) {
   return words;
 }
 
+// The picture of each room in the list of chats, by id: { face, color }, the words to draw. `rooms` is { id, face } in the
+// order of the list, and `face` is the choice of the person. A room keeps a choice that the look has and no room before it
+// chose. The others get the first free picture in the order of the look, so two rooms have the same one only when none is
+// left. A look without pictures, or none, gives the blank face.
+const ROOM_GROUND = "amber";
+export function roomPictures(rooms, look) {
+  const pictures = look?.rooms ?? [];
+  const words = new Map();
+  const taken = new Set();
+  const give = (id, face) => {
+    words.set(id, { face, color: ROOM_GROUND });
+    taken.add(face);
+  };
+  for (const { id, face } of rooms) if (pictures.includes(face) && !taken.has(face)) give(id, face);
+  for (const [index, { id, face }] of rooms.entries()) {
+    if (words.has(id)) continue;
+    give(id, pictures.find(word => !taken.has(word)) ?? (pictures.includes(face) ? face : pictures[index % pictures.length] ?? "blank"));
+  }
+  return words;
+}
+
 // The names of the member colors that every look draws, in the order in which a member without a color gets one. The
 // last two are the quiet ones: beside plain text they hardly read as a color.
 const STRONG = ["teal", "amber", "blue", "rose", "green", "violet"];

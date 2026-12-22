@@ -81,6 +81,37 @@
       max(.75rem, var(--corner-bottom)) max(.75rem, var(--corner-x), env(safe-area-inset-left, 0px));
   }
   .drawer-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: .8rem; }
+
+  /* No chat is chosen: the list is the page, and of the header only the menu stays, at its place over the list. A view
+     that the menu opened, such as the mail, still has the whole page. */
+  .workspace[data-fresh]:not(:has(> .conversation > .active-view:not([hidden]))) > .rail {
+    display: block;
+    grid-area: 1 / 1;
+    padding: 0 max(.9rem, var(--corner-side)) max(.9rem, var(--corner-bottom));
+    border-right: 0;
+  }
+  .workspace[data-fresh]:not(:has(> .conversation > .active-view:not([hidden]))) > .rail > .wordmark {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+    min-height: calc(var(--bar-height) + var(--corner-top));
+    margin-block-end: .5rem;
+    padding-block: var(--corner-top) 0;
+    background: var(--panel);
+  }
+  .workspace[data-fresh]:not(:has(> .conversation > .active-view:not([hidden]))) > .conversation {
+    display: block;
+    z-index: 2;
+    grid-area: 1 / 1;
+    place-self: start end;
+  }
+  .workspace[data-fresh]:not(:has(> .conversation > .active-view:not([hidden]))) > .conversation > :not(.topbar),
+  .workspace[data-fresh]:not(:has(> .conversation > .active-view:not([hidden]))) > .conversation > .topbar > :not(.menu-anchor),
+  .workspace[data-fresh]:not(:has(> .conversation > .active-view:not([hidden]))) > .conversation > .topbar::after { display: none; }
+  .workspace[data-fresh]:not(:has(> .conversation > .active-view:not([hidden]))) > .conversation > .topbar {
+    border: 0;
+    background: none;
+  }
 }
 
 /* The read-only session details under the composer: desktop only, where there is room for them. */

@@ -2,10 +2,11 @@
 // section 11), and what they open. index.js puts the entries into the menu, and room-feed/index.js draws the open part in the
 // head or in the view of the room. `act` says which one is open: "rename", "agents", "delete" or null.
 import { can } from "../core/me.js";
-import { createSlice, useStore } from "../core/store.js";
+import { createSlice, getState, useStore } from "../core/store.js";
 import { currentView } from "../core/view.js";
+import { currentLook } from "../looks.js";
 import { isDirect } from "../room-feed/direct.js";
-import { memberName, text, useMembers } from "../room-feed/members.js";
+import { Face, memberName, text, useMembers } from "../room-feed/members.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { AgentList, FAILED, RoomsDialog, ask, change, deletedHere, loadRooms, refreshUntil, refusal, roomsState } from "./new-room.js";
 
@@ -39,9 +40,45 @@ async function readRoom(roomId) {
 
 const isStale = error => error.status === 409 && error.answer?.error === "stale";
 
+// --- The picture of the room in the list of chats ---
+
+// The list owns the pictures (sessions/names.js), and that file looks up page elements, so it brings its part here.
+// `describe(state, roomId)` gives { pictures, color, standard, choice, taken } or null, and `save(roomId, face)` asks the
+// server to keep a choice, null for the standard.
+let roomPictures = { describe: () => null, save: async () => {} };
+export function connectPictures(functions) {
+  roomPictures = functions;
+}
+
+const capital = word => `${word[0].toUpperCase()}${word.slice(1)}`;
+
+function Pictures({ offer, chosen, onChoose }) {
+  const { pictures, color, standard, taken } = offer;
+  return html`
+    <div class="room-pictures" role="group" aria-label="Picture in the list of chats">
+      ${pictures.map(word => {
+        const holder = word === chosen ? null : taken.get(word);
+        const words = holder ? `${capital(word)}, used by ${holder}` : capital(word);
+        return html`<button type="button" class="secondary" key=${word} title=${words} aria-label=${words}
+          aria-pressed=${String(chosen === word)} disabled=${Boolean(holder)} onClick=${() => onChoose(word)}>
+          <${Face} member=${{ face: word, color }} /></button>`;
+      })}
+      <button type="button" class="secondary standard" title=${`Standard: ${capital(standard)}`} aria-pressed=${String(chosen === null)}
+        onClick=${() => onChoose(null)}>Standard</button>
+    </div>
+  `;
+}
+
 // --- The name, and Rename in its place ---
 
 function NameForm({ roomId, label, onDone }) {
+  // Another device can take a picture, and the look can change, while the form is open.
+  useStore(state => state.sessions);
+  useStore(currentLook);
+  const offer = roomPictures.describe(getState(), roomId);
+  // Undefined until the person presses a picture: then the choice of the server stands.
+  const [picked, setPicked] = useState(undefined);
+  const chosen = picked === undefined ? offer?.choice ?? null : picked;
   const [name, setName] = useState(label);
   const [note, setNote] = useState("");
   const field = useRef(null);
@@ -80,10 +117,17 @@ function NameForm({ roomId, label, onDone }) {
     event.preventDefault();
     const next = name.trim();
     if (!next || sent.current) return;
-    if (next === label) return onDone();
     sent.current = true;
     setNote("");
-    await send(next);
+    try {
+      // The picture first: a name that is refused then keeps the form open, and the picture is not sent again.
+      if (offer && chosen !== offer.choice) await roomPictures.save(roomId, chosen);
+      setPicked(undefined);
+      if (next === label) onDone();
+      else await send(next);
+    } catch {
+      setNote(FAILED);
+    }
     sent.current = false;
   }
 
@@ -96,6 +140,7 @@ function NameForm({ roomId, label, onDone }) {
     }}>
       <input type="text" aria-label="Name of the room" autocomplete="off" maxlength="60" ref=${field} value=${name}
         onInput=${event => setName(event.currentTarget.value)} />
+      ${offer && html`<${Pictures} offer=${offer} chosen=${chosen} onChoose=${setPicked} />`}
       <p class="refusal" role="alert">${note}</p>
       <div class="actions">
         <button type="button" class="secondary" onClick=${onDone}>Cancel</button>

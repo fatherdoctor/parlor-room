@@ -3,7 +3,10 @@
 import http.client
 import json
 import stat
+from dataclasses import replace
+from unittest.mock import patch
 
+from parlor_room import settings_api
 from parlor_room.settings_api import beside
 from test_logout import REFUSED_ORIGIN, UNAUTHORIZED, ServedCase
 from test_room_menu_api import MenuCase as RoomCase
@@ -185,7 +188,34 @@ class RoomChatTests(RoomCase):
         self.assertEqual((rows["solo"]["label"], rows["solo"]["given"]), ("Solo", {"name": "Night shift"}))
         self.assertNotIn("given", rows["claude-a"])
         self.assertEqual(self.shown()["claude-a"]["face"], "owl")
-        self.assertEqual(self.give("desk", name="Hall"), (404, {"error": "unknown_chat"}))
+        self.assertEqual(self.give("desk", name="Hall"), (422, {"error": "invalid_name"}))
+
+    def test_a_group_room_takes_a_picture_and_nothing_else(self):
+        before = self.rows()
+        self.assertEqual(self.give("desk", face="lamp"), (200, {"chat": "desk", "agent": None, "given": {"face": "lamp"}}))
+        refused = {"a name": ({"name": "Hall"}, 422, "invalid_name"),
+                   "a name with a picture": ({"name": "Hall", "face": "table"}, 422, "invalid_name"),
+                   "a color": ({"look": "rose", "face": "table"}, 422, "invalid_look"),
+                   "a path": ({"face": "../x"}, 422, "invalid_face"),
+                   "an unknown room": ({"chat": "attic", "face": "table"}, 404, "unknown_chat")}
+        for name, (values, code, error) in refused.items():
+            with self.subTest(name):
+                self.assertEqual(self.give(**{"chat": "desk", **values}), (code, {"error": error}))
+        principal = self.settings.access.principal
+        with patch.object(self.settings.access, "principal", lambda token: replace(principal(token), role="viewer")):
+            self.assertEqual(self.give("desk", face="table")[0], 403, "a viewer")
+            self.assertEqual(self.rows()["desk"]["given"], {"face": "lamp"}, "a viewer sees the picture")
+        self.token = self.settings.access.redeem(self.settings.access.issue())
+        self.assertEqual(self.rows(), {**before, "desk": {**before["desk"], "given": {"face": "lamp"}}}, "another device")
+        self.assertEqual(self.give("desk"), (200, {"chat": "desk", "agent": None, "given": {}}))
+        self.assertEqual(self.rows(), before)
+
+    def test_the_picture_goes_with_its_room(self):
+        for chat in ("desk", "claude-a"):
+            self.assertEqual(self.give(chat, **({"face": "lamp"} if chat == "desk" else {"name": "Day desk"}))[0], 200)
+        with patch.object(settings_api, "is_deleted", lambda settings, chat: chat == "desk"):
+            self.rows()
+        self.assertEqual(json.loads(beside(self.settings.access, "chats").read_text()), {"claude-a": {"name": "Day desk"}})
 
     def test_a_removed_member_is_an_agent_outside_the_room(self):
         self.settings.rooms = self.settings.rooms[:1]

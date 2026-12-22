@@ -166,7 +166,7 @@ def send(request):
 def summary(request):
     """What the room's row in the chat list shows while another chat is open. `last_seq` is the newest line that is no
     note, and `last_note` the newest note; each is 0 when there is none. With `after`, the newest line that the device
-    showed, `new` counts the messages after it."""
+    showed, `new` counts the messages after it. `last_at` is the time of the newest message, or None: notes do not count."""
     room = queried_room(request)
     after = request.query.get("after", [None])[0]
     if after is not None and not CURSOR.fullmatch(after):
@@ -178,8 +178,9 @@ def summary(request):
         mutes = (gates.mutes.summary(tx) or {}).get("active", [])
         members = len(gates.members.roster(tx))
         news = gates.store.Notes.news(tx, None if after is None else int(after))
+        last_at = gates.store.Notes.last_at(tx)
     return Response(200, {"room_generation": stored["room_generation"],
-                          **news, "member_count": members,
+                          **news, "last_at": last_at, "member_count": members,
                           "paused": policy.get("paused") is True,
                           # A mute that names a member leaves the rest of the room as it is.
                           "muted": any(mute.get("member") is None for mute in mutes)})

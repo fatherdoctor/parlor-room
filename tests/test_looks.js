@@ -120,6 +120,13 @@ async function checkFolder(name) {
     assert(rules.some(({ selectors }) => selectors.some(selector => selector.includes(`[data-face="${face}"]`))),
       `look-${name}: no rule draws the face "${face}"`);
   }
+  // The pictures of the rooms are a list of their own, and no agent can get one.
+  assert(new Set(look.rooms).size === look.rooms.length && look.rooms.length >= 4, `look-${name}: at least 4 pictures for rooms`);
+  for (const picture of look.rooms) {
+    assert(![...all, look.person, "blank", "group"].includes(picture), `look-${name}: "${picture}" is a face too`);
+    assert(rules.some(({ selectors }) => selectors.includes(`${root} .face[data-face="${picture}"]`)),
+      `look-${name}: no rule draws the picture "${picture}"`);
+  }
 
   const bodyOf = selector => rules.filter(rule => rule.selectors.includes(selector)).map(rule => rule.body).join("\n");
   const base = tokensOf(bodyOf(root));
@@ -465,6 +472,29 @@ async function checkFaces() {
   assert(crowd.every(word => small.faces.includes(word)));
 }
 
+// Which picture each room gets, from the choices of the person in the order of the list.
+async function checkRooms() {
+  const { looks, current } = await openTab(memoryStorage());
+  const look = current();
+  const [house, table, lamp, plant] = look.rooms;
+  assert.deepEqual([house, table, lamp, plant], ["house", "table", "lamp", "plant"]);
+  const cases = [
+    ["in the order of the look", [null, null, null], look, [house, table, lamp]],
+    ["a choice stays, and nobody else gets it", [null, house, null], look, [table, house, lamp]],
+    ["one choice twice", [plant, plant], look, [plant, house]],
+    ["a word that no picture has", ["castle", look.faces[0]], look, [house, table]],
+    ["a look without pictures", [null, house], { faces: look.faces }, ["blank", "blank"]],
+    ["no look", [null], null, ["blank"]],
+  ];
+  for (const [why, faces, from, expected] of cases) {
+    const words = looks.roomPictures(faces.map((face, index) => ({ id: `room-${index}`, face })), from);
+    assert.deepEqual(faces.map((_, index) => words.get(`room-${index}`).face), expected, why);
+  }
+  const many = [...looks.roomPictures(Array.from({ length: look.rooms.length + 1 }, (_, index) => ({ id: `room-${index}` })), look).values()];
+  assert.equal(new Set(many.map(({ face }) => face)).size, look.rooms.length, "every picture is used before one comes twice");
+  assert(many.every(({ face }) => look.rooms.includes(face)));
+}
+
 (async () => {
   try {
     const { LOOKS, DEFAULT_LOOK, LOOK_KEY } = await import(pathToFileURL(modulePath("looks.js")).href);
@@ -482,6 +512,7 @@ async function checkFaces() {
     await checkStart({ DEFAULT_LOOK, LOOK_KEY });
     await checkChoice();
     await checkFaces();
+    await checkRooms();
     console.log("Each look stays in its folder and is readable; the page works with it, with another and with none.");
   } finally {
     for (const folder of copies) fs.rmSync(folder, { recursive: true, force: true });

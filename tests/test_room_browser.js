@@ -68,9 +68,8 @@ test("a person asks everyone in the page of the real server, and both agents ans
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(origin);
-    // The chat list names the room, as on the first visit of a person.
-    await page.locator("#open-sessions").click();
-    await page.locator(".drawer-panel button.session-button[data-session=desk]").click();
+    // The chat list names the room, and is the whole page on the first visit of a person.
+    await page.locator("#session-list button.session-button[data-session=desk]").click();
     await send(page, "@everyone who is here?");
     for (const words of ["Read and done.", "Planned."]) await page.locator(".feed .message", { hasText: words }).waitFor();
     assert.equal(await page.locator(".feed .message").count(), 3);
