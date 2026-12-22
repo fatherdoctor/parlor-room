@@ -37,16 +37,15 @@ HOME, REPO = Path.home(), Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from parlor_room.access import Access  # noqa: E402
 from parlor_room.config_store import read_config, save_config  # noqa: E402
-from parlor_room.onboard.paths import owner_folder  # noqa: E402
+from parlor_room.onboard.paths import own_folder, owner_folder  # noqa: E402
 from parlor_room.sessions import PRIVATE_NETS, Settings  # noqa: E402
 from parlor_room.terminal_owner import (command_matches, pane_descendants, process_command,  # noqa: E402
                                         process_identity)
 
 try:
-    BASE = owner_folder()
+    BASE, OWN = owner_folder(), own_folder() is not None
 except ValueError as error:
     sys.exit(str(error))
-OWN = BASE != (HOME / ".config/parlor-room").absolute()
 CONFIG, LINKS, RUN, KEYS = BASE / "config.json", BASE / "links", BASE / "run", BASE / "https"
 SOCKETS = BASE / "sockets"  # apart from the tokens, because the grant of the page names this folder
 MADE = BASE / "made-by-parlor-agent"
@@ -166,7 +165,7 @@ def check_clone():
         while base.exists():
             number, base = number + 1, base.with_name(f"{REPO.name}-{number}")
         advice = ("Nothing was changed. For a page of its own beside it, run this line in each terminal, and then the same "
-                  f"command again:\n  export PARLOR_ROOM_HOME={base}")
+                  f"command again:\n  export PARLOR_ROOM_HOME={shlex.quote(str(base))}")
         if owner and is_clone(owner):
             raise Stop(f"{BASE} belongs to another copy of Parlor Room: {owner}\n{advice}")
         # No mark, or a copy that is not at its place any more: moved here, or a stranger's. Only the person knows.
@@ -472,6 +471,8 @@ def remove():
     left = sorted(path.name for path in BASE.iterdir())
     if left:
         print(f"This was not made by these commands and stays in {BASE}: {', '.join(left)}")
+    elif BASE.is_symlink():
+        print(f"{BASE} is a link of yours and stays.")
     else:
         BASE.rmdir()
         if not any(BASE.parent.iterdir()):
@@ -494,7 +495,8 @@ def main(arguments):
         raise Stop("Run this as your normal user, not as root.")
     if not os.path.exists(TMUX):
         raise Stop(f"tmux is not at {TMUX}. Install it with your package manager.")
-    if OWN and len(SERVER[1]) > 90:
+    # The longest path of a socket: the name of an agent has at most 24 characters, and Linux takes 107 bytes.
+    if OWN and len(os.fsencode(SOCKETS / f"{'a' * 24}-send")) > 107:
         raise Stop("PARLOR_ROOM_HOME is too long for a socket. Choose a shorter folder.")
     os.umask(0o077)
     check_clone()

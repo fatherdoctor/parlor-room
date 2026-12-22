@@ -130,6 +130,19 @@ class DoctorTests(unittest.TestCase):
             status, lines = self.doctor()
         self.assertEqual((status, [line for line in lines if not line.startswith("ok: ")]), (1, [say("service_down")]))
 
+    def test_a_second_copy_is_named_and_never_the_everyday_service(self):
+        self.site(None)
+        service = self.root / "parlor-room.service"
+        service.write_text("")
+        own = self.config.parent.resolve()
+        own.chmod(0o700)
+        with patch.dict(os.environ, {"PARLOR_ROOM_HOME": str(own)}), patch.object(doctor, "SERVICE_FILE", str(service)):
+            status, lines = self.doctor()
+        self.assertEqual((status, [line for line in lines if not line.startswith("ok: ")]),
+                         (1, [say("server_down", site=f" {own}/config.json")]))
+        with patch.dict(os.environ, {"PARLOR_ROOM_HOME": "second"}):
+            self.assertEqual(self.doctor(), (1, ["PARLOR_ROOM_HOME must be a whole path, and not second"]))
+
     def test_a_site_open_with_no_https_is_a_fault(self):
         self.site(None)
         config = json.loads(self.config.read_text())

@@ -174,6 +174,19 @@ class FirstInstallTests(unittest.TestCase):
         self.assertIn("Nothing was changed", self.helper("page", status=1, script=other, answer="no\n"))
         self.assertIn("The page runs", self.helper("page", answer="yes\n"))
 
+    def test_another_name_of_the_everyday_folder_is_the_everyday_folder(self):
+        self.helper("page", "--port", str(self.port))
+        self.agent("anna")
+        (self.home / "alias").symlink_to(self.base)
+        everyday, before = self.env, self.sessions()
+        self.env = {**everyday, "PARLOR_ROOM_HOME": str(self.home / "alias")}
+        self.helper("page")
+        self.assertEqual(self.sessions(), before)
+        self.assertIn("tmux kill-session -t anna", self.helper("remove", answer="yes\n"))
+        self.assertFalse(self.base.exists())
+        self.env = {**everyday, "PARLOR_ROOM_HOME": str(self.home / ("x" * 80))}
+        self.assertIn("too long for a socket", self.helper("page", status=1))
+
     def test_a_copy_that_was_moved_is_asked_about_once(self):
         self.helper("page", "--port", str(self.port))
         gone = self.home / "old-place"
