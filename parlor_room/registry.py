@@ -31,7 +31,12 @@ GRANT_KEYS = {"uid", "dir", "providers", "roots", "max_sessions", "send"}
 # for a group, so the file has the hash of the token and never the token.
 ROOM_KEYS = ("handle", "token_sha256", "wake_socket")
 LINK_KEYS = ROOM_KEYS[1:]
-FILE_KEYS = {"id", "label", "provider", "transcript", "owner_process", "input_socket", "read_socket", "send", *ROOM_KEYS}
+# What `join` adds: the link waits for the tap of the person at the page (design first-install.md, section 4). The
+# program is for the words of the page, the folder is only shown, and `wake` says whether its owner lets it be woken.
+ASK_KEYS = ("program", "folder", "wake")
+PROGRAMS = ("claude", "codex", "agy", "gemini")
+MAX_FOLDER = 200
+FILE_KEYS = {"id", "label", "provider", "transcript", "owner_process", "input_socket", "read_socket", "send", "asks", *ROOM_KEYS}
 # The owner's own files, made once by the first `link --room` of an account.
 FILE_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}\.json")
 LINK_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -135,6 +140,27 @@ def check_handle(handle):
         raise ValueError("A handle is 2 to 24 characters of a-z, 0-9 and -, and not a reserved word")
 
 
+def asked(row):
+    """The checked field `asks` as `{"asks": ...}`, or {} for a link without it. Such a link waits for the tap, and the
+    server keeps the answer by the hash of its token, so it holds the fields of the rooms too."""
+    if "asks" not in row:
+        return {}
+    asks = row["asks"]
+    if not isinstance(asks, dict) or set(asks) != set(ASK_KEYS):
+        raise ValueError("The field asks holds exactly " + ", ".join(ASK_KEYS))
+    program, folder, wake = (asks[key] for key in ASK_KEYS)
+    if not isinstance(program, str) or program not in PROGRAMS:
+        raise ValueError(f"The program of a link that asks is one of: {', '.join(PROGRAMS)}")
+    if (not isinstance(folder, str) or not 0 < len(folder) <= MAX_FOLDER or folder != folder.strip()
+            or not folder.isprintable()):
+        raise ValueError(f"The folder of a link that asks is 1 to {MAX_FOLDER} printable characters")
+    if type(wake) is not bool:
+        raise ValueError("The wake word of a link that asks is true or false")
+    if any(key not in row for key in LINK_KEYS):
+        raise ValueError("A link that asks holds " + " and ".join(LINK_KEYS))
+    return {"asks": {"program": program, "folder": folder, "wake": wake}}
+
+
 def verify(grant, row, check_process=True):
     """Turn one registration into a session row, or raise ValueError with the reason.
 
@@ -157,7 +183,7 @@ def verify(grant, row, check_process=True):
     if type(send) is not bool or (send and not grant.send):
         raise ValueError("The grant does not allow sends")
     # A missing label stays None here; the registry names the row from its family when it adds it.
-    session = {"id": identifier, "label": label, "provider": provider, "send": send, **room_fields(grant, row)}
+    session = {"id": identifier, "label": label, "provider": provider, "send": send, **room_fields(grant, row), **asked(row)}
     if provider == "codex":
         # Only the owner-filtered read endpoint: a raw app-server socket could carry approvals.
         if "transcript" in row or "owner_process" in row or "input_socket" in row:
@@ -257,6 +283,10 @@ class Registry:
         self.taken = {}  # the same for one whose handle another agent has: its session is shown, and it is not linked
         self.handles = {}  # the handles of the configuration -> member ID; the start of the rooms sets it
         self.kept = {}  # session ID -> the handle that was accepted before; the catalog of the rooms sets it
+        # session ID -> the checked row of each registration for the rooms, and of each other one whose ID is in `tapped`;
+        # `onboard.powers` reads it.
+        self.checked = {}
+        self.tapped = {}  # agent ID -> the handle that the page gave it, or None; `onboard.powers` sets it
 
     def linked(self):
         """The agents that registered for the rooms, by session ID."""
@@ -264,29 +294,39 @@ class Registry:
         return self.links
 
     def handle_of(self, row):
-        """The handle of a registration for the rooms: its own, or the one that was accepted before."""
-        return (row.get("handle") or self.kept.get(row["id"])) if "token_sha256" in row else None
+        """The handle of a registration for the rooms: its own, or the one that was accepted before. A link that asks only
+        suggests one, and so does the link of an agent that the page has answered: it takes no handle from anybody, and
+        its record has none."""
+        if "token_sha256" not in row or "asks" in row or row["id"] in self.tapped:
+            return None
+        return row.get("handle") or self.kept.get(row["id"])
 
     def is_free(self, row, rows):
         """Whether no other agent has the handle of this row: one of the configuration, one that is linked already, one that
-        was linked before, or one that was read before in this scan. The one that has it keeps it, whatever the names of the
-        files are."""
+        was linked before, one that the page gave, or one that was read before in this scan. The one that has it keeps it,
+        whatever the names of the files are."""
         handle = self.handle_of(row)
         if handle is None:
             return True
         holders = {self.handles.get(handle), *(member_id for member_id, member in self.links.items() if member.handle == handle),
                    *(member_id for member_id, kept in self.kept.items() if kept == handle),
+                   *(member_id for member_id, given in self.tapped.items() if given == handle),
                    *(other["id"] for other in rows if self.handle_of(other) == handle and other["id"] not in self.refused)}
         return not holders - {None, row["id"]}
 
     def current(self):
+        return self.snapshot()[0]
+
+    def snapshot(self):
+        """The sessions, the links, the taken ones and the checked rows of one and the same read, so that nobody is in
+        one of them and not yet in another."""
         if not self.grants:
-            return self.sessions
+            return self.sessions, self.links, self.taken, self.checked
         with self.lock:
             if self.scanned is None or time.monotonic() - self.scanned >= SCAN_SECONDS:
                 self.scan()
                 self.scanned = time.monotonic()
-            return self.sessions
+            return self.sessions, self.links, self.taken, self.checked
 
     def scan(self):
         found, seen = [], set()
@@ -370,7 +410,7 @@ class Registry:
         Kept sessions hold their labels first, so a row that is already on a page never changes its name.
         """
         used = set(self.static_labels) | {kept.label.casefold() for *_, kept in found if kept is not None}
-        sessions, fingerprints, links, taken = {}, {}, {}, {}
+        sessions, fingerprints, links, taken, checked = {}, {}, {}, {}, {}
         for key, fingerprint, row, kept in found:
             verified = dict(row)
             if kept is None:
@@ -379,9 +419,13 @@ class Registry:
             sessions[session.id] = session
             fingerprints[key] = (fingerprint, session.id, verified)
             if "token_sha256" in verified:
+                checked[session.id] = verified
                 (taken if session.id in self.refused else links)[session.id] = RoomMember(
                     session.id, self.handle_of(verified), *(verified[key] for key in LINK_KEYS))
-        self.sessions, self.fingerprints, self.links, self.taken = sessions, fingerprints, links, taken
+            elif session.id in self.tapped:
+                # A link without the fields of the rooms takes no answered agent away from the tap.
+                checked[session.id] = verified
+        self.sessions, self.fingerprints, self.links, self.taken, self.checked = sessions, fingerprints, links, taken, checked
 
     def report(self, key, result, fingerprint=None):
         """Write one audit record when a registration's outcome changes, never one per scan."""

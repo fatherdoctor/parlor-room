@@ -132,12 +132,14 @@ class Site:
     settings = None
 
     @classmethod
-    def session(cls, session_id):
-        """The session with this ID as it is listed now, or None."""
+    def session(cls, session_id, every=False):
+        """The session with this ID as it is listed now, or None. With `every` also one that waits for the person at the
+        page: it is in no list, and only the question for its own answer (`powers`) finds it."""
         if cls.settings is None or not isinstance(session_id, str):
             return None
         try:
-            return cls.settings.sessions.get(session_id)
+            listed = getattr(cls.settings, "all_sessions", None) if every else None
+            return (cls.settings.sessions if listed is None else listed).get(session_id)
         except Exception:
             # A list that cannot be read lists nobody.
             return None
@@ -482,16 +484,16 @@ class Roster:
         return None
 
     @staticmethod
-    def owner(member):
+    def owner(member, every=False):
         """`(uid, owner_process or None)` of a member; `(None, None)` when it has no owner that can be relied on.
 
         A runner member is named by the `uid` of its row and has no owner process. A live member has the owner of
-        its session, and none while that session is not listed.
+        its session, and none while that session is not listed. `every` is that of `Site.session`.
         """
         if member.kind == "runner":
             uid, process = member.uid, None
         else:
-            session = Site.session(member.session)
+            session = Site.session(member.session, every)
             if session is None or getattr(session, "room_member_allowed", False) is not True:
                 return None, None
             try:
@@ -590,11 +592,13 @@ class Connection:
     """One accepted connection: what the kernel says of the caller, and the two fields of its request that the
     identity needs. `token` and `verb` stay None until the request line was read."""
 
-    def __init__(self, channel, room, known=None):
+    def __init__(self, channel, room, known=None, asking=()):
         self.channel = channel
         self.room = room  # None on the socket of the site
         # Who can call here: the members of the room, or on the socket of the site every linked agent.
         self.known = Roster.of(room) if known is None else tuple(known)
+        # The IDs of the known agents whose link asks to join. Each can ask for its own answer, also before it is allowed.
+        self.asking = frozenset(asking)
         self.token = None
         self.verb = None
         self.member = None  # the field `member` of an `idle` note, and of no other request
@@ -627,7 +631,7 @@ class Identity:
             return []
         found = []
         for member in connection.known:
-            uid, process = Roster.owner(member)
+            uid, process = Roster.owner(member, member.member_id in connection.asking)
             if uid is not None and uid == connection.uid:
                 found.append((member, process))
         return found
@@ -671,7 +675,11 @@ class Identity:
         # Step 2. Every candidate is compared, so the time says nothing about which one matched.
         digest = hashlib.sha256(token.encode("ascii")).hexdigest()
         matches = [pair for pair in candidates if cls.holds(pair[0], digest)]
-        if isinstance(connection.verb, str) and connection.verb == "idle":
+        if isinstance(connection.verb, str) and connection.verb == "powers":
+            # The helper of the agent asks, and it is no child of the session. So the token alone names the agent, among
+            # those of the caller's account whose link asks. A link that never asked has no answer: its caller is nobody.
+            matches = [pair for pair in matches if pair[0].member_id in connection.asking]
+        elif isinstance(connection.verb, str) and connection.verb == "idle":
             # The note comes from the owner's wake endpoint, which is no child of the session. So it can name its agent, one
             # of this account and token, and it can do no more than ask for a look.
             if connection.member is not None:
@@ -1038,6 +1046,10 @@ class Listener:
             member_id = caller.member_id
             # Only now is the request read for what it asks.
             request_id = Request.identifier(fields)
+            if isinstance(connection.verb, str) and connection.verb == "powers":
+                # It needs no room, changes nothing and is no verb of a member, so it has no place in `Request.FIELDS`.
+                action = "member_powers"
+                return {"id": request_id, "ok": True, **self.powers(caller, fields, request_id)}
             verb = Request.check(fields, self.room)
             action = f"member_{verb}"
             gates = pipeline.real_gates()
@@ -1057,6 +1069,23 @@ class Listener:
         if verb in WRITES:
             room.record(action, "accepted", member_id, correlation_id)
         return {"id": request_id, "ok": True, **result}
+
+    @staticmethod
+    def powers(caller, fields, request_id):
+        """What the person at the page answered to the agent that asks (design first-install.md, section 4): the state and
+        the two powers, which are true only for `allowed`. Nothing else is in it: no handle, no name and no other agent.
+        It reads, and never changes a state. While the answers cannot be read it is a refusal, which means no."""
+        from . import agents
+        if request_id is None or set(fields) - Request.BASE or not isinstance(fields.get("room", ""), str):
+            raise Refusal(422, "invalid_message")
+        seen = agents.look()
+        tap = None if seen is None else seen.taps.get(caller.member_id)
+        if tap is None or tap.asks is None:
+            # Its link went away or changed between the two looks.
+            raise Refusal(403, "member_not_active")
+        if seen.trouble is not None:
+            raise Refusal(503, "agents_off")
+        return {"answer": tap.state, "write": tap.write, "wake": tap.wake}
 
     def for_room(self, gates, caller, verb, fields):
         """The listener that does the work of one request: this one, which has one room."""
@@ -1248,13 +1277,19 @@ class SiteListener(Listener):
         self.transfers = set()
         self.others = ()
         self.taken = {}
+        self.waiting = frozenset()
 
     def connection(self, channel):
         from . import agents
         linked = agents.linked()
         # An agent whose handle is taken is known, so that it can be told. It gets no further.
         self.taken = {member_id: member for member_id, member in agents.taken().items() if member_id not in linked}
-        return Connection(channel, None, (*linked.values(), *self.taken.values()))
+        # An agent that asks to join is known too, whatever the answer is: it can ask for that answer. Until it is
+        # allowed it is in no room, and every other verb says so.
+        asking = agents.asking()
+        self.waiting = frozenset(member_id for member_id in asking if member_id not in linked)
+        known = {**asking, **self.taken, **linked}
+        return Connection(channel, None, known.values(), asking)
 
     @staticmethod
     def rooms_of(gates, member_id):
@@ -1293,6 +1328,10 @@ class SiteListener(Listener):
         if caller.member_id in self.taken:
             raise Refusal(409, "handle_taken")
         rooms = self.rooms_of(gates, caller.member_id)
+        if caller.member_id in self.waiting:
+            # Not allowed, or not any more: as an agent in no room, also where it still has its place. Its rooms were
+            # read all the same, so the work says nothing either.
+            raise Refusal(403, "member_not_active")
         if "room" in fields:
             chosen = next((room for room, _ in rooms if room.id == fields["room"]), None)
         elif len(rooms) > 1 and verb not in Request.ROOMLESS:

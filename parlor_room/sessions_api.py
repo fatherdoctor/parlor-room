@@ -2,6 +2,7 @@
 
 import re
 
+from .onboard.powers import under_tap
 from .person import read_person
 from .room.catalog import open_rooms
 from .routes import Response, Route, Stream, on_session
@@ -41,8 +42,10 @@ def named_session(request):
     return request.settings.sessions.get(request.query.get("session", [""])[0])
 
 
-def snapshots(session):
-    while True:
+def snapshots(session, listed=None):
+    """The snapshots of a session. With `listed`, which gives the sessions of now, the stream ends when the session is
+    not among them any more: an agent that the person took back is in no stream."""
+    while listed is None or listed().get(session.id) is session:
         yield session.snapshot()
 
 
@@ -50,7 +53,26 @@ def events(request):
     session = named_session(request)
     if not session:
         return Response(404, {"error": "Unknown session"})
-    return Stream(snapshots(session))
+    return Stream(snapshots(session, lambda: request.settings.sessions))
+
+
+class WriteOff(Exception):
+    """The person at the page turned "You can write to it" off for this agent, or its owner never gave that power."""
+
+
+def writing(request, act):
+    """`on_session` for a send or a stop. For an agent under the tap whose `write` is off the answer is `409 write_off`,
+    and its gate is not asked. An agent that never asked has no switch, and nothing changes for it."""
+    def checked(session):
+        tap = under_tap(request.settings, session.id)
+        if tap is not None and not tap.write:
+            raise WriteOff
+        return act(session)
+
+    try:
+        return on_session(request, checked)
+    except WriteOff:
+        return Response(409, {"error": "write_off"}, audit={"code": "write_off"})
 
 
 def history(request):
@@ -80,7 +102,7 @@ def send(request):
         delivery = "confirmed" if word in ("turn", "queue") else word
         return {**({"delivery": delivery} if delivery else {}), **({"queued": True} if word == "queue" else {})}
 
-    return on_session(request, act)
+    return writing(request, act)
 
 
 def control(request):
@@ -91,7 +113,7 @@ def control(request):
             raise ValueError("Invalid turn control")
         session.control(action, token, generation)
 
-    return on_session(request, act)
+    return writing(request, act)
 
 
 ROUTES = {
