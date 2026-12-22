@@ -23,8 +23,9 @@ SENTENCES = {
     "restarted": "{name} was started again. Run: parlor-room join (in its terminal)",
     "plain_terminal": "{name} runs in a plain terminal, so the page can only read it. "
                       "Next time start it with: parlor-room start-agent {program}",
-    "no_messages": "{name} gets no messages from the page. "
-                   "To change it, run in a new terminal window: parlor-room join {short}",
+    "waits": "{name} waits for you. Open the page and press Allow.",
+    "no_messages": '{name} gets no messages from the page: the switch "You can write to it" is off',
+    "stopped": "{name} gets no messages from the page: its owner's stop file is set: parlor-room stop {short} --off",
     "full_path": "Your agents cannot find parlor-room, so we use its full path: {path}.",
     "strange_screen": "{name}'s screen is not recognized, so it cannot be woken. "
                       "Run: parlor-room doctor --screen {short}",
@@ -32,6 +33,42 @@ SENTENCES = {
     # The two answers of `doctor --screen`.
     "no_agent": "No agent with the name {name} runs in this account.",
     "screen_written": "The frame of {name}'s screen, with no text of the conversation, is in {path}",
+    # What `join` prints at its end, by the state on the page (section 4.3).
+    "join_unknown": "The page does not see {name} yet. Run: parlor-room doctor",
+    "join_asks": "{name} waits on the page. Open Parlor Room and press Allow.",
+    "join_not_now": '{name} was put off on the page. Open "Add another agent" there and press Allow.',
+    "join_allowed": "{name} is on the page.",
+    "join_taken_back": '{name} has no access now. Open "Add another agent" on the page and press Allow.',
+    # Behind `join_allowed`, once for each switch that is off.
+    "switch_off": '"{switch}" is off. Turn it on in its details on the page.',
+    # Where `join` stops.
+    "nobody_runs": "No agent runs in this account. Start one with: parlor-room start-agent claude",
+    "several": "More than one agent runs. Name one: parlor-room {command} NAME",
+    "own_only": "Under an agent this command is for that agent only.",
+    "own_unknown": "This agent cannot be found from here. "
+                   "Run this yourself, in a terminal of your own: parlor-room {command}",
+    "other_account": "The page runs as another account. Run: parlor-room join --site FOLDER (see docs/linking-agents.md)",
+    "no_grant": "The site does not let {name} in: {reason}. See docs/linking-agents.md",
+    "no_conversation": "The conversation of {name} is not known: {reason}. "
+                       "Run this yourself, in a terminal of your own: parlor-room join {short}",
+    "type_word": "Type one word in the session of {name} now, and press Enter there.",
+    "no_word": "No conversation of {name} was seen to grow. Run again: parlor-room join {short}",
+    "nothing_said": "{name} has no conversation yet. Write one word to it, then run again: parlor-room join {short}",
+    "odd_tag": "The tmux server of {name} has an option @parlor_room_owner of another form. "
+               "Take it away with: tmux set-option -s -u @parlor_room_owner",
+    "no_tmux": "The tmux server of {name} does not answer. Run again: parlor-room join {short}",
+    "helper_failed": "The helper of {name} did not start. Its last words are in {log}",
+    "site_socket": "This account does not know the site yet. Add --socket PATH, the member socket of the site: "
+                   "its administrator gives it to you",
+    # What `join`, `leave` and `stop` say that they did.
+    "tagged": "Your tmux server got the option @parlor_room_owner, by which the helper knows it. "
+              "parlor-room leave takes it back.",
+    "left": "{name} is not linked any more. Its session goes on. To bring it back, run: parlor-room join",
+    "rule_stays": "The rule for the member command in {path} could not be taken away: the file cannot be read or written.",
+    "not_linked": "No agent with the name {name} is linked here.",
+    "nobody_linked": "No agent is linked here.",
+    "stop_set": "{name}: stopped for {powers}. To end it, run in a terminal of your own: parlor-room stop {short} --off",
+    "stop_off": "{name}: the stop for {powers} is off. What the page says counts again.",
 }
 SHORT_LENGTH = 20
 

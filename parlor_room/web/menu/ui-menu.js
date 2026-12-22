@@ -1,6 +1,7 @@
 // The header menu: open and close, its entries with the `menu:*` slots, and the Connection details of the selected
 // session.
 import { element } from "../core/legacy-dom.js";
+import { me } from "../core/me.js";
 import { useSlot } from "../core/slots.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { sessionStatus } from "../messages/ui-messages.js";
@@ -37,31 +38,54 @@ function showDetails() {
   element("details-dialog").showModal();
 }
 
+// The part above the page's own entries: the entries of the open room (rooms/room-menu.js). It draws nothing without such a
+// room or without the right, and decides that itself. rooms/index.js gives it, so this module does not know the rooms.
+let RoomPart = null;
+export function setRoomPart(component) {
+  RoomPart = component;
+}
+
 // The first draw takes over the same markup in index.html and keeps its nodes, because the settings module listens on
-// the Text size and Theme buttons. So the menu's own buttons stay first, with the attributes index.html gives them.
-// A slot filled after that draw shows at the latest when the menu opens, because opening draws again.
+// the Text size and Theme buttons. So these buttons keep the attributes index.html gives them.
+// A slot filled after that draw, and the part of the room, show at the latest when the menu opens, because opening draws again.
 function Menu() {
   const open = useStore(menuOpen);
   const kind = useStore(menuKind);
+  // useSlot leaves out what the person may not use, but it does not draw again by itself.
+  const rights = useStore(state => me(state).capabilities.join(" "));
+  const entries = useSlot(`menu:${kind}`);
   const panel = useRef();
   useLayoutEffect(() => {
     if (open) panel.current.querySelector("button").focus();
   }, [open]);
+  // The entry with the focus can go with its right while the menu is open.
+  useLayoutEffect(() => {
+    if (open && document.activeElement === document.body) panel.current.querySelector("button").focus();
+  }, [rights]);
   const closeAfterChoice = event => {
     if (event.target.closest("button")) setMenuOpen(false);
+  };
+  const walk = event => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const items = [...panel.current.querySelectorAll("button")];
+    items.at((items.indexOf(document.activeElement) + step) % items.length).focus();
   };
   return html`
     <button type="button" id="open-menu" class="icon-button" title="More" aria-label="More" aria-haspopup="menu"
             aria-expanded=${String(open)} aria-controls="app-menu"
             onClick=${() => setMenuOpen(!menuOpen(getState()))}><span class="menu-dots" aria-hidden="true"></span></button>
-    <div id="app-menu" class="app-menu" role="menu" hidden=${!open} ref=${panel} onClick=${closeAfterChoice}>
+    <div id="app-menu" class="app-menu" role="menu" hidden=${!open} ref=${panel} onClick=${closeAfterChoice}
+         onKeyDown=${walk}>
+      ${RoomPart && html`<${RoomPart} />`}
       <button type="button" id="open-text-size" role="menuitem" aria-haspopup="dialog"
               aria-controls="text-size-dialog">Text size</button>
       <button type="button" id="open-theme" role="menuitem" aria-haspopup="dialog"
               aria-controls="theme-dialog">Theme</button>
       <button type="button" id="open-details" role="menuitem" aria-haspopup="dialog"
               aria-controls="details-dialog" onClick=${showDetails}>Connection details</button>
-      ${useSlot(`menu:${kind}`).map(Entry => html`<${Entry} />`)}
+      ${entries.map(Entry => html`<${Entry} />`)}
       ${useSlot("menu:all").map(Entry => html`<${Entry} />`)}
     </div>
   `;

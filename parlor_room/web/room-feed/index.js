@@ -5,7 +5,7 @@ import { request } from "../core/api.js";
 import { can } from "../core/me.js";
 import { provide } from "../core/slots.js";
 import { getState, subscribe, useStore } from "../core/store.js";
-import { NoAgents, RoomActs, RoomName } from "../rooms/room-menu.js";
+import { NoAgents, RoomActs, RoomName, useAct } from "../rooms/room-menu.js";
 import { savePerson, usePerson } from "../settings/person.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Asks, askWords } from "./asks.js";
@@ -302,8 +302,8 @@ function Room({ entry }) {
   const writes = useStore(state => can("write", state));
   const administers = useStore(state => can("administer", state));
   const silent = useStore(state => isSilent(roomUi(state).feeds[roomId]) && !(writes && postsOf(roomId, state).length));
-  // The open part of the room's own menu (rooms/room-menu.js).
-  const [act, setAct] = useState(null);
+  // What an entry of the room in the menu "More" opened (rooms/room-menu.js).
+  const [act, setAct] = useAct(roomId);
   const [menu, setMenu] = useState(null);
   const [renaming, setRenaming] = useState(null);
   const [ownOpen, setOwnOpen] = useState(false);
@@ -372,7 +372,7 @@ function Room({ entry }) {
     <main class="room" role="region" aria-labelledby="room-title" ref=${root} data-form=${direct ? "direct" : "group"}>
       <header class="room-head">
         <div class="room-title">
-          <${RoomName} roomId=${roomId} label=${label} group=${!direct && administers} act=${administers ? act : null} setAct=${setAct} />
+          <${RoomName} roomId=${roomId} label=${label} act=${!direct && administers ? act : null} setAct=${setAct} />
           ${(roomKind(room.kind)?.short || paused) && html`<p class="room-about">
             <${RoomKind} kind=${room.kind} direct=${direct} onOpen=${() => setRoomUi("details", roomId, true)} />
             ${paused && html`<span class="room-state">Paused</span>`}

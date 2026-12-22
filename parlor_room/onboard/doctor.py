@@ -6,22 +6,25 @@ Only `--screen` writes a file, in the folder where it is run.
 
 import http.client
 import ipaddress
+import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import socket
 import ssl
 import subprocess
 import sys
+import time
 import unicodedata
 from pathlib import Path
 from typing import NamedTuple
 
 from .. import sessions
 from ..config_store import ConfigError, read_served_config, validated
-from . import find
-from .paths import own_folder
+from . import find, member_files
+from .paths import own_folder, site_file
 from .words import say, short
 
 
@@ -31,6 +34,11 @@ ANSWER_SECONDS = 2
 FREE, OURS, OTHER = "free", "ours", "other"
 # The answers of `Links.helper`.
 RUNS, RESTARTED, STRANGE_SCREEN = "runs", "restarted", "strange_screen"
+# Beside the powers in the answers of `Links.powers`: the owner's stop file for messages, and the states of an agent that
+# the person at the page did not allow, each with its sentence.
+STOPPED = "stopped"
+WAITING = {"asks": "waits", "not_now": "join_not_now", "taken_back": "join_taken_back"}
+MAX_STATUS = 64 * 1024
 
 
 class Line(NamedTuple):
@@ -40,22 +48,103 @@ class Line(NamedTuple):
 
 
 class Links:
-    """What the later commands know about a linked agent. None means "nothing to say", as for an agent that is not
-    linked; here that is every answer."""
+    """What `join` left for the agents that run, and what the helper and the server say of it. None means "nothing to
+    say", as for an agent that is not linked."""
+
+    def __init__(self, agents=()):
+        # `join` looks for the site with `default_site` of this file.
+        from . import join
+        self.join = join
+        self.records = {pid: record for pid, record in member_files.matched(agents).items() if record.link is not None}
+        self.answers = {}
 
     def helper(self, agent):
-        """RUNS, RESTARTED (the helper belongs to an earlier process) or STRANGE_SCREEN."""
+        """RUNS, RESTARTED (the helper belongs to an earlier process, or it ended) or STRANGE_SCREEN."""
+        record = self.records.get(agent.pid)
+        if record is None:
+            return None
+        if record.process != member_files.process_of(agent):
+            return RESTARTED
+        if record.read("helper.json").get("registration") is None:
+            return None  # It is only read, and that needs no helper.
+        if not self.join.helpers(record.id):
+            return RESTARTED
+        gate = record.read("session.json").get("gate_socket")
+        return STRANGE_SCREEN if isinstance(gate, str) and is_strange(gate) else RUNS
+
+    def answer(self, record):
+        """The answer of the page, asked once: a second question could get another one."""
+        if record.id not in self.answers:
+            self.answers[record.id] = self.join.ask(record, ANSWER_SECONDS)
+        return self.answers[record.id]
 
     def powers(self, agent):
-        """The powers that a person gave, as a set of words; "write" is the one for messages from the page."""
+        """The powers that a person gave, as a set of words; "write" is the one for messages from the page. Beside them the
+        set can hold STOPPED, and the state of an agent that is not allowed: one of WAITING."""
+        record = self.records.get(agent.pid)
+        if record is None:
+            return None
+        try:
+            answer = self.answer(record)
+        except ValueError:
+            return None  # `member` says it.
+        if answer is None or answer["answer"] == self.join.UNKNOWN:
+            return None
+        found = {power for power in member_files.POWERS if answer[power]}
+        if answer["answer"] in WAITING:
+            found.add(answer["answer"])
+        if record.stopped("write"):
+            found.add(STOPPED)
+        return found
 
     def member(self, agent):
         """An empty text when the agent's member command works, else the reason, with no token and no text of a room."""
+        record = self.records.get(agent.pid)
+        if record is None:
+            return None
+        try:
+            answer = self.answer(record)
+        except ValueError:
+            return "its member file or its token cannot be used"
+        if answer is None:
+            return None  # The line of the server says it.
+        return "the page does not take its link" if answer["answer"] == self.join.UNKNOWN else ""
+
+
+def is_strange(path):
+    """Whether the gate of a terminal says two times that it does not know the screen: once can be a moment between two
+    screens. A gate that does not answer us says nothing."""
+    for wait in (0.5, 0):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+                channel.settimeout(ANSWER_SECONDS)
+                channel.connect(path)
+                channel.sendall(json.dumps({"type": "status", "id": secrets.token_hex(16)}).encode() + b"\n")
+                with channel.makefile("rb") as source:
+                    answer = json.loads(source.readline(MAX_STATUS))
+        except (OSError, ValueError, RecursionError):
+            return False
+        if not isinstance(answer, dict) or answer.get("reason") != "unknown":
+            return False
+        time.sleep(wait)
+    return True
+
+
+def default_site():
+    """The configuration when no path was given, and how a command names it. A second copy is named too: without its path
+    a command, or the user service, would be that of the everyday one."""
+    own, path = own_folder(), site_file()
+    # `setup` and `serve` take `site.json`. A site from before has the other name.
+    before = own / "config.json" if own else Path(DEFAULT_CONFIG).expanduser()
+    if before.exists() and not path.exists():
+        path = before
+    return path, f" {shlex.quote(str(path))}" if own else ""
 
 
 def add_arguments(commands):
     doctor = commands.add_parser("doctor", help="say what is wrong and which command cures it; it changes nothing")
-    doctor.add_argument("config", type=Path, nargs="?", help=f"the configuration (default: {DEFAULT_CONFIG})")
+    doctor.add_argument("config", type=Path, nargs="?",
+                        help=f"the configuration (default: ~/.config/parlor-room/site.json, else {DEFAULT_CONFIG})")
     doctor.add_argument("--screen", metavar="NAME",
                         help="write the frame of this agent's screen to a file, with every letter and digit masked")
 
@@ -170,13 +259,16 @@ def agent_lines(agent, links):
         lines.append(Line(f"{name}, screen", strange))
     powers = links.powers(agent)
     if powers is not None:
-        sentence = None
+        waits = next((sentence for state, sentence in WAITING.items() if state in powers), None)
+        lines.append(Line(f"{name}, allowed", say(waits, name=name) if waits else None))
+        check = f"{name}, messages"
         # A Codex message goes through the app-server and needs no pane.
         if agent.pane is None and agent.program != "codex":
-            sentence = say("plain_terminal", name=name, program=agent.program)
-        elif "write" not in powers:
-            sentence = say("no_messages", name=name, short=short(name))
-        lines.append(Line(f"{name}, messages", sentence))
+            lines.append(Line(check, say("plain_terminal", name=name, program=agent.program)))
+        elif STOPPED in powers:
+            lines.append(Line(check, say("stopped", name=name, short=short(name))))
+        elif not waits:  # Before "Allow" the switches say nothing.
+            lines.append(Line(check, None if "write" in powers else say("no_messages", name=name)))
     reason = links.member(agent)
     if reason is not None:
         sentence = say("no_member", name=name, reason=" ".join(reason.split()).rstrip(".")) if reason else None
@@ -248,24 +340,22 @@ def write_screen(wanted, found):
 
 def run(args, *, links=None, agents=find.agents):
     """Print one line for each check and return the exit status: 0 when all are ok."""
-    found = agents()
+    from .join import named
+    try:
+        # A path that the person gave belongs in every command that we name.
+        config, site = default_site() if args.config is None else (args.config, f" {shlex.quote(str(args.config))}")
+        # Under the names that `join` gave them: a command that we name takes these.
+        found, _ = named(agents())
+    except ValueError as error:
+        print(error)
+        return 1
     if args.screen is not None:
         return write_screen(args.screen, found)
-    # A path that the person gave belongs in every command that we name.
-    config = args.config
-    if config is None:
-        try:
-            own = own_folder()
-        except ValueError as error:
-            print(error)
-            return 1
-        # A second copy is named too: without its path a command, or the user service, would be that of the everyday one.
-        config = own / "config.json" if own else None
-    site = f" {shlex.quote(str(config))}" if config else ""
-    lines = site_lines(config or Path(DEFAULT_CONFIG).expanduser(), site)
+    lines = site_lines(config, site)
     lines.append(command_line(found))
+    links = links or Links(found)
     for agent in found:
-        lines += agent_lines(agent, links or Links())
+        lines += agent_lines(agent, links)
     for line in lines:
         print(line.sentence or f"ok: {line.check}")
     return int(any(line.sentence and line.fault for line in lines))

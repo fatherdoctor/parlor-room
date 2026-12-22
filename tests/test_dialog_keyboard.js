@@ -148,7 +148,7 @@ for (const [width, height] of [[412, 892], [360, 640]]) {
       await page.locator("#session-drawer .new-room").tap();
     }, ".rooms-dialog[open]", "#new-room-name", "Create"],
     ["the name of a room", async page => {
-      await page.locator(".room-dots").tap();
+      await page.locator("#open-menu").tap();
       await page.getByRole("menuitem", { name: "Rename" }).tap();
     }, ".name-edit", "input", "Save"],
     ["the @ name of an agent", async page => {

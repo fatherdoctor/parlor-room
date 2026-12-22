@@ -99,7 +99,8 @@ async function withPage(run, { width = 1280, rooms = [], agents = [rivet, moss],
     const list = page.locator(width === 360 ? "#mobile-session-list" : "#session-list");
     const tools = {
       page, server, emit, list, dialog: page.locator("dialog.rooms-dialog[open]"),
-      button: list.getByRole("button", { name: "New room" }), dots: page.getByRole("button", { name: "Room menu" }),
+      button: list.getByRole("button", { name: "New room" }), dots: page.getByRole("button", { name: "More", exact: true }),
+      entries: page.getByRole("menu").getByRole("group", { name: "Room" }).getByRole("menuitem"),
       // The page skips a refresh while another one runs, so this asks until the list was read.
       refresh: async () => {
         for (const before = server.reads; server.reads === before;) {
@@ -470,11 +471,11 @@ test("a room that another device made comes, and one that it deleted goes", asyn
 });
 
 test("until a new room takes agents nothing offers one, and the rooms that are there keep their menu", async () => {
-  await withPage(async ({ page, list, button, dots }) => {
+  await withPage(async ({ list, button, dots, entries }) => {
     await list.getByText("Rooms", { exact: true }).waitFor();
     assert.equal(await button.count(), 0);
     await dots.click();
-    assert.deepEqual(await page.locator("dialog[open] [role=menuitem]").allTextContents(), ["Rename", "Agents", "Delete room"]);
+    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Delete room"]);
   }, { rooms: [garden], takes: false });
   await withPage(async ({ page, list }) => {
     await page.waitForTimeout(200);
@@ -542,14 +543,73 @@ test("two taps on Create, on a tick and on Delete are one request each", async (
   });
 });
 
-test("on a phone the room's menu is a sheet at the lower edge, and Rename has room beside four agents", async () => {
-  await withPage(async ({ page, dots, emit }) => {
+// --- The one menu of the head ---
+
+for (const width of [360, 768, 1440]) {
+  test(`at ${width} px the head has one menu: the room's entries, a line, the others; each gives the focus back`, async () => {
+    const label = "A garden with a name that is much too long for the head of any page ".repeat(4).trim();
+    await withPage(async ({ page, dialog, dots, entries, choose, hasFocus }) => {
+      const field = page.getByRole("textbox", { name: "Name of the room" });
+      assert.equal(await page.locator(":is(.topbar, .room-head) .menu-dots").count(), 1);
+      const box = selector => page.locator(selector).evaluate(node => ({ ...node.getBoundingClientRect().toJSON(),
+        cut: node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === "ellipsis" }));
+      const [title, faces, more] = [await box("#room-title"), await box(".face-row"), await box("#open-menu")];
+      assert.ok(title.cut && faces.left - title.right <= 9 && faces.right <= more.left, JSON.stringify([title, faces, more]));
+
+      // Rename comes with the answer of GET /api/rooms.
+      await page.locator("#app-menu button", { hasText: "Rename" }).waitFor({ state: "attached" });
+      await dots.focus();
+      await page.keyboard.press("Enter");
+      await entries.first().waitFor();
+      assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Delete room"]);
+      const line = await page.getByRole("menu").getByRole("separator").boundingBox();
+      const last = await entries.last().boundingBox(), next = await page.locator("#open-text-size").boundingBox();
+      assert.ok(last.y + last.height <= line.y && line.height > 0 && line.y + line.height <= next.y, "a line between the two groups");
+      // The arrows go through both groups and around.
+      assert.equal(await hasFocus(entries.first()), true);
+      for (let step = 0; step < 3; step++) await page.keyboard.press("ArrowDown");
+      assert.equal(await hasFocus(page.locator("#open-text-size")), true);
+      for (let step = 0; step < 4; step++) await page.keyboard.press("ArrowUp");
+      assert.equal(await hasFocus(page.locator("#app-menu button").last()), true);
+      await page.keyboard.press("Escape");
+      await entries.first().waitFor({ state: "hidden" });
+      assert.equal(await hasFocus(dots), true, "Escape in the menu");
+
+      for (const [name, part] of [["Rename", field], ["Agents", dialog], ["Delete room", dialog]]) {
+        await choose(name);
+        await part.waitFor();
+        assert.equal(await entries.first().isVisible(), false, name);
+        await page.keyboard.press("Escape");
+        await part.waitFor({ state: "detached" });
+        await until(() => hasFocus(dots), `the focus after ${name}`);
+      }
+    }, { width, rooms: [{ ...garden, label }] });
+  });
+}
+
+test("the room's entries go with the right while the menu is open, and a direct room has none", async () => {
+  await withPage(async ({ page, emit, dots, entries }) => {
+    const become = capabilities => page.evaluate(async value => (await import("/core/me.js")).setMe({ account: "kite", label: "Kite",
+      role: "", capabilities: value, mail: [], devices: [] }), capabilities);
+    await dots.click();
+    await entries.first().waitFor();
+    await become(["read"]);
+    await entries.first().waitFor({ state: "detached" });
+    assert.equal(await page.getByRole("menuitem", { name: "Text size" }).isVisible(), true, "the menu stays open");
+    assert.equal(await page.evaluate(() => Boolean(document.activeElement.closest("#app-menu"))), true, "and keeps the focus");
+    assert.equal(await page.getByRole("menu").getByRole("separator").count(), 0);
+    await become(["read", "write", "administer"]);
+    await entries.first().waitFor();
+    await emit(snapshotOf(garden, { room: { form: "direct" } }));
+    await entries.first().waitFor({ state: "detached" });
+  }, { rooms: [garden] });
+});
+
+test("on a phone Rename has room beside four agents", async () => {
+  await withPage(async ({ page, choose, emit }) => {
     await emit(snapshotOf({ ...garden, agents: ["rivet", "moss", "kite", "scout"] }));
     await page.locator(".face-row button").nth(3).waitFor();
-    await dots.click();
-    const { x, y, width, height } = await page.locator("dialog.member-menu[open]").boundingBox();
-    assert.ok(x === 0 && width === 360 && Math.abs(y + height - 740) <= 1, JSON.stringify([x, y, width, height]));
-    await page.getByRole("menuitem", { name: "Rename" }).click();
+    await choose("Rename");
     const [form, cancel, save] = await page.locator(".name-edit, .name-edit button").evaluateAll(nodes => nodes.map(node => {
       const { left, right } = node.getBoundingClientRect();
       return { left, right };

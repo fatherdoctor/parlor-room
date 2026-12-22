@@ -57,6 +57,11 @@ class OtherProgram(BaseHTTPRequestHandler):
 
 
 class DoctorTests(unittest.TestCase):
+    def setUp(self):
+        # Neither the site nor the linked agents of the account that runs the tests count here.
+        home = self.enterContext(tempfile.TemporaryDirectory(prefix="doctor-home-"))
+        self.enterContext(patch.dict(os.environ, {"HOME": home, "XDG_CONFIG_HOME": "", "PARLOR_ROOM_HOME": ""}))
+
     def site(self, server="ours"):
         """A site with one signed-in browser, and what holds its port: "ours", "other" or None."""
         folder = tempfile.TemporaryDirectory(prefix="doctor-")
@@ -163,6 +168,10 @@ class DoctorTests(unittest.TestCase):
             ("strange_screen", agent(), FakeLinks(helper=doctor.STRANGE_SCREEN), rivet, 1),
             ("plain_terminal", agent(pane=None), FakeLinks(powers=()), {**rivet, "program": "claude"}, 1),
             ("no_messages", agent("Moss 2"), FakeLinks(powers=()), {"name": "Moss 2", "short": "moss-2"}, 1),
+            ("stopped", agent(), FakeLinks(powers=("write", doctor.STOPPED)), rivet, 1),
+            ("waits", agent(), FakeLinks(powers=("asks",)), rivet, 1),
+            ("join_not_now", agent(program="codex", pane=None), FakeLinks(powers=("not_now",)), rivet, 1),
+            ("join_taken_back", agent(), FakeLinks(powers=("taken_back",)), rivet, 1),
             ("no_member", agent(), FakeLinks(member="no answer"), {**rivet, "reason": "no answer"}, 1),
             # A note, and no fault.
             ("full_path", agent(has_command=False), FakeLinks(), {"path": doctor.full_path()}, 0),

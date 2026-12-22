@@ -12,28 +12,20 @@
 .new-room > .plus { display: none; font-size: 1.35rem; line-height: 1; }
 .rooms-line { flex: 1 0 100%; min-inline-size: 0; font-weight: 400; overflow-wrap: anywhere; }
 
-/* The dots beside the name. They give their space to the name first and then lie in the gap before the faces. The target
-   reaches over the name, which nobody presses, and not over the faces or the kind of the room. */
+/* The name has the whole title when nothing stands beside it. A long one ends with "…" (h1 in sessions/sessions.css). */
 .room-name { display: flex; align-items: center; min-width: 0; }
-.room-name > h1 { flex: 0 1 auto; }
-.room .room-dots {
-  position: relative;
-  z-index: 1;
-  display: inline-grid;
-  flex: 0 1000000 1.5rem;
-  place-items: center;
-  min-inline-size: .5rem;
-  min-block-size: 0;
-  block-size: 1.5rem;
-  margin-inline-end: -.5rem;
-  padding: 0;
-  border: 0;
-}
-.room-dots::after { content: ""; position: absolute; inset-block: calc((100% - 44px) / 2); inset-inline-end: 0; inline-size: 44px; }
-.room-title:has(> .room-about) .room-dots::after { inset-block: calc(100% - 44px) 0; }
-.room-name:has(> .name-edit) { grid-column: 1 / -1; align-items: start; }
-.room-name:has(> .name-edit) > .room-dots::after { content: none; }
+.room-name:is(:only-child, :has(> .name-edit)) { grid-column: 1 / -1; }
 .name-edit { flex: 1 1 auto; min-width: 0; }
+
+/* The entries of the room in the menu "More", and the line below them. */
+.room-entries, .room-entries > [role="group"] { display: grid; }
+.room-entries > [role="separator"] { block-size: 1px; margin: .3rem .5rem; background: var(--line); }
+/* The menu is longer with them, so it scrolls on a low page. */
+.app-menu:has(> .room-entries) {
+  max-block-size: calc(var(--visible-height, 100dvh) - var(--bar-height) - var(--room-top, 0px) - 1.5rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
 
 /* The dialogs. New room stands outside the view of a room, so the gap is set here too. */
 .rooms-dialog { --room-gap: max(8px, var(--corner-x)); --foot: 1rem; }

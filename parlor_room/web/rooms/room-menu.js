@@ -1,11 +1,35 @@
-// The menu of a group room beside its name: Rename, Agents and Delete room (docs/designs/rooms-from-the-page.md, section 11).
-// room-feed/index.js draws these parts in the head and in the view of the room. `act` says which one is open: "menu",
-// "rename", "agents", "delete" or null.
-import { useStore } from "../core/store.js";
-import { isSheet } from "../room-feed/member-menu.js";
+// The entries of a group room in the menu "More": Rename, Agents and Delete room (docs/designs/rooms-from-the-page.md,
+// section 11), and what they open. index.js puts the entries into the menu, and room-feed/index.js draws the open part in the
+// head or in the view of the room. `act` says which one is open: "rename", "agents", "delete" or null.
+import { can } from "../core/me.js";
+import { createSlice, useStore } from "../core/store.js";
+import { currentView } from "../core/view.js";
+import { isDirect } from "../room-feed/direct.js";
 import { memberName, text, useMembers } from "../room-feed/members.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { AgentList, FAILED, RoomsDialog, ask, change, deletedHere, loadRooms, refreshUntil, refusal, roomsState } from "./new-room.js";
+
+// The menu stands outside the view of the room, so the open part is in the store.
+const actSlice = createSlice("ui.room-act", { roomId: null, act: null });
+const actOf = (state, roomId) => state.roomId === roomId ? state.act : null;
+
+// `next` is the new part, or a function of the current one.
+function changeAct(roomId, next) {
+  actSlice.update(state => {
+    const current = actOf(state, roomId);
+    const act = typeof next === "function" ? next(current) : next;
+    return act === current ? state : { roomId, act };
+  });
+}
+
+// For the view of a room: [act, setAct]. The open part goes with the view.
+export function useAct(roomId) {
+  const act = useStore(state => actOf(state["ui.room-act"], roomId));
+  useLayoutEffect(() => () => changeAct(roomId, null), []);
+  return [act, next => changeAct(roomId, next)];
+}
+
+const focusMore = () => document.getElementById("open-menu")?.focus();
 
 // The room as the server has it now. Its `revision` goes with each change.
 async function readRoom(roomId) {
@@ -81,67 +105,55 @@ function NameForm({ roomId, label, onDone }) {
   `;
 }
 
-export function RoomName({ roomId, label, group, act, setAct }) {
-  const dots = useRef(null);
+export function RoomName({ roomId, label, act, setAct }) {
   const renaming = act === "rename";
   // A hidden title still names the region of the room.
   return html`
     <div class="room-name">
-      <h1 id="room-title" hidden=${renaming}>${label}</h1>
+      <h1 id="room-title" hidden=${renaming} title=${label}>${label}</h1>
       ${renaming && html`<${NameForm} roomId=${roomId} label=${label} onDone=${() => {
         setAct(null);
-        dots.current?.focus();
+        focusMore();
       }} />`}
-      ${group && html`<button type="button" class="quiet room-dots" title="Room menu" aria-label="Room menu" aria-haspopup="menu"
-        ref=${dots} onClick=${event => {
-          event.currentTarget.focus();
-          setAct("menu");
-        }}><span class="menu-dots" aria-hidden="true"></span></button>`}
     </div>
   `;
 }
 
 // --- The menu ---
 
-function Menu({ onChoose, onClose }) {
-  const dialog = useRef(null);
+// The entries of a room. They stand in "More", the one menu of the head (menu/ui-menu.js).
+function Menu({ onChoose }) {
   // Without the routes of the rooms there is nothing to rename or to delete. Agents still brings one back.
   const full = useStore(state => roomsState(state).state === "ready");
-  useLayoutEffect(() => {
-    const node = dialog.current;
-    // Before showModal, which gives the focus to the menu.
-    const at = document.activeElement.getBoundingClientRect();
-    node.showModal();
-    if (isSheet()) return; // room-feed.css puts it at the lower edge of a phone.
-    // The margin of the menu keeps it away from the edges.
-    const edge = parseFloat(getComputedStyle(node).marginLeft);
-    const free = document.documentElement.clientWidth - node.offsetWidth - edge;
-    node.style.left = `${Math.max(0, Math.min(at.left, free) - edge)}px`;
-    node.style.top = `${Math.max(0, at.bottom + 4 - edge)}px`;
-  }, []);
-
-  function press(event) {
-    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (!step) return;
-    event.preventDefault();
-    const items = [...dialog.current.querySelectorAll("[role=menuitem]")];
-    items.at((items.indexOf(document.activeElement) + step) % items.length).focus();
-  }
-  const item = (act, words) => html`<button type="button" class="quiet" role="menuitem" key=${act} onClick=${() => {
-    // The dots have the focus again before the next part opens, so that it gives the focus back there.
-    dialog.current.close();
+  const item = (act, words) => html`<button type="button" role="menuitem" key=${act} onClick=${() => {
+    // The entry goes with the menu. "More" has the focus before the next part opens, so that it gives the focus back there.
+    focusMore();
     onChoose(act);
   }}>${words}</button>`;
   return html`
-    <dialog class="member-menu" ref=${dialog} aria-label="Room menu" onClose=${onClose} onKeyDown=${press}
-      onClick=${event => event.target === dialog.current && dialog.current.close()}>
-      <div class="menu-body"><div class="menu-items" role="menu" aria-label="Room menu">
+    <div class="room-entries" role="none">
+      <div role="group" aria-label="Room">
         ${full && item("rename", "Rename")}
         ${item("agents", "Agents")}
         ${full && item("delete", "Delete room")}
-      </div></div>
-    </dialog>
+      </div>
+      <div role="separator"></div>
+    </div>
   `;
+}
+
+// The ID of the open room when it has these entries for this person, else null. A direct room is a chat and has none.
+function roomWithEntries(state) {
+  const { sessions = [], activeId = null, rooms } = state;
+  if (currentView(state) !== null || !can("administer", state)) return null;
+  const entry = sessions.find(({ id, kind }) => id === activeId && kind === "room");
+  return entry && !isDirect(entry, rooms?.[entry.id]) ? entry.id : null;
+}
+
+// "More" shows it above its own entries (index.js puts it there).
+export function RoomEntries() {
+  const roomId = useStore(roomWithEntries);
+  return roomId === null ? null : html`<${Menu} key=${roomId} onChoose=${act => changeAct(roomId, act)} />`;
 }
 
 // --- Agents ---
@@ -278,10 +290,9 @@ export function RoomActs({ roomId, label, members, snapshot, act, setAct }) {
   // of the page, is it sure that nothing has the focus: at its close a button inside can still have it.
   const last = useRef(act);
   useLayoutEffect(() => {
-    if (!act && last.current && document.activeElement === document.body) document.querySelector(".room-dots")?.focus();
+    if (!act && last.current && document.activeElement === document.body) focusMore();
     last.current = act;
   }, [act]);
-  if (act === "menu") return html`<${Menu} key="menu" onChoose=${setAct} onClose=${closed("menu")} />`;
   if (act === "agents") {
     return html`<${Agents} key="agents" roomId=${roomId} members=${members} snapshot=${snapshot} onClose=${closed("agents")} />`;
   }
