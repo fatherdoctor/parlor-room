@@ -21,7 +21,7 @@ export const COLOR_SETS = Object.freeze({
 
 // The tokens that take the hue, and the ones that the main color stands on as text.
 export const TINTED = Object.freeze(["page", "text", "panel", "raised", "line", "muted", "hover-muted", "bubble", "mark",
-  "mark-line", "current", "current-line", "person-line", "edge", "on-mark"]);
+  "mark-line", "current", "current-line", "person-line", "edge", "on-mark", "mine"]);
 export const GROUNDS = Object.freeze(["page", "panel", "raised", "bubble", "mark", "current"]);
 export const MINIMUM = 4.5;
 // A main color with this much color (OKLCH chroma) or more gives the grounds all the color they have in the look; a

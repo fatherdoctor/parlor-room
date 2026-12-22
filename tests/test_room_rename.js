@@ -185,6 +185,32 @@ test("with eight members on a phone every control is a full target on the page, 
   }, { list: eight, viewport: { width: 320, height: 568 } });
 });
 
+test("the person's own dialog saves name, color and face, and the room shows them at once", async () => {
+  const own = { name: "Juniper", look: "green", face: "fox" };
+  await withRoom(async ({ page, sends, dialog, field, button, hasFocus }) => {
+    const name = page.locator('.message[data-role="operator"] button.name').first();
+    await name.click();
+    await dialog.getByRole("heading", { name: "Your name and icon" }).waitFor();
+    assert.equal(await button("Curls").getAttribute("aria-pressed"), "true", "the standard face");
+    await button("Fox").click();
+    await button("Green").click();
+    await field.fill("Juniper");
+    await button("Save").click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(sends, [["/api/room/person", own]]);
+    assert.equal(await name.textContent(), "Juniper");
+    assert.equal(await hasFocus(name), true);
+    for (const place of ['.message[data-role="operator"]', '.room-side .member[data-role="operator"]']) {
+      assert.equal(await page.locator(`${place}[data-color="green"] .face[data-face="fox"]`).first().isVisible(), true, place);
+    }
+    await page.locator("#open-menu").click();
+    await page.getByRole("menuitem", { name: "Settings" }).click();
+    await page.locator(".person-choice", { hasText: "Juniper" }).click();
+    await dialog.waitFor();
+    assert.equal(await field.inputValue(), "Juniper");
+  }, { answer: async () => ({ json: { person: own } }) });
+});
+
 test("the dialog of a member that leaves closes for good, and a server that cannot rename gets no entry", async () => {
   await withRoom(async ({ page, emit, dialog, open, face }) => {
     await open(face(1));

@@ -292,7 +292,7 @@ test("an empty room offers its members", async () => {
   });
 });
 
-test("on a phone the composer is one row, and the faces open the members", async () => {
+test("on a phone the members are in the three-dot menu, and their faces in the head", async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(fixture);
     await waitForSeq(page, 415);
@@ -305,9 +305,9 @@ test("on a phone the composer is one row, and the faces open the members", async
     assert.equal(await page.locator(".room-side").isVisible(), false);
     assert.equal(await page.locator("#open-sessions").isVisible(), true);
     assert.equal(await page.locator("#open-menu").isVisible(), true);
-    const members = page.getByRole("button", { name: "Members: 1 person · 2 agents" });
-    assert.equal(await members.evaluate(node => Boolean(node.closest(".room-head"))), true, "the faces stand in the head");
-    await members.click();
+    assert.equal(await page.locator(".room-head .face-row button").count(), 2);
+    await page.locator("#open-menu").click();
+    await page.getByRole("menuitem", { name: "Members" }).click();
     assert.equal(await page.locator(".room-dialog .member").count(), 3);
   }, { viewport: { width: 360, height: 740 } });
 });
@@ -368,6 +368,23 @@ test("on a phone of 360 px the message box takes at least 85 % of the page, and 
   }, { viewport: { width: 360, height: 740 }, touch: true });
 });
 
+test("the person's own message is as wide as the others, filled, with the face at the right of the name line", async () => {
+  for (const width of [390, 1280]) {
+    await withRoom(async ({ page, emit }) => {
+      await emit(snapshotOf([message(1, { role: "user", sender_id: "operator", text: "Short." }), message(2, { text: "Short." })]));
+      await waitForSeq(page, 2);
+      await lookLoaded(page);
+      const [own, other, face, name] = await Promise.all(['[data-seq="1"] .body', '[data-seq="2"] .body', '[data-seq="1"] .face',
+        '[data-seq="1"] .name'].map(part => boxOf(page, `.feed ${part}`)));
+      assert.ok(Math.abs(own.width - other.width) <= 1, `${own.width} and ${other.width}`);
+      assert.ok(face.left > name.right && face.top < name.bottom, "the face is at the right, in the line of the name");
+      if (width === 390) assert.ok(face.right < own.right && face.top > own.top, "inside the bubble");
+      const [fill, plain] = await page.locator(".feed .body").evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backgroundColor));
+      assert.notEqual(fill, plain);
+    }, { viewport: { width, height: 740 } });
+  }
+});
+
 test("nothing scrolls the page sideways at 320 px or at twice the text size", async () => {
   await withRoom(async ({ page, emit }) => {
     const wide = `| ${"Column | ".repeat(12)}\n|${"---|".repeat(12)}\n| ${"value | ".repeat(12)}`;
@@ -407,19 +424,31 @@ test("a member has one face and one color in every place, and no two members sha
     assert.ok(side.every(words => !/blank|slate|undefined/.test(words)), side.join());
     assert.deepEqual(await facesIn(".feed"), side);
     assert.deepEqual(await facesIn(".face-row"), side);
-    assert.deepEqual(await facesIn(".open-members"), side.slice(0, 3));
-    assert.equal(await page.locator(".open-members .more").textContent(), "+2");
+    for (const [width, count, rest] of [[411, 3, "+2"], [360, 2, "+3"]]) {
+      await page.setViewportSize({ width, height: 740 });
+      await page.waitForFunction(text => document.querySelector(".open-members")?.textContent === text, rest);
+      assert.deepEqual(await facesIn(".face-row"), side.slice(0, count));
+      const targets = await page.locator(".face-row button").evaluateAll(nodes => nodes.map(node => {
+        const { left, right, width: wide, height } = node.getBoundingClientRect();
+        return { left, right, wide, height };
+      }));
+      for (const [index, box] of targets.entries()) {
+        assert.ok(box.wide >= 44 && box.height >= 44 && (!index || box.left >= targets[index - 1].right), JSON.stringify(targets));
+      }
+      assert.ok(targets[0].left >= (await boxOf(page, ".room-title")).right, "beside the title");
+    }
   });
 });
 
-test("in the head of a phone the busy faces come first, and none moves while the button is in use", async () => {
+test("in the head of a phone the busy faces come first, and none moves while they are in use", async () => {
   await withRoom(async ({ page, emit }) => {
     const five = busy => agents(5).map((member, index) => ({ ...member, profile: { name: `Agent ${index}`,
       look: ["teal", "amber", "blue", "rose", "green"][index] }, running: busy.includes(index) }));
     const show = busy => emit(snapshotOf(span(1, 3), { members: five(busy) }));
-    const row = page.locator(".open-members");
+    const row = page.locator(".face-row");
+    const button = row.locator("button").first();
     const colors = () => row.locator(".face").evaluateAll(nodes => nodes.map(node => node.dataset.color));
-    const waitFor = expected => page.waitForFunction(words => words === [...document.querySelectorAll(".open-members .face")]
+    const waitFor = expected => page.waitForFunction(words => words === [...document.querySelectorAll(".face-row .face")]
       .map(node => node.dataset.color).join(), expected.join());
     const signs = () => row.locator(".face").evaluateAll(nodes => nodes.map(node => node.dataset.busy ?? ""));
     await show([]);
@@ -427,12 +456,12 @@ test("in the head of a phone the busy faces come first, and none moves while the
     await show([1, 4]);
     await waitFor(["amber", "green", "teal"]);
     assert.deepEqual(await signs(), ["true", "true", ""]);
-    assert.equal(await row.locator(".more").textContent(), "+2");
+    assert.equal(await row.locator(".open-members").textContent(), "+2");
 
-    for (const [hold, release] of [[() => row.focus(), () => row.blur()], [() => row.hover(), () => page.mouse.move(5, 600)]]) {
+    for (const [hold, release] of [[() => button.focus(), () => page.evaluate(() => document.activeElement.blur())], [() => row.hover(), () => page.mouse.move(5, 600)]]) {
       await hold();
       await show([3]);
-      await page.waitForFunction(() => !document.querySelector(".open-members .face[data-busy]"));
+      await page.waitForFunction(() => !document.querySelector(".face-row .face[data-busy]"));
       assert.deepEqual(await colors(), ["amber", "green", "teal"], "nothing jumps");
       await release();
       await waitFor(["rose", "teal", "amber"]);
@@ -448,7 +477,7 @@ test("in the head of a phone the busy faces come first, and none moves while the
         - parseFloat(height), face: node.offsetWidth };
     });
     assert.ok(sign.left > sign.face / 2 && sign.top > sign.face * .75, JSON.stringify(sign));
-  }, { viewport: { width: 390, height: 844 } });
+  }, { viewport: { width: 411, height: 844 } });
 });
 
 test("on a touch screen the heads of all messages are equally high, and each control is a full target", async () => {
@@ -460,7 +489,7 @@ test("on a touch screen the heads of all messages are equally high, and each con
     const heads = await page.locator('.message[data-kind="message"] .by').evaluateAll(nodes => nodes.map(node => node.offsetHeight));
     assert.ok(Math.abs(heads[0] - heads[1]) <= 1 && heads[0] < 30, heads.join());
     await page.evaluate(() => { document.documentElement.dataset.textSize = "small"; });
-    for (const part of [".feed button.name", ".fold", ".open-members", ".at-button", ".add-button", ".send-button"]) {
+    for (const part of [".feed button.name", ".fold", ".face-row button", ".at-button", ".add-button", ".send-button"]) {
       const box = await boxOf(page, `.room ${part}`);
       assert.ok(box.height >= 44 && box.width >= 44, `${part}: ${box.width} x ${box.height}`);
     }
@@ -501,7 +530,7 @@ test("in full screen the controls stay clear of the round corners of a phone, an
       await page.locator(".open-members").click();
       await away("dialog.room-dialog");
       await page.locator(".room-dialog .member button.name").last().click();
-      await away("dialog.member-menu");
+      await away(".member-menu button"); // The sheet itself lies on the lower edge.
       await page.keyboard.press("Escape");
       if (await page.locator("dialog[open]").count()) await page.keyboard.press("Escape");
 

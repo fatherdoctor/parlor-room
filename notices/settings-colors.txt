@@ -5,7 +5,6 @@ The conversion between sRGB and OKLab uses the published matrices of the color s
 name: OKLab, by Björn Ottosson
 page: https://bottosson.github.io/posts/oklab/
 status: the numbers of the two conversions, written into new code
-to check before release: this entry was written without network access. Compare the numbers and the terms of use with
-the page, then remove this line.
+terms: public domain, or MIT (said on the page)
 
 The contrast formula is the one of WCAG 2. The sets, the tint and the correction are new code.

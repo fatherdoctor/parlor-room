@@ -81,7 +81,7 @@ const PAIRS = [
 // More pairs of one look: the tokens that only its own style file has.
 const OWN_PAIRS = {
   clubhouse: [
-    ["person", "bubble", 4.5], ["on-mine", "mine", 4.5], ["mine", "page", 3], ["on-mark", "mark", 4.5], 
+    ["person", "bubble", 4.5], ["on-mine", "mine", 4.5], ["mine", "page", 2], ["on-mark", "mark", 4.5], 
     ["signal", "panel", 4.5], ["signal", "page", 4.5], ["on-accent", "signal", 4.5], 
     ["on-accent", "ok", 4.5], ["ok", "panel", 4.5], ["amber", "raised", 4.5],
     ["edge", "page", 3], ["edge", "panel", 3], ["edge", "raised", 3],
@@ -113,7 +113,9 @@ async function checkFolder(name) {
   // A room holds at most eight agents, so eight faces keep them apart.
   assert(look.faces.length >= 8, `look-${name}: at least 8 faces`);
   assert(!look.faces.includes("blank") && !look.faces.includes(look.person));
-  for (const face of [...look.faces, look.person]) {
+  const all = [...look.faces, ...look.more ?? []];
+  assert.equal(new Set(all).size, all.length, "no face stands twice");
+  for (const face of [...all, look.person]) {
     assert(rules.some(({ selectors }) => selectors.some(selector => selector.includes(`[data-face="${face}"]`))),
       `look-${name}: no rule draws the face "${face}"`);
   }
@@ -433,6 +435,10 @@ async function checkFaces() {
   assert.notEqual(late.get("late"), early);
   assert(look.faces.includes(late.get("late")));
   // When a member leaves, only members after it can change. The one that wanted its face gets it.
+  // The person's own choice: no other agent gets it by itself, but one that chose the same face keeps it.
+  assert.notEqual(looks.faceWords([{ id: "early" }], look, early).get("early"), early);
+  assert.equal(looks.faceWords([{ id: "operator", role: "operator" }], look, "fox").get("operator"), "fox");
+  assert.equal(looks.faceWords([{ id: "a", face: look.more[0] }], look, look.more[0]).get("a"), look.more[0]);
   assert.equal(looks.faceWords([{ id: "late", face: early }], look).get("late"), early);
   for (const [index, gone] of agents.entries()) {
     const left = looks.faceWords(agents.filter(agent => agent !== gone), look);

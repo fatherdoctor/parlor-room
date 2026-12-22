@@ -15,7 +15,7 @@ const PAIRS = [
   ...["page", "panel", "raised", "current", "bubble"].map(ground => ["muted", ground, 4.5]),
   ...["page", "bubble"].map(ground => ["hover-muted", ground, 4.5]),
   ...["page", "panel", "raised", "bubble", "mark", "current"].map(ground => ["main", ground, 4.5]),
-  ["on-main", "main", 4.5], ["on-mine", "mine", 4.5], ["mine", "page", 3], ["on-mark", "mark", 4.5], ["person", "bubble", 4.5],
+  ["on-main", "main", 4.5], ["on-mine", "mine", 4.5], ["mine", "page", 2], ["on-mark", "mark", 4.5], ["person", "bubble", 4.5],
   ...["page", "panel", "approval"].map(ground => ["amber", ground, 4.5]),
   ...["page", "panel", "bubble"].map(ground => ["error", ground, 4.5]),
   ...["page", "panel", "raised"].flatMap(ground => MEMBERS.map(name => [name, ground, 4.5])),

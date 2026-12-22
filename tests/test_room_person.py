@@ -10,7 +10,7 @@ from parlor_room.routes import Device
 
 from test_room_menu_api import CRITIC, NO_PROFILE, MenuCase
 
-ME = {"name": "Captain", "look": "green", "face": "bear"}
+ME = {"name": "Juniper", "look": "green", "face": "bear"}
 
 
 class PersonTests(MenuCase):
@@ -31,14 +31,14 @@ class PersonTests(MenuCase):
         self.assertEqual((self.shown(), self.shown(other)), (ME, ME))
         self.assertEqual(stat.S_IMODE(person_path(self.settings.access).stat().st_mode), 0o600)
         self.assertIn('"action":"room_person"', self.log.getvalue())
-        self.assertNotIn("Captain", self.log.getvalue())
+        self.assertNotIn("Juniper", self.log.getvalue())
         self.assertEqual(self.put(NO_PROFILE, token=other), (200, {"person": NO_PROFILE}))
         self.assertIsNone(self.shown())
 
     def test_no_agent_gets_the_name(self):
         self.put(ME)
         self.say("@claude-a please review the plan")
-        self.assertNotIn("Captain", json.dumps(self.read()))
+        self.assertNotIn("Juniper", json.dumps(self.read()))
 
     def test_only_the_signed_in_person_changes_it(self):
         self.put(ME)
@@ -69,7 +69,7 @@ class PersonTests(MenuCase):
             with self.subTest(name=name):
                 self.assertEqual(self.put({**ME, "name": name})[1]["error"], "name_taken")
         self.assertEqual(self.put(ME)[0], 200)
-        self.assertEqual(self.call("profile", member="planner-b", name="CAPTAIN")[1]["error"], "name_taken")
+        self.assertEqual(self.call("profile", member="planner-b", name="JUNIPER")[1]["error"], "name_taken")
 
     def test_a_bad_stored_value_is_the_standard(self):
         self.put(ME)

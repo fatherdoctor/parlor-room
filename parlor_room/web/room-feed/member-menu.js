@@ -21,8 +21,11 @@ export async function changeMember(action, roomId, memberId, extra) {
   }
 }
 
+const isSheet = () => matchMedia("(max-width: 44rem)").matches;
+
 // Below the face, or above it near the end of the page. The margin of the menu keeps it away from every edge.
 function place(node, at) {
+  if (isSheet()) return node.removeAttribute("style"); // room-feed.css puts it at the lower edge.
   const edge = parseFloat(getComputedStyle(node).marginLeft);
   const { width, height } = node.getBoundingClientRect();
   const { clientWidth, clientHeight } = document.documentElement;
@@ -33,9 +36,8 @@ function place(node, at) {
 }
 
 // `at` is the box of the face or name that was pressed, and `offers` has the words of the entries that work here.
-// `openChat` is null for a member without a chat in the list, `listName` is
-// the name of the same agent in the chat list, and `rename` is null when the server cannot rename. With no
-// entry left, the menu only says who the member is.
+// `openChat` is null for a member without a chat in the list, `listName` is the name of the same agent in the chat list, and
+// `rename` is null when the server cannot rename. With no entry left, the menu only says who the member is.
 export function MemberMenu({ roomId, member, at, offers, openChat, listName, rename, onClose }) {
   const dialog = useRef(null);
   // While the question stands, the side of its Remove: "start" or "end".

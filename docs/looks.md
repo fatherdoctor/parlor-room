@@ -40,7 +40,7 @@ The markup is the same for every look.
 |---|---|
 | Frame | `.workspace` with `.rail`, `main.room` and `.room-side` (the members, on a wide page) |
 | In `.room`, in this order | `.room-head` (`.room-title` with `h1` and, in a shared or a paused room, `.room-about` (`.room-kind` with `.short` for a wide page and `.brief` for a phone), then the faces), `.feed`, `.draft-place` (`.draft-image`), `.composer` (`.picker`, `textarea`, `.at-button`, `.add-button`, `.send-line`, `.send-button`), the same box as in a one-on-one chat |
-| The faces in the head | `.face-row` with one button for each member on a wide page; `.open-members` with `.face` and `.more`, one button for the list, on a phone |
+| The faces in the head | `.face-row` with one button for each member; on a phone only the first ones, and then `.open-members`, the button for the list |
 | The menu of a face | `.member-menu` with `.menu-body`: `.member`, `.menu-items`, `.actions`, `.menu-note` |
 | A message | `.message[data-kind]` with `.face` and `.body`; in the body `.by` (`.name`, `.handle`, `.provider`, `time`), `.copy`, `.image`, `.fold`. A notice has no `.face` and no `.by`: its `time` follows the text |
 | Members and dialogs | `.member` with `.face`, `.name` and `small` (`.handle`, `.provider`), `.room-dialog`, `.dialog-head`, `.facts`, `.pitch`, `.name-form`, `.colors`, `.actions`, `.primary`, `.quiet` |
@@ -53,7 +53,7 @@ States are attributes:
 | Attribute | On | Meaning |
 |---|---|---|
 | `data-kind` | a message | `message` or `notice` |
-| `data-role` | a message or a member | `operator` (a person) or `agent` |
+| `data-role` | a message or a member | `operator` (a person) or `agent`. The sender of a person's message is a button as well, and its look can fill the message: `--mine` is the ground and `--on-mine` all the text on it |
 | `data-color` | a message, a member or a face | the member's color, one of the eight names |
 | `data-busy` | a face | the member's session works now. The look draws a small sign; the word "busy" stands beside it for a screen reader |
 | `data-away` | a face | no message reaches the member: it is offline, paused or muted. The word stands beside it for a screen reader |

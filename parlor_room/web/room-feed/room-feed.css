@@ -86,17 +86,9 @@
 }
 .room-state { margin-inline-start: .5rem; }
 
-.face-row { display: none; }
-.face-row button { display: grid; place-items: center; min-width: max(2.75rem, 44px); padding: 0; }
-.open-members {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: .3rem;
-  min-width: 44px;
-  margin-inline-start: auto;
-  padding-inline: .35rem;
-}
+/* The faces keep their size at a large text size, and so do their targets. */
+.face-row { display: flex; flex-wrap: wrap; justify-content: end; margin-inline-start: auto; }
+.face-row button { display: grid; place-items: center; min-width: 44px; min-height: 44px; padding: 0; }
 
 /* The view keeps the reader's place itself (feed.js). The browser's own anchoring would move it a second time. */
 .room > .feed {
@@ -194,6 +186,13 @@
 .menu-body { padding: .5rem .75rem; }
 .menu-items { display: grid; }
 .menu-items > button { padding-inline: 0; text-align: start; }
+/* On a phone the menu is a sheet at the lower edge, near the thumb. A tap beside it closes it. */
+@media (max-width: 44rem) {
+  .member-menu { inset: auto 0 0; width: 100%; max-width: none; margin: 0; }
+  .member-menu::backdrop { background: var(--backdrop); }
+  .menu-body { padding: .75rem max(1rem, var(--corner-side)) max(.75rem, var(--corner-bottom)); }
+  .menu-items > button { min-height: 3.25rem; }
+}
 /* Two halves: member-menu.js puts Remove on the one that was not pressed before. */
 .menu-body > .actions { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; margin-block: .75rem .25rem; }
 .menu-note { color: var(--muted); overflow-wrap: anywhere; }
@@ -212,6 +211,9 @@
 .facts dd { margin: 0; overflow-wrap: anywhere; }
 
 .room-side { display: none; }
+/* The person in Settings */
+.person-choice { display: flex; align-items: center; gap: .75rem; inline-size: 100%; min-block-size: 3.5rem; margin-block-start: .5rem; text-align: start; }
+.person-choice > :last-child { margin-inline-start: auto; color: var(--accent); }
 .room-side h2 { margin-block-end: .5rem; }
 @media (min-width: 50rem) {
   .conversation { --room-side: 1.5rem; }
@@ -223,8 +225,6 @@
     padding: calc(var(--bar-height) + var(--room-top) + .5rem) 1rem max(1rem, var(--room-bottom));
     border-inline-start: 1px solid var(--line);
   }
-  .face-row { display: flex; flex-wrap: wrap; margin-inline-start: auto; }
-  .open-members { display: none; }
   /* More lies on the member column here. */
   .room-head { padding-inline-end: 1rem; }
   /* The kind stands beside the title here. */
