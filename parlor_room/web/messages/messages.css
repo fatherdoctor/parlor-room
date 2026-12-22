@@ -173,25 +173,28 @@
 }
 .message-actions button:is(:hover, :focus-visible), .message-actions button[data-done] { color: var(--accent); }
 .row-time { user-select: none; }
+/* The time of a line of steps is as quiet as the time of a bubble (.stamp). It stands behind the line, for the pointer, for
+   the keyboard and while the line is open. On a phone it waits for a swipe (below). */
+.activity summary .row-time { visibility: hidden; order: 1; margin-inline-start: .6rem; color: var(--muted); font-size: .6875rem; font-variant-numeric: tabular-nums; }
+.activity[open] > summary .row-time, .activity summary:is(:hover, :focus-visible) .row-time { visibility: visible; }
 @media (min-width: 44.0625rem) {
   .message { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: .5rem; align-items: start; }
   .message > .body { grid-area: 1 / 1; }
   .message > .receipt { grid-area: 2 / 1; }
   /* The two buttons are as high as a bubble of one line, so that they push no message away. */
   .message-actions { grid-area: 1 / 2; margin-block: -3px; }
-  .activity .row-time { margin-right: .5rem; }
 }
 @media (max-width: 44rem) {
   .events { touch-action: pan-y pinch-zoom; overflow-x: clip; }
   .events pre { overflow: auto; }
-  .events .activity .row-time {
+  .events .activity > summary .row-time {
     position: absolute;
     left: calc(100% + .5rem);
     top: 0;
     visibility: hidden;
   }
   .events[data-times] .activity summary { transform: translateX(-4.5rem); }
-  .events[data-times] .activity .row-time { visibility: visible; }
+  .events[data-times] .activity > summary .row-time { visibility: visible; }
   .message-actions {
     position: absolute;
     right: 0;
