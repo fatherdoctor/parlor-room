@@ -37,6 +37,12 @@ class SnapshotFixture(unittest.TestCase):
     def test_exact_keys(self):
         self.assertEqual(set(self.snap), SNAPSHOT_KEYS)
 
+    def test_the_automation_says_who_sleeps_and_whether_agents_reach_the_room(self):
+        automation = self.snap["automation"]
+        self.assertEqual(set(automation), {"state", "reason", "asleep", "reachable"})
+        self.assertLessEqual(set(automation["asleep"]), {member["id"] for member in self.snap["members"]})
+        self.assertIs(automation["reachable"], True)
+
     def test_a_member_names_its_own_chat_and_a_runner_has_none(self):
         for member in self.snap["members"]:
             self.assertEqual(set(member), MEMBER_KEYS)
