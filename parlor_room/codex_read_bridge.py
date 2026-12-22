@@ -18,6 +18,7 @@ import time
 import socket
 import socketserver
 import uuid
+from bisect import bisect_right
 from pathlib import Path
 
 from .audit import audit
@@ -38,6 +39,9 @@ except ImportError:
 REQUEST = b"snapshot\n"
 HEALTH_REQUEST = b"health\n"
 MAX_SNAPSHOT = 8 * 1024 * 1024
+SIZE_NOTICE = {"id": "history-size-limit", "kind": "notice", "role": "system",
+               "text": "Older turns trimmed (size limit)"}
+CUT_MARK = "\n[Text cut: size limit]"
 
 CLOCK = time.time
 
@@ -61,44 +65,90 @@ def wire_json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
 
 
-def snapshot_bytes(data, limit):
+def stamped_since(event, cutoff):
+    stamp = event.get("timestamp")
+    return isinstance(stamp, (float, int)) and stamp >= cutoff
+
+
+def recent_rows(events, sizes, budget, now):
+    """The items of the last two hours, or their newest whole turns; `(notice, indexes)`."""
+    recent = [i for i, event in enumerate(events) if stamped_since(event, now - 7200)]
+    if sum(sizes[i] for i in recent) <= budget:
+        return [], recent
+    budget -= len(wire_json(SIZE_NOTICE)) + 1
+    # Notifications can interleave. Charge the entire turn before keeping any item.
+    turns = {}
+    for i in recent:
+        key = events[i].get("turn_id") or i
+        turns[key] = turns.get(key, 0) + sizes[i]
+    selected = set()
+    for key, size in reversed(turns.items()):
+        if size > budget:
+            break
+        selected.add(key)
+        budget -= size
+    return [SIZE_NOTICE], [i for i in recent if (events[i].get("turn_id") or i) in selected]
+
+
+def cut_text(event, room):
+    """The event with its text cut so that its JSON takes at most `room` bytes, or None if no cut is enough."""
+    text = event.get("text")
+    if not isinstance(text, str):
+        return None
+
+    def shortened(length):
+        return dict(event, text=text[:length] + CUT_MARK)
+
+    # A character takes one byte or more, so no longer cut can fit. Escapes and UTF-8 make the size of a cut
+    # differ from its length, but a longer cut is never smaller.
+    lengths = range(min(len(text), max(room, 0)) + 1)
+    fitting = bisect_right(lengths, room, key=lambda length: len(wire_json(shortened(length))))
+    return shortened(fitting - 1) if fitting else None
+
+
+def snapshot_bytes(data, limit, page=False):
+    """The line of a snapshot or a history page, in at most `limit` bytes when the envelope itself fits.
+
+    A snapshot over the limit keeps its recent whole turns if the newest item is one of them. Otherwise, and
+    always for a page, the newest items that fit stay without a gap: a page cursor can reach only items that
+    are older than the oldest kept one.
+    """
     events = data["events"]
     envelope_size = len(wire_json(dict(data, events=[]))) + 1
     # Charge each row one separator. The first row has no leading comma.
     budget = limit - envelope_size + 1
     sizes = [len(wire_json(event)) + 1 for event in events]
-    if sum(sizes) <= budget:
+    if not events or sum(sizes) <= budget:
         return wire_json(data) + b"\n"
 
     # A truncated snapshot pages from its oldest visible item. Reserve room for its ID.
     cursor_sizes = [len(wire_json({"earlier": event["id"]})) for event in events
                     if isinstance(event.get("id"), str)]
     budget -= max(cursor_sizes, default=0)
-    cutoff = time.time() - 7200
-    recent = [i for i, event in enumerate(events)
-              if isinstance(event.get("timestamp"), (float, int)) and event["timestamp"] >= cutoff]
-    if sum(sizes[i] for i in recent) <= budget:
-        kept = [events[i] for i in recent]
-    else:
-        marker = {"id": "history-size-limit", "kind": "notice", "role": "system",
-                  "text": "Older turns trimmed (size limit)"}
-        budget -= len(wire_json(marker)) + 1
-        # Notifications can interleave. Charge the entire turn before keeping any item.
-        turns = {}
-        for i in recent:
-            key = events[i].get("turn_id") or i
-            turns[key] = turns.get(key, 0) + sizes[i]
-        selected = set()
-        for key, size in reversed(turns.items()):
-            if size > budget:
-                break
-            selected.add(key)
-            budget -= size
-        kept = [marker] + [events[i] for i in recent if (events[i].get("turn_id") or i) in selected]
-    trimmed = dict(data, events=kept)
-    first = next((row for row in kept if row.get("id") != "history-size-limit"), None)
-    if first and isinstance(first.get("id"), str) and first.get("timestamp", 0) >= time.time() - 7 * 86400:
-        trimmed["earlier"] = first["id"]
+    now = time.time()
+    newest = len(events) - 1
+    notice, rows = ([], []) if page else recent_rows(events, sizes, budget, now)
+    kept = [events[i] for i in rows]
+    if newest not in rows:
+        notice = [SIZE_NOTICE]
+        budget -= len(wire_json(SIZE_NOTICE)) + 1
+        room, start = budget, len(events)
+        while start and sizes[start - 1] <= room:
+            start -= 1
+            room -= sizes[start]
+        rows, kept = range(start, len(events)), events[start:]
+        if not kept:
+            short = cut_text(events[newest], budget - 1)
+            if short is not None:
+                rows, kept = [newest], [short]
+            elif budget < 0:
+                notice = []
+    trimmed = dict(data, events=notice + kept)
+    # With no older item dropped, the adapter's own cursor is still the right one.
+    if rows and rows[0] > 0:
+        first = events[rows[0]]
+        if isinstance(first.get("id"), str) and (page or stamped_since(first, now - 7 * 86400)):
+            trimmed["earlier"] = first["id"]
     return wire_json(trimmed) + b"\n"
 
 
@@ -360,6 +410,7 @@ def input_enabled(path):
 class SnapshotRequest(socketserver.BaseRequestHandler):
     def handle(self):
         self.request.settimeout(1)
+        page = False
         try:
             caller = peer_uid(self.request)
             if caller not in {0, self.server.caller_uid}:
@@ -384,6 +435,7 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                 payload = json.loads(request)
                 if isinstance(payload, dict) and payload.get("type") == "history" and set(payload) == {"type", "generation", "before"}:
                     data = self.server.adapter.earlier_page(payload["generation"], payload["before"])
+                    page = True
                 elif isinstance(payload, dict) and payload.get("type") == "wake":
                     # Never `submit`: that path takes a text, and it follows the send switch.
                     data = self.wake(payload)
@@ -391,7 +443,10 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                     data = self.submit(payload)
             else:
                 return
-            raw = snapshot_bytes(data, MAX_SNAPSHOT) if request == REQUEST else wire_json(data) + b"\n"
+            if page or request == REQUEST:
+                raw = snapshot_bytes(data, MAX_SNAPSHOT, page)
+            else:
+                raw = wire_json(data) + b"\n"
             self.request.sendall(raw)
         except (OSError, RuntimeError, ValueError, RecursionError):
             return
