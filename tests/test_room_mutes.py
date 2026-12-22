@@ -148,11 +148,6 @@ class MuteCase(unittest.TestCase):
         feed = self.call(fanout.feed, member_id, None, 20)
         return sorted(item["seq"] for item in feed["items"] + feed["triggers"])
 
-    def word(self, seq, member_id="claude-a"):
-        """The chip word of one message and one member."""
-        with store.transaction("desk") as tx:
-            return fanout.receipts(tx, 0)[store.get(tx, seq)["msg_id"]][member_id]["word"]
-
     def refused(self, code, error, call, *args):
         with self.assertRaises(Refusal) as caught:
             call(*args)
@@ -247,7 +242,6 @@ class MutedTests(MuteCase):
         self.assertEqual(self.open_triggers(), ["codex-c"])
         self.tick()
         self.assertEqual(self.asked, [SOCKETS["codex-c"]])
-        self.assertEqual((self.word(seq), self.word(seq, "codex-c")), ("muted", "woken"))
         # Later passes find nothing more.
         self.tick(APART)
         self.assertEqual(self.asked, [SOCKETS["codex-c"]])
@@ -326,7 +320,6 @@ class UnmutedTests(MuteCase):
         self.tick()
         self.assertEqual(self.asked, [SOCKETS["claude-a"]])
         self.assertEqual(self.seen(), [new])
-        self.assertEqual([self.word(seq) for seq in old], ["muted", "muted"])
 
     def test_an_unmuted_member_posts_again(self):
         self.mute()

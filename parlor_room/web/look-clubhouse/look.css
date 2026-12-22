@@ -141,6 +141,38 @@
 [data-look="clubhouse"] .face[data-face="frog"] { background-image: url("face-frog.png"); }
 [data-look="clubhouse"] .face[data-face="dog"] { background-image: url("face-dog.png"); }
 
+/* The sign for a group: three heads from blocks on the grid of the images, 20 by 20. Its colors stay the same in both
+   schemes, as those of the images do, because the ground does. The first block is on top: the head in front (two eyes,
+   skin, hair, shirt, body), the head on the left and the one on the right (skin, hair), and their two bodies. */
+[data-look="clubhouse"] .face[data-face="group"] {
+  --ink: #211b34;
+  --skin: #ffe3cc;
+  --shirt: #8d5fd3;
+  --unit: calc(var(--face) / 20);
+  background-image:
+    linear-gradient(var(--ink) 0 0), linear-gradient(var(--ink) 0 0),
+    linear-gradient(var(--skin) 0 0), linear-gradient(var(--ink) 0 0),
+    linear-gradient(var(--shirt) 0 0), linear-gradient(var(--ink) 0 0),
+    linear-gradient(var(--skin) 0 0), linear-gradient(var(--ink) 0 0),
+    linear-gradient(var(--skin) 0 0), linear-gradient(var(--ink) 0 0),
+    linear-gradient(var(--ink) 0 0), linear-gradient(var(--ink) 0 0);
+  background-repeat: no-repeat;
+  background-position:
+    calc(var(--unit) * 8) calc(var(--unit) * 8), calc(var(--unit) * 11) calc(var(--unit) * 8),
+    calc(var(--unit) * 7) calc(var(--unit) * 7), calc(var(--unit) * 6) calc(var(--unit) * 5),
+    calc(var(--unit) * 5) calc(var(--unit) * 14), calc(var(--unit) * 4) calc(var(--unit) * 13),
+    calc(var(--unit) * 2) calc(var(--unit) * 4), calc(var(--unit) * 1) calc(var(--unit) * 2),
+    calc(var(--unit) * 14) calc(var(--unit) * 4), calc(var(--unit) * 13) calc(var(--unit) * 2),
+    0 calc(var(--unit) * 9), calc(var(--unit) * 15) calc(var(--unit) * 9);
+  background-size:
+    var(--unit) calc(var(--unit) * 2), var(--unit) calc(var(--unit) * 2),
+    calc(var(--unit) * 6) calc(var(--unit) * 5), calc(var(--unit) * 8) calc(var(--unit) * 8),
+    calc(var(--unit) * 10) calc(var(--unit) * 6), calc(var(--unit) * 12) calc(var(--unit) * 7),
+    calc(var(--unit) * 4) calc(var(--unit) * 3), calc(var(--unit) * 6) calc(var(--unit) * 6),
+    calc(var(--unit) * 4) calc(var(--unit) * 3), calc(var(--unit) * 6) calc(var(--unit) * 6),
+    calc(var(--unit) * 5) calc(var(--unit) * 11), calc(var(--unit) * 5) calc(var(--unit) * 11);
+}
+
 /* The frame of a room */
 [data-look="clubhouse"] .room,
 [data-look="clubhouse"] .room-side { background: var(--page); color: var(--text); }
