@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import secrets
 import socket
 import stat
@@ -19,6 +20,15 @@ from .messages import MessageError, display_text, validate_message
 
 MAX_TAIL = 256 * 1024
 MAX_HISTORY_SCAN = 4 * MAX_TAIL
+# Claude records a picture as base64 text. The reader takes that text out, so it counts for nothing above. These two
+# bound the reading itself: one record with its pictures, and all picture text of one snapshot or page.
+MAX_RECORD = 12 * 1024 * 1024
+MAX_PICTURE_SCAN = 48 * 1024 * 1024
+# A run is looked at from its start only, so a long text costs one pass.
+PICTURE_TEXT = re.compile(rb"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/=]{16384,}")
+# The signs that Claude puts before the text of a prompt with pictures.
+PICTURE_SIGNS = re.compile(r"\s*(?:\[Image #\d+\]\s*)+")
+PICTURE_NOTICE = "Image not shown"
 MAX_EVENTS = 80
 MAX_TEXT = 6000
 RECEIPT_MARGIN = 5
@@ -105,11 +115,14 @@ def display(row):
     if not isinstance(content, list):
         return []
     events = []
+    pictures = role == "user" and any(isinstance(block, dict) and block.get("type") == "image" for block in content)
     for block in content:
         if not isinstance(block, dict):
             continue
         kind = block.get("type", "text")
         body = block.get("text")
+        if pictures and isinstance(body, str) and (signs := PICTURE_SIGNS.match(body)):
+            body = body[signs.end():]
         if kind == "text" and isinstance(body, str) and not block.get("thought"):
             events.extend(claude_text_event(role, body))
         elif role == "assistant" and kind == "tool_use" and isinstance(block.get("name"), str):
@@ -138,9 +151,11 @@ def display(row):
             body = transcript_detail(content)
             if not body and isinstance(content, list) and any(
                     isinstance(part, dict) and part.get("type") == "image" for part in content):
-                body = "Image not shown"
+                body = PICTURE_NOTICE
             events.append(DisplayRow("tool", "system", body or label, label if body else "",
                                      call_id=call_id, failed=bool(block.get("is_error")), tool_result=True))
+    if pictures:
+        events.append(DisplayRow("notice", "system", PICTURE_NOTICE))
     return events
 
 
@@ -327,30 +342,73 @@ def process_start(pid):
 @dataclass
 class HistoryScan:
     remaining: int
+    pictures: int = MAX_PICTURE_SCAN
     earlier: int | str | None = None
 
 
-def complete_lines_backwards(source, end, scan):
-    """Yield complete JSONL records and byte offsets, newest first, in bounded reads."""
-    suffix = b""
-    skip_line = True  # Ignore an unfinished final record until its newline arrives.
-    while end and scan.remaining:
-        start = max(0, end - min(MAX_TAIL, scan.remaining))
+def without_pictures(chunk):
+    """The chunk without its long base64 runs. The first characters of a run stay: they can end a JSON escape."""
+    return PICTURE_TEXT.sub(lambda run: run[0][:16] if len(set(run[0][:4096])) > 32 else run[0], chunk)
+
+
+class PictureBlocks:
+    """The blocks of one transcript that held picture text, without it. A snapshot is taken again and again while a
+    page is open, and the finished blocks of a transcript do not change, so each is read from the disk once."""
+
+    def __init__(self):
+        self.key = None
+        self.size = 0
+        self.blocks = {}
+
+    def use(self, key, size):
+        if key != self.key or size < self.size:
+            self.blocks.clear()
+        self.key, self.size = key, size
+
+    def read(self, source, start, end):
+        """The bytes from start to end without picture text and the offsets of the newlines, or None when the file
+        got shorter."""
+        kept = self.blocks.get((start, end))
+        if kept is not None:
+            return kept
         source.seek(start)
         chunk = source.read(end - start)
         if len(chunk) != end - start:
+            return None
+        short = without_pictures(chunk)
+        kept = short, [start + found.start() for found in re.finditer(rb"\n", chunk)]
+        if len(chunk) == MAX_TAIL and len(short) <= MAX_TAIL // 4:
+            if len(self.blocks) >= MAX_PICTURE_SCAN // MAX_TAIL:
+                del self.blocks[min(self.blocks)]
+            self.blocks[start, end] = kept
+        return kept
+
+
+def complete_lines_backwards(source, end, scan, blocks=None):
+    """Yield complete JSONL records, newest first, in bounded reads: the offset of each, the offset of its newline,
+    and its bytes without picture text."""
+    blocks = blocks or PictureBlocks()
+    suffix = b""
+    stop = end
+    skip_line = True  # Ignore an unfinished final record until its newline arrives.
+    while end and scan.remaining > 0 and scan.pictures > 0:
+        # Blocks start at fixed places, so the same block is found again after the file has grown.
+        start = max((end - 1) // MAX_TAIL * MAX_TAIL, end - scan.remaining)
+        block = blocks.read(source, start, end)
+        if block is None:
             return  # A truncate raced the read. The next snapshot opens the file again.
+        chunk, places = block
         scan.remaining -= len(chunk)
+        scan.pictures -= end - start - len(chunk)
         parts = chunk.split(b"\n")
-        for part in reversed(parts[1:]):
-            end -= len(part)
-            if not skip_line and len(part) + len(suffix) <= MAX_TAIL:
-                yield end, part + suffix
-            end -= 1
+        for part, place in zip(reversed(parts[1:]), reversed(places), strict=True):
+            if not skip_line and len(part) + len(suffix) <= MAX_TAIL and stop - place - 1 <= MAX_RECORD:
+                yield place + 1, stop, part + suffix
+            stop = place
             suffix = b""
             skip_line = False
         if not skip_line:
-            if len(parts[0]) + len(suffix) > MAX_TAIL:
+            if len(parts[0]) + len(suffix) > MAX_TAIL or stop - start > MAX_RECORD:
                 suffix = b""
                 skip_line = True
             else:
@@ -359,9 +417,9 @@ def complete_lines_backwards(source, end, scan):
     if end:
         # Re-read a bounded partial record on the next page. An oversized record
         # uses a raw offset so even a file without newlines makes progress.
-        scan.earlier = end + len(suffix) + 1 if not skip_line else f"scan:{end}"
+        scan.earlier = stop + 1 if not skip_line else f"scan:{end}"
     elif not skip_line and suffix:
-        yield 0, suffix
+        yield 0, stop, suffix
 
 
 def _process_start_owned(pid, uid):
@@ -409,6 +467,7 @@ class TranscriptAdapter:
         self.format = TRANSCRIPT_FORMATS[provider]
         self.generation = None
         self.view = None
+        self.blocks = PictureBlocks()
 
     def owner_current(self):
         owner = self.owner_process
@@ -532,7 +591,8 @@ class TranscriptAdapter:
         earlier = None
         duration = None
         scan = HistoryScan(MAX_HISTORY_SCAN - int(paging))
-        for offset, line in complete_lines_backwards(source, end, scan):
+        self.blocks.use((info.st_dev, info.st_ino), info.st_size)
+        for offset, stop, line in complete_lines_backwards(source, end, scan, self.blocks):
             try:
                 row = json.loads(line)
             except (ValueError, RecursionError):
@@ -555,7 +615,7 @@ class TranscriptAdapter:
                 (index, entry)
                 for index, entry in enumerate(self.format.display(row))
                 if entry.text and (step, index) not in seen
-                and (before is None or offset + len(line) + 1 != end or index < before)
+                and (before is None or stop + 1 != end or index < before)
             ]
             if not display:
                 continue
@@ -564,11 +624,11 @@ class TranscriptAdapter:
                     continue
                 if paging or recorded < cutoff:
                     if recorded >= week:
-                        earlier = offset + len(line) + 1
+                        earlier = stop + 1
                     break
             for index, entry in reversed(display):
                 if len(newest_first) >= MAX_EVENTS and (paging or (recorded is not None and recorded < cutoff)):
-                    cursor = f"row:{offset + len(line) + 1}:{index + 1}"
+                    cursor = f"row:{stop + 1}:{index + 1}"
                     newest_first.reverse()
                     return newest_first, cursor if recorded is not None and recorded >= week else None
                 seen.add((step, index))
