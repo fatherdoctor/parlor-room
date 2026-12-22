@@ -1,1 +1,12 @@
-/* The one-on-one chat with a runner member. */
+/* The kind of a room in its head, the headings of the chat list, and the one-on-one chat with a member. */
+
+/* The kind and its line have a row of their own below the title, so that a phone keeps the title readable. */
+.room > .room-head { flex-wrap: wrap; row-gap: .15rem; padding-block: .35rem; }
+.room-head > .room-title { flex: 1 1 0; }
+.room-head > .room-about { flex: 1 0 100%; min-width: 0; color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
+
+.list-heading { padding-inline: .65rem; color: var(--muted); font-size: .77rem; }
+.session-button ~ .list-heading { margin-block-start: .6rem; }
+
+/* This line of an empty room asks for a handle. The head of a direct room says that none is needed. */
+.room[data-form="direct"] .empty-room > p { display: none; }

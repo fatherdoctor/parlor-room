@@ -5,7 +5,7 @@ import { request } from "../core/api.js";
 import { provide } from "../core/slots.js";
 import { getState, subscribe, useStore } from "../core/store.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { DirectRoom } from "./direct.js";
+import { DirectRoom, groupOnly, isDirect, roomLabel } from "./direct.js";
 import {
   Face, Feed, MemberCard, StateWords, Time, followSnapshots, memberName, memberStates, peopleWords, providerWords, roomUi,
   setRoomUi, useMembers, workingMembers,
@@ -13,8 +13,8 @@ import {
 import { DraftImage, clearDraftImage, uploadDraftImage } from "./image.js";
 import { MentionPicker, SendPreview } from "./mention-picker.js";
 import { EntryMenu } from "./menu.js";
-import { RoomRow, followSummaries } from "./row.js";
-import { StopTurn, TurnTitle } from "./turn.js";
+import { RoomRow, followSummaries, roomKind } from "./row.js";
+import { StopTurn, TurnTitle, entries as turnEntries } from "./turn.js";
 
 // --- The operator's own post (room design, section 6.5) ---
 
@@ -180,7 +180,20 @@ function Composer({ roomId, label, snapshot, context }) {
     controls=${{ reason, before, actions, placeholder: `Message ${label}` }} />`;
 }
 
+// A direct room has one member and every message is for it, so there is nobody to pick.
+function GroupPicker(props) {
+  const direct = useStore(state => isDirect(state.sessions?.find(entry => entry.id === props.viewId),
+    state.rooms?.[props.viewId]));
+  return direct ? null : html`<${MentionPicker} ...${props} />`;
+}
+
 // --- The view ---
+
+// What the operator's words count for in this room. Only the `room` key of the snapshot decides it.
+function RoomKind({ kind }) {
+  const words = roomKind(kind);
+  return words && html`<p class="room-kind"><strong>${words.title}</strong><br />${words.line}</p>`;
+}
 
 function MemberList({ members, working, onMember }) {
   return html`<div role="list">${members.map(member => {
@@ -277,7 +290,8 @@ function Room({ entry }) {
   const root = useRef(null);
 
   const room = snapshot.room ?? {};
-  const label = room.label ?? entry.label;
+  const direct = isDirect(entry, snapshot);
+  const label = roomLabel(entry, snapshot);
   const members = useMembers(snapshot);
   const working = workingMembers(snapshot, feed);
   const paused = snapshot.policy?.paused === true;
@@ -294,7 +308,7 @@ function Room({ entry }) {
   const field = () => root.current?.querySelector(".composer textarea") ?? null;
   const focus = () => field()?.focus();
   const context = {
-    roomId, snapshot, draft, field, focus,
+    roomId, snapshot, draft, direct, field, focus,
     writeDraft: change => writeDraft(roomId, change),
     changed: () => setRoomUi("posts", roomId, undefined),
   };
@@ -303,20 +317,23 @@ function Room({ entry }) {
 
   // index.html already has a `main` around every view, and a page has one: this one is a region for a screen reader.
   return html`
-    <main class="room" role="region" aria-labelledby="room-title" ref=${root}
+    <main class="room" role="region" aria-labelledby="room-title" ref=${root} data-form=${direct ? "direct" : "group"}
       data-working=${working.size ? "true" : undefined} data-paused=${paused ? "true" : undefined}
       data-muted=${muted ? "true" : undefined}>
       <header class="room-head">
         <div class="room-title">
           ${site?.name && html`<span class="site">${site.name}</span>`}
           <h1 id="room-title">${label}</h1>
-          ${room.form === "direct" && html`<${DirectRoom} room=${room} member=${members[0]} />`}
         </div>
         <p class="count">
           <span class="people">${peopleWords(members)}${(paused || muted) && " · "}</span>
           ${[paused && "Paused", muted && "Muted"].filter(Boolean).join(" · ")}
         </p>
         ${!inTurn && membersButton}
+        <div class="room-about">
+          <${RoomKind} kind=${room.kind} />
+          ${direct && html`<${DirectRoom} member=${members[0]} />`}
+        </div>
       </header>
       <section class=${`room-strip${inTurn || connection ? "" : " visually-hidden"}`} aria-label="Room status">
         <div class="turn-status" ref=${status}>
@@ -326,7 +343,7 @@ function Room({ entry }) {
         ${inTurn && membersButton}
       </section>
       <${Feed} roomId=${roomId} snapshot=${snapshot} members=${members} onMember=${openMember} onChoose=${member => {
-        writeDraft(roomId, text => `@${member.handle} ${text}`);
+        if (!direct) writeDraft(roomId, text => `@${member.handle} ${text}`);
         focus();
       }} />
       <${ActivityBar} roomId=${roomId} snapshot=${snapshot} members=${members} working=${working}
@@ -366,7 +383,9 @@ function RoomView() {
 export function init() {
   provide("view:room", { id: "room-feed", order: 10, component: RoomView });
   provide("list-row:room", { id: "room-feed", order: 10, component: RoomRow });
-  provide("composer-extra:room", { id: "room-feed", order: 10, component: MentionPicker });
+  provide("composer-extra:room", { id: "room-feed", order: 10, component: GroupPicker });
+  // Every entry of turn.js starts a whole-room turn, which one member cannot have.
+  groupOnly(turnEntries);
   subscribe(followSnapshots);
   subscribe(followPosts);
   subscribe(followSummaries);
