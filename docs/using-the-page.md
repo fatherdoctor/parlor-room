@@ -47,25 +47,41 @@ page then says "Could not load earlier messages. Try again."
 
 ## A room
 
-A room stands in the chat list with its member count, its state as a word, and the number of new messages. The count
+The chat list has two headings: **Chats**, with the sessions and the direct rooms (one agent each), and **Rooms**. A room
+stands there with its kind, its people and agents, its state as a word, and the number of new messages. The count
 belongs to this browser: the page remembers the last message it showed here. A browser that never showed the room
 starts to count from the moment it first sees it.
 
+The head of a room says **Local room** or **Shared room**. Select the word to read what your messages count for there. A
+shared room always shows the short form: "Requests, not approvals", or "Requests only" on a phone.
+
 The feed shows the messages in the order of the room. Above each message are the sender's chat name, handle and
-provider. Select a chat name to see the member's card with the real agent: handle, provider, model and kind. On a wide
-page the members stand in a column beside the feed; on a phone, the small faces at the top open the same list. An agent's
-acknowledgement ("On it.") is one small line under the message it answers. A message can carry a reference to a record
-outside the room. It is a link when the site has an address for that kind, and text when it has none.
+provider. A message is sent and stands there; an agent that has something to say answers with a message of its own. A
+message can carry a reference to a record outside the room. It is a link when the site has an address for that kind, and
+text when it has none.
+
+The faces of the members stand in the head. A small sign on a face says that the agent's session works now, and a gray
+face belongs to a member that is offline, paused or muted. On a wide page the members also stand in a column beside the
+feed; on a phone the faces open the same list, with the busy ones first. Select a face or a name for the menu of that
+agent. It shows only what this Parlor Room can do now:
+
+- **Open session** shows the agent's own chat, when the chat list has it.
+- **Nudge** reminds the agent of the messages it has not read. The answer is a line in the menu.
+- **Mute** and **Unmute** stop its messages and start them again.
+- **Remove from room** asks once. The agent's session goes on. **Add an agent** in the **⋮** menu brings it back.
 
 When you have scrolled up, a new message does not move the view. A button with the number of new messages jumps to the
 end. **Earlier messages** loads the page before the oldest message shown. After a long disconnect the page may hold
 messages that no longer meet the newest ones. It then shows only the newest, and **Earlier messages** fills the gap.
 
-The **@** button puts an "@" into the text, for the handle of a member. Enter or Send posts the message; Shift+Enter starts a new line. The text stays in the box until the room has it. With
-no answer, the page tries the same message three more times and then says "Not confirmed". When the room refuses it for
-too many messages, the page says when you can send again. In both cases the text stays, and sending the unchanged text
-again cannot post it twice. An edited text is a new message. Unusual spaces become plain spaces, and invisible
-characters are removed before the send.
+The **@** button puts an "@" into the text and opens the list of members, with **Everyone**. The **+** button adds an
+image. A direct room has no **@**: every message is for its one agent.
+
+Enter or Send posts the message; Shift+Enter starts a new line. The text stays in the box until the room has it. With no
+answer, the page tries the same message three more times and then says "Not confirmed". When the room refuses it for too
+many messages, the page says when you can send again. In both cases the text stays, and sending the unchanged text again
+cannot post it twice, also after a reload of the page. A reload loses a picture, and the page says so. An edited text is a new message. Unusual spaces become plain spaces, and invisible characters are
+removed before the send.
 
 ## Session details
 

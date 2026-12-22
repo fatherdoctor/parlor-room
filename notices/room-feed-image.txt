@@ -1,0 +1,11 @@
+Sources of the images in module room-feed: parlor_room/web/room-feed/image.js and image.css
+
+No code of another project is in these files. The room design (docs/designs/card-171.md, task 45) names one source.
+Its page docs/sources/projects/deep-chat.md was read for the behavior below; the source file itself was not opened, and
+no line of it was copied or adapted.
+
+- Deep Chat (MIT), "Attachment removal", component/src/views/chat/input/fileAttachments/fileAttachmentTypes/
+  fileAttachmentsType.ts at commit f5916a1fb5fc: a preview belongs to one file and has its own remove control, and a
+  removal ends what runs for that file.
+
+A later change that takes code from it adds its copyright lines and its license here.

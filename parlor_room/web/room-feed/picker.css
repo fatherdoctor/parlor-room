@@ -1,1 +1,30 @@
-/* The mention picker. */
+/* The mention picker. It lies over the end of the feed, so neither the feed nor the text moves when it opens. */
+.room > .composer { position: relative; }
+/* The box of the slot would be a row of its own, with its gap, and push the text down. */
+.room .composer-extra:has(> .picker:only-child) { display: contents; }
+
+.picker {
+  position: absolute;
+  z-index: 2;
+  inset-block-end: calc(100% + .35rem);
+  inset-inline: var(--room-edge);
+  max-block-size: min(20rem, calc(var(--visible-height, 100dvh) * .4));
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.picker > .member {
+  grid-template-columns: 2.25rem minmax(0, 1fr);
+  align-content: center;
+  min-block-size: max(2.75rem, 44px);
+  padding: .35rem .7rem;
+  border-inline-start: 3px solid transparent;
+  cursor: pointer;
+}
+.picker > .member > * { min-inline-size: 0; }
+.picker > .member[aria-selected="true"] { border-inline-start-color: var(--accent); background: var(--current); }

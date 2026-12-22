@@ -43,6 +43,14 @@
   .drawer-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: .8rem; }
 }
 
+/* In full screen the round corners of a phone cut into the page, and many phones report no safe area for them. */
+@media (display-mode: standalone) and (pointer: coarse), (display-mode: fullscreen) and (pointer: coarse) {
+  .drawer-panel {
+    padding: max(18px, env(safe-area-inset-top, 0px)) 20px max(18px, env(safe-area-inset-bottom, 0px))
+      max(20px, env(safe-area-inset-left, 0px));
+  }
+}
+
 /* The read-only session details under the composer: desktop only, where there is room for them. */
 .composer-context {
   display: none;
