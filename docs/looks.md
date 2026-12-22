@@ -37,11 +37,12 @@ The markup is the same for every look.
 | Part | Elements |
 |---|---|
 | Frame | `.workspace` with `.rail`, `main.room` and `.room-side` (the members, on a wide page) |
-| In `.room`, in this order | `.room-head` (`.icon-button`, `.room-title` with `.site` and `h1`, `.count`), `.room-strip` (`.open-members`), `.banner`, `.feed`, `.picker`, `.activity-bar` (`.pulse`, `.stop`), `.composer` (`textarea`, `.send-button`, `.send-line`) |
-| A message | `.message[data-kind]` with `.face` and `.body`; in the body `.by` (`.name`, `.handle`, `.provider`, `time`), `.copy`, `.image`, `.turn`, `.receipts`, `.fold` |
+| In `.room`, in this order | `.room-head` (`.icon-button`, `.room-title` with `.site` and `h1`, `.count`), `.room-strip` (`.turn-status`, `.connection`), `.banner`, `.feed`, `.picker`, `.activity-bar` (`.face`, `.pulse`, `.word`, `small`, `.stop`), `.composer` (`.at-button`, `textarea`, `.send-button`, `.send-line`) |
+| The faces that open the members | `.open-members` with `.face` and `.more`; in `.room-strip` while a turn shows there, else in `.room-head`; not on a wide page |
+| A message | `.message[data-kind]` with `.face` and `.body`; in the body `.by` (`.name`, `.handle`, `.provider`, `time`), `.copy`, `.image`, `.turn`, `.receipts`, `.fold`. A notice has no `.face` and no `.by`: its `time` follows the text |
 | A delivery state | `.receipt[data-word]` with `.sign` and `.word` |
 | A step of a whole-room turn | `.turn li[data-state]` |
-| Members and dialogs | `.member`, `.room-dialog`, `.dialog-head`, `.member-card`, `.facts`, `.pitch`, `.name-form`, `.colors`, `.actions`, `.primary`, `.quiet` |
+| Members and dialogs | `.member` with `.face`, `.name` and `small` (`.handle`, `.provider`, `.states`), `.room-dialog`, `.dialog-head`, `.member-card`, `.facts`, `.pitch`, `.name-form`, `.colors`, `.actions`, `.primary`, `.quiet` |
 | Lists and text | `.session-button`, `.unread`, `.empty-room` (`.faces`, `.choices`), `.new-line`, `.mention`, `.table-scroll` |
 
 A one-on-one chat uses `.message.user` and `.message.assistant` with `.copy`, and no `data-kind`. Name `[data-kind]` in the rules for a room, so that they leave those chats alone.
@@ -52,7 +53,7 @@ States are attributes:
 |---|---|---|
 | `data-kind` | a message | `message`, `working` (the short "on it" line) or `notice` |
 | `data-role` | a message or a member | `operator` (a person) or `agent` |
-| `data-color` | a message or a member | the member's color, one of the eight names |
+| `data-color` | a message, a member or a face | the member's color, one of the eight names |
 | `data-working` | a member and `.room` | at work; on `.room`, somebody is |
 | `data-paused`, `data-muted` | a member or a message | paused, muted |
 | `data-new` | a message | not read yet |
@@ -63,6 +64,10 @@ States are attributes:
 ## Faces
 
 `span.face` is an empty box with the member's face word in `data-face`. The look draws it, for example as a background image. `faceWords` in `web/looks.js` gives each member a word: from its ID, the same on every device, and never the same one twice in a room while faces are left. A look also draws `blank`, for a member with no word. The name beside the face always says who it is.
+
+## Colors of members
+
+A member has the color that the room's configuration gives it. `colorWords` in `web/looks.js` gives a color to each other member by the same rule as a face: from its ID, the same on every device, and not one that a member before it has. The strong colors go first, then `brown`, then `slate`. A member that joins at the end changes nobody's color.
 
 ## What a look may never change
 

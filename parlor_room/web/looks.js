@@ -1,6 +1,6 @@
 // The looks of the page. A look is one folder, look-NAME/, with a style file and a list of what it offers; docs/looks.md
 // says how to make one. This file lists the folders, loads the chosen look and gives each member of a room a face
-// word. It holds no color, and the default is the only look it treats differently from the others.
+// word and a color word. It holds no color value, and the default is the only look it treats differently from the others.
 import { provide } from "./core/slots.js";
 import { createSlice, getState, useStore } from "./core/store.js";
 import { browserStorage } from "./lib/device-prefs.js";
@@ -118,6 +118,29 @@ export function faceWords(members, look) {
     const search = [...faces.slice(start), ...faces.slice(0, start)];
     if (faces.includes(member.face)) search.unshift(member.face);
     const word = search.find(face => !taken.has(face)) ?? search[0] ?? "blank";
+    words.set(member.id, word);
+    taken.add(word);
+  }
+  return words;
+}
+
+// The names of the member colors that every look draws, in the order in which a member without a color gets one. The
+// last two are the quiet ones: beside plain text they hardly read as a color.
+const STRONG = ["teal", "amber", "blue", "rose", "green", "violet"];
+const QUIET = ["brown", "slate"];
+
+// The color word of each member, by id, with the rule of faceWords: its own color, else the first free one from a place
+// that its id gives, and a later member never changes an earlier one. Two members can have one color when both chose
+// it, when a later one chose it, or when none is left.
+export function colorWords(members) {
+  const words = new Map();
+  const taken = new Set();
+  for (const member of members) {
+    if (member.role === "operator") continue; // A look has a color of its own for the person.
+    const start = number(String(member.id)) % STRONG.length;
+    const search = [...STRONG.slice(start), ...STRONG.slice(0, start), ...QUIET];
+    const own = search.includes(member.color) ? member.color : null;
+    const word = own ?? search.find(color => !taken.has(color)) ?? search[0];
     words.set(member.id, word);
     taken.add(word);
   }

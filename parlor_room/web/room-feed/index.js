@@ -7,8 +7,8 @@ import { getState, subscribe, useStore } from "../core/store.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { DirectRoom } from "./direct.js";
 import {
-  Face, Feed, MemberCard, StateWords, Time, followSnapshots, memberColor, memberName, memberStates, providerWords, roomUi,
-  roster, setRoomUi, workingMembers,
+  Face, Feed, MemberCard, StateWords, Time, followSnapshots, memberName, memberStates, peopleWords, providerWords, roomUi,
+  setRoomUi, useMembers, workingMembers,
 } from "./feed.js";
 import { DraftImage, clearDraftImage, uploadDraftImage } from "./image.js";
 import { MentionPicker, SendPreview } from "./mention-picker.js";
@@ -138,6 +138,16 @@ function blockedReason(snapshot, draft, post) {
   return "";
 }
 
+// Puts "@" where the cursor is, with a space before it when it would else join a word: "a@b" names nobody. The event is
+// the one of a key, so the draft and the mention picker see it as typed.
+function typeMention(field) {
+  if (!field || field.disabled) return;
+  const { selectionStart: from, selectionEnd: to, value } = field;
+  field.focus();
+  field.setRangeText(from > 0 && !/\s/.test(value[from - 1]) ? " @" : "@", from, to, "end");
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 function Composer({ roomId, label, snapshot, context }) {
   const { draft } = context;
   const post = useStore(state => roomUi(state).posts[roomId]);
@@ -157,12 +167,17 @@ function Composer({ roomId, label, snapshot, context }) {
     if (!reason && cleanText(text).trim()) void sendPost(roomId, text);
   }
   const shown = draft.trim() || post?.state === "sending" ? reason || note : "";
+  // The press is stopped so that the field keeps its focus and the phone keyboard stays open.
+  const before = html`
+    <button type="button" class="icon-button at-button" title="Mention a member" aria-label="Mention a member"
+      onMouseDown=${event => event.preventDefault()} onClick=${() => typeMention(context.field())}>@</button>
+  `;
   const actions = html`
     <${EntryMenu} context=${context} />
     <p class="send-line" role="status">${shown || html`<${SendPreview} text=${draft} snapshot=${snapshot} />`}</p>
   `;
   return html`<${ComposerBox} viewId=${roomId} kind="room" onSubmit=${submit}
-    controls=${{ reason, actions, placeholder: `Message ${label}` }} />`;
+    controls=${{ reason, before, actions, placeholder: `Message ${label}` }} />`;
 }
 
 // --- The view ---
@@ -171,14 +186,15 @@ function MemberList({ members, working, onMember }) {
   return html`<div role="list">${members.map(member => {
     const works = working.has(member.id);
     return html`
-      <div class="member" role="listitem" key=${member.id} data-color=${memberColor(member)}
+      <div class="member" role="listitem" key=${member.id} data-color=${member.color}
         data-working=${works ? "true" : undefined} data-paused=${member.paused === true ? "true" : undefined}
         data-muted=${member.muted === true ? "true" : undefined}>
         <${Face} member=${member} />
         <button type="button" class="name" aria-haspopup="dialog" onClick=${() => onMember(member.id)}>${memberName(member)}</button>
-        ${" "}<span class="handle">@${member.handle}</span>
-        ${" "}<span class="provider">${providerWords(member)}</span>
-        ${" "}<span class="states"><${StateWords} states=${memberStates(member, works)} /></span>
+        <small>
+          <span class="handle">@${member.handle}</span> · <span class="provider">${providerWords(member)}</span>
+          ${" "}<span class="states"><${StateWords} states=${memberStates(member, works)} /></span>
+        </small>
       </div>
     `;
   })}</div>`;
@@ -213,7 +229,8 @@ function askedAt(memberId, turn, messages) {
 
 function ActivityBar({ roomId, snapshot, members, working, messages }) {
   const { turn } = snapshot;
-  const nameOf = id => memberName(members.find(member => member.id === id) ?? { id });
+  const memberOf = id => members.find(member => member.id === id) ?? { id };
+  const nameOf = id => memberName(memberOf(id));
   const [first] = working;
   const next = turn?.state === "running" && Array.isArray(turn.steps) ? turn.steps.find(step => step.state === "next") : null;
   const names = [...working].map(nameOf);
@@ -221,13 +238,32 @@ function ActivityBar({ roomId, snapshot, members, working, messages }) {
   return html`
     <section class="activity-bar" aria-label="Activity" hidden=${!names.length}>
       ${names.length > 0 && html`
-        <span class="pulse" aria-hidden="true"></span>
-        <span class="word">${names.join(", ")} ${names.length === 1 ? "is" : "are"} working</span>
-        ${" "}${asked && html`<span>asked <${Time} stamp=${asked} /></span>`}
-        ${" "}${next && html`<span>Next: ${nameOf(next.member)}</span>`}
+        <${Face} member=${memberOf(first)} />
+        <p>
+          <span class="pulse" aria-hidden="true"></span>
+          <span class="word">${names.join(", ")} ${names.length === 1 ? "is" : "are"} working</span>
+          ${(asked || next) && html`<small>${asked && html`asked <${Time} stamp=${asked} />`}
+            ${asked && next && " · "}${next && `${nameOf(next.member)} is next`}</small>`}
+        </p>
+        <${StopTurn} turn=${turn ?? null} member=${memberOf(first)} roomId=${roomId} />
       `}
-      ${turn && html`<${StopTurn} turn=${turn} roomId=${roomId} />`}
     </section>
+  `;
+}
+
+// The faces open the members on a page without the member column. The first few say enough; the name says them all.
+const FACES = 4;
+
+function MembersButton({ members, onOpen }) {
+  const shown = members.length > FACES ? members.slice(0, FACES - 1) : members;
+  const more = members.length - shown.length;
+  return html`
+    <button type="button" class="open-members" aria-haspopup="dialog" title="Members"
+      aria-label=${`Members: ${peopleWords(members)}`} onClick=${onOpen}>
+      ${shown.map(member => html`<${Face} key=${member.id} member=${member} />`)}
+      ${more > 0 && html`<span class="more">+${more}</span>`}
+      ${!members.length && "Members"}
+    </button>
   `;
 }
 
@@ -242,12 +278,18 @@ function Room({ entry }) {
 
   const room = snapshot.room ?? {};
   const label = room.label ?? entry.label;
-  const members = roster(snapshot);
+  const members = useMembers(snapshot);
   const working = workingMembers(snapshot, feed);
   const paused = snapshot.policy?.paused === true;
   // A mute that names a member leaves the rest of the room as it is.
   const muted = Array.isArray(snapshot.mute?.active) && snapshot.mute.active.some(mute => (mute?.member ?? null) === null);
   const connection = snapshot.connection === "connected" ? "" : CONNECTIONS[snapshot.connection] ?? CONNECTIONS.connecting;
+
+  // turn.js decides what it says about a turn. While it says nothing, the strip has no place on the page.
+  const status = useRef(null);
+  const [inTurn, setInTurn] = useState(false);
+  useLayoutEffect(() => { setInTurn(status.current.childNodes.length > 0); });
+  const membersButton = html`<${MembersButton} members=${members} onOpen=${() => setDialog({})} />`;
 
   const field = () => root.current?.querySelector(".composer textarea") ?? null;
   const focus = () => field()?.focus();
@@ -270,15 +312,20 @@ function Room({ entry }) {
           <h1 id="room-title">${label}</h1>
           ${room.form === "direct" && html`<${DirectRoom} room=${room} member=${members[0]} />`}
         </div>
-        <p class="count">${[`${members.length} ${members.length === 1 ? "member" : "members"}`, paused && "Paused",
-          muted && "Muted"].filter(Boolean).join(" · ")}</p>
+        <p class="count">
+          <span class="people">${peopleWords(members)}${(paused || muted) && " · "}</span>
+          ${[paused && "Paused", muted && "Muted"].filter(Boolean).join(" · ")}
+        </p>
+        ${!inTurn && membersButton}
       </header>
-      <section class="room-strip" aria-label="Room status">
+      <section class=${`room-strip${inTurn || connection ? "" : " visually-hidden"}`} aria-label="Room status">
+        <div class="turn-status" ref=${status}>
+          ${snapshot.turn && html`<${TurnTitle} turn=${snapshot.turn} members=${members} roomId=${roomId} />`}
+        </div>
         <p class="connection" role="status">${connection}</p>
-        ${snapshot.turn && html`<${TurnTitle} turn=${snapshot.turn} members=${members} roomId=${roomId} />`}
-        <button type="button" class="open-members secondary" aria-haspopup="dialog" onClick=${() => setDialog({})}>Members</button>
+        ${inTurn && membersButton}
       </section>
-      <${Feed} roomId=${roomId} snapshot=${snapshot} onMember=${openMember} onChoose=${member => {
+      <${Feed} roomId=${roomId} snapshot=${snapshot} members=${members} onMember=${openMember} onChoose=${member => {
         writeDraft(roomId, text => `@${member.handle} ${text}`);
         focus();
       }} />

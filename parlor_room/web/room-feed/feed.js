@@ -6,6 +6,7 @@
 import { request } from "../core/api.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { renderMarkdown } from "../lib/markdown.js";
+import { colorWords, currentLook, faceWords } from "../looks.js";
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
 import { DeliveryChip } from "./chip.js";
 import { MessageImage } from "./image.js";
@@ -153,12 +154,33 @@ export function memberName(member) {
   return text(member.profile?.name) ?? text(member.label) ?? text(member.handle) ?? member.id;
 }
 
-export const memberColor = member => word(member?.profile?.look);
+// The roster with the `face` and the `color` of each member as words for the look. Every place that shows a member takes
+// both from here, so that they agree.
+export function useMembers(snapshot) {
+  const look = useStore(currentLook);
+  const members = roster(snapshot);
+  const faces = faceWords(members.map(({ id, role, profile }) => ({ id, role, face: word(profile?.face) })), look);
+  const colors = colorWords(members.map(({ id, role, profile }) => ({ id, role, color: word(profile?.look) })));
+  return members.map(member => ({ ...member, face: faces.get(member.id), color: colors.get(member.id) }));
+}
 
-export const providerWords = member => text(member.provider) ? `${member.provider} agent` : "agent";
+export function providerName(member) {
+  const name = text(member.provider);
+  return name && name[0].toUpperCase() + name.slice(1);
+}
+
+export function providerWords(member) {
+  const name = providerName(member);
+  return name ? `${name} agent` : "Agent";
+}
+
+// The person who runs the room is not in the roster.
+export function peopleWords(members) {
+  return `1 person · ${members.length} ${members.length === 1 ? "agent" : "agents"}`;
+}
 
 export function Face({ member }) {
-  return html`<span class="face" data-face=${word(member?.profile?.face) ?? "blank"} aria-hidden="true"></span>`;
+  return html`<span class="face" data-face=${member?.face ?? "blank"} data-color=${member?.color} aria-hidden="true"></span>`;
 }
 
 // The members that work now: a runner whose call runs, and the member whose step of a whole-room turn is asking. A step
@@ -178,7 +200,7 @@ export function workingMembers(snapshot, feed) {
 
 const STATES = {
   offline: ["○", "Offline"], paused: ["‖", "Paused"], muted: ["⊘", "Muted"], working: ["…", "Working"],
-  active: ["●", "Active"],
+  active: ["●", "Active"], still_working: ["⊘", "Muted, still working"],
 };
 
 // Each state is an attribute for the look and, always, a sign and a word in the text.
@@ -186,6 +208,8 @@ export function memberStates(member, working) {
   const states = ["offline", "paused", "muted", "working"].filter(state => ({
     offline: member.state === "offline", paused: member.paused === true, muted: member.muted === true, working,
   })[state]);
+  // A mute stops the next wake and not the work that runs, so the two are one state in words.
+  if (working && member.muted === true) states.splice(-2, 2, "still_working");
   return states.length ? states : ["active"];
 }
 
@@ -198,13 +222,13 @@ export function StateWords({ states }) {
 export function MemberCard({ member, working }) {
   const facts = [
     ["Handle", text(member.handle) ? `@${member.handle}` : "None"],
-    ["Provider", text(member.provider) ?? "Not reported"],
+    ["Provider", providerName(member) ?? "Not reported"],
     ["Model", text(member.model) ?? "Not reported"],
     ["Kind", member.kind === "runner" ? "Per-turn runner" : "Live session"],
     ["Label", text(member.label) ?? "None"],
   ];
   return html`
-    <div class="member-card" data-color=${memberColor(member)}>
+    <div class="member-card" data-color=${member.color}>
       <${Face} member=${member} />
       <dl class="facts">
         ${facts.map(([name, value]) => html`<dt>${name}</dt><dd>${value}</dd>`)}
@@ -284,13 +308,15 @@ function Reference({ item, links }) {
     : `${ref.kind}: ${ref.id}`}</p>`;
 }
 
-function senderOf(item, members) {
-  if (item.role === "user") return { role: "operator", name: "You", provider: "Operator" };
+function senderOf(item, members, look) {
+  if (item.role === "user") {
+    return { role: "operator", name: "You", provider: "Operator", member: null, face: { face: look?.person } };
+  }
   if (item.role !== "assistant") return { name: "Room" };
   const member = members.find(({ id }) => id === item.sender_id);
   if (!member) return { role: "agent", name: String(item.sender_id ?? "Unknown"), provider: "agent, not in this room now" };
   return {
-    role: "agent", member, name: memberName(member), handle: text(member.handle), provider: providerWords(member),
+    role: "agent", member, face: member, name: memberName(member), handle: text(member.handle), provider: providerWords(member),
   };
 }
 
@@ -300,31 +326,34 @@ const isLong = source => source.length > 1500 || source.split("\n").length > 24;
 function Message({ item, feed, members, snapshot, roomId, onMember, onShow }) {
   const source = typeof item.text === "string" ? item.text : "";
   const kind = item.kind === "working" || item.role === "system" ? { working: "working" }[item.kind] ?? "notice" : "message";
-  const sender = senderOf(item, members);
+  const sender = senderOf(item, members, useStore(currentLook));
   const named = Array.isArray(item.mentions) ? item.mentions : [];
   const handles = members.filter(member => named.includes(member.id) && text(member.handle))
     .map(member => member.handle.toLowerCase());
+  // Both words ask the whole room, in a message of the person only.
+  if (sender.role === "operator") handles.push("everyone", "all");
   const drawn = useMemo(() => drawText(source, handles), [source, handles.join(" ")]);
   const [folded, setFolded] = useState(false);
   const image = feed.images[item.id];
   const { turn } = snapshot;
   return html`
-    <article class="message" data-kind=${kind} data-role=${sender.role} data-color=${memberColor(sender.member)}
+    <article class="message" data-kind=${kind} data-role=${sender.role} data-color=${sender.member?.color}
       data-short=${drawn.short && !image && !item.ref ? "true" : undefined} data-folded=${folded ? "true" : undefined}
       data-message-id=${item.id} data-seq=${item.seq}>
-      ${kind !== "notice" && html`<${Face} member=${sender.member} />`}
+      ${kind !== "notice" && html`<${Face} member=${sender.face} />`}
       <div class="body">
-        <div class="by">
+        ${kind !== "notice" && html`<div class="by">
           ${sender.member ? html`<button type="button" class="name" aria-haspopup="dialog"
             onClick=${() => onMember(sender.member.id)}>${sender.name}</button>`
             : html`<span class="name">${sender.name}</span>`}
-          ${" "}${sender.handle && html`<span class="handle">@${sender.handle}</span>`}
-          ${" "}${sender.provider && html`<span class="provider">${sender.provider}</span>`}
+          ${" "}${kind === "message" && sender.handle && html`<span class="handle">@${sender.handle}</span>`}
+          ${" "}${kind === "message" && sender.provider && html`<span class="provider">${sender.provider}</span>`}
           ${" "}${kind === "working" && html`<span class="state">
             <span class="sign" aria-hidden="true">✓</span> <span class="word">Acknowledged</span></span>`}
           ${" "}<${Time} stamp=${item.timestamp} />
-        </div>
+        </div>`}
         <${Copy} drawn=${drawn} />
+        ${kind === "notice" && html`<${Time} stamp=${item.timestamp} />`}
         <${Reference} item=${item} links=${snapshot.room?.links} />
         ${image && html`<${MessageImage} item=${item} image=${image} roomId=${roomId} senderName=${sender.name} />`}
         ${turn && turn.seq === item.seq && html`<${TurnStrip} turn=${turn} members=${members} roomId=${roomId} />`}
@@ -387,14 +416,13 @@ function EmptyRoom({ members, onChoose }) {
   `;
 }
 
-export function Feed({ roomId, snapshot, onMember, onChoose }) {
+export function Feed({ roomId, snapshot, members, onMember, onChoose }) {
   const feed = useStore(state => roomUi(state).feeds[roomId]);
   // Read below through seenSeq; this line draws again when it moves.
   useStore(state => roomUi(state).seen[roomId]);
   const scroller = useRef(null);
   const opened = useRef(false);
   const pinned = useRef(true);
-  const members = roster(snapshot);
   // This runs before Preact changes the rows, so it is the place the reader sees now.
   const place = scroller.current && placeOf(scroller.current);
   const follow = !opened.current || !place || place.end;
