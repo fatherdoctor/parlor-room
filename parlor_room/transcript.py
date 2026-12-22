@@ -14,7 +14,7 @@ from typing import Callable, Literal, NamedTuple
 from uuid import UUID
 
 from .local_socket import peer_uid
-from .snapshot import Snapshot, transcript_detail
+from .snapshot import SHORTENED, Snapshot, shown_answer, transcript_detail
 from .messages import MessageError, display_text, validate_message
 
 
@@ -125,7 +125,9 @@ def claude_text_event(role, body):
         body = claude_typed(body)
     if role == "user" and claude_notice_text(body):
         return [DisplayRow("notice", "system", text(body))]
-    if role != "user" or claude_operator_text(body):
+    if role != "user":
+        return [DisplayRow("message", role, shown_answer(body, MAX_TEXT))]
+    if claude_operator_text(body):
         return [DisplayRow("message", role, text(body))]
     return []
 
@@ -276,19 +278,107 @@ def claude_receipt_text(row):
     return prompt if prompt is not None else claude_waiting_text(row)
 
 
+# The rows of Antigravity that hold the answer of a tool. Newer versions write GENERIC for all of them. Other kinds are its own
+# notes: checkpoints, memory, messages of the system. They are not shown.
+GEMINI_TOOLS = frozenset("""GENERIC RUN_COMMAND SHELL_EXEC COMMAND_STATUS SEND_COMMAND_INPUT READ_TERMINAL VIEW_FILE VIEW_FILE_OUTLINE
+    VIEW_CODE_ITEM VIEW_CONTENT_CHUNK LIST_DIRECTORY GREP_SEARCH FIND CODE_SEARCH CODE_ACTION FILE_CHANGE MOVE DELETE_DIRECTORY
+    SEARCH_WEB READ_URL_CONTENT MCP_TOOL INVOKE_SUBAGENT GENERATE_IMAGE READ_RESOURCE LIST_RESOURCES TOOL_SEARCH""".split())
+GEMINI_ENDED = {"DONE": "Tool result", "ERROR": "Tool failed", "CANCELED": "Tool canceled", "INTERRUPTED": "Tool canceled",
+                "HALTED": "Tool canceled"}
+# The first lines of each answer: when the tool started and ended. The page shows the time of the step itself.
+GEMINI_TIMES = re.compile(r"(?:(?:Created|Completed) At: [^\n]*(?:\n|\Z))+")
+
+
+def gemini_shortened(row, name):
+    """Whether Antigravity itself cut this field when it wrote the record."""
+    fields = row.get("truncated_fields")
+    return isinstance(fields, (list, dict)) and any(
+        isinstance(field, str) and re.split(r"[.\[]", field, maxsplit=1)[0] == name for field in fields)
+
+
+def gemini_cut_prompt(row):
+    """A long message of the person that Antigravity cut in its record, so the end of its frame can be missing, or None. Only
+    for the page: no receipt is taken from it."""
+    content, prefix = row.get("content"), "<USER_REQUEST>\n"
+    if (row.get("source") != "USER_EXPLICIT" or row.get("type") != "USER_INPUT" or not gemini_shortened(row, "content")
+            or not isinstance(content, str) or not content.startswith(prefix)):
+        return None
+    request = content[len(prefix):].partition("\n</USER_REQUEST>")[0]
+    return f"{text(request)}\n\n{SHORTENED}"
+
+
+def gemini_pictures(row):
+    media = row.get("media")
+    return isinstance(media, list) and any(
+        isinstance(item, dict) and str(item.get("mime_type")).startswith("image/") for item in media)
+
+
+def gemini_calls(row):
+    """The tools that one answer of the model starts. Their answers are the next steps, in the same order: that number is what
+    a call and its answer have in common."""
+    calls = row.get("tool_calls")
+    rows = []
+    for number, call in enumerate(calls if isinstance(calls, list) else (), row["step_index"] + 1):
+        if not isinstance(call, dict) or not isinstance(call.get("name"), str) or not call["name"]:
+            continue
+        inputs = call.get("args")
+        if isinstance(inputs, dict):
+            inputs = {key: gemini_argument(value) for key, value in inputs.items()}
+        command = inputs.pop("CommandLine") if isinstance(inputs, dict) and isinstance(inputs.get("CommandLine"), str) else ""
+        body = "\n".join(filter(None, (transcript_detail(command), input_text(inputs) if inputs else "",
+                                       SHORTENED if gemini_shortened(row, "tool_calls") else "")))
+        name = text(call["name"])
+        rows.append(DisplayRow("tool", "system", body or name, name if body else "", call_id=f"step-{number}"))
+    return rows
+
+
+def gemini_argument(value):
+    """Antigravity writes each argument as JSON inside a text."""
+    try:
+        return json.loads(value) if isinstance(value, str) else value
+    except (ValueError, RecursionError):
+        return value
+
+
+def gemini_result(row):
+    status, code = row.get("status"), row.get("exit_code")
+    body = transcript_detail(row.get("content"))
+    body = body[found.end():] if (found := GEMINI_TIMES.match(body)) else body
+    if gemini_pictures(row) and (not body.strip() or body.startswith("Showing binary file")):
+        body = PICTURE_NOTICE
+    if status == "RUNNING":
+        if not body.strip():
+            return []  # The call stands above it and names the tool that runs.
+        label = "Tool output so far"
+    elif status in GEMINI_ENDED:
+        label = GEMINI_ENDED[status]
+    else:
+        return []
+    failed = status == "ERROR" or status == "DONE" and type(code) is int and code != 0
+    if failed:
+        label = "Tool failed" if type(code) is not int or code == 0 else f"Tool failed, exit code {code}"
+    if body.strip() and gemini_shortened(row, "content"):
+        body = f"{body.rstrip()}\n{SHORTENED}"
+    return [DisplayRow("tool", "system", body if body.strip() else label, label if body.strip() else "",
+                       call_id=f"step-{row['step_index']}", failed=failed, tool_result=True)]
+
+
 def display_gemini(row):
     if type(row.get("step_index")) is not int:
         return []
-    source, kind, status = row.get("source"), row.get("type"), row.get("status")
-    body = row.get("content")
+    source, kind = row.get("source"), row.get("type")
     user = gemini_user_text(row)
+    user = text(user) if user is not None else gemini_cut_prompt(row)
     if user is not None:
-        return [DisplayRow("message", "user", text(user))]
-    if source == "MODEL" and kind == "PLANNER_RESPONSE" and isinstance(body, str):
-        return [DisplayRow("message", "assistant", text(body))]
-    if source == "MODEL" and kind == "GENERIC" and status in ("DONE", "ERROR", "RUNNING"):
-        label = {"DONE": "Tool step completed", "ERROR": "Tool step failed", "RUNNING": "Tool step in progress"}[status]
-        return [DisplayRow("notice" if status == "ERROR" else "tool", "system", label)]
+        pictures = [DisplayRow("notice", "system", PICTURE_NOTICE)] if gemini_pictures(row) else []
+        return [DisplayRow("message", "user", user), *pictures]
+    if source == "MODEL" and kind == "PLANNER_RESPONSE":
+        content = row["content"] if isinstance(row.get("content"), str) else ""
+        body = shown_answer(content, MAX_TEXT, cut=gemini_shortened(row, "content"))
+        # An empty message keeps its place in the list, so the number of a tool does not depend on it. It is not shown.
+        return [DisplayRow("message", "assistant", body), *gemini_calls(row)]
+    if source == "MODEL" and kind in GEMINI_TOOLS:
+        return gemini_result(row)
     return []
 
 

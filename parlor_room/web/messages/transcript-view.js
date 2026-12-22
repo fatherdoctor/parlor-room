@@ -61,10 +61,10 @@ export function stepParts(items, folded = new Set()) {
   const notes = items.filter(item => item.kind !== "peer" && !isToolStep(item)).length;
   const calls = new Set(tools.map(callOf)).size;
   const failed = new Set(items.filter(stepFailed).map(callOf)).size;
-  const parts = [failed && `${failed} failed`, calls && `ran ${count(calls, "tool")}`, sent && `sent ${count(sent, "message")}`,
-    // Behind "sent 1 message" the word is clear, and a phone has no room for it twice.
-    received && (sent ? count(received, "from a colleague", "from colleagues")
-      : count(received, "message from a colleague", "messages from colleagues")), notes && count(notes, "note")].filter(Boolean);
+  // A phone has room for two parts with all of their words. With more, "sent 2" and "got 3" say enough.
+  const messages = [failed, calls, sent, received, notes].filter(Boolean).length > 2 ? String : number => count(number, "message");
+  const parts = [failed && `${failed} failed`, calls && `ran ${count(calls, "tool")}`, sent && `sent ${messages(sent)}`,
+    received && `got ${messages(received)}`, notes && count(notes, "note")].filter(Boolean);
   parts[0] = parts[0][0].toUpperCase() + parts[0].slice(1);
   return parts;
 }

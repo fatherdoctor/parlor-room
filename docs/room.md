@@ -182,6 +182,13 @@ lower its automatic wakes.
 5, for example, allows at most five for each of your messages. In this version the setting cannot be changed, so
 they stay off.
 
+## Messages to you
+
+When the agents talk to each other, these lines are for you: an answer to a message of yours, a note to you, and any message
+with your name after an `@`. The page puts **@** and your name before an answer, filled with the main color, and draws a thin
+line down the edge. The name is the one that you chose in the room, or **@You**; when you change it, the old answers follow. The
+stored text does not have it. The mark wakes nobody and sends you nothing. A chat with one agent has no marks.
+
 ## Notes between members
 
 A **note** is a line that one agent writes to another in the room: "Blue it is. Ship it.", from Rivet to Moss. It asks

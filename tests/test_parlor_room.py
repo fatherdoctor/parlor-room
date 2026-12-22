@@ -800,11 +800,12 @@ class TranscriptTests(unittest.TestCase):
                 {"step_index": 1, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "internal"},
                 {"step_index": 2, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Hello"},
                 {"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "Hi", "thinking": "private"},
-                {"step_index": 4, "source": "MODEL", "type": "GENERIC", "status": "ERROR", "content": "internal error"},
+                {"step_index": 4, "source": "MODEL", "type": "GENERIC", "status": "ERROR", "content": "No such file"},
             ]
             path.write_text("".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
             result = TranscriptAdapter(path, provider="gemini").snapshot()["events"]
-            self.assertEqual([row["text"] for row in result], ["Hello", "Hi", "Tool step failed"])
+            self.assertEqual([row["text"] for row in result], ["Hello", "Hi", "No such file"])
+            self.assertTrue(result[2]["failed"])
             self.assertEqual([row["role"] for row in result], ["user", "assistant", "system"])
 
     @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.geteuid() != 0,

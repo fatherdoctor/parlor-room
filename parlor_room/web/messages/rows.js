@@ -23,14 +23,14 @@ function ActivityItem({ item }) {
 // page shows the second one (showWork in ui-messages.js), so the line turns into the finished one in its place.
 function ActivityRow({ items, folded, seconds, open }) {
   const parts = stepParts(items, folded), tool = runningTool(items);
-  const now = [...(tool ? [tool] : []), parts[0].replace(/^(Ran|Sent) /, word => word.toLowerCase()), ...parts.slice(1)];
+  const now = [...(tool ? [tool] : []), parts[0].replace(/^(Ran|Sent|Got) /, word => word.toLowerCase()), ...parts.slice(1)];
   return html`
     <details class=${`activity${items.some(stepFailed) ? " failed" : ""}`} open=${open}>
       <summary>
         <span class="activity-caret" aria-hidden="true"></span>
         ${rowTime(items[0])}
         <span class="row-meta activity-done">${parts.join(" · ")}</span>
-        ${seconds > 0 && html`<span class="row-meta activity-time">· ${elapsedLabel(seconds)}</span>`}
+        ${seconds > 0 && html`<span class="row-meta activity-time">· ${seconds < 600 ? elapsedLabel(seconds) : elapsedLabel(seconds).replace(/ \d+s$/, "")}</span>`}
         <span class="row-meta activity-now"><b>Working</b> · ${now.join(" · ")}</span>
         <span class="row-meta activity-clock"></span>
       </summary>

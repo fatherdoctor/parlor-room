@@ -62,7 +62,7 @@ class NoWakeTests(NotesCase):
 
         def write_all(state):
             before = self.waiting()
-            for to in ("planner-b", None):
+            for to in ("planner-b", "operator", None):
                 for text in texts:
                     with self.subTest(state=state, to=to, text=text):
                         self.now += HOUR
@@ -90,6 +90,51 @@ class NoWakeTests(NotesCase):
         self.assertEqual([json.loads(mentions) for _, mentions, _ in self.notes()], [[], ["planner-b"]])
         self.note("Blue it is.", "planner-b")
         self.assertEqual(self.notes()[-1][2], "Blue it is.", "the page adds the name, the stored text never has it")
+
+
+class ToPersonTests(NotesCase):
+    """The page marks what goes to the person. The mark is for the eye: it asks and wakes nobody."""
+
+    def lines(self):
+        with store.transaction("desk") as tx:
+            return {line["text"]: line.get("to_person", False) for line in store.summary(tx)["messages"]}
+
+    def reply(self, body, sender="planner-b"):
+        trigger = self.rows("SELECT trigger_id FROM reply_triggers WHERE state = 'open' AND member_id = '%s'" % sender)[0][0]
+        self.count += 1
+        return pipeline.member_post(pipeline.real_gates(), PostContext(
+            "desk", Principal(sender, "agent"), f"{self.count:032x}", body, trigger_id=trigger))
+
+    def test_a_reply_to_the_person_and_a_note_to_the_person_have_the_mark(self):
+        self.say("@planner-b please review the plan")
+        self.reply("Reviewed. @operator @everyone @claude-a two points.")
+        self.note("The tests are green.", "operator")
+        self.note("Your turn.", "planner-b")
+        self.note("Just a line.", None)
+        self.assertEqual(self.lines(), {
+            "@planner-b please review the plan": False, "Reviewed. @operator @everyone @claude-a two points.": True,
+            "The tests are green.": True, "Your turn.": False, "Just a line.": False})
+
+    def test_an_answer_to_an_agent_has_none(self):
+        self.say("@planner-b please review the plan")
+        self.reply("Reviewed.")
+        database = store.transaction("desk")
+        with database as tx:
+            tx.execute("UPDATE reply_triggers SET source = 'handoff'")
+        self.assertIs(self.lines()["Reviewed."], False)
+        with store.transaction("desk") as tx:
+            tx.execute("UPDATE reply_triggers SET asked_seq = 1")
+        self.assertIs(self.lines()["Reviewed."], True, "the person asked for it too")
+
+    def test_a_reply_that_names_the_person_and_the_room_wakes_nobody(self):
+        self.say("@planner-b please review the plan")
+        self.tick()
+        asked = list(self.asked)
+        self.reply("@operator done. @everyone @claude-a look.")
+        self.now += HOUR
+        self.tick()
+        self.assertEqual(self.asked, asked)
+        self.assertEqual(self.rows("SELECT member_id, state FROM reply_triggers"), [("planner-b", "consumed")])
 
 
 class OrderTests(NotesCase):

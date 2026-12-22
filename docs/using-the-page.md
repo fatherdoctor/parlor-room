@@ -74,8 +74,8 @@ next step of the agent. When a message did not arrive, the mark is a "!" with on
 A message that arrives late still gets its filled mark. A reload keeps the messages that did not arrive, in this browser
 tab. Only messages sent since the page was loaded, and those, have a mark.
 
-Everything between two bubbles is one quiet line: "Ran 4 tools · sent 1 message · 2 from colleagues · 41s". It counts the tool
-calls, the messages to and from other sessions, the notices and the failed calls. The time runs from the bubble before the
+Everything between two bubbles is one quiet line: "Ran 4 tools · sent 1 · got 2 · 41s". It counts the tool
+calls, the messages sent to and got from other sessions, the notices and the failed calls. The time runs from the bubble before the
 line to the reply after it. A notice that stands alone is shown with its text. While the agent works, the same line says
 "Working", the tool that runs now and the time. Click or tap the line to open or close it: it shows every step and its
 recorded text, including output with no individual timestamp. The conversation scrolls vertically, and long lines scroll within the code block.

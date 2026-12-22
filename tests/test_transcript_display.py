@@ -7,7 +7,14 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from parlor_room.transcript import Receipt, TranscriptAdapter
+from parlor_room.codex_adapter import CodexAdapter
+from parlor_room.transcript import Receipt, TranscriptAdapter, display, display_gemini
+
+
+def codex_text(body):
+    events = {}
+    CodexAdapter("/no/socket", "thread")._remember({"id": "a", "type": "agentMessage", "text": body}, events)
+    return events["a"]["text"]
 
 
 class TranscriptDisplayTests(unittest.TestCase):
@@ -47,6 +54,14 @@ class TranscriptDisplayTests(unittest.TestCase):
         self.assertEqual(rows[1]["call_id"], rows[2]["call_id"])
         self.assertTrue(rows[2]["failed"])
         self.assertTrue(rows[2]["tool_result"])
+
+    def test_each_agent_says_in_one_word_that_a_long_message_is_cut(self):
+        for limit, show in (
+                (6000, lambda body: display({"type": "assistant", "message": {"role": "assistant", "content": body}})[0].text),
+                (6000, lambda body: display_gemini({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": body})[0].text),
+                (16384, lambda body: codex_text(body))):
+            self.assertEqual(show("x" * limit), "x" * limit)
+            self.assertEqual(show("x" * (limit + 1)), "x" * limit + "\n\n[shortened]")
 
     def test_claude_history_keeps_received_peers_and_native_durations(self):
         def message(role, content, **more):

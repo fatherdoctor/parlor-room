@@ -57,7 +57,7 @@ test("desktop actions align with the first line, and one click reveals every too
     const reply = page.locator(".message.assistant").first();
     await reply.waitFor();
     assert.match(await reply.locator(".stamp").textContent(), /^Worked for 1m 01s · \d{1,2}:\d{2}(\s[AP]M)?$/);
-    assert.match(await tool.locator("summary").textContent(), /Ran 2 tools · 1 message from a colleague/);
+    assert.match(await tool.locator("summary").textContent(), /Ran 2 tools · got 1 message/);
     assert.equal(await tool.locator(".activity-body").isVisible(), false);
     assert.equal(await page.locator("details.activity").count(), 1);
     assert.equal(await page.locator(".activity script").count(), 0);

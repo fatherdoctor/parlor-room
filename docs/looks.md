@@ -44,7 +44,7 @@ The markup is the same for every look.
 | The menu of a face | `.member-menu` with `.menu-body`: `.member`, `.menu-items`, `.actions`, `.menu-note` |
 | A message | `.message[data-kind]` with `.face` and `.body`; in the body `.by` (`.name`, `.handle` and `.provider` of a member without a chat name, `time`), `.copy`, `.image`, `.fold`. A notice has no `.face` and no `.by`: its `time` follows the text |
 | Members and dialogs | `.member` with `.face`, `.name` and `small` (`.handle`, `.provider`), `.room-dialog`, `.dialog-head`, `.facts`, `.pitch`, `.name-form`, `.colors`, `.actions`, `.primary`, `.quiet` |
-| Lists and text | `.session-button`, `.unread`, `.empty-room` (`.faces`, `.choices`), `.new-line`, `.mention`, `.table-scroll` |
+| Lists and text | `.session-button`, `.unread`, `.empty-room` (`.faces`, `.choices`), `.new-line`, `.mention` (with `.at-person` when it names the person; the message then has `data-to-person`), `.table-scroll` |
 
 A one-on-one chat draws the same `.message[data-kind]` with `.body` and `.copy`, without a face and without `.by`, so one rule for the bubble serves both. Its time is `.stamp`, at the end of the last line. Put `.room` before a rule that places the face or its column.
 
