@@ -67,8 +67,6 @@ TRANSFER_SECONDS = 10
 TRANSFER_PIECE = 64 * 1024
 # Requests of one member, counted before the verb runs.
 REQUEST_LIMIT, REQUEST_WINDOW = 30, 60
-# An `idle` note is honored once in this time for a member.
-IDLE_SECONDS = 5
 # The first answers of declines that this socket keeps, so that a repeat changes nothing.
 DECLINES_KEPT = 512
 # How often `serve` looks whether it was told to stop.
@@ -669,7 +667,6 @@ class Listener:
         self.server = None
         self.slots = threading.BoundedSemaphore(CONNECTIONS)
         self.lock = threading.Lock()
-        self.idle_at = {}  # member ID -> the time of its last honored `idle` note
         self.declined = {}  # (member ID, trigger ID) -> the first answer of its decline
         self.transfers = set()  # the members that an image is on its way to
 
@@ -781,8 +778,6 @@ class Listener:
             request_id = Request.identifier(fields)
             verb = Request.check(fields, self.room)
             action = f"member_{verb}"
-            if verb == "idle" and not self.honors_idle(member_id):
-                return {"id": request_id, "ok": True}
             gates = pipeline.real_gates()
             self.charge(gates, member_id)
             result, correlation_id = getattr(self, verb)(gates, caller, fields)
@@ -813,15 +808,6 @@ class Listener:
     def need_active(gates, tx, member_id):
         if gates.members.active(tx, member_id) is not True:
             raise Refusal(403, "member_not_active")
-
-    def honors_idle(self, member_id):
-        now = MONOTONIC()
-        with self.lock:
-            last = self.idle_at.get(member_id)
-            if last is not None and 0 <= now - last < IDLE_SECONDS:
-                return False
-            self.idle_at[member_id] = now
-            return True
 
     def reserve(self, member_id):
         """Take the place of one image transfer, or refuse."""

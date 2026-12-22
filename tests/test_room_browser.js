@@ -50,6 +50,38 @@ async function withRoom(run) {
   }
 }
 
+// The real programs: `parlor-room serve`, the wake endpoint, the runner and the member command, with invented agents.
+test("a person asks everyone in the page of the real server, and both agents answer", async () => {
+  const house = spawn("python3", ["-B", "tests/test_room_live.py", "--serve"], {
+    cwd: root, env: { ...process.env, PYTHONPATH: root }, stdio: ["pipe", "pipe", "inherit"],
+  });
+  const exited = once(house, "exit");
+  let browser = null;
+  try {
+    const { value } = await createInterface({ input: house.stdout })[Symbol.asyncIterator]().next();
+    assert.ok(value, "the house did not open");
+    const { origin, cookie, token } = JSON.parse(value);
+    browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await context.addCookies([{ name: cookie, value: token, domain: "127.0.0.1", path: "/api", httpOnly: true, sameSite: "Strict" }]);
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.goto(origin);
+    // The chat list names the room, as on the first visit of a person.
+    await page.locator("#open-sessions").click();
+    await page.locator(".drawer-panel button.session-button[data-session=desk]").click();
+    await send(page, "@everyone who is here?");
+    for (const words of ["Read and done.", "Planned."]) await page.locator(".feed .message", { hasText: words }).waitFor();
+    assert.equal(await page.locator(".feed .message").count(), 3);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser?.close();
+    house.stdin.end();
+    assert.equal((await exited)[0], 0);
+  }
+});
+
 const message = (page, seq) => page.locator(`.feed [data-seq="${seq}"]`);
 const field = page => page.locator(".room .composer textarea");
 const face = (page, words) => page.locator(`.face-row button[aria-label="${words}"]`);

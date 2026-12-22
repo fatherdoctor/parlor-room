@@ -542,9 +542,9 @@ class AnswerTests(WakeCase):
         self.assertEqual(self.signals, [("desk", "claude-a")])
         self.tick(nudged=("claude-a",))
         self.assertEqual((self.times(), self.row(trigger_id)["state"]), ([0, 0], "sent"))
-        # A note is honored once in 5 seconds for a member.
+        # A second note inside 5 seconds causes no pass of its own, and the next pass of the timer has it.
         wake.nudge("desk", "claude-a")
-        self.assertEqual(len(self.signals), 1)
+        self.assertEqual((len(self.signals), wake.Controller.of("desk").nudged), (1, {"claude-a"}))
         self.now += 5
         wake.nudge("desk", "claude-a")
         self.assertEqual(len(self.signals), 2)

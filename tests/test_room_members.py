@@ -315,7 +315,7 @@ class ModuleTests(unittest.TestCase):
 
     def test_the_request_limits(self):
         self.assertEqual((members.CONNECTIONS, members.READ_SECONDS, members.REQUEST_LIMIT, members.REQUEST_WINDOW,
-                          members.IDLE_SECONDS, members.Identity.WALK_STEPS), (4, 0.5, 30, 60, 5, 32))
+                          members.Identity.WALK_STEPS), (4, 0.5, 30, 60, 32))
 
     def test_the_socket_answer_of_a_refusal(self):
         self.assertEqual(members.refusal_answer("r1", Refusal(429, "rate_limited", 12)),
@@ -875,25 +875,11 @@ class IdleTests(MemberCase):
         self.mono = 1000.0
         self.enterContext(patch.object(members, "MONOTONIC", lambda: self.mono))
 
-    def test_ten_notes_in_a_second_cause_one_nudge(self):
-        for _ in range(10):
+    def test_each_note_goes_to_the_wake_controller_and_counts_as_a_request(self):
+        for _ in range(3):
             self.assertEqual(self.call("idle"), {"ok": True})
-        self.assertEqual(self.gates.wake.nudged, [("desk", "claude-a")])
-        # The nine that were not honored did nothing else: no charge and no transaction.
-        self.assertEqual(self.charges(), [("member_req:claude-a", 1)])
-        self.assertEqual(self.gates.calls, ["members.active", "wake.nudge"])
-        self.mono += 4
-        self.call("idle")
-        self.assertEqual(len(self.gates.wake.nudged), 1)
-        self.mono += 1
-        self.assertEqual(self.call("idle"), {"ok": True})
-        self.assertEqual(self.gates.wake.nudged, [("desk", "claude-a"), ("desk", "claude-a")])
-
-    def test_the_five_seconds_are_one_member_s(self):
-        self.call("idle")
-        self.as_runner()
-        self.call("idle", token=TOKEN_B)
-        self.assertEqual(self.gates.wake.nudged, [("desk", "claude-a"), ("desk", "planner-b")])
+        self.assertEqual(self.gates.wake.nudged, [("desk", "claude-a")] * 3)
+        self.assertEqual(self.charges(), [("member_req:claude-a", 3)])
 
     def test_idle_skips_the_ancestry_walk_and_no_other_verb_does(self):
         # The owner's wake endpoint is no child of the session.

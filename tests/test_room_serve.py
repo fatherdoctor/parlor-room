@@ -220,7 +220,10 @@ class ServeTests(unittest.TestCase):
         self.assertEqual((self.agents["rivet"].wakes, self.agents["moss"].wakes), ([], []))
         self.assertEqual([member["id"] for member in self.snapshot()["removed"]], ["moss"])
         self.assertEqual(self.post("/api/room/add", member="moss")[0], 200)
-        self.assertEqual(self.post("/api/room/nudge", member="scout")[0], 200)
+        after = self.snapshot()
+        self.assertEqual((after["removed"], "moss" in [member["id"] for member in after["members"]]), ([], True))
+        # The ask of the agent that was just woken is open and read, so there is nothing to nudge it for.
+        self.assertEqual(self.post("/api/room/nudge", member="scout"), (200, {"state": "nothing"}))
 
     def test_a_room_that_cannot_open_stops_the_start(self):
         self.end(signal.SIGTERM)
