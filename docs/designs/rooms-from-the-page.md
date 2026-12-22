@@ -229,7 +229,7 @@ without the change, and gets a review by two different models. All tests use inv
    `tests/test_room_cli_rooms.py`, `tests/test_room_wake_rooms.py`.
    Tests: two agents of one account with one member file, each as itself, from real processes; a caller outside a
    session, and one under two registrations, refused; `idle` with and without `member`; no word about a room the agent
-   is not in; the oldest ask first and `waiting`; two rooms, one agent, one wake; a second link keeps the token; `--no-wake`.
+   is not in; the oldest ask first and `waiting`; two rooms, one agent, one wake; a second link; `--no-wake`.
 
 3. **build: The page** (section 11, over a fake of the routes).
    Files: `parlor_room/web/rooms/` (new: `index.js`, `new-room.js`, `room-menu.js`, `rooms.css`),
