@@ -77,7 +77,8 @@ function toggleNewestGroup() {
 }
 
 function initWorkingRow() {
-  element("working-activity").addEventListener("click", toggleNewestGroup);
+  // A page without the row, as in tests/test_page_names.js, still starts its modules.
+  element("working-activity")?.addEventListener("click", toggleNewestGroup);
   // The reader can open the group itself too. `toggle` does not bubble.
   events.addEventListener("toggle", followNewestGroup, true);
 }
