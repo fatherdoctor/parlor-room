@@ -30,6 +30,8 @@ from pathlib import Path
 if sys.version_info < (3, 11):
     sys.exit("Parlor Room needs Python 3.11 or newer. This is " + sys.version.split()[0])
 
+import tomllib  # noqa: E402  (new in Python 3.11, so after the check)
+
 HOME, REPO = Path.home(), Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from parlor_room.access import Access  # noqa: E402
@@ -43,6 +45,7 @@ CONFIG, LINKS, RUN, KEYS = BASE / "config.json", BASE / "links", BASE / "run", B
 SOCKETS = BASE / "sockets"  # apart from the tokens, because the grant of the page names this folder
 MADE = BASE / "made-by-parlor-agent"
 TAG = BASE / "tmux-tag"
+FOLDERS = (BASE / "agents", BASE / "data", BASE / "access", LINKS, RUN, KEYS, SOCKETS)
 CHATS = HOME / ".claude/projects"
 TMUX = "/usr/bin/tmux"  # the path that the endpoints use
 ME = "./scripts/parlor-agent"
@@ -142,7 +145,8 @@ def page(*options):
         raise TypeError
     if options and not new:
         raise Stop(f"The page has its port already. To begin again, remove {CONFIG} first.")
-    made_parent = not BASE.parent.exists()
+    # What was there before the first run belongs to the person, so `remove` leaves it.
+    before = {"made_parent": not BASE.parent.exists(), "kept": [path.name for path in FOLDERS if path.exists()]}
     BASE.mkdir(parents=True, exist_ok=True)
     if new:
         done = subprocess.run([str(REPO / "parlor-room"), "setup", str(CONFIG), *options],
@@ -150,7 +154,7 @@ def page(*options):
         if done.returncode:
             raise Stop(done.stderr.strip())
         if not MADE.exists():
-            write(MADE, {"made_parent": made_parent})
+            write(MADE, before)
     LINKS.mkdir(exist_ok=True)
     SOCKETS.mkdir(exist_ok=True)
     CHATS.mkdir(parents=True, exist_ok=True)
@@ -177,7 +181,8 @@ def page(*options):
 
 def serve(config):
     background("parlor-page", (config["binds"][0], config["port"]), "parlor_room", "serve", str(CONFIG))
-    print("The page runs.")
+    version = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    print(f"The page runs, with Parlor Room {version}.")
 
 
 def signed_in(config):
@@ -380,7 +385,7 @@ def make_certificate(address):
 def remove():
     if not MADE.exists():
         raise Stop(f"These commands did not make a page here, so nothing was removed. Look at {BASE} yourself.")
-    made_parent = read_config(MADE).get("made_parent")
+    before = read_config(MADE)
     agents = sorted(path.name for path in (BASE / "agents").glob("*"))
     print(f"This stops the page and deletes from {BASE}: the settings, the sign-ins, the certificate and the messages of the "
           "team chat.\nYour agents, their conversations and their folders stay.")
@@ -392,18 +397,18 @@ def remove():
     if TAG.exists() and tmux("show-options", "-s", "-q", "-v", "@parlor_room_owner", check=False) == TAG.read_text():
         tmux("set-option", "-s", "-u", "@parlor_room_owner")
     # By name: a file that somebody else put into this folder stays.
-    for path in (BASE / "agents", BASE / "data", BASE / "access", LINKS, RUN, KEYS, SOCKETS):
-        if path.exists():
+    for path in FOLDERS:
+        if path.exists() and path.name not in before["kept"]:
             shutil.rmtree(path)
     for path in (CONFIG, CONFIG.with_name("config.json.last-good"), CONFIG.with_name("config.json.failed"), TAG, MADE):
         path.unlink(missing_ok=True)
     left = sorted(path.name for path in BASE.iterdir())
     if left:
-        print(f"These files are not ours and stay in {BASE}: {', '.join(left)}")
+        print(f"This was not made by these commands and stays in {BASE}: {', '.join(left)}")
     else:
         BASE.rmdir()
         if not any(BASE.parent.iterdir()):
-            if made_parent:
+            if before["made_parent"]:
                 BASE.parent.rmdir()
             else:
                 print(f"{BASE.parent} is empty now. It was there before, so it stays.")
