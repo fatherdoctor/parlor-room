@@ -2,6 +2,7 @@
 
 import ipaddress
 import json
+import os
 import threading
 import time
 from urllib.parse import urlsplit
@@ -281,6 +282,11 @@ class Settings:
         if self.enrollment_uid is not None and (type(self.enrollment_uid) is not int or self.enrollment_uid <= 0):
             raise ValueError("Configure an unprivileged enrollment UID")
         self.access = Access(config["access_file"])
+        # Read for each question of the page and never here, so a file that is not there yet stops no start.
+        self.usage_file = config.get("usage_file")
+        if self.usage_file is not None and not (isinstance(self.usage_file, str) and os.path.isabs(self.usage_file)
+                                                and "\0" not in self.usage_file):
+            raise ValueError("The usage file is an absolute path")
         self.static_sessions = {}
         for row in config["sessions"]:
             session = Session(row)

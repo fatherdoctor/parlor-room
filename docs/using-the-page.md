@@ -38,6 +38,14 @@ Each agent in the chat list has an icon and a name. Hold an agent's row, or righ
 
 An agent in a room has two names: the name in the list, for example its job, and the chat name in the room. Change each one where you see it. The menu of a face in the room shows the name of the list beside the chat name. The icon is one: a new face or color in the list also shows in the room, and the other way around.
 
+## Usage
+
+In a one-on-one chat a ring can stand around the status dot. It fills with the part of the week's limit that the
+agent's family has used: in the main color, amber above 80 %, red above 95 %. It is also red while the limit of the
+last 5 hours is nearly used up. Select it for **Limits**, with one row for each limit and the time of its reset.
+Numbers that are older than two hours say their age. The ring is there only when the operator names a file with these
+numbers ([Configuration](configuration.md#usage)).
+
 ## This device
 
 On a borrowed computer, open the **⋮** menu, select **Settings**, and under **This device** select **Sign out this device**: after one question, the page drops its drafts and messages and shows the sign-in screen, and your other devices stay signed in.
