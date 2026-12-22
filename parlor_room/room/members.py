@@ -10,6 +10,9 @@ The roster is the configuration (`tx.room.members`); this module owns no table. 
 owner of its session, so the code that starts the server sets `Site.settings` to its `Settings` before it calls
 `serve`. Until then no live member has an owner, and every caller of one is refused.
 
+To say whether a runner has a call open, `summary` reads `wake_state` and `reply_triggers`, the tables of `wake.py`
+and `triggers.py`. While one of them does not exist, no call is open.
+
 The helpers are methods, because every function of a room module is part of its interface.
 """
 
@@ -52,6 +55,9 @@ IDLE_SECONDS = 5
 DECLINES_KEPT = 512
 # How often `serve` looks whether it was told to stop.
 POLL_SECONDS = 0.5
+# The time limit of one runner call, by the default of the runner's file. The room cannot read that file, so a
+# runner whose owner set a longer limit reads as free after this time.
+RUNNER_CALL_SECONDS = 600
 
 WORKING_BODY = "On it."
 MAX_WORKING = 200
@@ -132,15 +138,54 @@ class Roster:
         identity = terminal_owner.process_identity(process["pid"], uid)
         return identity is not None and identity[1] == process["start_ticks"]
 
+    @staticmethod
+    def works(session):
+        """The session works now, as the server read it last. This asks no provider and waits for none."""
+        try:
+            return session is not None and session.working_now() is True
+        except Exception:
+            # A state that cannot be read is not busy.
+            return False
+
+    @staticmethod
+    def calls(tx):
+        """The IDs of the members with an accepted wake that is not answered and inside the time of one call.
+
+        A row of `wake_state` stays `sent` after the reply, so the trigger must still be open. A row with
+        `borrowed` made no request: the call it waits for has a row of its own.
+        """
+        tables = tx.execute("SELECT name FROM sqlite_master WHERE type = 'table'"
+                            " AND name IN ('wake_state', 'reply_triggers')").fetchall()
+        if len(tables) != 2:
+            return set()
+        return {row["member_id"] for row in tx.execute(
+            "SELECT t.member_id FROM wake_state AS w JOIN reply_triggers AS t ON t.trigger_id = w.trigger_id"
+            " WHERE w.state = 'sent' AND w.borrowed = 0 AND t.state = 'open' AND w.at > ?",
+            (tx.now - RUNNER_CALL_SECONDS,)).fetchall()}
+
+    @staticmethod
+    def paused(tx, member_id):
+        """The policy holds a pause of this one member. `gate_pause` is asked as for a post of it, as `triggers.py`
+        does, and charges nothing. A pause of the whole room is in the key `policy`."""
+        try:
+            pipeline.real_gates().policy.gate_pause(
+                tx, PostContext(tx.room.id, Principal(member_id, "agent"), "", ""))
+        except Refusal as refusal:
+            return refusal.error == "member_paused"
+        return False
+
     @classmethod
-    def describe(cls, room):
-        """The key `members` of the stream snapshot. `paused`, `muted` and `running` are states of other modules,
-        for which this module has no call: they are false here."""
+    def describe(cls, tx):
+        """The key `members` of the stream snapshot. `muted` is false until `mutes.py` is built."""
+        room = getattr(tx, "room", None)
         listed = cls.of(room)
         owners = {member.member_id: cls.owner(member)[0] for member in listed}
+        calls = cls.calls(tx) if any(member.kind == "runner" for member in listed) else set()
         described = []
         for member in listed:
-            session = None if member.kind == "runner" else Site.session(member.session)
+            # A member of another site has no session here, also when a session of this site has the same ID.
+            here = member.kind != "runner" and member.site == "local"
+            session = Site.session(member.session) if here else None
             uid = owners[member.member_id]
             profile = member.profile
             described.append({
@@ -150,11 +195,13 @@ class Roster:
                 "provider": member.provider or getattr(session, "provider", None), "model": None,
                 "profile": None if profile is None else {"name": profile.name, "look": profile.look},
                 "state": "active" if cls.is_active(room, member.member_id) else "offline",
-                "paused": False, "muted": False,
+                "paused": cls.paused(tx, member.member_id), "muted": False,
                 # A live Codex member is woken through its session's own read socket.
                 "wake": member.wake_socket is not None or getattr(session, "provider", None) == "codex",
                 "shared_account": uid is not None and sum(other == uid for other in owners.values()) > 1,
-                "running": False})
+                "running": member.member_id in calls if member.kind == "runner" else cls.works(session),
+                # The ID of its own chat in the chat list.
+                "session": None if session is None else member.session})
         return described
 
 
@@ -663,7 +710,7 @@ def serve(room_id):
 
 def summary(tx):
     """The key `members` of the stream snapshot: the roster with what the configuration and the sessions say."""
-    return Roster.describe(getattr(tx, "room", None))
+    return Roster.describe(tx)
 
 
 def refusal_answer(request_id, refusal):

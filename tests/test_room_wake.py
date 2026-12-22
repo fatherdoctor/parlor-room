@@ -259,11 +259,6 @@ class WakeCase(unittest.TestCase):
         self.ledger.write_text("".join(json.dumps(line) + "\n" for line in lines))
         self.ledger.chmod(0o600)
 
-    def word(self, seq, member_id, room="desk"):
-        """The chip word of one message and one member."""
-        with store.transaction(room) as tx:
-            return fanout.receipts(tx, 0)[store.get(tx, seq)["msg_id"]][member_id]["word"]
-
     def summary(self, room="desk"):
         with store.transaction(room) as tx:
             return wake.summary(tx)
@@ -285,7 +280,6 @@ class AttemptTests(WakeCase):
         row = self.row(trigger_id)
         self.assertEqual((row["state"], row["attempt_id"], row["member_id"], row["borrowed"]),
                          ("sent", request["id"], "claude-a", 0))
-        self.assertEqual(self.word(row["trigger_seq"], "claude-a"), "woken")
 
     def test_sending_is_committed_before_the_endpoint_is_asked(self):
         trigger_id = self.ask()
@@ -537,7 +531,6 @@ class AnswerTests(WakeCase):
         self.assertEqual((row["state"], row["reason"]), ("deferred", "busy"))
         # A wake that came back `busy` used no place in any limit.
         self.assertEqual(self.ledger_lines(), [])
-        self.assertEqual(self.word(row["trigger_seq"], "claude-a"), "waiting")
 
     def test_after_busy_an_idle_note_causes_the_attempt_in_the_same_second(self):
         self.answer = BUSY
@@ -607,7 +600,6 @@ class AnswerTests(WakeCase):
         first = self.ask()
         self.tick()
         self.assertEqual(self.row(first)["state"], "uncertain")
-        self.assertEqual(self.word(self.row(first)["trigger_seq"], "claude-a"), "not_confirmed")
         # The charge stays.
         self.assertEqual(len(self.ledger_lines()), 1)
         self.answer = ACCEPTED
@@ -646,7 +638,6 @@ class ReminderTests(WakeCase):
         self.tick(1)
         self.assertEqual(self.row(trigger_id)["state"], "stopped")
         self.assertEqual(self.notices(), ["Wakes stopped for @claude-a: no response."])
-        self.assertEqual(self.word(self.row(trigger_id)["trigger_seq"], "claude-a"), "no_response")
         self.assertEqual(self.summary()["automation"], {"state": "stopped", "reason": "no_response"})
         self.tick(60)
         self.tick(nudged=("claude-a",))
@@ -807,10 +798,8 @@ class OutsideTests(WakeCase):
 
     def test_a_handoff_gets_the_row_outside_and_no_request_no_repeat_and_no_charge(self):
         handed = self.hand_to(room="mail")
-        seq = self.trigger(handed, "mail")["trigger_seq"]
         self.tick(room="mail")
         self.assertEqual((self.row(handed, "mail")["state"], len(self.asked)), ("outside", 1))
-        self.assertEqual(self.word(seq, "codex-c", "mail"), "left_to_mailbox")
         for seconds in (30, REPEAT):
             self.tick(seconds, room="mail")
         self.assertEqual((len(self.asked), self.cap("mail")), (1, 0))
@@ -827,12 +816,10 @@ class OutsideTests(WakeCase):
 
     def test_an_outside_row_whose_trigger_expires_shows_no_response_and_causes_no_request(self):
         handed = self.hand_to(room="mail")
-        seq = self.trigger(handed, "mail")["trigger_seq"]
         self.tick(room="mail")
         self.tick(triggers.CHAT_LIFE, room="mail")
         self.assertEqual((self.trigger(handed, "mail")["state"], self.row(handed, "mail")["state"]),
                          ("expired", "cancelled"))
-        self.assertEqual(self.word(seq, "codex-c", "mail"), "no_response")
         self.tick(60, room="mail")
         self.assertEqual(len(self.asked), 1)
 

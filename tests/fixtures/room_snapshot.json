@@ -15,9 +15,6 @@
    "text": "Invented notice of the room.", "timestamp": 1797724900, "sender_id": "room",
    "mentions": []}],
  "earlier": 380,
- "receipts": {"aa000000000000000000000000000412": {"claude-a":
-   {"word": "replied", "reason": null, "earliest": null, "reply_seq": 414, "outcome": "uncertain",
-    "image": "fetched"}}},
  "allowance": {"room_auto_left": 9,
                "members": {"claude-a": {"operator_in": 0, "auto_in": 140}, "planner-b": {"operator_in": 0, "auto_in": 0}}},
  "automation": {"state": "on", "reason": null},
@@ -28,9 +25,10 @@
  "members": [
   {"id": "claude-a", "handle": "claude-a", "label": "Claude desk", "kind": "live", "site": "local",
    "provider": "claude", "model": null, "profile": {"name": "Reviewer", "look": "teal"}, "state": "active",
-   "paused": false, "muted": false, "wake": true, "shared_account": false, "running": false},
+   "paused": false, "muted": false, "wake": true, "shared_account": false, "running": false,
+   "session": "claude-a"},
   {"id": "planner-b", "handle": "planner-b", "label": "Planner", "kind": "runner", "site": "local",
    "provider": "codex", "model": null, "profile": null, "state": "active", "paused": false, "muted": true,
-   "wake": true, "shared_account": false, "running": true}],
+   "wake": true, "shared_account": false, "running": true, "session": null}],
  "images": {"aa000000000000000000000000000412": {"image_id": "5f0c2a9e41b74d1e8a3b6c7d9e0f1a2b",
             "type": "image/png", "bytes": 48213, "width": 1280, "height": 720}}}

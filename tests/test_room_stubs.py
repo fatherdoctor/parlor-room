@@ -56,8 +56,7 @@ GATES = {
                 "refusal_answer": "(request_id, refusal)"},
     "mentions": {"parse": "(body, roster)", "whole_room": "(body)"},
     "fanout": {"stage": "(tx, stored, sender)", "feed": "(tx, member_id, after_seq, limit)",
-               "ack": "(tx, member_id, through_seq)", "receipts": "(tx, since_seq)",
-               "prune": "(tx, below_seq)"},
+               "ack": "(tx, member_id, through_seq)", "prune": "(tx, below_seq)"},
     "triggers": {"healthy": "(tx)",
                  "open": "(tx, member_id, trigger_seq, source_sender_id, source='mention')",
                  "handoff": "(tx, consumed_trigger_id, stored, deliveries)",
@@ -78,10 +77,10 @@ GATES = {
                "attach": "(tx, image_id, stored, sender)", "describe": "(tx, seqs)",
                "open_for_member": "(tx, member_id, seq)", "sweep": "(tx)", "prune": "(tx, below_seq)"},
 }
-# The modules with a table. The merged `rate.py` has no `summary` and the merged `members.py` has one and no
-# table; neither file changes in this step, so the lists follow the code.
+# The modules with a table, and those with a `summary`. `rate.py` and `fanout.py` have a table and no `summary`, and
+# `members.py` has a `summary` and no table.
 WITH_SCHEMA = ("store", "rate", "fanout", "triggers", "policy", "mutes", "wake", "images")
-WITH_SUMMARY = ("store", "members", "fanout", "triggers", "policy", "mutes", "wake", "images")
+WITH_SUMMARY = ("store", "members", "triggers", "policy", "mutes", "wake", "images")
 
 # "The other files" of section 4.7. `cli.py` is the merged stub; design task 12 adds its other calls.
 OTHERS = {
