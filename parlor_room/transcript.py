@@ -24,11 +24,16 @@ MAX_HISTORY_SCAN = 4 * MAX_TAIL
 # bound the reading itself: one record with its pictures, and all picture text of one snapshot or page.
 MAX_RECORD = 12 * 1024 * 1024
 MAX_PICTURE_SCAN = 48 * 1024 * 1024
+# The text of finished blocks that an adapter keeps in memory between two snapshots.
+MAX_HELD = 2 * MAX_HISTORY_SCAN
+# The last bytes of a transcript, compared at the next read: did it only grow?
+MARK = 256
 # A run is looked at from its start only, so a long text costs one pass.
 PICTURE_TEXT = re.compile(rb"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/=]{16384,}")
 # The signs that Claude puts before the text of a prompt with pictures.
 PICTURE_SIGNS = re.compile(r"\s*(?:\[Image #\d+\]\s*)+")
 PICTURE_NOTICE = "Image not shown"
+TURN_DURATION = object()
 MAX_EVENTS = 80
 MAX_TEXT = 6000
 RECEIPT_MARGIN = 5
@@ -351,19 +356,28 @@ def without_pictures(chunk):
     return PICTURE_TEXT.sub(lambda run: run[0][:16] if len(set(run[0][:4096])) > 32 else run[0], chunk)
 
 
-class PictureBlocks:
-    """The blocks of one transcript that held picture text, without it. A snapshot is taken again and again while a
-    page is open, and the finished blocks of a transcript do not change, so each is read from the disk once."""
+class ReadBefore:
+    """What the adapter knows of one transcript from earlier reads. A snapshot is taken every few seconds while a page
+    is open, and a transcript only grows, so a refresh reads and parses only what is new."""
 
     def __init__(self):
         self.key = None
         self.size = 0
-        self.blocks = {}
+        self.mark = b""
+        self.blocks = {}  # Full blocks by their place: the bytes without picture text, and the places of the newlines.
+        self.held = 0
+        self.records = {}  # The records of the last snapshot by their place: what `TranscriptAdapter.parsed` gave.
 
-    def use(self, key, size):
-        if key != self.key or size < self.size:
-            self.blocks.clear()
-        self.key, self.size = key, size
+    def use(self, source, key, size):
+        """Forget all when this is another file, or when it did not only grow."""
+        if key != self.key or size < self.size or self.end_of(source, self.size) != self.mark:
+            self.blocks, self.held, self.records = {}, 0, {}
+        self.key, self.size, self.mark = key, size, self.end_of(source, size)
+
+    @staticmethod
+    def end_of(source, size):
+        source.seek(max(0, size - MARK))
+        return source.read(min(size, MARK))
 
     def read(self, source, start, end):
         """The bytes from start to end without picture text and the offsets of the newlines, or None when the file
@@ -377,17 +391,18 @@ class PictureBlocks:
             return None
         short = without_pictures(chunk)
         kept = short, [start + found.start() for found in re.finditer(rb"\n", chunk)]
-        if len(chunk) == MAX_TAIL and len(short) <= MAX_TAIL // 4:
-            if len(self.blocks) >= MAX_PICTURE_SCAN // MAX_TAIL:
-                del self.blocks[min(self.blocks)]
+        if len(chunk) == MAX_TAIL:
             self.blocks[start, end] = kept
+            self.held += len(short)
+            while self.held > MAX_HELD or len(self.blocks) > MAX_PICTURE_SCAN // MAX_TAIL:
+                self.held -= len(self.blocks.pop(min(self.blocks))[0])
         return kept
 
 
 def complete_lines_backwards(source, end, scan, blocks=None):
     """Yield complete JSONL records, newest first, in bounded reads: the offset of each, the offset of its newline,
     and its bytes without picture text."""
-    blocks = blocks or PictureBlocks()
+    blocks = blocks or ReadBefore()
     suffix = b""
     stop = end
     skip_line = True  # Ignore an unfinished final record until its newline arrives.
@@ -467,7 +482,7 @@ class TranscriptAdapter:
         self.format = TRANSCRIPT_FORMATS[provider]
         self.generation = None
         self.view = None
-        self.blocks = PictureBlocks()
+        self.before = ReadBefore()
 
     def owner_current(self):
         owner = self.owner_process
@@ -583,6 +598,23 @@ class TranscriptAdapter:
                 "send": can_send and (self.receipt is None or self.registered_input), "generation": self.view,
                 "delivery": self.delivery, "earlier": earlier, "phase": phase}
 
+    def parsed(self, line, offset):
+        """The time, the step and the display rows of one record; for the record of a turn's length the mark
+        TURN_DURATION and the seconds; None for a line that is no record."""
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(row, dict):
+            return None
+        recorded = recorded_time(row.get(self.format.timestamp_key))
+        if (self.provider == "claude" and row.get("type") == "system"
+                and row.get("subtype") == "turn_duration" and not claude_hidden(row)):
+            milliseconds = row.get("durationMs")
+            known = type(milliseconds) in (int, float) and 0 <= milliseconds <= 2**53 - 1
+            return recorded, TURN_DURATION, milliseconds / 1000 if known else None
+        return recorded, self.format.step(row, offset), self.format.display(row)
+
     def history(self, source, info, end, *, paging=False, before=None):
         cutoff = time.time() - 2 * 60 * 60
         week = time.time() - 7 * 86400
@@ -590,30 +622,31 @@ class TranscriptAdapter:
         seen = set()
         earlier = None
         duration = None
-        scan = HistoryScan(MAX_HISTORY_SCAN - int(paging))
-        self.blocks.use((info.st_dev, info.st_ino), info.st_size)
-        for offset, stop, line in complete_lines_backwards(source, end, scan, self.blocks):
-            try:
-                row = json.loads(line)
-            except (ValueError, RecursionError):
+        scan = HistoryScan(MAX_HISTORY_SCAN - 2 * MARK - int(paging))
+        known = self.before
+        known.use(source, (info.st_dev, info.st_ino), info.st_size)
+        parsed_before = known.records
+        if not paging:
+            known.records = {}
+        for offset, stop, line in complete_lines_backwards(source, end, scan, known):
+            place = offset, stop
+            record = parsed_before[place] if place in parsed_before else self.parsed(line, offset)
+            if not paging:
+                known.records[place] = record
+            if record is None:
                 continue
-            if not isinstance(row, dict):
-                continue
-            recorded = recorded_time(row.get(self.format.timestamp_key))
-            if (self.provider == "claude" and row.get("type") == "system"
-                    and row.get("subtype") == "turn_duration" and not claude_hidden(row)):
-                milliseconds = row.get("durationMs")
-                duration = milliseconds / 1000 if type(milliseconds) in (int, float) and 0 <= milliseconds <= 2**53 - 1 else None
+            recorded, step, entries = record
+            if step is TURN_DURATION:
+                duration = entries
                 continue
             if paging:
                 if recorded is None:
                     continue
                 if recorded < week:
                     break
-            step = self.format.step(row, offset)
             display = [
                 (index, entry)
-                for index, entry in enumerate(self.format.display(row))
+                for index, entry in enumerate(entries)
                 if entry.text and (step, index) not in seen
                 and (before is None or stop + 1 != end or index < before)
             ]

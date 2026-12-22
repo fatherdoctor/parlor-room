@@ -15,7 +15,7 @@ from unittest.mock import patch
 from uuid import UUID
 
 from parlor_room.transcript import (
-    MAX_EVENTS, MAX_PICTURE_SCAN, MAX_RECORD, MAX_TAIL, PictureBlocks, TranscriptAdapter)
+    MAX_EVENTS, MAX_PICTURE_SCAN, MAX_RECORD, MAX_TAIL, ReadBefore, TranscriptAdapter)
 
 
 MAX_PAGES = 100
@@ -260,20 +260,48 @@ class PictureTests(unittest.TestCase):
         rows = [claude_row(["before"], 1), self.said("too large", self.picture(MAX_RECORD)), claude_row(["after"], 1)]
         self.assertEqual(self.everything(self.adapter(rows)), ["before", "after"])
 
+    def test_a_refresh_reads_only_what_is_new_while_the_file_grows(self):
+        rows = [claude_row([f"message {number} " + "word " * 900], 1) for number in range(400)]
+        rows[380:380] = [self.result(self.picture(2 * MAX_TAIL))] * 3
+        adapter = self.adapter(rows)
+        adapter.snapshot()
+        whole = encode(self.said("[Image #1] new", self.picture(MAX_TAIL)))
+        steps = [encode(claude_row(["next"], 1)) + b"\n", whole[:9000], whole[9000:] + b"\n",
+                 b"".join(encode(claude_row([f"more {number}"], 1)) + b"\n" for number in range(3)), b""]
+        for number, added in enumerate(steps):
+            with adapter.path.open("ab") as target:
+                target.write(added)
+            with self.subTest(number), patch("parlor_room.transcript.json.loads", side_effect=json.loads) as loads:
+                events = adapter.snapshot()["events"]
+                # The new records, and at most two old ones where the 1 MiB of a view ends.
+                self.assertLessEqual(loads.call_count, added.count(b"\n") + 2)
+                self.assertEqual(events, TranscriptAdapter(adapter.path).snapshot()["events"])
+        self.assertEqual(events[-5]["text"], "new")
+
+    def test_a_file_that_did_not_only_grow_is_read_again(self):
+        old = [claude_row([f"old {number}"], 1) for number in range(50)]
+        for count in (10, 50, 90):
+            adapter = self.adapter(old)
+            adapter.snapshot()
+            rows = [claude_row([f"new {number}"], 1) for number in range(count)]
+            adapter.path.write_bytes(b"".join(encode(row) + b"\n" for row in rows))
+            with self.subTest(count):
+                self.assertEqual(self.everything(adapter), [f"new {number}" for number in range(count)])
+
     def test_sixty_megabytes_stay_bounded_and_are_read_once(self):
         rows = []
         picture = self.picture(1024 * 1024)
         for number in range(60):
             rows += [claude_row([f"message {number}"], 1), self.result(picture)]
         adapter = self.adapter(rows)
-        read = PictureBlocks.read
+        read = ReadBefore.read
         fresh = []
 
         def counted(blocks, source, start, end):
             fresh.append(0 if (start, end) in blocks.blocks else end - start)
             return read(blocks, source, start, end)
 
-        with patch.object(PictureBlocks, "read", counted):
+        with patch.object(ReadBefore, "read", counted):
             tracemalloc.start()
             self.addCleanup(tracemalloc.stop)
             first = adapter.snapshot()["events"]
