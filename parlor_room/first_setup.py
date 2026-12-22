@@ -10,11 +10,13 @@ import os
 import stat
 from pathlib import Path
 
-from .config_store import ConfigError, last_good_path, read_config, restore_last_good, save_config, validated
+from .config_store import (ConfigError, checked, last_good_path, read_config, read_served_config, restore_last_good, save_config,
+                           validated)
 from .site_config import DEFAULT_SITE, DISPLAY_CHOICES, SCHEMA_VERSION, upgrade
 
 
 SITE_OPTIONS = ("name", "time_zone")
+DEFAULT_PORT = 8447
 
 
 def add_arguments(commands):
@@ -25,7 +27,8 @@ def add_arguments(commands):
     for field, choices in DISPLAY_CHOICES.items():
         setup.add_argument(f"--{field.replace('_', '-')}", dest=field, choices=choices,
                            help=f"the site's default {field.replace('_', ' ')}")
-    setup.add_argument("--port", type=int, default=8447, help="loopback port for a new configuration")
+    # No parser default: setup must tell a port that was given from one that was not.
+    setup.add_argument("--port", type=int, help=f"loopback port for a new configuration (default: {DEFAULT_PORT})")
     setup.add_argument("--access-file", dest="access_file", type=Path,
                        help="access record for a new configuration (default: access/access.json beside it)")
     check = commands.add_parser("check", help="validate a configuration; --restore puts back the last good copy")
@@ -35,6 +38,8 @@ def add_arguments(commands):
 
 def new_config(path, port, access_file):
     """A loopback-only site with no sessions: it serves at once and shows the empty first-setup page."""
+    if port is None:
+        port = DEFAULT_PORT
     if type(port) is not int or not 0 < port < 65536:
         raise ConfigError("The port is a number from 1 to 65535")
     access_file = Path(access_file) if access_file else Path(path).absolute().parent / "access" / "access.json"
@@ -85,6 +90,8 @@ def run_setup(args, settings_type):
         current = None
     except ConfigError as exc:
         raise ConfigError(f"Refused: {exc}. Run: parlor-room check {args.config}") from exc
+    if current is not None and (args.port is not None or args.access_file is not None):
+        raise ConfigError("--port and --access-file apply only to a new configuration; edit the file to change them")
     config = apply_site(current or new_config(args.config, args.port, args.access_file), vars(args))
     save_config(args.config, config, settings_type)
     if current is None:
@@ -94,11 +101,14 @@ def run_setup(args, settings_type):
 
 def run_check(args, settings_type):
     if args.restore:
+        # The recovery copy is older than a valid file, so restoring over one would undo the owner's last change.
+        if checked(args.config, settings_type) is not None:
+            raise ConfigError("The configuration is valid; nothing was restored")
         config = restore_last_good(args.config, settings_type)
         report(settings_type(config), config, "Restored the last good copy")
         return
     try:
-        config = read_config(args.config)
+        config = read_served_config(args.config)
         settings = validated(config, settings_type)
     except (OSError, ConfigError) as exc:
         hint = (f" A last good copy exists: parlor-room check {args.config} --restore"

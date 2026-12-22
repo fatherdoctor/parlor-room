@@ -1,9 +1,12 @@
 """Shared limits for operator input and untrusted provider text."""
 
+import unicodedata
+
 MAX_MESSAGE = 8_000
 MAX_TEXT = 16_384
 MAX_JSON = 12 * MAX_MESSAGE + 1024
 COMMAND_PREFIXES = ("/", "!", "#", "@")
+JOINERS = ("\u200c", "\u200d")
 
 
 class MessageError(ValueError):
@@ -22,7 +25,29 @@ def validate_message(message, *, multiline):
 
 
 def display_text(value, limit=MAX_TEXT):
-    return "".join(char for char in value[:limit] if char.isprintable() or char in "\n\t")
+    """Drop unsafe characters from text that is only shown; the limit counts input characters.
+
+    Every Unicode space becomes a plain space. A joiner stays only directly between two kept characters
+    that are not spaces, where it shapes a word or an emoji.
+    """
+    # Only for display. validate_message must keep refusing these characters, because a send must match the
+    # transcript byte for byte, and approval_field must keep showing each one as a visible label.
+    shown = [_display_char(char) for char in value[:limit]]
+    return "".join(
+        char for index, char in enumerate(shown)
+        if char not in JOINERS or (0 < index < len(shown) - 1
+                                   and _joinable(shown[index - 1]) and _joinable(shown[index + 1])))
+
+
+def _display_char(char):
+    """Return the character to show, or an empty string for a dropped one."""
+    if unicodedata.category(char) == "Zs":
+        return " "
+    return char if char.isprintable() or char in "\n\t" or char in JOINERS else ""
+
+
+def _joinable(char):
+    return char != "" and not char.isspace() and char not in JOINERS
 
 
 def approval_field(value, limit):

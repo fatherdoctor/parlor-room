@@ -89,11 +89,12 @@ cp -- "$terms" "$source_dir/guard/terms.txt"
     done
     [[ ${#js_tests[@]} -gt 0 ]] || { echo 'No JavaScript checks found' >&2; exit 1; }
     for test_file in "${js_tests[@]}"; do node "$test_file"; done
-    for asset in parlor_room/web/*.js; do node --input-type=module --check < "$asset"; done
+    # The page has one folder level; nullglob drops a pattern that matches nothing.
+    for asset in parlor_room/web/*.js parlor_room/web/*/*.js; do node --input-type=module --check < "$asset"; done
 )
 # Run outside the source tree so the page check uses the installed distribution.
 cd -- "$work"
-"$python" - "$source_dir/example.config.json" <<'PY'
+"$python" - "$source_dir/example.config.json" "$source_dir/parlor_room/web" <<'PY'
 import http.client
 import json
 import socket
@@ -101,7 +102,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from parlor_room.server import ASSETS
+from parlor_room.assets import scan
 
 config = json.loads(Path(sys.argv[1]).read_text())
 with socket.socket() as reservation:
@@ -109,6 +110,11 @@ with socket.socket() as reservation:
     port = reservation.getsockname()[1]
 config.update(binds=["127.0.0.1"], port=port, clients=["127.0.0.1/32"],
               hosts=[f"127.0.0.1:{port}"], access_file=str(Path.cwd() / "access.json"), sessions=[])
+# The example's room opens with the server, so its files move into this folder. Its agents are not there.
+for room in config.get("rooms", []):
+    room.update(database=str(Path.cwd() / f"{room['id']}.sqlite3"), member_socket=str(Path.cwd() / f"{room['id']}.sock"))
+if "wake_ledger" in config:
+    config["wake_ledger"] = str(Path.cwd() / "wake-ledger.jsonl")
 config_path = Path("example.config.json")
 config_path.write_text(json.dumps(config))
 process = subprocess.Popen([str(Path(sys.executable).with_name("parlor-room")), "serve", str(config_path)])
@@ -127,6 +133,10 @@ try:
             if process.poll() is not None:
                 raise RuntimeError("Installed server exited during the page check")
             print("Installed page: HTTP 200", flush=True)
+            for room in config.get("rooms", []):
+                if not Path(room["member_socket"]).is_socket():
+                    raise RuntimeError(f"The installed server did not open the room {room['id']}")
+                print(f"Installed room: {room['id']} is open", flush=True)
             break
         except OSError:
             if time.monotonic() >= deadline:
@@ -134,7 +144,9 @@ try:
             time.sleep(0.05)
         finally:
             connection.close()
-    for route in ASSETS:
+    # The installed table is scanned from the installed web folder, so a file left out of the wheel would just be
+    # missing from it. Ask for every route the snapshot's own web folder holds instead.
+    for route in scan(Path(sys.argv[2])):
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
         try:
             connection.request("GET", route)
@@ -154,4 +166,9 @@ finally:
         process.kill()
         process.wait()
 PY
-printf 'Verified commit: %.12s\nVerified tag: %s\n' "$commit" "$tag"
+# A page that no browser opened is not verified. The subshell of the tests cannot set a variable here.
+if node -e "require.resolve('playwright')" >/dev/null 2>&1; then
+    printf 'Verified commit: %.12s\nVerified tag: %s\n' "$commit" "$tag"
+else
+    printf 'NOT VERIFIED: the browser tests did not run, because Node finds no playwright.\nChecked commit: %.12s\n' "$commit"
+fi

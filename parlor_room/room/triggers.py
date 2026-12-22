@@ -1,0 +1,519 @@
+"""A reply trigger: open, attach, acknowledge, consume once, decline, cancel, expire.
+
+The rules are those of the room design, section 6.2, with the interface of its section 4.7. A trigger is the one
+thing that lets an agent post: one final reply and one acknowledgement before it. Every function runs in the open
+transaction of its caller, so a use that a later gate refuses rolls back with that post. The helpers are methods,
+because every function of a room module is part of its interface.
+
+What this module reads and writes outside its own table:
+
+- `store.get`, to see who wrote the message that a trigger is opened for. The caller's word alone opens nothing.
+- `members.active` and `policy.gate_pause`, before a trigger opens. An answer that is not a clear "yes" opens
+  nothing. `policy.summary` gives the preset and the life of an acknowledged trigger, and `policy.allows_handoff`
+  the number of handoffs.
+- `wake_state`, the table of `wake.py`: the rows of a trigger that ended become `cancelled`, and a new operator
+  mention that attaches takes the row away, so the controller looks again. Only the columns `trigger_id` and
+  `state` are used, and a table that `wake.py` does not create yet counts as empty.
+- `store.find_duplicate`, `store.append` and `fanout.stage`, for the one notice of a chain that reached the
+  handoff limit.
+
+**Handoffs** (design, section 6.7). A reply may ask another member: that is one trigger with the source `handoff`.
+All the handoffs that follow from one operator message share its `root_seq`, and the rows with that `root_seq` are
+the count. So the count outlasts a restart, no agent can reset it, and only a new operator message starts a new one.
+"""
+
+# The class `Handoff` is adapted from agentchattr, router.py (the hop cap that only a person's message resets).
+# Source: https://github.com/bcurts/agentchattr/blob/54736676d7df/router.py#L6-L113
+# License: MIT. Copyright line, license text and the list of changes: notices/room-triggers.txt.
+
+import hashlib
+import re
+import secrets
+from importlib import import_module
+
+from .pipeline import Message, PostContext, Principal, Refusal
+
+
+BUILT = True
+
+# The life of a trigger: 60 minutes from the mention that opened or refreshed it.
+CHAT_LIFE = 60 * 60
+# With an acknowledgement: 4 hours from the acknowledgement, 1 to 12 by the room's setting.
+WORKING_LIFE, WORKING_LIFE_MIN, WORKING_LIFE_MAX = 4 * 3600, 1 * 3600, 12 * 3600
+
+# The ceiling of the handoffs for one operator message, whatever the policy answers.
+HANDOFFS_MAX = 5
+# A trigger that opened later than this after its operator message hands nothing on.
+CHAIN_LIFE = 60 * 60
+
+SOURCES = ("mention", "handoff")
+# What a member may say in a `decline`, and why the room cancels.
+DECLINE_REASONS = ("declined", "failed", "timeout", "stopped")
+CANCEL_REASONS = ("paused", "member_paused", "muted", "removed", "stopped")
+
+SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS reply_triggers (
+        trigger_id TEXT PRIMARY KEY,
+        member_id TEXT NOT NULL,
+        trigger_seq INTEGER NOT NULL,
+        source_sender_id TEXT NOT NULL,
+        source TEXT NOT NULL,
+        root_seq INTEGER NOT NULL,
+        "round" INTEGER NOT NULL,
+        state TEXT NOT NULL,
+        reason TEXT,
+        closed_by TEXT,
+        opened_at REAL NOT NULL,
+        expires_at REAL NOT NULL,
+        life REAL NOT NULL,
+        working_at REAL,
+        wake_due INTEGER NOT NULL,
+        asked_seq INTEGER,
+        client_msg_id TEXT,
+        reply_seq INTEGER,
+        outcome TEXT,
+        outcome_key TEXT,
+        closed_at REAL,
+        UNIQUE (member_id, trigger_seq))""",
+    "CREATE INDEX IF NOT EXISTS reply_triggers_by_state ON reply_triggers (state, member_id)",
+    "CREATE INDEX IF NOT EXISTS reply_triggers_by_root ON reply_triggers (root_seq)",
+    "INSERT OR IGNORE INTO schema_versions (module, version) VALUES ('triggers', 1)",
+)
+
+
+class Room:
+    """What the other modules say about a member and the room. Each is asked through its own call, and looked up
+    when it is needed, so no module has to load before this one."""
+
+    @staticmethod
+    def module(name):
+        return import_module(f"{__package__}.{name}")
+
+    @classmethod
+    def message(cls, tx, seq):
+        return cls.module("store").get(tx, seq)
+
+    @classmethod
+    def active(cls, tx, member_id):
+        try:
+            return cls.module("members").active(tx, member_id) is True
+        except Exception:
+            return False
+
+    @classmethod
+    def paused(cls, tx, member_id):
+        """The room or this member is paused, or the policy cannot say. `gate_pause` reads the member's row first
+        and the room's second; it is asked as for a post of that member and charges nothing."""
+        ctx = PostContext(tx.room.id, Principal(member_id, "agent"), "", "")
+        try:
+            cls.module("policy").gate_pause(tx, ctx)
+        except Exception:
+            return True
+        return False
+
+    @classmethod
+    def settings(cls, tx):
+        try:
+            found = cls.module("policy").summary(tx)
+        except Exception:
+            found = None
+        return found if isinstance(found, dict) else {}
+
+    @classmethod
+    def attaches(cls, tx):
+        """The preset "Scheduled": a later mention joins the member's open trigger."""
+        return cls.settings(tx).get("preset") == "scheduled"
+
+    @classmethod
+    def working_life(cls, tx):
+        """The seconds an acknowledged trigger lives from its acknowledgement, inside the limits of this file."""
+        value = cls.settings(tx).get("working_life")
+        if type(value) is not int:
+            return WORKING_LIFE
+        return min(max(value, WORKING_LIFE_MIN), WORKING_LIFE_MAX)
+
+    @classmethod
+    def handoffs(cls, tx, message):
+        """The number of handoffs that the room allows for the reply `message`, at most HANDOFFS_MAX; 0 for any
+        unclear answer."""
+        ctx = PostContext(tx.room.id, Principal(message["sender_id"], "agent"), message["client_msg_id"],
+                          message["body"], trigger_id=message["trigger_id"])
+        try:
+            rounds = cls.module("policy").allows_handoff(tx, ctx)
+        except Exception:
+            return 0
+        return min(rounds, HANDOFFS_MAX) if type(rounds) is int and rounds > 0 else 0
+
+
+class Wake:
+    """The wake rows of this module's triggers, in the table of `wake.py`."""
+
+    # A new operator mention takes these rows away: the wake work had ended or stopped. A row that is `deferred`
+    # is due already, and one that is `sending` belongs to a request on its way.
+    RESET = ("sent", "repeated", "stopped", "uncertain", "outside")
+
+    @staticmethod
+    def known(tx):
+        found = tx.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'wake_state'").fetchone()
+        return found is not None
+
+    @classmethod
+    def cancel(cls, tx, trigger_ids):
+        """The trigger ended: nothing may be sent for it any more."""
+        if trigger_ids and cls.known(tx):
+            for trigger_id in trigger_ids:
+                tx.execute("UPDATE wake_state SET state = 'cancelled' WHERE trigger_id = ?", (trigger_id,))
+
+    @classmethod
+    def reset(cls, tx, trigger_id):
+        """Back to "no row", so the controller makes a fresh attempt after the floor."""
+        if cls.known(tx):
+            marks = ", ".join("?" * len(cls.RESET))
+            tx.execute(f"DELETE FROM wake_state WHERE trigger_id = ? AND state IN ({marks})",
+                       (trigger_id, *cls.RESET))
+
+
+class Rows:
+    """The rows of `reply_triggers`."""
+
+    ACTION_KEY = re.compile(r"k-[0-9a-f]{32}")
+    # The word for a trigger that is not open. One of another member, and one that does not exist, read as used.
+    REFUSALS = {"cancelled": "trigger_cancelled", "expired": "trigger_expired"}
+
+    @staticmethod
+    def close(tx, trigger_ids, state, reason=None, closed_by="room", outcome=None, outcome_key=None):
+        """End open triggers, and the wake work for them."""
+        for trigger_id in trigger_ids:
+            tx.execute("UPDATE reply_triggers SET state = ?, reason = ?, closed_by = ?, outcome = ?,"
+                       " outcome_key = ?, closed_at = ? WHERE trigger_id = ? AND state = 'open'",
+                       (state, reason, closed_by, outcome, outcome_key, tx.now, trigger_id))
+        Wake.cancel(tx, trigger_ids)
+
+    @classmethod
+    def settle(cls, tx):
+        """Correct the times that are later than the clock, then end the triggers that are past their life.
+
+        After the clock was set back, a trigger lives one life from this read and no longer. Every call of this
+        module starts here, so none of them sees a trigger as open that is past its life.
+        """
+        # MIN of a time and NULL is NULL, so a trigger without an acknowledgement keeps none.
+        tx.execute("UPDATE reply_triggers SET opened_at = MIN(opened_at, :now),"
+                   " working_at = MIN(working_at, :now), expires_at = MIN(expires_at, :now + life)"
+                   " WHERE state = 'open'"
+                   " AND (opened_at > :now OR working_at > :now OR expires_at > :now + life)", {"now": tx.now})
+        late = [row["trigger_id"] for row in tx.execute(
+            "SELECT trigger_id FROM reply_triggers WHERE state = 'open' AND expires_at <= ? ORDER BY rowid",
+            (tx.now,))]
+        cls.close(tx, late, "expired")
+
+    @staticmethod
+    def own(tx, trigger_id, member_id):
+        """The row of a trigger of this member, or None."""
+        if not isinstance(trigger_id, str) or not isinstance(member_id, str):
+            return None
+        return tx.execute("SELECT * FROM reply_triggers WHERE trigger_id = ? AND member_id = ?",
+                          (trigger_id, member_id)).fetchone()
+
+    @classmethod
+    def usable(cls, tx, trigger_id, member_id):
+        """The row of an open trigger of this member; any other state refuses with its word."""
+        cls.settle(tx)
+        row = cls.own(tx, trigger_id, member_id)
+        state = None if row is None else row["state"]
+        if state != "open":
+            raise Refusal(409, cls.REFUSALS.get(state, "trigger_consumed"))
+        return row
+
+    @staticmethod
+    def origin(tx, member_id, trigger_seq, source_sender_id, source):
+        """`(root_seq, round)` of a trigger that this message may open for this member, or None.
+
+        A mention starts at a stored operator message. A handoff starts at a stored reply of an
+        agent and takes its root from the trigger that the reply used. `open` holds the room's number for that
+        root. The other rules of a handoff (design, section 6.7) are those of `handoff`.
+        """
+        message = Room.message(tx, trigger_seq)
+        if message is None or message["kind"] != "message" or message["sender_id"] != source_sender_id:
+            return None
+        if source_sender_id == member_id:
+            return None
+        if source != "handoff":
+            return (trigger_seq, 0) if message["sender_role"] == "operator" else None
+        if message["sender_role"] != "agent":
+            return None
+        used = Rows.own(tx, message["trigger_id"], source_sender_id)
+        if used is None or used["state"] != "consumed":
+            return None
+        return used["root_seq"], used["round"] + 1
+
+    @staticmethod
+    def handed(tx, root_seq):
+        """The number of handoffs of one operator message, whoever handed to whom and however they ended."""
+        return tx.execute("SELECT COUNT(*) FROM reply_triggers WHERE source = 'handoff' AND root_seq = ?",
+                          (root_seq,)).fetchone()[0]
+
+    @staticmethod
+    def attach(tx, held, trigger_seq, by_operator):
+        """The later mention `trigger_seq` joins an open trigger: one trigger for the window, one combined reply."""
+        fresh = tx.now + CHAT_LIFE
+        # An acknowledged trigger keeps its later end.
+        if fresh > held["expires_at"]:
+            tx.execute("UPDATE reply_triggers SET expires_at = ?, life = ? WHERE trigger_id = ?",
+                       (fresh, CHAT_LIFE, held["trigger_id"]))
+        if by_operator:
+            # The operator asked again: the trigger is due for a wake, also after an acknowledgement, a stop or
+            # an unclear wake. A handoff that attaches changes no wake state. `source` stays, because the number of
+            # handoffs is counted by it; `asked_seq` tells `pending` that the operator asked.
+            tx.execute("UPDATE reply_triggers SET wake_due = 1, asked_seq = ? WHERE trigger_id = ?",
+                       (trigger_seq, held["trigger_id"]))
+            Wake.reset(tx, held["trigger_id"])
+
+    @staticmethod
+    def where(where):
+        """The condition and the value of a `cancel`; anything but one known key with a fitting value raises."""
+        if not isinstance(where, dict) or len(where) != 1:
+            raise ValueError("triggers.cancel takes a dict with exactly one key")
+        (key, value), = where.items()
+        if key == "trigger" and isinstance(value, str):
+            return "trigger_id = ?", value
+        if key == "member" and isinstance(value, str):
+            return "member_id = ?", value
+        if key == "root" and type(value) is int:
+            return "root_seq = ?", value
+        if key == "all" and value is True:
+            return "1 = ?", 1
+        raise ValueError(f"triggers.cancel does not know {where!r}")
+
+
+class Handoff:
+    """The rules of a handoff that `open` does not hold by itself (design, section 6.7)."""
+
+    LIMIT_NOTICE = "Handoff limit reached for this message."
+
+    @staticmethod
+    def used(tx, trigger_id, message):
+        """The row of the trigger that the final reply `message` used, or None. An acknowledgement, a message of
+        the operator and a trigger that another message used are None."""
+        if message is None or message["kind"] != "message" or message["sender_role"] != "agent":
+            return None
+        row = Rows.own(tx, trigger_id, message["sender_id"])
+        if row is None or row["state"] != "consumed":
+            return None
+        if message["trigger_id"] != trigger_id or row["client_msg_id"] != message["client_msg_id"]:
+            return None
+        return row
+
+    @staticmethod
+    def in_time(tx, used):
+        """The used trigger opened at most CHAIN_LIFE after its operator message. False when that message is gone."""
+        root = Room.message(tx, used["root_seq"])
+        return root is not None and used["opened_at"] - root["created_at"] <= CHAIN_LIFE
+
+    @staticmethod
+    def closed_to(tx, member_id, root_seq):
+        """The member has an open trigger of this operator message, or the operator stopped one. `asked_seq` finds
+        the trigger that the operator message joined in the preset "Scheduled". The word `stopped` in a member's
+        own decline is not a stop by the operator."""
+        found = tx.execute("SELECT 1 FROM reply_triggers WHERE member_id = ? AND (root_seq = ? OR asked_seq = ?)"
+                           " AND (state = 'open' OR (state = 'cancelled' AND reason = 'stopped'"
+                           " AND closed_by = 'room')) LIMIT 1", (member_id, root_seq, root_seq)).fetchone()
+        return found is not None
+
+    @classmethod
+    def may_take(cls, tx, member_id, delivery, used):
+        """Every rule but the number: the member may get a handoff from the reply that used the trigger `used`."""
+        return (member_id != used["member_id"]
+                and delivery is not None and delivery.mentioned is True and delivery.state == "staged"
+                and Room.active(tx, member_id) and not Room.paused(tx, member_id)
+                and not cls.closed_to(tx, member_id, used["root_seq"]))
+
+    @classmethod
+    def notify_limit(cls, tx, root_seq):
+        """The one notice of a chain that reached its limit. Its ID comes from the operator message, so a second
+        one for the same message is a repeat."""
+        store = Room.module("store")
+        notice_id = hashlib.sha256(f"handoff-limit:{root_seq}".encode()).hexdigest()[:32]
+        if store.find_duplicate(tx, "room", notice_id, cls.LIMIT_NOTICE) is None:
+            stored = store.append(tx, Message("room", "system", notice_id, cls.LIMIT_NOTICE, kind="notice"))
+            Room.module("fanout").stage(tx, stored, Principal("room", "system"))
+
+
+def ensure_schema(tx):
+    """Create this module's table."""
+    for statement in SCHEMA:
+        tx.execute(statement)
+
+
+def healthy(tx):
+    """The module can read its table."""
+    try:
+        tx.execute("SELECT trigger_id, member_id, state, expires_at, working_at, wake_due FROM reply_triggers"
+                   " LIMIT 1").fetchone()
+    except Exception:
+        return False
+    return True
+
+
+def open(tx, member_id, trigger_seq, source_sender_id, source="mention"):
+    """One open trigger per member per mention; return its ID, or None when nothing opens. `source` is "mention"
+    or "handoff".
+
+    The message `trigger_seq` must be stored and written by `source_sender_id`: by the operator for a mention, by
+    an agent for a handoff. The member must be active, and neither it nor the room paused. In the
+    preset "Scheduled" a mention or a handoff of a member that has an open trigger attaches to that trigger.
+    """
+    if source not in SOURCES:
+        raise ValueError(f"triggers.open does not know the source {source!r}")
+    Rows.settle(tx)
+    origin = Rows.origin(tx, member_id, trigger_seq, source_sender_id, source)
+    if origin is None:
+        return None
+    if not Room.active(tx, member_id) or Room.paused(tx, member_id):
+        return None
+    same = tx.execute("SELECT trigger_id, state FROM reply_triggers WHERE member_id = ? AND trigger_seq = ?",
+                      (member_id, trigger_seq)).fetchone()
+    if same is not None:
+        # The same mention again opens nothing new, and a trigger that ended stays ended.
+        return same["trigger_id"] if same["state"] == "open" else None
+    root_seq, round_ = origin
+    # After the look for the same mention: the handoff that used the last of the number is still found.
+    if source == "handoff" and Rows.handed(tx, root_seq) >= Room.handoffs(tx, Room.message(tx, trigger_seq)):
+        return None
+    if Room.attaches(tx):
+        held = tx.execute("SELECT trigger_id, expires_at FROM reply_triggers WHERE member_id = ? AND state = 'open'"
+                          " ORDER BY rowid LIMIT 1", (member_id,)).fetchone()
+        if held is not None:
+            Rows.attach(tx, held, trigger_seq, by_operator=source == "mention")
+            return held["trigger_id"]
+    trigger_id = secrets.token_hex(16)
+    tx.execute("INSERT INTO reply_triggers (trigger_id, member_id, trigger_seq, source_sender_id, source, root_seq,"
+               ' "round", state, opened_at, expires_at, life, wake_due) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)',
+               (trigger_id, member_id, trigger_seq, source_sender_id, source, root_seq, round_, "open", tx.now,
+                tx.now + CHAT_LIFE, CHAT_LIFE))
+    return trigger_id
+
+
+def handoff(tx, consumed_trigger_id, stored, deliveries):
+    """Record the reply on the consumed trigger and open the handoff triggers that the reply may open; return
+    their IDs, in the order in which the reply names the members.
+
+    A name that may not get a handoff is text. When only the number of the room stops one, the room writes one
+    notice for that operator message. In the preset "Scheduled" a handoff can attach to an open trigger of
+    another operator message; the ID of that trigger is returned, and it uses none of the number.
+    """
+    Rows.settle(tx)
+    message = Room.message(tx, stored.seq)
+    used = Handoff.used(tx, consumed_trigger_id, message)
+    if used is None:
+        return []
+    tx.execute("UPDATE reply_triggers SET reply_seq = ? WHERE trigger_id = ?", (stored.seq, used["trigger_id"]))
+    allowed = Room.handoffs(tx, message)
+    if allowed == 0 or not Handoff.in_time(tx, used):
+        return []
+    staged = {delivery.member_id: delivery for delivery in deliveries}
+    opened = []
+    # The names were resolved when the message was stored; no text is parsed here.
+    for member_id in message["mentions"]:
+        if not Handoff.may_take(tx, member_id, staged.get(member_id), used):
+            continue
+        # Counted again for each name, so a reply that names two members uses two.
+        if Rows.handed(tx, used["root_seq"]) >= allowed:
+            Handoff.notify_limit(tx, used["root_seq"])
+            break
+        trigger_id = open(tx, member_id, stored.seq, message["sender_id"], "handoff")
+        if trigger_id is not None:
+            opened.append(trigger_id)
+    return opened
+
+
+def consume(tx, trigger_id, member_id, client_msg_id):
+    """Use a trigger once, for the final reply `client_msg_id`.
+
+    Refuses with `409 trigger_consumed` (used, unknown, or of another member), `409 trigger_cancelled` or
+    `409 trigger_expired`. The use is part of the caller's transaction: a later refusal there gives it back.
+    """
+    row = Rows.usable(tx, trigger_id, member_id)
+    used = tx.execute("UPDATE reply_triggers SET state = 'consumed', client_msg_id = ?, closed_by = 'member',"
+                      " closed_at = ? WHERE trigger_id = ? AND state = 'open'",
+                      (client_msg_id, tx.now, row["trigger_id"]))
+    if used.rowcount != 1:
+        raise Refusal(409, "trigger_consumed")
+
+
+def working(tx, trigger_id, member_id):
+    """Mark the one acknowledgement of an open trigger of this member; return its `trigger_seq`. It consumes
+    nothing. The trigger then lives its working life from now, and its wake work is over.
+
+    A second acknowledgement refuses with `409 trigger_consumed`; a trigger that is not open refuses as in
+    `consume`.
+    """
+    row = Rows.usable(tx, trigger_id, member_id)
+    if row["working_at"] is not None:
+        raise Refusal(409, "trigger_consumed")
+    life = Room.working_life(tx)
+    tx.execute("UPDATE reply_triggers SET working_at = ?, expires_at = ?, life = ?, wake_due = 0"
+               " WHERE trigger_id = ?", (tx.now, tx.now + life, life, row["trigger_id"]))
+    return row["trigger_seq"]
+
+
+def decline(tx, trigger_id, member_id, reason, outcome=None, outcome_key=None):
+    """End an open trigger of this member without a reply; return its state word, `cancelled`.
+
+    A repeat for a trigger that the same member already declined returns the first answer and changes nothing.
+    Any other trigger that is not open and the caller's refuses with `409 trigger_consumed`.
+    """
+    if (reason not in DECLINE_REASONS or outcome not in (None, "uncertain")
+            or not (outcome_key is None
+                    or (isinstance(outcome_key, str) and Rows.ACTION_KEY.fullmatch(outcome_key)))):
+        raise Refusal(422, "invalid_message")
+    Rows.settle(tx)
+    row = Rows.own(tx, trigger_id, member_id)
+    if row is not None and row["state"] == "cancelled" and row["closed_by"] == "member":
+        return "cancelled"
+    if row is None or row["state"] != "open":
+        raise Refusal(409, "trigger_consumed")
+    Rows.close(tx, [row["trigger_id"]], "cancelled", reason, "member", outcome, outcome_key)
+    return "cancelled"
+
+
+def cancel(tx, where, reason):
+    """Cancel open triggers; return them as a list of `(trigger_id, member_id)`. `where` is a dict with exactly
+    one key: `{"trigger": id}`, `{"member": member_id}`, `{"root": seq}` or `{"all": True}`. The wake rows of what
+    it cancels become `cancelled` in the same transaction. Another `where` or reason raises `ValueError`."""
+    condition, value = Rows.where(where)
+    if reason not in CANCEL_REASONS:
+        raise ValueError(f"triggers.cancel does not know the reason {reason!r}")
+    Rows.settle(tx)
+    found = [(row["trigger_id"], row["member_id"]) for row in tx.execute(
+        f"SELECT trigger_id, member_id FROM reply_triggers WHERE state = 'open' AND {condition} ORDER BY rowid",
+        (value,))]
+    Rows.close(tx, [trigger_id for trigger_id, _ in found], "cancelled", reason)
+    return found
+
+
+def pending(tx):
+    """The open triggers that the wake controller may look at, as dicts with `trigger_id`, `member_id`,
+    `trigger_seq`, `source` and `root_seq`. An acknowledged trigger is not among them until the operator mentions
+    the member again. The controller takes the cause of a wake from `source`, so a handoff trigger that an operator
+    mention joined is a "mention" here."""
+    Rows.settle(tx)
+    return [dict(row) for row in tx.execute(
+        "SELECT trigger_id, member_id, trigger_seq, CASE WHEN source = 'handoff' AND asked_seq IS NOT NULL"
+        " THEN 'mention' ELSE source END AS source, root_seq FROM reply_triggers"
+        " WHERE state = 'open' AND wake_due = 1 ORDER BY rowid")]
+
+
+def expire(tx):
+    """End the open triggers that are past their life: 60 minutes, or the working life from an
+    acknowledgement."""
+    Rows.settle(tx)
+
+
+def prune(tx, below_seq):
+    """Delete the rows of the messages below `below_seq`; `store.prune` calls this."""
+    tx.execute("DELETE FROM reply_triggers WHERE trigger_seq < ?", (below_seq,))
+
+
+def summary(tx):
+    """No key of the stream snapshot is this module's: the page reads a trigger through the receipts."""
+    return None

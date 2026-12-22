@@ -1,0 +1,339 @@
+"""The one fixed order of the room's gates (docs/architecture.md, section 4.3), and the refusal every gate raises.
+
+This file is the only place that knows the order. A room module never calls another module's gate: it is called
+from here, with the open transaction `tx` of `store.transaction(room_id)`. Each pipeline takes the modules as
+`gates`, a namespace with one attribute per module, so a test runs the real order over a fake of every gate
+(tests/room_fakes.py). `real_gates()` gives the modules of this package.
+
+This file imports no other room module at load time, so every module can import `Refusal` and the shared records
+from here. The records are those of the design, section 4.7: a new field has a default and stands last, so code
+that builds a record by position still works.
+"""
+
+import time
+from dataclasses import dataclass
+from importlib import import_module
+from types import SimpleNamespace
+
+
+# Complete at A1 and frozen after it (architecture, section 4.1).
+BUILT = True
+
+# The clock of this file. Tests replace it.
+CLOCK = time.time
+
+GATE_MODULES = ("store", "rate", "members", "mentions", "fanout", "triggers", "policy", "mutes", "wake",
+                "wake_ledger", "images")
+
+# Operator posts: 5 per 60 seconds per device owner. Automatic wakes: 6 plus the number of agent members, per 600
+# seconds per room; a wake that the operator causes has no room cap. The wake numbers are not settings (design,
+# section 7). The wake rules of one member are those of `wake_ledger.charge`.
+HUMAN_POST_LIMIT, HUMAN_POST_WINDOW = 5, 60
+ROOM_WAKE_LIMIT, ROOM_WAKE_WINDOW = 6, 600
+
+
+class Refusal(Exception):
+    """The one way a room call says no. `api.py` turns it into the HTTP answer and `members.py` into the socket
+    answer; the audit result is the `error` word."""
+
+    def __init__(self, code, error, retry_after=None):
+        super().__init__(error)
+        self.code = code
+        self.error = error
+        self.retry_after = retry_after
+
+
+@dataclass(frozen=True)
+class Principal:
+    """Who a caller is, taken from the connection and never from the payload."""
+
+    member_id: str
+    role: str  # "operator" or "agent"
+    site: str = "local"
+    kind: str | None = None  # "live" or "runner"; None for the operator
+
+
+@dataclass(frozen=True)
+class Message:
+    """One message as `store.append` takes it. The store gives `seq`, `msg_id` and the time."""
+
+    sender_id: str
+    sender_role: str
+    client_msg_id: str
+    body: str
+    kind: str = "message"
+    trigger_id: str | None = None
+    standing: str | None = None
+    outcome: str | None = None
+    outcome_key: str | None = None
+    for_seq: int | None = None
+    ref_kind: str | None = None
+    ref_id: str | None = None
+
+
+@dataclass(frozen=True)
+class Stored:
+    seq: int
+    msg_id: str
+
+
+@dataclass(frozen=True)
+class Decision:
+    """The answer of a wake gate: allowed, or the reason and when to look next.
+
+    `earliest` is a delay in seconds from now, never a clock time, in every room module. `wake.record` turns it
+    into a time for its row.
+    """
+
+    allowed: bool
+    reason: str | None = None
+    earliest: float | None = None
+
+
+@dataclass(frozen=True)
+class Delivery:
+    """One row that `fanout.stage` wrote for one member."""
+
+    member_id: str
+    state: str  # "staged" or "suppressed"
+    offline: bool = False
+    mentioned: bool = False
+
+
+@dataclass(frozen=True)
+class PostContext:
+    """One post on its way through a pipeline. `device_owner` is set for an operator post, `trigger_id` for a
+    member post. `body` is the text of a reply or of an acknowledgement; for a decline it is "" and `reason`
+    holds the word."""
+
+    room_id: str
+    sender: Principal
+    client_msg_id: str
+    body: str
+    trigger_id: str | None = None
+    device_owner: str | None = None
+    image: str | None = None
+    outcome: str | None = None
+    outcome_key: str | None = None
+    ref_kind: str | None = None
+    ref_id: str | None = None
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class WakeContext:
+    """One wake attempt: one member and all of its open triggers. `messages` are the messages that opened them.
+    `cause` is "operator" or "auto", and `kind` is the member's kind."""
+
+    room_id: str
+    member_id: str
+    attempt_id: str
+    messages: tuple = ()
+    cause: str = "auto"
+    kind: str = "live"
+
+
+@dataclass(frozen=True)
+class WakeAnswer:
+    """What came back from the wake endpoint. `refused` is a clean "no": nothing was typed. Any other word that
+    is not `accepted` is read as `uncertain`."""
+
+    result: str  # "accepted", "refused" or "uncertain"
+    reason: str | None = None
+    retry_after: float | None = None
+
+
+def real_gates():
+    """The modules of this package, as the pipelines take them."""
+    return SimpleNamespace(**{name: import_module(f"{__package__}.{name}") for name in GATE_MODULES})
+
+
+def signal_wake(gates, room_id, seq):
+    """Tell the wake controller to look. Only after a commit and outside any transaction, so no caller waits on a
+    wake and no wake can go out for a change that rolls back."""
+    try:
+        gates.wake.consider(room_id, seq)
+    except Exception:
+        # The change is stored. The wake controller's timer finds its triggers on the next pass.
+        pass
+
+
+def operator_post(gates, ctx):
+    """`POST /api/room/send`: store one operator message; return its `Stored`. One transaction: a refusal of the
+    image takes the message and its charge back too."""
+    # fanout.stage opens triggers for this caller, so nobody but an operator may enter here.
+    if ctx.sender.role != "operator":
+        raise Refusal(403, "member_auth_refused")
+    with gates.store.transaction(ctx.room_id) as tx:
+        # 1. A repeat returns the stored message and stops: no charge, no second row, no wake.
+        duplicate = gates.store.find_duplicate(tx, ctx.sender.member_id, ctx.client_msg_id, ctx.body)
+        if duplicate is not None:
+            return duplicate
+        # 2.
+        bucket = f"human_post:{ctx.device_owner}"
+        if gates.rate.charge(tx, bucket, ctx.client_msg_id, HUMAN_POST_LIMIT, HUMAN_POST_WINDOW) is not True:
+            raise Refusal(429, "rate_limited",
+                          gates.rate.retry_after(tx, bucket, HUMAN_POST_LIMIT, HUMAN_POST_WINDOW))
+        # 3. The standing is the kind of the room in this transaction, never a field of the request.
+        stored = gates.store.append(tx, Message(ctx.sender.member_id, ctx.sender.role, ctx.client_msg_id, ctx.body,
+                                                standing=tx.room.kind))
+        if ctx.image is not None:
+            gates.images.attach(tx, ctx.image, stored, ctx.sender)
+        # 4. This opens the trigger of each member that the message names, and of every member for `@everyone`.
+        gates.fanout.stage(tx, stored, ctx.sender)
+    # 5.
+    signal_wake(gates, ctx.room_id, stored.seq)
+    return stored
+
+
+def member_post(gates, ctx):
+    """Socket verb `post`: store one agent reply to one trigger; return its `Stored`. One transaction.
+
+    Any refusal rolls the whole transaction back, so a reply the budget gate refuses leaves its trigger unused.
+    `@everyone` from an agent is text. A reply can open a trigger in one way only: a handoff that the room's setting
+    allows.
+    """
+    if ctx.sender.role != "agent":
+        raise Refusal(403, "member_auth_refused")
+    member_id = ctx.sender.member_id
+    with gates.store.transaction(ctx.room_id) as tx:
+        # 1.
+        duplicate = gates.store.find_duplicate(tx, member_id, ctx.client_msg_id, ctx.body)
+        if duplicate is not None:
+            return duplicate
+        # 2. A check that cannot run refuses. An error while asking counts as "cannot run".
+        for module in (gates.policy, gates.mutes, gates.triggers, gates.rate):
+            try:
+                healthy = module.healthy(tx)
+            except Refusal:
+                raise
+            except Exception:
+                healthy = False
+            if healthy is not True:
+                raise Refusal(503, "policy_unavailable")
+        # 3.
+        if gates.members.active(tx, member_id) is not True:
+            raise Refusal(403, "member_not_active")
+        # 4 to 6.
+        gates.policy.gate_pause(tx, ctx)
+        if gates.mutes.blocks_post(tx, ctx):
+            raise Refusal(403, "muted")
+        gates.policy.gate_window(tx, ctx)
+        # 7. The trigger is used first; a budget refusal then rolls that use back.
+        gates.triggers.consume(tx, ctx.trigger_id, member_id, ctx.client_msg_id)
+        gates.policy.gate_budget(tx, ctx)
+        # 8. fanout.stage opens a trigger only when the sender is an operator, and this sender is an agent.
+        stored = gates.store.append(tx, Message(member_id, ctx.sender.role, ctx.client_msg_id, ctx.body,
+                                                trigger_id=ctx.trigger_id, outcome=ctx.outcome,
+                                                outcome_key=ctx.outcome_key, ref_kind=ctx.ref_kind,
+                                                ref_id=ctx.ref_id))
+        deliveries = gates.fanout.stage(tx, stored, ctx.sender)
+        # An answer that is not a number above 0 hands nothing off.
+        rounds = gates.policy.allows_handoff(tx, ctx)
+        if type(rounds) is int and rounds > 0:
+            gates.triggers.handoff(tx, ctx.trigger_id, stored, deliveries)
+    # 9. Step 8 can have opened a trigger.
+    signal_wake(gates, ctx.room_id, stored.seq)
+    return stored
+
+
+def member_working(gates, ctx):
+    """Socket verb `working`: store the one acknowledgement of an open trigger; return its `Stored`. One
+    transaction.
+
+    It consumes nothing and opens nothing, so no budget gate, no handoff and no wake follow. The message holds no
+    `trigger_id`, because that names the trigger a message used; `for_seq` names the message it answers.
+    """
+    if ctx.sender.role != "agent":
+        raise Refusal(403, "member_auth_refused")
+    member_id = ctx.sender.member_id
+    with gates.store.transaction(ctx.room_id) as tx:
+        duplicate = gates.store.find_duplicate(tx, member_id, ctx.client_msg_id, ctx.body)
+        if duplicate is not None:
+            return duplicate
+        if gates.members.active(tx, member_id) is not True:
+            raise Refusal(403, "member_not_active")
+        gates.policy.gate_pause(tx, ctx)
+        gates.policy.gate_window(tx, ctx)
+        for_seq = gates.triggers.working(tx, ctx.trigger_id, member_id)
+        stored = gates.store.append(tx, Message(member_id, ctx.sender.role, ctx.client_msg_id, ctx.body,
+                                                kind="working", for_seq=for_seq, ref_kind=ctx.ref_kind,
+                                                ref_id=ctx.ref_id))
+        gates.fanout.stage(tx, stored, ctx.sender)
+    return stored
+
+
+def member_decline(gates, ctx):
+    """Socket verb `decline`: end one trigger without a reply; return the state word of `triggers.decline`. One
+    transaction. It stores no message, so no budget gate runs."""
+    if ctx.sender.role != "agent":
+        raise Refusal(403, "member_auth_refused")
+    member_id = ctx.sender.member_id
+    with gates.store.transaction(ctx.room_id) as tx:
+        if gates.members.active(tx, member_id) is not True:
+            raise Refusal(403, "member_not_active")
+        state = gates.triggers.decline(tx, ctx.trigger_id, member_id, ctx.reason, ctx.outcome, ctx.outcome_key)
+    # The wake work of this trigger is over. No message was stored, so there is no `seq`.
+    signal_wake(gates, ctx.room_id, None)
+    return state
+
+
+def wake_decision(gates, tx, ctx):
+    """The gates of a wake, in order; the first "no" stops the rest. Charges the wake ledger, and for an automatic
+    wake the room cap, with `ctx.attempt_id` when every gate passes. Any cause but "operator" is automatic, which
+    is the stricter reading."""
+    by_operator = ctx.cause == "operator"
+    decision = gates.policy.allows_wake(tx, ctx)
+    if not isinstance(decision, Decision) or decision.allowed is not True:
+        return decision if isinstance(decision, Decision) else Decision(False, "policy_unavailable")
+    # No wake for a reply that the budget gate would refuse.
+    reply = gates.policy.reply_allowed(tx, ctx.member_id, "mention" if by_operator else "handoff")
+    if not isinstance(reply, Decision) or reply.allowed is not True:
+        return reply if isinstance(reply, Decision) else Decision(False, "policy_unavailable")
+    if any(gates.mutes.hides(tx, ctx.member_id, message) is not False for message in ctx.messages):
+        return Decision(False, "muted")
+    floor = gates.wake_ledger.charge(ctx.member_id, ctx.attempt_id, ctx.cause, ctx.kind, "room:" + ctx.room_id,
+                                     CLOCK())
+    if not isinstance(floor, Decision) or floor.allowed is not True:
+        return floor if isinstance(floor, Decision) else Decision(False, "floor")
+    if by_operator:
+        return Decision(True)
+    bucket = f"room_wake:{ctx.room_id}"
+    # The ledger is a file and does not roll back with the transaction: give the line back on every way out but
+    # "yes", or a full room cap would cost this member its next wake too.
+    try:
+        limit = ROOM_WAKE_LIMIT + len(gates.members.roster(tx))
+        if gates.rate.charge(tx, bucket, ctx.attempt_id, limit, ROOM_WAKE_WINDOW) is True:
+            return Decision(True)
+        wait = gates.rate.retry_after(tx, bucket, limit, ROOM_WAKE_WINDOW)
+    except Exception:
+        gates.wake_ledger.void(ctx.attempt_id)
+        raise
+    gates.wake_ledger.void(ctx.attempt_id)
+    return Decision(False, "room_cap", wait)
+
+
+def wake_attempt(gates, ctx):
+    """One wake attempt for one member, in three steps (design, section 6.3). `wake.py` calls this once per
+    target and never more than one at a time for a member. Returns the `Decision` of step 1."""
+    # Step 1. Decide and record, in one transaction. `sending` is committed before anything is asked, so a
+    # room that stops after this point finds the row at its next start and never asks again.
+    with gates.store.transaction(ctx.room_id) as tx:
+        decision = wake_decision(gates, tx, ctx)
+        gates.wake.record(tx, ctx, decision)
+    if decision.allowed is not True:
+        return decision
+    # Step 2. Ask, outside any transaction. Anything unclear is "uncertain", never a reason to ask again.
+    try:
+        answer = gates.wake.ask(ctx)
+    except Exception:
+        answer = None
+    if not isinstance(answer, WakeAnswer) or answer.result not in ("accepted", "refused"):
+        answer = WakeAnswer("uncertain")
+    # Step 3. Record the outcome, in one transaction. Only a clean "no" gives the charges back.
+    with gates.store.transaction(ctx.room_id) as tx:
+        if answer.result == "refused":
+            gates.rate.release(tx, f"room_wake:{ctx.room_id}", ctx.attempt_id)
+            gates.wake_ledger.void(ctx.attempt_id)
+        gates.wake.settle(tx, ctx, answer)
+    return decision

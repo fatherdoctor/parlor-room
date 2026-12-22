@@ -1,0 +1,24 @@
+Adapted code for module room/mentions: parlor_room/room/mentions.py
+
+upstream name: Zulip
+upstream: https://github.com/zulip/zulip
+commit: 571b0ad197af
+file: zerver/lib/mention.py
+permalink: https://github.com/zulip/zulip/blob/571b0ad197af/zerver/lib/mention.py
+license: Apache-2.0
+status: adapted, changed as listed below
+
+Copyright 2012–2015 Dropbox, Inc., 2015–2021 Kandra Labs, Inc., and contributors
+
+Taken from it: a mention pattern that checks the character before the "@", and a lookup of the lower-case name in
+a map that gives the ID of the person.
+
+Changes made for Parlor Room:
+- A mention is "@" and a handle of 2 to 24 characters of a-z, 0-9 and "-". The @**Full name** form, the name|id
+  form, silent mentions, group mentions and the wildcards (everyone, all, topic) are left out.
+- The characters allowed before the "@" are a different set, and the text after the handle is checked too.
+- Text in fenced code, in a code span and in a block quote, and an escaped "@", are left out before the lookup.
+- The names are looked up in the room's roster in memory. The Django models and the database queries are left out.
+- The result is an ordered list of member IDs, each once and at most 8, in place of sets of names.
+
+License text: see NOTICE (Apache License 2.0, printed there in full for htm).

@@ -1,68 +1,152 @@
-"""Share one registered Codex conversation through an owner socket."""
+"""Share one registered Codex conversation through an owner socket.
+
+The bridge also answers the room's wake (room design, section 4.4, "The Codex wake in the bridge"): one request
+`{"type": "wake", "id": "<32 hex>", "cause": "operator" or "auto"}` that holds no text. The bridge itself supplies
+the one fixed line and adds it to the thread's native queue. A wake has its own owner switch (`wake_enable_file`)
+and its own adapter flag (`allow_wake`); neither turns on `allow_send` or a queue control, and the send switch
+does not turn on a wake. The owner's limits by cause are those of `room/wake_stamp.py`, in the same stamp file
+form as the wake endpoint of a terminal session.
+"""
 
 import argparse
 import json
+import math
 import os
 import re
 import stat
 import time
 import socket
 import socketserver
+import uuid
+from bisect import bisect_right
 from pathlib import Path
 
+from .audit import audit
 from .codex_adapter import CodexAdapter, CodexRejected
-from .local_socket import peer_uid
+from .local_socket import clear_socket, peer_uid, unix_server
 from .messages import MAX_JSON, validate_message
 from .snapshot import Snapshot
+
+try:
+    # The only room file an adapter uses; it imports the standard library only.
+    from .room import wake_stamp
+except ImportError:
+    # `wake_stamp` needs `fcntl`. The Windows read link imports this module for its read helpers and never
+    # wakes; without the stamp every wake is refused with `unavailable`.
+    wake_stamp = None
 
 
 REQUEST = b"snapshot\n"
 HEALTH_REQUEST = b"health\n"
 MAX_SNAPSHOT = 8 * 1024 * 1024
+SIZE_NOTICE = {"id": "history-size-limit", "kind": "notice", "role": "system",
+               "text": "Older turns trimmed (size limit)"}
+CUT_MARK = "\n[Text cut: size limit]"
+
+CLOCK = time.time
+
+# The only text a wake ever adds to the queue. It is the constant of `room/wake_paste.py` (design section 4.7),
+# written again here because an adapter imports no room file but `wake_stamp`; a test holds the two equal.
+WAKE_LINE = 'Run "parlor-room member read" now and answer in the room.'
+WAKE_KEYS = {"type", "id", "cause"}
+WAKE_CAUSES = ("operator", "auto")
+# Every word of a wake answer. `unconfirmed` alone means that the line may be in the queue.
+WAKE_REASONS = ("off", "busy", "unavailable", "floor", "unconfirmed")
+# The wait of a `floor` answer whose stamp named none: the shortest rule of the stamp file.
+FLOOR_SECONDS = 10
+# A line that is added to the queue of a loaded, idle thread starts one turn by itself; during a turn it runs in the
+# next one. Seen on a scratch thread with app-server 0.179.0. In a thread that is not loaded it would only wait, so such
+# a thread is `unavailable`. The wake never calls `thread/queue/start`: the server has taken the line by then.
 
 
 def wire_json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
 
 
-def snapshot_bytes(data, limit):
+def stamped_since(event, cutoff):
+    stamp = event.get("timestamp")
+    return isinstance(stamp, (float, int)) and stamp >= cutoff
+
+
+def recent_rows(events, sizes, budget, now):
+    """The items of the last two hours, or their newest whole turns; `(notice, indexes)`."""
+    recent = [i for i, event in enumerate(events) if stamped_since(event, now - 7200)]
+    if sum(sizes[i] for i in recent) <= budget:
+        return [], recent
+    budget -= len(wire_json(SIZE_NOTICE)) + 1
+    # Notifications can interleave. Charge the entire turn before keeping any item.
+    turns = {}
+    for i in recent:
+        key = events[i].get("turn_id") or i
+        turns[key] = turns.get(key, 0) + sizes[i]
+    selected = set()
+    for key, size in reversed(turns.items()):
+        if size > budget:
+            break
+        selected.add(key)
+        budget -= size
+    return [SIZE_NOTICE], [i for i in recent if (events[i].get("turn_id") or i) in selected]
+
+
+def cut_text(event, room):
+    """The event with its text cut so that its JSON takes at most `room` bytes, or None if no cut is enough."""
+    text = event.get("text")
+    if not isinstance(text, str):
+        return None
+
+    def shortened(length):
+        return dict(event, text=text[:length] + CUT_MARK)
+
+    # A character takes one byte or more, so no longer cut can fit. Escapes and UTF-8 make the size of a cut
+    # differ from its length, but a longer cut is never smaller.
+    lengths = range(min(len(text), max(room, 0)) + 1)
+    fitting = bisect_right(lengths, room, key=lambda length: len(wire_json(shortened(length))))
+    return shortened(fitting - 1) if fitting else None
+
+
+def snapshot_bytes(data, limit, page=False):
+    """The line of a snapshot or a history page, in at most `limit` bytes when the envelope itself fits.
+
+    A snapshot over the limit keeps its recent whole turns if the newest item is one of them. Otherwise, and
+    always for a page, the newest items that fit stay without a gap: a page cursor can reach only items that
+    are older than the oldest kept one.
+    """
     events = data["events"]
     envelope_size = len(wire_json(dict(data, events=[]))) + 1
     # Charge each row one separator. The first row has no leading comma.
     budget = limit - envelope_size + 1
     sizes = [len(wire_json(event)) + 1 for event in events]
-    if sum(sizes) <= budget:
+    if not events or sum(sizes) <= budget:
         return wire_json(data) + b"\n"
 
     # A truncated snapshot pages from its oldest visible item. Reserve room for its ID.
     cursor_sizes = [len(wire_json({"earlier": event["id"]})) for event in events
                     if isinstance(event.get("id"), str)]
     budget -= max(cursor_sizes, default=0)
-    cutoff = time.time() - 7200
-    recent = [i for i, event in enumerate(events)
-              if isinstance(event.get("timestamp"), (float, int)) and event["timestamp"] >= cutoff]
-    if sum(sizes[i] for i in recent) <= budget:
-        kept = [events[i] for i in recent]
-    else:
-        marker = {"id": "history-size-limit", "kind": "notice", "role": "system",
-                  "text": "Older turns trimmed (size limit)"}
-        budget -= len(wire_json(marker)) + 1
-        # Notifications can interleave. Charge the entire turn before keeping any item.
-        turns = {}
-        for i in recent:
-            key = events[i].get("turn_id") or i
-            turns[key] = turns.get(key, 0) + sizes[i]
-        selected = set()
-        for key, size in reversed(turns.items()):
-            if size > budget:
-                break
-            selected.add(key)
-            budget -= size
-        kept = [marker] + [events[i] for i in recent if (events[i].get("turn_id") or i) in selected]
-    trimmed = dict(data, events=kept)
-    first = next((row for row in kept if row.get("id") != "history-size-limit"), None)
-    if first and isinstance(first.get("id"), str) and first.get("timestamp", 0) >= time.time() - 7 * 86400:
-        trimmed["earlier"] = first["id"]
+    now = time.time()
+    newest = len(events) - 1
+    notice, rows = ([], []) if page else recent_rows(events, sizes, budget, now)
+    kept = [events[i] for i in rows]
+    if newest not in rows:
+        notice = [SIZE_NOTICE]
+        budget -= len(wire_json(SIZE_NOTICE)) + 1
+        room, start = budget, len(events)
+        while start and sizes[start - 1] <= room:
+            start -= 1
+            room -= sizes[start]
+        rows, kept = range(start, len(events)), events[start:]
+        if not kept:
+            short = cut_text(events[newest], budget - 1)
+            if short is not None:
+                rows, kept = [newest], [short]
+            elif budget < 0:
+                notice = []
+    trimmed = dict(data, events=notice + kept)
+    # With no older item dropped, the adapter's own cursor is still the right one.
+    if rows and rows[0] > 0:
+        first = events[rows[0]]
+        if isinstance(first.get("id"), str) and (page or stamped_since(first, now - 7 * 86400)):
+            trimmed["earlier"] = first["id"]
     return wire_json(trimmed) + b"\n"
 
 
@@ -72,6 +156,11 @@ def check_endpoint(path, uid):
 
 
 class HealthCodexAdapter(CodexAdapter):
+    def __init__(self, socket_path, thread_id, *args, allow_wake=False, **kwargs):
+        super().__init__(socket_path, thread_id, *args, **kwargs)
+        # Its own flag: `allow_send` and `allow_controls` neither set it nor follow it.
+        self.allow_wake = allow_wake is True
+
     def health_available(self):
         """Use the existing metadata read without fetching turns or a snapshot."""
         with self._lock:
@@ -80,6 +169,147 @@ class HealthCodexAdapter(CodexAdapter):
             except (OSError, RuntimeError, ValueError, RecursionError):
                 self._disconnect()
                 return False
+
+    def wake(self, fixed_line, take_stamp, give_back_stamp):
+        """Add the one wake line to the thread's native queue; `(word, retry_after)`.
+
+        The word is `accepted` or a reason of the wake contract. `take_stamp()` gives a `wake_stamp.Taken` and
+        is called once, after the thread state is known and before `thread/queue/add`; `give_back_stamp(line)`
+        is called only when the app-server itself refused the line. This method takes no other text and does
+        not look at `allow_send`.
+        """
+        if fixed_line != WAKE_LINE:
+            raise ValueError("A wake adds the fixed line only")
+        if self.allow_wake is not True:
+            return "off", None
+        with self._lock:
+            try:
+                status = self._status()
+            except RuntimeError:
+                # No connection, a refused read or another thread: nothing was written.
+                return "unavailable", None
+            except Exception:
+                self._disconnect()
+                return "unavailable", None
+            if status not in ("active", "idle"):
+                return "unavailable", None
+            try:
+                taken = take_stamp()
+            except Exception:  # The stamp could not be taken, so no line goes out.
+                return "unavailable", None
+            if getattr(taken, "allowed", None) is not True or not isinstance(getattr(taken, "line", None), str):
+                if getattr(taken, "reason", None) == "floor":
+                    return "floor", getattr(taken, "retry_after", None)
+                return "unavailable", None
+            # From here the stamp line is written and synced: a crash or a restart gives no free wake.
+            try:
+                self._call("thread/queue/add", {
+                    "threadId": self.thread_id,
+                    "clientUserMessageId": str(uuid.uuid4()),
+                    "input": [{"type": "text", "text": WAKE_LINE, "text_elements": []}],
+                })
+            except CodexRejected:
+                # The app-server answered this request with an error: the line is not in the queue.
+                try:
+                    give_back_stamp(taken.line)
+                except Exception:  # The place stays used: one wake fewer, never one more.
+                    audit("wake_stamp", "give_back_failed")
+                return "unavailable", None
+            except Exception:
+                # A lost connection, a timeout or a bad answer: the line may be in the queue. The stamp stays.
+                return "unconfirmed", None
+            return "accepted", None
+
+
+class CodexWake:
+    """The owner's wake settings of one bridge: the wake switch, the stamp file and the member file."""
+
+    KEYS = ("wake_enable_file", "stamp_file", "member_file", "operator_wakes_per_hour")
+
+    def __init__(self, enable_file, stamp_file, member_file=None, operator_wakes_per_hour=120,
+                 send_enable_file=None):
+        paths = [enable_file, stamp_file] + ([] if member_file is None else [member_file])
+        if any(not isinstance(path, str) or not Path(path).is_absolute() for path in paths):
+            raise ValueError("Each path of the wake settings must be absolute")
+        others = paths if send_enable_file is None else [*paths, send_enable_file]
+        if any(self.same(first, second) for index, first in enumerate(others) for second in others[index + 1:]):
+            raise ValueError("The wake switch, the stamp file, the member file and the send switch are four files")
+        if type(operator_wakes_per_hour) is not int:
+            raise ValueError("The operator wakes of an hour must be 1 to 336")
+        if wake_stamp is None:
+            raise ValueError("This host has no wake stamp, so the bridge cannot wake")
+        folder = os.lstat(Path(stamp_file).parent)
+        if (not stat.S_ISDIR(folder.st_mode) or folder.st_uid != os.geteuid()
+                or stat.S_IMODE(folder.st_mode) & 0o077):
+            raise ValueError("The stamp file must lie in an owner-only folder")
+        self.enable_file = enable_file
+        self.stamp_file = stamp_file
+        self.member_file = member_file
+        self.limits = wake_stamp.Limits(operator_per_hour=operator_wakes_per_hour)
+
+    @classmethod
+    def from_config(cls, config, send_enable_file=None):
+        """The settings of a bridge file, or None for a bridge whose owner named no wake switch."""
+        if config.get("wake_enable_file") is None:
+            if any(config.get(key) is not None for key in cls.KEYS):
+                raise ValueError("The wake keys need wake_enable_file")
+            return None
+        if config.get("stamp_file") is None:
+            raise ValueError("A wake switch needs stamp_file")
+        return cls(config["wake_enable_file"], config["stamp_file"], config.get("member_file"),
+                   config.get("operator_wakes_per_hour", 120), send_enable_file)
+
+    @staticmethod
+    def same(first, second):
+        if os.path.abspath(first) == os.path.abspath(second):
+            return True
+        try:
+            return os.path.samefile(first, second)
+        except OSError:
+            return False
+
+    def honors_operator(self):
+        """`operator` counts only when the owner's own member file pins a local room; else the wake is `auto`."""
+        if self.member_file is None:
+            return False
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        try:
+            with os.fdopen(os.open(self.member_file, flags), "rb") as source:
+                info = os.fstat(source.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                        or stat.S_IMODE(info.st_mode) != 0o600):
+                    return False
+                raw = source.read(MAX_JSON + 1)
+            member = json.loads(raw) if len(raw) <= MAX_JSON else None
+        except (OSError, ValueError, RecursionError):
+            return False
+        return isinstance(member, dict) and member.get("kind") == "local"
+
+    def attempt(self, adapter, cause):
+        """One wake attempt; `(word, retry_after)`. The switch comes first, so a wake that is off reads nothing."""
+        if not input_enabled(self.enable_file) or getattr(adapter, "allow_wake", None) is not True:
+            return "off", None
+        if wake_stamp is None or wake_stamp.BUILT is not True:
+            return "unavailable", None
+        cause = "operator" if cause == "operator" and self.honors_operator() else "auto"
+
+        def take_stamp():
+            return wake_stamp.take(self.stamp_file, cause, "live", self.limits, CLOCK())
+
+        def give_back_stamp(line):
+            wake_stamp.give_back(self.stamp_file, line)
+
+        return adapter.wake(WAKE_LINE, take_stamp, give_back_stamp)
+
+
+def wake_request(request):
+    """True for exactly `{"type": "wake", "id": "<32 hex>", "cause": "operator" or "auto"}`."""
+    if not isinstance(request, dict) or set(request) != WAKE_KEYS:
+        return False
+    kind, request_id, cause = request["type"], request["id"], request["cause"]
+    return (isinstance(kind, str) and kind == "wake"
+            and isinstance(request_id, str) and re.fullmatch(r"[a-f0-9]{32}", request_id) is not None
+            and isinstance(cause, str) and cause in WAKE_CAUSES)
 
 
 class CodexBridgeAdapter:
@@ -176,6 +406,7 @@ def input_enabled(path):
 class SnapshotRequest(socketserver.BaseRequestHandler):
     def handle(self):
         self.request.settimeout(1)
+        page = False
         try:
             caller = peer_uid(self.request)
             if caller not in {0, self.server.caller_uid}:
@@ -200,11 +431,18 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                 payload = json.loads(request)
                 if isinstance(payload, dict) and payload.get("type") == "history" and set(payload) == {"type", "generation", "before"}:
                     data = self.server.adapter.earlier_page(payload["generation"], payload["before"])
+                    page = True
+                elif isinstance(payload, dict) and payload.get("type") == "wake":
+                    # Never `submit`: that path takes a text, and it follows the send switch.
+                    data = self.wake(payload)
                 else:
                     data = self.submit(payload)
             else:
                 return
-            raw = snapshot_bytes(data, MAX_SNAPSHOT) if request == REQUEST else wire_json(data) + b"\n"
+            if page or request == REQUEST:
+                raw = snapshot_bytes(data, MAX_SNAPSHOT, page)
+            else:
+                raw = wire_json(data) + b"\n"
             self.request.sendall(raw)
         except (OSError, RuntimeError, ValueError, RecursionError):
             return
@@ -233,6 +471,31 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
 
     def count_snapshot_error(self):
         self.server.snapshot_errors = getattr(self.server, "snapshot_errors", 0) + 1
+
+    def wake(self, request):
+        """The answer to one wake request, with its `id`; one `gate_wake` record with the word and no text."""
+        if not wake_request(request):
+            audit("gate_request", "invalid")
+            return {"id": None, "accepted": False}
+        settings = getattr(self.server, "wake", None)
+        try:
+            if isinstance(settings, CodexWake):
+                reason, retry_after = settings.attempt(self.server.adapter, request["cause"])
+            else:
+                reason, retry_after = "off", None
+        except Exception:  # Whatever failed, the queue may hold the line: never a clean "no".
+            reason, retry_after = "unconfirmed", None
+        if reason != "accepted" and reason not in WAKE_REASONS:
+            reason = "unconfirmed"
+        audit("gate_wake", reason)
+        if reason == "accepted":
+            return {"id": request["id"], "accepted": True}
+        reply = {"id": request["id"], "accepted": False, "reason": reason}
+        if reason == "floor":
+            if type(retry_after) not in (int, float) or not math.isfinite(retry_after) or retry_after < 0:
+                retry_after = FLOOR_SECONDS
+            reply["retry_after"] = retry_after
+        return reply
 
     def submit(self, request):
         if not isinstance(request, dict) or not input_enabled(self.server.enable_file):
@@ -265,6 +528,12 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
         return {"accepted": True}
 
 
+def bridge_adapter(config, enable_file, wake):
+    """The owner's adapter. Sends and queue controls follow the send switch only, and wakes the wake switch only."""
+    return HealthCodexAdapter(config["app_socket"], config["thread"], allow_send=enable_file is not None,
+                              allow_controls=enable_file is not None, allow_wake=wake is not None)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
@@ -278,13 +547,18 @@ def main():
     enable_file = config.get("send_enable_file")
     if enable_file is not None and not Path(enable_file).is_absolute():
         parser.error("Configure an absolute owner switch path")
-    adapter = HealthCodexAdapter(config["app_socket"], config["thread"], allow_send=enable_file is not None, allow_controls=enable_file is not None)
-    with socketserver.UnixStreamServer(str(endpoint), SnapshotRequest) as server:
+    try:
+        wake = CodexWake.from_config(config, enable_file)
+    except (OSError, ValueError) as error:
+        parser.error(f"The wake settings are refused: {error}")
+    adapter = bridge_adapter(config, enable_file, wake)
+    clear_socket(endpoint)
+    with unix_server(endpoint, SnapshotRequest) as server:
         server.caller_uid = caller
         server.enable_file = enable_file
+        server.wake = wake
         server.adapter = adapter
         try:
-            endpoint.chmod(0o660)
             server.serve_forever()
         finally:
             adapter.close()

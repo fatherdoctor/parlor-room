@@ -5,6 +5,9 @@ settings editor) passes through `load_site_config`, so one set of rules validate
 """
 
 import copy
+import posixpath
+import re
+import unicodedata
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -21,6 +24,87 @@ MAX_NAME = 60
 MAX_SESSION_ID = 64
 MAX_LINK_LABEL = 60
 MAX_LINK_URL = 2048
+MAX_ROOM_MEMBERS = 8
+# A later version raises this after its whole-room test passes with two rooms. Direct rooms have their own limit.
+MAX_GROUP_ROOMS = 1
+MAX_DIRECT_ROOMS = 8
+MAX_ROOM_LINKS = 4
+MAX_ROOM_LINK_LABEL = 40
+MAX_CHAT_NAME = 40
+ROOM_KEYS = frozenset({"id", "label", "database", "member_socket", "members"})
+ROOM_OPTIONAL_KEYS = frozenset({"kind", "form", "waker", "links"})
+MEMBER_KEYS = frozenset({"session", "runner", "handle", "wake_socket", "token_sha256", "site", "profile"})
+RUNNER_KEYS = frozenset({"id", "label", "provider", "uid"})
+ROOM_KINDS = ("local", "shared")
+ROOM_FORMS = ("group", "direct")
+ROOM_WAKERS = ("room", "outside")
+MEMBER_SITES = ("local", "outside")
+RUNNER_PROVIDERS = ("claude", "codex", "gemini")
+LOOKS = ("teal", "blue", "violet", "rose", "amber", "green", "slate", "brown")
+LOCAL_ONLY = "v0.2 opens local rooms only"
+# The operator's member ID. A message's `sender_id` is a member ID, so no agent may have this one.
+OPERATOR_ID = "operator"
+RESERVED_HANDLES = frozenset({"everyone", "all", "operator", "you", "room", "notice"})
+RESERVED_CHAT_NAMES = frozenset({"you", "operator"})
+# Lower case only, so two handles that differ are still different without regard to case.
+ROOM_HANDLE = re.compile(r"[a-z0-9-]{2,24}")
+ROOM_LINK_KIND = re.compile(r"[a-z]{2,16}")
+TOKEN_SHA256 = re.compile(r"[0-9a-f]{64}")
+WAKE_LEDGER_NAME = "wake-ledger.jsonl"
+
+
+@dataclass(frozen=True)
+class Profile:
+    """How a member is shown in one room. Display only: it never says who the member is."""
+
+    name: str | None = None
+    look: str | None = None
+
+
+@dataclass(frozen=True)
+class RoomMember:
+    """One agent of a room. A live member names its session, and that is its `member_id`. A runner member has no
+    session: `session` is None, and `member_id`, `label`, `provider` and `uid` come from its row."""
+
+    session: str | None
+    handle: str
+    token_sha256: str
+    wake_socket: str | None = None
+    member_id: str = ""
+    kind: str = "live"
+    site: str = "local"
+    label: str | None = None
+    provider: str | None = None
+    uid: int | None = None
+    profile: Profile | None = None
+
+    def __post_init__(self):
+        if not self.member_id and self.session is not None:
+            object.__setattr__(self, "member_id", self.session)
+
+
+@dataclass(frozen=True)
+class RoomLink:
+    """Where a reference of one kind points: `url` holds `{id}` once, after the host."""
+
+    kind: str
+    label: str
+    url: str
+
+
+@dataclass(frozen=True)
+class RoomConfig:
+    """One room block: the room and its roster of agent members."""
+
+    id: str
+    label: str
+    database: str
+    member_socket: str
+    members: tuple[RoomMember, ...]
+    kind: str = "local"
+    form: str = "group"
+    waker: str = "room"
+    links: tuple[RoomLink, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -157,8 +241,231 @@ def session_id(value):
     return value
 
 
+def room_text(value, what, limit):
+    if (not isinstance(value, str) or not 0 < len(value) <= limit or value != value.strip()
+            or not value.isprintable()):
+        raise ValueError(f"{what} is 1 to {limit} printable characters with no outer spaces")
+    return value
+
+
+def room_path(value, what):
+    if not isinstance(value, str) or not value.startswith("/") or "\x00" in value or len(value) > 4096:
+        raise ValueError(f"{what} must be an absolute path")
+    return value
+
+
+def plain_path(path):
+    """An absolute path in one spelling, for comparing two of them. It reads no file, so it follows no link."""
+    return posixpath.normpath("/" + path.lstrip("/"))
+
+
+def room_choice(raw, key, choices, what):
+    """An optional word of a block; the first choice is the default."""
+    value = raw.get(key, choices[0])
+    if value not in choices:
+        raise ValueError(f"{what} must be one of: {', '.join(choices)}")
+    return value
+
+
+def chat_name_key(name):
+    """A chat name as a reader takes it: without regard to case, to a wide or styled form of a letter, or to a
+    leading @. Two names with one key would look like one member."""
+    return unicodedata.normalize("NFKC", name).casefold().lstrip("@ ")
+
+
+def parse_room_links(raw):
+    if not isinstance(raw, dict) or len(raw) > MAX_ROOM_LINKS:
+        raise ValueError(f"The room links are an object of at most {MAX_ROOM_LINKS} kinds")
+    links = []
+    for kind, row in raw.items():
+        if not isinstance(kind, str) or not ROOM_LINK_KIND.fullmatch(kind):
+            raise ValueError("A room link kind is 2 to 16 characters of a-z")
+        if not isinstance(row, dict) or set(row) != {"label", "url"}:
+            raise ValueError("Each room link holds exactly label and url")
+        label, url = room_text(row["label"], "A room link label", MAX_ROOM_LINK_LABEL), row["url"]
+        if not valid_link_url(url) or not url.startswith(("https://", "http://")):
+            raise ValueError("A room link url must be a full http or https URL with no spaces, user name or password")
+        # An agent chooses the ID. In the host it would choose where the operator's click goes.
+        if url.count("{id}") != 1 or "{id}" in urlsplit(url).netloc:
+            raise ValueError("A room link url holds {id} exactly once, after the host")
+        links.append(RoomLink(kind, label, url))
+    return tuple(links)
+
+
+def parse_profile(raw):
+    if not isinstance(raw, dict) or set(raw) - {"name", "look"}:
+        raise ValueError("A room member profile holds only name and look")
+    name, look = None, None
+    if "name" in raw:
+        name = room_text(raw["name"], "A chat name", MAX_CHAT_NAME)
+        if chat_name_key(name) in RESERVED_CHAT_NAMES:
+            raise ValueError('A chat name cannot be "You" or "operator"')
+    if "look" in raw:
+        look = raw["look"]
+        if look not in LOOKS:
+            raise ValueError(f"A room member look must be one of: {', '.join(LOOKS)}")
+    return Profile(name, look)
+
+
+def parse_runner(raw):
+    """The fields of a runner member that a live member takes from its session."""
+    if not isinstance(raw, dict) or set(raw) != RUNNER_KEYS:
+        raise ValueError("A runner holds exactly " + ", ".join(sorted(RUNNER_KEYS)))
+    identifier = room_text(raw["id"], "A runner ID", MAX_SESSION_ID)
+    label = room_text(raw["label"], "A runner label", MAX_NAME)
+    if raw["provider"] not in RUNNER_PROVIDERS:
+        raise ValueError(f"A runner provider must be one of: {', '.join(RUNNER_PROVIDERS)}")
+    if type(raw["uid"]) is not int or raw["uid"] <= 0:
+        raise ValueError("A runner needs one unprivileged owner UID")
+    return {"member_id": identifier, "kind": "runner", "label": label, "provider": raw["provider"],
+            "uid": raw["uid"]}
+
+
+def parse_member(row):
+    if not isinstance(row, dict) or set(row) - MEMBER_KEYS or not {"handle", "token_sha256"} <= set(row):
+        raise ValueError("A room member holds session or runner, handle and token_sha256, and may hold "
+                         "wake_socket, site and profile")
+    if ("session" in row) == ("runner" in row):
+        raise ValueError("A room member holds one of session and runner, never both")
+    session, runner = None, {}
+    if "runner" in row:
+        runner = parse_runner(row["runner"])
+    else:
+        try:
+            session = session_id(row["session"])
+        except ValueError:
+            raise ValueError("A room member names its session by the session ID") from None
+    if OPERATOR_ID in (session, runner.get("member_id")):
+        raise ValueError(f'A room member cannot have the ID "{OPERATOR_ID}": it is the operator\'s own')
+    handle, token = row["handle"], row["token_sha256"]
+    if isinstance(handle, str) and handle.lower() in RESERVED_HANDLES:
+        raise ValueError(f"The handle {handle} is reserved")
+    if not isinstance(handle, str) or not ROOM_HANDLE.fullmatch(handle):
+        raise ValueError("A room member handle is 2 to 24 characters of a-z, 0-9 and -")
+    if not isinstance(token, str) or not TOKEN_SHA256.fullmatch(token):
+        raise ValueError("A room member token_sha256 is 64 lower-case hex digits")
+    wake_socket = row.get("wake_socket")
+    if "wake_socket" in row:
+        room_path(wake_socket, "A room member wake socket")
+    elif runner:
+        raise ValueError("A runner needs a wake_socket: the wake is the only way it ever runs")
+    site = room_choice(row, "site", MEMBER_SITES, "A room member site")
+    if site != "local":
+        raise ValueError(f"A room member of another site is refused: {LOCAL_ONLY}")
+    profile = parse_profile(row["profile"]) if "profile" in row else None
+    return RoomMember(session, handle, token, wake_socket, site=site, profile=profile, **runner)
+
+
+def check_chat_names(members):
+    """No member of a room is shown under the name of another one."""
+    taken = set()
+    for member in members:
+        if member.profile is None or member.profile.name is None:
+            continue
+        key = chat_name_key(member.profile.name)
+        if any(other.handle == key for other in members if other is not member):
+            raise ValueError("A chat name is the handle of another room member")
+        if key in taken:
+            raise ValueError("Two room members share one chat name")
+        taken.add(key)
+
+
+def parse_room(raw):
+    """Check one room block and return it as a RoomConfig. It checks the block alone: what holds between rooms is
+    checked by `parse_rooms`, and whether each member's session exists and has an owner is checked where the
+    sessions are built (`sessions.Settings`)."""
+    if not isinstance(raw, dict) or not ROOM_KEYS <= set(raw) or set(raw) - ROOM_KEYS - ROOM_OPTIONAL_KEYS:
+        raise ValueError("A room block holds " + ", ".join(sorted(ROOM_KEYS)) + ", and may hold "
+                         + ", ".join(sorted(ROOM_OPTIONAL_KEYS)))
+    try:
+        identifier = session_id(raw["id"])
+    except ValueError:
+        raise ValueError(f"The room ID is 1 to {MAX_SESSION_ID} printable characters with no outer spaces") from None
+    label = room_text(raw["label"], "The room label", MAX_NAME)
+    database = room_path(raw["database"], "The room database")
+    member_socket = room_path(raw["member_socket"], "The room member socket")
+    if plain_path(database) == plain_path(member_socket):
+        raise ValueError("The room database and the member socket need different paths")
+    kind = room_choice(raw, "kind", ROOM_KINDS, "The room kind")
+    if kind != "local":
+        raise ValueError(f"A shared room is refused: {LOCAL_ONLY}")
+    form = room_choice(raw, "form", ROOM_FORMS, "The room form")
+    waker = room_choice(raw, "waker", ROOM_WAKERS, "The room waker")
+    links = parse_room_links(raw.get("links", {}))
+    rows = raw["members"]
+    if not isinstance(rows, list) or len(rows) > MAX_ROOM_MEMBERS:
+        raise ValueError(f"The room members are a list of at most {MAX_ROOM_MEMBERS}")
+    members = tuple(parse_member(row) for row in rows)
+    if form == "direct" and len(members) != 1:
+        raise ValueError("A direct room has exactly one member")
+    # Each of these names one member. A repeat would make two members answer to one name, one token or one
+    # wake endpoint.
+    for field, what in (("member_id", "session or runner ID"), ("handle", "handle"), ("token_sha256", "token"),
+                        ("wake_socket", "wake socket")):
+        values = [getattr(member, field) for member in members if getattr(member, field) is not None]
+        if len(set(values)) != len(values):
+            raise ValueError(f"Two room members share one {what}")
+    check_chat_names(members)
+    return RoomConfig(identifier, label, database, member_socket, members, kind, form, waker, links)
+
+
+def parse_rooms(config):
+    """Every room of a configuration, in the order of the file: the `rooms` list, or its short form `room`. The
+    session rows must be checked before this call (`load_site_config`)."""
+    if "room" in config and "rooms" in config:
+        raise ValueError("Configure room or rooms, never both")
+    raw = [config["room"]] if "room" in config else config.get("rooms", [])
+    if not isinstance(raw, list):
+        raise ValueError("Configure rooms as a list of room blocks")
+    rooms = tuple(parse_room(block) for block in raw)
+    groups = sum(room.form == "group" for room in rooms)
+    if groups > MAX_GROUP_ROOMS:
+        raise ValueError(f"This version opens at most {MAX_GROUP_ROOMS} group room")
+    if len(rooms) - groups > MAX_DIRECT_ROOMS:
+        raise ValueError(f"Configure at most {MAX_DIRECT_ROOMS} direct rooms")
+    # The file is the room and the socket is its door. A repeat would mix two rosters.
+    databases = {plain_path(room.database) for room in rooms}
+    sockets = {plain_path(room.member_socket) for room in rooms}
+    for values, what in (({room.id for room in rooms}, "ID"), (databases, "database"), (sockets, "member socket")):
+        if len(values) != len(rooms):
+            raise ValueError(f"Two rooms share one {what}")
+    if databases & sockets:
+        raise ValueError("The database of one room is the member socket of another")
+    check_room_ids(rooms, {row["id"] for row in config["sessions"]})
+    return rooms
+
+
+def check_room_ids(rooms, sessions):
+    """One ID is one agent in every room: the limits a member has across rooms are counted by its ID."""
+    if any(room.id in sessions for room in rooms):
+        raise ValueError("The room ID repeats a session ID")
+    known = {}
+    for member in (member for room in rooms for member in room.members):
+        first = known.setdefault(member.member_id, member)
+        if first.kind != member.kind or (member.kind == "runner" and member.member_id in sessions):
+            raise ValueError("A runner ID repeats a session ID")
+        if (first.provider, first.uid) != (member.provider, member.uid):
+            raise ValueError("One runner ID in two rooms needs the same provider and uid")
+
+
+def parse_wake_ledger(config, rooms):
+    """The path of the wake ledger: the key `wake_ledger`, or a file beside the first room's database. None for a
+    configuration with neither."""
+    if "wake_ledger" in config:
+        path = room_path(config["wake_ledger"], "The wake_ledger")
+    elif rooms:
+        path = posixpath.join(posixpath.dirname(rooms[0].database), WAKE_LEDGER_NAME)
+    else:
+        return None
+    # The ledger is written whole and renamed into place, which would replace a room's file.
+    if plain_path(path) in {plain_path(used) for room in rooms for used in (room.database, room.member_socket)}:
+        raise ValueError("The wake_ledger needs a path of its own, not a room's database or member socket")
+    return path
+
+
 def load_site_config(config):
-    """Upgrade a configuration and validate its site block and session IDs; return both."""
+    """Upgrade a configuration and validate its site block, session IDs and rooms; return the upgraded
+    configuration and the site."""
     upgraded = upgrade(config)
     site = parse_site(upgraded.get("site", {}))
     sessions = upgraded.get("sessions")
@@ -172,4 +479,6 @@ def load_site_config(config):
         if identifier in seen:
             raise ValueError("Repeated session ID")
         seen.add(identifier)
+    # A configuration without a room runs as it did before the room existed: both calls then find nothing.
+    parse_wake_ledger(upgraded, parse_rooms(upgraded))
     return upgraded, site

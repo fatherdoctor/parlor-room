@@ -1,0 +1,115 @@
+/* The phone and desktop layouts, and the session details under the composer. */
+
+/* The one place for the space at the edges of the page; the one-to-one chats, the rooms, the drawer and a look all use it.
+   In full screen the round corners of a phone cut into the page, and many phones report no safe area for them. So a
+   control keeps a least space there: --corner-x from a side and the top, --corner-y from the bottom. A tab has none.
+   shell/app.css keeps the safe areas of the top and the sides free, so --corner-side and --corner-top hold only what is
+   missing beside them. The bottom belongs to each view, so --corner-bottom is the whole space. */
+:root {
+  --corner-x: 0px;
+  --corner-y: 0px;
+  /* A phone on its side can have a safe area at one side only. The smaller one counts, for the corners of the other. */
+  --corner-side: max(0px, var(--corner-x) - min(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)));
+  /* A button already has some space above it in the bar. */
+  --corner-top: max(0px, var(--corner-x) - (var(--bar-height) - max(2.75rem, 44px)) / 2 - env(safe-area-inset-top, 0px));
+  --corner-bottom: max(var(--corner-y), env(safe-area-inset-bottom, 0px));
+  /* In a tab the message box lies on the keyboard while somebody types. */
+  --corner-typing: 0px;
+}
+@media (display-mode: standalone) and (pointer: coarse), (display-mode: fullscreen) and (pointer: coarse) {
+  :root {
+    --corner-x: 20px;
+    --corner-y: 18px;
+    /* The field can keep the focus after the keyboard is gone, and then the box is in the corners again. */
+    --corner-typing: var(--corner-bottom);
+  }
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The view of a room takes the place of the history and the footer below the header. */
+.active-view {
+  display: grid;
+  grid-row: 2 / -1;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+}
+.active-view-body { min-height: 0; }
+
+@media (max-width: 44rem) {
+  .workspace { grid-template-columns: minmax(0, 1fr); }
+  .rail { display: none; }
+  .events { padding-block-end: .4rem; }
+  .status-row { margin-block-start: 0; padding-block-end: .35rem; }
+  .conversation-footer { gap: .15rem; padding-bottom: var(--corner-bottom); }
+  .conversation-footer:has(#message:focus) { padding-bottom: var(--corner-typing); }
+  .conversation-footer .notice { padding-block-start: 0; }
+  #session-drawer {
+    margin: 0;
+    width: min(84vw, 22rem);
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    padding: 0;
+  }
+  .drawer-panel {
+    height: 100%;
+    overflow: auto;
+    /* The drawer lies over the page, from the top to the bottom at the left side, so it keeps whole safe areas itself. */
+    padding: max(.75rem, var(--corner-y), env(safe-area-inset-top, 0px)) max(.75rem, var(--corner-x))
+      max(.75rem, var(--corner-bottom)) max(.75rem, var(--corner-x), env(safe-area-inset-left, 0px));
+  }
+  .drawer-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: .8rem; }
+}
+
+/* The read-only session details under the composer: desktop only, where there is room for them. */
+.composer-context {
+  display: none;
+  flex-wrap: wrap;
+  gap: .35rem;
+  margin: 0;
+  padding: 0 .35rem;
+  list-style: none;
+  color: var(--muted);
+  font-size: .78rem;
+}
+.composer-context li {
+  display: inline-flex;
+  gap: .35rem;
+  min-width: 0;
+  max-inline-size: 18rem;
+  padding: .15rem .6rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+.chip-label { flex: none; }
+.chip-value { overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
+
+/* Desktop: the rail heading sits on the line of the chat title, the composer box grows with the text, and the
+   chips show under it. The transcript, the status row and the footer share one 50rem column; the history keeps
+   its scrollbar gutter on both edges, so a classic scrollbar no longer pushes the transcript off that column. */
+@media (min-width: 44.0625rem) {
+  .workspace:has(> .rail[hidden]) { grid-template-columns: minmax(0, 1fr); }
+  /* A phone on its side is this wide too. */
+  .conversation-footer { padding-bottom: max(.85rem, var(--corner-bottom)); }
+  .rail {
+    padding-block: var(--corner-top) max(.9rem, var(--corner-bottom));
+    padding-inline-start: max(.9rem, var(--corner-side));
+  }
+  .history { scrollbar-gutter: stable both-edges; }
+  .wordmark { min-height: var(--bar-height); padding-block: 0; margin-block-end: .5rem; }
+  .composer textarea { field-sizing: content; max-height: min(40vh, 18rem); }
+  .composer-context { display: flex; }
+}
+
+.composer textarea:focus-visible { outline: none; }
+.composer:focus-within { border-color: var(--accent); }

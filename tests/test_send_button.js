@@ -54,6 +54,22 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
     renderTurnControls() {},
     renderContextChips() {},
     async request(url, body) { requests.push([url, body]); },
+    // Stands in for ComposerBox, which tests/test_composer_phone_width.js checks in a browser: it puts what the box
+    // would show on the plain objects above.
+    drawBox({ text, disabled, placeholder, reason, voice }) {
+      const empty = !text.trim();
+      Object.assign(message, { disabled, placeholder });
+      Object.assign(sendButton, { hidden: empty, disabled: false, title: reason || "Send" });
+      sendButton.setAttribute("aria-label", "Send");
+      if (reason) {
+        sendButton.setAttribute("aria-disabled", "true");
+        sendButton.dataset.reason = reason;
+      } else {
+        sendButton.removeAttribute("aria-disabled");
+        delete sendButton.dataset.reason;
+      }
+      Object.assign(env.element("voice"), { hidden: !empty || !voice, disabled: Boolean(voice?.disabled) });
+    },
   };
   vm.createContext(env);
   vm.runInContext(
@@ -227,6 +243,30 @@ async function test() {
   assert.equal(dialogOpen.notice.hidden, false);
   assert.equal(dialogOpen.notice.textContent, "Answer permission prompts in the terminal.");
 
+  // A question that is open in the terminal is named, and a message still sends.
+  const question = makeHarness({}, { status: "A question is open in the terminal." }, "Hi");
+  question.env.renderFooter();
+  assert.equal(question.notice.textContent, "Answer permission prompts in the terminal.");
+  assert.equal(question.sendButton.getAttribute("aria-disabled"), null);
+  await question.env.sendMessage();
+  assert.equal(question.requests.length, 1);
+  question.state.delivery = "confirmed";
+  question.env.renderFooter();
+  assert.equal(question.notice.textContent, "Answer permission prompts in the terminal.");
+  question.state.status = "Connected";
+  question.env.renderFooter();
+  assert.equal(question.notice.textContent, "");
+
+  // A send to an agent that has ended: the text is in the field again, with the reason under the conversation.
+  const ended = makeHarness({}, {}, "Keep me");
+  ended.env.request = async () => {
+    throw Object.assign(new Error("The agent has ended. Your message stays here."), { status: 422 });
+  };
+  await ended.env.sendMessage();
+  assert.equal(ended.message.value, "Keep me");
+  assert.equal(ended.state.draft, "Keep me");
+  assert.equal(ended.notice.textContent, "The agent has ended. Your message stays here.");
+
   const pendingWithoutWebApprovals = makeHarness(
     { approvals: false },
     { canSend: true, status: "Connected", pending: [{ id: "1", summary: "Run command" }] },
@@ -248,30 +288,29 @@ async function test() {
 test().then(() => console.log("Send button carries every disabled reason, clicks never fail silently, and permission banner shows only for open prompts."))
   .catch(error => { console.error(error); process.exitCode = 1; });
 
-// Exercise the same input listener for native edits and local dictation.
+// Exercise the same edit handler for native edits and local dictation.
 function testInputModes() {
   const { env, state, message, sendButton, requests } = makeHarness({}, {}, "");
   const buttons = {};
-  env.element = id => buttons[id] ??= { addEventListener(type, listener) { this[type] = listener; } };
-  env.stopButton = env.element("stop-turn");
-  env.composer = env.element("composer");
-  message.addEventListener = (type, listener) => { message[type] = listener; };
-  message.dispatchEvent = event => message[event.type](event);
+  env.element = id => buttons[id] ??= {};
+  message.dispatchEvent = event => {
+    assert.equal(event.type, "input");
+    env.editDraft();
+  };
   env.Event = Event;
   env.window = { SpeechRecognition: class {
     processLocally = false;
     start() { assert.equal(this.processLocally, true); }
     abort() { this.aborted = true; }
   } };
-  vm.runInContext(declarations(["stopTurn", "toggleVoice", "initComposer"]), env);
-  env.initComposer();
+  vm.runInContext(declarations(["toggleVoice", "editDraft"]), env);
   env.syncComposer();
   assert.equal(buttons.voice.hidden, false);
   assert.equal(sendButton.hidden, true);
-  buttons.voice.click();
+  env.toggleVoice();
   const first = state.recognition;
   message.value = "Pasted text";
-  message.input();
+  env.editDraft();
   assert.equal(first.aborted, true);
   const result = { resultIndex: 0, results: [[{ transcript: "Dictated text" }]] };
   first.onresult(result);
@@ -279,8 +318,8 @@ function testInputModes() {
   assert.equal(buttons.voice.hidden, true);
   assert.equal(sendButton.hidden, false);
   message.value = "";
-  message.input();
-  buttons.voice.click();
+  env.editDraft();
+  env.toggleVoice();
   state.recognition.onresult(result);
   assert.equal(state.draft, "Dictated text");
   assert.equal(state.draftGeneration, state.generation);

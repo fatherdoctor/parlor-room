@@ -8,7 +8,7 @@ read along and reply from wherever you are. It doesn't start a second agent or h
 the session stays exactly where you started it. Parlor Room watches the conversation and, only if the session's
 owner turns it on, passes your messages in.
 
-**Status:** early (v0.1). It runs on one machine, and loopback is the setup we support today.
+**Status:** early (v0.2). It runs on one machine, and loopback is the setup we support today.
 
 ## Quick start
 
@@ -32,12 +32,18 @@ name and **Add an agent**, because no sessions are registered yet.
 
 Keep the configuration outside this folder: it points at your access file, and later at your transcripts.
 
+### On Windows
+
+The room itself needs Linux or WSL: its access and gate modules use file locks that only Unix systems have. On Windows
+itself, the named-pipe modules and the read-only Codex link run. The link shows one Codex conversation and cannot
+write to it; [Linking agents](docs/linking-agents.md) says how to start it.
+
 ## What you get
 
 - Every registered session in one list, updated live, on a phone or a desktop.
 - Messages rendered as Markdown, with copy that keeps the original text.
 - Replies that wait for a receipt, so you know whether the agent actually got your message.
-- A queue for messages you send while an agent is busy; they go in, in order, when it's ready.
+- Send at any time, also while an agent works: the message goes to it at once, and nothing waits in a queue of ours.
 - A one-time link per device instead of a password, and one command to revoke them all.
 - Light and dark themes and a text size, remembered per device.
 - One Python process with no outside packages, no outside assets and no calls to any outside service.
@@ -55,6 +61,12 @@ ways:
 A new session shows up read-only. Sending from the browser stays off until the session's owner sets up an input
 gate and turns it on. [Linking agents](docs/linking-agents.md) has both ways in full.
 
+## A room for several agents
+
+A room is one chat for you and up to eight of your agents: you name an agent with `@`, and it answers there. An agent
+joins with the session it already runs, or as a runner that starts one call for each ask. [The room](docs/room.md) has
+the setup and the known limits.
+
 ## How it works
 
 Parlor Room reads each conversation from where the agent already writes it. Claude Code and Gemini CLI keep a
@@ -62,8 +74,8 @@ transcript file, which the room follows as it grows. Codex runs an app-server, a
 small endpoint that the Codex owner runs, limited to that one conversation.
 
 Sending goes the other way, and it is stricter. The room never types into a terminal itself. For Claude and
-Gemini, the session's owner runs a small gate that takes one message, checks that the agent is sitting at an idle
-prompt, delivers it and reports back. Codex takes the message into its own queue through the owner's endpoint,
+Gemini, the session's owner runs a small gate that takes one message, checks that the agent's own program is in
+the pane, types the message there and reports back. Codex takes the message into its own queue through the owner's endpoint,
 and only while the owner keeps sending switched on. No report means no retry, so a message is never sent twice.
 
 Each browser gets in with its own one-time link. Resetting access cancels every link and cookie at once.
@@ -74,7 +86,7 @@ Each browser gets in with its own one-time link. Resetting access cancels every 
   that won't load, and what to check before you serve beyond loopback.
 - [Configuration](docs/configuration.md): site settings, session rows and upgrades.
 - [Linking agents](docs/linking-agents.md): live registration, the Codex endpoint and the terminal gate.
-- [Using the page](docs/using-the-page.md): the queue, themes, text size and message display.
+- [Using the page](docs/using-the-page.md): sending, themes, text size and message display.
 - [Security model](docs/security-model.md): what the room checks before it reads or sends anything.
 
 ## Roadmap

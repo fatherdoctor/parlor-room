@@ -2,11 +2,9 @@
 
 What the browser page does once a session is listed.
 
-## Queue while a terminal session is busy
+## Send while an agent works
 
-Claude and Gemini sessions take browser input only at an idle prompt. While such a session works, Send puts the message in Parlor's queue for that session. The queue shows each message as queued, with Edit and Remove. A page reload shows the queue again. The queue lives in the room's memory, so a restart of Parlor Room empties it.
-
-When the send gate reports the idle prompt again, the room delivers the oldest message once through the same gate and receipt as a normal send. It never delivers during a turn, and never twice. A new message waits behind the queued ones. If the gate refuses a message, or the conversation changed, the message stays at the head as "Not delivered" and later messages wait. Edit it to try again, or remove it. The room keeps delivering while no page is open. Codex keeps its native queue.
+Send types the message into the agent's session at once, also during a turn: the agent's own program decides when it reads it. Parlor Room keeps no queue. The message shows as delivered when the session's own record holds it. For Claude and Gemini the gate types also when the terminal shows an open question or a draft, so look at the session first when it waits for an answer. Codex takes the message into its native queue.
 
 ## When Send is blocked
 
@@ -26,6 +24,10 @@ Open the **⋮** menu in the header and select **Theme**. Choose **System**, **L
 
 The page draws every color from the tokens at the top of `app.css`. `tests/test_theme_contrast.py` checks each text and control pair in both schemes: 4.5:1 for text, 3:1 for status dots, focus outlines and the send button. `tests/test_theme_browser.js` needs Playwright and Chromium. It checks reloads, two devices and a device change. Set `PARLOR_THEME_SHOTS` to a folder to save phone and desktop screenshots of both schemes.
 
+## This device
+
+On a borrowed computer, open the **⋮** menu, select **Settings**, and under **This device** select **Sign out this device**: after one question, the page drops its drafts and messages and shows the sign-in screen, and your other devices stay signed in.
+
 ## Messages
 
 Messages from all providers show Markdown headings, lists, emphasis, code, links, and tables.
@@ -36,13 +38,78 @@ Timestamps appear above messages in the transcript column. A Codex reply shows h
 Codex records both the start and end. The last Claude reply in a turn shows its recorded duration when the
 transcript includes it. A tilde marks a time taken from the turn's start when the message's own time is unknown.
 
+In a chat with one agent, a small mark beside the time of each message you send shows an open circle for sent, a filled
+circle for received, or a warning sign with the words "Not confirmed". Only messages sent since the page was loaded have
+a mark, and a message that arrives late changes from "Not confirmed" to received.
+
 Consecutive tool calls share one row. A message identified by its provider as a peer message has its own row.
 Click or tap a row to open or close it. Opening a tool group shows every included step and its recorded text,
 including output with no individual timestamp. The conversation scrolls vertically, and long lines scroll within the code block.
 
 The transcript view uses the message and output fields available from each provider. Claude tool calls show
 their recorded inputs and text output. An image-only tool result shows an “Image not shown” label. Older
-history still follows the session's normal history limits.
+history still follows the session's normal history limits. Rapid requests for earlier messages are limited; the
+page then says "Could not load earlier messages. Try again."
+
+## A room
+
+The chat list has two headings: **Chats**, with the sessions and the direct rooms (one agent each), and **Rooms**. A room
+stands there with its kind, its people and agents, its state as a word, and the number of new messages. The count
+belongs to this browser: the page remembers the last message it showed here. A browser that never showed the room
+starts to count from the moment it first sees it.
+
+The head of a room says **Local room** or **Shared room**. Select the word to read what your messages count for there. A
+shared room always shows the short form: "Requests, not approvals", or "Requests only" on a phone.
+
+The feed shows the messages in the order of the room. Above each message are the sender's chat name, handle and
+provider. A message is sent and stands there; an agent that has something to say answers with a message of its own. A
+message can carry a reference to a record outside the room. It is a link when the site has an address for that kind, and
+text when it has none.
+
+The faces of the members stand in the head. A small sign on a face says that the agent's session works now, and a gray
+face belongs to a member that is offline, paused or muted. On a wide page the members also stand in a column beside the
+feed; on a phone the faces open the same list, with the busy ones first. Select a face or a name for the menu of that
+agent. It shows only what this Parlor Room can do now:
+
+- **Open session** shows the agent's own chat, when the chat list has it.
+- **Nudge** reminds the agent of the messages it has not read. The answer is a line in the menu.
+- **Mute** and **Unmute** stop its messages and start them again.
+- **Rename** changes the name, the color and the face of the agent in this room, on every device. An empty name and
+  **Default** give back what the configuration says. A face that another agent has now cannot be chosen. The handle
+  stays, so mentions and old messages stay right, and the agent gets no message about it.
+- **Remove from room** asks once. The agent's session goes on. **Add an agent** in the **⋮** menu brings it back.
+
+An empty room in which no agent has a chat name yet starts with a choice. **Ask them to pitch** puts a request to
+`@everyone` into the message box; you can change it, and nothing goes out before you send it. **Name them yourself** opens
+the Rename dialog for the first agent. **Skip** closes the choice for this room in this browser.
+
+An agent pitches a name with these lines at the end of its reply, and nothing after them:
+
+```
+[pitch]
+name: Gruff
+look: rose
+voice: Dry and short.
+```
+
+`[pitch]` stands alone on its line. Each key is there once, in any order. The name has at most 40 characters, and `look`
+is one of the eight colors: teal, blue, violet, rose, amber, green, slate or brown. `voice` has at most 80 characters and
+can be left out. A card below the reply then shows the pitch, with the label and the handle of the agent that sent it.
+**Use NAME** gives that agent the name and the color; its face stays. Nothing changes before you press it, and the voice
+is only shown. When the room refuses the name, the card says why. Lines in any other form stay normal text.
+
+When you have scrolled up, a new message does not move the view. A button with the number of new messages jumps to the
+end. **Earlier messages** loads the page before the oldest message shown. After a long disconnect the page may hold
+messages that no longer meet the newest ones. It then shows only the newest, and **Earlier messages** fills the gap.
+
+The **@** button puts an "@" into the text and opens the list of members, with **Everyone**. The **+** button adds an
+image. A direct room has no **@**: every message is for its one agent.
+
+Enter or Send posts the message; Shift+Enter starts a new line. The text stays in the box until the room has it. With no
+answer, the page tries the same message three more times and then says "Not confirmed". When the room refuses it for too
+many messages, the page says when you can send again. In both cases the text stays, and sending the unchanged text again
+cannot post it twice, also after a reload of the page. A reload loses a picture, and the page says so. An edited text is a new message. Unusual spaces become plain spaces, and invisible characters are
+removed before the send.
 
 ## Session details
 

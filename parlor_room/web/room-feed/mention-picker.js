@@ -1,0 +1,165 @@
+// The mention picker (room design, section 9.3). It only helps the person who writes: the server reads the final text and
+// decides whom it asks.
+import { writeDraft } from "../composer/box.js";
+import { useStore } from "../core/store.js";
+import { currentLook, groupFace } from "../looks.js";
+import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { isDirect } from "./direct.js";
+import { Face, memberName, providerWords, roster, stateWords, useMembers } from "./members.js";
+
+const WHOLE_ROOM = ["everyone", "all"];
+const HANDLE = /^[a-z0-9-]{2,24}$/i;
+// What may stand before the "@", as in room/mentions.py. It is checked by hand: older iOS versions refuse a page with a
+// lookbehind.
+const BEFORE = /[\s'"({[<,:;*]/;
+const startsMention = (text, at) => at === 0 || BEFORE.test(text[at - 1]);
+
+// The mention at the caret: { start, end, query, token }, or null. `query` is the part before the caret and `token` the
+// whole word. A letter that no handle has is still part of it, because a person can also type a member's name.
+export function mentionAt(text, caret) {
+  const before = /@([\p{L}\p{N}_-]*)$/u.exec(text.slice(0, caret));
+  if (!before || !startsMention(text, before.index)) return null;
+  const rest = /^[\p{L}\p{N}_-]*/u.exec(text.slice(caret))[0];
+  const query = before[1].toLowerCase();
+  return { start: before.index, end: caret + rest.length, query, token: query + rest.toLowerCase() };
+}
+
+const starts = (value, query) => typeof value === "string"
+  && [value, ...value.split(/[^\p{L}\p{N}]+/u)].some(part => part.toLowerCase().startsWith(query));
+
+// The rows for a mention. Everyone comes first after a bare "@", and else after the members whose name
+// starts with the letters. A row is { handle, member }, and Everyone has no member.
+export function choicesFor(mention, snapshot) {
+  if (!mention || isDirect(null, snapshot)) return [];
+  const members = roster(snapshot).filter(member => member.state !== "offline" && HANDLE.test(member.handle ?? "")
+    && !WHOLE_ROOM.includes(member.handle.toLowerCase()));
+  if (!members.length) return [];
+  const { query, token } = mention;
+  const everyone = WHOLE_ROOM.some(word => word.startsWith(query)) ? [{ handle: "everyone", member: null }] : [];
+  const found = members.filter(member => [member.handle, member.label, member.profile?.name]
+    .some(value => starts(value, query))).map(member => ({ handle: member.handle, member }));
+  // A handle that starts with the letters is meant more often than one with such a word inside.
+  found.sort((a, b) => b.handle.toLowerCase().startsWith(query) - a.handle.toLowerCase().startsWith(query));
+  const rows = query ? [...found, ...everyone] : [...everyone, ...found];
+  // Nothing is left to choose in a complete handle, so Enter sends the message.
+  const complete = rows.some(row => isRow(row, token));
+  return complete && (rows.length === 1 || query !== token) ? [] : rows;
+}
+
+const isRow = ({ handle, member }, word) => member ? handle.toLowerCase() === word : WHOLE_ROOM.includes(word);
+const rowId = row => `mention-${row.handle}`;
+
+function Choice({ row, selected, onChoose }) {
+  const { member, handle } = row;
+  const look = useStore(currentLook);
+  // The press must not take the focus from the text, or the phone keyboard would close.
+  return html`
+    <li class="member" role="option" id=${rowId(row)} aria-selected=${String(selected)} data-color=${member?.color}
+      onMouseDown=${event => event.preventDefault()} onClick=${() => onChoose(row)}>
+      ${member ? html`<${Face} member=${member} state />` : html`<${Face} member=${{ face: groupFace(look) }} />`}
+      <span class="name">${member ? memberName(member) : "Everyone"}${member && html`<span
+        class="visually-hidden">${stateWords(member)}</span>`}</span>
+      <small><span class="handle">@${handle}</span> · <span class="provider">${member ? providerWords(member)
+        : "all at once"}</span></small>
+    </li>
+  `;
+}
+
+// MentionPicker({ viewId, text, field }), in the slot `composer-extra:room`. ComposerBox gives the props: the ID of the
+// room, the draft, and a ref to the text field. It draws `ul.picker`. The focus stays in the text field.
+export function MentionPicker({ viewId, text, field }) {
+  const room = useStore(state => state.rooms?.[viewId]);
+  // The members with the face and the color that the rest of the room shows.
+  const snapshot = { ...room, members: useMembers(room) };
+  const [mention, setMention] = useState(null);
+  // The row that the arrow keys marked, for one query only: other letters start again at the first row.
+  const [marked, setMarked] = useState(null);
+  // Where the mention starts that Escape or a choice closed. It stays closed until the caret leaves it.
+  const closed = useRef(null);
+  const keys = useRef(null);
+
+  const rows = choicesFor(mention, snapshot);
+  const place = mention && `${mention.start} ${mention.query}`;
+  const active = rows.find(row => marked?.place === place && marked.handle === row.handle)
+    ?? rows.find(row => isRow(row, mention.query)) ?? rows[0] ?? null;
+  const activeId = active && rowId(active);
+
+  function look() {
+    const node = field.current;
+    const inText = node && document.activeElement === node && node.selectionStart === node.selectionEnd;
+    const found = inText ? mentionAt(node.value, node.selectionStart) : null;
+    if (found?.start !== closed.current) closed.current = null;
+    setMention(closed.current === null ? found : null);
+  }
+
+  function choose(row) {
+    const node = field.current;
+    const next = node.value[mention.end];
+    // A space ends the handle, so the next word cannot become a part of it. Before a comma or a bracket none is needed.
+    const spaced = next === undefined || !/[\s,;:!?)\]}'"*]/.test(next);
+    closed.current = mention.start;
+    node.focus();
+    node.setRangeText(`@${row.handle}${spaced ? " " : ""}`, mention.start, mention.end, "end");
+    if (next === " ") node.setSelectionRange(node.selectionEnd + 1, node.selectionEnd + 1);
+    writeDraft(viewId, node.value);
+    look();
+  }
+
+  keys.current = event => {
+    if (!active || event.isComposing || event.keyCode === 229) return;
+    if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (step) {
+      const row = rows[(rows.indexOf(active) + step + rows.length) % rows.length];
+      setMarked({ place, handle: row.handle });
+    } else if (event.key === "Enter" || event.key === "Tab") {
+      choose(active);
+    } else if (event.key === "Escape") {
+      closed.current = mention.start;
+      setMention(null);
+    } else {
+      return;
+    }
+    // ComposerBox and the chat list leave a handled key alone.
+    event.preventDefault();
+  };
+
+  useLayoutEffect(() => {
+    const node = field.current;
+    const { form } = node;
+    // On the way down, so that the picker gets the key before ComposerBox does.
+    const press = event => {
+      if (event.target === node) keys.current(event);
+    };
+    form.addEventListener("keydown", press, true);
+    node.addEventListener("input", look);
+    node.addEventListener("blur", look);
+    document.addEventListener("selectionchange", look);
+    return () => {
+      form.removeEventListener("keydown", press, true);
+      node.removeEventListener("input", look);
+      node.removeEventListener("blur", look);
+      document.removeEventListener("selectionchange", look);
+    };
+  }, []);
+
+  // Another part of the page can change the draft.
+  useLayoutEffect(() => { look(); }, [text]);
+
+  // A screen reader follows the marked row while the focus stays in the text.
+  useLayoutEffect(() => {
+    if (!activeId) return undefined;
+    const node = field.current;
+    const state = { "aria-autocomplete": "list", "aria-controls": "mention-picker", "aria-activedescendant": activeId };
+    for (const [name, value] of Object.entries(state)) node.setAttribute(name, value);
+    document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
+    return () => { for (const name of Object.keys(state)) node.removeAttribute(name); };
+  }, [activeId]);
+
+  if (!active) return null;
+  return html`
+    <ul class="picker" id="mention-picker" role="listbox" aria-label="Members to mention">
+      ${rows.map(row => html`<${Choice} key=${row.handle} row=${row} selected=${row === active} onChoose=${choose} />`)}
+    </ul>
+  `;
+}

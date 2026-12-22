@@ -1,0 +1,146 @@
+"""One request to an owner's endpoint (`wake` or `stop`): connect, check the peer, wait at most 4 seconds.
+
+The request is built here from fixed keys, so no caller can add a field or a text to it. Each call opens one
+connection and writes one line at most; nothing here tries again. The caller reads the `Answer` so:
+
+- `accepted`: the endpoint took the request.
+- `refused` with a `reason`: a clean "no", and nothing was typed or started. The one exception is the reason
+  `unconfirmed`: there the endpoint itself does not know, and the room records `uncertain`.
+- `refused`, `unavailable` and `written` false: the endpoint was not reached, or it belongs to another user. No
+  byte of the request left.
+- `no_answer`: the request was written, and no valid answer came. The outcome is unknown. Never ask again.
+"""
+
+import json
+import os
+import re
+import socket
+import time
+from dataclasses import dataclass
+
+from ..local_socket import peer_uid
+
+
+BUILT = True
+
+MONOTONIC = time.monotonic
+
+CONNECT_SECONDS = 1.0
+# The whole request, the connection included. The endpoint works to a deadline of 2.7 seconds.
+WAIT_SECONDS = 4.0
+MAX_ANSWER = 1024
+# The longest rule of an owner's stamp file looks back one hour, so no honest wait is longer.
+MAX_RETRY_AFTER = 3600
+
+ID = re.compile(r"[a-f0-9]{32}")
+CAUSES = ("operator", "auto")
+WAKE_REASONS = ("off", "busy", "unknown", "unavailable", "floor", "unconfirmed")
+# `idle` is the runner's answer to a stop of a wake that it does not run.
+REASONS = {"wake": WAKE_REASONS, "stop": (*WAKE_REASONS, "idle")}
+
+
+@dataclass(frozen=True)
+class Answer:
+    result: str  # "accepted", "refused" or "no_answer"
+    reason: str | None = None
+    retry_after: float | None = None
+    written: bool = False
+
+
+NOT_REACHED = Answer("refused", "unavailable")
+NO_ANSWER = Answer("no_answer", written=True)
+
+
+def ask(socket_path, owner_uid, word, request_id, cause=None, wake_id=None):
+    """Send one request (`word` is "wake" or "stop") and return its `Answer`.
+
+    A request that is not one of the two exact forms raises `ValueError` before a socket is opened.
+    """
+    data = _request(word, request_id, cause, wake_id)
+    path = os.fspath(socket_path)
+    deadline = MONOTONIC() + WAIT_SECONDS
+    written = False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            channel.settimeout(CONNECT_SECONDS)
+            channel.connect(path)
+            if peer_uid(channel) != owner_uid:
+                return NOT_REACHED
+            # Not `sendall`: after an error it does not say whether a part of the line left.
+            while data:
+                channel.settimeout(_left(deadline))
+                sent = channel.send(data)
+                written = True
+                data = data[sent:]
+            line = _read_line(channel, deadline)
+    except OSError:
+        return NO_ANSWER if written else NOT_REACHED
+    return _read_answer(line, word, request_id)
+
+
+def _is_id(value):
+    return isinstance(value, str) and ID.fullmatch(value) is not None
+
+
+def _request(word, request_id, cause, wake_id):
+    """The one line of a request, or `ValueError`."""
+    if not _is_id(request_id):
+        raise ValueError("A request needs an ID of 32 hex digits")
+    if word == "wake":
+        if cause not in CAUSES or wake_id is not None:
+            raise ValueError("A wake needs a cause (operator or auto) and names no other wake")
+        request = {"type": "wake", "id": request_id, "cause": cause}
+    elif word == "stop":
+        if not _is_id(wake_id) or cause is not None:
+            raise ValueError("A stop needs the ID of the wake it stops and has no cause")
+        request = {"type": "stop", "id": request_id, "wake": wake_id}
+    else:
+        raise ValueError("The request is not known")
+    return json.dumps(request).encode() + b"\n"
+
+
+def _left(deadline):
+    remaining = deadline - MONOTONIC()
+    if remaining <= 0:
+        raise TimeoutError("The endpoint did not answer in time")
+    return remaining
+
+
+def _read_line(channel, deadline):
+    """The first line of the answer with its newline. Without a newline it was cut off or is too long."""
+    data = b""
+    while b"\n" not in data and len(data) < MAX_ANSWER:
+        channel.settimeout(_left(deadline))
+        chunk = channel.recv(MAX_ANSWER - len(data))
+        if not chunk:
+            break
+        data += chunk
+    line, newline, _ = data.partition(b"\n")
+    return line + newline
+
+
+def _read_answer(line, word, request_id):
+    """The `Answer` of a request that was written. Whatever is not clearly an answer to it is `no_answer`."""
+    if not line.endswith(b"\n"):
+        return NO_ANSWER
+    try:
+        answer = json.loads(line)
+    except (ValueError, RecursionError):
+        return NO_ANSWER
+    if not isinstance(answer, dict) or answer.get("id") != request_id:
+        return NO_ANSWER
+    if answer.get("accepted") is True:
+        return Answer("accepted", written=True)
+    reason = answer.get("reason")
+    if answer.get("accepted") is not False or reason not in REASONS[word]:
+        return NO_ANSWER
+    return Answer("refused", reason, _retry_after(answer) if reason == "floor" else None, True)
+
+
+def _retry_after(answer):
+    """The wait of a `floor` in seconds, or None when the endpoint gave no usable number."""
+    value = answer.get("retry_after")
+    # The comparison is false for NaN and for both infinities.
+    if type(value) in (int, float) and 0 <= value <= MAX_RETRY_AFTER:
+        return value
+    return None

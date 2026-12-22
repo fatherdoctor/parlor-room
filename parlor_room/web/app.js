@@ -1,11 +1,14 @@
-// The entry module: it wires each feature module to the page, then loads the sessions. Each feature lives in its
-// own ui-*.js module, so a change to one feature edits one file.
-import { initComposer, setNotice } from "./ui-composer.js";
-import { initConnection } from "./ui-connection.js";
-import { request } from "./ui-dom.js";
-import { initReplyActions, setSessionStatus } from "./ui-messages.js";
-import { accessRequired, initMenu, initSessionDrawer, loadSessions } from "./ui-sessions.js";
-import { fitVisibleViewport, initDisplay } from "./ui-settings.js";
+// The entry module: it starts each page module, mounts the shell's view, then loads the sessions. Each feature lives in
+// its own folder and modules.js lists them, so a change to one feature edits one folder. Imports run one way:
+// sessions/ui-sessions.js imports the other v0.1 features, and shared state is read from core/store.js.
+import { request } from "./core/api.js";
+import { setNotice } from "./core/legacy-dom.js";
+import { initConnection } from "./core/stream.js";
+import { startLooks } from "./looks.js";
+import { setSessionStatus } from "./messages/ui-messages.js";
+import { modules } from "./modules.js";
+import { accessRequired, loadSessions } from "./sessions/ui-sessions.js";
+import { mountView } from "./shell/index.js";
 
 async function start() {
   const key = new URLSearchParams(location.hash.slice(1)).get("key");
@@ -26,11 +29,8 @@ async function start() {
   }
 }
 
-initDisplay();
-initMenu();
-initReplyActions();
-fitVisibleViewport();
+for (const module of modules) module.init();
+void startLooks();
 initConnection();
-initSessionDrawer();
-initComposer();
+mountView();
 void start();

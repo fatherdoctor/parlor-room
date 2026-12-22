@@ -5,6 +5,7 @@ import fnmatch
 import tomllib
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -18,9 +19,56 @@ VOCABULARY_TEST = Path(__file__).resolve().with_name("test_generic_copy.py")
 FIXTURE_TERM = "brambleworth"
 WHEELHOUSE = Path(os.environ.get("RELEASE_CHECK_WHEELHOUSE", "/usr/share/python-wheels"))
 CALLER_ONLY = ("NODE_PATH", "PARLOR_TERMS", "PARLOR_NO_TERMS")
+# Stands in front of the real python3. Only the exact call "-m venv DIR" is answered from the prepared
+# environment; every other call, and any later change to that one, goes to the real Python.
+# It copies and does not link: the script writes into DIR, and a link would carry a write into the next test.
+# "cp -a" keeps the file times, so the copied bytecode stays valid and pip is not compiled again on each run.
+PYTHON_SHIM = '''#!/bin/sh
+set -e
+if [ "$#" -eq 3 ] && [ "$1" = -m ] && [ "$2" = venv ]; then
+    {python} -m venv --without-pip "$3"
+    cp -a {packages}/. "$3"/{relative}/
+    exit 0
+fi
+exec {python} "$@"
+'''
+
+
+def real_environment(test):
+    """Mark a test whose script run makes its virtual environment the real way."""
+    test.real_environment = True
+    return test
 
 
 class ReleaseCheckTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.shim_folder = None
+
+    def prepared_path(self):
+        """Return a PATH that starts with the shim; the first call makes the one shared environment."""
+        cls = type(self)
+        if cls.shim_folder is None:
+            shared = tempfile.TemporaryDirectory(prefix="release-test-shared-")
+            cls.addClassCleanup(shared.cleanup)
+            prepared = Path(shared.name) / "venv"
+            python = shutil.which("python3")
+            self.assertIsNotNone(python, "python3 is required")
+            # The script clears these two before it makes an environment.
+            env = {key: value for key, value in os.environ.items() if key not in ("PYTHONPATH", "PYTHONHOME")}
+            result = subprocess.run([python, "-m", "venv", str(prepared)], env=env,
+                                    text=True, capture_output=True, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            packages, = prepared.glob("lib/python*/site-packages")
+            folder = Path(shared.name) / "bin"
+            folder.mkdir()
+            shim = folder / "python3"
+            shim.write_text(PYTHON_SHIM.format(python=shlex.quote(python), packages=shlex.quote(str(packages)),
+                                               relative=shlex.quote(str(packages.relative_to(prepared)))))
+            shim.chmod(0o755)
+            cls.shim_folder = folder
+        return str(cls.shim_folder) + os.pathsep + self.env["PATH"]
+
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory(prefix="release-test-")
         self.addCleanup(self.folder.cleanup)
@@ -86,8 +134,12 @@ def main():
     HTTPServer((config["binds"][0], config["port"]), Handler).serve_forever()
 ''')
         self.write("parlor_room/__init__.py", "")
-        self.write("parlor_room/server.py", 'ASSETS = {"/": ("index.html", "text/html"), '
-                   '"/fixture.png": ("fixture.png", "image/png")}\n')
+        self.write("parlor_room/assets.py", '''from pathlib import Path
+def scan(folder):
+    # The release check passes the snapshot's web folder, not the installed one.
+    assert "site-packages" not in str(folder) and (Path(folder) / "app.js").is_file()
+    return {"/": ("index.html", "text/html"), "/fixture.png": ("fixture.png", "image/png")}
+''')
         self.write("example.config.json", json.dumps({"marker": "example was used"}))
         self.write("tests/test_snapshot.py", '''import unittest
 from pathlib import Path
@@ -120,19 +172,29 @@ class SnapshotTest(unittest.TestCase):
     def run_check(self, revision, env=None):
         if not shutil.which("node") or not WHEELHOUSE.is_dir():
             self.skipTest("Node and a local build wheelhouse are required")
+        env = self.env if env is None else env
+        if not getattr(getattr(self, self._testMethodName), "real_environment", False):
+            env = {**env, "PATH": self.prepared_path()}
         result = subprocess.run(["bash", str(SCRIPT), str(self.repo), revision, str(WHEELHOUSE)],
-                                cwd=self.root, env=self.env if env is None else env,
+                                cwd=self.root, env=env,
                                 text=True, capture_output=True, timeout=90)
         self.assertEqual(list(self.scratch.iterdir()), [], result.stdout + result.stderr)
         return result
 
+    def assert_checked(self, result, head, tag="v1-test"):
+        """The last lines of a green run. Without a browser it says so, and never that the commit is verified."""
+        browser = self.node_has_playwright(self.env)
+        self.assertIn(f"{'Verified' if browser else 'Checked'} commit: {head[:12]}", result.stdout)
+        self.assertEqual(f"Verified tag: {tag}" in result.stdout, browser)
+        self.assertEqual("NOT VERIFIED: the browser tests did not run" in result.stdout, not browser)
+
+    @real_environment
     def test_tag_checks_clean_snapshot_and_installed_page(self):
         self.write("untracked-marker", "caller data stays outside the clone")
         self.write("tests/test_snapshot.py", "raise AssertionError('dirty caller must not run')\n")
         result = self.run_check("v1-test")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn(f"Verified commit: {self.head[:12]}", result.stdout)
-        self.assertIn("Verified tag: v1-test", result.stdout)
+        self.assert_checked(result, self.head)
         self.assertIn("Installed page: HTTP 200", result.stdout)
         if self.node_has_playwright(self.env):
             self.assertNotIn("Not run (browser required):", result.stdout)
@@ -163,8 +225,7 @@ class SnapshotTest(unittest.TestCase):
         head = self.commit()
         result = self.run_check(head[:12])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn(f"Verified commit: {head[:12]}", result.stdout)
-        self.assertIn("Verified tag: none", result.stdout)
+        self.assert_checked(result, head, "none")
 
     def test_branch_and_missing_tag_are_rejected(self):
         for revision in (self.git("branch", "--show-current"), "missing-tag"):
@@ -198,12 +259,25 @@ class SnapshotTest(unittest.TestCase):
         self.assert_failure("fixture_server.py", text, "Asset /fixture.png returned HTTP 404")
 
     def test_package_data_covers_every_static_asset(self):
-        from parlor_room.server import ASSETS
+        from parlor_room.assets import TABLE, TYPES
         config = tomllib.loads((SCRIPT.parents[1] / "pyproject.toml").read_text())
         patterns = config["tool"]["setuptools"]["package-data"]["parlor_room"]
-        for name, _ in ASSETS.values():
+
+        def packaged(name):
+            # A setuptools glob does not let "*" cross a "/", unlike fnmatch on the whole path.
+            parts = ("web/" + name).split("/")
+            return any(len(parts) == len(pattern.split("/")) and
+                       all(fnmatch.fnmatchcase(part, glob) for part, glob in zip(parts, pattern.split("/")))
+                       for pattern in patterns)
+
+        for name, _ in TABLE.values():
             with self.subTest(asset=name):
-                self.assertTrue(any(fnmatch.fnmatch("web/" + name, pattern) for pattern in patterns))
+                self.assertTrue(packaged(name))
+        # A later file one folder down, such as web/core/ or web/vendor/, ships without another edit here.
+        for folder in ("core", "vendor"):
+            for extension in TYPES:
+                with self.subTest(asset=f"{folder}/fixture{extension}"):
+                    self.assertTrue(packaged(f"{folder}/fixture{extension}"))
 
     def assert_refused(self, result, message):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -234,7 +308,7 @@ class SnapshotTest(unittest.TestCase):
         elsewhere.write_text(FIXTURE_TERM + "\n")
         result = self.run_check("v1-test", env={**self.env, "PARLOR_TERMS": str(elsewhere)})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn(f"Verified commit: {self.head[:12]}", result.stdout)
+        self.assert_checked(result, self.head)
 
     def test_caller_terms_setting_does_not_reach_the_snapshot_tests(self):
         # A release check of this repository runs these tests inside the snapshot; with the caller's

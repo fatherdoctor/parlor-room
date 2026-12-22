@@ -15,9 +15,9 @@ import subprocess
 from pathlib import Path
 
 from .audit import audit
-from .local_socket import peer_uid
+from .local_socket import clear_socket, peer_uid, unix_server
 from .messages import MAX_JSON
-from .terminal_gate import DeliveryUnconfirmed
+from .terminal_gate import AgentEnded, DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate, read_registration
 from .transcript import MAX_TAIL, claude_hidden, claude_user_text
 
@@ -183,6 +183,9 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
         except DeliveryUnconfirmed:
             reply = {"accepted": False, "reason": "unconfirmed"}
             outcome = "unconfirmed"
+        except AgentEnded:
+            reply = {"accepted": False, "reason": "ended"}
+            outcome = "refused"
         except (OSError, RuntimeError, ValueError, KeyError, RecursionError, subprocess.SubprocessError):
             outcome = "error"
         if action:
@@ -194,10 +197,10 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
 
 
 def serve(gate):
-    with socketserver.UnixStreamServer(str(gate.endpoint), ClaudeHandler) as server:
+    clear_socket(gate.endpoint)
+    with unix_server(gate.endpoint, ClaudeHandler) as server:
         server.gate = gate
         try:
-            gate.endpoint.chmod(0o660)
             server.serve_forever()
         finally:
             gate.endpoint.unlink(missing_ok=True)

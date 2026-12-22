@@ -16,7 +16,7 @@ import threading
 import time
 import types
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest.mock import Mock, patch
 
 from parlor_room import windows_codex, windows_pipe
@@ -38,10 +38,10 @@ PIPE_SESSION = {"id": "demo", "label": "Demo", "provider": "codex", "read_pipe":
 def room_session():
     """The room's own session class. Its module imports fcntl for other work, so Windows gets an empty one."""
     if os.name != "nt":
-        from parlor_room.server import Session
+        from parlor_room.sessions import Session
         return Session
     with patch.dict(sys.modules, fcntl=types.ModuleType("fcntl")):
-        from parlor_room.server import Session
+        from parlor_room.sessions import Session
         return Session
 
 
@@ -139,6 +139,30 @@ class ReadOnlyTests(unittest.TestCase):
                 self.assertIsNone(answer(adapter, request))
         self.assertEqual(adapter.mock_calls, [])
 
+    def test_the_bridge_refuses_a_byte_order_mark_and_a_carriage_return(self):
+        adapter = Mock()
+        adapter.earlier_page.return_value = {"events": [], "earlier": None}
+        mark = b"\xef\xbb\xbf"
+        for request in (mark + b"snapshot\n", b"snapshot\r\n", mark + HISTORY, HISTORY[:-1] + b"\r\n", b"\r" + HISTORY,
+                        HISTORY.replace(b",", b",\r", 1)):
+            with self.subTest(request[:60]):
+                self.assertIsNone(answer(adapter, request))
+        self.assertEqual(adapter.mock_calls, [])
+
+    def test_the_room_refuses_a_byte_order_mark_and_a_carriage_return(self):
+        good = json.dumps({"events": [], "status": "Connected", "generation": GENERATION}).encode() + b"\n"
+        self.enterContext(patch.object(windows_codex, "check_name", side_effect=lambda name: name))
+        for reply in (b"\xef\xbb\xbf" + good, good[:-1] + b"\r\n", b"\r" + good):
+            channel = Mock()
+            channel.readline.return_value = reply
+            with (self.subTest(reply[:20]),
+                  patch.object(windows_pipe, "connect", return_value=contextlib.nullcontext(channel))):
+                with self.assertRaisesRegex(RuntimeError, "invalid response"):
+                    PipeCodexAdapter(PIPE_SESSION["read_pipe"]).exchange(b"snapshot\n", 1024)
+        channel.readline.return_value = good
+        with patch.object(windows_pipe, "connect", return_value=contextlib.nullcontext(channel)):
+            self.assertEqual(PipeCodexAdapter(PIPE_SESSION["read_pipe"]).exchange(b"snapshot\n", 1024)["events"], [])
+
     def test_the_configuration_cannot_ask_for_more_than_reading(self):
         config = {"app_socket": UNUSED, "thread": THREAD, "read_pipe": r"\\.\pipe\sample"}
         self.assertEqual(windows_codex.check_config(dict(config)), config)
@@ -167,6 +191,55 @@ class ReadOnlyTests(unittest.TestCase):
                 with self.subTest(decision), self.assertRaisesRegex(ValueError, "Answer in the terminal"):
                     session.decide("sample", decision)
         self.assertEqual(adapter.mock_calls, [])
+
+
+class SocketPathTests(unittest.TestCase):
+    """The two forms of the socket path. Every Windows call is replaced, so these run on every host."""
+
+    @staticmethod
+    def long_path(size):
+        start, end = "C:\\parlor\\", "\\sample.sock"
+        return start + "a" * (size - len(start) - len(end)) + end
+
+    def test_only_the_file_open_gets_the_prefix(self):
+        plain = self.long_path(104)
+        literal = windows_codex.LITERAL + plain
+        self.assertEqual(len(plain.encode()), 104)
+        self.assertEqual(windows_codex.socket_paths(literal), (plain, literal))
+        self.assertEqual(windows_codex.unix_address(plain).path, plain.encode())
+        with self.assertRaisesRegex(ValueError, "too long for Windows"):
+            windows_codex.unix_address(literal)
+
+    def test_a_name_that_windows_would_change_keeps_the_prefix(self):
+        for plain in ("C:\\parlor\\control.\\sample.sock", "C:\\parlor \\control\\sample.sock",
+                      "C:\\parlor\\sample.sock."):
+            with self.subTest(plain):
+                literal = windows_codex.LITERAL + plain
+                self.assertEqual(windows_codex.socket_paths(literal), (literal, literal))
+
+    def test_the_connection_uses_both_forms_while_the_folder_is_held(self):
+        plain, held, connected = self.long_path(104), [], []
+        literal = PureWindowsPath(windows_codex.LITERAL + plain)
+
+        @contextlib.contextmanager
+        def private_folder(*_):
+            held.append(True)
+            try:
+                yield literal.parent
+            finally:
+                held.clear()
+
+        def connect(_, address):
+            connected.append((address.path, list(held)))
+        with (patch.object(windows_pipe, "process_identity"), patch.object(windows_codex, "DeadlineSocket"),
+              patch.object(windows_codex, "private_folder", private_folder),
+              patch.object(windows_codex, "open_unfollowed") as opened,
+              patch.object(windows_codex, "link_tag", return_value=windows_codex.IO_REPARSE_TAG_AF_UNIX),
+              patch.object(windows_codex, "connect_socket", connect), patch.object(windows_codex, "check_server")):
+            windows_codex.open_socket(Path("control") / literal.name, math.inf)
+        opened.assert_called_once_with(windows_codex.LITERAL + plain, windows_codex.FILE_READ_ATTRIBUTES)
+        self.assertEqual(connected, [(plain.encode(), [True])])
+        self.assertEqual(held, [])
 
 
 class AppServer:

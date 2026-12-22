@@ -1,0 +1,11 @@
+Vendored file for module core: parlor_room/web/vendor/preact-htm.js
+
+upstream name: htm
+version: 3.1.1
+tarball: https://registry.npmjs.org/htm/-/htm-3.1.1.tgz
+file in package: package/preact/standalone.module.js
+sha256: 72284e8e9079c87817145df1110f74e8a2aa040b2fc384922e18dfcb46fc1fd7
+size: 13194 bytes
+status: taken as is, not changed
+
+Copyright lines and license texts: see NOTICE (htm Apache-2.0, Preact MIT).

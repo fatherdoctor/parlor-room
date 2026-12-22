@@ -1,0 +1,156 @@
+// The dialogs of the settings module: Text size, Theme, and Settings, which shows the `settings` slot.
+import { request } from "../core/api.js";
+import { element, upcalls } from "../core/legacy-dom.js";
+import { useSlot } from "../core/slots.js";
+import { useStore } from "../core/store.js";
+import { html, render, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { chooseDisplay, displaySettings } from "./ui-settings.js";
+
+// A call into the module above this one (see core/legacy-dom.js).
+const { accessRequired } = upcalls("accessRequired");
+
+const TEXT_SIZES = [["small", "Small"], ["standard", "Standard"], ["large", "Large"], ["extra-large", "Extra large"]];
+const THEMES = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
+
+// One display setting. `name` is its device preference; the select has the id `id`, and the heading labels it.
+function Chooser({ id, name, options }) {
+  const value = useStore(state => displaySettings(state)[name].value);
+  return html`
+    <select id=${id} aria-labelledby=${`${id}-title`} autofocus value=${value}
+            onChange=${event => chooseDisplay(name, event.target.value)}>
+      ${options.map(([option, label]) => html`<option value=${option}>${label}</option>`)}
+    </select>
+  `;
+}
+
+function TextSize() {
+  return html`
+    <h2 id="text-size-title">Text size</h2>
+    <${Chooser} id="text-size" name="textSize" options=${TEXT_SIZES} />
+    <form method="dialog"><button type="submit" class="secondary">Done</button></form>
+  `;
+}
+
+function Theme() {
+  return html`
+    <h2 id="theme-title">Theme</h2>
+    <p id="theme-note" class="dialog-note">This device only. System follows the device setting.</p>
+    <${Chooser} id="theme" name="theme" options=${THEMES} />
+    <form method="dialog"><button type="submit" class="secondary">Done</button></form>
+  `;
+}
+
+async function signOut() {
+  try {
+    await request("/api/logout", {});
+  } catch (error) {
+    // Without a cookie this device is signed out already.
+    if (error.status !== 401) throw error;
+  }
+  // The empty list: no draft is offered for recovery, because the next person at this computer would read it.
+  accessRequired(undefined, []);
+  element("settings-dialog").close();
+  try {
+    // A room message that was not confirmed waits here, with its text, for a reload of the tab.
+    sessionStorage.clear();
+  } catch {
+    // Storage can be turned off. It then holds nothing.
+  }
+  // Room drafts, images and requests on their way live in other modules. A reload drops them all, and the page then
+  // starts at its sign-in screen. The address loses the name of the open chat first.
+  window.history.replaceState(null, "", window.location.pathname);
+  window.location.reload();
+}
+
+function ThisDevice() {
+  const [asking, setAsking] = useState(false);
+  const [note, setNote] = useState("");
+  const sent = useRef(false);
+  const drawn = useRef(false);
+  const opener = useRef(null);
+  const cancel = useRef(null);
+  // The pressed button goes away with each change, so the focus moves to the one that took its place.
+  useLayoutEffect(() => {
+    if (drawn.current) (asking ? cancel : opener).current?.focus();
+    drawn.current = true;
+  }, [asking]);
+
+  function ask(value) {
+    setAsking(value);
+    setNote("");
+  }
+
+  async function confirm(event) {
+    // The second press of a double click answers no question.
+    if (event.detail > 1 || sent.current) return;
+    sent.current = true;
+    setNote("Signing out…");
+    try {
+      await signOut();
+    } catch {
+      sent.current = false;
+      setNote("Could not sign out. This device may still be signed in. Try again.");
+    }
+  }
+
+  return html`
+    <h3>This device</h3>
+    ${asking ? html`
+      <p>Sign out this device? You need a new access link to sign in again. Drafts on this page are lost.</p>
+      <button type="button" key="cancel" class="secondary" ref=${cancel} onClick=${() => ask(false)}>Cancel</button>
+      ${" "}<button type="button" key="confirm" class="secondary" onClick=${confirm}>Sign out</button>
+    ` : html`
+      <p class="dialog-note">Other devices stay signed in.</p>
+      <button type="button" key="ask" class="secondary" ref=${opener} onClick=${() => ask(true)}>Sign out this device</button>
+    `}
+    <p class="dialog-note" role="status">${note}</p>
+  `;
+}
+
+// One section for each entry of the slot, by order, and the one of this device last. An entry that draws nothing
+// leaves its section empty, and settings.css hides that section.
+function Settings() {
+  const entries = useSlot("settings");
+  return html`
+    <h2 id="settings-title">Settings</h2>
+    ${entries.map(Entry => html`<section class="settings-section"><${Entry} /></section>`)}
+    <section class="settings-section this-device"><${ThisDevice} /></section>
+    <form method="dialog" class="settings-close">
+      <button type="submit" class="secondary" autofocus>Done</button>
+    </form>
+  `;
+}
+
+// The entry of the More menu that opens Settings. settings.css hides it while no section draws anything.
+export function SettingsMenuItem() {
+  return html`
+    <button type="button" id="open-settings" role="menuitem" aria-haspopup="dialog"
+            aria-controls="settings-dialog">Settings</button>
+  `;
+}
+
+// The listener is on the document because the menu module draws the buttons and may draw them again.
+function openDialog(event) {
+  const opener = event.target.closest("#open-text-size, #open-theme, #open-settings");
+  if (opener) element(opener.getAttribute("aria-controls")).showModal();
+}
+
+// The two dialog elements are in index.html; what they hold is drawn here, in place of the markup they came with.
+export function mountDisplayDialogs() {
+  for (const [id, Content] of [["text-size-dialog", TextSize], ["theme-dialog", Theme]]) {
+    const dialog = element(id);
+    dialog.replaceChildren();
+    render(html`<${Content} />`, dialog);
+  }
+  document.addEventListener("click", openDialog);
+}
+
+// Called once, after every module has filled its slots.
+export function mountSettings() {
+  const dialog = document.createElement("dialog");
+  dialog.id = "settings-dialog";
+  dialog.setAttribute("class", "settings-dialog");
+  dialog.setAttribute("aria-labelledby", "settings-title");
+  document.body.append(dialog);
+  render(html`<${Settings} />`, dialog);
+}

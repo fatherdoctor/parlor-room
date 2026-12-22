@@ -7,6 +7,7 @@ Python takes over the connected socket.
 """
 
 import argparse
+import codecs
 import contextlib
 import ctypes
 import hmac
@@ -87,6 +88,18 @@ def unix_address(path):
     if b"\0" in raw:
         raise ValueError("The Codex socket path holds a zero byte")
     return UnixAddress(AF_UNIX, raw)
+
+
+def socket_paths(path):
+    """The path for the socket address, and the path for opening the file.
+
+    The address has little room, so it goes without the prefix. But without it, Windows drops a dot or a space at the end
+    of a name, and could connect in a folder that nobody checked. A path with such a name keeps the prefix in both.
+    """
+    plain = path.removeprefix(LITERAL)
+    if any(name.endswith((".", " ")) for name in plain.split("\\")):
+        return path, path
+    return plain, path
 
 
 class DeadlineSocket(socket.socket):
@@ -192,8 +205,9 @@ def open_socket(path, deadline):
     path = Path(path)
     sid = windows_pipe.process_identity(os.getpid()).sid
     with private_folder(path.parent, sid) as folder:
-        address = unix_address(str(folder / path.name))
-        with open_unfollowed(str(folder / path.name), FILE_READ_ATTRIBUTES) as entry:
+        address_path, file_path = socket_paths(str(folder / path.name))
+        address = unix_address(address_path)
+        with open_unfollowed(file_path, FILE_READ_ATTRIBUTES) as entry:
             if link_tag(entry) != IO_REPARSE_TAG_AF_UNIX:
                 raise ValueError("The path of the Codex socket does not point to a socket")
         channel = DeadlineSocket(AF_UNIX, socket.SOCK_STREAM)
@@ -247,6 +261,15 @@ class WindowsCodexAdapter(CodexAdapter):
         return ReadOnlyWebSocket(self.socket_path, self.deadline)
 
 
+def plain_line(raw):
+    """Whether these bytes are framed as this link writes them: no byte order mark and no carriage return.
+
+    `json.loads` accepts both. They mean that something else wrote or rewrote the line, so it is refused, not repaired.
+    A carriage return inside a JSON string is written as an escape, so its byte never appears.
+    """
+    return not raw.startswith(codecs.BOM_UTF8) and b"\r" not in raw
+
+
 class PipeCodexAdapter(CodexBridgeAdapter):
     """The room's side of the bridge."""
 
@@ -256,7 +279,10 @@ class PipeCodexAdapter(CodexBridgeAdapter):
     def round_trip(self, request, limit):
         with windows_pipe.connect(self.path, REPLY_SECONDS) as channel:
             channel.sendall(request, REPLY_SECONDS)
-            return channel.readline(limit, REPLY_SECONDS)
+            reply = channel.readline(limit, REPLY_SECONDS)
+        if not plain_line(reply):
+            raise RuntimeError("The Codex connection returned an invalid response")
+        return reply
 
     def snapshot(self):
         result = super().snapshot()
@@ -275,7 +301,7 @@ def answer(adapter, request):
         data = {key: state[key] for key in ("events", "status", "generation", "earlier", "turn_started_at")
                 if key in state}
         return snapshot_bytes(dict(data, send=False), MAX_SNAPSHOT)
-    if len(request) > MAX_JSON or not request.endswith(b"\n"):
+    if len(request) > MAX_JSON or not request.endswith(b"\n") or not plain_line(request):
         return None
     try:
         payload = json.loads(request)

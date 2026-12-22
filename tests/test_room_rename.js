@@ -1,0 +1,198 @@
+// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
+// The Rename dialog of the menu at a face. The test plays the route, and no request leaves it.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { test } = require("node:test");
+const { chromium } = require("playwright");
+const { serveApp } = require("./web_source.js");
+
+const origin = "http://localhost";
+const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
+const desk = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" };
+const [reviewer, planner] = fixture.members;
+const NONE = { name: null, look: null, face: null };
+const members = [{ ...reviewer, profile: { name: "Reviewer", look: "teal", face: null } }, { ...planner, profile: NONE }];
+const withMembers = list => ({ ...fixture, removed: [], members: list });
+
+async function withRoom(run, { list = members, answer = () => ({ json: { profile: NONE } }),
+  viewport = { width: 1280, height: 720 } } = {}) {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const page = await browser.newPage({ viewport });
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.addInitScript(() => {
+      window.EventSource = class extends EventTarget {
+        constructor(url) {
+          super();
+          this.url = url;
+          window.testStream = this;
+        }
+
+        close() {}
+      };
+    });
+    const sends = [];
+    await page.route(`${origin}/**`, async route => {
+      const { pathname } = new URL(route.request().url());
+      if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions: [desk] } });
+      if (pathname.startsWith("/api/room/") && route.request().method() === "POST") {
+        sends.push([pathname, route.request().postDataJSON()]);
+        return route.fulfill(await answer(sends.length));
+      }
+      return serveApp(route, pathname);
+    });
+    await page.goto(`${origin}/#s=desk`);
+    await page.waitForFunction(() => window.testStream && document.documentElement.dataset.look);
+    const emit = data => page.evaluate(value => window.testStream.dispatchEvent(
+      new MessageEvent("snapshot", { data: JSON.stringify(value) })), withMembers(data));
+    await emit(list);
+    await page.locator('.feed [data-seq="415"]').waitFor({ state: "attached" });
+    const dialog = page.locator("dialog.rename[open]");
+    const open = async face => {
+      await face.click();
+      await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
+      await dialog.waitFor();
+      await page.waitForFunction(() => [...document.styleSheets].some(({ href }) => href?.endsWith("/rename.css")));
+    };
+    await run({
+      page, emit, sends, dialog, open, face: index => page.locator(".face-row button").nth(index),
+      field: dialog.getByLabel("Name", { exact: true }), button: name => dialog.getByRole("button", { name, exact: true }),
+      hasFocus: locator => locator.evaluate(node => node === document.activeElement),
+    });
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+}
+
+test("Rename sends the three values once, and the room shows them with the next snapshot", async () => {
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  await withRoom(async ({ page, emit, sends, dialog, open, face, field, button, hasFocus }) => {
+    await open(face(1));
+    assert.equal(await field.inputValue(), "");
+    assert.equal(await button("Default").first().getAttribute("aria-pressed"), "true");
+    await field.fill("<i>Critic</i>");
+    await button("Rose").click();
+    // One face that is free, and one that the other member has.
+    const taken = await face(0).locator(".face").getAttribute("data-face");
+    assert.equal(await dialog.getByRole("button", { name: /, used by Reviewer$/ }).isDisabled(), true);
+    const free = taken === "owl" ? "frog" : "owl";
+    await button(taken === "owl" ? "Frog" : "Owl").click();
+    // A snapshot during the edit changes nothing of it.
+    await emit([{ ...members[0], running: true }, members[1]]);
+    assert.equal(await field.inputValue(), "<i>Critic</i>");
+    await button("Save").dblclick();
+    release();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(sends, [["/api/room/profile",
+      { room: "desk", member: "planner-b", name: "<i>Critic</i>", look: "rose", face: free }]]);
+    assert.equal(await hasFocus(face(1)), true);
+
+    await emit([members[0], { ...members[1], profile: { name: "<i>Critic</i>", look: "rose", face: free } }]);
+    await page.locator(".room-side .member button.name", { hasText: "<i>Critic</i>" }).waitFor();
+    assert.equal(await page.locator(`.face-row .face[data-face="${free}"][data-color="rose"]`).count(), 1);
+    assert.equal(await page.locator(".room i, .room-side i").count(), 0);
+
+    // An empty name and Default ask for the values of the configuration.
+    await open(face(1));
+    await field.fill("  ");
+    for (const part of ["look", "face"]) await dialog.locator(`[data-part="${part}"]`).getByRole("button", { name: "Default" }).click();
+    await button("Save").click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(sends[1][1], { room: "desk", member: "planner-b", ...NONE });
+  }, { answer: async () => { await waiting; return { json: { profile: NONE } }; } });
+});
+
+test("a refusal shows at its field, keeps the edit and frees Save again", async () => {
+  const cases = [[422, "invalid_name", "name"], [409, "name_taken", "name"], [422, "invalid_look", "look"],
+    [422, "invalid_face", "face"], [503, "policy_unavailable", null]];
+  await withRoom(async ({ page, sends, dialog, open, face, field, button }) => {
+    await open(face(0));
+    await field.fill("Planner");
+    for (const [index, [, error, part]] of cases.entries()) {
+      // The second press of the double click comes after the answer or before it: one request either way.
+      await button("Save").dblclick();
+      const notes = part ? dialog.locator(`[data-part="${part}"] [role=alert]`) : dialog.locator("form > [role=alert]");
+      await notes.filter({ hasText: /\S/ }).waitFor();
+      assert.equal((await dialog.locator("[role=alert]").allTextContents()).filter(Boolean).length, 1, error);
+      if (part) {
+        assert.equal(await page.evaluate(() => document.activeElement.closest("[data-part]")?.dataset.part), part, error);
+      }
+      assert.equal(await field.inputValue(), "Planner");
+      assert.equal(sends.length, index + 1, error);
+      // Longer than the time in which the browser counts a double click.
+      await page.waitForTimeout(600);
+    }
+    await button("Save").click();
+    await dialog.waitFor({ state: "detached" });
+  }, { answer: count => cases[count - 1] ? { status: cases[count - 1][0], json: { error: cases[count - 1][1] } }
+    : { json: { profile: NONE } } });
+});
+
+test("the dialog works by keyboard, and Escape and Cancel send nothing and give the focus back", async () => {
+  await withRoom(async ({ page, sends, dialog, open, face, field, button, hasFocus }) => {
+    for (const leave of [() => page.keyboard.press("Escape"), () => button("Cancel").press("Enter")]) {
+      await open(face(0));
+      assert.equal(await hasFocus(field), true);
+      await page.keyboard.type("Other");
+      await leave();
+      await dialog.waitFor({ state: "detached" });
+      assert.equal(await hasFocus(face(0)), true);
+    }
+    assert.deepEqual(sends, []);
+
+    await face(0).press("Enter");
+    const entry = page.getByRole("menuitem", { name: "Rename" });
+    for (let press = 0; press < 5 && !await hasFocus(entry); press++) await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await dialog.waitFor();
+    await field.fill("Critic");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    assert.equal(await hasFocus(button("Teal")), true, "after Default");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Space");
+    assert.equal(await button("Blue").getAttribute("aria-pressed"), "true");
+    await field.press("Enter");
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(sends.map(([, body]) => body),
+      [{ room: "desk", member: "claude-a", name: "Critic", look: "blue", face: null }]);
+  });
+});
+
+test("with eight members on a phone every control is a full target on the page, and only their seven faces are taken", async () => {
+  const eight = Array.from({ length: 8 }, (_, index) => ({ ...planner, id: `agent-${index}`, handle: `agent-${index}`,
+    label: `Agent ${index}`, profile: NONE }));
+  await withRoom(async ({ page, dialog, open }) => {
+    await page.locator(".open-members").click();
+    await open(page.locator(".room-dialog .member button.name").last());
+    const box = await dialog.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= 320 && box.y >= 0 && box.y + box.height <= 568, JSON.stringify(box));
+    assert.equal(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), true, "nothing scrolls sideways");
+    assert.deepEqual(await dialog.locator(".colors button").allTextContents(),
+      ["Default", "Teal", "Blue", "Violet", "Rose", "Amber", "Green", "Slate", "Brown"]);
+    for (const control of await dialog.locator("button, input").all()) {
+      const { width, height } = await control.boundingBox();
+      assert.ok(width >= 44 && height >= 44, `${await control.evaluate(node => node.outerHTML)}: ${width} x ${height}`);
+    }
+    assert.equal(await dialog.locator(".face-choices button:disabled").count(), 7);
+  }, { list: eight, viewport: { width: 320, height: 568 } });
+});
+
+test("the dialog of a member that leaves closes for good, and a server that cannot rename gets no entry", async () => {
+  await withRoom(async ({ page, emit, dialog, open, face }) => {
+    await open(face(1));
+    await emit(members.slice(0, 1));
+    await dialog.waitFor({ state: "detached" });
+    await emit(members);
+    await face(1).waitFor();
+    assert.equal(await dialog.count(), 0);
+    await emit(fixture.members);
+    await face(1).click();
+    await page.getByRole("menuitem", { name: "Nudge" }).waitFor();
+    assert.equal(await page.getByRole("menuitem", { name: "Rename" }).count(), 0);
+  });
+});

@@ -1,7 +1,93 @@
 import unittest
 
 from probes.readiness import classify
-from parlor_room.terminal_readiness import classify_terminal
+from parlor_room.terminal_readiness import classify_terminal, plain_rows
+
+
+RULE = "\x1b[38;5;244m────────"
+
+
+class PlainRowsTests(unittest.TestCase):
+    """The bytes of `capture-pane -e -p`, read as plain rows."""
+
+    def one(self, row):
+        rows = plain_rows((row + "\n").encode())
+        self.assertEqual(len(rows), 1)
+        return rows[0]
+
+    def word(self, composer, cursor_x=2, below=RULE, footer="\x1b[39mReady", **options):
+        rows = plain_rows("\n".join([RULE, composer, below, footer, ""]).encode())
+        return classify_terminal(rows, cursor_x, 1, **options)
+
+    def test_the_three_real_rows(self):
+        for row, cursor_x, plain, word in (
+            ('\x1b[39m❯\u00a0\x1b[2mTry "fix typecheck errors"\x1b[0m', 2, "❯\u00a0", "ready"),
+            ("\x1b[39m❯\u00a0half a line", 13, "❯\u00a0half a line", "draft"),
+            ("\x1b[39m❯\u00a0half a line", 2, "❯\u00a0half a line", "draft"),
+        ):
+            with self.subTest(row=row, cursor_x=cursor_x):
+                self.assertEqual(self.one(row), plain)
+                self.assertEqual(self.word(row, cursor_x), word)
+
+    def test_a_typed_start_with_a_dim_completion_is_a_draft(self):
+        row = "❯ fix\x1b[2m typecheck errors\x1b[0m"
+        self.assertEqual(self.one(row), "❯ fix")
+        for cursor_x in (2, 5):
+            self.assertEqual(self.word(row, cursor_x), "draft")
+
+    def test_which_numbers_turn_dim_on_and_off(self):
+        for numbers, dim in (("2", True), ("02", True), ("1;2", True), ("0;2", True), ("38;5;244;2", True),
+                             ("38;2;1;2;3;2", True), ("2;39", True), ("2;38;5;0", True),
+                             ("", False), ("0", False), ("2;0", False), ("2;", False), ("2;22", False),
+                             ("38;5;2", False), ("48;5;2", False), ("58;5;2", False), ("38;2;2;2;2", False),
+                             ("48;2;0;2;0", False), ("38;5;2;48;5;2", False), ("38;5", False), ("38", False),
+                             ("4:2", False), ("38:5:2", False), ("12", False), ("32", False)):
+            with self.subTest(numbers=numbers):
+                row = f"> \x1b[{numbers}mtext"
+                self.assertEqual(self.one(row), ">" if dim else "> text")
+                self.assertEqual(self.word(row), "ready" if dim else "draft")
+        for off in ("", "0", "22", "0;1"):
+            with self.subTest(off=off):
+                self.assertEqual(self.one(f"> \x1b[2mdim \x1b[{off}mtyped"), "> typed")
+
+    def test_dim_goes_on_into_the_next_row_until_it_is_turned_off(self):
+        self.assertEqual(plain_rows("\x1b[2m────\n❯ a suggestion\n────".encode()), ["────", "❯", "────"])
+        self.assertEqual(plain_rows("\x1b[2m────\n\x1b[0m❯ a draft".encode()), ["────", "❯ a draft"])
+
+    def test_the_prompt_stays_when_it_is_dim(self):
+        self.assertEqual(self.one("\x1b[2m❯\u00a0Try this\x1b[0m"), "❯\u00a0")
+        self.assertEqual(self.one("\x1b[2m>Try this\x1b[0m"), ">")
+
+    def test_other_sequences_are_removed_and_other_rows_keep_dim_text(self):
+        for row, plain in (
+            ("\x1b]8;;https://example.invalid\x1b\\link\x1b]8;;\x1b\\ end", "link end"),
+            ("\x1b]8;;https://example.invalid\x07link\x1b]8;;\x07", "link"),
+            ("\x1b[?25l\x1b[2Ktext\x1b(B", "text"),
+            ("\x0eqqq\x0f text", "qqq text"),
+            ("  \x1b[2mdim help\x1b[0m  ", "  dim help"),
+            ("text  \x1b[0m", "text"),
+            ("", ""),
+        ):
+            with self.subTest(row=row):
+                self.assertEqual(self.one(row), plain)
+        self.assertEqual(plain_rows(b""), [])
+        self.assertEqual(plain_rows(b"\xff\n"), ["\ufffd"])
+
+    def test_a_cut_sequence_stays_and_reads_as_unknown(self):
+        for cut in ("\x1b", "\x1b[", "\x1b[2", "\x1b[38;5", "\x1b]8;;https://example.invalid", "\x1b("):
+            with self.subTest(cut=cut):
+                row = "❯\u00a0\x1b[2mTry this" + cut
+                self.assertEqual(self.one(row), row)
+                self.assertEqual(self.word(row), "unknown")
+                self.assertEqual(self.word("❯\u00a0", footer="Ready" + cut), "unknown")
+
+    def test_dim_busy_lines_and_menus_still_count(self):
+        suggestion = "❯\u00a0\x1b[2mTry this\x1b[0m"
+        self.assertEqual(self.word(suggestion, footer="\x1b[2mWorking…\x1b[0m"), "busy")
+        self.assertEqual(self.word(suggestion, footer="\x1b[2mesc to interrupt\x1b[0m"), "busy")
+        self.assertEqual(self.word("❯ 1. Yes", below="  2. No", footer="\x1b[2mEnter to confirm\x1b[0m",
+                                   modal_markers=("enter to confirm",)), "dialog")
+        self.assertEqual(self.word(suggestion, below="\x1b[2mDo you want to proceed?\x1b[0m"), "dialog")
 
 
 class ReadinessTests(unittest.TestCase):

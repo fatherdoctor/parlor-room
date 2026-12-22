@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="dark light">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#0f172a">
@@ -10,14 +10,22 @@
   <title>Parlor Room</title>
   <link rel="manifest" href="/app.webmanifest">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/app.css">
-  <link rel="stylesheet" href="/sessions.css">
-  <link rel="stylesheet" href="/messages.css">
-  <link rel="stylesheet" href="/queue.css">
-  <link rel="stylesheet" href="/composer.css">
-  <link rel="stylesheet" href="/settings.css">
-  <link rel="stylesheet" href="/layout.css">
-  <link rel="stylesheet" href="/markdown.css">
+  <link rel="stylesheet" href="/shell/app.css">
+  <link rel="stylesheet" href="/sessions/sessions.css">
+  <link rel="stylesheet" href="/menu/menu.css">
+  <link rel="stylesheet" href="/messages/messages.css">
+  <link rel="stylesheet" href="/composer/queue.css">
+  <link rel="stylesheet" href="/composer/composer.css">
+  <link rel="stylesheet" href="/approvals/approvals.css">
+  <link rel="stylesheet" href="/settings/settings.css">
+  <link rel="stylesheet" href="/shell/layout.css">
+  <link rel="stylesheet" href="/messages/markdown.css">
+  <link rel="stylesheet" href="/room-feed/room-feed.css">
+  <link rel="stylesheet" href="/room-controls/room-controls.css">
+  <link rel="stylesheet" href="/room-mute/room-mute.css">
+  <!-- The default look. The script after it sets the look of this device before the first paint. -->
+  <link rel="stylesheet" id="default-look" href="/look-clubhouse/look.css">
+  <script src="/look-start.js"></script>
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -59,7 +67,7 @@
           <span id="working-time" class="working-detail" hidden></span>
         </p>
       </section>
-      <div class="conversation-footer">
+      <div class="conversation-footer" id="conversation-footer">
         <section id="approvals" class="approvals" aria-label="Pending approvals" hidden></section>
         <p id="activity-status" class="activity-status" role="status" hidden></p>
         <p id="notice" class="notice" role="status" hidden></p>
@@ -80,6 +88,7 @@
         </form>
         <ul id="composer-context" class="composer-context" aria-label="Session details" hidden></ul>
       </div>
+      <div id="active-view" class="active-view" hidden></div>
     </main>
   </div>
   <dialog id="session-drawer" aria-labelledby="drawer-title">

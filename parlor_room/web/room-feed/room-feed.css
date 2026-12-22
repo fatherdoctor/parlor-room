@@ -1,0 +1,249 @@
+/* The shared room's view and its row in the chat list: the layout that every look needs, and the page's own color
+   tokens. A look brings its colors, faces, corners and shadows in a folder of its own. */
+@import url("picker.css");
+@import url("image.css");
+
+/* The space at the two sides of a room, for its head and for the buttons of the page on it. The part for the round corners
+   of a phone comes from shell/layout.css, the same as for a one-to-one chat. */
+.conversation {
+  --room-side: max(.75rem, var(--corner-side));
+  --room-top: var(--corner-top);
+  --room-bottom: calc(.5rem + env(safe-area-inset-bottom, 0px));
+  /* The space between the edge of the page and a menu or a dialog. */
+  --room-gap: max(8px, var(--corner-x));
+}
+
+/* The room has a head of its own. The bar of the page gives it only the Chats and More buttons, which lie on the two
+   ends of the head. */
+.conversation:has(> .active-view > .active-view-body > .room) > .topbar {
+  grid-area: 1 / 1;
+  z-index: 1;
+  min-height: calc(var(--bar-height) + var(--room-top));
+  padding: calc(.65rem + var(--room-top)) var(--room-side) .65rem;
+  /* The head can be taller than this bar, so only the head draws the line below. */
+  border: 0;
+  background: none;
+  pointer-events: none;
+}
+.conversation:has(> .active-view > .active-view-body > .room) > .topbar > * { pointer-events: auto; }
+.conversation:has(> .active-view > .active-view-body > .room) > .topbar > :is(h1, .status-dot) { display: none; }
+.conversation:has(> .active-view > .active-view-body > .room) > .topbar > .menu-anchor { margin-inline-start: auto; }
+.active-view:has(> .active-view-body > .room) {
+  grid-area: 1 / 1 / -1 / -1;
+  grid-template-columns: minmax(0, 1fr);
+}
+/* A banner stands above the head, so it starts below the two buttons. */
+.active-view:has(> .active-view-body > .room) > :first-child:not(:empty) { margin-block-start: calc(var(--bar-height) + var(--room-top)); }
+.active-view-body:has(> .room) {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.room {
+  --room-edge: max(var(--room-side), calc((100% - 50rem) / 2));
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.room > * { flex: none; }
+/* A small text size makes no target smaller. */
+:is(.room, .room-side, .room-dialog) :where(button) { min-height: max(2.75rem, 44px); }
+
+/* A look draws the face. Without one it is a plain square, so that the button with the faces is never empty. */
+.face { display: block; flex: none; inline-size: 1.5rem; block-size: 1.5rem; background: var(--muted); }
+
+/* The title keeps a readable width. At a large text size on a phone the faces go below it. */
+.room-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: center;
+  gap: 0 .5rem;
+  min-height: calc(var(--bar-height) + var(--room-top));
+  padding: calc(.3rem + var(--room-top)) calc(var(--room-side) + max(2.75rem, 44px) + .5rem) .3rem;
+  background: var(--panel);
+}
+.room-title { flex: 1 1 4.5rem; min-width: 0; }
+.room-title h1 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.room-title .site { display: block; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The kind and the state of the room, the last line of the title. The target of the kind reaches over the lines around it
+   and takes no space of its own. */
+.room-about { color: var(--muted); font-size: .75rem; line-height: 1.25; }
+.room .room-kind { position: relative; min-width: 44px; min-height: 0; padding: 0; border: 0; text-align: start; }
+.room-kind::after { content: ""; position: absolute; inset: min(0px, (100% - 44px) / 2) 0; }
+.room-kind > .brief { display: none; }
+@media (max-width: 49.99rem) {
+  .room-kind > .short { display: none; }
+  .room-kind > .brief { display: inline; }
+}
+.room-state { margin-inline-start: .5rem; }
+
+.face-row { display: none; }
+.face-row button { display: grid; place-items: center; min-width: max(2.75rem, 44px); padding: 0; }
+.open-members {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: .3rem;
+  min-width: 44px;
+  margin-inline-start: auto;
+  padding-inline: .35rem;
+}
+
+/* The view keeps the reader's place itself (feed.js). The browser's own anchoring would move it a second time. */
+.room > .feed {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: .7rem;
+  min-height: 0;
+  overflow: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  padding: .8rem var(--room-edge);
+}
+.feed > * { flex: none; }
+.feed:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.feed > .actions { align-self: center; text-align: center; }
+.new-line { position: sticky; inset-block-end: 0; align-self: center; }
+
+.room .message {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  column-gap: .5rem;
+  padding-inline-start: 0;
+}
+.room .message > .body { grid-column: 2; min-width: 0; }
+/* A notice has no face and no sender: it is a line across the feed. */
+.room .message[data-kind="notice"] { display: block; max-inline-size: none; color: var(--muted); text-align: center; }
+.room .message[data-kind="notice"] > .body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  column-gap: .5rem;
+}
+.room .message[data-kind="notice"] time { font-size: .75rem; }
+.room .message[data-role="operator"] .copy { padding: .625rem .75rem; border: 1px solid var(--line); background: var(--bubble); }
+.room .message[data-folded] .copy { max-height: 12lh; overflow: hidden; }
+.room .copy > p { white-space: pre-line; }
+.room time { white-space: nowrap; }
+.room .by { display: flex; flex-wrap: wrap; align-items: center; column-gap: .35rem; min-width: 0; overflow-wrap: anywhere; }
+.room .message[data-kind="message"] .by time { margin-inline-start: auto; }
+/* In a cell, a word that breaks anywhere would make the column one letter wide. The table scrolls instead. */
+.room .table-scroll :is(th, td) { overflow-wrap: normal; }
+.room .by :is(.handle, .provider, time) { color: var(--muted); }
+.room .mention, .room .reference a { color: var(--accent); }
+.room .reference { overflow-wrap: anywhere; }
+
+:is(.room, .room-side) .name { min-width: 0; padding: 0; border: 0; line-height: 1.5rem; text-align: start; overflow-wrap: anywhere; }
+:is(.room, .room-side) button.name { min-height: 1.5rem; background: none; color: inherit; }
+.room .quiet { background: none; color: var(--accent); }
+@media (pointer: coarse) {
+  /* The target reaches over the space around the line and takes none of its own. */
+  :is(.room, .room-side) button.name { min-height: 44px; min-width: 44px; margin-block: min(0px, (1.5rem - 44px) / 2); }
+}
+
+.empty-room { text-align: center; }
+.empty-room > p + p { margin-block-start: .5rem; }
+.empty-room :is(.faces, .choices) { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem; margin-block: .75rem; }
+
+/* One row: the @ button, the text, the button for an image, and Send. The panel has the width of the feed.
+   The line about the send stands above, and has no height while it is empty. */
+.room > .composer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .3rem .5rem;
+  padding: .2rem var(--room-edge) var(--room-bottom);
+  border-width: 1px 0 0;
+}
+.room > .composer > .composer-extra { flex: 1 0 100%; }
+.room > .composer > textarea {
+  flex: 1 1 5rem;
+  width: auto;
+  border: 1px solid transparent;
+  padding-block: calc((var(--composer-control) - var(--composer-line)) / 2 - 1px);
+}
+.room > .composer > .composer-actions { display: contents; }
+.room > .composer .send-button { inline-size: auto; margin-inline-start: auto; min-inline-size: 44px; padding-inline: .9rem; }
+.room .composer textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.room .send-line { order: -1; flex: 1 0 100%; min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
+.member { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: .5rem; padding-block: .5rem; overflow-wrap: anywhere; }
+.member > .face { grid-row: 1 / span 2; }
+.member > :not(.face) { grid-column: 2; justify-self: start; }
+.member small { color: var(--muted); }
+/* The whole row presses its button. */
+.member > button.name::after { content: ""; position: absolute; inset: 0; }
+
+/* The menu of a face. member-menu.js puts it beside the face. */
+.member-menu {
+  position: fixed;
+  inset: auto;
+  width: min(17rem, calc(100% - 2 * var(--room-gap)));
+  max-height: calc(100% - 2 * var(--room-gap));
+  margin: var(--room-gap);
+  padding: 0;
+  overflow: auto;
+}
+.member-menu::backdrop { background: none; }
+.menu-body { padding: .5rem .75rem; }
+.menu-items { display: grid; }
+.menu-items > button { padding-inline: 0; text-align: start; }
+/* Two halves: member-menu.js puts Remove on the one that was not pressed before. */
+.menu-body > .actions { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; margin-block: .75rem .25rem; }
+.menu-note { color: var(--muted); overflow-wrap: anywhere; }
+
+.room-dialog {
+  --gaps: calc(2 * max(1rem, var(--room-gap)));
+  width: min(28rem, calc(100% - var(--gaps)));
+  max-height: calc(100% - var(--gaps));
+  padding: 1rem;
+  overflow: auto;
+}
+.dialog-head { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-block-end: .75rem; }
+.dialog-head h2 { min-width: 0; overflow-wrap: anywhere; }
+.facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .4rem .9rem; margin: .75rem 0 0; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+
+.room-side { display: none; }
+.room-side h2 { margin-block-end: .5rem; }
+@media (min-width: 50rem) {
+  .conversation { --room-side: 1.5rem; }
+  .active-view-body:has(> .room) { grid-template-columns: minmax(0, 1fr) clamp(12rem, 20vw, 17rem); }
+  .room-side {
+    display: block;
+    min-height: 0;
+    overflow: auto;
+    padding: calc(var(--bar-height) + var(--room-top) + .5rem) 1rem max(1rem, var(--room-bottom));
+    border-inline-start: 1px solid var(--line);
+  }
+  .face-row { display: flex; flex-wrap: wrap; margin-inline-start: auto; }
+  .open-members { display: none; }
+  /* More lies on the member column here. */
+  .room-head { padding-inline-end: 1rem; }
+  /* The kind stands beside the title here. */
+  .room-title { flex-basis: 15rem; display: grid; grid-template-columns: fit-content(70%) minmax(0, 1fr); align-items: baseline; column-gap: .75rem; }
+  .room-title .site { grid-column: 1 / -1; }
+  .room > .feed { gap: .9rem; }
+}
+
+/* In full screen on a phone the space for the corners is enough below the last row, with nothing added to it. */
+@media (display-mode: standalone) and (pointer: coarse), (display-mode: fullscreen) and (pointer: coarse) {
+  .conversation { --room-bottom: var(--corner-bottom); }
+}
+
+/* The room's row in the chat list, and the headings of the list. */
+.session-button .unread { grid-column: 2; grid-row: 1; color: var(--accent); white-space: nowrap; }
+.list-heading { padding-inline: .65rem; color: var(--muted); font-size: .77rem; }
+.session-button ~ .list-heading { margin-block-start: .6rem; }

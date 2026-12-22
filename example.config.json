@@ -8,5 +8,17 @@
   "clients": ["127.0.0.1/32"],
   "hosts": ["127.0.0.1:8447"],
   "access_file": "/var/lib/parlor-room/access.json",
-  "sessions": []
+  "sessions": [],
+  "registrations": [
+    {"uid": 4242, "dir": "/srv/parlor-links/agent-a", "providers": ["claude"],
+     "roots": ["/home/agent-a/.claude/projects"], "max_sessions": 1, "send": false},
+    {"uid": 4244, "dir": "/srv/parlor-links/agent-c", "providers": ["codex"],
+     "roots": ["/srv/parlor-links/agent-c"], "max_sessions": 1, "send": false}
+  ],
+  "wake_ledger": "/var/lib/parlor-room/wake-ledger.jsonl",
+  "rooms": [
+    {"id": "desk", "label": "Desk", "kind": "local", "form": "group", "waker": "room",
+     "database": "/var/lib/parlor-room/desk.sqlite3", "member_socket": "/run/parlor-room/desk.sock",
+     "members": [
+       {"session": "claude-a", "handle": "claude-a", "wake_socket": "/srv/parlor-links/agent-a/wake.sock", "token_sha256": "1111111111111111111111111111111111111111111111111111111111111111"}, {"session": "codex-c", "handle": "codex-c", "wake_socket": "/srv/parlor-links/agent-c/read.sock", "token_sha256": "2222222222222222222222222222222222222222222222222222222222222222"}, {"runner": {"id": "planner-b", "label": "Planner", "provider": "codex", "uid": 4243}, "handle": "planner-b", "wake_socket": "/srv/parlor-links/agent-b/runner.sock", "token_sha256": "3333333333333333333333333333333333333333333333333333333333333333"}]}], "//": "guard: allow invented hashes. Replace each token_sha256 with the line that 'parlor-room member token FILE' prints."
 }

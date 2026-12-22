@@ -1,0 +1,11 @@
+Sources of module room-feed: parlor_room/web/room-feed/
+
+No code of another project is in this module. docs/architecture.md, section 5.7, names sources for it. Their pages in
+docs/sources/projects/ were read for the behavior below; no line of the sources was copied or adapted.
+
+- The Lounge (MIT), "Room badge" and "Older messages": the row shows the state and the unread count together; a page of
+  older messages starts at the oldest message held, a repeated ID is dropped, and the reader's place is kept.
+- Deep Chat (MIT), "Hidden arrivals": a button jumps to messages that arrived out of view.
+- Zulip (Apache-2.0), "Thread counts": a count of unread messages for each conversation.
+
+A later change that takes code from one of them adds its commit, its copyright lines and its license here.

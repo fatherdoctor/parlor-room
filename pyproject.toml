@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "parlor-room"
-version = "0.1.2"
+version = "0.2.0"
 description = "A private web interface for existing coding agent sessions"
 requires-python = ">=3.11"
 readme = "README.md"
@@ -13,7 +13,13 @@ readme = "README.md"
 parlor-room = "parlor_room.server:main"
 
 [tool.setuptools]
-packages = ["parlor_room"]
+packages = ["parlor_room", "parlor_room.room"]
+
+# NOTICE ships by default. The per-module notices it points to ship beside it.
+[tool.setuptools.data-files]
+"share/parlor-room/notices" = ["notices/*.txt"]
 
 [tool.setuptools.package-data]
-parlor_room = ["web/*.html", "web/*.css", "web/*.js", "web/*.webmanifest", "web/*.png"]
+# The same five kinds and two levels that parlor_room/assets.py serves, so a file in web/core/ or web/vendor/ ships.
+parlor_room = ["web/*.html", "web/*.css", "web/*.js", "web/*.webmanifest", "web/*.png",
+               "web/*/*.html", "web/*/*.css", "web/*/*.js", "web/*/*.webmanifest", "web/*/*.png"]

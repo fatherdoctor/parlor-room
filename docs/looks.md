@@ -1,0 +1,86 @@
+# Looks
+
+A look changes how the page is drawn: its colors, corners, type weights and faces. It never changes what the page says or does.
+
+The page starts with the look that `web/looks.js` names as the default. When more than one look is there, **Settings → Look** offers the choice. The choice belongs to one browser, next to the choice of the theme. The theme (System, Light, Dark) stays its own choice, and a look draws both schemes.
+
+The look is there at the first paint. The head of `web/index.html` links the style file of the default look, and the small script after it, `web/look-start.js`, sets `data-scheme` and `data-look` before the browser paints. When this device has another saved choice, that script also adds the style file of that look and asks the browser to hold the first paint for it. A browser that does not know this request (`blocking="render"`) shows the page's own style until the file is there. `web/looks.js` takes over when the page's modules start.
+
+A look that does not load gives way to the default. When the default does not load either, the page keeps the style of its own stylesheets, and everything works.
+
+## Make a look
+
+1. Make the folder `parlor_room/web/look-NAME/`. `NAME` is one word of `a-z`.
+2. Write `look.js`:
+
+   ```js
+   export default {
+     name: "NAME",
+     label: "Name in Settings",
+     schemes: ["dark", "light"],
+     faces: ["one", "two", "three", "four", "five", "six", "seven", "eight"],
+     person: "you",
+   };
+   ```
+
+   `schemes` lists what the style file draws. With only one of the two, the page keeps its own style in the other scheme. `faces` are the words an agent can get, at least eight, because a room holds eight agents. `person` is the word for the person who runs the room.
+3. Write `look.css`. Every rule starts with `[data-look="NAME"]`. The rules for light start with `[data-look="NAME"][data-scheme="light"]`. The name of each `@keyframes` starts with `NAME-`.
+4. Set every color token of `shell/app.css` in each scheme, and the eight member colors `--look-teal`, `--look-blue`, `--look-violet`, `--look-rose`, `--look-amber`, `--look-green`, `--look-slate` and `--look-brown`. The pages outside a room follow these tokens.
+5. Put images in the same folder as `.png` files. A face image is a square. The look sets the size on the page, about 22 to 64 pixels. Draw pixel art small (the default look uses 20 by 20 pixels and `image-rendering: pixelated`) and any other image at 128 by 128 pixels or more. The page's security header refuses `data:` addresses and other sites, and the server sends no other kind of image and no font file. Use system fonts.
+6. Add `NAME` to `LOOKS` in `web/looks.js`, and to `LOOKS` in `web/look-start.js` with the same `schemes` as in `look.js`. No other file of the page names a look, except that the head of `web/index.html` links the default. To change the default, change `DEFAULT_LOOK` in both scripts and that link.
+7. Run `node tests/test_looks.js`. It checks the folder, the reach of each rule, the files and the contrast. When the look has color tokens of its own, add their pairs to `OWN_PAIRS` in that file.
+
+Work of others needs a permissive license, and its notice goes into `NOTICE` in the same pull request.
+
+## The parts of the page
+
+The markup is the same for every look.
+
+| Part | Elements |
+|---|---|
+| Frame | `.workspace` with `.rail`, `main.room` and `.room-side` (the members, on a wide page) |
+| In `.room`, in this order | `.room-head` (`.room-title` with `.site`, `h1` and `.room-about` (`.room-kind` with `.short` for a wide page and `.brief` for a phone), then the faces), `.feed`, `.draft-place` (`.draft-image`), `.composer` (`.picker`, `.at-button`, `textarea`, `.add-button`, `.send-button`, `.send-line`) |
+| The faces in the head | `.face-row` with one button for each member on a wide page; `.open-members` with `.face` and `.more`, one button for the list, on a phone |
+| The menu of a face | `.member-menu` with `.menu-body`: `.member`, `.menu-items`, `.actions`, `.menu-note` |
+| A message | `.message[data-kind]` with `.face` and `.body`; in the body `.by` (`.name`, `.handle`, `.provider`, `time`), `.copy`, `.image`, `.fold`. A notice has no `.face` and no `.by`: its `time` follows the text |
+| Members and dialogs | `.member` with `.face`, `.name` and `small` (`.handle`, `.provider`), `.room-dialog`, `.dialog-head`, `.facts`, `.pitch`, `.name-form`, `.colors`, `.actions`, `.primary`, `.quiet` |
+| Lists and text | `.session-button`, `.unread`, `.empty-room` (`.faces`, `.choices`), `.new-line`, `.mention`, `.table-scroll` |
+
+A one-on-one chat uses `.message.user` and `.message.assistant` with `.copy`, and no `data-kind`. Name `[data-kind]` in the rules for a room, so that they leave those chats alone.
+
+States are attributes:
+
+| Attribute | On | Meaning |
+|---|---|---|
+| `data-kind` | a message | `message` or `notice` |
+| `data-role` | a message or a member | `operator` (a person) or `agent` |
+| `data-color` | a message, a member or a face | the member's color, one of the eight names |
+| `data-busy` | a face | the member's session works now. The look draws a small sign; the word "busy" stands beside it for a screen reader |
+| `data-away` | a face | no message reaches the member: it is offline, paused or muted. The word stands beside it for a screen reader |
+| `data-new` | a message | not read yet |
+| `data-folded` | a message | a long text, cut off with a button to open it |
+| `data-short` | a message | one plain paragraph of at most 40 characters |
+
+## Faces
+
+`span.face` is an empty box with the member's face word in `data-face`. The look draws it, for example as a background image. `faceWords` in `web/looks.js` gives each member a word: from its ID, the same on every device, and never the same one twice in a room while faces are left. A look also draws `blank`, for a member with no word. The name beside the face always says who it is.
+
+"Everyone" in the mention picker is no member. A look can give it a sign of three heads with the word `group`: draw `.face[data-face="group"]` in `look.css`, outside `@media`, in the same style as the other faces. The rule is all it needs: `looks.js` finds it when the style file loads, and `look.js` does not name the word. Keep `group` out of `faces`, so that no agent gets it. A look without the rule shows the `blank` face there. The face has no member color, so the sign must stand out from the ground that the look gives a face without one.
+
+## Colors of members
+
+A member has the color that the room's configuration gives it. `colorWords` in `web/looks.js` gives a color to each other member by the same rule as a face: from its ID, the same on every device, and not one that a member before it has. The strong colors go first, then `brown`, then `slate`. A member that joins at the end changes nobody's color.
+
+## What a look may never change
+
+- **The words.** No text from CSS, and no part hidden that has no other place.
+- **The order** on the page and the order of the focus.
+- **The targets.** Every control stays at least 44 by 44 pixels on a phone, and the focus outline stays visible.
+- **The states.** A busy face has a sign with a form of its own, not only a color. A person and an agent differ by a word too.
+- **Readable text.** 4.5:1 for text and 3:1 for the edge of a control, in every scheme. Text sizes follow the reader's text size, so use `rem`.
+- **The edge of a phone.** In full screen the round corners of a phone cut into the page, so a room keeps a least space there: `--room-side`, `--room-top`, `--room-bottom` and `--room-gap` of `room-feed/room-feed.css`. A look draws nothing across a corner.
+- **Calm.** Nothing moves for a reader who asked for reduced motion.
+
+## Release note
+
+A release that adds a look or changes the default says so in one line: "The whole page has a new look".

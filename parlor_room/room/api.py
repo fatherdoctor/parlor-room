@@ -1,0 +1,185 @@
+"""The operator's room routes: `/api/room/events`, `/history`, `/send` and `/summary`.
+
+Every route names its room, and a room that is not configured is `404 unknown_room`. The snapshot has the keys of
+the design, section 9.2, each from the `summary(tx)` of the module that owns it, all read in one transaction. The
+image routes are in a file of their own.
+"""
+
+import json
+import re
+from dataclasses import replace
+from functools import wraps
+
+from ..routes import Response, Route, Stream
+from ..site_config import OPERATOR_ID
+from . import pipeline
+from .pipeline import PostContext, Principal, Refusal
+
+
+BUILT = True
+
+# The number of messages in one page of `/history`, as in the snapshot.
+HISTORY_MESSAGES = 80
+
+HEX_ID = re.compile(r"[0-9a-f]{32}")
+# A `seq`, short enough for an integer of the database.
+CURSOR = re.compile(r"[0-9]{1,18}")
+
+# The snapshot keys that are the whole `summary(tx)` of one module: the key, the module, and the empty value for a
+# module that has nothing to say. `store` and `wake` give several keys.
+SUMMARY_KEYS = (("policy", "policy", dict), ("mute", "mutes", dict), ("members", "members", list),
+                ("images", "images", dict))
+# What the page gets of an image record, in the snapshot and in a page of `/history` alike.
+IMAGE_KEYS = ("image_id", "type", "bytes", "width", "height", "removed")
+
+
+def refusal_response(refusal):
+    """The HTTP answer of a refusal. The page reads `error` and `retry_after`; the audit record gets the word."""
+    return Response(refusal.code, {"error": refusal.error, "retry_after": refusal.retry_after},
+                    audit={"code": refusal.error})
+
+
+def refusing(handler):
+    """Answer a `Refusal` of the handler: `server.py` knows nothing of it."""
+    @wraps(handler)
+    def answer(request):
+        try:
+            return handler(request)
+        except Refusal as refusal:
+            return refusal_response(refusal)
+    return answer
+
+
+def configured_room(request, room_id):
+    for room in request.settings.rooms:
+        if room.id == room_id:
+            return room
+    raise Refusal(404, "unknown_room")
+
+
+def queried_room(request):
+    return configured_room(request, request.query.get("room", [""])[0])
+
+
+def describe_room(room):
+    return {"id": room.id, "label": room.label, "kind": room.kind, "form": room.form, "waker": room.waker,
+            "links": {link.kind: {"label": link.label, "url": link.url} for link in room.links}}
+
+
+def offers(room):
+    """What the operator can do with a member of this room. Each word is a route of `settings_api.py`, which refuses
+    what is not here. A one-to-one chat is its one member, so nobody leaves it."""
+    return ["nudge", "mute"] if room.form == "direct" else ["nudge", "mute", "remove", "add"]
+
+
+def snapshot(gates, room_id):
+    """One stream snapshot in bytes."""
+    with gates.store.transaction(room_id) as tx:
+        wakes = gates.wake.summary(tx) or {}
+        data = {**gates.store.summary(tx), "room": describe_room(tx.room),
+                "allowance": wakes.get("allowance") or {}, "automation": wakes.get("automation") or {},
+                "removed": gates.members.removed(tx), "offers": offers(tx.room)}
+        for key, module, empty in SUMMARY_KEYS:
+            value = getattr(gates, module).summary(tx)
+            data[key] = empty() if value is None else value
+    return json.dumps(data, ensure_ascii=True, separators=(",", ":")).encode()
+
+
+def snapshots(gates, room_id, first):
+    yield first
+    while True:
+        try:
+            current = snapshot(gates, room_id)
+        except Refusal:
+            # The headers are sent, so no refusal can follow. The page connects again and gets it as an answer.
+            return
+        yield current
+
+
+@refusing
+def events(request):
+    room = queried_room(request)
+    gates = pipeline.real_gates()
+    # Built before the stream starts, so a room that cannot be read is a refusal and not an empty stream.
+    return Stream(snapshots(gates, room.id, snapshot(gates, room.id)))
+
+
+@refusing
+def history(request):
+    """The page of messages before the `seq` in `before`, with their images. `earlier` is the next `before`, or
+    None when the page holds the oldest message."""
+    room = queried_room(request)
+    before = request.query.get("before", [""])[0]
+    if not CURSOR.fullmatch(before):
+        raise Refusal(422, "invalid_cursor")
+    gates = pipeline.real_gates()
+    data = {"messages": [], "earlier": None, "images": {}}
+    with gates.store.transaction(room.id) as tx:
+        rows = gates.store.page(tx, int(before), HISTORY_MESSAGES)
+        if rows:
+            oldest = rows[0]["seq"]
+            names = {row["seq"]: row["msg_id"] for row in rows}
+            data["messages"] = [gates.store.Row.event(row) for row in rows]
+            if gates.store.page(tx, oldest, 1):
+                data["earlier"] = oldest
+            data["images"] = {names[seq]: {key: record[key] for key in IMAGE_KEYS if key in record}
+                              for seq, record in gates.images.describe(tx, list(names)).items()}
+    return Response(200, data)
+
+
+def post_context(request, room):
+    """The operator's post, with the types checked. The sender comes from the route and the standing from the
+    room: no other field of the body is read."""
+    text, client_msg_id, image = (request.body.get(key) for key in ("text", "client_msg_id", "image"))
+    if not isinstance(text, str) or not isinstance(client_msg_id, str) or not HEX_ID.fullmatch(client_msg_id):
+        raise Refusal(422, "invalid_message")
+    if image is not None and not (isinstance(image, str) and HEX_ID.fullmatch(image)):
+        raise Refusal(422, "invalid_image")
+    return PostContext(room.id, Principal(OPERATOR_ID, "operator"), client_msg_id, text,
+                       device_owner=request.device.id, image=image)
+
+
+@refusing
+def send(request):
+    """Store one operator message. A repeat with the same `client_msg_id` and text gets the first answer again."""
+    room = configured_room(request, request.body.get("room"))
+    # Only now: the name of an unknown room is free text, and the audit record holds none.
+    audit = {"room_id": room.id, "member_id": OPERATOR_ID}
+    try:
+        ctx = post_context(request, room)
+        # As for a session send: the device can be revoked while the request waits, and nothing is stored then.
+        with request.settings.access.locked():
+            if not request.device.allowed():
+                return Response(401, {"error": "Open a one-time Parlor Room link"}, audit=audit)
+            stored = pipeline.operator_post(pipeline.real_gates(), ctx)
+    except Refusal as refusal:
+        response = refusal_response(refusal)
+        return replace(response, audit={**audit, **response.audit})
+    return Response(200, {"ok": True, "seq": stored.seq, "id": stored.msg_id, "client_msg_id": ctx.client_msg_id},
+                    audit={**audit, "correlation_id": stored.msg_id})
+
+
+@refusing
+def summary(request):
+    """What the room's row in the chat list shows while another chat is open. `last_seq` is 0 in an empty room."""
+    room = queried_room(request)
+    gates = pipeline.real_gates()
+    with gates.store.transaction(room.id) as tx:
+        stored = gates.store.summary(tx)
+        policy = gates.policy.summary(tx) or {}
+        mutes = (gates.mutes.summary(tx) or {}).get("active", [])
+        members = len(gates.members.roster(tx))
+    messages = stored["messages"]
+    return Response(200, {"room_generation": stored["room_generation"],
+                          "last_seq": messages[-1]["seq"] if messages else 0, "member_count": members,
+                          "paused": policy.get("paused") is True,
+                          # A mute that names a member leaves the rest of the room as it is.
+                          "muted": any(mute.get("member") is None for mute in mutes)})
+
+
+ROUTES = {
+    ("GET", "/api/room/events"): Route(handler=events),
+    ("GET", "/api/room/history"): Route(handler=history),
+    ("POST", "/api/room/send"): Route(handler=send, action="room_send"),
+    ("GET", "/api/room/summary"): Route(handler=summary),
+}

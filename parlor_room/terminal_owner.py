@@ -17,6 +17,7 @@ SESSION_OPTION = "@parlor_room_session"
 PANE_LIST_FIELDS = ("pane_id", "pane_pid", "pane_dead", "session_name", SESSION_OPTION, "pane_current_command")
 PANE_LIST_FORMAT = "\t".join(f"#{{{name}}}" for name in PANE_LIST_FIELDS)
 PROVIDER_COMMANDS = {"claude": ("claude",), "gemini": ("agy", "gemini")}
+SHELLS = frozenset({"sh", "bash", "dash", "ksh", "zsh"})
 RUNTIME_WRAPPERS = frozenset({"node", "nodejs", "python", "python3", "env", "bun", "deno"})
 
 

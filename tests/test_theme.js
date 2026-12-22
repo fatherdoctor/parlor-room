@@ -1,56 +1,26 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
+const { scripts, web } = require("./web_source.js");
+const { blocked, memoryStorage, openTab, settle } = require("./test_device_prefs.js");
 
 const key = "parlor-room-theme";
 
-function memoryStorage(entries = []) {
-  const values = new Map(entries);
+// One browser tab, with the theme it shows.
+async function openPage(storage, prefersDark) {
+  const tab = await openTab(storage, { dark: prefersDark });
   return {
-    values,
-    getItem(name) { return values.has(name) ? values.get(name) : null; },
-    setItem(name, value) { values.set(name, String(value)); },
-    removeItem(name) { values.delete(name); },
-  };
-}
-
-// One browser tab: a fake document, a device setting that can change, and this device's storage. The module reads
-// the global storage at each call, so every action first points it at this tab's device.
-function openPage(initTheme, storage, prefersDark) {
-  const onDevice = action => (...args) => {
-    globalThis.localStorage = storage;
-    return action(...args);
-  };
-  const listeners = {};
-  const on = name => (event, callback) => { listeners[`${name}:${event}`] = callback; };
-  const media = { matches: prefersDark, addEventListener: on("media") };
-  const dialog = { open: false, showModal() { this.open = true; } };
-  const meta = { content: "", setAttribute(name, value) { this[name] = value; } };
-  const elements = {
-    theme: { value: "system", addEventListener: on("chooser") },
-    "open-theme": { addEventListener: on("opener") },
-    "theme-dialog": dialog,
-  };
-  const doc = {
-    documentElement: { dataset: {} },
-    getElementById: id => elements[id],
-    querySelector: selector => (selector === 'meta[name="theme-color"]' ? meta : null),
-  };
-  const hook = onDevice(initTheme)(doc, { matchMedia: () => media });
-  return {
-    dialog, meta,
-    chooser: elements.theme,
-    scheme: () => doc.documentElement.dataset.scheme,
-    applySite: onDevice(site => hook.applySite(site)),
-    choose: onDevice(value => { elements.theme.value = value; listeners["chooser:change"](); }),
-    deviceChanges: onDevice(dark => { media.matches = dark; listeners["media:change"](); }),
-    openDialog() { listeners["opener:click"](); },
+    ...tab,
+    scheme: () => tab.root.scheme,
+    bar: () => tab.doc.meta.getAttribute("content"),
+    chooser: tab.node("theme"),
+    choose: value => tab.choose("theme", value),
   };
 }
 
 (async () => {
-  const { BAR_COLORS, initTheme, resolveScheme } =
-    await import(pathToFileURL(path.join(__dirname, "../parlor_room/web/theme.js")).href);
+  const { BAR_COLORS, resolveScheme } = await import(pathToFileURL(path.join(web, "lib/theme.js")).href);
 
   assert.equal(resolveScheme("system", true), "dark");
   assert.equal(resolveScheme("system", false), "light");
@@ -59,15 +29,19 @@ function openPage(initTheme, storage, prefersDark) {
 
   // A first visit follows the device, and so does every later device change in System mode.
   const phone = memoryStorage();
-  const first = openPage(initTheme, phone, false);
+  const first = await openPage(phone, false);
   assert.equal(first.scheme(), "light");
+  assert.deepEqual(first.chooser.childNodes.map(option => [option.value, option.textContent]),
+    [["system", "System"], ["light", "Light"], ["dark", "Dark"]]);
   assert.equal(first.chooser.value, "system");
-  assert.equal(first.meta.content, BAR_COLORS.light);
+  assert.equal(first.bar(), BAR_COLORS.light);
   first.deviceChanges(true);
   assert.equal(first.scheme(), "dark");
-  assert.equal(first.meta.content, BAR_COLORS.dark);
-  first.openDialog();
-  assert.equal(first.dialog.open, true);
+  assert.equal(first.bar(), BAR_COLORS.dark);
+  first.press("open-theme");
+  assert.equal(first.node("theme-dialog").open, true);
+  assert.equal(first.node("theme-dialog").firstChild.id, "theme-title", "the drawn dialog replaces the old markup");
+  assert.match(first.node("theme-note").textContent, /^This device only\./);
 
   // Light and Dark ignore the device setting, and the choice is saved for the next page load.
   first.choose("light");
@@ -76,7 +50,7 @@ function openPage(initTheme, storage, prefersDark) {
   first.deviceChanges(false);
   first.deviceChanges(true);
   assert.equal(first.scheme(), "light");
-  const reloaded = openPage(initTheme, phone, true);
+  const reloaded = await openPage(phone, true);
   assert.equal(reloaded.scheme(), "light");
   assert.equal(reloaded.chooser.value, "light");
   reloaded.choose("dark");
@@ -85,7 +59,7 @@ function openPage(initTheme, storage, prefersDark) {
 
   // A second device keeps its own choice.
   const laptop = memoryStorage();
-  const other = openPage(initTheme, laptop, false);
+  const other = await openPage(laptop, false);
   assert.equal(other.scheme(), "light");
   assert.equal(laptop.values.has(key), false);
   assert.equal(phone.values.get(key), "dark");
@@ -97,12 +71,14 @@ function openPage(initTheme, storage, prefersDark) {
   // The site default fills in only where this device has no choice of its own; a bad value is ignored.
   other.applySite({ display: { theme: "dark" } });
   assert.equal(other.scheme(), "dark");
+  await settle();
   assert.equal(other.chooser.value, "dark");
-  const chosen = openPage(initTheme, memoryStorage([[key, "light"]]), true);
+  const chosen = await openPage(memoryStorage([[key, "light"]]), true);
   chosen.applySite({ display: { theme: "dark" } });
   assert.equal(chosen.scheme(), "light");
-  const odd = openPage(initTheme, memoryStorage(), true);
+  const odd = await openPage(memoryStorage(), true);
   odd.applySite({ display: { theme: "neon" } });
+  await settle();
   assert.equal(odd.chooser.value, "system");
   odd.applySite(undefined);
   assert.equal(odd.scheme(), "dark");
@@ -110,12 +86,20 @@ function openPage(initTheme, storage, prefersDark) {
   // A value that is not a theme changes nothing; a blocked store keeps the choice for this page only.
   odd.choose("neon");
   assert.equal(odd.scheme(), "dark");
-  const blocked = {
-    getItem() { throw new Error("Storage blocked"); },
-    setItem() { throw new Error("Storage blocked"); },
-  };
-  const locked = openPage(initTheme, blocked, true);
+  const locked = await openPage(blocked, true);
   locked.choose("light");
   assert.equal(locked.scheme(), "light");
+
+  // No script of a module folder names a color: each one uses a token of shell/app.css. The one pair a script needs,
+  // the browser bar, is in web/theme.js, where tests/test_theme_contrast.py compares it with the tokens.
+  const folderScripts = scripts.filter(name => name.includes("/"));
+  assert.ok(folderScripts.includes("messages/ui-messages.js") && folderScripts.includes("lib/theme.js"));
+  for (const name of folderScripts) {
+    const text = fs.readFileSync(path.join(web, name), "utf8");
+    assert.doesNotMatch(text, /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/, name);
+  }
   console.log("Theme follows the device in System mode, keeps Light and Dark, and stays local to the browser.");
-})();
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

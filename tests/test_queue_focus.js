@@ -5,6 +5,19 @@ const { declarations } = require("./web_source.js");
 const code = declarations(["stopPlayback", "accessRequired", "closeStream", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
   "logBlockReason", "syncComposer", "showDraftRecovery", "keepStaleDraft", "sendMessage"]);
 
+// Stands in for ComposerBox, which tests/test_composer_phone_width.js checks in a browser: it puts what the box
+// would show on the plain objects of `env`.
+function fakeBox(env) {
+  return ({ text, disabled, placeholder, reason, voice }) => {
+    const empty = !text.trim();
+    Object.assign(env.message, { disabled, placeholder });
+    Object.assign(env.sendButton, { hidden: empty, title: reason || "Send" });
+    if (reason) env.sendButton.setAttribute("aria-disabled", "true");
+    else env.sendButton.removeAttribute("aria-disabled");
+    Object.assign(env.element("voice"), { hidden: !empty || !voice, disabled: Boolean(voice?.disabled) });
+  };
+}
+
 function openComposer() {
   const active = { id: "codex", label: "Codex", send: true };
   const state = {
@@ -43,6 +56,7 @@ function openComposer() {
       return new Promise((resolve, reject) => requests.push({ url, data, resolve, reject }));
     },
   };
+  env.drawBox = fakeBox(env);
   vm.runInNewContext("let displayedRecovery; let playing = null;\n" + code, env);
   env.renderFooter();
   function typeNext() {
@@ -226,6 +240,7 @@ async function testSentCopies() {
       return new Promise((resolve, reject) => requests.push({ url, data, resolve, reject }));
     },
   };
+  env.drawBox = fakeBox(env);
   vm.runInNewContext("let displayedActivity = null;\n" + sentCode, env);
   env.renderEvents(state);
   conversationHistory.scrollTop = 40;
@@ -397,3 +412,72 @@ test().then(() => console.log("Send keeps focus and preserves new drafts when de
   assert.equal(cancellations, 1, "access loss must stop private audio");
   assert.equal(button.textContent, "Play");
 }
+
+(async () => {
+  const { env } = openComposer();
+  let voices = [];
+  const spoken = [];
+  const notices = [];
+  const listeners = new Map();
+  let cancellations = 0;
+  env.setTimeout = setTimeout;
+  env.clearTimeout = clearTimeout;
+  env.setNotice = (text, error) => notices.push({ text, error });
+  env.window = { speechSynthesis: {
+    getVoices: () => voices,
+    addEventListener(type, fn) { listeners.set(type, [...(listeners.get(type) ?? []), fn]); },
+    removeEventListener(type, fn) {
+      listeners.set(type, (listeners.get(type) ?? []).filter(item => item !== fn));
+    },
+    speak(speech) { spoken.push(speech.text); },
+    cancel() { cancellations++; spoken.push(null); },
+  } };
+  env.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+  vm.runInNewContext(declarations(["playMessage"]), env);
+
+  // Empty voices on first tap wait once for voiceschanged and speak once loaded.
+  const first = {};
+  env.playMessage(first, "First");
+  assert.equal(first.textContent, "Stop");
+  assert.equal(notices.length, 0);
+  assert.equal((listeners.get("voiceschanged") ?? []).length, 1);
+  voices = [{ localService: true }];
+  for (const fn of [...(listeners.get("voiceschanged") ?? [])]) fn();
+  assert.deepEqual(spoken, ["First"]);
+
+  // Switching playback cancels first, defers speak(), and a stop before the timeout cancels it.
+  const second = {};
+  env.playMessage(second, "Second");
+  assert.equal(first.textContent, "Play");
+  assert.equal(second.textContent, "Stop");
+  assert.equal(cancellations, 1);
+  assert.deepEqual(spoken, ["First", null]);
+  env.stopPlayback();
+  assert.equal(second.textContent, "Play");
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(spoken, ["First", null, null]);
+
+  // Switching playback without interrupting completes speech after the 0 ms timeout.
+  env.playMessage(first, "Keep playing");
+  assert.deepEqual(spoken, ["First", null, null, "Keep playing"]);
+  env.playMessage(second, "Queued next");
+  assert.deepEqual(spoken, ["First", null, null, "Keep playing", null]);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(spoken, ["First", null, null, "Keep playing", null, "Queued next"]);
+  env.stopPlayback();
+
+  // One empty voiceschanged retry stops once with a notice instead of waiting forever.
+  voices = [];
+  env.playMessage(first, "Missing");
+  for (const fn of [...(listeners.get("voiceschanged") ?? [])]) fn();
+  assert.equal(first.textContent, "Play");
+  assert.equal((listeners.get("voiceschanged") ?? []).length, 0);
+  assert.equal(notices.at(-1)?.error, true);
+
+  // Stopping while still waiting for voiceschanged removes the listener cleanly.
+  env.playMessage(first, "Canceled before voices");
+  assert.equal((listeners.get("voiceschanged") ?? []).length, 1);
+  env.stopPlayback();
+  assert.equal(first.textContent, "Play");
+  assert.equal((listeners.get("voiceschanged") ?? []).length, 0);
+})().catch(error => { console.error(error); process.exitCode = 1; });

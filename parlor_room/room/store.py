@@ -1,0 +1,368 @@
+"""The room's database files, the transaction, messages, duplicate posts, pages and pruning.
+
+Each room has one SQLite file (design, section 3.3). Every read and write of every room module runs in
+`transaction(room_id)`, which gives `tx` with `tx.room` (the record of that room), `tx.now` (the clock, read once
+when the transaction opened) and `tx.execute(sql, params=())`, whose rows can be read by index and by column name.
+Only this file imports `sqlite3`.
+
+A database that cannot be used safely refuses with `503 policy_unavailable`; the `__cause__` of the refusal says
+why. The helpers are methods, because every function of a room module is part of its interface.
+"""
+
+import json
+import os
+import re
+import secrets
+import sqlite3
+import stat
+import threading
+import time
+from contextlib import closing, contextmanager
+from importlib import import_module
+from pathlib import Path
+from urllib.parse import quote
+
+from ..messages import MAX_MESSAGE
+from . import MODULES
+from .pipeline import Refusal, Stored
+
+
+BUILT = True
+
+# The clock of this file. Tests replace it.
+CLOCK = time.time
+
+# How long a transaction waits for the one before it.
+BUSY_SECONDS = 5
+
+# Pruning keeps the newest messages and every message of the last days, whichever is more.
+KEEP_MESSAGES, KEEP_SECONDS = 2_000, 30 * 24 * 3600
+PRUNED_MODULES = ("images", "fanout", "triggers", "wake")
+
+# The number of messages in one stream snapshot.
+SNAPSHOT_MESSAGES = 80
+
+DATABASE_ERRORS = (OSError, ValueError, sqlite3.Error)
+
+SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS schema_versions (module TEXT PRIMARY KEY, version INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS room_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    # AUTOINCREMENT: a number is not used again after its message is pruned.
+    """CREATE TABLE IF NOT EXISTS messages (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        msg_id TEXT NOT NULL UNIQUE,
+        sender_id TEXT NOT NULL,
+        sender_role TEXT NOT NULL,
+        client_msg_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        body TEXT NOT NULL,
+        mentions TEXT NOT NULL,
+        trigger_id TEXT,
+        created_at INTEGER NOT NULL,
+        standing TEXT,
+        outcome TEXT,
+        outcome_key TEXT,
+        for_seq INTEGER,
+        ref_kind TEXT,
+        ref_id TEXT,
+        UNIQUE (sender_id, client_msg_id))""",
+)
+
+
+class Transaction:
+    """The open transaction of one room, which every room call takes as `tx`."""
+
+    def __init__(self, room, connection, now):
+        self.room = room
+        self.now = now
+        self.connection = connection
+        self.kept = []
+
+    def execute(self, sql, params=()):
+        return self.connection.execute(sql, params)
+
+    def keep(self, sql, params=()):
+        """Run a correction that must hold even when this transaction rolls back; it then runs again by itself.
+
+        For `rate` only: a refused post rolls back, and without this the corrected time of a charge would go with
+        it at every try. The statement must be safe to repeat.
+        """
+        cursor = self.execute(sql, params)
+        if cursor.rowcount > 0:
+            self.kept.append((sql, params))
+        return cursor
+
+    def rollback(self):
+        self.connection.rollback()
+        if not self.kept:
+            return
+        try:
+            self.execute("BEGIN IMMEDIATE")
+            for sql, params in self.kept:
+                self.execute(sql, params)
+            self.connection.commit()
+        except sqlite3.Error:
+            # The next read finds the same rows and corrects them again.
+            self.connection.rollback()
+
+    def commit(self):
+        try:
+            # SQLite ends a transaction by itself after some errors, for example on a full disk.
+            if not self.connection.in_transaction:
+                raise ValueError("The transaction ended before its commit")
+            self.connection.commit()
+        except DATABASE_ERRORS as error:
+            self.connection.rollback()
+            raise Refusal(503, "policy_unavailable") from error
+
+
+class Database:
+    """The file of one configured room."""
+
+    configured = {}  # room ID -> Database
+    files = threading.Lock()
+
+    def __init__(self, room):
+        self.room = room
+        self.ready = False  # the tables were checked since the start of the server
+
+    @staticmethod
+    def check_private(info, name):
+        if info.st_uid != os.geteuid():
+            raise ValueError(f"The {name} belongs to another account")
+        if stat.S_IMODE(info.st_mode) & 0o077:
+            raise ValueError(f"The {name} is open to a group or other accounts")
+
+    def check_files(self):
+        """Create the folder and the file when they are not there; refuse either one when it is not private."""
+        path = Path(self.room.database)
+        # An existing file is never opened here: closing any descriptor of a database drops the locks that SQLite
+        # holds on it for the whole process. The lock keeps another thread away until a new file is closed.
+        with self.files:
+            path.parent.mkdir(mode=0o700, exist_ok=True)
+            self.check_private(os.stat(path.parent), "database folder")
+            try:
+                os.close(os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600))
+            except FileExistsError:
+                pass
+            info = os.lstat(path)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("The database is a link or not a regular file")
+            self.check_private(info, "database file")
+
+    def connect(self):
+        self.check_files()
+        connection = sqlite3.connect(f"file:{quote(str(self.room.database))}?mode=rw", uri=True,
+                                     timeout=BUSY_SECONDS, isolation_level=None)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def holds_room(self, tx):
+        """The file already holds this room; False for a new file. The file of another room is refused."""
+        tables = {row["name"] for row in tx.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if not tables:
+            return False
+        row = None
+        if "room_meta" in tables:
+            row = tx.execute("SELECT value FROM room_meta WHERE key = 'room_id'").fetchone()
+        if row is None or row["value"] != self.room.id:
+            raise ValueError("The database file belongs to another room")
+        return True
+
+
+class Check:
+    """What `append` accepts (design, section 3.1)."""
+
+    ID = re.compile(r"[0-9a-f]{32}")
+    ACTION_KEY = re.compile(r"k-[0-9a-f]{32}")
+    REF_KIND = re.compile(r"[a-z]{2,16}")
+    REF_ID = re.compile(r"(?!\.+\Z)[A-Za-z0-9._-]{1,128}")
+
+    @staticmethod
+    def matches(pattern, value):
+        return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+    @staticmethod
+    def body(body):
+        # The limits of messages.validate_message without its command prefixes: a room message is never pasted
+        # into a terminal, and a mention starts with "@".
+        return (isinstance(body, str) and body.strip() != "" and len(body) <= MAX_MESSAGE
+                and all(char.isprintable() or char in "\n\t" for char in body))
+
+    @classmethod
+    def reference(cls, kind, identifier):
+        # Whether the room has a link of this kind is the check of the member socket.
+        if kind is None and identifier is None:
+            return True
+        return cls.matches(cls.REF_KIND, kind) and cls.matches(cls.REF_ID, identifier)
+
+    @classmethod
+    def message(cls, message):
+        return (cls.body(message.body)
+                and cls.matches(cls.ID, message.client_msg_id)
+                and message.kind in ("message", "working", "notice")
+                and message.standing in (None, "local", "shared")
+                and message.outcome in (None, "uncertain")
+                and (message.outcome_key is None or cls.matches(cls.ACTION_KEY, message.outcome_key))
+                and cls.reference(message.ref_kind, message.ref_id))
+
+
+class Row:
+    """The two forms of a stored message."""
+
+    @staticmethod
+    def columns(row):
+        """A dict of the columns of section 3.1, with `mentions` as a list."""
+        return {**dict(row), "mentions": json.loads(row["mentions"])}
+
+    @staticmethod
+    def event(columns):
+        """The form that the page receives (design, section 3.2), from the dict of the columns."""
+        operator = columns["kind"] != "notice" and columns["sender_role"] == "operator"
+        role = "system" if columns["kind"] == "notice" else "user" if operator else "assistant"
+        event = {"id": columns["msg_id"], "seq": columns["seq"], "kind": columns["kind"], "role": role,
+                 "text": columns["body"], "timestamp": columns["created_at"], "sender_id": columns["sender_id"],
+                 "mentions": columns["mentions"]}
+        if operator:
+            event.update(client_msg_id=columns["client_msg_id"], standing=columns["standing"])
+        if columns["for_seq"] is not None:
+            event["for_seq"] = columns["for_seq"]
+        if columns["ref_kind"] is not None:
+            event["ref"] = {"kind": columns["ref_kind"], "id": columns["ref_id"]}
+        if columns["outcome"] is not None:
+            event["outcome"] = {"state": columns["outcome"], "key": columns["outcome_key"]}
+        return event
+
+
+def configure(rooms):
+    """Keep the records of the configured rooms by their `id`. No file is opened yet."""
+    Database.configured = {room.id: Database(room) for room in rooms}
+
+
+def ensure_schema(tx):
+    """Create this module's tables and name the room in a new file, then run the `ensure_schema` of every other
+    module in the order of `room.MODULES`."""
+    for statement in SCHEMA:
+        tx.execute(statement)
+    tx.execute("INSERT OR IGNORE INTO schema_versions (module, version) VALUES ('store', 1)")
+    for key, value in (("room_id", tx.room.id), ("room_generation", secrets.token_hex(16))):
+        tx.execute("INSERT OR IGNORE INTO room_meta (key, value) VALUES (?, ?)", (key, value))
+    for name in MODULES:
+        ensure = getattr(import_module(f"{__package__}.{name}"), "ensure_schema", None)
+        if name != "store" and ensure is not None:
+            ensure(tx)
+
+
+@contextmanager
+def transaction(room_id):
+    """The one open transaction of a room, which every room call takes as `tx` (`BEGIN IMMEDIATE`). It commits at
+    the end of the block and rolls back when the block raises."""
+    database = Database.configured.get(room_id) if isinstance(room_id, str) else None
+    if database is None:
+        raise Refusal(404, "unknown_room")
+    try:
+        connection = database.connect()
+    except DATABASE_ERRORS as error:
+        raise Refusal(503, "policy_unavailable") from error
+    with closing(connection):
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            # The clock is read after the wait for the writer before, so the times follow the order of `seq`.
+            tx = Transaction(database.room, connection, CLOCK())
+            known = database.holds_room(tx)
+        except DATABASE_ERRORS as error:
+            raise Refusal(503, "policy_unavailable") from error
+        try:
+            if not (known and database.ready):
+                ensure_schema(tx)
+            yield tx
+        except BaseException:
+            tx.rollback()
+            raise
+        tx.commit()
+        database.ready = True
+
+
+def find_duplicate(tx, sender_id, client_msg_id, body):
+    """The `Stored` of the earlier copy of a repeated post, or None. The same ID with another body is refused."""
+    row = tx.execute("SELECT seq, msg_id, body FROM messages WHERE sender_id = ? AND client_msg_id = ?",
+                     (sender_id, client_msg_id)).fetchone()
+    if row is None:
+        return None
+    if row["body"] != body:
+        raise Refusal(409, "trigger_consumed")
+    return Stored(row["seq"], row["msg_id"])
+
+
+def append(tx, message):
+    """Write one message; return `Stored(seq, msg_id)`. The members it names are resolved here, once.
+
+    `standing` is only what the message holds: the pipeline sets it from the room, and nothing here reads it from
+    a text or a request.
+    """
+    if not Check.message(message):
+        raise Refusal(422, "invalid_message")
+    named = []
+    # An acknowledgement and a notice name nobody: a name in one is text.
+    if message.kind == "message":
+        roster = import_module(f"{__package__}.members").roster(tx)
+        others = [member for member in roster
+                  if (getattr(member, "member_id", None) or member.session) != message.sender_id]
+        named = import_module(f"{__package__}.mentions").parse(message.body, others)
+    msg_id = secrets.token_hex(16)
+    cursor = tx.execute(
+        "INSERT INTO messages (msg_id, sender_id, sender_role, client_msg_id, kind, body, mentions, trigger_id,"
+        " created_at, standing, outcome, outcome_key, for_seq, ref_kind, ref_id)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (msg_id, message.sender_id, message.sender_role, message.client_msg_id, message.kind, message.body,
+         json.dumps(named), message.trigger_id, int(tx.now), message.standing, message.outcome,
+         message.outcome_key, message.for_seq, message.ref_kind, message.ref_id))
+    return Stored(cursor.lastrowid, msg_id)
+
+
+def get(tx, seq):
+    """The row of one message as a dict of its columns, with `mentions` as a list of member IDs, or None."""
+    row = tx.execute("SELECT * FROM messages WHERE seq = ?", (seq,)).fetchone()
+    return None if row is None else Row.columns(row)
+
+
+def page(tx, before_seq, limit):
+    """The newest `limit` messages below `before_seq`, oldest first, each in the form of `get`."""
+    rows = tx.execute("SELECT * FROM messages WHERE seq < ? ORDER BY seq DESC LIMIT ?",
+                      (before_seq, max(0, limit))).fetchall()
+    return [Row.columns(row) for row in reversed(rows)]
+
+
+def latest(tx, limit):
+    """The newest `limit` messages, oldest first, each in the form of `get`."""
+    rows = tx.execute("SELECT * FROM messages ORDER BY seq DESC LIMIT ?", (max(0, limit),)).fetchall()
+    return [Row.columns(row) for row in reversed(rows)]
+
+
+def prune(tx):
+    """Delete the oldest messages over the limit, after the `prune(tx, below_seq)` of `images`, `fanout`,
+    `triggers` and `wake`, in the order of `room.MODULES`. `below_seq` is the lowest `seq` that stays."""
+    # A message from a clock that ran ahead would never grow old.
+    tx.execute("UPDATE messages SET created_at = ? WHERE created_at > ?", (int(tx.now), int(tx.now)))
+    # The lowest of the newest KEEP_MESSAGES, and the lowest of the last KEEP_SECONDS.
+    newest = tx.execute("SELECT MIN(seq) FROM (SELECT seq FROM messages ORDER BY seq DESC LIMIT ?)",
+                        (KEEP_MESSAGES,)).fetchone()[0]
+    if newest is None:
+        return
+    recent = tx.execute("SELECT MIN(seq) FROM messages WHERE created_at >= ?",
+                        (tx.now - KEEP_SECONDS,)).fetchone()[0]
+    below_seq = newest if recent is None else min(newest, recent)
+    for name in MODULES:
+        if name in PRUNED_MODULES:
+            import_module(f"{__package__}.{name}").prune(tx, below_seq)
+    tx.execute("DELETE FROM messages WHERE seq < ?", (below_seq,))
+
+
+def summary(tx):
+    """The store's keys of the stream snapshot. `earlier` is the `before` of the page of older messages, or None
+    when the snapshot holds the oldest one."""
+    generation = tx.execute("SELECT value FROM room_meta WHERE key = 'room_generation'").fetchone()["value"]
+    messages = latest(tx, SNAPSHOT_MESSAGES)
+    older = messages and page(tx, messages[0]["seq"], 1)
+    return {"room_generation": generation, "messages": [Row.event(message) for message in messages],
+            "earlier": messages[0]["seq"] if older else None}

@@ -1,11 +1,14 @@
 import contextlib
 import http.client
 import io
+import ipaddress
 import json
 import os
 import socket
+import ssl
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -20,7 +23,9 @@ from parlor_room.gemini_terminal import GeminiHandler
 from parlor_room.terminal_gate import Handler
 
 from parlor_room.access import Access
-from parlor_room.server import Server, Settings, main
+from parlor_room.server import Handler as WebHandler
+from parlor_room.server import Server, main
+from parlor_room.sessions import Session, Settings
 from parlor_room.transcript import MAX_HISTORY_SCAN, Receipt, TranscriptAdapter, matches_receipt
 
 
@@ -690,6 +695,65 @@ class TranscriptTests(unittest.TestCase):
                     adapter.send("Stale", first)
 
 
+class SessionsModuleTests(unittest.TestCase):
+    """Session, Settings and their helpers live in sessions.py; server.py only uses them."""
+
+    def test_the_classes_and_helpers_are_defined_in_sessions(self):
+        from parlor_room import sessions
+        for name in ("Session", "Settings", "codex_session", "transcript_session"):
+            self.assertEqual(getattr(sessions, name).__module__, "parlor_room.sessions", name)
+        self.assertEqual(set(sessions.ADAPTERS), {"codex", "claude", "gemini"})
+        self.assertIs(sessions.ADAPTERS["codex"], sessions.codex_session)
+
+    def test_server_defines_none_of_them(self):
+        from parlor_room import server
+        for name in ("Session", "Settings", "codex_session", "transcript_session", "ADAPTERS", "PRIVATE_NETS"):
+            self.assertFalse(hasattr(server, name), name)
+
+    def test_a_session_reads_its_provider_from_the_sessions_table(self):
+        from parlor_room import sessions
+        adapter = Mock(supports_approvals=False, multiline=False)
+        with patch.dict(sessions.ADAPTERS, {"sample": lambda config: adapter}):
+            session = sessions.Session({"id": "one", "label": "One", "provider": "sample"})
+        self.assertEqual(session.description()["provider"], "sample")
+        with self.assertRaises(ValueError):
+            sessions.Session({"id": "two", "label": "Two", "provider": "missing"})
+
+    def test_the_last_working_word_is_kept_for_ten_seconds_and_read_without_the_provider(self):
+        from parlor_room import sessions
+        state = {"events": [], "pending": [], "status": "Ready", "send": True, "generation": None, "delivery": None}
+        adapter = Mock(supports_approvals=False, multiline=False)
+        with patch.dict(sessions.ADAPTERS, {"sample": lambda config: adapter}):
+            session = sessions.Session({"id": "one", "label": "One", "provider": "sample", "send": True})
+        clock = self.enterContext(patch("parlor_room.sessions.time.monotonic", return_value=1000.0))
+        # Nothing was read yet, and asking reads nothing.
+        self.assertIs(session.working_now(), False)
+        adapter.snapshot.assert_not_called()
+        for fields, working in (({"phase": "busy"}, True), ({"phase": "idle"}, False),
+                                ({"controls": {"active": True}}, True), ({}, False)):
+            with self.subTest(fields=fields):
+                adapter.snapshot.return_value = {**state, **fields}
+                clock.return_value += 60
+                self.assertIs(session.summary()["working"], working)
+                self.assertIs(session.working_now(), working)
+        adapter.snapshot.return_value = {**state, "phase": "busy"}
+        clock.return_value += 60
+        session.snapshot()
+        reads = adapter.snapshot.call_count
+        clock.return_value += 10
+        self.assertIs(session.working_now(), True)
+        clock.return_value += 0.5
+        self.assertIs(session.working_now(), False)
+        self.assertEqual(adapter.snapshot.call_count, reads)
+        # A provider that cannot be read is not busy.
+        session.snapshot()
+        self.assertIs(session.working_now(), True)
+        adapter.snapshot.side_effect = OSError("invented")
+        clock.return_value += 2
+        session.snapshot()
+        self.assertIs(session.working_now(), False)
+
+
 class TranscriptTimestampTests(unittest.TestCase):
     def test_provider_timestamps_are_normalized_without_inventing_missing_times(self):
         fixtures = {
@@ -725,13 +789,13 @@ class WebTests(unittest.TestCase):
                                                 "transcript": str(transcript)}]})
         self.server = Server(self.settings)
         self.addCleanup(self.server.server_close)
-        worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        worker = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         worker.start()
         self.addCleanup(self.server.shutdown)
 
     def request(self, method, path, data=None, cookie=None, origin="http://parlor-room.test", host="parlor-room.test",
-                content_type="application/json"):
-        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=2)
+                content_type="application/json", timeout=2):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=timeout)
         headers = {"Host": host}
         if origin is not None:
             headers["Origin"] = origin
@@ -767,6 +831,145 @@ class WebTests(unittest.TestCase):
         self.access.rotate()
         self.check(401, "GET", "/api/sessions", cookie=cookie)
         self.check(401, "GET", "/api/sessions", cookie=second)
+
+    def test_unauthenticated_actions_do_not_wait_for_locks(self):
+        session = self.settings.sessions["demo"]
+        for path, lock in (("/api/send", session.lock), ("/api/control", self.access.locked())):
+            with self.subTest(path=path):
+                held = threading.Event()
+                release = threading.Event()
+
+                def hold_lock():
+                    with lock:
+                        held.set()
+                        release.wait()
+
+                worker = threading.Thread(target=hold_lock)
+                worker.start()
+                try:
+                    self.assertTrue(held.wait(2))
+                    self.check(401, "POST", path, data={"session": "demo"}, timeout=1)
+                finally:
+                    release.set()
+                    worker.join()
+
+    def test_unauthenticated_actions_do_not_read_body(self):
+        with patch.object(WebHandler, "body") as body:
+            for path in ("/api/send", "/api/decision", "/api/control"):
+                self.check(401, "POST", path, data={"session": "demo"})
+            body.assert_not_called()
+
+    def test_send_rechecks_access_after_revocation(self):
+        cookie = self.check(200, "POST", "/api/enroll", data={"key": self.access.issue()}).split(";", 1)[0]
+        session = self.settings.sessions["demo"]
+        authorized = WebHandler.authorized
+
+        body = Mock(wraps=WebHandler.body)
+
+        def revoke_after_authorizing(handler):
+            allowed = authorized(handler)
+            if allowed and not body.called:
+                self.access.rotate()
+            return allowed
+
+        with (patch.object(WebHandler, "body", lambda handler: body(handler)),
+              patch.object(WebHandler, "authorized", revoke_after_authorizing),
+              patch.object(session, "send") as send):
+            self.check(401, "POST", "/api/send", cookie=cookie,
+                       data={"session": "demo", "text": "Fixture", "generation": "a" * 32})
+            send.assert_not_called()
+
+    def history_fixture(self):
+        """Enroll a device, count the scans of the demo session, and stop the clock."""
+        cookie = self.check(200, "POST", "/api/enroll", data={"key": self.access.issue()}).split(";", 1)[0]
+        scan = self.enterContext(patch.object(self.settings.sessions["demo"].adapter, "earlier_page",
+                                              return_value={"events": [], "earlier": None}))
+        clock = self.enterContext(patch("parlor_room.server.time.monotonic", return_value=time.monotonic()))
+        return cookie, scan, clock
+
+    def test_history_scans_are_limited_until_the_window_passes(self):
+        cookie, scan, clock = self.history_fixture()
+        path = "/api/history?session=demo"
+        for _ in range(4):
+            self.check(200, "GET", path, cookie=cookie)
+        connection, response = self.request("GET", path, cookie=cookie)
+        try:
+            self.assertEqual(response.status, 429)
+            self.assertEqual(response.getheader("Retry-After"), "2")
+            self.assertEqual(json.load(response), {"error": "Too many history requests", "retry_after": 2})
+        finally:
+            connection.close()
+        self.assertEqual(scan.call_count, 4)
+        clock.return_value += 1.9
+        connection, response = self.request("GET", path, cookie=cookie)
+        try:
+            self.assertEqual((response.status, response.getheader("Retry-After")), (429, "1"))
+            response.read()
+        finally:
+            connection.close()
+        self.assertEqual(scan.call_count, 4)
+        clock.return_value += 0.2
+        self.check(200, "GET", path, cookie=cookie)
+        self.assertEqual(scan.call_count, 5)
+
+    def test_history_limits_are_separate_for_each_session(self):
+        cookie, scan, _ = self.history_fixture()
+        other = Session({"id": "other", "provider": "claude", "label": "Other",
+                         "transcript": str(Path(self.temp.name) / "synthetic.jsonl")})
+        self.settings.static_sessions["other"] = other
+        for _ in range(4):
+            self.check(200, "GET", "/api/history?session=demo", cookie=cookie)
+        self.check(429, "GET", "/api/history?session=demo", cookie=cookie)
+        with patch.object(other.adapter, "earlier_page", return_value={"events": [], "earlier": None}) as second:
+            self.check(200, "GET", "/api/history?session=other", cookie=cookie)
+            second.assert_called_once()
+        self.assertEqual(scan.call_count, 4)
+
+    def test_unauthenticated_history_does_not_charge_the_limit(self):
+        cookie, scan, _ = self.history_fixture()
+        for _ in range(5):
+            self.check(401, "GET", "/api/history?session=demo")
+        scan.assert_not_called()
+        for _ in range(4):
+            self.check(200, "GET", "/api/history?session=demo", cookie=cookie)
+        self.assertEqual(scan.call_count, 4)
+
+    def test_a_full_history_window_is_refused_without_the_session_lock(self):
+        cookie, scan, _ = self.history_fixture()
+        for _ in range(4):
+            self.check(200, "GET", "/api/history?session=demo", cookie=cookie)
+        # The server answers on its own thread, so this lock would block it.
+        with self.settings.sessions["demo"].lock:
+            self.check(429, "GET", "/api/history?session=demo", cookie=cookie)
+        self.assertEqual(scan.call_count, 4)
+
+    def test_access_cache_tracks_writes_and_expiry(self):
+        token = self.access.redeem(self.access.issue())
+        access = self.settings.access
+        with patch.object(access, "read", wraps=access.read) as read:
+            self.assertTrue(access.allows(token))
+            self.assertTrue(access.allows(token))
+            self.assertEqual(read.call_count, 1)
+            with patch("parlor_room.access.time.time", return_value=float("inf")):
+                self.assertFalse(access.allows(token))
+            self.assertEqual(read.call_count, 1)
+            self.access.issue()
+            self.assertTrue(access.allows(token))
+            self.assertEqual(read.call_count, 2)
+            self.access.rotate()
+            self.assertFalse(access.allows(token))
+            self.assertEqual(read.call_count, 3)
+
+    def test_access_cache_refuses_symlink_after_valid_read(self):
+        token = self.access.redeem(self.access.issue())
+        access = self.settings.access
+        self.assertTrue(access.allows(token))
+        target = access.path.with_name("other.json")
+        access.path.rename(target)
+        access.path.symlink_to(target)
+        for _ in range(2):
+            with self.assertRaises(OSError):
+                access.allows(token)
 
     def test_sessions_carry_the_site_defaults(self):
         cookie = self.check(200, "POST", "/api/enroll", data={"key": self.access.rotate()}).split(";", 1)[0]
@@ -955,8 +1158,156 @@ class WebTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def connect(self):
+        client = socket.create_connection(("127.0.0.1", self.server.server_port), timeout=2)
+        self.addCleanup(client.close)
+        return client
+
+    def closed_while_trickling(self, client, piece, seconds=3):
+        """Send one piece every 0.2 s; return how long the server kept the connection, or None if it still does."""
+        client.settimeout(0.2)
+        started = time.monotonic()
+        while time.monotonic() - started < seconds:
+            try:
+                client.sendall(piece)
+                if not client.recv(4096):
+                    return time.monotonic() - started
+            except TimeoutError:
+                continue
+            except ConnectionError:
+                return time.monotonic() - started
+        return None
+
+    def wait_for_free_slots(self):
+        deadline = time.monotonic() + 2
+        while self.server.client_slots.counts and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(self.server.client_slots.counts, {})
+
+    def test_deadline_closes_slow_headers(self):
+        with patch("parlor_room.server.REQUEST_READ_SECONDS", 1):
+            client = self.connect()
+            client.sendall(b"GET /api/sessions HTTP/1.1\r\n")
+            elapsed = self.closed_while_trickling(client, b"X")
+        self.assertIsNotNone(elapsed)
+        self.assertGreater(elapsed, 0.5)
+        self.assertLess(elapsed, 2)
+        self.wait_for_free_slots()
+
+    def test_deadline_covers_the_tls_handshake(self):
+        self.settings.certificate = "unused: the handshake never gets that far"
+        self.server.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        with patch("parlor_room.server.REQUEST_READ_SECONDS", 1):
+            client = self.connect()
+            # The header of a 512-byte handshake record that never completes.
+            client.sendall(b"\x16\x03\x01\x02\x00")
+            elapsed = self.closed_while_trickling(client, b"\x01")
+        self.assertIsNotNone(elapsed)
+        self.assertGreater(elapsed, 0.5)
+        self.assertLess(elapsed, 2)
+        self.wait_for_free_slots()
+
+    def test_deadline_closes_a_stalled_body_without_acting_on_it(self):
+        key = self.access.issue()
+        # The part that arrives is valid JSON by itself, so only the length shows that it is cut.
+        part = json.dumps({"key": key}).encode()
+        with (patch("parlor_room.server.REQUEST_READ_SECONDS", 1),
+              patch.object(self.settings.access, "redeem") as redeem):
+            client = self.connect()
+            client.settimeout(3)
+            started = time.monotonic()
+            client.sendall(b"POST /api/enroll HTTP/1.1\r\nHost: parlor-room.test\r\n"
+                           b"Origin: http://parlor-room.test\r\nContent-Type: application/json\r\n"
+                           b"Content-Length: %d\r\n\r\n" % (len(part) + 50) + part)
+            self.assertEqual(client.recv(4096), b"")
+            self.assertLess(time.monotonic() - started, 2)
+            self.wait_for_free_slots()
+            redeem.assert_not_called()
+
+    def test_deadline_does_not_cut_an_open_stream(self):
+        cookie = self.check(200, "POST", "/api/enroll", data={"key": self.access.rotate()}).split(";", 1)[0]
+        with (patch("parlor_room.server.REQUEST_READ_SECONDS", 0.5),
+              patch("parlor_room.server.STREAM_SECONDS", 1.2),
+              patch("parlor_room.server.STREAM_POLL_SECONDS", 0.1)):
+            connection, response = self.request("GET", "/api/events?session=demo", cookie=cookie)
+            try:
+                body = response.read()
+            finally:
+                connection.close()
+        self.assertIn(b"event: heartbeat\ndata: {}\n\n", body)
+        self.assertTrue(body.endswith(b"event: rotate\ndata: {}\n\n"))
+
+    def test_one_address_cannot_take_every_connection(self):
+        self.settings.clients = (ipaddress.ip_network("127.0.0.0/8"),)
+        second = Server(self.settings, connections=self.server.connections, streams=self.server.streams,
+                        client_slots=self.server.client_slots)
+        self.addCleanup(second.server_close)
+        threading.Thread(target=second.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.addCleanup(second.shutdown)
+
+        def status(port, source):
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2, source_address=(source, 0))
+            try:
+                connection.request("GET", "/", headers={"Host": "parlor-room.test"})
+                response = connection.getresponse()
+                response.read()
+                return response.status
+            finally:
+                connection.close()
+
+        ports = (self.server.server_port, second.server_port)
+        cookie = self.check(200, "POST", "/api/enroll", data={"key": self.access.rotate()}).split(";", 1)[0]
+        # The slot of the enrollment comes back a moment after its answer.
+        self.wait_for_free_slots()
+        with (patch("parlor_room.server.PER_CLIENT_CONNECTIONS", 2),
+              patch("parlor_room.server.STREAM_POLL_SECONDS", 0.1)):
+            # Open streams hold the slots: idle connections would be closed for the new one (tests/test_idle_connections.py).
+            streams = [self.request("GET", "/api/events?session=demo", cookie=cookie) for _ in range(2)]
+            for connection, response in streams:
+                self.addCleanup(connection.close)
+                self.assertEqual(response.readline(), b"retry: 500\n")
+            for port in ports:
+                with self.subTest(listener=ports.index(port)):
+                    with self.assertRaises(ConnectionError):
+                        status(port, "127.0.0.1")
+                    self.assertEqual(status(port, "127.0.0.2"), 200)
+            for connection, response in streams:
+                # close() alone leaves the socket open while the response still holds its file.
+                response.close()
+                connection.close()
+            self.wait_for_free_slots()
+            self.assertEqual(status(ports[0], "127.0.0.1"), 200)
+
+    def test_a_full_room_gives_the_client_slot_back(self):
+        held = 0
+        while self.server.connections.acquire(blocking=False):
+            held += 1
+        try:
+            with self.assertRaises(ConnectionError):
+                self.request("GET", "/")
+            self.wait_for_free_slots()
+        finally:
+            self.server.connections.release(held)
+        self.check(200, "GET", "/")
+
     def test_public_binding_and_public_clients_are_rejected(self):
-        with self.assertRaises(ValueError):
-            Settings({"bind": "0.0.0.0"})
-        with self.assertRaises(ValueError):
-            Settings({"bind": "127.0.0.1", "port": 0, "clients": ["0.0.0.0/0"]})
+        whole = {"bind": "127.0.0.1", "port": 0, "clients": ["127.0.0.1/32"], "hosts": ["127.0.0.1:1"],
+                 "access_file": str(Path(self.temp.name) / "other-access.json"), "sessions": []}
+        Settings(whole)
+        for change, refusal in (
+            ({"bind": "0.0.0.0"}, "Bind to an explicit private"), ({"bind": "::"}, "Bind to an explicit private"),
+            ({"bind": "198.51.100.7"}, "Bind to an explicit private"),
+            ({"clients": ["0.0.0.0/0"]}, "Allow only explicit private"),
+            ({"clients": ["198.51.100.0/24"]}, "Allow only explicit private"), ({"clients": []}, "Allow only"),
+            ({"bind": "10.0.0.0"}, "Private HTTP requires"),
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, refusal):
+                Settings({**whole, **change})
+
+    def test_a_client_outside_the_ranges_gets_no_answer(self):
+        self.check(200, "GET", "/")
+        allowed = self.server.settings.clients
+        self.server.settings.clients = (ipaddress.ip_network("10.0.0.0/8"),)
+        self.addCleanup(setattr, self.server.settings, "clients", allowed)
+        with self.assertRaises(ConnectionError):
+            self.request("GET", "/")

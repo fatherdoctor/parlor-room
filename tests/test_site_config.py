@@ -1,11 +1,15 @@
 import copy
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
-from parlor_room.server import Settings
+from parlor_room import site_config
+from parlor_room.sessions import Settings
 from parlor_room.site_config import DEFAULT_SITE, SCHEMA_VERSION, load_site_config, upgrade
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def legacy_config():
@@ -116,9 +120,24 @@ class SiteTests(unittest.TestCase):
                 self.load({"links": links})
 
     def test_example_configuration_loads_with_no_links(self):
-        example = json.loads((Path(__file__).parent.parent / "example.config.json").read_text())
+        example = json.loads((ROOT / "example.config.json").read_text())
         self.assertEqual(example["site"]["links"], [])
         self.assertEqual(load_site_config(example)[1].links, ())
+
+    def test_example_configuration_holds_the_room_of_the_guide(self):
+        example = json.loads((ROOT / "example.config.json").read_text())
+        load_site_config(example)
+        self.assertEqual([(room["id"], [row["handle"] for row in room["members"]]) for room in example["rooms"]],
+                         [("desk", ["claude-a", "codex-c", "planner-b"])])
+        self.assertIn("wake_ledger", example)
+
+    def test_the_configuration_page_lists_every_key_of_a_room(self):
+        page = (ROOT / "docs" / "configuration.md").read_text()
+        room = page[page.index("\n## The room\n"):]
+        listed = set(re.findall(r"^\| `([a-z0-9_]+)` \|", room, re.MULTILINE))
+        wanted = (site_config.ROOM_KEYS | site_config.ROOM_OPTIONAL_KEYS | site_config.MEMBER_KEYS
+                  | site_config.RUNNER_KEYS | {"room", "rooms", "wake_ledger"})
+        self.assertEqual(wanted - listed, set())
 
 
 class SessionIdTests(unittest.TestCase):

@@ -29,6 +29,7 @@ FILE_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}\.json")
 LINK_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MAX_FILE = 16 * 1024
 MAX_SESSIONS = 16
+MAX_FILES = 64
 SCAN_SECONDS = 1
 
 
@@ -221,7 +222,8 @@ class Registry:
         for index, grant in enumerate(self.grants):
             found.extend(self.read_grant(index, grant, seen, {row[2]["id"] for row in found}))
         self.add_sessions(found)
-        for key in set(self.reported) - seen - {("folder", index) for index in range(len(self.grants))}:
+        folder_keys = {(kind, index) for kind in ("folder", "files") for index in range(len(self.grants))}
+        for key in set(self.reported) - seen - folder_keys:
             if self.reported.pop(key)[0] == "accepted":
                 audit("register_agent", "removed")
 
@@ -235,8 +237,13 @@ class Registry:
         except OSError:
             self.report(("folder", index), "refused")
             return []
+        # A file past the limit is never opened and counts as absent, so its session leaves the list.
+        if len(names) > MAX_FILES:
+            self.report(("files", index), "refused")
+        else:
+            self.reported.pop(("files", index), None)
         rows = []
-        for name in names:
+        for name in names[:MAX_FILES]:
             key = (index, name)
             seen.add(key)
             raw = read_file(grant, os.path.join(grant.dir, name))

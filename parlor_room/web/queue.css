@@ -1,5 +1,2 @@
-.conversation-footer {
-  display: grid;
-  gap: .4rem;
-  padding-bottom: max(.85rem, env(safe-area-inset-bottom));
-}
+/* The v0.1 address of this stylesheet. The page links the moved file. */
+@import "/composer/queue.css";
