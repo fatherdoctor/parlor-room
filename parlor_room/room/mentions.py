@@ -57,9 +57,9 @@ def parse(body, roster):
 
 
 def whole_room(body):
-    """The text asks for a whole-room turn: it holds `@everyone` or `@all` where `parse` would read a mention.
+    """The text asks every member: it holds `@everyone` or `@all` where `parse` would read a mention.
 
-    Only the text is read. That the words count from the operator alone is the pipeline's rule.
+    Only the text is read. That the words count from the operator alone is the rule of `fanout.stage`.
     """
     return any(handle.lower() in WHOLE_ROOM for block in Block.split(body) for handle in block.handles())
 

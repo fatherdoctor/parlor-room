@@ -24,6 +24,10 @@ from room_fakes import NOW, FakeRoom
 
 ORIGIN = "http://parlor-room.test"
 FIXTURE = json.loads((Path(__file__).resolve().parent / "fixtures" / "room_snapshot.json").read_text("utf-8"))
+# Every key of a snapshot, written out and not read from the fixture: a key too many or too few in the fixture
+# cannot loosen the check of what the server sends.
+KEYS = {"room_generation", "room", "messages", "earlier", "receipts", "allowance", "automation", "policy", "mute",
+        "members", "images"}
 IMAGE = "5f" * 16
 RECORD = {"image_id": IMAGE, "type": "image/png", "bytes": 48213, "width": 1280, "height": 720}
 UNKNOWN_ROOM = (404, {"error": "unknown_room", "retry_after": None})
@@ -137,7 +141,7 @@ class ApiCase(unittest.TestCase):
     def give_summaries(self):
         """Every fake answers with its part of the fixture."""
         for key, module in (("receipts", "fanout"), ("policy", "policy"), ("mute", "mutes"),
-                            ("members", "members"), ("images", "images"), ("turn", "turns")):
+                            ("members", "members"), ("images", "images")):
             getattr(self.gates, module).summary = lambda tx, key=key: FIXTURE[key]
         self.gates.wake.summary = lambda tx: {key: FIXTURE[key] for key in ("allowance", "automation")}
 
@@ -177,29 +181,26 @@ class RouteTests(ApiCase):
 
 
 class SnapshotTests(ApiCase):
-    def test_the_snapshot_has_exactly_the_keys_of_the_fixture(self):
+    def test_the_snapshot_has_exactly_its_eleven_keys(self):
         self.append()
-        self.assertEqual(set(self.snapshot()), set(FIXTURE))
+        self.assertEqual(set(self.snapshot()), KEYS)
         self.give_summaries()
-        self.assertEqual(set(self.snapshot()), set(FIXTURE))
+        self.assertEqual(set(self.snapshot()), KEYS)
 
     def test_the_none_of_a_stub_is_the_empty_value_of_its_type(self):
         snapshot = self.snapshot()
         for key in ("receipts", "allowance", "automation", "policy", "mute", "members", "images"):
             with self.subTest(key=key):
                 self.assertEqual(snapshot[key], type(FIXTURE[key])())
-        self.assertIsNone(snapshot["turn"])
+        self.assertNotIn("turn", snapshot)
         self.assertEqual((snapshot["messages"], snapshot["earlier"]), ([], None))
 
     def test_each_key_comes_from_the_summary_of_its_module(self):
         self.give_summaries()
-        turn = {"turn": "invented"}
-        self.gates.turns.summary = lambda tx: turn
         snapshot = self.snapshot()
         for key in ("receipts", "allowance", "automation", "policy", "mute", "members", "images"):
             with self.subTest(key=key):
                 self.assertEqual(snapshot[key], FIXTURE[key])
-        self.assertEqual(snapshot["turn"], turn)
         self.assertEqual(snapshot["members"][0]["profile"], {"name": "Reviewer", "look": "teal"})
 
     def test_the_room_key_comes_from_the_configuration(self):
@@ -236,7 +237,7 @@ class StreamTests(ApiCase):
         request = Request(self.settings, {"room": ["desk"]}, None, Device(self.access, self.token))
         stream = api.events(request)
         self.assertIsInstance(stream, Stream)
-        self.assertEqual(set(json.loads(next(stream.snapshots))), set(FIXTURE))
+        self.assertEqual(set(json.loads(next(stream.snapshots))), KEYS)
         store.configure(())
         self.assertIsNone(next(stream.snapshots, None))
 

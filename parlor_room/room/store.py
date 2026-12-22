@@ -37,7 +37,7 @@ BUSY_SECONDS = 5
 
 # Pruning keeps the newest messages and every message of the last days, whichever is more.
 KEEP_MESSAGES, KEEP_SECONDS = 2_000, 30 * 24 * 3600
-PRUNED_MODULES = ("images", "fanout", "triggers", "wake", "turns")
+PRUNED_MODULES = ("images", "fanout", "triggers", "wake")
 
 # The number of messages in one stream snapshot.
 SNAPSHOT_MESSAGES = 80
@@ -341,7 +341,7 @@ def latest(tx, limit):
 
 def prune(tx):
     """Delete the oldest messages over the limit, after the `prune(tx, below_seq)` of `images`, `fanout`,
-    `triggers`, `wake` and `turns`, in the order of `room.MODULES`. `below_seq` is the lowest `seq` that stays."""
+    `triggers` and `wake`, in the order of `room.MODULES`. `below_seq` is the lowest `seq` that stays."""
     # A message from a clock that ran ahead would never grow old.
     tx.execute("UPDATE messages SET created_at = ? WHERE created_at > ?", (int(tx.now), int(tx.now)))
     # The lowest of the newest KEEP_MESSAGES, and the lowest of the last KEEP_SECONDS.

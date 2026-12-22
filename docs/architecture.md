@@ -200,14 +200,13 @@ the request payload. On Windows, `windows_pipe.py` achieves the same kernel-enfo
 | `wake_owner.py` | the owner-side wake endpoint that runs as each member's own user | none | R2 |
 | `wake_stamp.py`, `wake_watch.py`, `wake_paste.py` (2026-12-21, second round) | parts of the owner's side, each its own file: the stamp file with the wake limits by cause (also used by the Codex bridge and the runner), the watch that sends the `idle` note, and the idle check with the 5-step paste | none (files of the owner) | R2 |
 | `endpoint.py` (2026-12-21, second round) | one request to an owner's endpoint (`wake` or `stop`): connect, peer check, 4 second wait | none | R3 |
-| `api_images.py`, `api_turn.py` (2026-12-21, second round) | the image routes, and the turn and stop routes, each its own entry of `routes.MODULES` | none | R1, R3 |
+| `api_images.py` (2026-12-21, second round) | the image routes, its own entry of `routes.MODULES` | none | R1 |
 | `cli.py` | the member command (`read`, `ack`, `post`, `image`, `decline`, `key`), the fixed feed headers and marks, the calls the runner uses | none | R2 |
 | `runner.py` (2026-12-21) | the owner-side endpoint of a per-turn runner member: one stateless CLI call for each wake, its journal, its time limit, `stop` | none (files of the owner) | R2 |
 | `runner_cli.py` (2026-12-21) | the prompt, the argument list and the result reader for each provider's CLI | none | R2 |
 | `runner_proc.py` (2026-12-21, second round) | the one process of a runner call: its launcher, the time limit, the end of the process tree | none | R2 |
 | `mentions.py` | the mention parser (a pure function) | none | R3 |
 | `wake.py` | the wake controller (the room's `waker`): the wake limit of each member by its kind, the room wake cap, one repeat after 30 minutes, then warn and stop, the fixed banner | `wake_state` | R3 |
-| `turns.py` (2026-12-21) | a whole-room turn: the order, one step at a time, skip, stop, the end | `turns`, `turn_steps` | R3 |
 | `wake_ledger.py` | the wake ledger, a file that other wake sources on the same host can share | none (a file) | R3 |
 | `policy.py` | the preset, the active window, the reply caps, the handoff number, the values and the pause of one member, the policy revision | `room_policy` | R5 |
 | `settings_api.py` | `GET` and `POST /api/room/settings`: sections, preview, apply with a revision check | none | R5 |
@@ -240,16 +239,13 @@ own database file, so no call below needs a room argument beside `tx` (2026-12-2
 | `members.principal(connection) -> Principal(member_id, role, site)` | who the caller is, from the socket, never from the payload | `403 member_auth_refused` |
 | `members.active(tx, member_id) -> bool` | the member is on the roster now and not offline (section 10, point 16) | none |
 | `mentions.parse(body, roster) -> [member_id]` | the members a message names; quotes, edits, code and a member's own mention name nobody | none |
-| `fanout.stage(tx, stored, sender) -> [Delivery]` | one row per other member; asks `mutes.hides`; for an operator mention asks `triggers.open`, but not in a whole-room message. A `Delivery` is `(member_id, state, offline, mentioned)` (2026-12-21) | none |
+| `fanout.stage(tx, stored, sender) -> [Delivery]` | one row per other member; asks `mutes.hides`; for an operator mention asks `triggers.open`; `@everyone` of the operator (`mentions.whole_room`) mentions every member. A `Delivery` is `(member_id, state, offline, mentioned)` (2026-12-21) | none |
 | `fanout.feed(tx, member_id, after_seq, limit)`, `fanout.ack(tx, member_id, through_seq)` | the member's read and acknowledgment | none |
 | `fanout.receipts(tx, since_seq) -> dict` | the receipt summary for the browser | none |
-| `triggers.open(tx, member_id, trigger_seq, source_sender_id, source="mention") -> trigger_id` | one open trigger per member per mention; `source` is `mention`, `turn` or `handoff` (2026-12-21) | none |
+| `triggers.open(tx, member_id, trigger_seq, source_sender_id, source="mention") -> trigger_id` | one open trigger per member per mention; `source` is `mention` or `handoff` (2026-12-21) | none |
 | `triggers.handoff(tx, consumed_trigger_id, stored, deliveries) -> [trigger_id]` (2026-12-21) | records the reply on the consumed trigger and opens the handoff triggers the reply may open, inside the cap of five for its root | none |
 | `policy.allows_handoff(tx, ctx) -> int` (2026-12-21) | the number of handoffs allowed for each operator message in this room: 0 to 5 | none |
-| `mentions.whole_room(body) -> bool` (2026-12-21) | the text asks for a whole-room turn (`@everyone` or `@all` outside code, quotes and escapes) | none |
-| `turns.open(tx, stored, deliveries) -> turn_id` (2026-12-21) | start a whole-room turn and its first step | `409 turn_running`, `409 outside_active_window` |
-| `turns.advance(tx, trigger_id)` (2026-12-21) | a step ended by a reply or a decline: open the next step | none |
-| `turns.tick(tx)`, `turns.skip(tx, turn_id)`, `turns.stop(tx, turn_id)` (2026-12-21) | the limits of a step; the operator's two actions | none |
+| `mentions.whole_room(body) -> bool` (2026-12-21) | the text asks every member (`@everyone` or `@all` outside code, quotes and escapes) | none |
 | `images.save(tx, uploader, client_msg_id, data) -> Image` (2026-12-21) | check, clean and store one upload | `415 image_type`, `422 invalid_image` (the server refuses the length and the declared type before, with `413 body_too_large` and `415 body_type`), `409 image_conflict`, `507 image_store_full` |
 | `images.attach(tx, image_id, stored, sender)` (2026-12-21) | bind one stored image to one message | `422 invalid_image` |
 | `images.describe(tx, seqs) -> dict`, `images.open_for_member(tx, member_id, seq)` (2026-12-21) | the image records of messages; the file for a member that has the message | `404 no_image`, `410 image_gone` |
@@ -275,8 +271,8 @@ HTTP answer or the socket answer. The audit result is the `error` word.
 1. `store.find_duplicate`: a repeat returns the stored message and stops.
 2. `rate.charge("human_post:<device owner>", 5 per 60 s)`: full gives `429` with `retry_after`.
 3. `store.append`; then `images.attach` when the request names an image (2026-12-21).
-4. `fanout.stage` (which asks `mutes.hides`, `mentions.parse` and `triggers.open`); then `turns.open` when
-   `mentions.whole_room` is true (2026-12-21). A refusal by either new call rolls the transaction back.
+4. `fanout.stage` (which asks `mutes.hides`, `mentions.whole_room` and `triggers.open`). A refusal by
+   `images.attach` or by this call rolls the transaction back (2026-12-21).
 5. Commit. Then `wake.consider(room_id, seq)` outside the transaction.
 
 **Member post** (socket verb `post`), one transaction:
@@ -289,26 +285,25 @@ HTTP answer or the socket answer. The audit result is the `error` word.
 7. `triggers.consume`, then `policy.gate_budget`. A refusal by the budget gate rolls the transaction back, so the
    trigger stays unused.
 8. `store.append`, then `fanout.stage`, which opens a mention trigger only when `sender.role` is `operator`.
-   Then (2026-12-21) `turns.advance`, which does something only when the consumed trigger was a step of a whole-room
-   turn. Then `triggers.handoff`, only when `policy.allows_handoff` is above 0; the default is 0. Section 4.7 of the
-   [room design](designs/card-171.md) holds the exact signatures.
+   Then (2026-12-21) `triggers.handoff`, only when `policy.allows_handoff` is above 0; the default is 0. Section 4.7
+   of the [room design](designs/card-171.md) holds the exact signatures.
 9. Commit. Then `wake.consider(room_id, seq)` outside the transaction (2026-12-21), because step 8 can have
    opened a trigger.
 
-**Member decline** (socket verb `decline`, 2026-12-21), one transaction: `members.active`, `triggers.cancel` with
-the reason, `turns.advance`. Commit, then `wake.consider(room_id, seq)`.
+**Member decline** (socket verb `decline`, 2026-12-21), one transaction: `members.active`, `triggers.decline` with
+the reason. Commit, then `wake.consider(room_id, seq)`.
 
 **Member acknowledgement** (socket verb `working`, second round), one transaction: `store.find_duplicate`,
-`members.active`, `policy.gate_pause`, `policy.gate_window`, `triggers.working`, `store.append`, `fanout.stage`,
-`turns.extend`. No budget gate, no handoff and no wake follow.
+`members.active`, `policy.gate_pause`, `policy.gate_window`, `triggers.working`, `store.append`, `fanout.stage`.
+No budget gate, no handoff and no wake follow.
 
 **Wake** (`wake.consider`), its own transaction per target: `policy.allows_wake`, `policy.reply_allowed`,
 `mutes.hides`, `wake_ledger.charge` with the cause of the attempt and the member's kind, and for an automatic
 wake only `rate.charge("room_wake:<room>", 6 plus the member count per 600 s)` (second round), then the record
 step: the trigger rows become `sending` and
 the transaction commits before the request is written. Then one request with no text to the member's endpoint
-(`wake_owner`, the Codex bridge or a runner), outside any transaction. Each pass of the controller first runs
-`turns.tick`. An uncertain send is recorded and never sent again (section 10, point 14).
+(`wake_owner`, the Codex bridge or a runner), outside any transaction. An uncertain send is recorded and never sent
+again (section 10, point 14).
 
 ### 4.4 Stub rule (fail closed while the room is half built)
 
@@ -320,8 +315,7 @@ A1 writes each file of section 4.1 with its real signatures and these stub bodie
 | `triggers.open`, `triggers.handoff` | no trigger (so no wake and no reply can follow) |
 | `policy.allows_handoff` | 0 |
 | `mentions.whole_room` | false |
-| `turns.open`, `images.save`, `images.attach` | refuse with `503 policy_unavailable` |
-| `turns.advance`, `turns.tick` | do nothing |
+| `images.save`, `images.attach` | refuse with `503 policy_unavailable` |
 | `runner.py`, `runner_cli.py`, `runner_proc.py` | the endpoint does not start; every call raises |
 | `wake_stamp.take`, `endpoint.ask`, `wake_paste.paste` | refuse (`unavailable`); nothing is sent or typed |
 | `triggers.working`, `policy.reply_allowed`, `wake.nudge` | refuse with `503 policy_unavailable`; deny; do nothing |
@@ -349,7 +343,6 @@ half-built room with fakes. So no half-built room can run on a real host.
 | `members` | `members` | the roster with labels and handles, and from 2026-12-21 each member's `kind`, `site`, `profile`, and `running` for a runner |
 | `room` (2026-12-21) | `members` | `id`, `label`, `kind`, `form` |
 | `images` (2026-12-21) | `images` | for each message with an image: its record, or that it was removed |
-| `turn` (2026-12-21) | `turns` | the running or the last whole-room turn with its steps |
 
 The browser store keeps the same keys under `rooms[id]` (section 5.3). A browser module reads the key of its server
 module.
@@ -389,7 +382,6 @@ Three facts shape the server side:
 | `room/triggers.py` | none | none | OpenClaw · `exec-approval.ts` (Resolve once): one use per ID, and a stale or expired use gets the recorded result. assistant-ui · `message-queue.ts` (Dispatch ownership): take the item before the send, and put it back only in the same generation | all of it: "one reply per trigger" is the room's rule, and the consume runs in the room transaction. |
 | `room/wake_owner.py` | Parlor Room · `terminal_owner.RegisteredGate` and `messages.validate_message` (imported). Not `terminal_gate.serve`: the endpoint has its own handler (section 10, point 13) | none | none: no source wakes an agent in its terminal | the endpoint that takes only the fixed line: its own handler, `send` refused, a dedicated `wake()` with `inspect_for_wake` and the 5-step paste, and the owner-side stamp file of the floor (section 10, points 12 and 13). It is more than a thin layer over the gate. |
 | `room/image_check.py`, `room/images.py` (2026-12-21) | Python's `struct`, `zlib.crc32` and `hashlib` (standard library); Parlor Room · `config_store.write_atomic` | filetype.py · `image.py` (MIT): the signature checks, with all eight bytes of a PNG | agent-huddle · `huddle.mjs` and agentchattr · `app.py` (both MIT): sizes, headers, random names; neither checks content | the container walk, the pixel limit from the header, the clean copy, the tables and the total limit: no source checks an image by its content without a decoder. |
-| `room/turns.py` (2026-12-21) | none | none | AI Agent Room · `chat.go` (Apache-2.0) and Roundtable · `workbench.js` (MIT): members in order, each with the earlier answers; go on after a failure | all of it in Python and in the tables: both sources keep the position in memory. |
 | `room/runner.py`, `room/runner_cli.py`, `room/runner_proc.py` (2026-12-21) | Parlor Room · `room/cli.py`, `room/wake_stamp.py`, `local_socket.py`; no gate module is imported (second round) | feishu-agent-bridge · `procs.py` (MIT): the watchdog and the end of a process tree, without `kill_orphans`; Crosstalk · `hub.py` (MIT): the argument builder and the event parsers, without its permission choices | agent-outbox · `store.py` (MIT): a record before the act, and `uncertain` that is never tried again; Roundtable · `workbench.js` (MIT), `fitHistory` | the wake contract's answers, the journal and the read-only profiles: they are the room's own rules. |
 | `room/cli.py` | Python's `argparse` (standard library) | Parlor Room · `first_setup.add_arguments`, as the form of a subcommand | none | the three verbs: they are the member socket's own protocol. |
 | `room/mentions.py` | none | Zulip · `mention.py` (Mention identity): the resolver that separates a name from an explicit ID. R3 parses the final text and leaves out code and escaped mentions (the trap on the project page) | nanobot · `composer-mention-text.ts` (Mention edits) | the exclusions (quotes, edits, a member's own mention): they are Parlor Room's rules. |
@@ -829,8 +821,10 @@ named; the sections above already carry each point where it stands, marked with 
 5. **Binary bodies in the http module.** `Route(body="bytes", ...)` and `Blob` (section 3.2). `server.py` and
    `routes.py` change once more after A1, in design task 37, which also adds `room.api` and
    `room.settings_api` to `routes.MODULES`.
-6. **Whole-room turns.** `@everyone` or `@all` in an operator message; `room/turns.py`; both handles reserved. One member at
-   a time in roster order, each woken only after the earlier answers are stored. (Design section 6.6.)
+6. **`@everyone`.** `@everyone` or `@all` in an operator message opens one trigger with the source `mention` for
+   every member that is active and not muted, in the transaction of the message; from an agent it is text. There
+   is no order, no wait for the other members and no stop for all of them: who replies, replies. The wake limits
+   of each member hold as for a message that names each of them, and both words stay reserved handles.
 7. **Handoffs.** An agent's reply may open a trigger for another member: off by default, at most five for each
    operator message, under the same wake limits. A member post and a member decline are now followed by
    `wake.consider`. (Design section 6.7.)
@@ -843,9 +837,8 @@ named; the sections above already carry each point where it stands, marked with 
     transcript format, which the code already has, and can be a runner member. The adapter of section 3.5 is
     for Windows. (Design sections 4.4 and 4.6.)
 
-The numbers of section 10.1, point 8, that this changes: the wake limits above. New numbers: 180 seconds for the
-reply of a turn step and 60 seconds for its wake; 600 seconds for a runner call; the image limits of the
-design's section 7.
+The numbers of section 10.1, point 8, that this changes: the wake limits above. New numbers: 600
+seconds for a runner call; the image limits of the design's section 7.
 
 ### 10.4 The second round of 2026-12-21
 
@@ -867,15 +860,16 @@ each point "(12-21b)". Where a point of section 10.3 and this section differ, th
 4. **Reply limits.** The gap and the hourly numbers count handoff replies. A reply to a trigger that the
    operator opened is limited only when the site sets a limit for it. `policy.reply_allowed` keeps the room
    from waking a member for a reply that would be refused. (Design section 7.)
-5. **`@everyone`** is the word for a whole-room turn and `@all` is the same word. `everyone`, `all`,
-   `operator`, `you`, `room` and `notice` are reserved handles. (Design section 6.6.)
+5. **`@everyone`** and `@all` are the same word (section 10.3, point 6). `everyone`, `all`, `operator`, `you`,
+   `room` and `notice` are reserved handles.
 6. **Stop and pause** cancel the open triggers in one transaction and then send `stop` to each runner member.
-   A pause of one member has the reason `member_paused` and does not stop a turn. (Design section 6.3.)
+   A pause of one member has the reason `member_paused` and leaves the other members' triggers open. (Design
+   section 6.3.)
 7. **The runner.** The journal state `answered` keeps a written answer; the work of one trigger starts once;
    `room/runner_proc.py` holds the process and its launcher; the state file is printed behind the line prefix;
    a read-only runner starts only with a CLI version that passed the canary proof. (Design section 4.6.)
 8. **Files added to split work:** `endpoint.py`, `wake_stamp.py`, `wake_watch.py`, `wake_paste.py`,
-   `runner_proc.py`, `api_images.py` and `api_turn.py` (section 4.1). The build plan of the design ends with a
+   `runner_proc.py` and `api_images.py` (section 4.1). The build plan of the design ends with a
    table of six steps; its longest chain after the first skeleton step is six tasks.
 9. **Section 10.1, point 1,** says "at most one room". It means one group room in v0.2
    (`MAX_GROUP_ROOMS`); the model holds a list (section 10.3, point 1).

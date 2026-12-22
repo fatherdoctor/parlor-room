@@ -13,11 +13,11 @@ outcome. `sending` is committed before the endpoint is asked, so a room that sto
 its next start, records `uncertain` and asks nobody. Idea only, no code taken: agent-outbox, `store.py` (MIT), a
 lease committed before the act and an unclear attempt that is never tried again.
 
-A pass looks at one room: it cancels the triggers that an active mute hides, runs `turns.tick` and
-`triggers.expire`, reads the open triggers and makes at most one attempt for each member. `consider` and `nudge`
-only signal the thread of the room, so no post waits for an endpoint. The thread also passes every 5 seconds.
-It starts with the first signal, or with `Controller.start(room_id)` from the start code, and its first pass is
-the start pass. The helpers are methods, because every function of a room module is part of its interface.
+A pass looks at one room: it cancels the triggers that an active mute hides, runs `triggers.expire`, reads the
+open triggers and makes at most one attempt for each member. `consider` and `nudge` only signal
+the thread of the room, so no post waits for an endpoint. The thread also passes every 5 seconds. It starts with
+the first signal, or with `Controller.start(room_id)` from the start code, and its first pass is the start pass.
+The helpers are methods, because every function of a room module is part of its interface.
 
 What this module reads outside its own table, each a table for which section 4.7 has no call: `delivery_marks`
 (the acknowledgement of a member), `deliveries` (whether a member read since a wake), `reply_triggers.asked_seq`
@@ -59,8 +59,8 @@ OFF_FIRST, OFF_FIRST_LOOK, OFF_LOOK = 60, 15, 300
 # A gate that says "no" and names no time, and a member whose wakes are stopped.
 DEFAULT_LOOK = 300
 
-# A trigger with one of these sources was opened by an operator message.
-OPERATOR_SOURCES = ("mention", "turn")
+# A trigger with this source was opened by an operator message.
+OPERATOR_SOURCE = "mention"
 
 SCHEMA = (
     # `triggers.py` and `fanout.py` use the first four columns. `at` is the time of the state. `attempt_id` is the
@@ -232,7 +232,7 @@ class Plan:
         """`operator` when an operator message opened one of the triggers and no wake was sent for it yet. A
         handoff, the repeat and every later wake of a trigger are automatic."""
         for trigger, row in cover:
-            if trigger["source"] in OPERATOR_SOURCES and (row is None or not row["woken"]):
+            if trigger["source"] == OPERATOR_SOURCE and (row is None or not row["woken"]):
                 return "operator"
         return "auto"
 
@@ -246,14 +246,12 @@ class Pass:
         self.roster = {member.member_id: member for member in gates.members.roster(tx)}
 
     def clear(self):
-        """Before any wake: a mute that became active cancels what it hides, a turn gets its limits, and a
-        trigger past its life ends."""
+        """Before any wake: a mute that became active cancels what it hides, and a trigger past its life ends."""
         gates, tx = self.gates, self.tx
         for trigger in gates.triggers.pending(tx):
             message = gates.store.get(tx, trigger["trigger_seq"])
             if message is not None and gates.mutes.hides(tx, trigger["member_id"], message) is True:
                 gates.triggers.cancel(tx, {"trigger": trigger["trigger_id"]}, "muted")
-        gates.turns.tick(tx)
         gates.triggers.expire(tx)
 
     def waiting(self):

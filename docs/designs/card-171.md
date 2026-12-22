@@ -1,5 +1,7 @@
 # Design: the v0.2 shared room
 
+**Changed 2026-12-21: section 6.6 (the whole-room turn), the route `POST /api/room/turn` of section 9.2, the snapshot key `turn` and every other mention of a turn step do not hold any more; `@everyone` asks every member at once ([docs/architecture.md](../architecture.md), section 10.3, point 6).**
+
 Issue #44. Design only. This page adds no code.
 
 The room is one shared chat. The operator (the person at the browser) and selected agent sessions post into it and

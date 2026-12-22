@@ -8,7 +8,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 SNAPSHOT_KEYS = {
     "room_generation", "room", "messages", "earlier", "receipts", "allowance", "automation",
-    "policy", "mute", "members", "images", "turn",
+    "policy", "mute", "members", "images",
 }
 READ_KEYS = {
     "room", "room_generation", "you", "acked_through", "unread", "policy", "items", "triggers", "more",

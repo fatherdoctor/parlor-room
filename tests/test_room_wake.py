@@ -1,7 +1,7 @@
 """The wake controller over the real store in a temporary folder, with a simulated clock and a fake endpoint.
 
 The store, the rate counter, the fanout, the triggers, the wake ledger, the pipeline and the controller are the
-real modules. The policy, the members, the mutes, the turns, the handoff call and the endpoint are stand-ins that
+real modules. The policy, the members, the mutes, the handoff call and the endpoint are stand-ins that
 a test sets, so these tests hold while those modules are stubs and after they are built. A test makes each pass
 itself (`tick`), except the tests of the thread. No test opens a socket. All members, rooms and messages are
 invented.
@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room.room import (endpoint, fanout, images, members, mentions, mutes, pipeline, policy, store,
-                              triggers, turns, wake, wake_ledger)
+                              triggers, wake, wake_ledger)
 from parlor_room.room.endpoint import Answer
 from parlor_room.room.pipeline import Decision, PostContext, Principal
 from parlor_room.site_config import RoomConfig, RoomMember
@@ -87,7 +87,7 @@ class WakeCase(unittest.TestCase):
             (members, "owner_uid", lambda tx, member_id: OWNER_UID),
             (mentions, "parse", lambda body, roster: [
                 member.member_id for member in roster if "@" + member.handle in body]),
-            (mentions, "whole_room", lambda body: False),
+            (mentions, "whole_room", lambda body: "@everyone" in body),
             (images, "describe", lambda tx, seqs: {}),
             (mutes, "healthy", lambda tx: True),
             (mutes, "hides", self.hides),
@@ -100,9 +100,6 @@ class WakeCase(unittest.TestCase):
             (policy, "summary", lambda tx: {"preset": "mentions", "paused": False, "working_life": 4 * 3600}),
             (policy, "allows_wake", self.allows_wake),
             (policy, "reply_allowed", self.reply_allowed),
-            (turns, "advance", nothing),
-            (turns, "extend", nothing),
-            (turns, "tick", lambda tx: self.order.append("tick")),
             (triggers, "handoff", self.handoff),
             (triggers, "expire", lambda tx: self.order.append("expire") or expire(tx)),
             (endpoint, "ask", self.endpoint),
@@ -357,14 +354,35 @@ class AttemptTests(WakeCase):
         self.assertEqual((self.causes()[-1], self.row(handed)["state"], self.cap()), ("auto", "sent", 1))
         self.assertEqual(self.reply_asked[-1], ("codex-c", "handoff"))
 
-    def test_a_pass_cancels_for_a_break_then_ticks_the_turn_then_expires_then_asks(self):
+    def test_a_pass_cancels_for_a_break_then_expires_then_asks(self):
         self.ask()
         self.order.clear()
         self.tick()
         order = self.order
-        self.assertLess(order.index("hides"), order.index("tick"))
-        self.assertLess(order.index("tick"), order.index("expire"))
+        self.assertLess(order.index("hides"), order.index("expire"))
         self.assertLess(order.index("expire"), order.index("ask"))
+
+    def test_everyone_asks_eight_members_in_one_pass_whatever_one_of_them_answers(self):
+        roster = tuple(RoomMember(f"agent-{number}", f"agent-{number}", f"{number:064x}",
+                                  f"/nonexistent/agent-{number}.sock") for number in range(8))
+        database = self.ledger.parent.parent / "rooms" / "hall.sqlite3"
+        store.configure((*(entry.room for entry in store.Database.configured.values()),
+                         RoomConfig("hall", "Hall", str(database), "/nonexistent/hall.sock", roster)))
+        self.active |= {member.member_id for member in roster}
+        answers = iter([BUSY] + [ACCEPTED] * 7)
+        self.answer = lambda: next(answers)
+        seq = self.say("@everyone please answer", "hall")
+        self.assertEqual((self.signals, self.asked), ([("hall", None)], []))
+        self.tick(room="hall")
+        # Nobody has read or replied, and the first member is busy: each of the others is asked all the same.
+        self.assertEqual([asked["socket"] for asked in self.asked], [member.wake_socket for member in roster])
+        self.assertEqual((self.times(), set(self.causes())), ([0] * 8, {"operator"}))
+        self.assertEqual([self.row(self.trigger_at(member.member_id, seq, "hall"), "hall")["state"]
+                          for member in roster], ["deferred"] + ["sent"] * 7)
+        # The floor of each member was charged once, and the room cap not at all.
+        self.assertEqual([line["member"] for line in self.ledger_lines()],
+                         [member.member_id for member in roster[1:]])
+        self.assertEqual(self.cap("hall"), 0)
 
     def test_an_active_planned_break_cancels_open_triggers_before_waking(self):
         trigger_id = self.ask()
@@ -572,10 +590,9 @@ class AnswerTests(WakeCase):
         self.assertEqual([(line["member"], line["source"]) for line in self.ledger_lines()],
                          [("claude-a", "room:desk"), ("codex-c", "mailbox")])
 
-    def test_after_off_in_a_turn_step_the_looks_come_every_15_seconds(self):
-        seq = self.say("Everyone, please answer.")
-        with store.transaction("desk") as tx:
-            trigger_id = triggers.open(tx, "claude-a", seq, "operator", "turn")
+    def test_after_off_for_an_ask_of_everyone_the_looks_come_every_15_seconds(self):
+        self.active = {"claude-a"}
+        trigger_id = self.ask("@everyone please answer")
         self.answer = OFF
         for _ in range(101):
             self.tick()

@@ -32,10 +32,10 @@ CHAT_LIFE = 60 * 60
 # With an acknowledgement: 4 hours from the acknowledgement, 1 to 12 by the room's setting.
 WORKING_LIFE, WORKING_LIFE_MIN, WORKING_LIFE_MAX = 4 * 3600, 1 * 3600, 12 * 3600
 
-SOURCES = ("mention", "turn", "handoff")
+SOURCES = ("mention", "handoff")
 # What a member may say in a `decline`, and why the room cancels.
 DECLINE_REASONS = ("declined", "failed", "timeout", "stopped")
-CANCEL_REASONS = ("paused", "member_paused", "muted", "removed", "stopped", "turn_skipped")
+CANCEL_REASONS = ("paused", "member_paused", "muted", "removed", "stopped")
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS reply_triggers (
@@ -213,7 +213,7 @@ class Rows:
     def origin(tx, member_id, trigger_seq, source_sender_id, source):
         """`(root_seq, round)` of a trigger that this message may open for this member, or None.
 
-        A mention and a turn step start at a stored operator message. A handoff starts at a stored reply of an
+        A mention starts at a stored operator message. A handoff starts at a stored reply of an
         agent, takes its root from the trigger that the reply used, and stays inside the room's number for that
         root. The other rules of a handoff (design, section 6.7) are those of `handoff`.
         """
@@ -285,11 +285,11 @@ def healthy(tx):
 
 
 def open(tx, member_id, trigger_seq, source_sender_id, source="mention"):
-    """One open trigger per member per mention; return its ID, or None when nothing opens. `source` is "mention",
-    "turn" or "handoff".
+    """One open trigger per member per mention; return its ID, or None when nothing opens. `source` is "mention"
+    or "handoff".
 
-    The message `trigger_seq` must be stored and written by `source_sender_id`: by the operator for a mention or
-    a turn step, by an agent for a handoff. The member must be active, and neither it nor the room paused. In the
+    The message `trigger_seq` must be stored and written by `source_sender_id`: by the operator for a mention, by
+    an agent for a handoff. The member must be active, and neither it nor the room paused. In the
     preset "Scheduled" a mention or a handoff of a member that has an open trigger attaches to that trigger.
     """
     if source not in SOURCES:
@@ -305,7 +305,7 @@ def open(tx, member_id, trigger_seq, source_sender_id, source="mention"):
     if same is not None:
         # The same mention again opens nothing new, and a trigger that ended stays ended.
         return same["trigger_id"] if same["state"] == "open" else None
-    if source != "turn" and Room.attaches(tx):
+    if Room.attaches(tx):
         held = tx.execute("SELECT trigger_id, expires_at FROM reply_triggers WHERE member_id = ? AND state = 'open'"
                           " ORDER BY rowid LIMIT 1", (member_id,)).fetchone()
         if held is not None:

@@ -64,7 +64,7 @@ per-turn agents. One room for two teams at two sites comes with v0.5.
 | Two kinds of member | M | A member is a live session, or a per-turn agent: a small runner beside it starts one CLI call for each turn and keeps no session. Claude, Codex and Antigravity can join either way where their CLI allows it. |
 | Local and shared rooms | S | Each room shows its kind; v0.2 opens local rooms. In a local room, the operator's message has the standing of text typed in the terminal. In a room with an outside member it does not. An agent's message is never an approval. |
 | Quick answers to you | S | `@name` nudges that agent within seconds. A busy agent shows as "Waiting: busy" and starts when it is idle. It can say "on it" first and answer later. |
-| Whole-room turn | M | Ask once with `@everyone` (or `@all`). The members answer in a set order, and each one sees the answers before it. Only the operator can use `@everyone`. |
+| Ask everyone | M | Ask once with `@everyone` (or `@all`). Every member is asked at once, and who has something to say replies. Only the operator can use `@everyone`. |
 | Capped handoffs | S | Off until you turn it on. An agent can then hand a question to another member, at most five rounds for each operator message. The wake limits, pauses and mutes still apply. |
 | One image per message | M | Add a screenshot. Every member whose CLI can open images gets it; the others get the text and a line that says so. The room checks its type and size and removes its hidden data. |
 | Safe restart | S | Restart the room during a turn. The turn goes on, and an unclear outcome is marked. Each request has one stable key, so that another system can refuse to do it twice. |

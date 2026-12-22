@@ -438,14 +438,14 @@ class PruneTests(StoreCase):
 
         self.oldest = (self.seqs() or [None])[0]
         with ExitStack() as stack:
-            for name in ("images", "fanout", "triggers", "wake", "turns"):
+            for name in ("images", "fanout", "triggers", "wake"):
                 stack.enter_context(patch.object(import_module(f"parlor_room.room.{name}"), "prune", record(name)))
             with store.transaction("desk") as tx:
                 self.assertIsNone(store.prune(tx))
         return calls
 
     def assert_order(self, calls, below_seq):
-        self.assertEqual(calls, [(name, below_seq) for name in ("images", "fanout", "triggers", "wake", "turns")])
+        self.assertEqual(calls, [(name, below_seq) for name in ("images", "fanout", "triggers", "wake")])
 
     def test_the_newest_2000_stay_however_old(self):
         self.fill(1, 2005)

@@ -11,7 +11,7 @@ plain attributes that a test sets (`room.policy.paused = True`, `room.policy.han
 inside a transaction is undone when the transaction rolls back, as the real tables do. A fake that takes `tx`
 fails the test when it is not the open transaction; a fake that must run outside a transaction (`wake.consider`,
 `wake.ask`) fails the test when one is open. `fake.refuse["call"] = error` makes one call raise
-(`room.turns.refuse["open"] = Refusal(409, "turn_running")`).
+(`room.images.refuse["attach"] = Refusal(422, "invalid_image")`).
 
 Where a stub of the package refuses, the fake does the plain thing and refuses only when a test asks. Where a
 stub gives a neutral value, the fake gives the same value until a test sets its attribute.
@@ -243,7 +243,7 @@ class FakeMentions(Fake):
     def __init__(self, room):
         super().__init__(room)
         self.named = []
-        self.whole = False  # the next message asks for a whole-room turn
+        self.whole = False  # the next message holds `@everyone`
 
     def parse(self, body, roster):
         self.called("parse", body, roster, anywhere=True)
@@ -268,12 +268,15 @@ class FakeFanout(Fake):
         self.called("stage", stored, sender, tx=tx)
         self.staged.append((stored.seq, sender.member_id))
         self.change(tx, self.staged.pop)
-        # As the real module: only an operator's message opens a trigger.
+        others = [member_id for member_id in sorted(self.room.members.active_ids) if member_id != sender.member_id]
+        named = self.mentioned
+        # As the real module: only an operator's message opens a trigger, and only there `@everyone` names each.
         if sender.role == "operator":
-            for member_id in self.mentioned:
+            if self.room.mentions.whole:
+                named = others
+            for member_id in named:
                 self.room.triggers.open(tx, member_id, stored.seq, sender.member_id)
-        return [Delivery(member_id, "staged", mentioned=member_id in self.mentioned)
-                for member_id in sorted(self.room.members.active_ids) if member_id != sender.member_id]
+        return [Delivery(member_id, "staged", mentioned=member_id in named) for member_id in others]
 
     def feed(self, tx, member_id, after_seq, limit):
         self.called("feed", member_id, after_seq, limit, tx=tx)
@@ -301,7 +304,7 @@ class FakeTriggers(Fake):
         self.states = {}  # trigger ID -> "open", "consumed" or "cancelled"
         self.owners = {}  # trigger ID -> member ID
         self.seqs = {}  # trigger ID -> the seq of the message that opened it
-        self.sources = {}  # trigger ID -> "mention", "turn" or "handoff"
+        self.sources = {}  # trigger ID -> "mention" or "handoff"
         self.reasons = {}  # trigger ID -> the reason of its cancel or decline
         self.acknowledged = []  # trigger IDs that `working` marked
         self.handed = []  # the trigger IDs that the next `handoff` gives
@@ -581,49 +584,9 @@ class FakeImages(Fake):
         self.pruned.append(below_seq)
 
 
-class FakeTurns(Fake):
-    name = "turns"
-
-    def __init__(self, room):
-        super().__init__(room)
-        self.healthy_value = True
-        self.opened = []  # the seq of each message that opened a turn
-        self.stopped = []  # the (trigger ID, member ID) pairs that `stop` gives
-        self.pruned = []
-
-    def healthy(self, tx):
-        self.called("healthy", tx=tx)
-        return self.healthy_value
-
-    def open(self, tx, stored, deliveries):
-        self.called("open", stored, deliveries, tx=tx)
-        self.opened.append(stored.seq)
-        self.change(tx, self.opened.pop)
-
-    def advance(self, tx, trigger_id):
-        self.called("advance", trigger_id, tx=tx)
-
-    def extend(self, tx, trigger_id):
-        self.called("extend", trigger_id, tx=tx)
-
-    def tick(self, tx):
-        self.called("tick", tx=tx)
-
-    def skip(self, tx, turn_id):
-        self.called("skip", turn_id, tx=tx)
-
-    def stop(self, tx, turn_id):
-        self.called("stop", turn_id, tx=tx)
-        return list(self.stopped)
-
-    def prune(self, tx, below_seq):
-        self.called("prune", below_seq, tx=tx)
-        self.pruned.append(below_seq)
-
-
 # In the order of `pipeline.GATE_MODULES`.
 FAKES = (FakeStore, FakeRate, FakeMembers, FakeMentions, FakeFanout, FakeTriggers, FakePolicy, FakeMutes,
-         FakeWake, FakeWakeLedger, FakeImages, FakeTurns)
+         FakeWake, FakeWakeLedger, FakeImages)
 
 
 class FakeRoom:

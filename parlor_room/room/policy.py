@@ -15,8 +15,8 @@ wins over the room's, inside the same ceiling. The row `revision` of the room co
 rows whose key starts with `last_reply:` are not settings: each holds the time of a member's newest reply of one
 kind, which the gap is measured from.
 
-**The two kinds of reply.** A reply to a trigger that an operator message opened (`mention`, `turn`) is a reply
-to the operator. Every other reply is a handoff reply, also when its trigger cannot be read, which is the
+**The two kinds of reply.** A reply to a trigger that an operator message opened (`mention`) is a reply to
+the operator. Every other reply is a handoff reply, also when its trigger cannot be read, which is the
 stricter reading. The gap and the two hourly numbers count handoff replies. A reply to the operator is limited
 only when the site sets a gap or a number for it.
 
@@ -379,13 +379,13 @@ class Rules:
 class Budget:
     """The gap and the hourly numbers of one member's replies of one kind."""
 
-    OPERATOR_SOURCES = ("mention", "turn")
+    OPERATOR_SOURCE = "mention"
 
     @classmethod
     def kind(cls, source):
         """`operator` for a trigger that an operator message opened. Everything else, an unknown source
         included, is `handoff`, which is the kind that the limits count."""
-        return "operator" if source in cls.OPERATOR_SOURCES else "handoff"
+        return "operator" if source == cls.OPERATOR_SOURCE else "handoff"
 
     @staticmethod
     def buckets(rules, member_id, kind):

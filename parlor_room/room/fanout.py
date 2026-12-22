@@ -207,12 +207,14 @@ def stage(tx, stored, sender):
     """Write one row for every other agent member of the roster; return them as a list of `Delivery`.
 
     An offline member gets its row too. A mention by the operator opens a trigger for a member that is active and
-    not muted, but not in a whole-room message: there the turn asks everyone. Whether the room or the member is
-    paused is for `triggers.open` to check; this module has no call that tells it.
+    not muted. `@everyone` of the operator mentions every member, as a message that names each of them; from an
+    agent it is text. Whether the room or the member is paused is for `triggers.open` to check; this module has no
+    call that tells it.
     """
     message = store.get(tx, stored.seq)
     asks = sender.role == "operator" and message["kind"] == "message"
-    opens = asks and mentions.whole_room(message["body"]) is not True
+    # In a direct room every message of the operator is for the one member.
+    everyone = asks and (tx.room.form == "direct" or mentions.whole_room(message["body"]) is True)
     deliveries = []
     for member in members.roster(tx):
         member_id = member.member_id
@@ -221,11 +223,11 @@ def stage(tx, stored, sender):
         # An unclear answer hides the message and keeps the member asleep, as in the pipeline.
         state = "staged" if mutes.hides(tx, member_id, message) is False else "suppressed"
         offline = members.active(tx, member_id) is not True
-        mentioned = member_id in message["mentions"] or (asks and tx.room.form == "direct")
+        mentioned = everyone or member_id in message["mentions"]
         tx.execute("INSERT INTO deliveries (seq, member_id, state, offline, mentioned) VALUES (?, ?, ?, ?, ?)",
                    (stored.seq, member_id, state, int(offline), int(mentioned)))
         deliveries.append(Delivery(member_id, state, offline, mentioned))
-        if opens and mentioned and state == "staged" and not offline:
+        if asks and mentioned and state == "staged" and not offline:
             triggers.open(tx, member_id, stored.seq, sender.member_id)
     return deliveries
 

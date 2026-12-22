@@ -23,7 +23,7 @@ BUILT = True
 CLOCK = time.time
 
 GATE_MODULES = ("store", "rate", "members", "mentions", "fanout", "triggers", "policy", "mutes", "wake",
-                "wake_ledger", "images", "turns")
+                "wake_ledger", "images")
 
 # Operator posts: 5 per 60 seconds per device owner. Automatic wakes: 6 plus the number of agent members, per 600
 # seconds per room; a wake that the operator causes has no room cap. The wake numbers are not settings (design,
@@ -160,8 +160,8 @@ def signal_wake(gates, room_id, seq):
 
 def operator_post(gates, ctx):
     """`POST /api/room/send`: store one operator message; return its `Stored`. One transaction: a refusal of the
-    image or of the whole-room turn takes the message and its charge back too."""
-    # fanout.stage and turns.open open triggers for this caller, so nobody but an operator may enter here.
+    image takes the message and its charge back too."""
+    # fanout.stage opens triggers for this caller, so nobody but an operator may enter here.
     if ctx.sender.role != "operator":
         raise Refusal(403, "member_auth_refused")
     with gates.store.transaction(ctx.room_id) as tx:
@@ -179,10 +179,8 @@ def operator_post(gates, ctx):
                                                 standing=tx.room.kind))
         if ctx.image is not None:
             gates.images.attach(tx, ctx.image, stored, ctx.sender)
-        # 4.
-        deliveries = gates.fanout.stage(tx, stored, ctx.sender)
-        if gates.mentions.whole_room(ctx.body) is True:
-            gates.turns.open(tx, stored, deliveries)
+        # 4. This opens the trigger of each member that the message names, and of every member for `@everyone`.
+        gates.fanout.stage(tx, stored, ctx.sender)
     # 5.
     signal_wake(gates, ctx.room_id, stored.seq)
     return stored
@@ -192,9 +190,8 @@ def member_post(gates, ctx):
     """Socket verb `post`: store one agent reply to one trigger; return its `Stored`. One transaction.
 
     Any refusal rolls the whole transaction back, so a reply the budget gate refuses leaves its trigger unused.
-    This pipeline never calls `turns.open` or `mentions.whole_room`: `@everyone` from an agent is text. A reply
-    can open a trigger in two ways only: the next step of a turn that the operator started, or a handoff that the
-    room's setting allows.
+    `@everyone` from an agent is text. A reply can open a trigger in one way only: a handoff that the room's setting
+    allows.
     """
     if ctx.sender.role != "agent":
         raise Refusal(403, "member_auth_refused")
@@ -231,7 +228,6 @@ def member_post(gates, ctx):
                                                 outcome_key=ctx.outcome_key, ref_kind=ctx.ref_kind,
                                                 ref_id=ctx.ref_id))
         deliveries = gates.fanout.stage(tx, stored, ctx.sender)
-        gates.turns.advance(tx, ctx.trigger_id)
         # An answer that is not a number above 0 hands nothing off.
         rounds = gates.policy.allows_handoff(tx, ctx)
         if type(rounds) is int and rounds > 0:
@@ -264,13 +260,12 @@ def member_working(gates, ctx):
                                                 kind="working", for_seq=for_seq, ref_kind=ctx.ref_kind,
                                                 ref_id=ctx.ref_id))
         gates.fanout.stage(tx, stored, ctx.sender)
-        gates.turns.extend(tx, ctx.trigger_id)
     return stored
 
 
 def member_decline(gates, ctx):
     """Socket verb `decline`: end one trigger without a reply; return the state word of `triggers.decline`. One
-    transaction. It stores no message, so no budget gate runs; a whole-room turn moves on at once."""
+    transaction. It stores no message, so no budget gate runs."""
     if ctx.sender.role != "agent":
         raise Refusal(403, "member_auth_refused")
     member_id = ctx.sender.member_id
@@ -278,8 +273,7 @@ def member_decline(gates, ctx):
         if gates.members.active(tx, member_id) is not True:
             raise Refusal(403, "member_not_active")
         state = gates.triggers.decline(tx, ctx.trigger_id, member_id, ctx.reason, ctx.outcome, ctx.outcome_key)
-        gates.turns.advance(tx, ctx.trigger_id)
-    # The next step of the turn can have opened a trigger. No message was stored, so there is no `seq`.
+    # The wake work of this trigger is over. No message was stored, so there is no `seq`.
     signal_wake(gates, ctx.room_id, None)
     return state
 
