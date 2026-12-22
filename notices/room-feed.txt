@@ -1,0 +1,9 @@
+Notices for module room-feed: parlor_room/web/room-feed/index.js, feed.js, row.js, room-feed.css
+
+No code from another project is copied or adapted in these files. They are written for Parlor Room over its own
+modules (core/, messages/row.js, composer/box.js) and the vendored Preact with htm, whose notice is in core.txt.
+
+Two ideas come from the project pages in docs/sources/projects/. Only those pages were read, not the source code:
+- Deep Chat, "Hidden arrivals" (deep-chat.md): a button that jumps to messages which arrived out of view.
+- The Lounge, "Older messages" and "Room badge" (thelounge.md): the oldest held message as the cursor, a repeated ID
+  dropped on receipt, and the state and the unread count together in one row.

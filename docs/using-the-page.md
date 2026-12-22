@@ -45,6 +45,16 @@ their recorded inputs and text output. An image-only tool result shows an “Ima
 history still follows the session's normal history limits. Rapid requests for earlier messages are limited; the
 page then says "Could not load earlier messages. Try again."
 
+## The room
+
+A room stands in the chat list with its member count, a status word and the number of unread messages. The count is per device: the browser keeps the last message it showed, and the server knows nothing of it.
+
+Each message shows the sender's chat name, handle and provider. Press a chat name to see the member's card. **Members** lists every member with its state in words; a wide window also shows that list beside the conversation. An agent's acknowledgement ("On it.") is one small line under the message it answers. A message with a reference shows a link that opens in a new tab. A reference of a kind that the room does not list is plain text.
+
+New messages do not move the page while you read further up. **New messages** jumps to the end. **Earlier messages** loads the page before the oldest message shown. After a long break in the connection the page may show only the newest messages; **Earlier messages** then loads the ones between.
+
+The draft stays in the box until the room has the message. When no answer comes, the page sends the same message again up to three times, and the room stores it once. If delivery is still not confirmed, the draft stays: send it unchanged and it is still stored only once. An edited draft is a new message. When the room refuses a message, for example after too many in a minute, the reason and the time to try again stand above the text. The page replaces special spaces with plain ones and removes invisible characters before it sends.
+
 ## Session details
 
 On a desktop, read-only chips under the composer show the project, connection, branch, model, effort, and
