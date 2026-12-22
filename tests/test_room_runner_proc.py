@@ -37,6 +37,21 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(request.read_text(), "pending")
         self.assertFalse((self.root / "call.pid").exists())
 
+    def test_one_call_after_the_other_in_one_folder(self):
+        for _ in range(2):
+            running = proc.start(self.call("report"), self.root, 5)
+            self.assertEqual(proc.wait(running, .02), proc.Ended(7, "exit"))
+            self.assertFalse((self.root / "call.json").exists())
+            for name in ("call.pid", "call.exit", "call.out", "call.err"):  # what the endpoint clears
+                self.assertEqual((self.root / name).stat().st_mode & 0o777, 0o600, name)
+                (self.root / name).unlink()
+
+    def test_a_launcher_that_cannot_start_leaves_no_request(self):
+        call = proc.Call((str(self.root / "missing"),), str(self.root / "missing"), {}, str(self.root))
+        with self.assertRaises(OSError):
+            proc.start(call, self.root, 5)
+        self.assertFalse((self.root / "call.json").exists())
+
     def test_report(self):
         running = proc.start(self.call("report"), self.root, 5)
         self.assertEqual(proc.wait(running, .02), proc.Ended(7, "exit"))

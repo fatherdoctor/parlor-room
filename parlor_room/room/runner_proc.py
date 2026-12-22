@@ -53,6 +53,10 @@ def _write(path, record, *, exclusive=False):
         os.close(fd)
 
 
+def _private(path, flags):
+    return os.open(path, flags, 0o600)
+
+
 def _stat(pid):
     try:
         fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()
@@ -103,6 +107,7 @@ def start(call, folder, time_limit):
         line = launcher.stdout.readline()
     if not line:
         launcher.wait()
+        path.unlink(missing_ok=True)  # a launcher that never began leaves the request of this call
         raise OSError("launcher could not start program")
     running = Running(launcher.pid, int(line))
     _calls[running] = launcher, folder
@@ -196,10 +201,12 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, request_stop)
     record = dict(pid=os.getpid(), ticks=_stat(os.getpid())[1])
     _write(folder / "call.pid", record)
+    Path(path).unlink()  # read, and call.pid refuses a second start from here on
     if stopped or os.getppid() != data["parent"]:
         return
     deadline = time.monotonic() + data["time_limit"]
-    with (folder / "call.out").open("xb") as out, (folder / "call.err").open("xb") as err, \
+    # The endpoint reads only files that nobody else can open.
+    with open(folder / "call.out", "xb", opener=_private) as out, open(folder / "call.err", "xb", opener=_private) as err, \
             open(call.stdin_path or os.devnull, "rb") as prompt:
         child = subprocess.Popen(call.argv, stdin=prompt, stdout=out, stderr=err,
                                  cwd=call.cwd, env=call.env)
