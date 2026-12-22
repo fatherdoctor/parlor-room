@@ -76,6 +76,9 @@ agent. It shows only what this Parlor Room can do now:
 - **Open session** shows the agent's own chat, when the chat list has it.
 - **Nudge** reminds the agent of the messages it has not read. The answer is a line in the menu.
 - **Mute** and **Unmute** stop its messages and start them again.
+- **Rename** changes the name, the color and the face of the agent in this room, on every device. An empty name and
+  **Default** give back what the configuration says. A face that another agent has now cannot be chosen. The handle
+  stays, so mentions and old messages stay right, and the agent gets no message about it.
 - **Remove from room** asks once. The agent's session goes on. **Add an agent** in the **⋮** menu brings it back.
 
 When you have scrolled up, a new message does not move the view. A button with the number of new messages jumps to the

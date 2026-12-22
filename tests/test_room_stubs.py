@@ -69,7 +69,8 @@ GATES = {
                "gate_budget": "(tx, ctx)", "allows_wake": "(tx, ctx)", "allows_handoff": "(tx, ctx)",
                "reply_allowed": "(tx, member_id, source)"},
     "mutes": {"healthy": "(tx)", "hides": "(tx, member_id, message)", "blocks_post": "(tx, ctx)"},
-    "wake": {"consider": "(room_id, seq)", "nudge": "(room_id, member_id)", "record": "(tx, ctx, decision)",
+    "wake": {"consider": "(room_id, seq)", "nudge": "(room_id, member_id, by_operator=False)",
+             "record": "(tx, ctx, decision)",
              "ask": "(ctx)", "settle": "(tx, ctx, answer)", "prune": "(tx, below_seq)"},
     "wake_ledger": {"configure": "(path)", "charge": "(member_id, action_id, cause, kind, source, now)",
                     "void": "(action_id)", "next_allowed": "(member_id, cause, kind, now)"},
@@ -77,9 +78,8 @@ GATES = {
                "attach": "(tx, image_id, stored, sender)", "describe": "(tx, seqs)",
                "open_for_member": "(tx, member_id, seq)", "sweep": "(tx)", "prune": "(tx, below_seq)"},
 }
-# The modules with a table, and those with a `summary`. `rate.py` and `fanout.py` have a table and no `summary`, and
-# `members.py` has a `summary` and no table.
-WITH_SCHEMA = ("store", "rate", "fanout", "triggers", "policy", "mutes", "wake", "images")
+# The modules with a table, and those with a `summary`. `rate.py` and `fanout.py` have a table and no `summary`.
+WITH_SCHEMA = ("store", "rate", "members", "fanout", "triggers", "policy", "mutes", "wake", "images")
 WITH_SUMMARY = ("store", "members", "triggers", "policy", "mutes", "wake", "images")
 
 # "The other files" of section 4.7. `cli.py` is the merged stub; design task 12 adds its other calls.

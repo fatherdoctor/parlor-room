@@ -9,9 +9,17 @@ record, and nothing else: no word about the request, no transaction, no charge.
 The one answer with more than its line is that of `image`: the bytes of the image follow it. They are sent by a
 transfer worker and not by the connection's own thread, so a slow reader never keeps another member from `read`.
 
-The roster is the configuration (`tx.room.members`); this module owns no table. The owner of a live member is the
-owner of its session, so the code that starts the server sets `Site.settings` to its `Settings` before it calls
-`serve`. Until then no live member has an owner, and every caller of one is refused.
+The configuration (`tx.room.members`) says who can be in the room, and the table `room_removed` who was taken out.
+The roster is the first without the second. The socket still knows a removed member, and answers its verbs with
+`403 member_not_active`. `set_in_room` takes a member out and brings it back; `removed` lists who is out. Both are
+methods of `Removal` with a module name beside them, as `mutes.set_muted` is. A member that comes back starts at the
+newest message, so `Removal` writes its rows in `deliveries` and `delivery_marks`, the tables of `fanout.py`.
+
+How a member is shown (its chat name, color and face) comes from the configuration, and the table `room_profile` lies
+over it. `set_profile` writes that table. It never touches the handle, so mentions and old messages stay right.
+
+The owner of a live member is the owner of its session, so the code that starts the server sets `Site.settings` to
+its `Settings` before it calls `serve`. Until then no live member has an owner, and every caller of one is refused.
 
 To say whether a runner has a call open, `summary` reads `wake_state` and `reply_triggers`, the tables of `wake.py`
 and `triggers.py`. While one of them does not exist, no call is open.
@@ -36,7 +44,8 @@ from .. import terminal_owner
 from ..audit import audit
 from ..local_socket import peer_identity, unix_server
 from ..messages import MAX_JSON, MAX_MESSAGE
-from . import pipeline
+from ..site_config import chat_name_key
+from . import pipeline, triggers
 from .pipeline import Decision, PostContext, Principal, Refusal
 
 
@@ -75,6 +84,19 @@ FEED_KEYS = ("acked_through", "unread", "items", "triggers", "more")
 # The verbs that change the room: each success is one audit record.
 WRITES = ("post", "working", "decline")
 
+SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS room_removed (
+        member_id TEXT PRIMARY KEY,
+        since REAL NOT NULL)""",
+    # A NULL is the value of the configuration.
+    """CREATE TABLE IF NOT EXISTS room_profile (
+        member_id TEXT PRIMARY KEY,
+        name TEXT,
+        look TEXT,
+        face TEXT)""",
+    "INSERT OR IGNORE INTO schema_versions (module, version) VALUES ('members', 1)",
+)
+
 
 class Site:
     """Where the sessions of the running server are found.
@@ -98,12 +120,142 @@ class Site:
             return None
 
 
+class Removal:
+    """Who was taken out of the room, in the table `room_removed`."""
+
+    @staticmethod
+    def ids(tx):
+        """The IDs of the removed members. A table that cannot be read is never read as "nobody was removed"."""
+        try:
+            return {row["member_id"] for row in tx.execute("SELECT member_id FROM room_removed").fetchall()}
+        except Exception as error:
+            raise Refusal(503, "policy_unavailable") from error
+
+    @classmethod
+    def set(cls, tx, member_id, in_room):
+        """Take a member out of the room, or bring it back; return True when the call changed something.
+
+        The same call twice changes nothing. A removal cancels the open triggers of the member, and with them the
+        wake work for them, in the caller's transaction. A member that the configuration does not hold is refused
+        with `404 unknown_member`.
+        """
+        if Roster.find(tx.room, member_id) is None:
+            raise Refusal(404, "unknown_member")
+        if not in_room:
+            changed = tx.execute("INSERT OR IGNORE INTO room_removed (member_id, since) VALUES (?, ?)",
+                                 (member_id, tx.now)).rowcount == 1
+            # Also on a repeat: it finds nothing then, and no open trigger of a removed member is ever left.
+            triggers.cancel(tx, {"member": member_id}, "removed")
+            return changed
+        if tx.execute("DELETE FROM room_removed WHERE member_id = ?", (member_id,)).rowcount != 1:
+            return False
+        cls.start_at_newest(tx, member_id)
+        return True
+
+    @staticmethod
+    def start_at_newest(tx, member_id):
+        """Nothing up to the newest message is unread any more. What the member never saw stays hidden, as after a
+        mute, and what it fetched counts as acknowledged."""
+        newest = tx.execute("SELECT MAX(seq) FROM messages").fetchone()[0]
+        if newest is None:
+            return
+        tx.execute("UPDATE deliveries SET state = CASE state WHEN 'staged' THEN 'suppressed' ELSE 'acked' END"
+                   " WHERE member_id = ? AND state IN ('staged', 'fetched')", (member_id,))
+        tx.execute("INSERT OR REPLACE INTO delivery_marks (member_id, acked_through) VALUES (?, ?)",
+                   (member_id, newest))
+
+    @classmethod
+    def describe(cls, tx):
+        """The key `removed` of the stream snapshot, in the order of the configuration."""
+        listed = Roster.of(getattr(tx, "room", None))
+        out = cls.ids(tx) if listed else ()
+        return [{"id": member.member_id, "handle": member.handle, **Roster.names(member)}
+                for member in listed if member.member_id in out]
+
+
+# `set_in_room(tx, member_id, in_room)` and `removed(tx)`, for the operator's routes and the snapshot.
+set_in_room = Removal.set
+removed = Removal.describe
+
+
+class Profiles:
+    """How each member is shown: the table `room_profile` over the configuration."""
+
+    KEYS = ("name", "look", "face")
+
+    @classmethod
+    def stored(cls, tx):
+        """The rows of the table by member ID."""
+        try:
+            return {row["member_id"]: {key: row[key] for key in cls.KEYS}
+                    for row in tx.execute("SELECT member_id, name, look, face FROM room_profile").fetchall()}
+        except Exception as error:
+            raise Refusal(503, "policy_unavailable") from error
+
+    @classmethod
+    def configured(cls, member):
+        """The values of the configuration, which has no face."""
+        return {key: getattr(member.profile, key, None) for key in cls.KEYS}
+
+    @classmethod
+    def shown(cls, member, stored):
+        row = stored.get(member.member_id, {})
+        return {key: value if row.get(key) is None else row[key] for key, value in cls.configured(member).items()}
+
+    @classmethod
+    def names(cls, member, stored):
+        """Every name that a reader can take for this member, now or after a null gave its configured name back."""
+        names = (member.handle, Roster.names(member)["label"], cls.configured(member)["name"],
+                 stored.get(member.member_id, {}).get("name"))
+        return {chat_name_key(name) for name in names if name is not None}
+
+    @classmethod
+    def set(cls, tx, member_id, name, look, face):
+        """Keep the three values, each checked by the caller, and return the profile as it is shown now. None gives
+        the value of the configuration back. A name that a reader can take for another member, also for a removed
+        one, is refused with `409 name_taken`."""
+        member = Roster.find(tx.room, member_id)
+        if member is None:
+            raise Refusal(404, "unknown_member")
+        stored = cls.stored(tx)
+        if name is not None and any(chat_name_key(name) in cls.names(other, stored)
+                                    for other in Roster.of(tx.room) if other is not member):
+            raise Refusal(409, "name_taken")
+        # A value equal to the configured one is not kept, so a later change of the configuration still shows.
+        configured = cls.configured(member)
+        row = {key: None if value == configured[key] else value
+               for key, value in zip(cls.KEYS, (name, look, face), strict=True)}
+        if any(value is not None for value in row.values()):
+            tx.execute("INSERT OR REPLACE INTO room_profile (member_id, name, look, face) VALUES (?, ?, ?, ?)",
+                       (member_id, *row.values()))
+        else:
+            tx.execute("DELETE FROM room_profile WHERE member_id = ?", (member_id,))
+        return cls.shown(member, {member_id: row})
+
+
+# `set_profile(tx, member_id, name, look, face)`, for the operator's route.
+set_profile = Profiles.set
+
+
 class Roster:
     """The members of a room, from its configuration, and the owner of each as it is known now."""
 
     @staticmethod
     def of(room):
+        """Every configured member, a removed one too."""
         return tuple(getattr(room, "members", None) or ())
+
+    @staticmethod
+    def listed_session(member):
+        """The session of a live member of this site as it is listed now, or None. A member of another site has no
+        session here, also when a session of this site has the same ID."""
+        return Site.session(member.session) if member.kind != "runner" and member.site == "local" else None
+
+    @classmethod
+    def names(cls, member):
+        session = cls.listed_session(member)
+        return {"label": member.label or getattr(session, "label", None) or member.member_id,
+                "provider": member.provider or getattr(session, "provider", None)}
 
     @classmethod
     def find(cls, room, member_id):
@@ -185,24 +337,22 @@ class Roster:
 
     @classmethod
     def describe(cls, tx):
-        """The key `members` of the stream snapshot. `muted` is false until `mutes.py` is built."""
+        """The key `members` of the stream snapshot. `muted` is false until `mutes.py` is built. `profile` always has
+        its three keys, and the page offers Rename for a member whose `profile` has the key `face`."""
         room = getattr(tx, "room", None)
-        listed = cls.of(room)
+        listed = roster(tx)
         owners = {member.member_id: cls.owner(member)[0] for member in listed}
         calls = cls.calls(tx) if any(member.kind == "runner" for member in listed) else set()
+        profiles = Profiles.stored(tx) if listed else {}
         described = []
         for member in listed:
-            # A member of another site has no session here, also when a session of this site has the same ID.
-            here = member.kind != "runner" and member.site == "local"
-            session = Site.session(member.session) if here else None
+            session = cls.listed_session(member)
+            names = cls.names(member)
             uid = owners[member.member_id]
-            profile = member.profile
             described.append({
-                "id": member.member_id, "handle": member.handle,
-                "label": member.label or getattr(session, "label", None) or member.member_id,
-                "kind": member.kind, "site": member.site,
-                "provider": member.provider or getattr(session, "provider", None), "model": None,
-                "profile": None if profile is None else {"name": profile.name, "look": profile.look},
+                "id": member.member_id, "handle": member.handle, "label": names["label"],
+                "kind": member.kind, "site": member.site, "provider": names["provider"], "model": None,
+                "profile": Profiles.shown(member, profiles),
                 "state": "active" if cls.is_active(room, member.member_id) else "offline",
                 "paused": cls.paused(tx, member.member_id), "muted": False,
                 # A live Codex member is woken through its session's own read socket.
@@ -800,15 +950,24 @@ def principal(connection):
         raise connection.refuse() from None
 
 
+def ensure_schema(tx):
+    """Create this module's table."""
+    for statement in SCHEMA:
+        tx.execute(statement)
+
+
 def active(tx, member_id):
     """The member is on the roster now and not offline. A live member is offline while its session is not listed
     or its pinned owner process has ended; a runner member is active while it is on the roster."""
-    return Roster.is_active(getattr(tx, "room", None), member_id)
+    return (any(member.member_id == member_id for member in roster(tx))
+            and Roster.is_active(tx.room, member_id))
 
 
 def roster(tx):
-    """The `RoomMember` records of the room of `tx`, as a tuple."""
-    return Roster.of(getattr(tx, "room", None))
+    """The `RoomMember` records of the room of `tx` without the removed members, as a tuple."""
+    listed = Roster.of(getattr(tx, "room", None))
+    out = Removal.ids(tx) if listed else ()
+    return tuple(member for member in listed if member.member_id not in out)
 
 
 def owner_uid(tx, member_id):

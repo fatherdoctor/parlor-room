@@ -207,6 +207,7 @@ class FakeMembers(Fake):
         self.principals = {}  # connection -> Principal
         self.active_ids = {AGENT_A.member_id, AGENT_B.member_id}
         self.records = ()  # the RoomMember records that `roster` gives
+        self.out = []  # the answer of `removed`
         self.owner_uids = {}  # member ID -> UID
         self.served = []  # room IDs
 
@@ -223,6 +224,10 @@ class FakeMembers(Fake):
     def roster(self, tx):
         self.called("roster", tx=tx)
         return tuple(self.records)
+
+    def removed(self, tx):
+        self.called("removed", tx=tx)
+        return list(self.out)
 
     def owner_uid(self, tx, member_id):
         self.called("owner_uid", member_id, tx=tx)
@@ -478,9 +483,10 @@ class FakeWake(Fake):
         self.called("consider", room_id, seq, outside=True)
         self.considered.append((room_id, seq))
 
-    def nudge(self, room_id, member_id):
+    def nudge(self, room_id, member_id, by_operator=False):
         self.called("nudge", room_id, member_id, outside=True)
         self.nudged.append((room_id, member_id))
+        return {"state": "sent"} if by_operator else None
 
     def record(self, tx, ctx, decision):
         self.called("record", ctx, decision, tx=tx)

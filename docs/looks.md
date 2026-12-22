@@ -4,6 +4,8 @@ A look changes how the page is drawn: its colors, corners, type weights and face
 
 The page starts with the look that `web/looks.js` names as the default. When more than one look is there, **Settings → Look** offers the choice. The choice belongs to one browser, next to the choice of the theme. The theme (System, Light, Dark) stays its own choice, and a look draws both schemes.
 
+The look is there at the first paint. The head of `web/index.html` links the style file of the default look, and the small script after it, `web/look-start.js`, sets `data-scheme` and `data-look` before the browser paints. When this device has another saved choice, that script also adds the style file of that look and asks the browser to hold the first paint for it. A browser that does not know this request (`blocking="render"`) shows the page's own style until the file is there. `web/looks.js` takes over when the page's modules start.
+
 A look that does not load gives way to the default. When the default does not load either, the page keeps the style of its own stylesheets, and everything works.
 
 ## Make a look
@@ -25,7 +27,7 @@ A look that does not load gives way to the default. When the default does not lo
 3. Write `look.css`. Every rule starts with `[data-look="NAME"]`. The rules for light start with `[data-look="NAME"][data-scheme="light"]`. The name of each `@keyframes` starts with `NAME-`.
 4. Set every color token of `shell/app.css` in each scheme, and the eight member colors `--look-teal`, `--look-blue`, `--look-violet`, `--look-rose`, `--look-amber`, `--look-green`, `--look-slate` and `--look-brown`. The pages outside a room follow these tokens.
 5. Put images in the same folder as `.png` files. A face image is a square. The look sets the size on the page, about 22 to 64 pixels. Draw pixel art small (the default look uses 20 by 20 pixels and `image-rendering: pixelated`) and any other image at 128 by 128 pixels or more. The page's security header refuses `data:` addresses and other sites, and the server sends no other kind of image and no font file. Use system fonts.
-6. Add `NAME` to `LOOKS` in `web/looks.js`. No other file of the page names a look.
+6. Add `NAME` to `LOOKS` in `web/looks.js`, and to `LOOKS` in `web/look-start.js` with the same `schemes` as in `look.js`. No other file of the page names a look, except that the head of `web/index.html` links the default. To change the default, change `DEFAULT_LOOK` in both scripts and that link.
 7. Run `node tests/test_looks.js`. It checks the folder, the reach of each rule, the files and the contrast. When the look has color tokens of its own, add their pairs to `OWN_PAIRS` in that file.
 
 Work of others needs a permissive license, and its notice goes into `NOTICE` in the same pull request.

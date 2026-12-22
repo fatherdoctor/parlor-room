@@ -12,6 +12,7 @@ import { DraftImage, clearDraftImage, hasDraftImage, openPicker, uploadDraftImag
 import { MemberMenu, changeMember } from "./member-menu.js";
 import { Face, memberName, peopleWords, providerWords, stateWords, useMembers } from "./members.js";
 import { MentionPicker } from "./mention-picker.js";
+import { RenameDialog } from "./rename.js";
 import { RoomRow, followSummaries, roomKind } from "./row.js";
 
 // --- The operator's own post (room design, section 6.5) ---
@@ -395,6 +396,7 @@ function Room({ entry }) {
   const adding = useStore(state => roomUi(state).adding[roomId]);
   const [dialog, setDialog] = useState(null);
   const [menu, setMenu] = useState(null);
+  const [renaming, setRenaming] = useState(null);
   const root = useRef(null);
 
   const room = snapshot.room ?? {};
@@ -409,19 +411,23 @@ function Room({ entry }) {
     pressed.current = member.id;
     setMenu({ id: member.id, at: button.getBoundingClientRect() });
   }
-  // The member can leave, by its own menu or by another device. Its menu closes for good, and when the focus went with its
-  // button, the faces in the head get it, or the dialog that is open.
+  // The member can leave, by its own menu or by another device. Its menu and its Rename dialog close for good, and when the
+  // focus went with its button, the faces in the head get it, or the dialog that is open.
   const pressed = useRef(null);
   useLayoutEffect(() => {
     if (pressed.current === null || members.some(({ id }) => id === pressed.current)) return;
     pressed.current = null;
     setMenu(null);
+    setRenaming(null);
     if (document.activeElement !== document.body) return;
     const places = [...root.current.querySelectorAll("dialog[open] button"),
       ...root.current.querySelectorAll(".face-row button, .open-members")];
     places.find(node => node.offsetParent !== null || node.closest("dialog"))?.focus();
   });
   const chosen = members.find(member => member.id === menu?.id);
+  const renamed = members.find(member => member.id === renaming);
+  // A server that keeps names, colors and faces says so with the key `face`, which is null while no face was chosen.
+  const canRename = chosen?.profile?.face !== undefined;
   const chat = chosen?.session && getState().sessions.some(({ id }) => id === chosen.session) ? chosen.session : null;
 
   // index.html already has a `main` around every view, and a page has one: this one is a region for a screen reader.
@@ -452,7 +458,10 @@ function Room({ entry }) {
         <${AddAgent} roomId=${roomId} agents=${removedOf(snapshot)} /></${RoomDialog}>`}
       ${chosen && html`<${MemberMenu} key=${`menu ${chosen.id}`} roomId=${roomId} member=${chosen} at=${menu.at}
         offers=${offersOf(snapshot).filter(word => word !== "remove" || !direct)}
+        rename=${canRename ? () => { setMenu(null); setRenaming(chosen.id); } : null}
         openChat=${chat && (() => { location.hash = `s=${encodeURIComponent(chat)}`; })} onClose=${() => setMenu(null)} />`}
+      ${renamed && html`<${RenameDialog} key=${`rename ${renamed.id}`} roomId=${roomId} member=${renamed} members=${members}
+        onClose=${() => setRenaming(null)} />`}
     </main>
     <aside class="room-side" aria-label="Members">
       <h2>Members</h2>
