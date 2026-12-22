@@ -17,7 +17,7 @@ const agent = (id, label, state = "ready", line = null) => ({ id, label, handle:
 const rivet = agent("rivet", "Rivet");
 const moss = agent("moss", "Moss");
 const garden = { id: "r-1a2b3c4d", label: "Garden", revision: 3, agents: ["rivet"] };
-const entryOf = ({ id, label }) => ({ id, label, kind: "room", form: "group", room_kind: "local" });
+const entryOf = ({ id, label, given }) => ({ id, label, kind: "room", form: "group", room_kind: "local", ...(given && { given }) });
 
 function snapshotOf(room, extra = {}) {
   const members = room.agents.map(id => ({ id, handle: id, label: id[0].toUpperCase() + id.slice(1), kind: "live",
@@ -66,6 +66,10 @@ async function withPage(run, { width = 1280, rooms = [], agents = [rivet, moss],
       "/api/room/remove": ({ room, member }) => {
         find(room).agents = find(room).agents.filter(id => id !== member);
         return { json: { in_room: false } };
+      },
+      "/api/settings/chat": ({ chat: id, face }) => {
+        find(id).given = face ? { face } : {};
+        return { json: { chat: id, agent: null, given: find(id).given } };
       },
     };
     await page.route(`${origin}/**`, route => {
@@ -169,7 +173,7 @@ test("a chat and a room that come leave the button its focus, and the order is r
     server.rooms = [garden];
     await refresh();
     await page.waitForFunction(() => [...document.querySelector("#session-list").children]
-      .map(node => node.dataset.session ?? node.dataset.group).join() === "demo,late,rooms,r-1a2b3c4d");
+      .map(node => node.dataset.session ?? node.dataset.group).join() === "agents,demo,late,rooms,r-1a2b3c4d");
     assert.equal(await hasFocus(button), true);
   });
 });
@@ -189,7 +193,7 @@ test("what the answer of GET /api/rooms does to the button", async () => {
         assert.equal(await button.isDisabled(), true);
       } else {
         await page.waitForTimeout(200);
-        assert.equal(await list.locator("h2, .new-room").count(), 0);
+        assert.deepEqual(await list.locator("h2, .new-room").allTextContents(), ["Agents"]);
       }
     }, { refuse: what => what === "GET" ? answer : null });
   }
@@ -414,6 +418,50 @@ for (const width of WIDTHS) {
   });
 }
 
+for (const width of [1440, 412]) {
+  test(`at ${width} px Rename changes the picture of a room, and Standard brings the first one back`, async () => {
+    const orchard = { ...garden, id: "r-00000002", label: "Orchard", given: { face: "plant" } };
+    await withPage(async ({ page, server, dots, choose, refresh, emit, hasFocus }) => {
+      const pictureOf = id => page.locator(`#session-list [data-session="${id}"] .face`).getAttribute("data-face");
+      const pictures = page.getByRole("group", { name: "Picture in the list of chats" });
+      const pressed = () => pictures.locator('[aria-pressed="true"]').evaluateAll(nodes => nodes.map(node => node.title));
+      const pick = async name => {
+        await choose("Rename");
+        await pictures.getByRole("button", { name }).click();
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await page.getByRole("button", { name: "Save", exact: true }).click();
+        await pictures.waitFor({ state: "detached" });
+        assert.equal(await hasFocus(dots), true);
+      };
+      assert.deepEqual([await pictureOf(garden.id), await pictureOf(orchard.id)], ["house", "plant"]);
+      await choose("Rename");
+      assert.deepEqual(await pressed(), ["Standard: House"]);
+      assert.equal(await pictures.getByRole("button", { name: "Plant, used by Orchard" }).isDisabled(), true);
+      await page.keyboard.press("Escape");
+      await pictures.waitFor({ state: "detached" });
+      assert.equal(server.posts.length, 0);
+
+      await pick("Lamp");
+      // The name did not change, so only the picture is sent.
+      assert.deepEqual(server.posts, [["/api/settings/chat", { chat: garden.id, name: null, look: null, face: "lamp" }]]);
+      assert.equal(await pictureOf(garden.id), "lamp", "at once");
+
+      await page.reload();
+      await page.waitForFunction(() => window.testStream);
+      await emit(snapshotOf(garden));
+      await page.locator(".room-title h1", { hasText: "Garden" }).waitFor();
+      await until(async () => await pictureOf(garden.id) === "lamp", "the server keeps it");
+      await pick("Standard");
+      assert.equal(server.posts.at(-1)[1].face, null);
+      assert.equal(await pictureOf(garden.id), "house");
+
+      server.rooms[0].given = { face: "castle" };
+      await refresh();
+      assert.equal(await pictureOf(garden.id), "house", "a word that no picture has is the standard one");
+    }, { width, rooms: [garden, orchard] });
+  });
+}
+
 test("a rename after one of another device shows the new name and one sentence", async () => {
   await withPage(async ({ page, server, choose }) => {
     const before = server.asked;
@@ -449,9 +497,10 @@ test("Delete room asks once; the box is off each time, and Cancel sends nothing"
       assert.equal(await box.isChecked(), false);
       if (erase) await box.click();
       await dialog.getByRole("button", { name: "Delete", exact: true }).click();
-      await page.waitForFunction(() => window.testStream.url.startsWith("/api/events"));
+      await page.locator("#events").getByText("Choose a chat").waitFor();
       assert.deepEqual(server.posts, [["/api/rooms/delete", { room: garden.id, revision: 3, remove_messages: erase }]]);
-      assert.equal(await page.locator(".room").count(), 0, "the page opened another entry");
+      assert.equal(await page.locator(".room").count(), 0, "the room is closed");
+      assert.equal(await page.evaluate(() => window.testStream.url), `/api/room/events?room=${garden.id}`, "no other chat is opened");
       await page.waitForTimeout(100);
       assert.equal(await page.locator("dialog[open]").count(), 0, "the own deletion is no news");
     }, { rooms: [garden] });
@@ -466,7 +515,10 @@ test("a room that another device made comes, and one that it deleted goes", asyn
     server.rooms = server.rooms.slice(1);
     await refresh();
     await list.locator(`[data-session="${garden.id}"]`).waitFor({ state: "detached" });
-    await page.waitForFunction(() => window.testStream.url.startsWith("/api/events"));
+    // Two chats are left, so the person chooses.
+    await page.locator("#events").getByText("Choose a chat").waitFor();
+    assert.equal(await list.locator('[aria-current="true"]').count(), 0);
+    assert.equal(await page.evaluate(() => window.testStream.url), `/api/room/events?room=${garden.id}`, "no other chat is opened");
   }, { rooms: [garden] });
 });
 
@@ -479,7 +531,7 @@ test("until a new room takes agents nothing offers one, and the rooms that are t
   }, { rooms: [garden], takes: false });
   await withPage(async ({ page, list }) => {
     await page.waitForTimeout(200);
-    assert.equal(await list.locator("h2, .new-room").count(), 0);
+    assert.deepEqual(await list.locator("h2, .new-room").allTextContents(), ["Agents"]);
   }, { takes: false });
 });
 
@@ -498,8 +550,10 @@ for (const width of WIDTHS) {
       assert.deepEqual(await kept(), [], "this browser keeps nothing of the room");
       await dialog.getByRole("button", { name: "Go to the list" }).click();
       await dialog.waitFor({ state: "detached" });
-      await page.locator(`${width === 360 ? "#mobile-session-list" : "#session-list"} [data-session="demo"]`).waitFor();
-      assert.equal(await page.locator("#session-drawer[open]").count(), width === 360 ? 1 : 0);
+      // No chat is open, so the list is on the page, on a phone too, and needs no drawer.
+      await page.locator('#session-list [data-session="demo"]').waitFor();
+      assert.equal(await page.locator("#session-drawer[open]").count(), 0);
+      assert.equal(await page.locator('#session-list [aria-current="true"]').count(), 0);
     }, { width, rooms: [garden] });
   });
 }
@@ -510,7 +564,7 @@ test("a deletion with files that wait is a deletion, with one line in the list",
     await withPage(async ({ page, list, dialog, choose }) => {
       await choose("Delete room");
       await dialog.getByRole("button", { name: "Delete", exact: true }).click();
-      await page.waitForFunction(() => window.testStream.url.startsWith("/api/events"));
+      await page.locator("#events").getByText("Choose a chat").waitFor();
       await list.getByText(line).waitFor();
       assert.equal(await page.locator("dialog[open]").count(), 0);
     }, { rooms: [garden], refuse: (what, body, server) => {
@@ -538,7 +592,7 @@ test("two taps on Create, on a tick and on Delete are one request each", async (
     await page.locator(".rooms-dialog").waitFor({ state: "detached" });
     await choose("Delete room");
     await twice(dialog.getByRole("button", { name: "Delete", exact: true }));
-    await page.waitForFunction(() => window.testStream.url.startsWith("/api/events"));
+    await page.locator("#events").getByText("Choose a chat").waitFor();
     assert.deepEqual(server.posts.map(([route]) => route), ["/api/rooms", "/api/room/add", "/api/rooms/delete"]);
   });
 });

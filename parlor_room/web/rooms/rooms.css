@@ -16,6 +16,11 @@
 .room-name { display: flex; align-items: center; min-width: 0; }
 .room-name:is(:only-child, :has(> .name-edit)) { grid-column: 1 / -1; }
 .name-edit { flex: 1 1 auto; min-width: 0; }
+/* The pictures of the room below its name: one row, or more at a large text size. */
+.room-pictures { --face: 2rem; display: flex; flex-wrap: wrap; align-items: center; gap: .15rem; margin-block-start: .4rem; }
+.room-pictures > button { display: grid; place-items: center; min-inline-size: 44px; min-block-size: 44px; padding: 0; border: 2px solid transparent; }
+.room-pictures > .standard { padding-inline: .5rem; }
+.room-pictures > [aria-pressed="true"] { border-color: var(--accent); background-color: var(--current); }
 
 /* The entries of the room in the menu "More", and the line below them. */
 .room-entries, .room-entries > [role="group"] { display: grid; }

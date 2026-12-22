@@ -221,6 +221,29 @@ function storyTests() {
   }
 }
 
+function arrivalTests() {
+  for (const width of [1440, 412]) {
+    test(`at ${width} px the first agent that arrives opens by itself, and a later one does not`, async () => {
+      await withPage(async ({ page, server, streamOf, talk, refresh }) => {
+        const first = page.locator("#events").getByText("Add your first agent");
+        await first.waitFor();
+        await refresh();
+        assert.equal(await first.isVisible(), true, "an empty list is no choice");
+        server.agents.push(allowedOf("Rivet"));
+        await refresh();
+        await streamOf("claude-rivet");
+        await talk();
+        await page.getByRole("button", { name: "Say hello" }).waitFor();
+        server.agents.push(allowedOf("Moss"));
+        await refresh();
+        await page.locator('#session-list [data-session="claude-moss"]').waitFor({ state: "attached" });
+        assert.equal(new URL(page.url()).hash, "#s=claude-rivet");
+        assert.match(await page.evaluate(() => window.testStream.url), /=claude-rivet$/);
+      }, { width, chats: [] });
+    });
+  }
+}
+
 function cardTests() {
   test("the card for each kind of agent: the switches, the reason and the field", async () => {
     const cases = [
@@ -396,7 +419,8 @@ function laterTests() {
       await details.getByRole("button", { name: "Take back" }).click();
       await cancel.waitFor();
       await details.getByRole("button", { name: "Take back" }).click();
-      await streamOf("demo");
+      await page.locator("#events").getByText("Choose a chat").waitFor();
+      await streamOf("claude-kite"); // No other chat is opened.
       assert.deepEqual(server.posts, [["take-back", { agent: "claude-kite" }]]);
       assert.equal(await list.locator('[data-session="claude-kite"]').count(), 0);
       assert.equal(await page.locator("dialog[open]").count(), 0);
@@ -496,6 +520,7 @@ function signInTests() {
 
 if (require.main === module) {
   storyTests();
+  arrivalTests();
   cardTests();
   laterTests();
   askingTests();

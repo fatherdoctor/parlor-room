@@ -476,7 +476,17 @@ class SummaryTests(ApiCase):
 
     def test_the_row_of_an_empty_room(self):
         self.assertEqual(self.summary(), {"room_generation": self.snapshot()["room_generation"], "last_seq": 0,
-                                          "last_note": 0, "member_count": 2, "paused": False, "muted": False})
+                                          "last_note": 0, "last_at": None, "member_count": 2, "paused": False,
+                                          "muted": False})
+
+    def test_the_time_is_the_one_of_the_newest_message_and_no_other_line_moves_it(self):
+        lines = (("note", None), ("message", NOW + 60), ("note", NOW + 60), ("notice", NOW + 60), ("message", NOW + 240))
+        for number, (kind, last_at) in enumerate(lines):
+            with self.subTest(number=number, kind=kind):
+                self.now = NOW + 60 * number
+                with store.transaction("desk") as tx:
+                    store.append(tx, Message("claude-a", "agent", f"{number + 1:032x}", f"Line {number}.", kind=kind))
+                self.assertEqual(self.summary()["last_at"], last_at)
 
     def test_a_removed_member_is_not_counted(self):
         self.gates.members.records = self.settings.room.members[:1]

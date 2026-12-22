@@ -35,7 +35,7 @@ async function openPage(browser, viewport) {
     if (file === "/api/sessions/summary") return route.fulfill({ json: { sessions: {} } });
     return serveApp(route, file);
   });
-  await page.goto(origin);
+  await page.goto(`${origin}/#s=${sessions[0].id}`); // Of several chats none opens by itself.
   await page.waitForFunction(() => window.testStream);
   return page;
 }

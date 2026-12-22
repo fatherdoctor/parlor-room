@@ -24,6 +24,7 @@ def list_sessions(request):
         rows.append(row)
     # `kind` is the kind of the entry here, so the kind of the room has a name of its own. The page reads the newest
     # message of a room from `/api/room/summary`.
+    # `given` of a group room has only a `face`, its picture in the list.
     # `members` has their colors and faces, so that the list draws each agent as its room does.
     rows.extend({"id": room.id, "label": room.label, "kind": "room", "form": room.form, "room_kind": room.kind,
                  **({"given": given[room.id]} if room.id in given else {}),

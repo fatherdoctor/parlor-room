@@ -987,7 +987,7 @@ test("the row counts what this device has not shown, and opening the room ends t
   await withRoom(async ({ page, emit }) => {
     const row = page.locator('#session-list [data-session="desk"]');
     await row.getByText("Connected").waitFor();
-    assert.match(await row.textContent(), /Desk.*1 person · 2 agents/);
+    assert.match(await row.textContent(), /Desk.*Connected · 2 agents/);
     assert.equal(await row.locator(".unread").count(), 0, "an old history is not news on a new device");
     last = 13;
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));

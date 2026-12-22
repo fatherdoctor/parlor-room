@@ -219,7 +219,7 @@ class OrderTests(NotesCase):
         self.assertEqual(self.read("planner-b")["notes"], [])
         self.assertEqual([item["kind"] for item in self.snapshot()["messages"]], [])
         with store.transaction("desk") as tx:
-            self.assertEqual(store.Notes.news(tx, 0), {"last_seq": 0, "last_note": 0, "new": 0})
+            self.assertEqual(store.Notes.news(tx, 0), {"last_seq": 0, "last_note": 0, "last_at": None, "new": 0})
 
 
 class ReadTests(NotesCase):

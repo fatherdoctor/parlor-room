@@ -6,7 +6,8 @@ standard.
 `chat` takes `{"chat": ID, "name": NAME, "look": WORD, "face": WORD}`: the name and the icon of one agent in the chat
 list. All of them must be there, and null is the standard. The name is the one of the list alone: a room has a chat name
 of its own for the same agent. The icon is one: for an agent that is in a room it is the one of the room. The label of
-the configuration does not change, and an answer always holds it.
+the configuration does not change, and an answer always holds it. A group room is no agent and takes only a `face`, its
+picture in the list: a name (`/api/rooms/rename` changes it) and a color are refused. Its picture goes with the room.
 
 Each choice belongs to the person and not to a device, so it is in a small file beside the access file, and
 `GET /api/sessions` gives it to every signed-in device. All other settings are edited on the host.
@@ -14,11 +15,12 @@ Each choice belongs to the person and not to a device, so it is in a small file 
 
 import json
 import re
+from contextlib import suppress
 from pathlib import Path
 
 from .config_store import write_atomic
 from .person import KEYS, wrong_field
-from .room.catalog import open_rooms
+from .room.catalog import is_deleted, open_rooms
 from .room.pipeline import Refusal
 from .room.settings_api import icons, set_icon
 from .routes import Response, Route
@@ -75,9 +77,32 @@ def read_chats(access):
     return found
 
 
+def write_chats(access, chats):
+    """Keep the choices. The caller holds the lock of the access file."""
+    write_atomic(beside(access, "chats"), json.dumps(dict(list(chats.items())[-MAX_CHATS:])) + "\n")
+
+
+def without_deleted(settings, chats):
+    """The choices without those of the rooms that were deleted. A deleted ID never comes back."""
+    return {chat: given for chat, given in chats.items() if chat in settings.sessions or not is_deleted(settings, chat)}
+
+
+def kept_chats(settings):
+    """`read_chats`, and the choice of a room goes out of the file at the first look after the room was deleted."""
+    access = settings.access
+    chats = read_chats(access)
+    kept = without_deleted(settings, chats)
+    if len(kept) < len(chats):
+        # A file that cannot be written keeps nobody from the list: the next look tries again.
+        with suppress(OSError), access.locked():
+            # Read again: another device can have chosen since.
+            write_chats(access, without_deleted(settings, read_chats(access)))
+    return kept
+
+
 def described(settings):
     """What `GET /api/sessions` says of the choices: `(color or None, {chat ID: given}, {room ID: members})`."""
-    return (read_color(settings.access), read_chats(settings.access),
+    return (read_color(settings.access), kept_chats(settings),
             {room.id: found for room in open_rooms(settings) if (found := icons(room)) is not None})
 
 
@@ -104,15 +129,25 @@ def set_color(request):
 
 
 def agent_of(settings, chat):
-    """The member ID of the agent that a row of the chat list stands for. A group room is no agent."""
+    """The member ID of the agent that a row of the chat list stands for, or None for a group room: it is no agent."""
     if not isinstance(chat, str):
         raise Refusal(404, "unknown_chat")
     if chat in settings.sessions:
         return chat
     for room in open_rooms(settings):
-        if room.id == chat and room.form == "direct":
-            return room.members[0].member_id
+        if room.id == chat:
+            return room.members[0].member_id if room.form == "direct" else None
     raise Refusal(404, "unknown_chat")
+
+
+def keep_choice(settings, chat, values):
+    """Store the values that are not None for one row of the list, and return them. Without one the row has no choice."""
+    chats = without_deleted(settings, read_chats(settings.access))
+    chats.pop(chat, None)
+    if given := {key: value for key, value in values.items() if value is not None}:
+        chats[chat] = given
+    write_chats(settings.access, chats)
+    return given
 
 
 def set_chat(request):
@@ -122,6 +157,11 @@ def set_chat(request):
     if wrong := wrong_field(body):
         raise Refusal(422, f"invalid_{wrong}")
     name, look, face = (body[key] for key in KEYS)
+    if agent is None:
+        for key in ("name", "look"):
+            if body[key] is not None:
+                raise Refusal(422, f"invalid_{key}")
+        return {"chat": chat, "agent": None, "given": keep_choice(settings, chat, {"face": face})}
     # A live member has the ID of its session. A member that was taken out of its room is not in it.
     rooms = []
     for room in open_rooms(settings):
@@ -133,12 +173,7 @@ def set_chat(request):
             rooms.append(room)
     # First, because it can be refused: then nothing changed.
     set_icon(rooms, agent, look, face)
-    given = {"name": name, **({} if rooms else {"look": look, "face": face})}
-    chats = read_chats(settings.access)
-    chats.pop(chat, None)
-    if given := {key: value for key, value in given.items() if value is not None}:
-        chats[chat] = given
-    write_atomic(beside(settings.access, "chats"), json.dumps(dict(list(chats.items())[-MAX_CHATS:])) + "\n")
+    given = keep_choice(settings, chat, {"name": name, **({} if rooms else {"look": look, "face": face})})
     return {"chat": chat, "agent": agent, "given": given}
 
 

@@ -5,8 +5,9 @@ import { request } from "../core/api.js";
 import { upcalls } from "../core/legacy-dom.js";
 import { can } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
-import { colorWords, currentLook, faceWords } from "../looks.js";
+import { colorWords, currentLook, faceWords, roomPictures } from "../looks.js";
 import { RenameDialog, loadRenameStyle } from "../room-feed/rename.js";
+import { connectPictures } from "../rooms/room-menu.js";
 import { usePerson } from "../settings/person.js";
 import { html, render, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 
@@ -70,6 +71,37 @@ export function useAgents(entries) {
   const live = useStore(liveIcons);
   return listAgents(entries, useStore(currentLook), live ? JSON.parse(live) : null, usePerson().profile.face);
 }
+
+// --- The pictures of the group rooms ---
+
+// { face, color } of each group room by its ID, as the list draws it. `without` leaves the choice of one room out.
+function picturesOf(entries, look, without = null) {
+  return roomPictures(entries.filter(entry => isRoom(entry) && !isDirect(entry))
+    .map(({ id, given }) => ({ id, face: id === without ? null : given?.face })), look);
+}
+
+export const useRoomPictures = entries => picturesOf(entries, useStore(currentLook));
+
+// What Rename of a room needs of the list (rooms/room-menu.js). It cannot import this file, which looks up page elements.
+connectPictures({
+  // `choice` is the picture that the person chose, or null, and `standard` the one that the room has without a choice. The
+  // pictures that another room was given are `taken`. No picture at all is null.
+  describe(state, id) {
+    const { sessions = [] } = state;
+    const look = currentLook(state);
+    const pictures = look?.rooms ?? [];
+    const room = sessions.find(entry => entry.id === id);
+    const { face: standard, color } = picturesOf(sessions, look, id).get(id) ?? {};
+    if (!pictures.length || !standard) return null;
+    return { pictures, color, standard, choice: pictures.includes(room.given?.face) ? room.given.face : null,
+      taken: new Map(sessions.filter(entry => entry.id !== id && isRoom(entry) && !isDirect(entry) && entry.given?.face)
+        .map(entry => [entry.given.face, entry.label])) };
+  },
+  async save(id, face) {
+    const values = { name: null, look: null, face };
+    chatNamed(id, values, await request("/api/settings/chat", { chat: id, ...values }));
+  },
+});
 
 // --- The dialog ---
 
