@@ -115,7 +115,7 @@ Each kind in `links` holds exactly two keys:
 
 | Key | Type | Default | Rule | Example |
 | --- | --- | --- | --- | --- |
-| `label` | text | required | 1 to 40 printable characters. | `"Mail thread"` |
+| `label` | text | required | 1 to 40 printable characters with no leading or trailing spaces. | `"Mail thread"` |
 | `url` | text | required | A full address with `{id}` in it. | `"https://mail.example.org/threads/{id}"` |
 
 A link `url` starts with `https://` or `http://`, has no user name or password, and holds `{id}` exactly once, after
@@ -144,8 +144,8 @@ The keys of `runner`, all required:
 
 | Key | Type | Rule | Example |
 | --- | --- | --- | --- |
-| `id` | text | 1 to 64 printable characters. | `"planner-b"` |
-| `label` | text | 1 to 60 printable characters. | `"Planner"` |
+| `id` | text | 1 to 64 printable characters with no leading or trailing spaces. | `"planner-b"` |
+| `label` | text | 1 to 60 printable characters with no leading or trailing spaces. | `"Planner"` |
 | `provider` | word | `claude`, `codex` or `gemini`; `gemini` is the `agy` command. | `"codex"` |
 | `uid` | whole number | The owner's unprivileged UID. | `4243` |
 
@@ -153,7 +153,7 @@ The keys of `profile`, both optional:
 
 | Key | Type | Default | Rule | Example |
 | --- | --- | --- | --- | --- |
-| `name` | text | the label of the session or runner | The chat name, 1 to 40 printable characters. | `"Reviewer"` |
+| `name` | text | the label of the session or runner | The chat name, 1 to 40 printable characters with no leading or trailing spaces. | `"Reviewer"` |
 | `look` | word | chosen by the page | The color of the member, from the list below. | `"teal"` |
 
 No two members of a room share a session or runner ID, a handle, a token hash or a wake socket. No member has the ID

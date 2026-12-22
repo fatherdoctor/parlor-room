@@ -52,8 +52,9 @@ again.
 - **Keep the room's `id`.** A database belongs to the `id` that made it. With another `id` the room does not open it.
 - **Keep the modes.** The database folder is `0700` and the files are `0600`, all of the console account. The room
   refuses to work with a database that another account can read.
-- **After a crash**, a wake endpoint or a Codex bridge can find its old socket file and refuse to start. Make sure that
-  no other copy runs, remove that socket file and start it again. A runner removes its own.
+- **After a crash**, an old socket file can stay behind and keep its program from listening again. This holds for the
+  room's `member_socket`, a wake endpoint and a Codex bridge. Make sure that no other copy runs, remove that socket file
+  and start the program again. A runner removes its own.
 
 ## Install gate
 
