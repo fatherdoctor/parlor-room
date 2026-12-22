@@ -26,7 +26,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from parlor_room.onboard import ask_server, attend, member_files, permission_rule
+from parlor_room.onboard import ask_server, attend, join, member_files, permission_rule
 from parlor_room.room.wake_paste import WAKE_LINE
 from parlor_room.terminal_owner import process_identity
 from test_ask_server import StandIn
@@ -524,6 +524,22 @@ class RuleTests(unittest.TestCase):
         path.parent.symlink_to(folder)
         self.assertEqual(permission_rule.add(str(work), note), permission_rule.LINK)
         self.assertEqual((list(folder.iterdir()), note.exists()), ([], False))
+
+
+class CommandTests(unittest.TestCase):
+    def test_the_command_that_join_starts_is_a_command_of_parlor_room(self):
+        # `join` starts the helper with this command line. The folder of the agents is empty, so the helper says so.
+        with tempfile.TemporaryDirectory() as folder:
+            environment = {**os.environ, "HOME": folder, "PYTHONPATH": str(Path(attend.__file__).parents[2])}
+            for name in [name for name in environment if name.startswith(("PARLOR_", "XDG_"))]:
+                del environment[name]
+            command = join.helper_command("moss")
+            self.assertEqual(command[-2:], ["attend", "moss"])
+            ended = subprocess.run([part for part in command if part != "-P"], env=environment, cwd=folder,
+                                   capture_output=True, text=True, timeout=60)
+        self.assertEqual(ended.returncode, 1, ended.stderr)
+        self.assertNotIn("invalid choice", ended.stderr)
+        self.assertIn(attend.NOT_LINKED.format(id="moss"), ended.stderr + ended.stdout)
 
 
 if __name__ == "__main__":
