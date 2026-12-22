@@ -1,13 +1,13 @@
 // The feed of a room: the messages the page holds, how a snapshot and an earlier page join them, and their rows.
 //
-// The rows are drawn here and not with MessageRow of messages/row.js: a look needs the parts of a room message
-// (`.face`, `.body`, `.by`) in fixed places, and the props of MessageRow have no place for them. Both use
-// lib/markdown.js for the text, so model HTML stays plain text here too.
+// A row is the Bubble of messages/bubble.js, the same as in a one-on-one chat, with a face and the line of the sender.
 import { request } from "../core/api.js";
 import { useStore } from "../core/store.js";
 import { renderMarkdown } from "../lib/markdown.js";
 import { currentLook } from "../looks.js";
+import { Bubble } from "../messages/bubble.js";
 import { Receipt } from "../messages/receipt.js";
+import { rowClock, rowDate } from "../messages/transcript-view.js";
 import { usePerson } from "../settings/person.js";
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
 import { MessageImage, Preview } from "./image.js";
@@ -131,14 +131,11 @@ export const newestSeq = feed => feed?.messages.at(-1)?.seq ?? 0;
 
 // --- One message ---
 
-const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-
 export function Time({ stamp }) {
   if (!Number.isSafeInteger(stamp) || stamp <= 0) return null;
   const date = new Date(stamp * 1000);
   if (!Number.isFinite(date.getTime())) return null;
-  return html`<time dateTime=${date.toISOString()} title=${fullDate.format(date)}>${clock.format(date)}</time>`;
+  return html`<time dateTime=${date.toISOString()} title=${rowDate.format(date)}>${rowClock.format(date)}</time>`;
 }
 
 function markMentions(node, handles) {
@@ -227,33 +224,30 @@ function Message({ item, post, feed, members, snapshot, roomId, onMember, onPers
   const pitch = useMemo(() => sender.member ? parse(source) : null, [source, !sender.member]);
   const image = feed.images[item.id];
   const mark = markOf(item, post);
+  const face = kind !== "notice" && html`<${Face} member=${sender.person ?? sender.face} onClick=${(sender.member || sender.person) && pressName} />`;
+  const head = kind !== "notice" && html`<div class="by">
+      ${sender.member ? html`<button type="button" class="name" aria-haspopup="menu"
+        onClick=${event => onMember(sender.member, event.currentTarget)}>${sender.name}</button>`
+        : sender.person ? html`<button type="button" class="name" aria-haspopup="dialog" title="Your name and icon"
+          onClick=${onPerson}>${sender.name}</button>`
+        : html`<span class="name">${sender.name}</span>`}
+      ${" "}${sender.handle && html`<span class="handle">@${sender.handle}</span>`}
+      ${" "}${sender.provider && html`<span class="provider">${sender.provider}</span>`}
+      ${" "}<${Time} stamp=${item.timestamp} />
+    </div>`;
   return html`
-    <article class="message" data-kind=${kind} data-role=${sender.role} data-color=${(sender.member ?? sender.person)?.color}
-      data-short=${drawn.short && !image && !item.ref && !pitch ? "true" : undefined} data-folded=${folded ? "true" : undefined}
-      data-message-id=${item.id} data-seq=${item.seq}>
-      ${kind !== "notice" && html`<${Face} member=${sender.person ?? sender.face} onClick=${(sender.member || sender.person) && pressName} />`}
-      <div class="body">
-        ${kind !== "notice" && html`<div class="by">
-          ${sender.member ? html`<button type="button" class="name" aria-haspopup="menu"
-            onClick=${event => onMember(sender.member, event.currentTarget)}>${sender.name}</button>`
-            : sender.person ? html`<button type="button" class="name" aria-haspopup="dialog" title="Your name and icon"
-              onClick=${onPerson}>${sender.name}</button>`
-            : html`<span class="name">${sender.name}</span>`}
-          ${" "}${sender.handle && html`<span class="handle">@${sender.handle}</span>`}
-          ${" "}${sender.provider && html`<span class="provider">${sender.provider}</span>`}
-          ${" "}<${Time} stamp=${item.timestamp} />
-        </div>`}
-        <${Copy} drawn=${drawn} />
-        ${kind === "notice" && html`<${Time} stamp=${item.timestamp} />`}
-        <${Reference} item=${item} links=${snapshot.room?.links} />
-        ${image && html`<${MessageImage} item=${item} image=${image} roomId=${roomId} senderName=${sender.name} />`}
-        ${isLong(source) && html`<button type="button" class="fold quiet" aria-expanded=${String(!folded)}
-          onClick=${() => setFolded(!folded)}>${folded ? "Show all" : "Show less"}</button>`}
-        ${pitch && html`<${PitchCard} roomId=${roomId} member=${sender.member} pitch=${pitch} />`}
-        ${post?.image && html`<figure class="image"><${Preview} file=${post.image} /></figure>`}
-      </div>
-      ${mark && html`<${Receipt} ...${mark} again=${() => sendPostAgain(roomId, item.id)} />`}
-    </article>
+    <${Bubble} id=${item.id} kind=${kind} role=${sender.role} face=${face} head=${head}
+      after=${mark && html`<${Receipt} ...${mark} again=${() => sendPostAgain(roomId, item.id)} />`} data-color=${(sender.member ?? sender.person)?.color}
+      data-short=${drawn.short && !image && !item.ref && !pitch ? "true" : undefined} data-folded=${folded ? "true" : undefined} data-seq=${item.seq}>
+      <${Copy} drawn=${drawn} />
+      ${kind === "notice" && html`<${Time} stamp=${item.timestamp} />`}
+      <${Reference} item=${item} links=${snapshot.room?.links} />
+      ${image && html`<${MessageImage} item=${item} image=${image} roomId=${roomId} senderName=${sender.name} />`}
+      ${isLong(source) && html`<button type="button" class="fold quiet" aria-expanded=${String(!folded)}
+        onClick=${() => setFolded(!folded)}>${folded ? "Show all" : "Show less"}</button>`}
+      ${pitch && html`<${PitchCard} roomId=${roomId} member=${sender.member} pitch=${pitch} />`}
+      ${post?.image && html`<figure class="image"><${Preview} file=${post.image} /></figure>`}
+    </${Bubble}>
   `;
 }
 

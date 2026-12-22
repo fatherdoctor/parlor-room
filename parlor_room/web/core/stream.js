@@ -176,6 +176,9 @@ export function connectSession() {
     if (state.canSend) state.lastGeneration = state.generation;
     state.delivery = snapshot.delivery;
     state.deliveryId = snapshot.delivery_id;
+    // Both name messages of this page by their ID: the ones that left the agent's queue unread, and the ones in the events.
+    state.takenBack = Array.isArray(snapshot.taken_back) ? snapshot.taken_back : [];
+    state.sentAs = snapshot.sent_as && typeof snapshot.sent_as === "object" ? snapshot.sent_as : {};
     state.answerPending = false;
     state.controls = snapshot.controls && typeof snapshot.controls === "object" ? snapshot.controls : null;
     state.turnStartedAt = snapshot.turn_started_at;

@@ -56,22 +56,22 @@ test("desktop actions align with the first line, and one click reveals every too
     const peer = page.locator("details.activity").nth(1);
     const reply = page.locator(".message.assistant").first();
     await reply.waitFor();
-    assert.match(await reply.locator(".row-meta").textContent(), /\d{2}:\d{2}:\d{2}Worked for 1m 01s/);
+    assert.match(await reply.locator(".stamp").textContent(), /^Worked for 1m 01s · \d{1,2}:\d{2}(\s[AP]M)?$/);
     assert.match(await tool.locator("summary").textContent(), /Ran 2 tool calls/);
     assert.equal(await tool.locator(".activity-body").isVisible(), false);
     assert.equal(await peer.locator(".activity-body").isVisible(), false);
     assert.equal(await page.locator(".activity script").count(), 0);
     const positions = await Promise.all([
       tool.locator("summary .row-meta").boundingBox(), peer.locator("summary .row-meta").boundingBox(),
-      reply.locator(".row-meta").boundingBox(), reply.locator(".copy").boundingBox(),
+      reply.locator(".body").boundingBox(),
     ]);
     assert.ok(Math.abs(positions[0].x - positions[1].x) <= 1);
-    for (const selector of ["time", ".message-copy", ".message-play"]) {
+    for (const selector of [".message-copy", ".message-play"]) {
       const rect = await reply.locator(selector).boundingBox();
-      assert.ok(rect.x >= positions[3].x + positions[3].width);
-      assert.ok(Math.abs(rect.y - positions[3].y) < 10);
+      assert.ok(rect.x >= positions[2].x + positions[2].width);
+      assert.ok(Math.abs(rect.y - positions[2].y) < 10);
     }
-    assert.equal(await page.locator(".events").evaluate(node => getComputedStyle(node).rowGap), "16px");
+    assert.equal(await page.locator(".events").evaluate(node => getComputedStyle(node).rowGap), "11.2px", "the distance of a room");
     await tool.locator("summary").click();
     const samples = tool.locator(".activity-item code");
     assert.equal(await samples.count(), 2);
@@ -276,7 +276,7 @@ test("phone drag reveals times temporarily and taps expose reply and code action
     await touch("touchStart", 280);
     await touch("touchMove", 205);
     await time.waitFor();
-    assert.match(await time.textContent(), /^\d\d:\d\d:\d\d$/);
+    assert.match(await time.textContent(), /^\d{1,2}:\d{2}(\s[AP]M)?$/);
     await touch("touchEnd");
     await time.waitFor({ state: "hidden" });
     assert.equal(await row.locator(".message-copy").isVisible(), false);
@@ -298,9 +298,11 @@ test("phone drag reveals times temporarily and taps expose reply and code action
     assert.equal(await page.evaluate(() => window.spoken), null);
     await row.locator(".message-copy").tap();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), text);
+    assert.ok(Math.abs(await scroll() - initial) <= 1, "the text does not move"); // a pixel of rounding
+    // The bar of the code came above it, so the browser can scroll to its button.
     await row.locator(".code-copy").tap();
     assert.equal((await page.evaluate(() => navigator.clipboard.readText())).trim(), "example()");
-    assert.ok(Math.abs(await scroll() - initial) <= 1, "the text does not move"); // a pixel of rounding
+    const still = await scroll();
     await row.locator("code").evaluate(code => {
       const node = code.firstChild;
       window.getSelection().setBaseAndExtent(node, 0, node, node.length);
@@ -309,14 +311,14 @@ test("phone drag reveals times temporarily and taps expose reply and code action
     await page.getByText("Later", { exact: true }).waitFor();
     await emit(page, [...replies, { id: "new", role: "assistant", text: "Updated" }]);
     await page.getByText("Updated", { exact: true }).waitFor();
-    assert.ok(Math.abs(await scroll() - initial) <= 1, "the text does not move"); // a pixel of rounding
+    assert.ok(Math.abs(await scroll() - still) <= 1, "the text does not move"); // a pixel of rounding
     assert.equal(await page.evaluate(() => window.getSelection().toString().trim()), "example()");
   } finally {
     await browser.close();
   }
 });
 
-test("a room item shows its sender above and its chip below, and its buttons work outside the session's list", async () => {
+test("the buttons of a message work outside the session's list, and a redraw keeps its text and its playback", async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await openTranscript(browser, { viewport: { width: 1280, height: 800 },
@@ -332,18 +334,12 @@ test("a room item shows its sender above and its chip below, and its buttons wor
       const { MessageRow } = await import("/messages/row.js");
       const { html, render } = await import("/vendor/preact-htm.js");
       const host = document.createElement("div");
-      host.id = "room-fixture";
+      host.id = "row-fixture";
       document.getElementById("history").prepend(host);
-      window.drawRoomRow = chip => render(html`<${MessageRow} item=${{ ...item }} sender="Planner" chip=${chip} />`, host);
-      window.drawRoomRow("Sent");
+      window.drawRow = () => render(html`<${MessageRow} item=${{ ...item }} />`, host);
+      window.drawRow();
     }, item);
-    const row = page.locator("#room-fixture .message");
-    const [sender, copy, chip] = await Promise.all([".message-sender", ".copy", ".message-chip"]
-      .map(selector => row.locator(selector).boundingBox()));
-    assert.ok(sender.y + sender.height <= copy.y + 1, "the sender is above the text");
-    assert.ok(copy.y + copy.height <= chip.y + 1, "the chip is below the text");
-    assert.ok(Math.abs(sender.x - copy.x) <= 1 && Math.abs(chip.x - copy.x) <= 1);
-
+    const row = page.locator("#row-fixture .message");
     await row.locator(".message-copy").click();
     await row.locator(".message-copy[data-done]").waitFor();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), text);
@@ -351,16 +347,15 @@ test("a room item shows its sender above and its chip below, and its buttons wor
     await row.locator(".code-copy[data-done]").waitFor();
     assert.equal((await page.evaluate(() => navigator.clipboard.readText())).trim(), "example()");
 
-    // A redraw for a new chip keeps the drawn text and the state of playback.
+    // A redraw keeps the drawn text and the state of playback.
     await row.locator(".message-play").click();
     await row.locator(".message-play", { hasText: "Stop" }).waitFor();
     await page.evaluate(() => {
-      window.drawnCode = document.querySelector("#room-fixture code");
-      window.drawRoomRow("Read");
+      window.drawnCode = document.querySelector("#row-fixture code");
+      window.drawRow();
     });
-    assert.equal(await row.locator(".message-chip").textContent(), "Read");
     assert.equal(await row.locator(".message-play").textContent(), "Stop");
-    assert.equal(await page.evaluate(() => document.querySelector("#room-fixture code") === window.drawnCode), true);
+    assert.equal(await page.evaluate(() => document.querySelector("#row-fixture code") === window.drawnCode), true);
     assert.equal(await row.locator(".code-bar").count(), 1);
     await row.locator(".message-play").click();
     await row.locator(".message-play", { hasText: "Play" }).waitFor();

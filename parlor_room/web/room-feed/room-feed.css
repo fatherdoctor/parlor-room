@@ -108,7 +108,6 @@
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
   column-gap: .5rem;
-  padding-inline-start: 0;
 }
 .room .message > .body { grid-column: 2; min-width: 0; }
 /* The mark of the person's own message lies on the lower edge of its body (messages/messages.css). */
@@ -123,14 +122,11 @@
   column-gap: .5rem;
 }
 .room .message[data-kind="notice"] time { font-size: .75rem; }
-.room .message[data-role="operator"] .copy { padding: .625rem .75rem; border: 1px solid var(--line); background: var(--bubble); }
 .room .message[data-folded] .copy { max-height: 12lh; overflow: hidden; }
 .room .copy > p { white-space: pre-line; }
 .room time { white-space: nowrap; }
 .room .by { display: flex; flex-wrap: wrap; align-items: center; column-gap: .35rem; min-width: 0; overflow-wrap: anywhere; }
 .room .message[data-kind="message"] .by time { margin-inline-start: auto; }
-/* In a cell, a word that breaks anywhere would make the column one letter wide. The table scrolls instead. */
-.room .table-scroll :is(th, td) { overflow-wrap: normal; }
 .room .by :is(.handle, .provider, time) { color: var(--muted); }
 /* A note between agents is one small line of text without a bubble, quieter than an answer. Notes stand close together. */
 .room .message[data-kind="note"] { cursor: pointer; column-gap: .4rem; color: var(--muted); font-size: .8125rem; line-height: 1.25rem; }

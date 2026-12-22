@@ -41,7 +41,7 @@ function textOf(node) {
 
 const web = path.join(__dirname, "../parlor_room/web");
 const file = process.env.BASELINE_APP ? fs.readFileSync(process.env.BASELINE_APP, "utf8")
-  : ["transcript-view.js", "receipt.js", "row.js", "rows.js"].map(name => fs.readFileSync(path.join(web, "messages", name), "utf8")).join("\n");
+  : ["transcript-view.js", "receipt.js", "bubble.js", "row.js", "rows.js"].map(name => fs.readFileSync(path.join(web, "messages", name), "utf8")).join("\n");
 const source = process.env.BASELINE_APP ? file.slice(file.indexOf("function isToolStep("), file.indexOf("function renderEvents(")) : file;
 const part = source.replace(/^import .*;$/gm, "").replaceAll("export ", "");
 assert.match(fs.readFileSync(path.join(web, "settings/settings.js"), "utf8"), /export const showToolSteps = false;/);
@@ -126,7 +126,7 @@ if (!process.env.BASELINE_APP) {
   const sentRow = sandbox.eventRows([{ id: "sent-1", role: "user", text: "Immediate copy", sent: true }])[0];
   assert.equal(sentRow.className, "message user sent");
   assert.equal(sentRow.dataset.sent, "true");
-  assert.equal(textOf(sentRow.children[0]), "Immediate copySent", "the mark follows the text");
+  assert.deepEqual(sentRow.children.slice(0, 2).map(textOf), ["Immediate copy", "Sent"], "the mark follows the text");
   assert.equal(sentRow.dataset.rawText, "Immediate copy");
 }
 for (const item of [{ ...tools[0], summary: "Command" }, { ...tools[0], timestamp: null },

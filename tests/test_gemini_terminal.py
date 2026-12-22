@@ -14,7 +14,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler
-from parlor_room.terminal_gate import FIELDS
+from parlor_room.terminal_gate import FIELDS, DeliveryUnconfirmed
+from parlor_room.terminal_readiness import queued_messages
 from parlor_room.transcript import TranscriptAdapter, process_start
 from parlor_room import sessions
 
@@ -59,6 +60,7 @@ class FakeGeminiTerminal:
         self.pasted = []
         self.panes = None
         self.program = "agy"      # the program in front of the pane
+        self.waiting = None       # a list: a pasted message waits in it, as Antigravity CLI 1.5.30 shows it
         self.before_paste = None  # runs between the last look and the paste
         self.step = 0
 
@@ -98,6 +100,11 @@ class FakeGeminiTerminal:
             return ["Command output", "Still working", *self.task_block(), self.status_line,
                     "Upgrade to Antigravity CLI" if self.dialog else ""]
         rule = "─" * self.width
+        if self.waiting is not None:
+            footer = "  Press up to edit queued messages" if self.waiting else "  esc to cancel"
+            return ["> An earlier prompt", "⣷  Reading the tide table... 6s",
+                    *(f"▸ {text} (alt+m to send immediately)" for text in self.waiting), rule, ">", rule,
+                    footer + "          auto · Gemini Neon · high", "", ""]
         middle = "Upgrade to Antigravity CLI" if self.dialog else rule
         shown = self.draft or (f"\x1b[2m{self.suggestion}\x1b[0m" if self.suggestion else "")
         rows = [rule, "❯ " + shown, middle, *self.task_block()]
@@ -152,6 +159,10 @@ class FakeGeminiTerminal:
             if "paste-buffer" in submit:
                 text = self.buffer.decode()
                 self.pasted.append(text)
+                if self.waiting is not None:
+                    limit = self.width - len("▸  (alt+m to send immediately)")
+                    self.waiting.append(text if len(text) <= limit else text[:limit - 3] + "...")
+                    return b"sent\n"
                 self.record(text)
                 self.status_line = ("esc to cancel · auto · Gemini 4 Neon · high"
                                     if self.status_line == "auto · Gemini 4 Neon · high" else
@@ -160,6 +171,13 @@ class FakeGeminiTerminal:
                 raise AssertionError("unexpected terminal input")
             return b"sent\n"
         raise AssertionError(f"unexpected tmux command {command}")
+
+
+class Stubborn(list):
+    """A queue that takes nothing more."""
+
+    def append(self, _):
+        pass
 
 
 @unittest.skipIf(os.geteuid() == 0, "the owner gate must run without root")
@@ -238,6 +256,35 @@ class GeminiGateTests(unittest.TestCase):
         self.assertIn("check ; literal $value", self.rows()[0]["content"])
         self.assertNotIn("queued", self.gate.status())
 
+    def test_a_message_that_the_screen_shows_in_the_queue_is_received(self):
+        self.terminal.waiting = []
+        self.terminal.width = 100
+        self.assertTrue(self.send("Say only the word blue."))
+        self.assertTrue(self.gate.queued)
+        self.assertEqual(self.rows(), [], "the record has nothing yet")
+
+    def test_the_queue_sign_never_guesses(self):
+        cut = "A long message about the tides. " * 8
+        for label, waiting, text in (("cut on the screen", [], cut.strip()), ("an equal one from before", None, "Yes")):
+            with self.subTest(label=label), patch("parlor_room.terminal_gate.time.sleep"), \
+                    patch("parlor_room.terminal_gate.time.monotonic", side_effect=(at / 10 for at in range(10_000))):
+                self.terminal.waiting = waiting if waiting is not None else [text]
+                if waiting is None:
+                    # The program does not take the new one: only the older one stays on the screen.
+                    self.terminal.waiting = Stubborn([text])
+                with self.assertRaises(DeliveryUnconfirmed):
+                    self.send(text)
+                self.assertFalse(self.gate.queued)
+
+    def test_only_the_box_of_the_queue_is_read(self):
+        rule = "─" * 40
+        queue = ["▸ First (alt+m to send immediately)", "▸ Second (alt+m to send immediately)"]
+        hint = "  Press up to edit queued messages     auto"
+        self.assertEqual(queued_messages(["talk", *queue, rule, ">", rule, hint, ""]), ["Second", "First"])
+        for rows in ([*queue, rule, ">", rule, "  esc to cancel"], [*queue, "talk", rule, ">", rule, hint], [*queue, ">", rule, hint],
+                     [*queue, rule, "text", rule, hint], [hint], [], ["▸ Cut...", rule, ">", rule, hint]):
+            self.assertEqual(queued_messages(rows), [], rows)
+
     def test_busy_spinner_and_markers_allow_send(self):
         turn = self.start_turn()
         for label, setup in (
@@ -261,7 +308,6 @@ class GeminiGateTests(unittest.TestCase):
 
         def move(command, *args, **kwargs):
             self.terminal.draft += "x"
-            self.assertNotEqual(command, "capture-pane")
             if command == "if-shell":
                 self.assertNotIn("cursor", args[3])
                 self.assertNotIn("history_size", args[3])

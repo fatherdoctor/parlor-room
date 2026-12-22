@@ -46,7 +46,7 @@ The markup is the same for every look.
 | Members and dialogs | `.member` with `.face`, `.name` and `small` (`.handle`, `.provider`), `.room-dialog`, `.dialog-head`, `.facts`, `.pitch`, `.name-form`, `.colors`, `.actions`, `.primary`, `.quiet` |
 | Lists and text | `.session-button`, `.unread`, `.empty-room` (`.faces`, `.choices`), `.new-line`, `.mention`, `.table-scroll` |
 
-A one-on-one chat uses `.message.user` and `.message.assistant` with `.copy`, and no `data-kind`. Name `[data-kind]` in the rules for a room, so that they leave those chats alone.
+A one-on-one chat draws the same `.message[data-kind]` with `.body` and `.copy`, without a face and without `.by`, so one rule for the bubble serves both. Its time is `.stamp`, at the end of the last line. Put `.room` before a rule that places the face or its column.
 
 States are attributes:
 

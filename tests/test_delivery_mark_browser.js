@@ -43,7 +43,7 @@ const measure = (page, text) => page.locator(".message.user").filter({ hasText: 
   const lines = document.createRange();
   lines.selectNodeContents(copy);
   const sign = row.querySelector(".receipt .sign");
-  return { row: box(row), bubble: box(copy), sign: box(sign), word: box(row.querySelector(".receipt .again")),
+  return { row: box(row), bubble: box(row.querySelector(".body")), sign: box(sign), word: box(row.querySelector(".receipt .again")),
     lines: [...lines.getClientRects()].map(({ right, bottom }) => ({ right, bottom })),
     next: row.nextElementSibling && row.nextElementSibling.getBoundingClientRect().top - row.getBoundingClientRect().bottom,
     page: document.documentElement.scrollWidth };

@@ -598,6 +598,63 @@ class TranscriptTests(unittest.TestCase):
                 self.append(path, {"type": "user", "message": {"role": "user", "content": marked}})
                 self.assertEqual([event["text"] for event in adapter.snapshot()["events"]], ["start", text])
 
+    def queue_session(self, directory, looks):
+        """A busy session whose gate confirms each message, with the rows of Claude Code 2.1.355 for its queue."""
+        busy = {"generation": "owner", "ready": True, "phase": "busy", "owner_process": {"pid": 1, "start_ticks": 2}}
+        path, adapter, gate = self.receipt_session(directory, looks(busy, {"accepted": True}))
+        self.enterContext(gate)
+        return path, adapter
+
+    def test_a_message_that_leaves_the_queue_unread_is_taken_back(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path, adapter = self.queue_session(directory, lambda busy, yes: [busy, yes, yes, busy, busy, busy, busy, busy])
+            generation = adapter.snapshot()["generation"]
+            for name, message in (("a" * 32, "First"), ("b" * 32, "Second")):
+                adapter.send(message, generation, name)
+                self.append(path, {"type": "queue-operation", "operation": "enqueue", "content": message})
+            self.assertNotIn("taken_back", adapter.snapshot())
+            # A turn takes one in: the queue loses it, and the entry shows it.
+            self.append(path, {"type": "queue-operation", "operation": "remove", "content": "First", "reason": "absorbed_mid_turn"})
+            taken_in = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "First", "commandMode": "prompt",
+                                                             "source_uuid": "9a67e2eb-2d74-46a3-bb5d-6e6f515c12e5"}}
+            self.append(path, taken_in)
+            self.append(path, taken_in)
+            snapshot = adapter.snapshot()
+            self.assertNotIn("taken_back", snapshot)
+            [shown] = [event for event in snapshot["events"] if event["role"] == "user"]
+            self.assertEqual((shown["kind"], shown["text"]), ("message", "First"), "once, at the place where the turn took it in")
+            self.assertEqual(snapshot["sent_as"], {shown["id"]: "a" * 32})
+            # The person takes the other one back into the box of the terminal, and sends it from there.
+            self.append(path, {"type": "queue-operation", "operation": "popAll", "content": "Second"})
+            self.assertEqual(adapter.snapshot()["taken_back"], ["b" * 32])
+            self.append(path, {"type": "queue-operation", "operation": "enqueue", "content": "Second"})
+            self.assertNotIn("taken_back", adapter.snapshot())
+            self.append(path, {"type": "user", "message": {"role": "user", "content": "Second"}})
+            snapshot = adapter.snapshot()
+            self.assertEqual(sorted(snapshot["sent_as"].values()), ["a" * 32, "b" * 32])
+
+    def test_a_session_that_ends_or_changes_takes_its_queue_back(self):
+        for end in ("process", "conversation"):
+            with self.subTest(end=end), tempfile.TemporaryDirectory() as directory:
+                path, adapter = self.queue_session(directory, lambda busy, yes: [busy, yes, busy] + [busy] * 3)
+                adapter.send("Waits", adapter.snapshot()["generation"], "a" * 32)
+                self.append(path, {"type": "queue-operation", "operation": "enqueue", "content": "Waits"})
+                self.assertNotIn("taken_back", adapter.snapshot())
+                if end == "process":
+                    with patch.object(adapter, "owner_current", return_value=False), patch.object(adapter, "refresh_owner"):
+                        self.assertEqual(adapter.snapshot()["taken_back"], ["a" * 32])
+                else:
+                    path.rename(path.with_suffix(".old"))
+                    path.write_text(event("assistant", "new"), encoding="utf-8")
+                    self.assertEqual(adapter.snapshot()["taken_back"], ["a" * 32])
+
+    def test_a_message_that_holds_the_marks_of_a_paste_itself_is_confirmed(self):
+        now = datetime.now(timezone.utc).isoformat()
+        message = 'What is <pasted_content id="x">\none\n</pasted_content id="x"> in the log?'
+        row = {"type": "user", "timestamp": now, "message": {"role": "user", "content": message}}
+        self.assertTrue(matches_receipt(row, "claude", message, 0))
+        self.assertFalse(matches_receipt(row, "claude", message + "!", 0))
+
     def test_the_marks_of_a_paste_are_no_part_of_a_message(self):
         from parlor_room.transcript import claude_typed
         self.assertEqual(claude_typed('See <pasted_content id="a1">\none\ntwo\n</pasted_content id="a1"> and '

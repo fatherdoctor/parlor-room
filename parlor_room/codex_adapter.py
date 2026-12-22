@@ -790,7 +790,7 @@ class CodexAdapter:
                     self._queue_targets.clear()
             return result
 
-    def send(self, text, generation):
+    def send(self, text, generation, message_id=None):
         validate_message(text, multiline=self.multiline)
         with self._lock:
             if (not self.allow_send or not generation or generation != self._generation

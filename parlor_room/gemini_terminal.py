@@ -19,6 +19,7 @@ from .local_socket import clear_socket, peer_uid, unix_server
 from .messages import MAX_JSON
 from .terminal_gate import AgentEnded, DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate, read_registration
+from .terminal_readiness import plain_rows, queued_messages
 from .transcript import MAX_TAIL, gemini_user_text
 
 
@@ -51,6 +52,8 @@ class GeminiGate(RegisteredGate):
         if config.get("provider") != "gemini":
             raise ValueError("Register one Gemini session")
         super().__init__(config)
+        self.queued = False
+        self.queued_before = 0
         stop = self.automatic.get("stop")
         if stop is not None:
             prefixes = stop.get("interrupt_prefixes") if isinstance(stop, dict) else None
@@ -128,6 +131,25 @@ class GeminiGate(RegisteredGate):
                 turn = turn_id_for_row(row)
         return turn
 
+    # The queue. The record gets a message only at the turn that takes it, so the screen is the only sign before that.
+
+    def shown_in_queue(self, message):
+        try:
+            rows = plain_rows(self.call("capture-pane", "-e", "-p", "-t", self.pane))
+        except (OSError, subprocess.SubprocessError):
+            return 0
+        return queued_messages(rows).count(message)
+
+    def paste(self, message, state, deadline):
+        # An equal text from before is not this message.
+        self.queued_before = self.shown_in_queue(message)
+        self.queued = False
+        return super().paste(message, state, deadline)
+
+    def waits_in_queue(self, message):
+        self.queued = self.shown_in_queue(message) > self.queued_before
+        return self.queued
+
     def controls(self):
         result = {"send": True, "queue": False}
         result.update(dict.fromkeys(UNSUPPORTED, False))
@@ -174,7 +196,8 @@ class GeminiHandler(socketserver.BaseRequestHandler):
                 elif kind == "send":
                     action = "gate_send"
                     accepted = gate.send(request, uid)
-                    reply = {"accepted": accepted}
+                    # The session can still end with it in the queue; then the page takes its word back.
+                    reply = {"accepted": accepted, **({"queued": True} if accepted and gate.queued is True else {})}
                     outcome = "confirmed" if accepted else "refused"
                 elif kind in UNSUPPORTED:
                     action = f"gate_{kind}"

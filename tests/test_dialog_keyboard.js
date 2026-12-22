@@ -123,6 +123,11 @@ for (const [width, height] of [[412, 892], [360, 640]]) {
         assert.equal(await field.inputValue(), "Night desk");
         assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), "nothing scrolls sideways");
         if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/keyboard-${width}-${dialogs.findIndex(item => item[0] === name)}.png` });
+        // The focus moves to the field and no size changes.
+        await dialog.getByRole("button", { name: "Save" }).focus();
+        await dialog.evaluate(node => { node.scrollTop = node.scrollHeight; });
+        await field.evaluate(node => node.focus({ preventScroll: true }));
+        await shown(0, free, "the focus comes while the keyboard is open");
         await keyboard(page, height);
         assert.ok((await box(dialog)).bottom > free, "without the keyboard it has the page again");
         await dialog.getByRole("button", { name: "Cancel" }).tap();

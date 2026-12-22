@@ -78,14 +78,12 @@
 }
 
 .topbar {
-  /* The icon, and not the space for the finger around it, stands on the line of the text below. */
-  --icon-inset: .7rem;
   display: flex;
   align-items: center;
   gap: .25rem;
   /* The space for the round corners of a phone comes from shell/layout.css. */
   min-height: calc(var(--bar-height) + var(--corner-top));
-  padding: calc(.2rem + var(--corner-top)) max(clamp(.8rem, 4vw, 2rem) - var(--icon-inset), var(--corner-side) - var(--icon-inset)) .2rem;
+  padding: calc(.2rem + var(--corner-top)) var(--head-side) .2rem;
   background: var(--panel);
 }
 

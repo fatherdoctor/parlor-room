@@ -21,7 +21,10 @@ function isUserTranscriptEntry(item) {
     && typeof item.text === "string";
 }
 
-const sameText = text => text.replace(/\r\n?/g, "\n").replace(/[^\S\n]+/g, " ").trim();
+// The server shows a text of Claude Code without the marks of a paste (transcript.py), so a message that holds such marks
+// itself is compared without them too.
+const PASTE = /<pasted_content id="([^"<>]*)">\n([^]*?)\n<\/pasted_content id="\1">/g;
+const sameText = text => text.replace(PASTE, "$2").replace(/\r\n?/g, "\n").replace(/[^\S\n]+/g, " ").trim();
 
 // --- The copy of the browser tab: no text is lost in a reload ---
 
@@ -165,13 +168,31 @@ export function reconcileOutbox(state) {
   }
   const named = state?.deliveryId && state.outbox?.find(copy => copy.mark === state.deliveryId && copy.stage === "answered");
   const now = { confirmed: "delivered", unconfirmed: "unsure" }[state?.delivery];
-  if (named && now && ["sent", "unsure"].includes(named.delivery) && named.delivery !== now) {
+  if (named && now && !state.takenBack?.includes(named.mark) && ["sent", "unsure"].includes(named.delivery) && named.delivery !== now) {
     settle(named, now);
     changed = true;
   }
+  // The agent had the message in its queue, and somebody took it out or the session ended. Nobody has read it.
+  for (const copy of state?.takenBack?.length ? state.outbox ?? [] : []) {
+    if (!state.takenBack.includes(copy.mark) || !["sent", "delivered"].includes(copy.delivery)) continue;
+    settle(copy, "unsure");
+    changed = true;
+  }
   const matched = state?.matchedEventIds ?? new Set();
+  const others = state ? state.othersEventIds ??= new Set() : null;
   for (const item of state?.outbox?.length ? state.events ?? [] : []) {
     if (!isUserTranscriptEntry(item) || matched.has(item.id)) continue;
+    // The server knows which message an entry shows, if this server took it. A name that is not here is one of another device.
+    const mark = state.sentAs?.[item.id];
+    if (state.outbox.some(copy => copy.mark === mark)) {
+      matched.add(item.id);
+      state.outbox = state.outbox.filter(copy => copy.mark !== mark);
+      changed = true;
+      continue;
+    }
+    // The server forgets after some messages, so the page remembers it.
+    if (mark) others.add(item.id);
+    if (others.has(item.id)) continue;
     // Not one that never left. Of two messages with the same text, the one on its way comes before the uncertain one.
     const waiting = state.outbox.filter(copy => copy.stage !== "queued" && copy.delivery !== "unsent");
     const soon = copy => copy.delivery !== "unsure" || !item.timestamp

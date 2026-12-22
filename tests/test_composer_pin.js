@@ -76,7 +76,7 @@ test("phone composer stays pinned during touch scrolling and keyboard resize", a
     assert.equal((await header.boundingBox()).y, top.y + 20);
     const panned = await composer.boundingBox();
     assert.equal(panned.y + panned.height, 520);
-    await visibleArea(270, 70, 2);
+    await visibleArea(250, 70, 2);
     assert.deepEqual(await composer.boundingBox(), panned);
     assert.equal((await header.boundingBox()).y, top.y + 20);
     await visibleArea(844, 0);

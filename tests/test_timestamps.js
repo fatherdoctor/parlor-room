@@ -48,53 +48,48 @@ const context = vm.createContext({
 vm.runInContext(`(() => {${fs.readFileSync(path.join(web, "vendor/preact-htm.js"), "utf8").replace(/export\s*\{([^}]*)\};?\s*$/,
   (_, names) => `Object.assign(globalThis, {${names.replace(/(\w+) as (\w+)/g, "$2: $1")}});`)}})();`, context);
 vm.runInContext("const showToolSteps = false;", context);
-for (const name of ["lib/markdown.js", "messages/transcript-view.js", "messages/receipt.js", "messages/row.js", "messages/rows.js"]) {
+for (const name of ["lib/markdown.js", "messages/transcript-view.js", "messages/receipt.js", "messages/bubble.js", "messages/row.js", "messages/rows.js"]) {
   vm.runInContext(fs.readFileSync(path.join(web, name), "utf8").replace(/^import .*;$/gm, "").replaceAll("export ", ""), context);
 }
 const drawn = item => context.eventRows([item])[0];
 
 const row = { id: "text", kind: "message", role: "user", text: "Draft", timestamp: 1700000000 };
-const exact = drawn(row).children[0].children[0];
+const [copy, stamp] = drawn(row).children[0].children;
+assert.equal(copy.className, "copy markdown");
+assert.equal(stamp.className, "stamp");
+const exact = stamp.children[0];
 assert.equal(exact.tag, "time");
 assert.equal(exact.dateTime, "2023-11-14T22:13:20.000Z");
-assert.doesNotMatch(exact.textContent, /^~/);
-assert.match(exact.textContent, /^\d{2}:\d{2}:\d{2}$/);
-assert.equal(drawn({ ...row, timestamp: null }).children[0].className, "copy markdown");
+assert.match(exact.textContent, /^\d{1,2}:\d{2}(\s[AP]M)?$/, "a time has no seconds");
+const stampOf = item => drawn(item).children[0].children[1];
+assert.equal(stampOf({ ...row, timestamp: null }), undefined);
 const reply = { ...row, role: "assistant", duration_seconds: 61.9 };
-assert.equal(drawn(reply).children[0].children[1].textContent, "Worked for 1m 01s");
-assert.equal(drawn({ ...reply, duration_seconds: null }).children[0].children.length, 1);
-assert.equal(drawn({ ...reply, timestamp: null }).children[0].children[0].textContent, "Worked for 1m 01s");
+assert.equal(stampOf(reply).textContent, `Worked for 1m 01s · ${exact.textContent}`);
+assert.equal(stampOf(reply).children[0].title, "Worked for 1m 01s");
+assert.equal(stampOf({ ...reply, duration_seconds: null }).textContent, exact.textContent);
+assert.equal(stampOf({ ...reply, timestamp: null }).textContent, "Worked for 1m 01s");
 const tools = [1, 2].map(id => ({ ...row, id, kind: "tool", time_source: "turn_start" }));
 assert.equal(context.eventRows(tools).length, 1);
-const approximate = drawn({ ...row, time_source: "turn_start" }).children[0].children[0];
-assert.match(approximate.textContent, /^\d{2}:\d{2}:\d{2}$/);
+const approximate = stampOf({ ...row, time_source: "turn_start" }).children[0];
+assert.equal(approximate.textContent, exact.textContent);
 assert.match(approximate.title, /^Turn started /);
-console.log("Exact and approximate timestamps and observed turn durations appear on transcript headers.");
+console.log("Exact and approximate times and the time of a turn stand below the text, without seconds.");
 
-// A room draws its messages with the same component: the sender above the message, the chip under it.
-const roomItem = {
-  id: "ab".repeat(16), seq: 7, kind: "message", role: "assistant", text: "The plan is ready.", timestamp: 1700000000,
-  sender_id: "planner-b", mentions: [],
-};
-function roomRow(props) {
-  const host = new Node("div");
-  context.render(context.html`<${context.MessageRow} ...${props} />`, host);
-  assert.equal(host.children.length, 1);
-  return host.children[0];
+// A room and a chat draw the same bubble. Only a room gives it a face and a line with the sender.
+const host = new Node("div");
+context.render(context.html`<${context.Bubble} id="one" role="agent" face=${context.html`<i>Face</i>`} head=${context.html`<b>Planner</b>`}
+  data-seq="7"><p>The plan is ready.</p></${context.Bubble}>`, host);
+const [inRoom] = host.children, inChat = drawn(reply);
+assert.equal(inRoom.tag, "article");
+assert.deepEqual([inRoom.dataset.messageId, inRoom.dataset.seq], ["one", "7"]);
+assert.deepEqual(inRoom.children.map(child => child.textContent), ["Face", "PlannerThe plan is ready."]);
+for (const [bubble, name] of [[inRoom, "message"], [inChat, "message assistant"]]) {
+  assert.deepEqual([bubble.className, bubble.dataset.kind, bubble.dataset.role], [name, "message", "agent"]);
 }
-const parts = node => node.children.map(child => child.className);
-const room = roomRow({ item: roomItem, sender: context.html`<strong>Planner</strong>`, chip: "Answered" });
-assert.equal(room.tag, "article");
-assert.equal(room.className, "message assistant");
-assert.equal(room.dataset.messageId, roomItem.id);
-assert.deepEqual(parts(room), ["message-sender", "row-meta", "copy markdown", "message-actions", "message-chip"]);
-assert.deepEqual(room.children.map(child => child.textContent),
-  ["Planner", exact.textContent, "The plan is ready.", "CopyPlay", "Answered"]);
-assert.equal(room.children[0].children[0].tag, "strong", "a sender may be a node");
-assert.deepEqual(parts(roomRow({ item: roomItem })), ["row-meta", "copy markdown", "message-actions"]);
-const roomNotice = roomRow({ item: { ...roomItem, kind: "notice", role: "system", text: "Wakes stopped." } });
-assert.deepEqual(parts(roomNotice), ["row-meta", "copy system-copy"]);
-console.log("MessageRow draws a room item with its sender and its chip, and neither when they are not given.");
+assert.deepEqual(inChat.children.map(child => child.className), ["body", "message-actions"]);
+assert.equal(drawn(row).dataset.role, "operator");
+assert.equal(drawn({ ...row, role: "system" }).dataset.kind, "notice");
+console.log("A room and a one-on-one chat draw their messages with one bubble.");
 
 const handlers = {};
 const events = {

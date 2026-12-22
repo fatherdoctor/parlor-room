@@ -63,6 +63,10 @@ class Snapshot(TypedDict):
     delivery: str | None
     # Which message `delivery` is about: the `id` that the page gave it.
     delivery_id: NotRequired[str | None]
+    # Messages of the page that left the queue of the agent and never became a prompt.
+    taken_back: NotRequired[list[str]]
+    # The `id` that the page gave the message which an event shows, by the ID of the event.
+    sent_as: NotRequired[dict[str, str]]
     controls: NotRequired[TurnControls]
     turn_started_at: NotRequired[int]
     # The provider's own phase, from its send gate: "idle", "busy" or absent when unknown.
@@ -77,6 +81,6 @@ class Adapter(Protocol):
     supports_approvals: bool
 
     def snapshot(self) -> Snapshot: ...
-    def send(self, message: str, generation: str) -> str | None: ...
+    def send(self, message: str, generation: str, message_id: str | None = None) -> str | None: ...
     def decide(self, approval_id: str, decision: str) -> None: ...
     def control(self, action: str, token: str, generation: str, message: str | None = None) -> None: ...
