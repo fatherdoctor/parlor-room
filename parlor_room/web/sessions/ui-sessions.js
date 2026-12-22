@@ -1,6 +1,7 @@
 // The session list (rail and drawer), the selected session and the shared per-session state.
-// This is the top feature module: it imports the others, and none of them imports it. They read what it knows
-// from the store, and reach its functions through the table in core/legacy-dom.js.
+// chat-list.js holds the components of the list; this file draws them. This is the top feature module: it imports the
+// others, and none of them imports it. They read what it knows from the store, and reach its functions through the
+// table in core/legacy-dom.js.
 import { displayedRecovery, showDraftRecovery, syncComposer } from "../composer/ui-composer.js";
 import { request } from "../core/api.js";
 import {
@@ -10,9 +11,10 @@ import {
 import { createSlice } from "../core/store.js";
 import { closeStream, connectSession, source } from "../core/stream.js";
 import { renderContextChips } from "../menu/session-details.js";
-import { rowClock, rowDate } from "../messages/transcript-view.js";
-import { renderEvents, sessionStatus, setSessionStatus, stopPlayback } from "../messages/ui-messages.js";
+import { renderEvents, setSessionStatus, stopPlayback } from "../messages/ui-messages.js";
 import { applySiteDisplay } from "../settings/ui-settings.js";
+import { html, render } from "../vendor/preact-htm.js";
+import { ChatList, QuickLinks } from "./chat-list.js";
 
 let sessions = [];
 let active = null;
@@ -20,7 +22,6 @@ let site = null;
 const states = new Map();
 let refreshingSessions = false;
 let quickLinks = [];
-let shownQuickLinks = null;
 
 // The slices of docs/architecture.md, section 5.3, that the v0.1 page has. This module creates them, so it holds
 // their only writers. `chats[id]` is the v0.1 state of one session: the modules still change its fields in place
@@ -73,78 +74,19 @@ export function accessRequired(text = "Ask the console administrator for a new a
   syncComposer();
 }
 
-const chatStatusLabels = {
-  ready: "Connected", working: "Working", approval: "Waiting for approval",
-  offline: "Unreachable", connecting: "Connecting…",
-};
-
-function updateSessionButtons(list) {
-  const current = new Map(Array.from(list.children, button => [button.dataset.session, button]));
-  for (const session of sessions) {
-    let button = current.get(session.id);
-    if (!button) {
-      button = textElement("button", "", "session-button");
-      button.type = "button";
-      button.dataset.session = session.id;
-      const name = document.createElement("span");
-      name.append(textElement("strong", session.label), textElement("small", session.provider));
-      const status = textElement("span", "", "session-list-status");
-      const dot = textElement("span", "", "status-dot");
-      dot.setAttribute("aria-hidden", "true");
-      status.append(dot, document.createElement("span"));
-      const time = textElement("time", "", "session-list-time");
-      button.append(name, time, status);
-      button.addEventListener("click", () => selectSession(session.id));
-      list.append(button);
-    }
-    const state = states.get(session.id);
-    const [, time, status] = button.children;
-    const [dot, label] = status.children;
-    const hasStream = active?.id === session.id;
-    const summary = session.summary;
-    const [kind] = hasStream ? sessionStatus(state, session.label) :
-      summary ? sessionStatus({
-        connection: "connected", status: summary.status, controls: { active: summary.working },
-        pendingCount: summary.pending,
-      }, session.label) : ["connecting"];
-    const text = chatStatusLabels[kind];
-    if (label.textContent !== text) label.textContent = text;
-    if (dot.dataset.state !== kind) dot.dataset.state = kind;
-    const stamp = hasStream ? state.lastActivity ?? summary?.lastActivity : summary?.lastActivity;
-    const date = Number.isSafeInteger(stamp) && stamp > 0 ? new Date(stamp * 1000) : null;
-    time.hidden = !date || !Number.isFinite(date.getTime());
-    if (!time.hidden) {
-      const dateTime = date.toISOString();
-      if (time.dateTime !== dateTime) {
-        time.dateTime = dateTime;
-        time.textContent = rowClock.format(date);
-        time.title = rowDate.format(date);
-      }
-    }
-    button.setAttribute("aria-current", String(active?.id === session.id));
-    current.delete(session.id);
-  }
-  for (const button of current.values()) button.remove();
-}
-
-// The server has checked each link. Sessions render often, so an unchanged list is left alone and keeps its focus.
 function renderQuickLinks() {
-  if (shownQuickLinks === quickLinks) return;
-  shownQuickLinks = quickLinks;
   for (const section of [element("quick-links"), element("mobile-quick-links")]) {
     section.hidden = !quickLinks.length;
-    section.replaceChildren(...(quickLinks.length ? [textElement("h2", "Links")] : []), ...quickLinks.map(({ label, url }) => {
-      const link = textElement("a", label);
-      link.href = url;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      return link;
-    }));
+    render(html`<${QuickLinks} links=${quickLinks} />`, section);
   }
 }
 
+// Draws at once, so a caller that changed a state's fields in place sees them on the page when this returns.
 export function renderSessions() {
-  for (const list of lists) updateSessionButtons(list);
+  for (const list of lists) {
+    render(html`<${ChatList} entries=${sessions} states=${states} activeId=${active?.id ?? null}
+                             onSelect=${selectSession} />`, list);
+  }
   renderQuickLinks();
 }
 
