@@ -23,6 +23,7 @@ let active = null;
 let site = null;
 const states = new Map();
 let refreshingSessions = false;
+let namedAt = -Infinity; // A list that was asked for before the last new name is old.
 let quickLinks = [];
 
 // The slices of docs/architecture.md, section 5.3, that the v0.1 page has. This module creates them, so it holds
@@ -46,7 +47,7 @@ function publishSessions() {
   slices.activeId.update(() => active?.id ?? null);
 }
 
-answerUpcalls({ accessRequired, refreshSessionSummaries, renderSessions });
+answerUpcalls({ accessRequired, chatNamed, refreshSessionSummaries, renderSessions });
 
 export function accessRequired(text = "Ask the console administrator for a new access link.", recoveredDrafts = displayedRecovery) {
   stopPlayback();
@@ -149,7 +150,27 @@ function newSessionState() {
 
 function validSessions(rows) {
   return Array.isArray(rows) ? rows.filter(session =>
-    session && typeof session.id === "string" && typeof session.label === "string") : [];
+    session && typeof session.id === "string" && typeof session.label === "string").map(row => named(row, row.label, row.given)) : [];
+}
+
+// Every part of the page says the name that the person gave. `standard` keeps the label of the configuration.
+function named(row, standard, given) {
+  return Object.assign(row, { standard, given: given ?? null, label: given?.name ?? standard });
+}
+
+// The server has a new name and icon for a row of the list (names.js), which shows them at once.
+function chatNamed(id, { look, face }, { given, agent }) {
+  namedAt = performance.now();
+  const entry = sessions.find(session => session.id === id);
+  if (!entry) return;
+  named(entry, entry.standard, given);
+  for (const room of sessions) {
+    room.members = room.members?.map(member => member.id === agent ? { ...member, look, face } : member);
+  }
+  if (active === entry) element("session-title").textContent = entry.label;
+  sessions = [...sessions];
+  publishSessions();
+  renderSessions();
 }
 
 // An owner can link or remove an agent while the page is open: the list follows the server, keeping the state
@@ -188,7 +209,10 @@ export async function refreshSessionSummaries() {
     // Another device can have chosen a color or another face since.
     applySiteColor(response.site, askedAt);
     applySitePerson(response.site, askedAt);
+    if (askedAt < namedAt) return;
     mergeSessionList(response.sessions);
+    // Another device can have named the open chat.
+    if (active) element("session-title").textContent = active.label;
     renderSessions();
   } catch (error) {
     if (sessions !== current) return;

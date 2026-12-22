@@ -441,7 +441,8 @@ function Room({ entry }) {
   const renamed = members.find(member => member.id === renaming);
   // A server that keeps names, colors and faces says so with the key `face`, which is null while no face was chosen.
   const canRename = chosen?.profile?.face !== undefined;
-  const chat = chosen?.session && getState().sessions.some(({ id }) => id === chosen.session) ? chosen.session : null;
+  const listed = chosen?.session ? getState().sessions.find(({ id }) => id === chosen.session) : null;
+  const chat = listed?.id ?? null;
 
   // index.html already has a `main` around every view, and a page has one: this one is a region for a screen reader.
   return html`
@@ -475,6 +476,7 @@ function Room({ entry }) {
       ${adding && html`<${RoomDialog} key="add" title="Add an agent" onClose=${() => setRoomUi("adding", roomId, undefined)}>
         <${AddAgent} roomId=${roomId} agents=${removedOf(snapshot)} /></${RoomDialog}>`}
       ${chosen && html`<${MemberMenu} key=${`menu ${chosen.id}`} roomId=${roomId} member=${chosen} at=${menu.at}
+        listName=${listed?.label}
         offers=${offersOf(snapshot).filter(word => word !== "remove" || !direct)}
         rename=${canRename ? () => { setMenu(null); setRenaming(chosen.id); } : null}
         openChat=${chat && (() => { location.hash = `s=${encodeURIComponent(chat)}`; })} onClose=${() => setMenu(null)} />`}

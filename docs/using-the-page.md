@@ -32,6 +32,12 @@ The change shows at once. The server keeps the choice, so all your devices show 
 
 Text stays readable, at least 4.5:1. When your own color is too pale or too dark for that, the page adjusts it and says so. The colors of the agents, their faces and the status dots do not change.
 
+## Name and icon
+
+Each agent in the chat list has an icon and a name. Hold an agent's row, or right-click it, for **Name and icon**. The **⋮** menu of its chat has the same entry. Choose a face, a color and a name of 1 to 40 characters. The server keeps them, so all your devices show them. **Standard** brings the name of the configuration back; the configuration itself never changes.
+
+An agent in a room has two names: the name in the list, for example its job, and the chat name in the room. Change each one where you see it. The menu of a face in the room shows the name of the list beside the chat name. The icon is one: a new face or color in the list also shows in the room, and the other way around.
+
 ## This device
 
 On a borrowed computer, open the **⋮** menu, select **Settings**, and under **This device** select **Sign out this device**: after one question, the page drops its drafts and messages and shows the sign-in screen, and your other devices stay signed in.

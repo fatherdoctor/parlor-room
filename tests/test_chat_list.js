@@ -84,25 +84,27 @@ const env = {
 };
 vm.createContext(env);
 vm.runInContext(declarations(["renderQuickLinks", "renderSessions",
-  "sessionStatus", "validSessions", "newSessionState", "loadSessions"]), env);
+  "sessionStatus", "validSessions", "named", "newSessionState", "loadSessions"]), env);
+// The parts of a row beside the icon of its agent.
+const parts = row => row.children.filter(node => node.attributes.class !== "face");
 env.renderSessions();
 
 for (const list of [rail, drawer]) {
-  assert.deepEqual(list.children.map(button => button.children[0].children.map(node => node.textContent)),
-    [["Studio Planning", "claude"], ["Release Desk", "codex"], ["Evening Review", "gemini"], ["Claude"]],
-    "a name that is the provider is not said twice");
+  assert.deepEqual(list.children.map(button => parts(button)[0].children.map(node => node.textContent)),
+    [["Studio Planning"], ["Release Desk"], ["Evening Review"], ["Claude"]], "the name stands alone");
+  assert.deepEqual(list.children.map(button => button.children[0].attributes.class), ["face", "face", "face", "face"]);
   const [first, second, third, fourth] = list.children;
-  assert.deepEqual([first, second, third, fourth].map(button => button.children[2].children[1].textContent),
+  assert.deepEqual([first, second, third, fourth].map(button => parts(button)[2].children[1].textContent),
     ["Connected", "Waiting for approval", "Unreachable", "Working"]);
-  assert.deepEqual([first, second, third, fourth].map(button => button.children[2].children[0].attributes["data-state"]),
+  assert.deepEqual([first, second, third, fourth].map(button => parts(button)[2].children[0].attributes["data-state"]),
     ["ready", "approval", "offline", "working"]);
   const activity = new Date(activeState.lastActivity * 1000);
-  assert.equal(first.children[1].dateTime, activity.toISOString());
-  assert.equal(first.children[1].textContent, listClock.format(activity));
-  assert.equal(first.children[1].title, rowDate.format(activity));
-  assert.equal(first.children[1].hidden, false);
-  assert.equal(second.children[1].dateTime, new Date(sessions[1].summary.lastActivity * 1000).toISOString());
-  assert.equal(third.children[1].hidden, true);
+  assert.equal(parts(first)[1].dateTime, activity.toISOString());
+  assert.equal(parts(first)[1].textContent, listClock.format(activity));
+  assert.equal(parts(first)[1].title, rowDate.format(activity));
+  assert.equal(parts(first)[1].hidden, false);
+  assert.equal(parts(second)[1].dateTime, new Date(sessions[1].summary.lastActivity * 1000).toISOString());
+  assert.equal(parts(third)[1].hidden, true);
   assert.deepEqual(list.children.map(button => button.attributes["aria-current"]), ["true", "false", "false", "false"]);
   assert.deepEqual(list.children.map(button => button.attributes["data-session"]), ["a", "b", "c", "d"]);
   assert.deepEqual([first.tag, first.type, first.attributes.class], ["button", "button", "session-button"]);
@@ -115,11 +117,11 @@ const first = rail.children[0];
 activeState.connection = "stalled";
 env.renderSessions();
 assert.equal(rail.children[0], first);
-assert.equal(first.children[2].children[1].textContent, "Unreachable");
+assert.equal(parts(first)[2].children[1].textContent, "Unreachable");
 activeState.connection = "connected";
 activeState.pending = [{}];
 env.renderSessions();
-assert.equal(first.children[2].children[1].textContent, "Waiting for approval");
+assert.equal(parts(first)[2].children[1].textContent, "Waiting for approval");
 assert.equal(env.sessionStatus(activeState, "Studio Planning")[0], "approval");
 
 // A linked agent gets a row and a removed one loses it; the other rows stay in place and keep their focus.
@@ -129,7 +131,7 @@ env.sessions = [sessions[1], sessions[2], { id: "e", label: "Night Desk", provid
 env.renderSessions();
 assert.deepEqual(rail.children.map(button => button.attributes["data-session"]), ["b", "c", "e", "d"]);
 for (const [index, button] of [[0, second], [1, third], [3, fourth]]) assert.equal(rail.children[index], button);
-assert.equal(rail.children[2].children[2].children[1].textContent, "Connecting…", "no summary yet");
+assert.equal(parts(rail.children[2])[2].children[1].textContent, "Connecting…", "no summary yet");
 assert.equal(moves, 0);
 
 // The slots: a row shows every component of its kind's slot, by order, and nothing of the other kind.
@@ -146,9 +148,9 @@ env.sessions = [sessions[0], { ...sessions[1], kind: "session" }, room];
 env.active = room;
 env.renderSessions();
 for (const list of [rail, drawer]) {
-  assert.deepEqual(list.children.map(button => button.children.map(node => node.tag)),
+  assert.deepEqual(list.children.map(button => parts(button).map(node => node.tag)),
     [["span", "time", "span", "em"], ["span", "time", "span", "em"], ["b"]]);
-  assert.equal(list.children[0].children[3].textContent, "Note a");
+  assert.equal(parts(list.children[0])[3].textContent, "Note a");
   const row = list.children[2];
   assert.equal(row.textContent, "Side Table");
   assert.equal(row.attributes["aria-current"], "true");
@@ -172,7 +174,7 @@ for (const section of sections) {
   assert.equal(section.children.length, 0);
 }
 Object.assign(env, {
-  applySiteDisplay() {}, applySiteColor() {}, showNoSessions() {}, setInterval() {}, refreshSessionSummaries() {}, onHistoryChange() {},
+  applySiteDisplay() {}, applySiteColor() {}, applySitePerson() {}, showNoSessions() {}, setInterval() {}, refreshSessionSummaries() {}, onHistoryChange() {},
   window: { addEventListener() {}, removeEventListener() {} },
 });
 env.loadSessions({ sessions: [], site: { links: [

@@ -63,7 +63,8 @@ class TableTests(unittest.TestCase):
                           if not key[1].startswith("/api/room/")}, {
             ("GET", "/api/sessions"): None, ("GET", "/api/events"): None, ("GET", "/api/history"): None,
             ("POST", "/api/send"): "send", ("POST", "/api/control"): "turn_control",
-            ("POST", "/api/decision"): "decision", ("POST", "/api/settings/color"): "set_color"})
+            ("POST", "/api/decision"): "decision", ("POST", "/api/settings/color"): "set_color",
+        ("POST", "/api/settings/chat"): "set_chat"})
 
     def test_the_table_is_built_from_the_room_modules_too(self):
         self.assertEqual(routes.MODULES, ("sessions_api", "approvals_api", "settings_api", "room.api",

@@ -176,6 +176,7 @@
 .member > .face { grid-row: 1 / span 2; }
 .member > :not(.face) { grid-column: 2; justify-self: start; }
 .member small { color: var(--muted); }
+.member .list-name { font-weight: 400; }
 /* The whole row presses its button. */
 .member > button.name::after { content: ""; position: absolute; inset: 0; }
 

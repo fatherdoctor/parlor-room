@@ -236,10 +236,26 @@ class Profiles:
             tx.execute("DELETE FROM room_profile WHERE member_id = ?", (member_id,))
         return cls.shown(member, {member_id: row})
 
+    @classmethod
+    def set_icon(cls, tx, member_id, look, face):
+        """The color and the face alone, as the chat list changes them: the name in the room stays."""
+        return cls.set(tx, member_id, cls.stored(tx).get(member_id, {}).get("name"), look, face)
+
+    @classmethod
+    def icons(cls, tx):
+        """The members of the room with what the chat list needs to draw the same face as the room."""
+        stored = cls.stored(tx)
+        return [{"id": member.member_id, "session": member.session,
+                 **{key: value for key, value in cls.shown(member, stored).items() if key != "name"}}
+                for member in roster(tx)]
+
 
 # `set_profile(tx, member_id, name, look, face)` and `has_name(tx, name)`, for the operator's routes.
 set_profile = Profiles.set
 has_name = Profiles.has_name
+# `set_icon(tx, member_id, look, face)` and `icons(tx)`, for the chat list.
+set_icon = Profiles.set_icon
+icons = Profiles.icons
 
 
 class Roster:

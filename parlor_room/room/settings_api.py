@@ -20,7 +20,7 @@ from dataclasses import replace
 from ..person import KEYS, read_person, write_person, wrong_field
 from ..routes import Response, Route
 from ..site_config import chat_name_key
-from . import pipeline
+from . import members, pipeline
 from .api import configured_room, offers, refusal_response, refusing
 from .pipeline import Refusal
 
@@ -82,6 +82,23 @@ def person(request):
                         raise Refusal(409, "name_taken")
         write_person(access, values)
     return Response(200, {"person": values})
+
+
+def icons(room):
+    """The members of a room with their colors and faces for the chat list, or None when the room cannot be read: the
+    list then shows the rest."""
+    try:
+        with pipeline.real_gates().store.transaction(room.id) as tx:
+            return members.icons(tx)
+    except Refusal:
+        return None
+
+
+def set_icon(rooms, member_id, look, face):
+    """Give an agent one color and one face in every one of these rooms."""
+    for room in rooms:
+        with pipeline.real_gates().store.transaction(room.id) as tx:
+            members.set_icon(tx, member_id, look, face)
 
 
 def member_route(word, act):

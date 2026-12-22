@@ -39,6 +39,13 @@
   font-weight: 480;
 }
 
+/* The icon of an agent stands before its name and its state. A long press belongs to the page, not to a text selection. */
+.session-button:has(> .face) { --face: 2.25rem; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: .65rem; }
+.session-button > .face { grid-row: 1 / span 2; align-self: center; }
+.session-button:has(> .face) :is(.session-list-time, .unread) { grid-column: 3; }
+.session-button:has(> .face) .session-list-status { grid-column: 2 / -1; }
+.session-button { -webkit-touch-callout: none; user-select: none; }
+
 /* The owner's quick links, below the sessions in the rail and the drawer. */
 .quick-links {
   margin-block-start: .9rem;
