@@ -1,4 +1,5 @@
-# The tests on Linux, Windows and macOS after each merge. They inform; they decide no merge.
+# The tests on Linux at each push. Windows and macOS run when a person starts this file by hand: before each beta and release.
+# They inform; they decide no merge.
 # Standard runners of a public repository only. No secret, a read-only token, no cache, each action pinned to a commit.
 # Never add pull_request_target: it would run a stranger's code with this repository's rights.
 name: checks
@@ -6,7 +7,7 @@ name: checks
 on:
   push:
     branches: [main, "release/**"]
-  # A pull request into one of them: Linux and the page only, at exactly its own commit. No secret is used here.
+  # A pull request into one of them: at exactly its own commit. No secret is used here.
   pull_request:
     branches: [main, "release/**"]
   workflow_dispatch:
@@ -16,7 +17,7 @@ permissions:
 
 concurrency:
   group: checks-${{ github.event.pull_request.number || github.ref }}
-  # A run may finish; of the merges that come in the meantime only the newest waits. With a cancel, macOS never ended.
+  # A run may finish; of the merges that come in the meantime only the newest waits. With a cancel, a long run never ended.
   # A pull request needs only its newest commit.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -26,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        system: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+        system: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.system }}
     timeout-minutes: 15
     env:
