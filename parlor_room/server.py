@@ -630,13 +630,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def audit_response(self, code, fields=None, result=None):
         """Write the record that this request owes, once. A 403 is a refused role or a refusal of a handler; the
-        refusal of an Origin names its own `result`."""
+        refusal of an Origin and a throttled sign-in name their own `result`."""
         action = self.post_audit
         if action:
             self.post_audit = None
             result = result or {200: "accepted", 201: "accepted", 204: "accepted", 401: "unauthorized", 403: "refused",
                                 409: "refused", 413: "invalid_input", 415: "invalid_input", 422: "invalid_input",
-                                429: "throttled", 503: "unconfirmed"}.get(code, "error")
+                                503: "unconfirmed"}.get(code, "error")
             # The actor last: a handler cannot name another one.
             audit(action, result, **{**(fields or {}), **self.actor})
 
@@ -687,7 +687,8 @@ class Handler(BaseHTTPRequestHandler):
         peer = self.client_address[0]
         wait = self.server.enroll_limit.reserve(peer)
         if wait:
-            self.json_response(429, {"error": "Too many sign-in attempts", "retry_after": wait}, retry_after=wait)
+            self.json_response(429, {"error": "Too many sign-in attempts", "retry_after": wait}, retry_after=wait,
+                               result="throttled")
             return
         token = self.settings.access.redeem(offered)
         if not token:
