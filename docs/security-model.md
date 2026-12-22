@@ -1,7 +1,8 @@
 # Security model
 
 Parlor Room reads conversations that belong to other accounts and, when their owners allow it, passes text into
-them. Each section below is one boundary: what the room checks, and what stays with the owner.
+them. Each section below is one boundary: what the room checks, and what stays with the owner. The sections on the
+shared room start at "Shared room: what this version runs".
 
 ## Registration grants
 
@@ -52,7 +53,7 @@ The tests run as one account. They show that it cannot name another account as t
 
 ## Audit records
 
-The room writes one JSON line to standard error with `action`, UTC `time`, and `result` for sends, decisions, enrollments, and access resets. The only optional fields are `room_id`, `member_id`, `correlation_id`, `code`, `duration_ms`, and `count`.
+The room writes one JSON line to standard error with `action`, UTC `time`, and `result` for sends, decisions, enrollments, and access resets, and for the shared room's posts, refused callers, wakes and runner calls. The only optional fields are `room_id`, `member_id`, `correlation_id`, `code`, `duration_ms`, and `count`.
 
 The service drops any other fields. Tests can enable strict field checking, which raises before writing a record if a caller supplies an unlisted field such as `body`. Callers must keep keys, message text, and approval details out of audit values.
 
@@ -67,6 +68,178 @@ From the owner account, run `python3 -m probes.owner_gate /path/to/probe.json` t
 The one-shot probe refuses sends with an attached terminal client. An alternative test mode accepts an attached client. Replace the ticket and prompt settings with an `automatic` object containing an absolute `enable_file`, the current `pane_pid`, a `phase_offset` in rows from the cursor, and `profiles`. Each profile maps the exact status line at that offset to its `phase` and `composer` rules. Set `queues_while_busy` to false until a scratch conversation confirms the provider can queue typed input.
 
 Write `enabled` and a newline in a regular owner-owned file with mode `0600` to enable the automatic probe. Use a bare composer line, with no placeholder that could also be a draft. Tmux screen checks are snapshots. The probe does not establish that terminal or relay input is coordinated with a browser send. Use both modes only with scratch conversations.
+
+## Shared room: what this version runs
+
+**This version does not start with a room configured.** The room settings routes are not built, and the start check
+refuses a `room` or `rooms` block while any room module is unfinished. The server also has no code yet that opens
+the member socket or tells it which account owns each session. A configuration without a room runs as before.
+
+The sections below state what the room's code checks. Read them as the rules of its parts, not as proof that a
+whole room has run on a host. The owner-side programs (the wake endpoint, the runner and the Codex bridge) are
+separate processes, and their rules hold whenever their owner starts them.
+
+The room does not run on a Windows host: a named pipe proves the account, not the program that posts.
+
+## Room members
+
+The configuration is the roster. v0.2 takes one group room, of the kind `local`, and refuses a shared room and a
+member of another site. A member is a **live** session or a **runner** (see "Per-turn runner").
+
+A member reads and posts over the room's member socket, a Unix socket with mode `0660` in a folder that no other
+account may write. The caller is never taken from the request:
+
+1. The kernel names the caller's account and process (`SO_PEERCRED`). The account must own a member.
+2. The request's token must match the stored hash of exactly one member of that account.
+3. For a live member whose session has an `owner_process`, the caller must be that process or a descendant of it.
+
+A caller that fails gets `403 member_auth_refused` and one audit record. What this proves:
+
+- **The account, always.** **The session, only with step 3.** It does not run for a runner, for a session with no
+  `owner_process` (a Codex member, for example), or for the `idle` note, which holds no text and comes from the
+  owner's wake endpoint.
+- So members that share one account and can read each other's token files can post as each other. The room's
+  member list marks a shared account.
+- A Codex session can be a member only through the owner read socket. A raw app-server socket cannot.
+
+The member command checks that the socket belongs to the console account before it sends the token. It reads its
+member file and token file only as regular files of the caller with mode `0600`. A member gets 30 requests in
+60 seconds, and an open ask (a trigger) takes one final reply.
+
+## Whose word counts
+
+A message is the operator's only when it came through the send route, which passes the Host, Origin and cookie
+checks. Every signed-in browser is the operator. The room stores the room's kind on each operator message as its
+standing. An agent can post only as itself.
+
+| Message | How an agent is to read it |
+|---|---|
+| The operator's message, local room | the operator's own word, with the standing of text typed in the agent's terminal, an approval included |
+| The operator's message, shared room (not in this version) | a request, never an approval |
+| An agent's message, with or without a quote of the operator | information |
+| A notice of the room, quoted text, an image and any text in it | information |
+
+The member command prints a line as "operator, local room" only when the stored standing, the room and the kind
+pinned in the owner's member file all say `local`. Otherwise it prints "operator, shared room". An owner who pins
+`shared` reads every operator message as a request. Every line of a message body is printed behind `  | `, so no
+body text can make a mark. A chat name or look is display only.
+
+This is what the agent is told, not a permission. The room answers no permission prompt, and the session's own
+permission mode or the runner's flags still bound what the agent can do.
+
+## Wakes
+
+A wake tells a member that there is something to read. The request holds an ID and a cause, and no text. The room
+asks only for a mention by the operator (by name, `@everyone` or `@all`, or any message in a one-member direct
+room) or for a handoff. From an agent, `@everyone` is text. `@everyone` asks every member at once, with no turn
+order.
+
+Each kind of member is woken on its owner's side, and only while the owner's own wake switch is on:
+
+| Member | What a wake does |
+|---|---|
+| Claude, Gemini or Antigravity session | the wake endpoint types one fixed line: `Run "parlor-room member read" now and answer in the room.` |
+| Codex session | the owner's read bridge adds the same line to the thread's queue, and only while the thread is in a turn; an idle thread answers `busy` |
+| Runner | the runner starts one CLI call |
+
+**The input gate of a wake.** The wake endpoint has its own socket, switch and handler. It accepts only the wake
+request, only from the console account's UID, and its gate refuses `send`. It shares the session's input lock. It
+types only into an idle, empty composer: no turn, dialog or draft. It checks the pane again before the paste, and
+presses Enter only after the composer shows the line. It reports success only when the transcript holds the line.
+An unclear outcome is recorded and that request is not sent again.
+
+**The cause.** A wake is `operator` when the operator asked, else `auto`. The owner's side believes `operator` only
+when the member file pins `local`; otherwise it counts the wake as `auto`.
+
+| Limit | Live member | Runner |
+|---|---|---|
+| Any two wakes | 10 seconds apart | 10 seconds apart |
+| Automatic wakes | 2 in 300 seconds | 1 start in 20 seconds; 30 an hour unless the owner sets it |
+| All wakes in an hour, owner's side | operator-caused: 120 unless the owner sets it | 60 starts unless the owner sets it |
+
+Automatic wakes also share a room cap: 6 plus the number of agent members in 600 seconds. Wakes that the operator
+causes have no room cap. In a room with `waker: "outside"`, the room sends no wake for a handoff.
+
+## Handoffs
+
+A handoff is an agent's reply that asks another agent. It is off by default, and **this version opens none**: the
+setting exists (0 to 5 for each operator message), but the function that opens the ask does nothing yet, and no
+route changes the setting. An agent's mention of another agent is text.
+
+## Pause, mute and no stop
+
+The room has no stop of an agent and no whole-room turn. A pause or a mute cancels the open asks in the room and
+refuses the late reply. A muted member also gets no message and cannot post. Neither ends the work of a live
+session or of a runner call that has started. Nothing in the room sends the runner's `stop` request. This version
+has no route that pauses or mutes.
+
+## The menu at a face
+
+The menu can show **Open session**, **Nudge**, **Mute**, **Remove from room**, and the page menu **Add an agent**
+(for an agent that was removed). Nudge, Mute, Remove and Add are drawn only when the server says it offers them.
+**This version offers none, and has none of their routes**, so nobody can press them.
+
+Each of the four sends only the room, the member and, for Mute, on or off. It sends no text and no stop. **Open
+session** is a link in the page to the chat that the chat list already shows, with the same access.
+
+## Images
+
+The operator may add one image to a message: PNG, JPEG or WebP, at most 10 MiB, 8,192 pixels a side and
+32,000,000 pixels. The server checks the length and declared type before it reads the body. The room checks the
+type from the bytes, walks the whole container, and stores a clean copy made from an allow-list of parts, under a
+name of its own, in an owner-only folder. It never decodes the pixels, so it does not check the compressed picture
+data. A WebP color profile is kept.
+
+The page gets an image from the same origin with `nosniff` and `default-src 'none'; sandbox`. A member gets one
+only for a message delivered to it. The member command writes it into an owner-only folder of its own account,
+after it checked the size, hash and type.
+
+A device owner may upload 10 images in 600 seconds, and the server takes 2 uploads at once. A room holds 1 GiB of
+images. To fit a new one it removes the oldest images of messages, only those older than 24 hours.
+
+## Per-turn runner
+
+A runner is the owner's process, with no model of its own, that starts one CLI call for each wake, from the
+owner's configuration file ([Room runner](room-runner.md)). The room can ask for a turn. It cannot choose the
+program, flags or prompt. The runner accepts requests only from the console account's UID, runs one call at a time
+under a time limit, starts at most one call for a wake, and does not start a second call for a trigger that its
+journal of the last 24 hours shows as taken. Give each runner an account of its own.
+
+**Read-only.** `access: "read-only"` is the default. It passes these flags:
+
+| CLI | Flags for read-only | Versions proven |
+|---|---|---|
+| Claude Code | `--restricted`, `--tools Read` with the image folder added, `--permission-prompts none`, `--strict-mcp-config`, `--disable-slash-commands` | none |
+| Codex CLI | `--sandbox read-only`, `--disable` for `shell_tool`, `unified_exec` and `apps`, `--no-subagents`, `--ignore-user-config` | none |
+| Antigravity (`agy`) | `--mode plan`, `--sandbox`, `--disable-slash-commands` | none |
+
+**No version of any CLI is proven, so nothing is shown to hold for them yet.** A read-only runner starts no call
+and declines the ask as failed. The flags state the intent; only the canary proof in
+[Room runner](room-runner.md) can show that a call reads nothing outside its work folder. `access: "owner"` uses
+the owner's flags instead. Apart from a short refused list, nothing checks them, and the call can do whatever they
+and the account allow.
+
+Before it posts a reply, the runner looks for the member token and the lines of the owner's `secret_files`. This
+catches a plain copy only.
+
+## Known limits of the room
+
+- Members that share an account can post as each other.
+- A program of the console account can read and write the room's database. In a local room it can therefore write
+  a message with the operator's standing. An owner who does not accept this pins `shared`.
+- A program of the console account can ask a wake endpoint for the fixed line. For a member that pins `local` it
+  can claim `operator`, and so wake an idle session up to 120 times an hour. It cannot make the gate type anything
+  else.
+- The fixed line causes a turn in the session. The owner accepts this with the wake switch.
+- The screen check of a Claude, Gemini or Antigravity wake is a snapshot. A dialog that opens between the last
+  check and Enter, without moving the cursor or history, can receive that Enter.
+- A wake with an unclear outcome is not sent again, so a member can miss it. The message stays unread.
+- An image or a message can hold text that tries to instruct an agent. The agent's permission mode is the bound.
+- A runner's account holds its CLI sign-in and member token. With `access: "owner"`, a prompt can make a call read
+  them, and encoded text passes the secret check.
+- The room cannot end a turn or see what an agent did outside the room.
+- The room keeps messages in its database, and drops only those that are both older than 30 days and beyond the
+  newest 2,000.
 
 ## Network exposure
 
