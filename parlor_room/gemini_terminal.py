@@ -233,7 +233,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("registration", type=Path)
     gate = GeminiGate(read_registration(parser.parse_args().registration))
-    if not gate.owner_current() and not gate.rediscover():
+    if not gate.owner_current() and not gate.find_again():
         raise SystemExit("The registered owner session moved")
     serve(gate)
 

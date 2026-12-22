@@ -218,6 +218,7 @@ The owner of the project decided this rule. A change of it needs the owner's dec
 | `fanout.py` | one delivery row per member per message, the member feed, `ack` | `deliveries` | R2 |
 | `triggers.py` | a reply trigger: open, attach, consume once, cancel, expire | `reply_triggers` | R2 |
 | `wake_owner.py` | the owner-side wake endpoint that runs as each member's own user | none | R2 |
+| `wake_first.py` | the note beside the stamp file of a registration that had no transcript yet: a restart pins no unproven file | none (a file of the owner) | R2 |
 | `wake_stamp.py`, `wake_watch.py`, `wake_paste.py` (2026-12-21, second round) | parts of the owner's side, each its own file: the stamp file with the wake limits by cause (also used by the Codex bridge and the runner), the watch that sends the `idle` note, and the idle check with the 5-step paste | none (files of the owner) | R2 |
 | `endpoint.py` (2026-12-21, second round) | one request to an owner's endpoint (`wake` or `stop`): connect, peer check, 4 second wait | none | R3 |
 | `api_images.py` (2026-12-21, second round) | the image routes, its own entry of `routes.MODULES` | none | R1 |
@@ -769,6 +770,10 @@ Section 10.3 holds the changes of 2026-12-21. Where one changes a point below, i
     requires a `pane_width` wide enough for the prompt and the line on one row, and runs the full profile screen
     check; only `ready` (idle) passes. The endpoint pins its transcript's `(st_dev, st_ino)` as
     `transcript_identity` at start (updated only on `rediscover`) and refuses with `unavailable` if it changed. A
+    Claude session with no file yet can be woken while its registered process is in front of the pane: the wake
+    line, with a number of this attempt, makes the file, and the endpoint pins it when it finds that row.
+    `room/wake_first.py` keeps the proof on disk, so a restart pins no unproven file. Without the
+    file no other process is taken. A
     held `input_lock` (`BlockingIOError`) answers `busy`. The reasons that defer a wake are the policy window, the
     floor, the room cap, no `wake_socket`, and the answers `off`, `busy`, `unknown`, `unavailable` and `floor`.
     (Design sections 4.4 and 6.3.)
@@ -778,6 +783,8 @@ Section 10.3 holds the changes of 2026-12-21. Where one changes a point below, i
     `wake()` method under `self.lock()`. `wake()` pastes in five steps: the state with the full pane marker, a second
     look after `load-buffer`, the paste without Enter under an `if-shell -F` on all 11 `PANE_FORMAT` fields, a bounded
     poll of the composer for the TUI redraw with a stable `PANE_FORMAT`, then `Enter` under a second `if-shell -F`.
+    In both commands tmux also runs a shell check of the registered process, its start time and its place in front of
+    the pane, and compares the fields once more after it.
     The owner side holds the wake limit in one owner-only stamp file (mode `0600`, beside the wake enable
     file), written and synced after the idle checks and before the paste: one wake in 300 seconds at first, two
     from 2026-12-21 (section 10.3, point 8). So in section 4.6, `terminal_gate.serve`
@@ -935,7 +942,8 @@ member. The same call twice gives the same answer and changes nothing. A member 
 `404 unknown_member`.
 
 1. **Mute** takes `"muted": true` or `false` and answers `{"muted": ...}`.
-2. **Nudge** answers at once and asks no endpoint itself. `sent`: the wake controller was asked for a wake. `busy`: the
+2. **Nudge** answers at once and asks no endpoint itself. When the endpoint refuses later, the snapshot has its word in
+   `allowance.members.<ID>.refused` (`off`, `unavailable` or `unknown`), and the open menu shows it. `sent`: the wake controller was asked for a wake. `busy`: the
    member works, or its endpoint said so at the last look; the wake follows when it is free. `nothing`: no ask is
    unread. `later` with `retry_after`: the floor, a wake that is still open, or a closed window. A mute and a pause are
    409 with their word. A press works like a new mention: the row of a wake that ended goes, and the controller makes

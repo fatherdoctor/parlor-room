@@ -743,6 +743,7 @@ class TranscriptAdapter:
         # The messages of the page (SentMessage), oldest first, and where the next look at the file starts.
         self.followed = []
         self.follow_from = 0
+        self.follow_file = None  # The file that `follow_from` is a place in.
         self.owner_generation = None
         self.registered_input = False
         self.format = TRANSCRIPT_FORMATS[provider]
@@ -812,6 +813,7 @@ class TranscriptAdapter:
             self.finish_receipt("unconfirmed")
         # A late look would read the new file for a text that went to the old conversation.
         self.late = None
+        self.follow_file = None
         self.end_queue()
         for sent in self.followed:
             sent.over = True
@@ -920,10 +922,12 @@ class TranscriptAdapter:
                 # The first file of a conversation that was shown as empty goes on in the same view, so a draft
                 # of the page stays valid.
                 came = self.generation == NEW and self.view is not None
-                if self.generation is not None and not came:
-                    # Another file is another conversation.
-                    self.end_queue()
-                    self.follow_from = size
+                if source is not None:
+                    if self.follow_file not in (None, generation):
+                        # Another file is another conversation, also when the session had moved in between.
+                        self.end_queue()
+                        self.follow_from = size
+                    self.follow_file = generation
                 self.generation = generation
                 if not came:
                     self.view = secrets.token_hex(16)
