@@ -7,6 +7,7 @@ import json
 import unittest
 from unittest.mock import patch
 
+from parlor_room.access import digest
 from parlor_room.room import api_images, images, store
 from parlor_room.routes import Device
 
@@ -93,7 +94,8 @@ class UploadTests(ImageRouteCase):
                                   "width": 4, "height": 3, "sha256": hashlib.sha256(png()).hexdigest()})
         self.assertEqual((self.files / f"{record['image_id']}.png").read_bytes(), png())
         self.assertEqual(self.record(), {"action": "room_image", "result": "accepted", "room_id": "desk",
-                                         "member_id": "operator", "correlation_id": record["image_id"]})
+                                         "member_id": "operator", "correlation_id": record["image_id"],
+                                         "actor_id": "operator", "device_id": digest(self.token)[:12]})
 
     def test_a_repeat_gets_the_first_record_and_other_bytes_are_a_conflict(self):
         first = self.uploaded()
@@ -124,7 +126,7 @@ class UploadTests(ImageRouteCase):
                 self.assertEqual(self.upload(**fields), expected)
                 self.assertEqual(self.record(), {
                     "action": "room_image", "result": "invalid_input", "room_id": "desk", "member_id": "operator",
-                    "code": expected[1]["error"]})
+                    "code": expected[1]["error"], "actor_id": "operator", "device_id": digest(self.token)[:12]})
         self.assertEqual(self.image_rows(), [])
 
     def test_the_length_and_the_declared_type_are_refused_by_the_server(self):
@@ -166,7 +168,8 @@ class RateTests(ImageRouteCase):
         self.now += 100
         self.assertEqual(self.upload(11), refused(429, "rate_limited", 500))
         self.assertEqual(self.record(), {"action": "room_image", "result": "error", "room_id": "desk",
-                                         "member_id": "operator", "code": "rate_limited"})
+                                         "member_id": "operator", "code": "rate_limited",
+                                         "actor_id": "operator", "device_id": digest(self.token)[:12]})
         self.assertEqual((len(self.image_rows()), len(list(self.files.iterdir()))), (10, 10))
         # A repeat is no new upload, and another device owner has a count of its own.
         self.assertEqual(self.upload(10), (200, records[9]))

@@ -19,9 +19,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from parlor_room.main import main
 from parlor_room.room import cli, members, pipeline, store, triggers
 from parlor_room.room.pipeline import Message, PostContext, Principal, Refusal
-from parlor_room.server import main
 from parlor_room.site_config import parse_room
 from test_room_menu_api import LIVE, RUNNER, MenuCase
 
