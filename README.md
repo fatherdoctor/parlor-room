@@ -1,5 +1,8 @@
 # Parlor Room
 
+**New here? Start with [Your first install](docs/first-install.md):** from nothing to an agent that answers on your phone,
+and a team chat with two agents.
+
 Follow and talk to the coding agents you already have running (Claude Code, Codex and Gemini CLI) from one
 page in your browser, on your phone or at your desk.
 
@@ -82,6 +85,7 @@ Each browser gets in with its own one-time link. Resetting access cancels every 
 
 ## Documentation
 
+- [Your first install](docs/first-install.md): every command from the clone to a team chat, with what you see after each.
 - [Setup and recovery](docs/setup-and-recovery.md): starting the room, browser access, fixing a configuration
   that won't load, and what to check before you serve beyond loopback.
 - [Configuration](docs/configuration.md): site settings, session rows and upgrades.
