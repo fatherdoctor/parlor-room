@@ -15,6 +15,8 @@ gives that account a scoped grant under `registrations`:
                    "roots": ["/home/agent-a/.claude/projects"], "max_sessions": 4, "send": false}]
 ```
 
+The room reads the first 64 registration files of a folder in name order and records a refusal when there are more.
+
 The owner then runs one command, for example from the script that restores its session after a restart:
 
     parlor-room link /srv/parlor-links/agent-a --provider claude --transcript /home/agent-a/.claude/projects/p/s.jsonl --pid "$PROVIDER_PID" --label "Night desk"
