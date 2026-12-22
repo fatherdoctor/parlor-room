@@ -38,10 +38,16 @@ function showDetails() {
   element("details-dialog").showModal();
 }
 
+// The part above the page's own entries: the entries of the open room (rooms/room-menu.js). It draws nothing without such a
+// room or without the right, and decides that itself. rooms/index.js gives it, so this module does not know the rooms.
+let RoomPart = null;
+export function setRoomPart(component) {
+  RoomPart = component;
+}
+
 // The first draw takes over the same markup in index.html and keeps its nodes, because the settings module listens on
-// the Text size and Theme buttons. So these buttons keep the attributes index.html gives them. Only a component of a slot
-// that has the mark `first` stands above them: the entries of the open room (rooms/room-menu.js).
-// A slot filled after that draw shows at the latest when the menu opens, because opening draws again.
+// the Text size and Theme buttons. So these buttons keep the attributes index.html gives them.
+// A slot filled after that draw, and the part of the room, show at the latest when the menu opens, because opening draws again.
 function Menu() {
   const open = useStore(menuOpen);
   const kind = useStore(menuKind);
@@ -72,14 +78,14 @@ function Menu() {
             onClick=${() => setMenuOpen(!menuOpen(getState()))}><span class="menu-dots" aria-hidden="true"></span></button>
     <div id="app-menu" class="app-menu" role="menu" hidden=${!open} ref=${panel} onClick=${closeAfterChoice}
          onKeyDown=${walk}>
-      ${entries.filter(Entry => Entry.first).map(Entry => html`<${Entry} />`)}
+      ${RoomPart && html`<${RoomPart} />`}
       <button type="button" id="open-text-size" role="menuitem" aria-haspopup="dialog"
               aria-controls="text-size-dialog">Text size</button>
       <button type="button" id="open-theme" role="menuitem" aria-haspopup="dialog"
               aria-controls="theme-dialog">Theme</button>
       <button type="button" id="open-details" role="menuitem" aria-haspopup="dialog"
               aria-controls="details-dialog" onClick=${showDetails}>Connection details</button>
-      ${entries.filter(Entry => !Entry.first).map(Entry => html`<${Entry} />`)}
+      ${entries.map(Entry => html`<${Entry} />`)}
       ${useSlot("menu:all").map(Entry => html`<${Entry} />`)}
     </div>
   `;

@@ -150,12 +150,11 @@ function roomWithEntries(state) {
   return entry && !isDirect(entry, rooms?.[entry.id]) ? entry.id : null;
 }
 
+// "More" shows it above its own entries (index.js puts it there).
 export function RoomEntries() {
   const roomId = useStore(roomWithEntries);
   return roomId === null ? null : html`<${Menu} key=${roomId} onChoose=${act => changeAct(roomId, act)} />`;
 }
-// "More" shows it above its own entries.
-RoomEntries.first = true;
 
 // --- Agents ---
 

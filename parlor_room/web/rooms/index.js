@@ -2,8 +2,8 @@
 // refresh of the list after a change. It puts the entries of room-menu.js into the menu "More"; the view of the room draws
 // what they open.
 import { lists, upcalls } from "../core/legacy-dom.js";
-import { provide } from "../core/slots.js";
 import { getState, subscribe } from "../core/store.js";
+import { setRoomPart } from "../menu/ui-menu.js";
 import { forgetSeen } from "../room-feed/feed.js";
 import { forgetPosts } from "../room-feed/outbox.js";
 import { placeHeading } from "../room-feed/row.js";
@@ -81,7 +81,7 @@ async function start() {
 }
 
 export function init() {
-  provide("menu:room", { id: "rooms", order: 1, needs: "administer", component: RoomEntries });
+  setRoomPart(RoomEntries);
   // On a wide page the list is always there, and its button is not.
   connectList(refreshSessionSummaries, () => {
     const button = document.getElementById("open-sessions");
