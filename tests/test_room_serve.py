@@ -84,9 +84,14 @@ class ServeTests(unittest.TestCase):
             members.append({"runner": {"id": name, "label": name.title(), "provider": "codex", "uid": os.getuid()},
                             "handle": name, "wake_socket": str(self.folder / f"{name}.wake"),
                             "token_sha256": hashlib.sha256(token.encode()).hexdigest()})
+        # A live member beside the three: a session of the server, with an invented transcript and no agent behind it.
+        transcript = self.private("clerk.jsonl", "")
+        members.append({"session": "clerk", "handle": "clerk", "token_sha256": "0" * 64})
         self.config = self.private("config.json", json.dumps({
             "binds": ["127.0.0.1"], "port": self.port, "hosts": [f"{HOST}:{self.port}"], "clients": ["127.0.0.1/32"],
-            "access_file": str(self.folder / "access.json"), "sessions": [],
+            "access_file": str(self.folder / "access.json"),
+            "sessions": [{"id": "clerk", "provider": "claude", "label": "Clerk", "transcript": str(transcript),
+                          "owner_uid": os.getuid()}],
             "wake_ledger": str(self.folder / "wakes.jsonl"),
             "rooms": [{"id": "desk", "label": "Desk", "kind": "local", "form": "group", "waker": "room",
                        "database": str(self.folder / "desk.sqlite3"), "member_socket": str(self.folder / "desk.sock"),
@@ -168,7 +173,7 @@ class ServeTests(unittest.TestCase):
         return [message["text"] for message in answer["messages"]]
 
     def test_everyone_is_asked_and_a_restart_keeps_the_room(self):
-        self.assertEqual(self.listed(), [
+        self.assertEqual(self.listed()[1:], [
             {"id": "desk", "label": "Desk", "kind": "room", "form": "group", "room_kind": "local"}])
         self.agents["moss"].act = reply("I read it. Two points.")
         self.say("@everyone please look at the plan", 1)
@@ -176,8 +181,10 @@ class ServeTests(unittest.TestCase):
             self.until(lambda agent=agent: agent.heard, f"{agent.name} was not woken")
         self.until(lambda: "I read it. Two points." in self.bodies(), "the answer is not in the room")
         # The two that say nothing have an open ask: the room shows them at work, and nothing waits for them.
-        busy = {member["id"]: member["running"] for member in self.snapshot()["members"]}
-        self.assertEqual(busy, {"rivet": True, "moss": False, "scout": True})
+        # The server writes down a wake after the agent took it, so the sign can come a moment after `heard`.
+        busy = {"rivet": True, "moss": False, "scout": True, "clerk": False}
+        self.until(lambda: {member["id"]: member["running"] for member in self.snapshot()["members"]} == busy,
+                   "the wrong members show as busy")
 
         for how in (signal.SIGTERM, signal.SIGKILL):  # a stop, and a crash that leaves the member socket behind
             with self.subTest(how=how):
@@ -187,6 +194,11 @@ class ServeTests(unittest.TestCase):
         self.agents["scout"].act = reply("Still here.")
         self.say("@scout are you there?", 2)
         self.until(lambda: "Still here." in self.bodies(), "a member does not reach the room after the restart")
+
+    def test_the_room_knows_the_sessions_of_the_server(self):
+        # Without this link a live member is a stranger to the room: no wake, no read, and no way to its chat.
+        clerk = next(member for member in self.snapshot()["members"] if member["id"] == "clerk")
+        self.assertEqual((clerk["label"], clerk["session"]), ("Clerk", "clerk"))
 
     def test_an_ask_that_reached_nobody_goes_out_after_a_restart(self):
         # The next message would start the wakes of the room too. Here nobody writes one.
