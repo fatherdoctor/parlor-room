@@ -411,17 +411,29 @@ class SentMessage:
     # The key of the entry that shows it (`history` builds the ID of an event on it).
     entry: str | None = None
 
+    def is_part_of(self, content, provider):
+        """True when the message is the text, or whole lines of it."""
+        texts = {self.message, claude_typed(self.message)} if provider == "claude" else {self.message}
+        return isinstance(content, str) and any(f"\n{text}\n" in f"\n{content}\n" for text in texts)
+
+    def replaced_by(self, younger, provider):
+        """True when the person sent the text again after it was taken back. The new rows are about the younger message."""
+        return self.taken_back and any(same_text(sent.message, self.message, provider) for sent in younger)
+
     def see(self, row, provider, entry):
         if self.entry is not None:
             return
         if provider == "claude" and row.get("type") == "queue-operation":
-            if not same_text(claude_typed(row.get("content")), self.message, provider):
+            operation, content = row.get("operation"), claude_typed(row.get("content"))
+            if operation == "popAll":
+                # The whole queue went back into the box: a row for each message, one row for all of them, or no text.
+                if self.queued and (content is None or self.is_part_of(content, provider)):
+                    self.taken_back = True
+            elif not same_text(content, self.message, provider):
                 return
-            operation = row.get("operation")
-            if operation == "enqueue" and matches_receipt(row, provider, self.message, self.sent_at):
+            elif operation == "enqueue" and matches_receipt(row, provider, self.message, self.sent_at):
                 self.queued, self.taken_back = True, False
-            elif self.queued and (operation == "popAll"
-                                  or (operation == "remove" and row.get("reason") != "absorbed_mid_turn")):
+            elif self.queued and operation == "remove" and row.get("reason") != "absorbed_mid_turn":
                 self.taken_back = True
         elif matches_receipt(row, provider, self.message, self.sent_at):
             self.entry, self.taken_back = entry, False
@@ -641,8 +653,10 @@ class TranscriptAdapter:
                 continue
             if isinstance(row, dict):
                 step = self.format.step(row, start)
-                # One entry shows one message: of two with the same text, the older one.
-                for sent in self.followed:
+                # One entry shows one message: of two with the same text, the older one that is not taken back.
+                for index, sent in enumerate(self.followed):
+                    if sent.replaced_by(self.followed[index + 1:], self.provider):
+                        continue
                     before = sent.entry, sent.queued, sent.taken_back
                     sent.see(row, self.provider, f"{info.st_ino}:{step}:0")
                     if before != (sent.entry, sent.queued, sent.taken_back) and row.get("operation") != "popAll":
