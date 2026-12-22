@@ -41,7 +41,7 @@ function textOf(node) {
 
 const web = path.join(__dirname, "../parlor_room/web");
 const file = process.env.BASELINE_APP ? fs.readFileSync(process.env.BASELINE_APP, "utf8")
-  : ["transcript-view.js", "row.js", "rows.js"].map(name => fs.readFileSync(path.join(web, "messages", name), "utf8")).join("\n");
+  : ["transcript-view.js", "receipt.js", "row.js", "rows.js"].map(name => fs.readFileSync(path.join(web, "messages", name), "utf8")).join("\n");
 const source = process.env.BASELINE_APP ? file.slice(file.indexOf("function isToolStep("), file.indexOf("function renderEvents(")) : file;
 const part = source.replace(/^import .*;$/gm, "").replaceAll("export ", "");
 assert.match(fs.readFileSync(path.join(web, "settings/settings.js"), "utf8"), /export const showToolSteps = false;/);
@@ -103,7 +103,9 @@ assert.equal(sandbox.hasPeerResultChanges([sent, message], [result]), true);
 assert.equal(sandbox.hasPeerResultChanges([sent, result], [{ ...result, id: "duplicate" }]), true);
 assert.equal(sandbox.hasPeerResultChanges([sent, message], [unrelated]), false);
 if (!process.env.BASELINE_APP) {
-  const { declarations } = require("./web_source.js");
+  const { declarations, moduleScript } = require("./web_source.js");
+  sandbox.sendAgain = () => {};
+  vm.runInContext(moduleScript("messages/ui-outbox.js"), sandbox);
   sandbox.events = node("section");
   sandbox.conversationHistory = { scrollHeight: 100, scrollTop: 0, clientHeight: 100 };
   vm.runInContext("let displayedActivity = null;", sandbox);

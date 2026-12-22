@@ -801,6 +801,8 @@ class CodexAdapter:
                 "clientUserMessageId": str(uuid.uuid4()),
                 "input": [{"type": "text", "text": text, "text_elements": []}],
             })
+        # Codex keeps the message in its own queue from here on.
+        return "confirmed"
 
     def decide(self, approval_id, decision):
         if not isinstance(approval_id, str) or decision not in ("accept", "decline"):

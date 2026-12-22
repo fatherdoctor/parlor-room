@@ -125,7 +125,7 @@ test("a reference is a link only for a known kind, and its ID cannot leave its p
 });
 
 test("the text of a post is cleaned like the member command cleans it", async () => {
-  const { cleanText } = await load("index.js");
+  const { cleanText } = await load("outbox.js");
   assert.equal(cleanText("a\u00a0b\u2003c\u2028d"), "a b c d");
   assert.equal(cleanText("a\u200db\u0007\u202e\ufeffc\r"), "abc");
   assert.equal(cleanText("one\n\ttwo é 漢 🙂"), "one\n\ttwo é 漢 🙂");
@@ -635,22 +635,80 @@ test("the message box shows the keyboard focus, and code has a ground of its own
 
 // --- The operator's post ---
 
-test("a post names its room, is cleaned, and leaves the box when the room has it", async () => {
+// The person's own messages: the text, the word of the mark, and the line below, if there is one.
+const ownRows = page => page.locator('.feed .message[data-role="operator"]').evaluateAll(rows => rows.map(row =>
+  [row.querySelector(".copy").textContent, row.querySelector(".receipt")?.dataset.word ?? null, row.querySelector(".again")?.textContent ?? null]));
+const ownMark = (page, text, word) => page.locator('.feed .message[data-role="operator"]').filter({ hasText: text })
+  .locator(`.receipt[data-word="${word}"]`).waitFor({ state: "attached" });
+const again = page => page.locator(".receipt .again");
+const stored = (seq, body) => message(seq, { role: "user", sender_id: "operator", text: body.text, client_msg_id: body.client_msg_id });
+const sendsReach = async (sends, count) => { while (sends.length < count) await new Promise(resolve => setTimeout(resolve, 10)); };
+
+test("a post stands in the feed at once, is filled when the room has it, and never shows twice", async () => {
+  let answer = null;
   await withRoom(async ({ page, emit, sends }) => {
-    await emit(fixture);
+    await emit(snapshotOf(span(1, 30)));
+    await waitForSeq(page, 30);
+    await lookLoaded(page);
+    await scrollTo(page, 200);
     const field = page.locator(".room .composer textarea");
     await field.fill("@claude-a\u00a0please look\u200d");
     await field.press("Enter");
-    await waitForDraft(page, "");
-    assert.equal(sends.length, 1);
+    await ownMark(page, "please look", "Sent");
+    assert.equal(await draftOf(page), "", "the box is empty and ready");
+    assert.equal(await field.evaluate(node => node === document.activeElement), true);
+    assert.equal(await page.getByText("Sending").count(), 0);
+    assert.ok(await fromEnd(page) <= 1, "the person sees the own message");
+    await sendsReach(sends, 1);
     assert.equal(sends[0].room, "desk");
     assert.equal(sends[0].text, "@claude-a please look");
     assert.match(sends[0].client_msg_id, /^[0-9a-f]{32}$/);
     assert.deepEqual(Object.keys(sends[0]).sort(), ["client_msg_id", "room", "text"]);
-  }, { send: route => route.fulfill({ json: { ok: true } }) });
+
+    // The same element from the press to the copy of the room, at the same place: nothing flickers and nothing moves.
+    const row = page.locator('.feed .message[data-role="operator"]');
+    await row.evaluate(node => { window.ownRow = node; });
+    const places = () => row.evaluate(node => [".body", ".sign"].map(name => {
+      const { left, top, width, height } = node.querySelector(name).getBoundingClientRect();
+      return [left, top, width, height].map(Math.round);
+    }));
+    const before = await places();
+    await answer();
+    await ownMark(page, "please look", "Received");
+    assert.deepEqual(await places(), before);
+    await emit(snapshotOf([...span(1, 30), stored(31, sends[0])]));
+    await waitForSeq(page, 31);
+    assert.deepEqual((await ownRows(page)).map(([, word]) => word), ["Received"]);
+    assert.equal(await row.evaluate(node => node === window.ownRow), true);
+    assert.deepEqual(await places(), before);
+  }, { viewport: { width: 390, height: 844 }, touch: true,
+    send: route => new Promise(resolve => { answer = async () => { await route.fulfill({ json: { ok: true } }); resolve(); }; }) });
 });
 
-test("a 429 keeps the draft and its client_msg_id, and says when to send again", async () => {
+test("two posts in a row keep their order, and each has its own mark", async () => {
+  const answers = [];
+  await withRoom(async ({ page, emit, sends }) => {
+    await emit(snapshotOf(span(1, 3)));
+    const field = page.locator(".room .composer textarea");
+    for (const text of ["One", "Two"]) {
+      await field.fill(text);
+      await field.press("Enter");
+    }
+    await ownMark(page, "Two", "Sent");
+    assert.deepEqual(await ownRows(page), [["One", "Sent", null], ["Two", "Sent", null]]);
+    await sendsReach(sends, 1);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.deepEqual(sends.map(body => body.text), ["One"], "the second one waits for the answer of the first");
+    await answers[0].fulfill({ status: 409, json: { error: "other" } });
+    await ownMark(page, "One", "Not sent");
+    await sendsReach(sends, 2);
+    await answers[1].fulfill({ json: { ok: true } });
+    await ownMark(page, "Two", "Received");
+    assert.deepEqual(await ownRows(page), [["One", "Not sent", "Not sent. Tap to try again"], ["Two", "Received", null]]);
+  }, { send: route => { answers.push(route); } });
+});
+
+test("a 429 keeps the text and its client_msg_id, and says when to try again", async () => {
   const send = (route, body, count) => count === 1
     ? route.fulfill({ status: 429, json: { error: "rate_limited", retry_after: 1 } })
     : route.fulfill({ json: { ok: true } });
@@ -659,60 +717,72 @@ test("a 429 keeps the draft and its client_msg_id, and says when to send again",
     const field = page.locator(".room .composer textarea");
     await field.fill("One too many");
     await field.press("Enter");
-    await sendLine(page, /^Too many messages\. Your text is kept\. Send it again after \d\d?:\d\d:\d\d(\s[AP]M)?\.$/).waitFor();
-    assert.equal(await draftOf(page), "One too many");
+    await again(page).waitFor();
+    assert.equal(await again(page).textContent(), "Not sent: too many messages. Tap to try again after 1 second");
+    await field.fill("Another text");
     await field.press("Enter");
     assert.equal(sends.length, 1, "nothing goes out before the time");
-    await sendLine(page, "You can send this message again now.").waitFor();
-    await field.press("Enter");
-    await waitForDraft(page, "");
+    assert.equal(await draftOf(page), "Another text");
+    await page.waitForFunction(() => document.querySelector(".send-line").textContent === "");
+    await again(page).click();
+    await ownMark(page, "One too many", "Received");
     assert.equal(sends[1].client_msg_id, sends[0].client_msg_id);
   }, { send });
 });
 
-test("a post with no answer is repeated with one client_msg_id, then unconfirmed until it is edited", async () => {
+test("a post with no answer is repeated with one client_msg_id, then unsure, and a press tries again", async () => {
   await withRoom(async ({ page, emit, sends }) => {
     await emit(fixture);
     const field = page.locator(".room .composer textarea");
     await field.fill("Is anybody there?");
     await field.press("Enter");
-    await sendLine(page, /^Not confirmed\./).waitFor({ timeout: 20000 });
+    await ownMark(page, "Is anybody there?", "Sent");
+    await again(page).waitFor({ timeout: 20000 });
+    assert.equal(await again(page).textContent(), "Not sure it arrived. Tap to try again");
     assert.equal(sends.length, 4, "one try and three repeats");
-    assert.equal(new Set(sends.map(body => body.client_msg_id)).size, 1);
-    assert.equal(await draftOf(page), "Is anybody there?");
+    assert.equal(await draftOf(page), "");
+    assert.equal(await page.locator(".send-line").textContent(), "", "one line about it, at the message");
 
-    await field.press("Enter");
-    await page.waitForFunction(() => document.querySelector(".send-line").textContent.startsWith("The room refused"));
-    assert.equal(sends[4].client_msg_id, sends[0].client_msg_id, "the unchanged draft is the same message");
-    await field.fill("Is anybody there now?");
-    await field.press("Enter");
-    await waitForDraft(page, "");
-    assert.notEqual(sends[5].client_msg_id, sends[0].client_msg_id, "an edited draft is a new message");
+    await again(page).click();
+    await ownMark(page, "Is anybody there?", "Not sent");
+    await again(page).click();
+    await ownMark(page, "Is anybody there?", "Received");
+    assert.equal(new Set(sends.map(body => body.client_msg_id)).size, 1, "the room can never store it twice");
   }, { send: (route, body, count) => count <= 4 ? route.abort()
     : count === 5 ? route.fulfill({ status: 409, json: { error: "other" } }) : route.fulfill({ json: { ok: true } }) });
 });
 
-test("a post that is not confirmed keeps its client_msg_id over a reload, until its text is changed", async () => {
+test("a reload keeps each post with its client_msg_id, and sends nothing by itself", async () => {
   await withRoom(async ({ page, emit, sends }) => {
     const field = page.locator(".room .composer textarea");
-    const again = async () => {
+    const reload = async (messages = span(1, 3)) => {
       await page.reload();
       await page.waitForFunction(() => window.testStream);
-      await emit(snapshotOf(span(1, 3)));
+      await emit(snapshotOf(messages));
       await waitForSeq(page, 3);
     };
     await emit(snapshotOf(span(1, 3)));
-    await field.fill("Is anybody there?");
-    await field.press("Enter");
-    while (!sends.length) await new Promise(resolve => setTimeout(resolve, 10));
-    await again();
-    await waitForDraft(page, "Is anybody there?");
-    await sendLine(page, /^Not confirmed\./).waitFor();
-    await field.press("Enter");
-    await waitForDraft(page, "");
-    assert.equal(sends.at(-1).client_msg_id, sends[0].client_msg_id);
-    await again();
-    assert.equal(await draftOf(page), "", "a message that the room has does not come back");
+    for (const text of ["Is anybody there?", "And here?"]) {
+      await field.fill(text);
+      await field.press("Enter");
+    }
+    await sendsReach(sends, 1);
+    await reload();
+    await again(page).first().waitFor();
+    assert.deepEqual(await ownRows(page), [["Is anybody there?", "Not sure", "Not sure it arrived. Tap to try again"],
+      ["And here?", "Not sent", "Not sent. Tap to try again"]]);
+    assert.equal(await draftOf(page), "");
+    assert.equal(sends.length, 1);
+    await again(page).first().click();
+    await ownMark(page, "Is anybody there?", "Received");
+    assert.equal(sends[1].client_msg_id, sends[0].client_msg_id);
+
+    // The room has the first one now, so only the other one comes back.
+    await emit(snapshotOf([...span(1, 3), stored(4, sends[0])]));
+    await waitForSeq(page, 4);
+    await reload([...span(1, 3), stored(4, sends[0])]);
+    await again(page).waitFor();
+    assert.deepEqual((await ownRows(page)).map(([text, word]) => [text, word]), [["Is anybody there?", null], ["And here?", "Not sent"]]);
   }, { send: (route, body, count) => count === 1 ? new Promise(() => {}) : route.fulfill({ json: { ok: true } }) });
 });
 
@@ -722,11 +792,10 @@ test("a message on the stream answers the post that is still waiting", async () 
     const field = page.locator(".room .composer textarea");
     await field.fill("Hello all");
     await field.press("Enter");
-    await sendLine(page, "Sending…").waitFor();
-    while (!sends.length) await new Promise(resolve => setTimeout(resolve, 10));
-    const stored = message(4, { role: "user", sender_id: "operator", text: "Hello all", client_msg_id: sends[0].client_msg_id });
-    await emit(snapshotOf([...span(1, 3), stored]));
-    await waitForDraft(page, "");
+    await sendsReach(sends, 1);
+    await emit(snapshotOf([...span(1, 3), stored(4, sends[0])]));
+    await waitForSeq(page, 4);
+    assert.deepEqual(await ownRows(page), [["Hello all", "Received", null]]);
     // Longer than the wait before the first repeat.
     await new Promise(resolve => setTimeout(resolve, 1500));
     assert.equal(sends.length, 1, "nothing is repeated");

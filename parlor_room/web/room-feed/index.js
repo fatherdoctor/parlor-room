@@ -8,163 +8,32 @@ import { savePerson, usePerson } from "../settings/person.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { isDirect, roomLabel } from "./direct.js";
 import { Feed, followSnapshots, roomUi, setRoomUi } from "./feed.js";
-import { DraftImage, clearDraftImage, hasDraftImage, openPicker, uploadDraftImage } from "./image.js";
+import { DraftImage, openPicker } from "./image.js";
 import { MemberMenu, changeMember } from "./member-menu.js";
 import { Face, memberName, peopleWords, pressName, providerWords, stateWords, useMembers } from "./members.js";
 import { MentionPicker } from "./mention-picker.js";
+import { cleanText, followPosts, postsOf, restorePosts, sendPost } from "./outbox.js";
 import { loadPitchStyle, withRequest } from "./pitch.js";
 import { RenameDialog, loadRenameStyle } from "./rename.js";
 import { RoomRow, followSummaries, roomKind } from "./row.js";
 
-// --- The operator's own post (room design, section 6.5) ---
+// --- The message bar ---
 
 const MAX_MESSAGE = 8000;
-const SEND_TIMEOUT_MS = 10000;
-// The waits before the second, third and fourth try of a post that got no answer.
-const REPEAT_WAITS_MS = [1000, 2000, 4000];
-const UNCONFIRMED = "Not confirmed. Your text is kept. Sending it again cannot post it twice.";
-
-// The table of `clean_body` in room/cli.py: a space-like character becomes a space, and the other characters that the
-// room refuses go. People paste both kinds without seeing them.
-export function cleanText(text) {
-  return text.replace(/[\p{Zs}\p{Zl}\p{Zp}]/gu, " ").replace(/[^\P{C}\n\t]/gu, "");
-}
-
-function newMessageId() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
-}
-
-const wait = ms => new Promise(resolve => { setTimeout(resolve, ms); });
-
-function answered(promise, ms) {
-  let timer;
-  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("No answer in time")), ms); });
-  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
-}
-
-const secondsClock = new Intl.DateTimeFormat(undefined, {
-  hour: "numeric", minute: "2-digit", second: "2-digit",
-});
-
-// What a failed try means: { state, note, until }. Only `unconfirmed` is tried again by itself.
-function failedPost(error) {
-  if (error.status === 429) {
-    const seconds = Number.isFinite(error.retry_after) && error.retry_after > 0 ? error.retry_after : 10;
-    const until = Date.now() + seconds * 1000;
-    return { state: "limited", until,
-      note: `Too many messages. Your text is kept. Send it again after ${secondsClock.format(new Date(until))}.` };
-  }
-  if (error.status === undefined || (error.status >= 500 && error.error !== "policy_unavailable")) {
-    return { state: "unconfirmed", note: UNCONFIRMED };
-  }
-  const reason = {
-    outside_active_window: "The room is outside its active hours.",
-    policy_unavailable: "The room cannot check its rules now.",
-    invalid_message: "The room cannot store this text.",
-    unknown_room: "This room is not open any more.",
-  }[error.error] ?? (error.status === 401 ? "This device has no access now." : "The room refused this message.");
-  return { state: "refused", note: `${reason} Your text is kept.` };
-}
-
-// A post that is not confirmed outlives a reload of its tab, with its text: else the same text would go out under another
-// ID, and the room could store it twice.
-const postKey = roomId => `parlor-room:room-post:${roomId}`;
-
-function savePost(roomId, post) {
-  try {
-    if (post) {
-      sessionStorage.setItem(postKey(roomId), JSON.stringify({ id: post.id, draft: post.draft, image: hasDraftImage(roomId) }));
-    } else {
-      sessionStorage.removeItem(postKey(roomId));
-    }
-  } catch {
-    // Storage can be turned off. The ID then lives as long as the page.
-  }
-}
-
-function restorePost(roomId) {
-  if (roomUi().posts[roomId] || getState().drafts[roomId]) return;
-  let saved = null;
-  try {
-    saved = JSON.parse(sessionStorage.getItem(postKey(roomId)));
-  } catch {
-    // As above.
-  }
-  if (typeof saved?.draft !== "string" || !/^[0-9a-f]{32}$/.test(saved.id)) return;
-  const note = saved.image ? `${UNCONFIRMED} The picture is lost: add it again if the room does not show the message.`
-    : UNCONFIRMED;
-  writeDraft(roomId, saved.draft);
-  setRoomUi("posts", roomId, { id: saved.id, draft: saved.draft, state: "unconfirmed", note, until: null, saved: true });
-}
-
-// The room has the message. A draft that was edited meanwhile is another message and stays.
-function received(roomId, post) {
-  setRoomUi("posts", roomId, undefined);
-  savePost(roomId, null);
-  if ((getState().drafts[roomId] ?? "") !== post.draft) return;
-  writeDraft(roomId, "");
-  clearDraftImage(roomId);
-}
-
-// A post keeps its `client_msg_id` as long as its draft is unchanged, so no repeat, by the page or by hand, can store
-// the message twice.
-async function sendPost(roomId, draft) {
-  const held = roomUi().posts[roomId];
-  const id = held?.draft === draft ? held.id : newMessageId();
-  const post = { id, draft, state: "sending", note: "", until: null, saved: true };
-  savePost(roomId, post);
-  setRoomUi("posts", roomId, post);
-  const waiting = () => roomUi().posts[roomId] === post;
-  for (let attempt = 0; ; attempt++) {
-    let failure = null;
-    try {
-      const image = await uploadDraftImage({ roomId, clientMsgId: id });
-      const body = { room: roomId, text: cleanText(draft).trimEnd(), client_msg_id: id };
-      await answered(request("/api/room/send", image ? { ...body, image } : body), SEND_TIMEOUT_MS);
-    } catch (error) {
-      failure = error;
-    }
-    // The stream was faster than the answer, or the draft became another message.
-    if (!waiting()) return;
-    if (!failure) return received(roomId, post);
-    const outcome = failedPost(failure);
-    if (outcome.state !== "unconfirmed" || attempt === REPEAT_WAITS_MS.length) {
-      // The text stayed in the field during the send. One that was emptied meanwhile is put back.
-      writeDraft(roomId, current => current || draft);
-      return setRoomUi("posts", roomId, { ...post, ...outcome });
-    }
-    await wait(REPEAT_WAITS_MS[attempt]);
-    if (!waiting()) return;
-  }
-}
-
-// Runs after every write of the store: a message on the stream answers the post with its `client_msg_id`.
-function followPosts(state) {
-  for (const [roomId, post] of Object.entries(roomUi(state).posts)) {
-    const messages = state.rooms?.[roomId]?.messages;
-    if (Array.isArray(messages) && messages.some(item => item?.client_msg_id === post.id)) received(roomId, post);
-    else if (post.saved && post.state !== "sending" && (state.drafts[roomId] ?? "") !== post.draft) {
-      // The person changed or dropped the text, so a reload must not bring the old one back.
-      savePost(roomId, null);
-      setRoomUi("posts", roomId, { ...post, saved: false });
-    }
-  }
-}
 
 const CONNECTIONS = {
   connecting: "Connecting…", disconnected: "Connection lost. Reconnecting…",
   stalled: "No recent updates. Waiting for connection…",
 };
 
-function blockedReason(snapshot, draft, post) {
-  if (post?.state === "sending") return "Sending…";
+function blockedReason(snapshot, draft, posts) {
   if (snapshot.connection !== "connected") return CONNECTIONS[snapshot.connection] ?? CONNECTIONS.connecting;
   if (snapshot.policy?.may_send === false) {
     const { send_reason: reason } = snapshot.policy;
     return `Sending is off in this room${typeof reason === "string" ? `: ${reason.replaceAll("_", " ")}` : ""}.`;
   }
   // The limit is the device's own, so another text does not lift it.
-  if (post?.state === "limited" && post.until > Date.now()) return post.note;
+  if (posts.some(post => post.until > Date.now())) return "Too many messages. Wait a moment.";
   if ([...cleanText(draft).trimEnd()].length > MAX_MESSAGE) return `A message has at most ${MAX_MESSAGE} characters.`;
   return "";
 }
@@ -182,32 +51,24 @@ function typeMention(field) {
 // The message bar. It alone reads the draft, so a key in the text draws no message again.
 function MessageBar({ roomId, snapshot, direct, field }) {
   const draft = useStore(state => state.drafts[roomId] ?? "");
-  const post = useStore(state => roomUi(state).posts[roomId]);
+  const posts = useStore(state => postsOf(roomId, state));
   const [, redraw] = useState(0);
-  const until = post?.until ?? null;
+  const until = Math.max(0, ...posts.map(post => post.until ?? 0)) || null;
   useEffect(() => {
     if (until === null) return undefined;
     const timer = setTimeout(() => redraw(count => count + 1), Math.max(0, until - Date.now()) + 50);
     return () => clearTimeout(timer);
   }, [until]);
-  useLayoutEffect(() => restorePost(roomId), []);
+  useLayoutEffect(() => restorePosts(roomId), []);
 
-  // What image.js needs. `changed` says that the draft is another message now, so its next send gets a new ID.
-  const context = {
-    roomId, draft, field, focus: () => field()?.focus(),
-    changed: () => {
-      setRoomUi("posts", roomId, undefined);
-      savePost(roomId, null);
-    },
-  };
-  const reason = blockedReason(snapshot, draft, post);
-  const kept = post?.draft === draft ? post : null;
-  const note = kept?.state === "limited" ? "You can send this message again now." : kept?.note;
+  // What image.js needs.
+  const context = { roomId, draft, field, focus: () => field()?.focus() };
+  const reason = blockedReason(snapshot, draft, posts);
   // The box reports a press on a blocked Send too. The reason is then already on the page.
   function submit(text) {
-    if (!reason && cleanText(text).trim()) void sendPost(roomId, text);
+    if (!reason && cleanText(text).trim()) sendPost(roomId, text);
   }
-  const speaks = snapshot.connection !== "connected" || draft.trim() || post?.state === "sending";
+  const speaks = snapshot.connection !== "connected" || draft.trim();
   // The press is stopped so that the field keeps its focus and the phone keyboard stays open.
   // In a direct room every message is for the one member.
   const actions = html`
@@ -215,7 +76,7 @@ function MessageBar({ roomId, snapshot, direct, field }) {
       onMouseDown=${event => event.preventDefault()} onClick=${() => typeMention(field())}>@</button>`}
     <button type="button" class="icon-button add-button" title="Add an image" aria-label="Add an image"
       onClick=${() => openPicker(context)}>+</button>
-    <p class="send-line" role="status">${speaks ? reason || note : ""}</p>
+    <p class="send-line" role="status">${speaks ? reason : ""}</p>
   `;
   // The place of the image is always there. A part that comes and goes beside the box would take the focus out of it.
   return html`
@@ -563,7 +424,8 @@ export function init() {
   provide("menu:room", { id: "room-feed-members", order: 3, component: MembersEntry });
   provide("menu:room", { id: "room-feed-kind", order: 4, component: KindEntry });
   provide("menu:room", { id: "room-feed", order: 5, component: AddEntry });
-  subscribe(followSnapshots);
+  // Before the feed takes a snapshot, so that a message of this page keeps its row.
   subscribe(followPosts);
+  subscribe(followSnapshots);
   subscribe(followSummaries);
 }
