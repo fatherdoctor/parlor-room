@@ -517,12 +517,17 @@ class Gate:
             return False
         if self.look is None:
             return False
+        _, lines, cursor_x, cursor_y, steady = self.look
+        wanted = prefix + text if isinstance(text, str) and text else None
+        # The words of a question can be those of the returned message itself: it is still a text in the box.
+        if (reason == "dialog" and wanted is not None and cursor_y < len(lines)
+                and lines[cursor_y].rstrip() != prefix.rstrip()
+                and any(len(row) > len(prefix) and wanted.startswith(row) for row in lines[:cursor_y + 1])):
+            reason = "draft"
         if reason != "draft":
             # `unknown` is also the word of a text over two rows, with the cursor under the prompt row: it
             # stays, and the person is told to look. Every other word shows an empty box or no box.
             return reason == "unknown"
-        _, lines, cursor_x, cursor_y, steady = self.look
-        wanted = prefix + text if isinstance(text, str) and text else None
         if (wanted is None or seen != state[:2] or not steady
                 or lines[cursor_y] != wanted.rstrip(" ") or cursor_x != len(wanted)
                 or cursor_y + 1 >= len(lines) or not is_rule_line(lines[cursor_y + 1])

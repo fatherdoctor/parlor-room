@@ -241,6 +241,13 @@ class PressTests(StopCase):
                 # The record holds nothing of the screen.
                 self.assertNotIn("prompt", self.log.getvalue())
 
+    def test_a_returned_message_with_the_words_of_a_question_is_cleared(self):
+        text = "which ports does the firewall allow?"
+        self.terminal.record(text, "turn-0003-cccc")
+        self.turn = "turn-0003-cccc"
+        self.message_returns(text)
+        self.assertEqual((self.stop(), self.terminal.keys, self.terminal.draft), (PRESSED, ["Escape", "C-u"], ""))
+
     def test_twice_for_one_turn(self):
         self.assertEqual(self.stop(), PRESSED)
         self.assertFalse(self.gate.status()["controls"]["stop"])
