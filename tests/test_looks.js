@@ -296,6 +296,19 @@ async function checkFaces() {
   assert.equal(own.get("a"), first);
   assert.equal(new Set(own.values()).size, 3);
   assert(look.faces.includes(own.get("c")));
+  // An earlier member keeps its face when a later one has that word as its own.
+  const [early] = looks.faceWords([{ id: "early" }], look).values();
+  const late = looks.faceWords([{ id: "early" }, { id: "late", face: early }], look);
+  assert.equal(late.get("early"), early);
+  assert.notEqual(late.get("late"), early);
+  assert(look.faces.includes(late.get("late")));
+  // When a member leaves, only members after it can change. The one that wanted its face gets it.
+  assert.equal(looks.faceWords([{ id: "late", face: early }], look).get("late"), early);
+  for (const [index, gone] of agents.entries()) {
+    const left = looks.faceWords(agents.filter(agent => agent !== gone), look);
+    for (const agent of agents.slice(0, index)) assert.equal(left.get(agent.id), words.get(agent.id), agent.id);
+    assert.equal(new Set(left.values()).size, agents.length - 1);
+  }
   // Every face is used before one comes twice.
   const small = { faces: [first, second] };
   const crowd = [...looks.faceWords(agents.slice(0, 5), small).values()];

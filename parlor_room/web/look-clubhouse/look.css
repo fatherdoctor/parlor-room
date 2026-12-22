@@ -111,7 +111,8 @@
 [data-look="clubhouse"] .send-button { border-color: transparent; }
 [data-look="clubhouse"] .message.user .copy { border-radius: 4px 14px 14px; }
 [data-look="clubhouse"] dialog { border-radius: 12px; }
-[data-look="clubhouse"] #session-drawer { border-width: 0 1px 0 0; border-radius: 0; }
+[data-look="clubhouse"] #session-drawer { border-width: 0; border-inline-end-width: 1px; border-radius: 0; }
+[data-look="clubhouse"] .conversation-footer:has(> .approvals:not([hidden])) { gap: 8px; }
 
 /* A face is a pixel image on the member's color. The ground stays bright in both schemes: the images need it. */
 [data-look="clubhouse"] .face {

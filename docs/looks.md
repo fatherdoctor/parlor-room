@@ -24,9 +24,9 @@ A look that does not load gives way to the default. When the default does not lo
    `schemes` lists what the style file draws. With only one of the two, the page keeps its own style in the other scheme. `faces` are the words an agent can get, at least eight, because a room holds eight agents. `person` is the word for the person who runs the room.
 3. Write `look.css`. Every rule starts with `[data-look="NAME"]`. The rules for light start with `[data-look="NAME"][data-scheme="light"]`. The name of each `@keyframes` starts with `NAME-`.
 4. Set every color token of `shell/app.css` in each scheme, and the eight member colors `--look-teal`, `--look-blue`, `--look-violet`, `--look-rose`, `--look-amber`, `--look-green`, `--look-slate` and `--look-brown`. The pages outside a room follow these tokens.
-5. Put images in the same folder as `.png` files. The page's security header refuses `data:` addresses and other sites, and the server sends no other kind of image and no font file. Use system fonts.
+5. Put images in the same folder as `.png` files. A face image is a square. The look sets the size on the page, about 22 to 64 pixels. Draw pixel art small (the default look uses 20 by 20 pixels and `image-rendering: pixelated`) and any other image at 128 by 128 pixels or more. The page's security header refuses `data:` addresses and other sites, and the server sends no other kind of image and no font file. Use system fonts.
 6. Add `NAME` to `LOOKS` in `web/looks.js`. No other file of the page names a look.
-7. Run `node tests/test_looks.js`. It checks the folder, the reach of each rule, the files and the contrast.
+7. Run `node tests/test_looks.js`. It checks the folder, the reach of each rule, the files and the contrast. When the look has color tokens of its own, add their pairs to `OWN_PAIRS` in that file.
 
 Work of others needs a permissive license, and its notice goes into `NOTICE` in the same pull request.
 
@@ -72,3 +72,7 @@ States are attributes:
 - **The states.** Each one keeps its sign and its word. A color only repeats them. A person and an agent differ by a word too.
 - **Readable text.** 4.5:1 for text and 3:1 for the edge of a control, in every scheme. Text sizes follow the reader's text size, so use `rem`.
 - **Calm.** Nothing moves for a reader who asked for reduced motion.
+
+## Release note
+
+A release that adds a look or changes the default says so in one line: "The whole page has a new look".
