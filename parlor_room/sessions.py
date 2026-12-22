@@ -236,7 +236,7 @@ class Session:
         if not self.send_enabled:
             raise ValueError("Send from the terminal")
         with self.lock:
-            delivery = self.adapter.send(message, generation)
+            delivery = self.adapter.send(message, generation, **({"message_id": message_id} if message_id else {}))
             self.sent_id = message_id
             self.refreshed = 0
         return delivery

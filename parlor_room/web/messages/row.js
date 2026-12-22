@@ -1,6 +1,7 @@
 // One message as a Preact component. A session and a room draw their messages with it (docs/architecture.md, section 5.4).
 import { renderMarkdown } from "../lib/markdown.js";
 import { html, render, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { Bubble, Stamp } from "./bubble.js";
 import { Receipt, isMarked, keepFocus, onPress } from "./receipt.js";
 import { elapsedLabel, rowClock, rowDate } from "./transcript-view.js";
 import { copyReply, playMessage } from "./ui-actions.js";
@@ -47,38 +48,33 @@ function PlayButton() {
 }
 
 // `item` has the keys of an Event of snapshot.py: `id`, `kind`, `role`, `text` and `timestamp`. A message that the user
-// sent in this page also has `delivery` (ui-outbox.js), and `line` and `again` when it did not arrive. `sender` is shown above the first line and `chip` under the
-// text. Each is text or a Preact node; a session gives neither.
-export function MessageRow({ item, sender, chip }) {
+// sent in this page also has `delivery` (ui-outbox.js), and `line` and `again` when it did not arrive.
+export function MessageRow({ item }) {
   const text = typeof item.text === "string" ? item.text : "";
   const role = item.role === "user" || item.role === "assistant" ? item.role : "system";
   const delivery = role === "user" ? item.delivery ?? (item.sent === true ? "sent" : null) : null;
   const sent = delivery === "sent";
   const marked = isMarked(delivery);
-  const stamp = rowTime(item);
-  const body = role === "system" ? html`<p class="copy system-copy">${text}</p>`
-    : html`<${Markdown} text=${text} codeBars=${role === "assistant"} />`;
+  const time = rowTime(item);
   const duration = role === "assistant" && Number.isFinite(item.duration_seconds)
     && item.duration_seconds >= 0 && item.duration_seconds <= Number.MAX_SAFE_INTEGER
-    ? `Worked for ${elapsedLabel(Math.floor(item.duration_seconds))}` : null;
+    ? elapsedLabel(Math.floor(item.duration_seconds)) : null;
+  const after = html`
+    ${marked && html`<${Receipt} delivery=${delivery} line=${item.line} again=${item.again} />`}
+    ${role !== "system" && text !== "" && html`
+      <div class="message-actions" onMouseDown=${keepFocus}>
+        <button type="button" class="message-copy" onClick=${onPress(button => copyReply(button, text))}>Copy</button>
+        <${PlayButton} />
+      </div>
+    `}
+  `;
   return html`
-    <article class=${`message ${role}${sent ? " sent" : ""}`} data-sent=${sent ? "true" : undefined}
-      data-message-id=${item.id != null ? String(item.id) : undefined} data-raw-text=${text}>
-      ${sender != null && html`<div class="message-sender">${sender}</div>`}
-      ${(stamp || duration) && html`
-        <p class="row-meta">
-          ${stamp}
-          ${duration && html`<span>${duration}</span>`}
-        </p>
-      `}
-      ${marked ? html`<div class="marked">${body}<${Receipt} delivery=${delivery} line=${item.line} again=${item.again} /></div>` : body}
-      ${role !== "system" && text !== "" && html`
-        <div class="message-actions" onMouseDown=${keepFocus}>
-          <button type="button" class="message-copy" onClick=${onPress(button => copyReply(button, text))}>Copy</button>
-          <${PlayButton} />
-        </div>
-      `}
-      ${chip != null && html`<div class="message-chip">${chip}</div>`}
-    </article>
+    <${Bubble} id=${item.id != null ? String(item.id) : undefined} kind=${role === "system" ? "notice" : "message"}
+      role=${{ user: "operator", assistant: "agent" }[role]} name=${`${role}${sent ? " sent" : ""}`} after=${after}
+      foot=${(time || duration) && html`<${Stamp} time=${time} duration=${duration} />`}
+      data-sent=${sent ? "true" : undefined} data-raw-text=${text}>
+      ${role === "system" ? html`<p class="copy system-copy">${text}</p>`
+        : html`<${Markdown} text=${text} codeBars=${role === "assistant"} />`}
+    </${Bubble}>
   `;
 }

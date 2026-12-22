@@ -55,7 +55,7 @@ const page = name => import(pathToFileURL(path.join(web, name)).href);
 async function testList() {
 const { html, render } = await page("vendor/preact-htm.js");
 const { provide } = await page("core/slots.js");
-const { listClock, rowDate } = await page("messages/transcript-view.js");
+const { rowClock, rowDate } = await page("messages/transcript-view.js");
 const { ChatList, QuickLinks } = await page("sessions/chat-list.js");
 (await page("sessions/index.js")).init();
 
@@ -100,7 +100,7 @@ for (const list of [rail, drawer]) {
     ["ready", "approval", "offline", "working"]);
   const activity = new Date(activeState.lastActivity * 1000);
   assert.equal(parts(first)[1].dateTime, activity.toISOString());
-  assert.equal(parts(first)[1].textContent, listClock.format(activity));
+  assert.equal(parts(first)[1].textContent, rowClock.format(activity));
   assert.equal(parts(first)[1].title, rowDate.format(activity));
   assert.equal(parts(first)[1].hidden, false);
   assert.equal(parts(second)[1].dateTime, new Date(sessions[1].summary.lastActivity * 1000).toISOString());

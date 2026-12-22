@@ -94,7 +94,7 @@ export function setSessionStatus(kind, text, startedAt = null, steps = 0, title 
 function saveMessageSelection(selection, next) {
   const endpoint = node => {
     if (node.nodeType !== Node.TEXT_NODE) return null;
-    const copy = node.parentElement.closest(":is(.message, .marked) > .copy");
+    const copy = node.parentElement.closest(".body > .copy");
     if (!copy || node.parentElement.closest(".code-bar")) return null;
     const { messageId, rawText } = copy.closest(".message").dataset;
     if (!messageId) return null;

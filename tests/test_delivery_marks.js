@@ -93,7 +93,7 @@ function openPage(storage = new Map()) {
   vm.runInContext(`(() => {${read("vendor/preact-htm.js").replace(/export\s*\{([^}]*)\};?\s*$/,
     (_, names) => `Object.assign(globalThis, {${names.replace(/(\w+) as (\w+)/g, "$2: $1")}});`)}})();`, env);
   vm.runInContext("const showToolSteps = false;", env);
-  for (const name of ["lib/markdown.js", "messages/transcript-view.js", "messages/receipt.js", "messages/row.js", "messages/rows.js"]) {
+  for (const name of ["lib/markdown.js", "messages/transcript-view.js", "messages/receipt.js", "messages/bubble.js", "messages/row.js", "messages/rows.js"]) {
     vm.runInContext(read(name).replace(/^import .*;$/gm, "").replaceAll("export ", ""), env);
   }
   vm.runInContext(moduleScript("messages/ui-outbox.js") + declarations([
@@ -173,9 +173,9 @@ async function test() {
     assert.deepEqual([page.notice.text, page.lines()], ["", []]);
 
     // The mark stands directly after the text, so a screen reader says it there. The time has no part in it.
-    const [marked] = withClass(page.env.events.children[1], "marked");
-    assert.deepEqual(marked.children.map(child => child.className), ["copy markdown", "receipt"]);
-    assert.deepEqual(withClass(page.env.events.children[1], "row-meta")[0].children.map(child => child.className), ["row-time"]);
+    const marked = page.env.events.children[1];
+    assert.deepEqual(marked.children.map(child => child.className), ["body", "receipt", "message-actions"]);
+    assert.deepEqual(marked.children[0].children.map(child => child.className), ["copy markdown", "stamp"]);
   }
   {
     // The gate could not confirm it. The text comes late, while the server still says "unconfirmed".
@@ -275,6 +275,40 @@ async function test() {
     assert.deepEqual(page.marks(), [["Yes", null], ["Yes", "Not sure"]]);
     page.snapshot({ events: [{ ...said("u1", "Yes"), timestamp: seconds + 3600 }, { ...said("u2", "Yes"), timestamp: seconds + 30 }] });
     assert.deepEqual(page.marks(), [["Yes", null], ["Yes", "Received"]]);
+  }
+  {
+    // Out of the queue and never read: the filled circle was too early.
+    const page = openPage();
+    page.snapshot();
+    await page.send("Waits", { ok: true, delivery: "confirmed" });
+    const waits = page.state.outbox[0].mark;
+    page.snapshot({ delivery: "confirmed" });
+    assert.deepEqual(page.marks(), [["Waits", "Received"]]);
+    page.snapshot({ delivery: "confirmed", taken_back: [waits] });
+    assert.deepEqual(page.marks(), [["Waits", "Not sure"]]);
+    assert.deepEqual(page.lines(), [UNSURE]);
+    page.snapshot({ delivery: "confirmed", taken_back: [waits], status: "Working" });
+    assert.deepEqual(page.marks(), [["Waits", "Not sure"]], "the word of the gate does not fill it again");
+  }
+  {
+    // The server names the message that an entry shows. Equal words of another device a moment later are not this one.
+    const page = openPage();
+    page.snapshot();
+    await page.send("Yes", { status: 503 });
+    const mark = page.state.outbox[0].mark;
+    page.snapshot({ events: [said("u1", "Yes")], sent_as: { u1: "ab".repeat(16) } });
+    page.snapshot({ events: [said("u1", "Yes")], sent_as: undefined });
+    assert.deepEqual(page.marks(), [["Yes", null], ["Yes", "Not sure"]]);
+    page.snapshot({ events: [said("u1", "Yes"), said("u2", "Other words")], sent_as: { u2: mark } });
+    assert.deepEqual(page.marks(), [["Yes", null], ["Other words", "Received"]]);
+  }
+  {
+    // A message that itself holds the marks of a paste: the server shows it without them.
+    const page = openPage();
+    page.snapshot();
+    await page.send('See <pasted_content id="x">\none\n</pasted_content id="x">');
+    page.snapshot({ events: [said("u1", "See one")] });
+    assert.deepEqual(page.marks(), [["See one", "Received"]]);
   }
   {
     // Two messages with the same text: each has its own mark.

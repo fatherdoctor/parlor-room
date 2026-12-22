@@ -66,6 +66,26 @@ def claude_peer(row):
     return row.get("type") == "user" and isinstance(origin, dict) and origin.get("kind") == "peer"
 
 
+def claude_queued(row):
+    """What a running turn of Claude took in, a queued_command attachment: (who, the raw text) or None.
+
+    Not only the person writes there: a peer or a program can, and the row names it in "origin". Older records name nobody."""
+    attachment = row.get("attachment") if row.get("type") == "attachment" else None
+    if (not isinstance(attachment, dict) or attachment.get("type") != "queued_command"
+            or attachment.get("commandMode", "prompt") != "prompt"):
+        return None
+    origin = attachment.get("origin")
+    if isinstance(origin, dict):
+        who = "human" if attachment.get("humanTurn") is True else origin.get("kind")
+    else:
+        who = "human" if origin is None and not attachment.get("isMeta") else None
+    prompt = attachment.get("prompt")
+    if (isinstance(prompt, list) and len(prompt) == 1 and isinstance(prompt[0], dict)
+            and prompt[0].get("type") == "text"):
+        prompt = prompt[0].get("text")
+    return who, prompt
+
+
 def claude_notice_text(value):
     if not isinstance(value, str):
         return False
@@ -115,6 +135,14 @@ def display(row):
     if claude_peer(row) and not (row.get("isSidechain") or row.get("isCompactSummary")):
         content = message.get("content", message.get("text")) if isinstance(message, dict) else None
         body = transcript_detail(content)
+        return [DisplayRow("peer", "system", body, "Peer message", "received")] if body else []
+    taken_in = claude_queued_text(row)
+    if taken_in is not None:
+        # The person wrote it while a turn ran, and the turn took it in.
+        return [DisplayRow("message", "user", text(taken_in))]
+    queued = claude_queued(row)
+    if queued and queued[0] == "peer" and not (row.get("isSidechain") or row.get("isCompactSummary")):
+        body = transcript_detail(queued[1])
         return [DisplayRow("peer", "system", body, "Peer message", "received")] if body else []
     if claude_hidden(row) or row.get("type") not in ("user", "assistant"):
         return []
@@ -221,17 +249,10 @@ def claude_user_text(row):
 
 def claude_queued_text(row):
     """Text typed while a Claude turn runs: Claude Code records it as a queued_command attachment."""
-    if claude_hidden(row) or row.get("type") != "attachment":
+    queued = None if claude_hidden(row) else claude_queued(row)
+    if not queued or queued[0] != "human":
         return None
-    attachment = row.get("attachment")
-    if (not isinstance(attachment, dict) or attachment.get("type") != "queued_command"
-            or attachment.get("commandMode", "prompt") != "prompt"):
-        return None
-    prompt = attachment.get("prompt")
-    if (isinstance(prompt, list) and len(prompt) == 1 and isinstance(prompt[0], dict)
-            and prompt[0].get("type") == "text"):
-        prompt = prompt[0].get("text")
-    prompt = claude_typed(prompt)
+    prompt = claude_typed(queued[1])
     return prompt if claude_operator_text(prompt) else None
 
 
@@ -283,7 +304,10 @@ class TranscriptFormat:
     def step(self, row, offset):
         if self.step_key:
             return row.get(self.step_key)
-        native_id = row.get("uuid")
+        attachment = row.get("attachment")
+        # A message that a running turn took in can be written twice, each time with the ID that it had in the queue.
+        native_id = attachment.get("source_uuid") if isinstance(attachment, dict) else None
+        native_id = native_id or row.get("uuid")
         if isinstance(native_id, str):
             try:
                 return str(UUID(native_id))
@@ -319,8 +343,13 @@ def recorded_time(value):
         return None
 
 
+def same_text(found, message, provider):
+    """A row of Claude Code is read without the marks of a paste, so a message that holds such marks itself is too."""
+    return found is not None and (found == message or (provider == "claude" and found == claude_typed(message)))
+
+
 def matches_receipt(row, provider, message, sent_at):
-    if receipt_text(row, provider) != message:
+    if not same_text(receipt_text(row, provider), message, provider):
         return False
     recorded = recorded_time(row.get(TRANSCRIPT_FORMATS[provider].timestamp_key))
     return recorded is None or sent_at - RECEIPT_CLOCK_MARGIN <= recorded <= time.time() + RECEIPT_CLOCK_MARGIN
@@ -360,6 +389,42 @@ class Receipt:
                 return True
         return False
 
+
+
+# How many sent messages are followed, and how much of the file one look reads for them.
+MAX_FOLLOWED = 20
+
+
+@dataclass
+class SentMessage:
+    """A message that the session took, until the transcript shows it as a prompt.
+
+    Claude Code confirms a message when it only waits in the queue. The person can still take it out there, and the session
+    can end with it inside. Then nobody has read it, and the page has to say so.
+    """
+    message_id: str
+    message: str
+    sent_at: float
+    queued: bool = False
+    # Out of the queue and no prompt.
+    taken_back: bool = False
+    # The key of the entry that shows it (`history` builds the ID of an event on it).
+    entry: str | None = None
+
+    def see(self, row, provider, entry):
+        if self.entry is not None:
+            return
+        if provider == "claude" and row.get("type") == "queue-operation":
+            if not same_text(claude_typed(row.get("content")), self.message, provider):
+                return
+            operation = row.get("operation")
+            if operation == "enqueue" and matches_receipt(row, provider, self.message, self.sent_at):
+                self.queued, self.taken_back = True, False
+            elif self.queued and (operation == "popAll"
+                                  or (operation == "remove" and row.get("reason") != "absorbed_mid_turn")):
+                self.taken_back = True
+        elif matches_receipt(row, provider, self.message, self.sent_at):
+            self.entry, self.taken_back = entry, False
 
 
 def process_start(pid):
@@ -504,6 +569,9 @@ class TranscriptAdapter:
         # After a receipt times out: the same receipt keeps looking (late), and the warning ends at warn_until.
         self.late = None
         self.warn_until = None
+        # The messages of the page (SentMessage), oldest first, and where the next look at the file starts.
+        self.followed = []
+        self.follow_from = 0
         self.owner_generation = None
         self.registered_input = False
         self.format = TRANSCRIPT_FORMATS[provider]
@@ -535,8 +603,56 @@ class TranscriptAdapter:
         self.view = None
         if self.receipt:
             self.finish_receipt("unconfirmed")
+        self.end_queue()
         return Snapshot(events=[], pending=[], status="Session moved. Ask the administrator to reconnect it.",
-                        send=False, generation=None, delivery=self.delivery)
+                        send=False, generation=None, delivery=self.delivery, **self.followed_words())
+
+    def end_queue(self):
+        """The session is gone, or has another conversation: what waited in its queue is lost."""
+        for sent in self.followed:
+            if sent.queued and sent.entry is None:
+                sent.taken_back = True
+
+    def follow(self, source, info):
+        """Look at the new rows of the transcript for the messages that the page sent."""
+        if not self.followed:
+            return
+        if self.follow_from > info.st_size:
+            self.end_queue()
+            self.follow_from = info.st_size
+        source.seek(self.follow_from)
+        budget = MAX_TAIL
+        while budget > 0:
+            start = source.tell()
+            line = source.readline(MAX_TAIL + 1)
+            if not line.endswith(b"\n"):
+                # The end of the file, or a row that is too long to be a message: pass over it once it is whole.
+                if len(line) > MAX_TAIL:
+                    while line and not line.endswith(b"\n"):
+                        line = source.readline(MAX_TAIL + 1)
+                    if line:
+                        self.follow_from = source.tell()
+                return
+            self.follow_from = source.tell()
+            budget -= len(line)
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(row, dict):
+                step = self.format.step(row, start)
+                # One entry shows one message: of two with the same text, the older one.
+                for sent in self.followed:
+                    before = sent.entry, sent.queued, sent.taken_back
+                    sent.see(row, self.provider, f"{info.st_ino}:{step}:0")
+                    if before != (sent.entry, sent.queued, sent.taken_back) and row.get("operation") != "popAll":
+                        break
+
+    def followed_words(self):
+        """What the page needs: which of its messages were taken back, and which entry shows which message."""
+        words = {"taken_back": [sent.message_id for sent in self.followed if sent.taken_back],
+                 "sent_as": {sent.entry: sent.message_id for sent in self.followed if sent.entry is not None}}
+        return {key: value for key, value in words.items() if value}
 
     def snapshot(self) -> Snapshot:
         self.expire_warning()
@@ -562,6 +678,10 @@ class TranscriptAdapter:
                 return self.moved()
             generation = f"{info.st_dev}:{info.st_ino}"
             if generation != self.generation:
+                if self.generation is not None:
+                    # Another file is another conversation.
+                    self.end_queue()
+                    self.follow_from = info.st_size
                 self.generation = generation
                 self.view = secrets.token_hex(16)
             if self.receipt:
@@ -574,6 +694,7 @@ class TranscriptAdapter:
                     self.late = None
                 elif self.late.find(source, self.provider):
                     self.finish_receipt("confirmed")
+            self.follow(source, info)
             events, earlier = self.history(source, info, info.st_size)
         can_send = False
         phase = None
@@ -623,7 +744,7 @@ class TranscriptAdapter:
             return self.moved()
         return {"events": events, "pending": [], "status": status,
                 "send": can_send and (self.receipt is None or self.registered_input), "generation": self.view,
-                "delivery": self.delivery, "earlier": earlier, "phase": phase}
+                "delivery": self.delivery, "earlier": earlier, "phase": phase, **self.followed_words()}
 
     def parsed(self, line, offset):
         """The time, the step and the display rows of one record; for the record of a turn's length the mark
@@ -781,7 +902,7 @@ class TranscriptAdapter:
         if now - self.receipt.idle_since >= RECEIPT_MARGIN:
             self.finish_receipt("unconfirmed", late=True)
 
-    def send(self, message, generation):
+    def send(self, message, generation, message_id=None):
         validate_message(message, multiline=self.multiline)
         if not self.input_socket:
             raise ValueError("This session accepts input in the terminal")
@@ -813,6 +934,11 @@ class TranscriptAdapter:
             raise MessageError(ENDED)
         else:
             raise ValueError("The operator input gate did not accept the message")
+        if message_id:
+            if not self.followed:
+                self.follow_from = info.st_size
+            self.followed = [*self.followed[1 - MAX_FOLLOWED:], SentMessage(message_id, message, sent_at,
+                                                                               queued=result.get("queued") is True)]
         return self.delivery
 
     def decide(self, approval_id, decision):

@@ -368,7 +368,7 @@ class CodexBridgeAdapter:
             raise ValueError("History unavailable")
         return page
 
-    def send(self, message, generation):
+    def send(self, message, generation, message_id=None):
         validate_message(message, multiline=self.multiline)
         self.submit({"type": "send", "text": message, "generation": generation})
         return "confirmed"

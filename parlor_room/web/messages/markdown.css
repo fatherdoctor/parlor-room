@@ -19,6 +19,8 @@
 .code-copy { min-height: 44px; padding-inline: .5rem; background-color: transparent; color: var(--muted); font-size: .8125rem; }
 .code-copy[data-done]::after { content: " ✓"; color: var(--ok); }
 .markdown-table { max-width: 100%; overflow-x: auto; }
+/* In a cell, a word that breaks anywhere would make the column one letter wide. The table scrolls instead. */
+.markdown-table :is(th, td) { overflow-wrap: normal; }
 .markdown table { width: 100%; border-collapse: collapse; }
 .markdown :is(th, td) { padding: .4em .65em; border: 1px solid var(--line); text-align: start; }
 .markdown th { background: var(--raised); }
