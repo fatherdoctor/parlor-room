@@ -268,6 +268,14 @@ class GeminiGateTests(unittest.TestCase):
         self.assertTrue(self.gate.queued)
         self.assertEqual(self.rows(), [], "the record has nothing yet")
 
+    def test_a_first_message_that_waits_in_the_queue_is_received_with_no_file(self):
+        self.transcript.unlink(missing_ok=True)
+        self.terminal.waiting = []
+        self.terminal.width = 100
+        self.assertTrue(self.gate.send({"type": "send", "text": "Say only the word blue.", "transcript": "new",
+                                        "owner_generation": self.gate.generation}, os.geteuid()))
+        self.assertTrue(self.gate.queued)
+
     def test_the_queue_sign_never_guesses(self):
         cut = "A long message about the tides. " * 8
         for label, waiting, text in (("cut on the screen", [], cut.strip()), ("an equal one from before", None, "Yes")):

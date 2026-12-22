@@ -338,6 +338,26 @@ class AfterClearTests(NewConversationCase):
         shown = self.adapter.snapshot()
         self.assertEqual((shown["taken_back"], list(shown["sent_as"].values())), (["old"], ["new"]))
 
+    def test_another_file_after_a_time_with_no_session_is_another_conversation(self):
+        for swapped in (True, False):
+            with self.subTest(swapped=swapped):
+                self.fresh()
+                self.transcript.write_text("")
+                write = self.silent()
+                self.gate.send_seconds = 0.3
+                shown = self.adapter.snapshot()
+                self.assertEqual(self.adapter.send("Hello, Scout", shown["generation"], message_id="old"), "pending")
+                with patch.object(self.adapter, "owner_current", return_value=False), \
+                        patch.object(self.gate, "owner_current", return_value=False), \
+                        patch.object(self.gate, "rediscover", return_value=False):
+                    self.assertIsNone(self.adapter.snapshot()["generation"])
+                if swapped:
+                    (self.root / "other.jsonl").write_text("")
+                    os.replace(self.root / "other.jsonl", self.transcript)
+                write("Hello, Scout")
+                # The row of the other file is not the message; the row of the same file is.
+                self.assertEqual("sent_as" in self.adapter.snapshot(), not swapped)
+
     def test_where_the_gate_follows(self):
         outside = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.root / "real").mkdir()
