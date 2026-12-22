@@ -110,10 +110,75 @@ class MentionTests(unittest.TestCase):
         # A repeat and an unknown name use no place.
         self.named(body, [f"agent-{number}" for number in range(8)], roster)
 
+    def test_a_runner_member_is_named_by_its_handle_and_returned_by_its_id(self):
+        runner = RoomMember(None, "grok-d", "ab" * 32, member_id="runner-4", kind="runner")
+        self.named("@claude-a, then @Grok-D", ["claude-a", "runner-4"], ROSTER + (runner,))
+        self.only_the_control("@runner-4", ROSTER + (runner,))
+
+    def test_a_record_without_an_id_names_nobody(self):
+        self.only_the_control("@grok-d", ROSTER + (RoomMember(None, "grok-d", "ab" * 32),))
+
+    def test_a_whole_room_word_is_never_a_member(self):
+        # The configuration refuses both handles. A record that did not come from it does not catch the word.
+        roster = ROSTER + (member("everyone"), member("All", "session-8"))
+        for text in ("@everyone", "@all", "@Everyone and @ALL"):
+            self.only_the_control(text, roster)
+        self.named("@everyone and @claude-a", ["claude-a"], roster)
+
     def test_the_input_is_not_changed(self):
         roster = [CLAUDE, GEMINI]
         self.named("@claude-a", ["claude-a"], roster)
         self.assertEqual(roster, [CLAUDE, GEMINI])
+
+
+class WholeRoomTests(unittest.TestCase):
+    """`{}` stands for the word: each text is read with `@everyone` and with `@all`."""
+
+    def asks(self, expected, *texts):
+        for text in texts:
+            for word in ("@everyone", "@all"):
+                body = text.replace("{}", word)
+                with self.subTest(body=body):
+                    self.assertIs(mentions.whole_room(body), expected)
+
+    def test_the_module_is_built(self):
+        self.assertIs(mentions.BUILT, True)
+
+    def test_each_word_in_a_paragraph_asks_the_room(self):
+        self.asks(True, "{}", "{} please answer", "What do you think, {}?", "one\n{}\ntwo", "one\r\n\r\n{}", "({})",
+                  "**{}**", "- {}", "# For {}", "@claude-a and {}", "@nobody-z, {}")
+
+    def test_the_case_of_the_word_does_not_matter(self):
+        for body in ("@Everyone", "@EVERYONE please", "@All", "@ALL"):
+            with self.subTest(body=body):
+                self.assertIs(mentions.whole_room(body), True)
+
+    def test_a_text_without_the_word_asks_nobody(self):
+        self.asks(False, "", "everyone and all", "@claude-a please review the plan", "@ everyone", "@room")
+
+    def test_the_word_in_code_asks_nobody(self):
+        self.asks(False, "`{}`", "`write {} here`", "``a ` {} ``", "`one\n{} two`", "```\n{}\n```",
+                  "~~~\n{}\n~~~", "```\n{} never closed\n\n{}")
+
+    def test_the_word_in_a_quote_asks_nobody(self):
+        self.asks(False, "> {} please answer", ">{}", "> > {}", "- > {}", "> {}\nI do not agree.")
+
+    def test_an_escaped_word_asks_nobody(self):
+        self.asks(False, "\\{}", "Write \\{} to ask the room")
+
+    def test_the_word_after_code_a_quote_or_an_escape_asks_the_room(self):
+        self.asks(True, "`{}` {}", "```\n{}\n```\n{}", "> {}\n{}", "\\{} {}", "a stray `\n\n{}, not `this`")
+
+    def test_a_longer_name_is_not_the_word(self):
+        self.asks(False, "{}s", "{}-else", "{}-", "{}_1", "{}1", "{}.example", "{}/tool", "{}@example.test",
+                  "mail{}", "@{}", "{}\u00e9")
+        for body in ("@allan", "@everyones", "@everyone-else", "@al", "@every"):
+            with self.subTest(body=body):
+                self.assertIs(mentions.whole_room(body), False)
+
+    def test_the_word_counts_after_more_than_eight_names(self):
+        names = " ".join(f"@agent-{number}" for number in range(mentions.MAX_MENTIONS + 1))
+        self.asks(True, names + " {}")
 
 
 if __name__ == "__main__":
