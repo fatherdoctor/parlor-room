@@ -1,26 +1,6 @@
 Sources of the mention picker of module room-feed: parlor_room/web/room-feed/mention-picker.js
 
-1. Adapted code: the mention pattern
-
-upstream name: Zulip
-upstream: https://github.com/zulip/zulip
-commit: 571b0ad197af
-file: zerver/lib/mention.py
-permalink: https://github.com/zulip/zulip/blob/571b0ad197af/zerver/lib/mention.py
-license: Apache-2.0
-status: adapted, by way of parlor_room/room/mentions.py (see notices/room-mentions.txt)
-
-Copyright 2012–2015 Dropbox, Inc., 2015–2021 Kandra Labs, Inc., and contributors
-
-Changes made for Parlor Room, beside those that notices/room-mentions.txt lists:
-- The pattern and the reading of code, quotes and escapes are written again in JavaScript, from
-  parlor_room/room/mentions.py. No file of Zulip was opened for it.
-- The character before the "@" is checked in code and not with a lookbehind.
-- The words "everyone" and "all" are reported beside the named members.
-
-License text: see NOTICE (Apache License 2.0, printed there in full for htm).
-
-2. Idea only: the "Everyone" row
+Idea only: the "Everyone" row
 
 upstream name: Crosstalk
 permalink: https://github.com/Difaverz/crosstalk/blob/82490f00c1aa/web/app.js#L804-L845

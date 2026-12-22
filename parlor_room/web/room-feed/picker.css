@@ -27,5 +27,4 @@
   cursor: pointer;
 }
 .picker > .member > * { min-inline-size: 0; }
-.picker > .member .states { display: inline-block; margin-inline-start: .35rem; }
 .picker > .member[aria-selected="true"] { border-inline-start-color: var(--accent); background: var(--current); }

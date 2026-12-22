@@ -4,9 +4,8 @@ import { request } from "../core/api.js";
 import { getState, useStore } from "../core/store.js";
 import { html, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 import { isDirect, roomLabel } from "./direct.js";
-import { markSeen, newestSeq, seenSeq } from "./feed.js";
+import { markSeen, newestSeq, roomUi, seenSeq, setRoomUi } from "./feed.js";
 import { peopleWords, roster } from "./members.js";
-import { roomUi, setRoomUi } from "./ui-state.js";
 
 // --- The kind of a room ---
 

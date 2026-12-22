@@ -1,155 +1,17 @@
-// The mention picker and the line that says what a message will do (room design, section 9.3). Both only help the person
-// who writes: the server reads the final text again and decides whom it asks.
-//
-// The reading of the draft follows parlor_room/room/mentions.py, whose mention pattern is adapted from Zulip,
-// zerver/lib/mention.py. Source: https://github.com/zulip/zulip/blob/571b0ad197af/zerver/lib/mention.py
-// License: Apache-2.0. Copyright lines and the list of changes: notices/room-feed-picker.txt.
+// The mention picker (room design, section 9.3). It only helps the person who writes: the server reads the final text and
+// decides whom it asks.
 import { writeDraft } from "../composer/box.js";
 import { useStore } from "../core/store.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { cleanText } from "./clean-text.js";
-import {
-  Face, StateWords, memberName, memberStates, providerWords, roster, useMembers, workingMembers,
-} from "./members.js";
-import { roomUi } from "./ui-state.js";
-
-// --- Whom a text asks: the rules of room/mentions.py ---
+import { isDirect } from "./direct.js";
+import { Face, memberName, providerWords, roster, stateWords, useMembers } from "./members.js";
 
 const WHOLE_ROOM = ["everyone", "all"];
-const MAX_MENTIONS = 8;
 const HANDLE = /^[a-z0-9-]{2,24}$/i;
-// What may stand before the "@". It is checked by hand: older iOS versions refuse a page with a lookbehind.
+// What may stand before the "@", as in room/mentions.py. It is checked by hand: older iOS versions refuse a page with a
+// lookbehind.
 const BEFORE = /[\s'"({[<,:;*]/;
-const MENTION = /@([A-Za-z0-9-]{2,24})(?![\p{L}\p{N}_@\\-]|[./][\p{L}\p{N}_])/uy;
-const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)/;
-const QUOTE = /^[ \t]*(?:(?:[-+*]|[0-9]+[.)])[ \t]+)*>/;
-const ONE_LINE = /^(?: {0,3}#{1,6}\s| *(?:[-+*]|[0-9]+[.)])\s+\S)/;
-
 const startsMention = (text, at) => at === 0 || BEFORE.test(text[at - 1]);
-
-// The paragraphs, headings and list items without fenced code and quoted lines. A code span ends with its block.
-function blocksOf(text) {
-  const blocks = [];
-  let paragraph = [];
-  let fence = null;
-  const close = () => {
-    if (paragraph.length) blocks.push(paragraph.join("\n"));
-    paragraph = [];
-  };
-  for (const line of text.split("\n")) {
-    const mark = FENCE.exec(line);
-    if (fence) {
-      if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = null;
-      continue;
-    }
-    const quoted = QUOTE.test(line);
-    const alone = ONE_LINE.test(line);
-    if (!mark && !quoted && !alone && line.trim()) {
-      paragraph.push(line);
-      continue;
-    }
-    close();
-    if (mark) fence = mark[1];
-    else if (alone && !quoted) blocks.push(line);
-  }
-  close();
-  return blocks;
-}
-
-// Every handle of a block that is not in a code span and not escaped.
-function handlesOf(block) {
-  const handles = [];
-  const ticks = Array.from(block.matchAll(/`+/g), run => ({ at: run.index, size: run[0].length }));
-  // The closing run is as long as the opening one, or else the next shorter length that closes.
-  const afterCode = start => {
-    const end = start + /^`+/.exec(block.slice(start))[0].length;
-    for (let size = end - start; size > 0; size--) {
-      const closing = ticks.find(run => run.size === size && run.at >= end);
-      if (closing) return closing.at + size;
-    }
-    return end;
-  };
-  const token = /[\\`@]/g;
-  for (let found = token.exec(block); found; found = token.exec(block)) {
-    const at = found.index;
-    if (found[0] === "\\") {
-      token.lastIndex = at + 2;
-    } else if (found[0] === "`") {
-      token.lastIndex = afterCode(at);
-    } else if (startsMention(block, at)) {
-      MENTION.lastIndex = at;
-      const mention = MENTION.exec(block);
-      if (mention) {
-        handles.push(mention[1].toLowerCase());
-        token.lastIndex = at + mention[0].length;
-      }
-    }
-  }
-  return handles;
-}
-
-// { everyone, members }: whether the text asks the whole room, and the members it names, each once, in its order.
-export function readMentions(draft, members) {
-  const handles = blocksOf(cleanText(draft)).flatMap(handlesOf);
-  const known = new Map(members.filter(member => HANDLE.test(member.handle ?? ""))
-    .map(member => [member.handle.toLowerCase(), member]));
-  const named = new Set(handles.filter(handle => !WHOLE_ROOM.includes(handle) && known.has(handle))
-    .map(handle => known.get(handle)));
-  return { everyone: handles.some(handle => WHOLE_ROOM.includes(handle)), members: [...named].slice(0, MAX_MENTIONS) };
-}
-
-// --- The line below the text ---
-
-const isDirect = snapshot => snapshot?.room?.form === "direct";
-const activeMutes = snapshot => Array.isArray(snapshot?.mute?.active) ? snapshot.mute.active : [];
-// A mute that names no member holds for the whole room.
-const roomMuted = snapshot => activeMutes(snapshot).some(mute => (mute?.member ?? null) === null);
-// The mute can be on the member's record, in the key `mute`, or in both.
-const isMuted = (snapshot, member) => member.muted === true || activeMutes(snapshot).some(mute => mute?.member === member.id);
-
-// Why a member that the message asks gives no reply, or null.
-function silence(snapshot, member, everyone) {
-  if (isMuted(snapshot, member)) return "is muted";
-  if (member.paused === true) return "is paused";
-  if (member.state === "offline") return "is offline";
-  // A turn waits for nobody it cannot wake. A single ask stays open until the member reads.
-  return everyone && member.wake === false ? "cannot be woken" : null;
-}
-
-function turnLine(turn) {
-  const steps = Array.isArray(turn.steps) ? turn.steps : [];
-  const at = steps.findIndex(step => ["asking", "working"].includes(step?.state));
-  return `A whole-room turn is running${at < 0 ? "" : ` (${at + 1} of ${steps.length})`}`;
-}
-
-export function previewText(draft, snapshot) {
-  if (!snapshot || !cleanText(draft).trim()) return "";
-  if (snapshot.policy?.paused === true) return "Room paused: nobody is asked";
-  if (roomMuted(snapshot)) return "Room muted: nobody is asked";
-  const members = roster(snapshot);
-  // Every message of a direct room asks its one member (design, section 9.3).
-  const { everyone, members: named } = isDirect(snapshot) ? { everyone: false, members } : readMentions(draft, members);
-  if (everyone && snapshot.turn?.state === "running") return turnLine(snapshot.turn);
-
-  const asked = everyone ? members : named;
-  const handle = member => `@${member.handle ?? member.id}`;
-  const answering = asked.filter(member => !silence(snapshot, member, everyone)).map(handle);
-  const silent = asked.filter(member => silence(snapshot, member, everyone))
-    .map(member => `${handle(member)} ${silence(snapshot, member, everyone)}: no reply`);
-  if (!asked.length) return "Nobody is asked for a reply";
-  if (!answering.length) return silent.join(". ");
-  const names = answering.length === 1 ? answering[0] : `${answering.slice(0, -1).join(", ")} and ${answering.at(-1)}`;
-  const first = everyone ? `Will ask everyone in order: ${answering.join(", ")}`
-    : `Will ask ${names} for one reply${answering.length > 1 ? " each" : ""}`;
-  return [first, ...silent].join(". ");
-}
-
-// SendPreview({ text, snapshot }), inside `.send-line` while Send has nothing else to say. It draws text only.
-export function SendPreview({ text, snapshot }) {
-  return previewText(text, snapshot) || null;
-}
-
-// --- The picker ---
 
 // The mention at the caret: { start, end, query, token }, or null. `query` is the part before the caret and `token` the
 // whole word. A letter that no handle has is still part of it, because a person can also type a member's name.
@@ -164,19 +26,20 @@ export function mentionAt(text, caret) {
 const starts = (value, query) => typeof value === "string"
   && [value, ...value.split(/[^\p{L}\p{N}]+/u)].some(part => part.toLowerCase().startsWith(query));
 
-// The rows for a mention: Everyone first, then the active members in roster order. A row is { handle, member }, and
-// Everyone has no member.
+// The rows for a mention. Everyone comes first after a bare "@", and else after the members whose name
+// starts with the letters. A row is { handle, member }, and Everyone has no member.
 export function choicesFor(mention, snapshot) {
-  if (!mention || isDirect(snapshot)) return [];
+  if (!mention || isDirect(null, snapshot)) return [];
   const members = roster(snapshot).filter(member => member.state !== "offline" && HANDLE.test(member.handle ?? "")
     && !WHOLE_ROOM.includes(member.handle.toLowerCase()));
   if (!members.length) return [];
   const { query, token } = mention;
-  const rows = [
-    ...WHOLE_ROOM.some(word => word.startsWith(query)) ? [{ handle: "everyone", member: null }] : [],
-    ...members.filter(member => [member.handle, member.label, member.profile?.name].some(value => starts(value, query)))
-      .map(member => ({ handle: member.handle, member })),
-  ];
+  const everyone = WHOLE_ROOM.some(word => word.startsWith(query)) ? [{ handle: "everyone", member: null }] : [];
+  const found = members.filter(member => [member.handle, member.label, member.profile?.name]
+    .some(value => starts(value, query))).map(member => ({ handle: member.handle, member }));
+  // A handle that starts with the letters is meant more often than one with such a word inside.
+  found.sort((a, b) => b.handle.toLowerCase().startsWith(query) - a.handle.toLowerCase().startsWith(query));
+  const rows = query ? [...found, ...everyone] : [...everyone, ...found];
   // Nothing is left to choose in a complete handle, so Enter sends the message.
   const complete = rows.some(row => isRow(row, token));
   return complete && (rows.length === 1 || query !== token) ? [] : rows;
@@ -185,23 +48,17 @@ export function choicesFor(mention, snapshot) {
 const isRow = ({ handle, member }, word) => member ? handle.toLowerCase() === word : WHOLE_ROOM.includes(word);
 const rowId = row => `mention-${row.handle}`;
 
-function Choice({ row, selected, snapshot, working, onChoose }) {
+function Choice({ row, selected, onChoose }) {
   const { member, handle } = row;
-  const muted = member !== null && isMuted(snapshot, member);
-  const works = member !== null && working.has(member.id);
   // The press must not take the focus from the text, or the phone keyboard would close.
   return html`
-    <li class="member" role="option" id=${rowId(row)} aria-selected=${String(selected)}
-      data-role=${member ? "agent" : undefined} data-color=${member?.color}
-      data-working=${works ? "true" : undefined} data-paused=${member?.paused === true ? "true" : undefined}
-      data-muted=${muted ? "true" : undefined}
+    <li class="member" role="option" id=${rowId(row)} aria-selected=${String(selected)} data-color=${member?.color}
       onMouseDown=${event => event.preventDefault()} onClick=${() => onChoose(row)}>
-      ${member && html`<${Face} member=${member} />`}
-      <span class="name">${member ? memberName(member) : "Everyone"}</span>
-      <small>
-        <span class="handle">@${handle}</span> · <span class="provider">${member ? providerWords(member) : "asks each member in order"}</span>
-        ${" "}${member && html`<span class="states"><${StateWords} states=${memberStates({ ...member, muted }, works)} /></span>`}
-      </small>
+      ${member && html`<${Face} member=${member} state />`}
+      <span class="name">${member ? memberName(member) : "Everyone"}${member && html`<span
+        class="visually-hidden">${stateWords(member)}</span>`}</span>
+      <small><span class="handle">@${handle}</span> · <span class="provider">${member ? providerWords(member)
+        : "all at once"}</span></small>
     </li>
   `;
 }
@@ -212,7 +69,6 @@ export function MentionPicker({ viewId, text, field }) {
   const room = useStore(state => state.rooms?.[viewId]);
   // The members with the face and the color that the rest of the room shows.
   const snapshot = { ...room, members: useMembers(room) };
-  const feed = useStore(state => roomUi(state).feeds[viewId]);
   const [mention, setMention] = useState(null);
   // The row that the arrow keys marked, for one query only: other letters start again at the first row.
   const [marked, setMarked] = useState(null);
@@ -299,11 +155,9 @@ export function MentionPicker({ viewId, text, field }) {
   }, [activeId]);
 
   if (!active) return null;
-  const working = workingMembers(snapshot, feed);
   return html`
     <ul class="picker" id="mention-picker" role="listbox" aria-label="Members to mention">
-      ${rows.map(row => html`<${Choice} key=${row.handle} row=${row} selected=${row === active} snapshot=${snapshot}
-        working=${working} onChoose=${choose} />`)}
+      ${rows.map(row => html`<${Choice} key=${row.handle} row=${row} selected=${row === active} onChoose=${choose} />`)}
     </ul>
   `;
 }

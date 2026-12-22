@@ -42,12 +42,6 @@
   --edge: #7a6a9c;
   --on-mark: #eadaff;
   --signal: #d3fc76;
-  --strip: #201932;
-  --strip-text: #e6d5ff;
-  --stop: #ffd2ea;
-  --stop-line: #a1668a;
-  --activity: #272e2c;
-  --activity-line: #6c8650;
   --face: 40px;
 }
 [data-look="clubhouse"][data-scheme="light"] {
@@ -90,12 +84,6 @@
   --edge: #867b9e;
   --on-mark: #3a2270;
   --signal: #456400;
-  --strip: #faf7ff;
-  --strip-text: #4a2f86;
-  --stop: #9c1f63;
-  --stop-line: #b0608e;
-  --activity: #e9f7c9;
-  --activity-line: #5f7d1f;
 }
 
 /* What the look draws in every view: corners and marks. The colors above do the rest. */
@@ -179,16 +167,9 @@
   letter-spacing: -.035em;
   line-height: 1.15;
 }
-[data-look="clubhouse"] .room-head .count { color: var(--muted); font-size: .875rem; font-weight: 700; }
-[data-look="clubhouse"] .room-strip { border-block-end: 1px solid var(--line); background: var(--strip); }
-[data-look="clubhouse"] .room-strip h2 {
-  color: var(--strip-text);
-  font-size: .875rem;
-  font-weight: 700;
-  line-height: 1.3;
-}
-[data-look="clubhouse"] .room-strip p { color: var(--muted); font-size: .8125rem; }
 [data-look="clubhouse"] .open-members .face { --face: 22px; }
+[data-look="clubhouse"] .face-row .face { --face: 32px; }
+[data-look="clubhouse"] .room .face-row button { border-color: transparent; background: none; }
 [data-look="clubhouse"] .open-members .more { color: var(--muted); font-size: .8125rem; font-weight: 700; }
 /* The line under the head goes on over the members. */
 [data-look="clubhouse"] .room-side {
@@ -236,14 +217,9 @@
   color: var(--on-mark);
   font-weight: 700;
 }
-[data-look="clubhouse"] .message[data-kind="working"] .face { --face: 24px; justify-self: end; }
-[data-look="clubhouse"] .message[data-kind="working"] .body { padding: 0; border: 0; background: none; }
-[data-look="clubhouse"] .message[data-kind="working"] .copy,
 [data-look="clubhouse"] .message[data-kind="notice"] .copy {
   color: var(--muted);
 }
-[data-look="clubhouse"] .message[data-kind="working"] .copy { font-size: .8125rem; }
-[data-look="clubhouse"] .message[data-kind="working"] .sign { inline-size: 1rem; block-size: 1rem; }
 [data-look="clubhouse"] .message[data-kind="notice"] .body { padding: 2px 12px; border: 0; background: none; }
 [data-look="clubhouse"] .message[data-kind="notice"] .copy { font-size: .8125rem; text-align: center; }
 [data-look="clubhouse"] .message[data-new] .body { border-inline-start: 4px solid var(--signal); }
@@ -272,62 +248,20 @@
 [data-look="clubhouse"] .room .image-open { border: 0; border-radius: 8px; background: none; }
 [data-look="clubhouse"] .message .image img { border-radius: 8px; }
 
-/* States: the page writes the sign and the word. */
-[data-look="clubhouse"] .receipts {
-  border-block-start: 1px solid var(--line);
-  color: var(--muted);
-  font-size: .8125rem;
-}
-[data-look="clubhouse"] .word { font-weight: 700; }
-[data-look="clubhouse"] :is(.word[data-word="working"], [data-state="working"] > .word) { color: var(--ok); }
-[data-look="clubhouse"] .sign {
-  display: inline-grid;
-  place-items: center;
-  inline-size: 1.125rem;
-  block-size: 1.125rem;
-  border-radius: 5px;
-  background: var(--muted);
-  color: var(--panel);
-  font-size: .75rem;
-  font-weight: 900;
-  line-height: 1;
-}
-[data-look="clubhouse"] :is([data-word="replied"], [data-word="working"], [data-state="replied"], [data-state="asking"], [data-state="working"]) > .sign {
-  background: var(--ok);
-  color: var(--on-accent);
-}
-[data-look="clubhouse"] :is([data-word="no_response"], [data-word="offline"], [data-word="stopped"], [data-word="failed"], [data-word="timeout"]) > .sign {
-  background: var(--error);
-}
-[data-look="clubhouse"] .turn { border-block-start: 1px solid var(--line); font-size: .875rem; }
-[data-look="clubhouse"] .turn li + li { border-block-start: 1px solid var(--line); }
-[data-look="clubhouse"] .turn .face { --face: 24px; }
-[data-look="clubhouse"] .room .turn-actions button { font-size: .875rem; }
-[data-look="clubhouse"] .message[data-kind] .turn .name { color: var(--text); font-size: inherit; font-weight: inherit; }
-[data-look="clubhouse"] .turn :is([data-state="asking"], [data-state="working"]) { font-weight: 700; }
-[data-look="clubhouse"] :is(.member, .message, .member-card):is([data-paused], [data-muted]) .face {
-  filter: grayscale(1);
-}
-
-/* The work bar */
-[data-look="clubhouse"] .activity-bar {
-  border: 1px solid var(--activity-line);
-  border-inline-start: 4px solid var(--signal);
-  border-radius: 12px;
-  background: var(--activity);
-  font-size: .875rem;
-  font-weight: 700;
-}
-[data-look="clubhouse"] .activity-bar .face { --face: 32px; }
-[data-look="clubhouse"] .activity-bar small { color: var(--muted); font-size: .75rem; font-weight: 400; }
-[data-look="clubhouse"] .pulse {
-  inline-size: 8px;
-  block-size: 8px;
-  border-radius: 50%;
-  background: var(--ok);
+/* The state of a member, at its face: three dots while it is busy, and gray while no message reaches it. */
+[data-look="clubhouse"] .face[data-away] { filter: grayscale(1); }
+[data-look="clubhouse"] .face[data-busy] { position: relative; }
+[data-look="clubhouse"] .face[data-busy]::after {
+  content: "";
+  position: absolute;
+  inset: auto -4px -4px auto;
+  inline-size: 19px;
+  block-size: 11px;
+  border: 2px solid var(--panel);
+  border-radius: 6px;
+  background: radial-gradient(circle, var(--on-accent) 1.2px, transparent 1.7px) 50% 50% / 5px 5px repeat-x, var(--ok);
   animation: clubhouse-breathe 1.6s ease-in-out infinite;
 }
-[data-look="clubhouse"] .room .stop { border-color: var(--stop-line); color: var(--stop); font-weight: 700; }
 
 /* The message box */
 [data-look="clubhouse"] .room .composer {
@@ -357,20 +291,26 @@
   box-shadow: 0 8px 24px var(--shadow);
 }
 [data-look="clubhouse"] .picker .member { border-inline-start-color: transparent; border-radius: 8px; }
-[data-look="clubhouse"] .entry-menu {
-  padding: 6px;
-  border-color: var(--edge);
+[data-look="clubhouse"] .member-menu {
+  border: 1px solid var(--edge);
   border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
   box-shadow: 0 8px 24px var(--shadow);
 }
-[data-look="clubhouse"] .room .entry-menu button { color: var(--text); }
+[data-look="clubhouse"] .room .menu-items button {
+  border-radius: 0;
+  border-block-start-color: var(--line);
+  color: var(--text);
+}
+[data-look="clubhouse"] .menu-note { font-size: .8125rem; }
 [data-look="clubhouse"] .draft-image {
   border-block-start: 1px solid var(--line);
   background: var(--panel);
   color: var(--muted);
   font-size: .8125rem;
 }
-[data-look="clubhouse"] .room .draft-image + .composer { border-block-start-color: transparent; }
+[data-look="clubhouse"] .draft-place:not(:empty) + .composer { border-block-start-color: transparent; }
 [data-look="clubhouse"] .draft-image canvas { border-radius: 8px; }
 [data-look="clubhouse"] .picker [aria-selected="true"] {
   background: var(--current);
@@ -401,8 +341,8 @@
   color: var(--text);
 }
 [data-look="clubhouse"] .room-dialog h2 { font-size: 1.1rem; font-weight: 800; }
-[data-look="clubhouse"] :is(.member-card, .pitch) .face { --face: 64px; }
-[data-look="clubhouse"] :is(.member-card, .pitch) b {
+[data-look="clubhouse"] .pitch .face { --face: 64px; }
+[data-look="clubhouse"] .pitch b {
   color: var(--who, var(--text));
   font-size: 1.375rem;
   font-weight: 900;
@@ -439,9 +379,9 @@
   color: var(--muted);
 }
 
-@keyframes clubhouse-breathe { 50% { opacity: .44; transform: scale(.83); } }
+@keyframes clubhouse-breathe { 50% { opacity: .7; } }
 @media (prefers-reduced-motion: reduce) {
-  [data-look="clubhouse"] .pulse { animation: none; }
+  [data-look="clubhouse"] .face[data-busy]::after { animation: none; }
 }
 @media (min-width: 50rem) {
   [data-look="clubhouse"] { --face: 48px; }

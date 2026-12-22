@@ -22,7 +22,7 @@ const message = (seq, extra = {}) => ({
 });
 const span = (from, to) => Array.from({ length: to - from + 1 }, (_, index) => message(from + index));
 const snapshotOf = (messages, extra = {}) => ({
-  ...fixture, earlier: null, receipts: {}, images: {}, messages, ...extra,
+  ...fixture, earlier: null, images: {}, messages, ...extra,
 });
 
 async function withRoom(run, { sessions = [desk], viewport = { width: 1280, height: 720 }, send, history, summary, hash = "", touch = false, calm = false, late = null, locale = "en-US" } = {}) {
@@ -114,14 +114,6 @@ test("a snapshot joins the held list only when both hold one message", async () 
   assert.equal(paged.earlier, 25);
 });
 
-test("an acknowledgement moves under the message it answers, once, or keeps its place", async () => {
-  const { arrange } = await load("feed.js");
-  const ack = (seq, target) => message(seq, { kind: "working", for_seq: target });
-  const order = items => arrange(items).map(item => item.seq);
-  assert.deepEqual(order([message(1), message(2), ack(3, 1), ack(4, 2), message(5)]), [1, 3, 2, 4, 5]);
-  assert.deepEqual(order([message(7), ack(8, 1), message(9)]), [7, 8, 9]);
-});
-
 test("a reference is a link only for a known kind, and its ID cannot leave its place in the address", async () => {
   const { referenceLink } = await load("feed.js");
   const links = { mail: { label: "Mail thread", url: "https://mail.example.org/threads/{id}" },
@@ -134,7 +126,7 @@ test("a reference is a link only for a known kind, and its ID cannot leave its p
 });
 
 test("the text of a post is cleaned like the member command cleans it", async () => {
-  const { cleanText } = await load("clean-text.js");
+  const { cleanText } = await load("index.js");
   assert.equal(cleanText("a\u00a0b\u2003c\u2028d"), "a b c d");
   assert.equal(cleanText("a\u200db\u0007\u202e\ufeffc\r"), "abc");
   assert.equal(cleanText("one\n\ttwo é 漢 🙂"), "one\n\ttwo é 漢 🙂");
@@ -148,7 +140,7 @@ test("no script and no style file of the room holds a color, a face or the name 
   }
   const styles = fs.readFileSync(path.join(folder, "room-feed.css"), "utf8");
   assert.deepEqual(Array.from(styles.matchAll(/^@import url\("([^"]+)"\);$/gm), ([, name]) => name),
-    ["chip.css", "picker.css", "image.css", "turn.css", "direct.css"]);
+    ["picker.css", "image.css"]);
 });
 
 // --- The view ---
@@ -156,17 +148,19 @@ test("no script and no style file of the room holds a color, a face or the name 
 test("the view has its fixed parts with a room of two", async () => {
   await withRoom(async ({ page, emit }) => {
     assert.match(await page.evaluate(() => window.testStream.url), /^\/api\/room\/events\?room=desk$/);
-    assert.equal(await page.locator(".connection").textContent(), "Connecting…");
+    assert.equal(await page.locator(".send-line").textContent(), "Connecting…");
     await emit(fixture);
     await waitForSeq(page, 415);
     assert.deepEqual(await page.locator(".room").evaluate(node => Array.from(node.children, child => child.classList[0])),
-      ["room-head", "room-strip", "feed", "activity-bar", "composer"]);
-    assert.equal(await page.locator("main.room").getAttribute("data-working"), "true");
+      ["room-head", "feed", "draft-place", "composer"]);
     assert.equal(await page.locator(".room-title h1").textContent(), "Desk");
     assert.equal(await page.locator(".room-title .site").textContent(), "Example site");
-    assert.equal(await page.locator(".room-head .count").textContent(), "1 person · 2 agents");
-    assert.equal(await page.locator(".connection").textContent(), "");
-    assert.equal(await page.locator("ol.turn, .picker, .skip, .stop").count(), 0, "no turn runs");
+    assert.equal(await page.locator(".send-line").textContent(), "");
+    // Nobody follows the work of an agent here: no steps, no states of a delivery, no clock, no acknowledgement.
+    assert.equal(await page.locator('.receipts, ol.turn, .activity-bar, .stop, [role=timer]').count(), 0);
+    assert.deepEqual(await seqs(page), [412, 414, 415], "the acknowledgement 413 stays in the data");
+    assert.doesNotMatch(await page.locator(".room, .room-side").allTextContents().then(texts => texts.join()),
+      /On it|Working|Active|Replied|Next|Delivered|Acknowledged/);
 
     const own = page.locator('.message[data-seq="412"]');
     assert.equal(await own.getAttribute("data-role"), "operator");
@@ -191,30 +185,9 @@ test("the view has its fixed parts with a room of two", async () => {
 
     assert.equal(await page.locator('.message[data-seq="415"]').getAttribute("data-kind"), "notice");
     assert.equal(await page.locator('.message[data-seq="415"] .face').count(), 0);
-    assert.match(await page.locator(".activity-bar").textContent(), /Planner is working/);
-
-    const runner = page.locator(".room-side .member").nth(2);
-    assert.equal(await runner.getAttribute("data-working"), "true");
-    assert.equal(await runner.getAttribute("data-muted"), "true");
-    assert.deepEqual(await runner.locator(".word").allTextContents(), ["Muted, still working"], "one state");
     const person = page.locator(".room-side .member").first();
     assert.equal(await person.getAttribute("data-role"), "operator");
-    assert.deepEqual([await person.locator(".name").textContent(), await person.locator(".word").textContent()], ["You", "Here"]);
-  });
-});
-
-test("an acknowledgement is drawn once and small, under the message it answers", async () => {
-  await withRoom(async ({ page, emit }) => {
-    const ack = message(3, { kind: "working", text: "On it.", for_seq: 1 });
-    await emit(snapshotOf([message(1, { role: "user", sender_id: "operator" }), message(2), ack]));
-    await waitForSeq(page, 3);
-    await page.waitForFunction(() => document.documentElement.dataset.look);
-    assert.deepEqual(await seqs(page), [1, 3, 2]);
-    assert.equal(await page.getByText("On it.").count(), 1);
-    const row = page.locator('.message[data-kind="working"]');
-    assert.equal(await row.locator(".word").textContent(), "Acknowledged");
-    const size = locator => locator.locator(".copy").evaluate(node => parseFloat(getComputedStyle(node).fontSize));
-    assert.ok(await size(row) < await size(page.locator('.message[data-seq="2"]')));
+    assert.deepEqual([await person.locator(".name").textContent(), await person.locator("small").textContent()], ["You", "Here"]);
   });
 });
 
@@ -243,7 +216,7 @@ test("each message is shown once across a reconnect", async () => {
     await emit(snapshotOf(span(1, 5)));
     await waitForSeq(page, 5);
     await page.evaluate(() => window.dispatchEvent(new Event("offline")));
-    await page.locator(".connection", { hasText: "Connection lost. Reconnecting…" }).waitFor();
+    await sendLine(page, "Connection lost. Reconnecting…").waitFor();
     assert.equal((await seqs(page)).length, 5, "the messages stay while the page is not connected");
     await page.evaluate(() => window.dispatchEvent(new Event("online")));
     await page.waitForFunction(() => window.streams === 2);
@@ -299,11 +272,11 @@ test("an arrival does not move the view; the button counts and jumps", async () 
     const row = await page.locator(".feed").evaluate(node => Number([...node.querySelectorAll(".message")]
       .find(item => item.getBoundingClientRect().top >= node.getBoundingClientRect().top).dataset.seq));
     const top = await topOf(page, row);
-    // The acknowledgement goes under message 1, above the reader.
+    // The acknowledgement is not drawn and not counted.
     await emit(snapshotOf([...span(1, 32), message(33, { kind: "working", for_seq: 1, text: "On it." })]));
     const button = page.locator(".new-line button");
     await button.waitFor();
-    assert.match(await button.textContent(), /^2 new messages/);
+    assert.match(await button.textContent(), /^1 new message /);
     assert.ok(Math.abs(await topOf(page, row) - top) <= 1, "the view stays where the reader is");
     assert.equal(await page.locator(".new-line").getAttribute("role"), "status");
     await button.click();
@@ -325,33 +298,6 @@ test("a room stays at its newest message when the look arrives late", async () =
     assert.notEqual(await height(), before);
     assert.ok(await fromEnd(page) <= 1);
   }, { late: new Promise(resolve => { arrive = resolve; }) });
-});
-
-test("a room with a running turn opens at its newest message, above the strip and the bar", async () => {
-  await withRoom(async ({ page, emit }) => {
-    const ask = message(1, { role: "user", sender_id: "operator", text: "@everyone go" });
-    const steps = [{ member: "claude-a", state: "replied", reply_seq: 2 }, { member: "planner-b", state: "working" }];
-    await lookLoaded(page);
-    await emit(snapshotOf([ask, ...span(2, 6)], { turn: { turn_id: "t1", seq: 1, state: "running", reason: null, steps } }));
-    await page.locator(".activity-bar .stop").waitFor();
-    await page.waitForTimeout(300);
-    assert.ok(await fromEnd(page) <= 1, `${await fromEnd(page)} px from the end`);
-  }, { viewport: { width: 390, height: 844 } });
-});
-
-test("a tap on a chat name opens the member's card, and the focus returns to the composer", async () => {
-  await withRoom(async ({ page, emit }) => {
-    await emit(fixture);
-    await page.locator('.message[data-seq="414"] button.name').click();
-    const card = page.locator("dialog.room-dialog[open]");
-    await card.waitFor();
-    assert.equal(await card.locator("h2").textContent(), "Reviewer");
-    const facts = await card.locator(".facts").textContent();
-    for (const fact of ["@claude-a", "claude", "Not reported", "Live session", "Active"]) assert.ok(facts.includes(fact), fact);
-    await page.keyboard.press("Escape");
-    await page.waitForFunction(() => document.activeElement === document.querySelector(".room .composer textarea"));
-    await page.locator(".room-dialog").waitFor({ state: "detached" });
-  });
 });
 
 test("an empty room offers its members", async () => {
@@ -376,9 +322,7 @@ test("on a phone the composer is one row, and the faces open the members", async
     assert.equal(await page.locator("#open-sessions").isVisible(), true);
     assert.equal(await page.locator("#open-menu").isVisible(), true);
     const members = page.getByRole("button", { name: "Members: 1 person · 2 agents" });
-    assert.equal(await members.evaluate(node => Boolean(node.closest(".room-head"))), true, "with no turn there is no strip");
-    const [head, feed] = [await boxOf(page, ".room-head"), await boxOf(page, ".feed")];
-    assert.ok(Math.abs(feed.top - head.bottom) <= 1, "nothing stands between the head and the feed");
+    assert.equal(await members.evaluate(node => Boolean(node.closest(".room-head"))), true, "the faces stand in the head");
     await members.click();
     assert.equal(await page.locator(".room-dialog .member").count(), 3);
   }, { viewport: { width: 360, height: 740 } });
@@ -395,7 +339,7 @@ const agents = count => Array.from({ length: count }, (_, index) => ({
   ...fixture.members[0], id: `agent-${index}`, handle: `agent-${index}`, label: `Agent ${index}`, profile: null }));
 
 for (const [width, height] of [[1280, 720], [390, 844], [320, 640]]) {
-  test(`at ${width} px a notice crosses the feed, the bar is inset and the composer is one row`, async () => {
+  test(`at ${width} px a notice crosses the feed and the composer is one row`, async () => {
     await withRoom(async ({ page, emit }) => {
       await emit(fixture);
       await waitForSeq(page, 415);
@@ -405,12 +349,6 @@ for (const [width, height] of [[1280, 720], [390, 844], [320, 640]]) {
       const middle = box => (box.left + box.right) / 2;
       assert.ok(notice.width > feed.width * 0.7, `the notice has ${notice.width} of ${feed.width} px`);
       assert.ok(Math.abs(middle(notice) - middle(feed)) < 8, "the notice is centered");
-
-      const message = await boxOf(page, ".message");
-      const bar = await boxOf(page, ".activity-bar");
-      assert.ok(Math.abs(bar.left - message.left) <= 1 && bar.right < feed.right - 8, "the bar is as inset as the messages");
-      assert.equal(await page.locator(".activity-bar > .face").count(), 1);
-      assert.equal(await page.locator(".activity-bar button").count(), 0, "no dead button");
 
       const panel = await boxOf(page, ".room .composer");
       assert.ok(Math.abs(panel.width - feed.width) <= 1, "the panel has the width of the feed column");
@@ -450,7 +388,7 @@ test("nothing scrolls the page sideways at 320 px or at twice the text size", as
 
 test("a member has one face and one color in every place, and no two members share them", async () => {
   await withRoom(async ({ page, emit }) => {
-    const members = [{ ...agents(1)[0], running: true, profile: { name: "First", face: "owl", look: "rose" } }, ...agents(5).slice(1)];
+    const members = [{ ...agents(1)[0], profile: { name: "First", face: "owl", look: "rose" } }, ...agents(5).slice(1)];
     await emit(snapshotOf(members.map((member, index) => message(index + 1, { sender_id: member.id })), { members }));
     await waitForSeq(page, 5);
     await lookLoaded(page);
@@ -462,22 +400,46 @@ test("a member has one face and one color in every place, and no two members sha
     assert.equal(new Set(side.map(words => words.split(" ")[1])).size, 5);
     assert.ok(side.every(words => !/blank|slate|undefined/.test(words)), side.join());
     assert.deepEqual(await facesIn(".feed"), side);
-    assert.deepEqual(await facesIn(".activity-bar"), side.slice(0, 1));
+    assert.deepEqual(await facesIn(".face-row"), side);
     assert.deepEqual(await facesIn(".open-members"), side.slice(0, 3));
     assert.equal(await page.locator(".open-members .more").textContent(), "+2");
   });
 });
 
-test("on a touch screen the heads of all messages are equally high, and an acknowledgement is one line", async () => {
+test("on a touch screen the heads of all messages are equally high, and each control is a full target", async () => {
   await withRoom(async ({ page, emit }) => {
-    await emit(fixture);
-    await waitForSeq(page, 415);
+    const long = message(416, { text: "A line\n".repeat(30) });
+    await emit({ ...fixture, messages: [...fixture.messages, long] });
+    await waitForSeq(page, 416);
     await lookLoaded(page);
     const heads = await page.locator('.message[data-kind="message"] .by').evaluateAll(nodes => nodes.map(node => node.offsetHeight));
     assert.ok(Math.abs(heads[0] - heads[1]) <= 1 && heads[0] < 30, heads.join());
-    assert.ok((await boxOf(page, ".feed button.name")).height >= 44, "the name keeps its target");
-    assert.ok((await boxOf(page, '.message[data-kind="working"]')).height < 34);
+    await page.evaluate(() => { document.documentElement.dataset.textSize = "small"; });
+    for (const part of [".feed button.name", ".fold", ".open-members", ".at-button", ".add-button", ".send-button"]) {
+      const box = await boxOf(page, `.room ${part}`);
+      assert.ok(box.height >= 44 && box.width >= 44, `${part}: ${box.width} x ${box.height}`);
+    }
   }, { viewport: { width: 390, height: 844 }, touch: true });
+});
+
+test("a key in the text draws no message again", async () => {
+  await withRoom(async ({ page, emit }) => {
+    await emit(snapshotOf(span(1, 30)));
+    await waitForSeq(page, 30);
+    await lookLoaded(page);
+    // Each draw of the feed measures where the reader is, so it asks the rows for their boxes.
+    await page.evaluate(() => {
+      window.measured = 0;
+      const { getBoundingClientRect } = Element.prototype;
+      Element.prototype.getBoundingClientRect = function () {
+        if (this.matches(".message")) window.measured += 1;
+        return getBoundingClientRect.call(this);
+      };
+    });
+    await page.locator(".room .composer textarea").click();
+    await page.keyboard.type("Hello there");
+    assert.equal(await page.evaluate(() => window.measured), 0);
+  });
 });
 
 test("the @ button types an @ at the cursor, apart from the word before it", async () => {
@@ -496,79 +458,13 @@ test("the @ button types an @ at the cursor, apart from the word before it", asy
   });
 });
 
-test("the menu opens inside the page, and with a draft the row stays and the hint stands above it", async () => {
-  await withRoom(async ({ page, emit }) => {
-    await emit(fixture);
-    await waitForSeq(page, 415);
-    await lookLoaded(page);
-    const button = page.getByRole("button", { name: "Add to the message" });
-    const field = page.locator(".room .composer textarea");
-    const inside = async () => {
-      await button.click();
-      const menu = await boxOf(page, ".entry-menu");
-      assert.ok(menu.left >= 0 && menu.right <= 390, JSON.stringify(menu));
-      await page.keyboard.press("Escape");
-    };
-    await inside();
-    const narrow = await field.boundingBox();
-    await field.fill("Hello");
-    await page.locator(".send-line", { hasText: "Nobody is asked" }).waitFor();
-    const text = await field.boundingBox();
-    assert.ok(Math.abs(text.width - narrow.width) <= 1, "the text keeps its width");
-    for (const part of [".at-button", ".entry-anchor", ".send-button"]) {
-      const box = await page.locator(`.room .composer ${part}`).boundingBox();
-      assert.ok(Math.abs(box.y + box.height - text.y - text.height) <= 1, part);
-    }
-    const line = await page.locator(".send-line").boundingBox();
-    assert.ok(line.y + line.height <= text.y && line.height < 24, "one line above the row");
-    await inside();
-  }, { viewport: { width: 390, height: 844 } });
-});
-
-test("the clock of the work bar runs from the time of the server and draws no message again", async () => {
-  await withRoom(async ({ page, emit }) => {
-    // The clock of this device is an hour behind the server.
-    const now = Math.floor(Date.now() / 1000) + 3600;
-    const members = [{ ...fixture.members[0], running: true }, fixture.members[1]];
-    const ask = message(1, { role: "user", sender_id: "operator", mentions: ["claude-a"], text: "@claude-a go", timestamp: now });
-    await emit(snapshotOf([ask], { members }));
-    const clock = page.locator(".activity-bar .clock");
-    const seconds = async () => (await clock.textContent()).split(":").reduce((sum, part) => sum * 60 + Number(part), 0);
-    await clock.waitFor();
-    assert.equal(await clock.getAttribute("role"), "timer");
-    const first = await seconds();
-    assert.ok(first <= 5, `${first} s`);
-    await page.evaluate(() => {
-      window.changes = 0;
-      new MutationObserver(records => { window.changes += records.length; })
-        .observe(document.querySelector(".feed"), { subtree: true, childList: true, characterData: true, attributes: true });
-    });
-    await page.waitForTimeout(2300);
-    assert.ok(await seconds() >= first + 2, "it runs, with reduced motion too");
-    assert.equal(await page.evaluate(() => window.changes), 0);
-    assert.equal(await page.locator(".pulse").evaluate(node => getComputedStyle(node).animationName), "none");
-  }, { calm: true });
-});
-
-test("the clock learns from a message that arrives live, and never from an old one", async () => {
-  const { clockWords, learnClock, secondsSince } = await load("clock.js");
-  assert.deepEqual([0, 24, 60, 3599, 3661].map(clockWords), ["00:00", "00:24", "01:00", "59:59", "1:01:01"]);
-  learnClock(400, false, 1000);
-  assert.equal(secondsSince(990, 1000), 10, "an old message says nothing about the clock");
-  learnClock(880, true, 1000);
-  assert.equal(secondsSince(870, 1000), 10, "this device is two minutes ahead");
-  learnClock(700, true, 1000);
-  assert.equal(secondsSince(870, 1000), 10, "a late message changes nothing");
-  assert.equal(secondsSince(990, 1000), 0, "never below zero");
-});
-
 test("the times follow the setting of the reader, in the feed and in a notice", async () => {
   for (const [locale, words] of [["en-US", /^\d{1,2}:\d\d\s[AP]M$/], ["de-DE", /^\d\d:\d\d$/]]) {
     await withRoom(async ({ page, emit }) => {
       await emit(fixture);
       await waitForSeq(page, 415);
       const times = await page.locator(".feed time").allTextContents();
-      assert.equal(times.length, 4);
+      assert.equal(times.length, 3);
       for (const time of times) assert.match(time, words, locale);
     }, { locale });
   }
@@ -647,6 +543,30 @@ test("a post with no answer is repeated with one client_msg_id, then unconfirmed
     : count === 5 ? route.fulfill({ status: 409, json: { error: "other" } }) : route.fulfill({ json: { ok: true } }) });
 });
 
+test("a post that is not confirmed keeps its client_msg_id over a reload, until its text is changed", async () => {
+  await withRoom(async ({ page, emit, sends }) => {
+    const field = page.locator(".room .composer textarea");
+    const again = async () => {
+      await page.reload();
+      await page.waitForFunction(() => window.testStream);
+      await emit(snapshotOf(span(1, 3)));
+      await waitForSeq(page, 3);
+    };
+    await emit(snapshotOf(span(1, 3)));
+    await field.fill("Is anybody there?");
+    await field.press("Enter");
+    while (!sends.length) await new Promise(resolve => setTimeout(resolve, 10));
+    await again();
+    await waitForDraft(page, "Is anybody there?");
+    await sendLine(page, /^Not confirmed\./).waitFor();
+    await field.press("Enter");
+    await waitForDraft(page, "");
+    assert.equal(sends.at(-1).client_msg_id, sends[0].client_msg_id);
+    await again();
+    assert.equal(await draftOf(page), "", "a message that the room has does not come back");
+  }, { send: (route, body, count) => count === 1 ? new Promise(() => {}) : route.fulfill({ json: { ok: true } }) });
+});
+
 test("a message on the stream answers the post that is still waiting", async () => {
   await withRoom(async ({ page, emit, sends }) => {
     await emit(snapshotOf(span(1, 3)));
@@ -663,31 +583,6 @@ test("a message on the stream answers the post that is still waiting", async () 
     assert.equal(sends.length, 1, "nothing is repeated");
     assert.equal(await page.getByText("Hello all").count(), 1);
   }, { send: route => new Promise(resolve => setTimeout(resolve, 300)).then(() => route.abort()) });
-});
-
-test("the menu button appears with its first entry and works by keyboard", async () => {
-  await withRoom(async ({ page, emit }) => {
-    await emit(fixture);
-    await waitForSeq(page, 415);
-    await page.evaluate(async () => {
-      const { entries } = await import("/room-feed/turn.js");
-      entries.push({ id: "test", label: "Say hello", order: 10, run: context => context.writeDraft(text => `Hello ${text}`) });
-    });
-    const field = page.locator(".room .composer textarea");
-    await field.fill("there");
-    const button = page.getByRole("button", { name: "Add to the message" });
-    const onEntry = () => page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menuitem");
-    await button.click();
-    await onEntry();
-    await page.keyboard.press("Escape");
-    await page.locator(".entry-menu").waitFor({ state: "detached" });
-    assert.equal(await field.evaluate(node => node === document.activeElement), true);
-    assert.equal(await page.locator("#session-rail").isVisible(), true, "Escape closes only the menu");
-    await button.click();
-    await onEntry();
-    await page.keyboard.press("Enter");
-    await waitForDraft(page, "Hello there");
-  });
 });
 
 // --- The row in the chat list ---

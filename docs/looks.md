@@ -37,12 +37,11 @@ The markup is the same for every look.
 | Part | Elements |
 |---|---|
 | Frame | `.workspace` with `.rail`, `main.room` and `.room-side` (the members, on a wide page) |
-| In `.room`, in this order | `.room-head` (`.icon-button`, `.room-title` with `.site` and `h1`, `.room-about` with `.count` and `.room-kind`), `.room-strip` (`.turn-status`, `.connection`), `.banner`, `.feed`, `.picker`, `.activity-bar` (`.face`, `.pulse`, `.word`, `.clock`, `.stop`), `.draft-image`, `.composer` (`.at-button`, `.entry-menu`, `textarea`, `.send-button`, `.send-line`) |
-| The faces that open the members | `.open-members` with `.face` and `.more`; in `.room-strip` while a turn shows there, else in `.room-head`; not on a wide page |
-| A message | `.message[data-kind]` with `.face` and `.body`; in the body `.by` (`.name`, `.handle`, `.provider`, `time`), `.copy`, `.image`, `.turn`, `.receipts`, `.fold`. A notice has no `.face` and no `.by`: its `time` follows the text |
-| A delivery state | `.receipt[data-word]` with `.sign` and `.word` |
-| A step of a whole-room turn | `.turn li[data-state]` with `.face`, `.who` (`.name`, `.handle`), `.sign`, `.word` |
-| Members and dialogs | `.member` with `.face`, `.name` and `small` (`.handle`, `.provider`, `.states`), `.room-dialog`, `.dialog-head`, `.member-card`, `.facts`, `.pitch`, `.name-form`, `.colors`, `.actions`, `.primary`, `.quiet` |
+| In `.room`, in this order | `.room-head` (`.room-title` with `.site`, `h1` and `.room-about`, then the faces), `.feed`, `.draft-place` (`.draft-image`), `.composer` (`.picker`, `.at-button`, `textarea`, `.add-button`, `.send-button`, `.send-line`) |
+| The faces in the head | `.face-row` with one button for each member on a wide page; `.open-members` with `.face` and `.more`, one button for the list, on a phone |
+| The menu of a face | `.member-menu` with `.menu-body`: `.member`, `.menu-items`, `.actions`, `.menu-note` |
+| A message | `.message[data-kind]` with `.face` and `.body`; in the body `.by` (`.name`, `.handle`, `.provider`, `time`), `.copy`, `.image`, `.fold`. A notice has no `.face` and no `.by`: its `time` follows the text |
+| Members and dialogs | `.member` with `.face`, `.name` and `small` (`.handle`, `.provider`), `.room-dialog`, `.dialog-head`, `.facts`, `.pitch`, `.name-form`, `.colors`, `.actions`, `.primary`, `.quiet` |
 | Lists and text | `.session-button`, `.unread`, `.empty-room` (`.faces`, `.choices`), `.new-line`, `.mention`, `.table-scroll` |
 
 A one-on-one chat uses `.message.user` and `.message.assistant` with `.copy`, and no `data-kind`. Name `[data-kind]` in the rules for a room, so that they leave those chats alone.
@@ -51,15 +50,14 @@ States are attributes:
 
 | Attribute | On | Meaning |
 |---|---|---|
-| `data-kind` | a message | `message`, `working` (the short "on it" line) or `notice` |
+| `data-kind` | a message | `message` or `notice` |
 | `data-role` | a message or a member | `operator` (a person) or `agent` |
 | `data-color` | a message, a member or a face | the member's color, one of the eight names |
-| `data-working` | a member and `.room` | at work; on `.room`, somebody is |
-| `data-paused`, `data-muted` | a member or a message | paused, muted |
+| `data-busy` | a face | the member's session works now. The look draws a small sign; the word "busy" stands beside it for a screen reader |
+| `data-away` | a face | no message reaches the member: it is offline, paused or muted. The word stands beside it for a screen reader |
 | `data-new` | a message | not read yet |
 | `data-folded` | a message | a long text, cut off with a button to open it |
 | `data-short` | a message | one plain paragraph of at most 40 characters |
-| `data-word` | a delivery state | `replied`, `working`, `read`, `delivered`, `no_response`, `woken`, `waiting`, `offline`, `muted`, `stopped` and more words of the same form |
 
 ## Faces
 
@@ -74,7 +72,7 @@ A member has the color that the room's configuration gives it. `colorWords` in `
 - **The words.** No text from CSS, and no part hidden that has no other place.
 - **The order** on the page and the order of the focus.
 - **The targets.** Every control stays at least 44 by 44 pixels on a phone, and the focus outline stays visible.
-- **The states.** Each one keeps its sign and its word. A color only repeats them. A person and an agent differ by a word too.
+- **The states.** A busy face has a sign with a form of its own, not only a color. A person and an agent differ by a word too.
 - **Readable text.** 4.5:1 for text and 3:1 for the edge of a control, in every scheme. Text sizes follow the reader's text size, so use `rem`.
 - **Calm.** Nothing moves for a reader who asked for reduced motion.
 

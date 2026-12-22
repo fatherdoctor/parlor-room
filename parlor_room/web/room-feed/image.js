@@ -68,7 +68,7 @@ function chooseImage(context, files) {
 // Kept here: a browser may drop an input that nothing holds while its picker is open.
 let picker = null;
 
-function openPicker(context) {
+export function openPicker(context) {
   picker = document.createElement("input");
   picker.type = "file";
   picker.accept = TYPES.join(",");
@@ -78,9 +78,6 @@ function openPicker(context) {
   });
   picker.click();
 }
-
-// The entries for the menu button below the text. menu.js says what an entry holds.
-export const entries = [{ id: "add-image", label: "Add image", order: 20, run: openPicker }];
 
 const sizeWords = bytes => bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KiB` : `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
 
@@ -119,7 +116,7 @@ function Preview({ file }) {
 }
 
 // DraftImage({ context }), above the text field: the chosen image with Remove, its size and the reason of a refusal.
-// `context` is the one of menu.js. A changed or removed image calls `context.changed()`.
+// `context` is the one of index.js. A changed or removed image calls `context.changed()`.
 export function DraftImage({ context }) {
   const { roomId } = context;
   const image = useStore(state => draftImage(roomId, state));
@@ -228,6 +225,8 @@ export async function uploadDraftImage({ roomId, clientMsgId }) {
   }
 }
 
+export const hasDraftImage = roomId => Boolean(draftImage(roomId)?.file);
+
 // Called with the room's ID when the room has the message.
 export function clearDraftImage(roomId) {
   forgetUpload(roomId);
@@ -261,21 +260,15 @@ export function MessageImage({ image, roomId, senderName }) {
   const [open, setOpen] = useState(false);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const figure = useRef(null);
   if (image.removed === true) return html`<figure class="image" data-removed="true"><p>Image removed</p></figure>`;
   if (!IMAGE_ID.test(image.image_id) || !isSide(image.width) || !isSide(image.height)) return null;
 
   const src = imagePath({ room: roomId, id: image.image_id });
   const alt = `Image from ${senderName}`;
-  function close() {
-    setOpen(false);
-    figure.current?.closest(".room")?.querySelector(".composer textarea")?.focus();
-  }
-
   // The stored size and the ratio give the image its place before it loads. `loading` stands before `src`: the browser
   // starts to load at the moment it gets the address.
   return html`
-    <figure class="image" ref=${figure} data-failed=${failed ? "true" : undefined}
+    <figure class="image" data-failed=${failed ? "true" : undefined}
       style=${{ "--image-ratio": String(image.width / image.height) }}>
       <button type="button" class="image-open" aria-haspopup="dialog" title="Open at full size" onClick=${() => setOpen(true)}>
         <img key=${attempt} loading="lazy" decoding="async" width=${image.width} height=${image.height} alt=${alt}
@@ -286,7 +279,7 @@ export function MessageImage({ image, roomId, senderName }) {
           setFailed(false);
           setAttempt(attempt + 1);
         }}>Load again</button></figcaption>`}
-      ${open && html`<${FullImage} src=${src} alt=${alt} image=${image} onClose=${close} />`}
+      ${open && html`<${FullImage} src=${src} alt=${alt} image=${image} onClose=${() => setOpen(false)} />`}
     </figure>
   `;
 }

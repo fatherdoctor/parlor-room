@@ -101,9 +101,8 @@ const draft = page => page.locator(".draft-image");
 const note = (page, hasText) => page.locator(".draft-image [role=alert]", { hasText });
 
 async function addImage(page, file) {
-  await page.getByRole("button", { name: "Add to the message" }).click();
   const opened = page.waitForEvent("filechooser");
-  await page.getByRole("menuitem", { name: "Add image" }).click();
+  await page.getByRole("button", { name: "Add an image" }).click();
   const chooser = await opened;
   assert.equal(await chooser.element().getAttribute("accept"), "image/png,image/jpeg,image/webp");
   await chooser.setFiles(file);
@@ -167,7 +166,7 @@ test("an image has its words and its place before it loads, and the feed does no
   }, { serve: route => { waiting.push(route); } });
 });
 
-test("an image opens at its full size in the page, and closing it returns to the text", async () => {
+test("an image opens at its full size in the page, and closing it returns to the image", async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(snapshotOf([own(1)], { [hexId("aa", 1)]: record(1, 3000, 3000) }));
     await page.getByRole("button", { name: "Image from You" }).click();
@@ -181,7 +180,7 @@ test("an image opens at its full size in the page, and closing it returns to the
     assert.ok(await view.locator(".image-scroll").evaluate(node => node.scrollHeight > node.clientHeight));
     await view.getByRole("button", { name: "Close" }).click();
     await view.waitFor({ state: "detached" });
-    assert.equal(await field(page).evaluate(node => node === document.activeElement), true);
+    assert.equal(await page.locator(".image-open").evaluate(node => node === document.activeElement), true);
   });
 });
 
@@ -296,6 +295,21 @@ test("a repeat keeps the client_msg_id and the upload; a changed or removed imag
   }, { send: route => route.fulfill({ status: 409, json: { error: "other" } }) });
 });
 
+test("a reload during a send keeps the text and says that the picture is lost", async () => {
+  await withRoom(async ({ page, emit, count }) => {
+    await emit(fixture);
+    await addImage(page, small);
+    await field(page).fill("Look at this");
+    await field(page).press("Enter");
+    await until(() => count("send") === 1, "the send");
+    await page.reload();
+    await until(() => page.evaluate(() => Boolean(window.testStream)), "the stream");
+    await emit(fixture);
+    await page.locator(".send-line", { hasText: "The picture is lost" }).waitFor();
+    assert.equal(await field(page).inputValue(), "Look at this");
+  }, { send: () => new Promise(() => {}) });
+});
+
 test("an image that is removed during its upload stops the send", async () => {
   let held = null;
   await withRoom(async ({ page, emit, count }) => {
@@ -349,7 +363,7 @@ test("on a phone the text keeps its width with an image in the draft and in the 
     const sizes = await page.locator(".room .composer").evaluate(form => {
       const box = node => node.getBoundingClientRect();
       return { inner: form.clientWidth, text: box(form.querySelector("textarea")).toJSON(),
-        plus: box(form.querySelector(".entry-anchor")).bottom, top: box(form).top,
+        plus: box(form.querySelector(".add-button")).bottom, top: box(form).top,
         draft: box(document.querySelector(".draft-image")).bottom, page: document.documentElement.scrollWidth };
     });
     assert.ok(sizes.text.width >= sizes.inner * 0.4, `the text has ${sizes.text.width} of ${sizes.inner} px`);

@@ -4,16 +4,33 @@
 // (`.face`, `.body`, `.by`) in fixed places, and the props of MessageRow have no place for them. Both use
 // lib/markdown.js for the text, so model HTML stays plain text here too.
 import { request } from "../core/api.js";
-import { useStore } from "../core/store.js";
+import { createSlice, getState, useStore } from "../core/store.js";
 import { renderMarkdown } from "../lib/markdown.js";
 import { currentLook } from "../looks.js";
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
-import { DeliveryChip } from "./chip.js";
-import { learnClock } from "./clock.js";
 import { MessageImage } from "./image.js";
 import { Face, memberName, providerWords, text } from "./members.js";
-import { TurnStrip } from "./turn.js";
-import { roomUi, setRoomUi } from "./ui-state.js";
+
+// This module's own slice. Each part has one value for each room ID.
+//   feeds      the messages the page holds (joinSnapshot)
+//   seen       { generation, seq }: the newest message this device showed; also in local storage
+//   summaries  the last answer of /api/room/summary (row.js)
+//   posts      the message on its way to the room (index.js)
+//   adding     true while the dialog that adds an agent is open (index.js)
+const slice = createSlice("ui.room-feed", { feeds: {}, seen: {}, summaries: {}, posts: {}, adding: {} });
+
+export function roomUi(state = getState()) {
+  return state["ui.room-feed"];
+}
+
+// `undefined` takes the value out.
+export function setRoomUi(part, roomId, value) {
+  slice.update(ui => {
+    if (ui[part][roomId] === value) return ui;
+    const { [roomId]: _, ...rest } = ui[part];
+    return { ...ui, [part]: value === undefined ? rest : { ...rest, [roomId]: value } };
+  });
+}
 
 // --- The messages the page holds ---
 
@@ -35,7 +52,7 @@ export function joinSnapshot(held, snapshot) {
   const messages = validMessages(snapshot.messages);
   const next = {
     generation: snapshot.room_generation ?? null, source: snapshot.messages, messages,
-    earlier: cursor(snapshot.earlier), receipts: record(snapshot.receipts), images: record(snapshot.images),
+    earlier: cursor(snapshot.earlier), images: record(snapshot.images),
     loading: null, failed: false,
   };
   if (!held || held.generation !== next.generation) return next;
@@ -45,7 +62,7 @@ export function joinSnapshot(held, snapshot) {
   const earlier = older.length ? held.earlier : next.earlier;
   return {
     ...next, earlier, messages: [...older, ...messages],
-    receipts: { ...held.receipts, ...next.receipts }, images: { ...held.images, ...next.images },
+    images: { ...held.images, ...next.images },
     // A page that is on its way still fits when it starts at the same message.
     loading: earlier === held.earlier ? held.loading : null, failed: held.failed,
   };
@@ -55,7 +72,7 @@ export function joinPage(feed, page) {
   return {
     ...feed, messages: validMessages([...feed.messages, ...validMessages(page.messages)]),
     earlier: cursor(page.earlier),
-    receipts: { ...record(page.receipts), ...feed.receipts }, images: { ...record(page.images), ...feed.images },
+    images: { ...record(page.images), ...feed.images },
     loading: null, failed: false,
   };
 }
@@ -77,22 +94,14 @@ export async function loadEarlier(roomId) {
   setRoomUi("feeds", roomId, page ? joinPage(current, page) : { ...current, loading: null, failed: true });
 }
 
-// The rooms whose stream was connected at the last write: a message that is new on it arrived just now.
-const connected = new Set();
-
 // Runs after every write of the store. Joining here and not in the view keeps the list when the view is closed.
 export function followSnapshots(state) {
   const rooms = state.rooms ?? {};
   for (const [id, room] of Object.entries(rooms)) {
     const held = roomUi().feeds[id];
     if (Array.isArray(room?.messages) && held?.source !== room.messages) {
-      const next = joinSnapshot(held, room);
-      const live = connected.has(id) && held?.generation === next.generation && newestSeq(next) > newestSeq(held);
-      learnClock(next.messages.at(-1)?.timestamp, live);
-      setRoomUi("feeds", id, next);
+      setRoomUi("feeds", id, joinSnapshot(held, room));
     }
-    if (room?.connection === "connected") connected.add(id);
-    else connected.delete(id);
   }
   // A room that left the list, or a refused cookie, takes its messages out of the page's memory.
   for (const id of Object.keys(roomUi().feeds)) if (!Object.hasOwn(rooms, id)) setRoomUi("feeds", id, undefined);
@@ -216,9 +225,9 @@ function senderOf(item, members, look) {
 // Long enough to push the talk around it off the screen.
 const isLong = source => source.length > 1500 || source.split("\n").length > 24;
 
-function Message({ item, feed, members, snapshot, roomId, onMember, onShow }) {
+function Message({ item, feed, members, snapshot, roomId, onMember }) {
   const source = typeof item.text === "string" ? item.text : "";
-  const kind = item.kind === "working" || item.role === "system" ? { working: "working" }[item.kind] ?? "notice" : "message";
+  const kind = item.role === "system" ? "notice" : "message";
   const sender = senderOf(item, members, useStore(currentLook));
   const named = Array.isArray(item.mentions) ? item.mentions : [];
   const handles = members.filter(member => named.includes(member.id) && text(member.handle))
@@ -228,30 +237,27 @@ function Message({ item, feed, members, snapshot, roomId, onMember, onShow }) {
   const drawn = useMemo(() => drawText(source, handles), [source, handles.join(" ")]);
   const [folded, setFolded] = useState(false);
   const image = feed.images[item.id];
-  const { turn } = snapshot;
   return html`
     <article class="message" data-kind=${kind} data-role=${sender.role} data-color=${sender.member?.color}
       data-short=${drawn.short && !image && !item.ref ? "true" : undefined} data-folded=${folded ? "true" : undefined}
       data-message-id=${item.id} data-seq=${item.seq}>
-      ${kind !== "notice" && html`<${Face} member=${sender.face} />`}
+      ${kind !== "notice" && html`<${Face} member=${sender.face} onClick=${sender.member && (event => {
+        // The name is the button. The face is a larger place to press it.
+        event.currentTarget.parentNode.querySelector("button.name").click();
+      })} />`}
       <div class="body">
         ${kind !== "notice" && html`<div class="by">
-          ${sender.member ? html`<button type="button" class="name" aria-haspopup="dialog"
-            onClick=${() => onMember(sender.member.id)}>${sender.name}</button>`
+          ${sender.member ? html`<button type="button" class="name" aria-haspopup="menu"
+            onClick=${event => onMember(sender.member, event.currentTarget)}>${sender.name}</button>`
             : html`<span class="name">${sender.name}</span>`}
-          ${" "}${kind === "message" && sender.handle && html`<span class="handle">@${sender.handle}</span>`}
-          ${" "}${kind === "message" && sender.provider && html`<span class="provider">${sender.provider}</span>`}
-          ${" "}${kind === "working" && html`<span class="state">
-            <span class="sign" aria-hidden="true">✓</span> <span class="word">Acknowledged</span></span>`}
+          ${" "}${sender.handle && html`<span class="handle">@${sender.handle}</span>`}
+          ${" "}${sender.provider && html`<span class="provider">${sender.provider}</span>`}
           ${" "}<${Time} stamp=${item.timestamp} />
         </div>`}
         <${Copy} drawn=${drawn} />
         ${kind === "notice" && html`<${Time} stamp=${item.timestamp} />`}
         <${Reference} item=${item} links=${snapshot.room?.links} />
         ${image && html`<${MessageImage} item=${item} image=${image} roomId=${roomId} senderName=${sender.name} />`}
-        ${turn && turn.seq === item.seq && html`<${TurnStrip} turn=${turn} members=${members} roomId=${roomId} />`}
-        ${sender.role === "operator" && html`<${DeliveryChip} item=${item} receipts=${feed.receipts[item.id]}
-          members=${members} onShow=${onShow} />`}
         ${isLong(source) && html`<button type="button" class="fold quiet" aria-expanded=${String(!folded)}
           onClick=${() => setFolded(!folded)}>${folded ? "Show all" : "Show less"}</button>`}
       </div>
@@ -259,18 +265,8 @@ function Message({ item, feed, members, snapshot, roomId, onMember, onShow }) {
   `;
 }
 
-// `seq` order, with each acknowledgement moved under the message it answers when the page holds that message.
-export function arrange(messages) {
-  const answered = new Set(messages.filter(item => item.kind !== "working").map(item => item.seq));
-  const lines = new Map();
-  for (const item of messages) {
-    if (item.kind === "working" && answered.has(item.for_seq)) {
-      lines.set(item.for_seq, [...lines.get(item.for_seq) ?? [], item]);
-    }
-  }
-  return messages.flatMap(item => item.kind === "working" ? answered.has(item.for_seq) ? [] : [item]
-    : [item, ...lines.get(item.seq) ?? []]);
-}
+// An acknowledgement ("On it.") stays in the data. The busy sign at the face says as much.
+export const isShown = item => item.kind !== "working";
 
 // --- The list ---
 
@@ -296,12 +292,13 @@ function returnTo(node, place) {
   }
 }
 
-function EmptyRoom({ members, about, onChoose }) {
+function EmptyRoom({ members, about, direct, onChoose }) {
   return html`
     <div class="empty-room">
       <div class="faces" aria-hidden="true">${members.map(member => html`<${Face} key=${member.id} member=${member} />`)}</div>
       ${about && html`<p class="room-line">${about}</p>`}
-      <p class="ask-line">No messages yet. Name a member with @ to ask it for a reply.</p>
+      <p>${direct ? `Every message is for ${memberName(direct)}: no @ is needed.`
+        : "No messages yet. Name a member with @ to ask it for a reply."}</p>
       <div class="choices">
         ${members.filter(member => text(member.handle)).map(member => html`<button type="button" class="secondary"
           key=${member.id} onClick=${() => onChoose(member)}>Write to ${memberName(member)}</button>`)}
@@ -310,10 +307,11 @@ function EmptyRoom({ members, about, onChoose }) {
   `;
 }
 
-export function Feed({ roomId, snapshot, members, about, onMember, onChoose }) {
+export function Feed({ roomId, snapshot, members, about, direct, onMember, onChoose }) {
   const feed = useStore(state => roomUi(state).feeds[roomId]);
   // Read below through seenSeq; this line draws again when it moves.
   useStore(state => roomUi(state).seen[roomId]);
+  const messages = (feed?.messages ?? []).filter(isShown);
   const scroller = useRef(null);
   const opened = useRef(false);
   const pinned = useRef(true);
@@ -322,27 +320,18 @@ export function Feed({ roomId, snapshot, members, about, onMember, onChoose }) {
   // The look can arrive after the messages and make them higher. A reader who was at the end stays there.
   const look = useStore(currentLook);
   const drawnIn = useRef(look);
-  // The feed can also get shorter between two events, when the strip or the bar appears. That is no scroll of the reader.
-  const height = useRef(0);
-  const shorter = () => scroller.current.clientHeight < height.current;
-  const follow = !opened.current || !place || place.end || (pinned.current && (drawnIn.current !== look || shorter()));
+  const follow = !opened.current || !place || place.end || (pinned.current && drawnIn.current !== look);
   const seen = feed ? seenSeq(roomId, feed.generation) : null;
-  const arrivals = follow || seen === null ? 0 : feed.messages.filter(item => item.seq > seen).length;
+  const arrivals = follow || seen === null ? 0 : messages.filter(item => item.seq > seen).length;
 
   function settle() {
     pinned.current = atEnd(scroller.current);
-    height.current = scroller.current.clientHeight;
     if (pinned.current && feed) markSeen(roomId, feed.generation, newestSeq(feed));
   }
 
   function toEnd() {
     scroller.current.scrollTop = scroller.current.scrollHeight;
     settle();
-  }
-
-  function scrolled() {
-    if (pinned.current && shorter()) toEnd();
-    else settle();
   }
 
   useLayoutEffect(() => {
@@ -364,21 +353,18 @@ export function Feed({ roomId, snapshot, members, about, onMember, onChoose }) {
     return () => observer.disconnect();
   }, []);
 
-  function show(seq) {
-    scroller.current.querySelector(`[data-seq="${Number(seq)}"]`)?.scrollIntoView({ block: "center" });
-  }
-
   // role=log would read each row aloud. Only the arrival line speaks.
   return html`
-    <section class="feed" role="log" aria-live="off" aria-label="Messages" tabindex="0" ref=${scroller} onScroll=${scrolled}>
+    <section class="feed" role="log" aria-live="off" aria-label="Messages" tabindex="0" ref=${scroller} onScroll=${settle}>
       ${feed && feed.earlier !== null && html`<div class="actions">
         <button type="button" class="earlier secondary" disabled=${feed.loading !== null}
           onClick=${() => loadEarlier(roomId)}>${feed.loading !== null ? "Loading…" : "Earlier messages"}</button>
         ${feed.failed && html`<p role="status">Could not load earlier messages. Try again.</p>`}
       </div>`}
-      ${feed && !feed.messages.length && html`<${EmptyRoom} members=${members} about=${about} onChoose=${onChoose} />`}
-      ${feed && arrange(feed.messages).map(item => html`<${Message} key=${item.id} item=${item} feed=${feed}
-        members=${members} snapshot=${snapshot} roomId=${roomId} onMember=${onMember} onShow=${show} />`)}
+      ${feed && !messages.length && html`<${EmptyRoom} members=${members} about=${about} direct=${direct}
+        onChoose=${onChoose} />`}
+      ${messages.map(item => html`<${Message} key=${item.id} item=${item} feed=${feed}
+        members=${members} snapshot=${snapshot} roomId=${roomId} onMember=${onMember} />`)}
       <div class="new-line" role="status" data-new=${arrivals ? "true" : undefined} key="new-line">
         ${arrivals > 0 && html`<button type="button" class="primary" onClick=${() => {
           toEnd();

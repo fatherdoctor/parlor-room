@@ -18,16 +18,10 @@ const directSnapshot = {
   room: { ...fixture.room, id: direct.id, label: direct.label, form: "direct" }, members: [fixture.members[1]],
 };
 
-// The picker and the two kinds of menu entries come from other files of the module. These stand in for them, so the
-// tests show what the view does with whatever those files draw or export.
-const source = name => fs.readFileSync(path.join(web, "room-feed", name), "utf8");
-const entry = (id, label) => `\nentries.push({ id: "${id}", label: "${label}", order: 90, run() {} });\n`;
+// The picker comes from another file of the module. This stands in for it.
 const replaced = {
   "/room-feed/mention-picker.js": `import { html } from "../vendor/preact-htm.js";
-    export function MentionPicker() { return html\`<ul class="picker"><li>Test picker</li></ul>\`; }
-    export function SendPreview() { return null; }`,
-  "/room-feed/turn.js": source("turn.js") + entry("test-ask", "Test ask everyone"),
-  "/room-feed/image.js": source("image.js") + entry("test-image", "Test add image"),
+    export function MentionPicker() { return html\`<ul class="picker"><li>Test picker</li></ul>\`; }`,
 };
 
 async function withPage(sessions, run, { hash = "", viewport = { width: 1280, height: 720 } } = {}) {
@@ -155,14 +149,16 @@ test("the head follows the room key of the snapshot", async () => {
     await emit(fixture);
     await page.locator(".room-kind").waitFor();
     assert.equal(await kindText(page), "Local room");
-    const target = await page.locator(".room-kind").boundingBox();
-    assert.ok(target.height >= 44 && target.width >= 44, "the word is a full target");
+    // The target is higher than the word: 20 pixels above and below its middle still press it.
+    assert.ok(await page.locator(".room-kind").evaluate(node => {
+      const { left, top, height } = node.getBoundingClientRect();
+      return [-20, 20].every(step => document.elementFromPoint(left + 5, top + height / 2 + step) === node);
+    }), "the word is a full target");
     assert.equal(await page.getByText("count as typed").count(), 0, "the sentence is one tap away");
     await page.getByRole("button", { name: "Local room: what this means" }).click();
     await page.locator("dialog[open]").getByText("Your messages here count as typed in each agent's terminal.").waitFor();
     await page.keyboard.press("Escape");
     await page.locator("dialog[open]").waitFor({ state: "detached" });
-    assert.equal(await page.locator(".direct-line").count(), 0);
 
     await emit({ ...fixture, room: { ...fixture.room, label: "Annex", kind: "shared" } });
     await page.locator(".room-kind", { hasText: "Shared room" }).waitFor();
@@ -181,60 +177,27 @@ test("on a phone the head keeps its title and its line inside the page", async (
     await page.locator(".room-kind").waitFor();
     const sizes = await page.locator(".room-head").evaluate(head => {
       const box = selector => head.querySelector(selector).getBoundingClientRect();
-      return { title: box(".room-title"), faces: box(".open-members"), about: box(".room-about"),
-        buttons: ["#open-sessions", "#open-menu"].map(name => document.querySelector(name).getBoundingClientRect().bottom),
+      return { title: box(".room-title"), faces: box(".open-members"),
         page: document.documentElement.scrollWidth };
     });
     assert.ok(sizes.page <= 360, "the page does not scroll sideways");
     assert.ok(sizes.title.width >= 100, `the title has ${sizes.title.width} px`);
     assert.ok(sizes.faces.top < sizes.title.bottom, "the faces stay beside the title");
-    assert.ok(sizes.about.top >= sizes.title.bottom, "the kind is below the title");
-    for (const bottom of sizes.buttons) assert.ok(sizes.about.top >= bottom - 1, "no button lies on the kind");
   }, { viewport: { width: 360, height: 740 } });
 });
 
 // --- The direct room ---
 
-const menuItems = async page => {
-  await page.getByRole("button", { name: "Add to the message" }).click();
-  await page.locator(".entry-menu").waitFor();
-  return page.locator(".entry-menu [role=menuitem]").allTextContents();
-};
-
-test("a group room shows the picker and Ask everyone", async () => {
-  await withPage([desk], async ({ page, emit }) => {
-    await emit(fixture);
-    await page.locator(".picker").waitFor();
-    const items = await menuItems(page);
-    for (const label of ["Test ask everyone", "Test add image"]) assert.ok(items.includes(label), label);
-  });
-});
-
-test("a direct room shows no picker and no Ask everyone, and keeps the image entry", async () => {
-  await withPage([direct], async ({ page, emit }) => {
-    await page.locator(".room .composer").waitFor();
-    assert.equal(await page.locator(".picker").count(), 0, "the entry of the list is enough");
-    assert.equal(await page.getByRole("button", { name: "Mention a member" }).count(), 0, "there is nobody to pick");
-    await emit(directSnapshot);
-    await page.locator(".direct-line").waitFor();
-    assert.equal(await page.locator(".picker").count(), 0);
-    const items = await menuItems(page);
-    assert.ok(items.includes("Test add image"));
-    assert.doesNotMatch(items.join("\n"), /everyone/i);
-  });
-});
-
 test("a direct room has its member's label, its kind, and needs no handle", async () => {
   await withPage([direct], async ({ page, emit }) => {
     await emit(directSnapshot);
-    await page.locator(".direct-line").waitFor();
+    await page.getByText("Every message is for Planner: no @ is needed.").waitFor();
+    assert.equal(await page.getByRole("button", { name: "Mention a member" }).count(), 0, "there is nobody to pick");
     assert.equal(await page.locator(".room-title h1").textContent(), "Planner");
     assert.match(await rowOf(page, direct.id).textContent(), /^Planner Local · 1 person · 1 agent/);
     assert.equal(await kindText(page), "Local room");
     assert.equal(await page.locator(".empty-room .room-line").textContent(),
       "Your messages here count as typed in each agent's terminal.");
-    assert.equal(await page.locator(".direct-line").innerText(),
-      "Codex agent, per-turn runner. Every message is for Planner: no @ is needed.");
     assert.equal(await page.getByText("Name a member with @").isVisible(), false);
 
     await page.getByRole("button", { name: "Write to Planner" }).click();

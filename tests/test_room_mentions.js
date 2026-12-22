@@ -78,73 +78,6 @@ async function withRoom(run, { snapshot = three, context = { viewport: { width: 
 
 // --- Without a browser ---
 
-test("the page reads a draft as the server reads the message", async () => {
-  const { readMentions } = await picker();
-  const words = ["@claude-a", "@Planner-B", "@everyone", "@ALL"];
-  const forms = [
-    "{}", "Ask {}, then more", "({})", "**{}**", "{}'s plan", "\"{}\"", "cc:{}", "one\n{}", "- {}", "# For {}", "1. {}",
-    "`{}`", "`ask {} now`", "``a ` {} ``", "`` ask {} `", "`one\n{} two`", "`code` {}", "a stray ` and {}",
-    "a stray `\n\n{}, not `this`", "- a stray `\n- {} `", "`a\\` {}", "```\n{}\n```", "```\n{} never closed\n\n{}",
-    "```\ncode\n```\n{}", "~~~\n{}\n```\n{}\n~~~", "````\n```\n{}\n````", "> {}", ">{}", "- > {}", "> quoted\n{}",
-    "\\{}", "\\\\{}", "\\` {} \\`", "mail{}", "@{}", "{}s", "{}-", "{}-else", "{}_1", "{}.", "{}.example", "{}/tool",
-    "{}@example.test", "{}\u00e9", "{} @agy-c {}", "@nobody-z {}", "@agy-c,{}", "/{}", "{}\\", "\u00e9{}",
-  ];
-  const drafts = ["", "everyone and all", "@", "@ claude-a", "@\u212Ailo",
-    ...forms.flatMap(form => words.map(word => form.replaceAll("{}", word)))];
-  const script = `
-import json, sys
-sys.path.insert(0, sys.argv[1])
-from parlor_room.room import mentions
-from parlor_room.site_config import RoomMember
-roster = [RoomMember(name, name, "ab" * 32) for name in ("claude-a", "planner-b", "agy-c")]
-print(json.dumps([[mentions.whole_room(text), mentions.parse(text, roster)] for text in json.load(sys.stdin)]))`;
-  const server = JSON.parse(execFileSync("python3", ["-I", "-c", script, root],
-    { input: JSON.stringify(drafts), encoding: "utf8" }));
-  assert.ok(server.some(([everyone]) => everyone) && server.some(([, named]) => named.length === 2), "the server parser ran");
-  drafts.forEach((draft, index) => {
-    const { everyone, members } = readMentions(draft, three.members);
-    assert.deepEqual([everyone, members.map(member => member.id)], server[index], JSON.stringify(draft));
-  });
-});
-
-test("the line says what the message will do", async () => {
-  const { previewText } = await picker();
-  const all = "Will ask everyone in order: @claude-a, @planner-b, @agy-c";
-  const cases = [
-    ["", three, ""],
-    [" \n", three, ""],
-    ["Hello", three, "Nobody is asked for a reply"],
-    ["@claude-a look", three, "Will ask @claude-a for one reply"],
-    ["@claude\u200d-a look", three, "Will ask @claude-a for one reply"],
-    ["@agy-c and @claude-a", three, "Will ask @agy-c and @claude-a for one reply each"],
-    ["@agy-c, @claude-a, @planner-b", three, "Will ask @agy-c, @claude-a and @planner-b for one reply each"],
-    ["@everyone", three, all],
-    ["@all", three, all],
-    ["@claude-a and @Everyone", three, all],
-    ["@claude-a", withMember("claude-a", { muted: true }), "@claude-a is muted: no reply"],
-    ["@claude-a", { ...three, mute: { active: [{ id: "m1", scope: "member", member: "claude-a" }] } }, "@claude-a is muted: no reply"],
-    ["@claude-a", withMember("claude-a", { paused: true }), "@claude-a is paused: no reply"],
-    ["@claude-a", withMember("claude-a", { state: "offline" }), "@claude-a is offline: no reply"],
-    ["@claude-a @agy-c", withMember("claude-a", { paused: true }),
-      "Will ask @agy-c for one reply. @claude-a is paused: no reply"],
-    ["@everyone", withMember("planner-b", { paused: true }),
-      "Will ask everyone in order: @claude-a, @agy-c. @planner-b is paused: no reply"],
-    ["@everyone", withMember("agy-c", { wake: false }),
-      "Will ask everyone in order: @claude-a, @planner-b. @agy-c cannot be woken: no reply"],
-    ["@agy-c", withMember("agy-c", { wake: false }), "Will ask @agy-c for one reply"],
-    ["@everyone", { ...three, policy: { ...three.policy, paused: true } }, "Room paused: nobody is asked"],
-    ["@claude-a", { ...three, policy: { ...three.policy, paused: true } }, "Room paused: nobody is asked"],
-    ["@claude-a", { ...three, mute: { active: [{ id: "m2", scope: "room" }] } }, "Room muted: nobody is asked"],
-    ["@everyone", { ...three, turn }, "A whole-room turn is running (2 of 3)"],
-    ["@all", { ...three, turn }, "A whole-room turn is running (2 of 3)"],
-    ["@claude-a", { ...three, turn }, "Will ask @claude-a for one reply"],
-    ["@everyone", { ...three, turn: { ...turn, state: "done" } }, all],
-    ["Hello", { ...three, room: { ...three.room, form: "direct" }, members: [agy] }, "Will ask @agy-c for one reply"],
-    ["Hello", undefined, ""],
-  ];
-  for (const [draft, snapshot, expected] of cases) assert.equal(previewText(draft, snapshot), expected, JSON.stringify(draft));
-});
-
 test("the picker finds a handle with a hyphen, a label and a chat name, and leaves out who is offline", async () => {
   const { choicesFor, mentionAt } = await picker();
   const found = (text, snapshot = three, caret = text.length) => choicesFor(mentionAt(text, caret), snapshot).map(row => row.handle);
@@ -153,6 +86,7 @@ test("the picker finds a handle with a hyphen, a label and a chat name, and leav
   assert.deepEqual(found("@rev"), ["claude-a"], "the chat name");
   assert.deepEqual(found("@desk"), ["claude-a", "agy-c"], "a word of the label");
   assert.deepEqual(found("@al"), ["everyone"], "the other word for the same row");
+  assert.deepEqual(found("@a"), ["agy-c", "claude-a", "everyone"], "a member that starts with the letters comes before Everyone");
   assert.deepEqual(found("@", withMember("agy-c", { state: "offline" })), ["everyone", "claude-a", "planner-b"]);
   assert.deepEqual(found("@", { ...three, room: { ...three.room, form: "direct" } }), [], "a direct room has no picker");
   for (const text of ["mail@", "\\@", "@@", "@ ", "@claude-a", "@everyone", "@all", "@nobody", ""]) {
@@ -187,7 +121,6 @@ test("the keyboard chooses a member, and only the next Enter sends", async () =>
     await closed();
     assert.equal(sends.length, 0, "the first Enter chose");
     assert.equal(await field.getAttribute("aria-activedescendant"), null);
-    await line("Will ask @planner-b for one reply");
     await page.keyboard.type("go");
     await page.keyboard.press("Enter");
     await draft("");
@@ -204,9 +137,6 @@ test("Everyone puts @everyone into the draft", async () => {
     await page.keyboard.press("Tab");
     await draft("@everyone ");
     assert.equal(await field.evaluate(node => node === document.activeElement), true, "Tab stays in the text");
-    await line("Will ask everyone in order: @claude-a, @planner-b, @agy-c");
-    await field.fill("@all please");
-    await line("Will ask everyone in order: @claude-a, @planner-b, @agy-c");
   });
 });
 
@@ -243,13 +173,10 @@ test("Escape closes only the picker, until the next mention", async () => {
 test("an edited handle is plain text again", async () => {
   await withRoom(async ({ page, field, closed, line, draft }) => {
     await field.fill("@claude-a look");
-    await line("Will ask @claude-a for one reply");
     await field.evaluate(node => node.setSelectionRange(9, 9));
     await page.keyboard.type("x");
     await draft("@claude-ax look");
-    await line("Nobody is asked for a reply");
     await page.keyboard.press("Backspace");
-    await line("Will ask @claude-a for one reply");
     await closed();
   });
 });
@@ -271,20 +198,21 @@ test("a choice replaces the whole word at the caret and nothing around it", asyn
   });
 });
 
-test("a row says each state with a word and an attribute, and shows the face of the room", async () => {
+test("a row says busy and muted with a word and an attribute, and shows the face of the room", async () => {
   await withRoom(async ({ page, field, rows, open }) => {
     await field.focus();
     await page.keyboard.type("@");
     await open();
     const row = rows.nth(2);
-    assert.equal(await row.getAttribute("data-muted"), "true");
-    assert.equal(await row.getAttribute("data-working"), "true");
-    assert.deepEqual(await row.locator(".word").allTextContents(), ["Muted, still working"]);
+    assert.equal(await row.locator(".face").getAttribute("data-busy"), "true");
+    assert.equal(await row.locator(".face").getAttribute("data-away"), "true");
+    assert.equal(await row.locator(".name").textContent(), "Planner, muted, busy");
+    assert.equal(await rows.nth(1).locator(".name").textContent(), "Reviewer", "no word for a member that is just there");
     assert.equal(await rows.nth(1).getAttribute("data-color"), "teal");
     const faces = page.locator(".room-side .member[data-color] .face");
     assert.equal(await row.locator(".face").getAttribute("data-face"), await faces.nth(1).getAttribute("data-face"));
     assert.equal(await rows.nth(0).locator(".face").count(), 0);
-  }, { snapshot: { ...fixture, members: [claude, { ...planner, muted: false }] } });
+  }, { snapshot: { ...fixture, mute: { members: ["planner-b"] }, members: [claude, { ...planner, muted: false, running: true }] } });
 });
 
 test("on a phone a tap chooses, the text keeps its place and width, and each row is a full target", async () => {
@@ -319,7 +247,6 @@ test("on a phone a tap chooses, the text keeps its place and width, and each row
     await draft("x @claude-a ");
     await closed();
     assert.equal(await field.evaluate(node => node === document.activeElement), true, "the keyboard stays open");
-    await line("Will ask @claude-a for one reply");
   }, { snapshot: { ...three, members: [...three.members, ...many] },
     context: { viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true } });
 });
