@@ -143,8 +143,16 @@ removed before the send.
 
 ## Session details
 
-On a desktop, read-only chips under the composer show the project, connection, branch, model, effort, and
+On a wide page, read-only chips under the composer show the project, connection, branch, model, effort, and
 permission mode. The page shows the connection itself. The other chips come from a `context` object in the
 session snapshot, or in the session description. Each value must be a string of 120 characters or fewer. The
-page leaves out a missing or other value. No adapter sends `context` yet. Phones hide the chips. The Connection
-details dialog lists the same values.
+page leaves out a missing or other value.
+
+A Claude Code session gives its model, effort, permission mode and branch, as its transcript last recorded them. A
+version of Claude Code that does not record one of them shows no chip for it, and neither does a session with no
+branch checked out. The permission modes read **Asks first**, **Accepts edits**, **Plan**, **Auto** and **Bypasses
+permissions**.
+
+On a phone the same values stand in the message box, to the left of the arrow, as one short line such as
+"Opus 5.6 · high · main". The line leaves out the mode **Asks first**, and a long line is cut before the arrow. Tap it
+to open **Connection details**, which lists every value in full.

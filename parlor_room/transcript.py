@@ -14,7 +14,7 @@ from typing import Callable, Literal, NamedTuple
 from uuid import UUID
 
 from .local_socket import peer_uid
-from .snapshot import Snapshot, transcript_detail
+from .snapshot import Snapshot, session_context, transcript_detail
 from .messages import MessageError, display_text, validate_message
 
 
@@ -64,6 +64,23 @@ def claude_hidden(row):
 def claude_peer(row):
     origin = row.get("origin")
     return row.get("type") == "user" and isinstance(origin, dict) and origin.get("kind") == "peer"
+
+
+def claude_context(row):
+    """The session fields that this row holds. None stands for a value that the page cannot show: it still ends the
+    older value, so a session with no branch checked out does not show the branch from before."""
+    if row.get("isSidechain"):
+        return {}  # A helper has a model of its own.
+    kind, message = row.get("type"), row.get("message")
+    held = {"branch": row.get("gitBranch")}
+    if kind == "assistant" and isinstance(message, dict) and message.get("model") != "<synthetic>":
+        held.update(model=message.get("model"), effort=row.get("effort"))
+    elif kind == "permission-mode" or (kind == "user" and not claude_hidden(row) and not claude_peer(row)):
+        held["permission_mode"] = row.get("permissionMode")
+    shown = session_context(held)
+    if shown.get("branch") == "HEAD":
+        del shown["branch"]
+    return {key: shown.get(key) for key, value in held.items() if value is not None}
 
 
 # What Claude Code writes into the transcript when a person interrupts a turn.
@@ -498,6 +515,7 @@ class TranscriptAdapter:
         self.format = TRANSCRIPT_FORMATS[provider]
         self.generation = None
         self.view = None
+        self.context = {}  # The newest session fields of this generation, for `Snapshot.context`.
         self.before = ReadBefore()
         # Stop: `(turn, owner generation, token)` of the last offer, and whether the last snapshot showed it.
         self.stop_offer = None
@@ -569,6 +587,7 @@ class TranscriptAdapter:
             if generation != self.generation:
                 self.generation = generation
                 self.view = secrets.token_hex(16)
+                self.context = {}
             if self.receipt:
                 if self.receipt.generation != generation or self.receipt.offset > info.st_size:
                     self.finish_receipt("unconfirmed")
@@ -595,6 +614,9 @@ class TranscriptAdapter:
                 # Only a registered gate reports a live owner. Scratch probes
                 # still wait for a receipt before accepting another submission.
                 self.registered_input = bool(owner) and isinstance(gate.get("owner_process"), dict)
+                if self.provider == "gemini":
+                    # Its transcript does not hold these fields.
+                    self.context = session_context(gate.get("context"))
                 can_send = gate.get("ready") is True
                 phase = gate.get("phase") if gate.get("phase") in ("idle", "busy") else None
                 stop = self.stop_token(gate, phase) if self.registered_input else None
@@ -632,14 +654,16 @@ class TranscriptAdapter:
         result = {"events": events, "pending": [], "status": status,
                   "send": can_send and (self.receipt is None or self.registered_input), "generation": self.view,
                   "delivery": self.delivery, "earlier": earlier, "phase": phase}
+        if self.context:
+            result["context"] = dict(self.context)
         if self.stop_shown and stop:
             # Only with a stop to offer; the other keys of `TurnControls` stay empty for a terminal.
             result["controls"] = {"active": phase == "busy", "queued": [], "more": False, "stop": stop, "run": None}
         return result
 
     def parsed(self, line, offset):
-        """The time, the step and the display rows of one record; for the record of a turn's length the mark
-        TURN_DURATION and the seconds; None for a line that is no record."""
+        """The time, the step, the display rows and the session fields of one record; for the record of a turn's
+        length the mark TURN_DURATION and the seconds in place of step and rows; None for a line that is no record."""
         try:
             row = json.loads(line)
         except (ValueError, RecursionError):
@@ -647,18 +671,20 @@ class TranscriptAdapter:
         if not isinstance(row, dict):
             return None
         recorded = recorded_time(row.get(self.format.timestamp_key))
+        context = claude_context(row) if self.provider == "claude" else {}
         if (self.provider == "claude" and row.get("type") == "system"
                 and row.get("subtype") == "turn_duration" and not claude_hidden(row)):
             milliseconds = row.get("durationMs")
             known = type(milliseconds) in (int, float) and 0 <= milliseconds <= 2**53 - 1
-            return recorded, TURN_DURATION, milliseconds / 1000 if known else None
-        return recorded, self.format.step(row, offset), self.format.display(row)
+            return recorded, TURN_DURATION, milliseconds / 1000 if known else None, context
+        return recorded, self.format.step(row, offset), self.format.display(row), context
 
     def history(self, source, info, end, *, paging=False, before=None):
         cutoff = time.time() - 2 * 60 * 60
         week = time.time() - 7 * 86400
         newest_first = []
         seen = set()
+        met = set()  # The session fields that a newer row of this read has settled.
         earlier = None
         duration = None
         scan = HistoryScan(MAX_HISTORY_SCAN - 2 * MARK - int(paging))
@@ -674,7 +700,16 @@ class TranscriptAdapter:
                 known.records[place] = record
             if record is None:
                 continue
-            recorded, step, entries = record
+            recorded, step, entries, context = record
+            if not paging:
+                for key, value in context.items():
+                    if key in met:
+                        continue
+                    met.add(key)
+                    if value is None:
+                        self.context.pop(key, None)
+                    else:
+                        self.context[key] = value
             if step is TURN_DURATION:
                 duration = entries
                 continue

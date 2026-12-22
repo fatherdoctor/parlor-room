@@ -1,4 +1,5 @@
-// Browser-free: the session details model behind the desktop chips and the Connection details dialog, and the menu.
+// The session details model behind the chips, the line of a phone and the Connection details dialog, and the menu.
+// One test measures the page and runs only with Playwright and Chromium (CHROMIUM_PATH names a system browser).
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -75,6 +76,105 @@ test("odd provider values are left out, never cut or rendered as markup", async 
   assert.equal(kept.branch, "<b>main</b>");
   assert.equal(kept.effort.length, 120);
 });
+
+test("the permission modes have words, and an unknown one stays as it is", async () => {
+  const { contextChips } = await load();
+  for (const [mode, word] of [["default", "Asks first"], ["acceptEdits", "Accepts edits"], ["plan", "Plan"],
+    ["auto", "Auto"], ["bypassPermissions", "Bypasses permissions"], ["newMode", "newMode"], ["toString", "toString"]]) {
+    const chips = contextChips({ id: "s", label: "S", send: true }, { context: { permission_mode: mode } });
+    assert.equal(chips.find(chip => chip.key === "permission_mode").value, word);
+  }
+});
+
+test("the line for a phone is short and holds only what the session gives", async () => {
+  const { contextChips, phoneLine } = await load();
+  for (const [context, line] of [
+    [{ model: "claude-opus-5-6", effort: "high", permission_mode: "default", branch: "main" }, "Opus 5.6 · high · main"],
+    [{ model: "claude-opus-5-20260101", permission_mode: "plan", branch: "main" }, "Opus 5 · Plan · main"],
+    [{ model: "example-model-1" }, "example-model-1"],
+    [{ project: "demo-project", permission_mode: "default" }, ""],
+    [undefined, ""],
+  ]) {
+    assert.equal(phoneLine(contextChips({ id: "s", label: "S", send: true }, { connection: "connected", context })), line);
+  }
+});
+
+// The rest of this file needs no browser, so a computer without Playwright skips only this test.
+function chromiumOrNull() {
+  try {
+    return require("playwright").chromium;
+  } catch (error) {
+    if (error.code !== "MODULE_NOT_FOUND") throw error;
+    return null;
+  }
+}
+const chromium = chromiumOrNull();
+
+test("a phone has the line in the message box beside the arrow, a wide page has the chips below it",
+  { skip: chromium ? false : "Playwright is not installed" }, async () => {
+    const { serveApp } = require("./web_source.js");
+    const origin = "http://localhost";
+    const branch = `feature/${"long-name-".repeat(9)}`;
+    const context = { model: "claude-opus-5-6", effort: "high", permission_mode: "default", branch };
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+    try {
+      for (const width of [360, 390, 1280]) {
+        const page = await browser.newPage({ viewport: { width, height: 740 } });
+        await page.addInitScript(() => {
+          window.EventSource = class extends EventTarget {
+            constructor() {
+              super();
+              window.testStream = this;
+            }
+
+            close() {}
+          };
+        });
+        await page.route(`${origin}/**`, route => {
+          const file = new URL(route.request().url()).pathname;
+          if (file !== "/api/sessions") return serveApp(route, file);
+          return route.fulfill({ json: { sessions: [{ id: "demo", label: "Demo", provider: "claude", send: true }] } });
+        });
+        await page.goto(origin);
+        await page.waitForFunction(() => window.testStream);
+        const emit = extra => page.evaluate(data => window.testStream.dispatchEvent(
+          new MessageEvent("snapshot", { data: JSON.stringify(data) })),
+        { status: "Connected", send: true, generation: "demo-generation", events: [], pending: [], ...extra });
+        const line = page.locator(".phone-context button");
+        const form = page.locator("#composer");
+        await emit({});
+        const before = await form.boundingBox();
+        assert.equal(await line.count(), 0, `${width} px: no value, no line`);
+        await emit({ context });
+        if (width === 1280) {
+          assert.equal(await line.isVisible(), false);
+          assert.equal(await page.locator("#composer-context").isVisible(), true);
+          await page.close();
+          continue;
+        }
+        assert.deepEqual(await form.boundingBox(), before, `${width} px: the line takes no space of its own`);
+        for (const text of ["", "A text", "Line\n".repeat(8)]) {
+          await page.locator("#message").fill(text);
+          const [box, field, arrow, own] = await Promise.all(
+            [form, page.locator("#message"), page.locator("#send"), line].map(item => item.boundingBox()));
+          assert.ok(own.x >= box.x && own.y >= field.y + field.height && own.y + own.height <= box.y + box.height,
+            `${width} px: the line is in the low row of the box`);
+          assert.ok(Math.abs(own.y - arrow.y) <= 1 && own.x + own.width <= arrow.x, `${width} px: it ends before the arrow`);
+          assert.ok(own.height >= 44, `${width} px: a finger can tap it`);
+        }
+        assert.ok(await line.evaluate(node => node.scrollWidth > node.clientWidth), "the long name is cut");
+        await line.click();
+        const details = await page.locator("#connection-details").innerText();
+        for (const value of ["claude-opus-5-6", "high", "Asks first", branch]) assert.ok(details.includes(value), value);
+        await page.locator("#details-dialog button").click();
+        await emit({});
+        assert.equal(await line.isVisible(), false, "the values are gone, and so is the line");
+        await page.close();
+      }
+    } finally {
+      await browser.close();
+    }
+  });
 
 test("the details dialog lists the same provider details as the chips", async () => {
   const { detailRows } = await load();
