@@ -578,8 +578,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             request = self.checked_request(url, raw=self.raw_body(length), content_type=content_type)
             # The read can take long enough for the device to be revoked or its role to change. The device was
-            # made after the read, so it is the look of now.
-            return self.moved(principal, request.device, route) or route.handler(request)
+            # made after the read, so its fields are the look of now.
+            refusal = self.moved(principal, request.device, route)
+            if refusal:
+                return refusal
+            # The device itself is asked too, as each handler asks it again before it stores.
+            if not request.device.allowed():
+                return Response(401, UNAUTHORIZED)
+            return route.handler(request)
         finally:
             self.server.uploads.release()
 
