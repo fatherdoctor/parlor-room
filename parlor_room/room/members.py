@@ -15,6 +15,9 @@ The roster is the first without the second. The socket still knows a removed mem
 methods of `Removal` with a module name beside them, as `mutes.set_muted` is. A member that comes back starts at the
 newest message, so `Removal` writes its rows in `deliveries` and `delivery_marks`, the tables of `fanout.py`.
 
+How a member is shown (its chat name, color and face) comes from the configuration, and the table `room_profile` lies
+over it. `set_profile` writes that table. It never touches the handle, so mentions and old messages stay right.
+
 The owner of a live member is the owner of its session, so the code that starts the server sets `Site.settings` to
 its `Settings` before it calls `serve`. Until then no live member has an owner, and every caller of one is refused.
 
@@ -41,6 +44,7 @@ from .. import terminal_owner
 from ..audit import audit
 from ..local_socket import peer_identity, unix_server
 from ..messages import MAX_JSON, MAX_MESSAGE
+from ..site_config import chat_name_key
 from . import pipeline, triggers
 from .pipeline import Decision, PostContext, Principal, Refusal
 
@@ -84,6 +88,12 @@ SCHEMA = (
     """CREATE TABLE IF NOT EXISTS room_removed (
         member_id TEXT PRIMARY KEY,
         since REAL NOT NULL)""",
+    # A NULL is the value of the configuration.
+    """CREATE TABLE IF NOT EXISTS room_profile (
+        member_id TEXT PRIMARY KEY,
+        name TEXT,
+        look TEXT,
+        face TEXT)""",
     "INSERT OR IGNORE INTO schema_versions (module, version) VALUES ('members', 1)",
 )
 
@@ -166,6 +176,65 @@ class Removal:
 # `set_in_room(tx, member_id, in_room)` and `removed(tx)`, for the operator's routes and the snapshot.
 set_in_room = Removal.set
 removed = Removal.describe
+
+
+class Profiles:
+    """How each member is shown: the table `room_profile` over the configuration."""
+
+    KEYS = ("name", "look", "face")
+
+    @classmethod
+    def stored(cls, tx):
+        """The rows of the table by member ID."""
+        try:
+            return {row["member_id"]: {key: row[key] for key in cls.KEYS}
+                    for row in tx.execute("SELECT member_id, name, look, face FROM room_profile").fetchall()}
+        except Exception as error:
+            raise Refusal(503, "policy_unavailable") from error
+
+    @classmethod
+    def configured(cls, member):
+        """The values of the configuration, which has no face."""
+        return {key: getattr(member.profile, key, None) for key in cls.KEYS}
+
+    @classmethod
+    def shown(cls, member, stored):
+        row = stored.get(member.member_id, {})
+        return {key: value if row.get(key) is None else row[key] for key, value in cls.configured(member).items()}
+
+    @classmethod
+    def names(cls, member, stored):
+        """Every name that a reader can take for this member, now or after a null gave its configured name back."""
+        names = (member.handle, Roster.names(member)["label"], cls.configured(member)["name"],
+                 stored.get(member.member_id, {}).get("name"))
+        return {chat_name_key(name) for name in names if name is not None}
+
+    @classmethod
+    def set(cls, tx, member_id, name, look, face):
+        """Keep the three values, each checked by the caller, and return the profile as it is shown now. None gives
+        the value of the configuration back. A name that a reader can take for another member, also for a removed
+        one, is refused with `409 name_taken`."""
+        member = Roster.find(tx.room, member_id)
+        if member is None:
+            raise Refusal(404, "unknown_member")
+        stored = cls.stored(tx)
+        if name is not None and any(chat_name_key(name) in cls.names(other, stored)
+                                    for other in Roster.of(tx.room) if other is not member):
+            raise Refusal(409, "name_taken")
+        # A value equal to the configured one is not kept, so a later change of the configuration still shows.
+        configured = cls.configured(member)
+        row = {key: None if value == configured[key] else value
+               for key, value in zip(cls.KEYS, (name, look, face), strict=True)}
+        if any(value is not None for value in row.values()):
+            tx.execute("INSERT OR REPLACE INTO room_profile (member_id, name, look, face) VALUES (?, ?, ?, ?)",
+                       (member_id, *row.values()))
+        else:
+            tx.execute("DELETE FROM room_profile WHERE member_id = ?", (member_id,))
+        return cls.shown(member, {member_id: row})
+
+
+# `set_profile(tx, member_id, name, look, face)`, for the operator's route.
+set_profile = Profiles.set
 
 
 class Roster:
@@ -268,21 +337,22 @@ class Roster:
 
     @classmethod
     def describe(cls, tx):
-        """The key `members` of the stream snapshot. `muted` is false until `mutes.py` is built."""
+        """The key `members` of the stream snapshot. `muted` is false until `mutes.py` is built. `profile` always has
+        its three keys, and the page offers Rename for a member whose `profile` has the key `face`."""
         room = getattr(tx, "room", None)
         listed = roster(tx)
         owners = {member.member_id: cls.owner(member)[0] for member in listed}
         calls = cls.calls(tx) if any(member.kind == "runner" for member in listed) else set()
+        profiles = Profiles.stored(tx) if listed else {}
         described = []
         for member in listed:
             session = cls.listed_session(member)
             names = cls.names(member)
             uid = owners[member.member_id]
-            profile = member.profile
             described.append({
                 "id": member.member_id, "handle": member.handle, "label": names["label"],
                 "kind": member.kind, "site": member.site, "provider": names["provider"], "model": None,
-                "profile": None if profile is None else {"name": profile.name, "look": profile.look},
+                "profile": Profiles.shown(member, profiles),
                 "state": "active" if cls.is_active(room, member.member_id) else "offline",
                 "paused": cls.paused(tx, member.member_id), "muted": False,
                 # A live Codex member is woken through its session's own read socket.

@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -1036,7 +1037,10 @@ class RosterTests(unittest.TestCase):
 
     def test_the_summary_has_the_shape_of_the_members_key_of_the_fixture(self):
         # `muted` is a state of another module, and nobody works here: this module gives false for both.
-        expected = [{**row, "muted": False, "running": False} for row in SNAPSHOT["members"]]
+        # `profile` always has its three keys here.
+        expected = [{**row, "muted": False, "running": False,
+                     "profile": {"name": None, "look": None, "face": None, **(row["profile"] or {})}}
+                    for row in SNAPSHOT["members"]]
         self.assertEqual(members.summary(self.tx), expected)
         self.assertEqual(members.summary(SimpleNamespace(room=SimpleNamespace(id="desk"))), [])
 
@@ -1170,6 +1174,41 @@ class RunnerCallTests(unittest.TestCase):
                 with store.transaction("desk") as tx:
                     call(tx)
             self.assertEqual(caught.exception.error, "policy_unavailable")
+
+    def test_a_profile_lies_over_the_configuration_and_null_gives_that_back(self):
+        room = store.Database.configured["desk"].room
+
+        def configure(name):
+            store.configure((replace(room, members=(live(profile=Profile(name, "teal")), runner())),))
+
+        def give(member_id, *values):
+            with store.transaction("desk") as tx:
+                return tuple(members.set_profile(tx, member_id, *values).values())
+
+        def shown():
+            with store.transaction("desk") as tx:
+                return [tuple(row["profile"].values()) for row in members.summary(tx)]
+
+        configure("Reviewer")
+        nothing = (None, None, None)
+        for values, expected in (((None, None, "owl"), ("Reviewer", "teal", "owl")),
+                                 (("Critic", "rose", None), ("Critic", "rose", None)),
+                                 (nothing, ("Reviewer", "teal", None)),
+                                 # The configured values are not kept as a choice of their own.
+                                 (("Reviewer", "teal", None), ("Reviewer", "teal", None))):
+            with self.subTest(values=values):
+                self.assertEqual(give("claude-a", *values), expected)
+                self.assertEqual(shown(), [expected, nothing])
+        configure("Checker")
+        self.assertEqual(shown()[0], ("Checker", "teal", None))
+        # Nobody takes a name that a null would give back to its member.
+        give("claude-a", "Critic", None, None)
+        for member_id, name, error in (("planner-b", "checker", "name_taken"), ("planner-b", "CRITIC", "name_taken"),
+                                       ("nobody-z", "Editor", "unknown_member")):
+            with self.subTest(member_id=member_id, name=name), self.assertRaises(Refusal) as caught:
+                give(member_id, name, None, None)
+            self.assertEqual(caught.exception.error, error)
+        self.assertEqual(shown(), [("Critic", "teal", None), nothing])
 
     def test_a_wake_of_a_live_member_is_no_sign_that_it_works(self):
         self.wake("claude-a")
