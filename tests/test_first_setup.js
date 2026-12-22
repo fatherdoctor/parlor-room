@@ -2,6 +2,8 @@
 // The page of a site without an agent: "Add your first agent". The fake server is the one of tests/test_onboard_page.js.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
+// The checks look for this name in a test file to know that it needs a browser.
+require("playwright");
 const { agentOf, until, withPage } = require("./test_onboard_page.js");
 
 for (const width of [1280, 360]) {

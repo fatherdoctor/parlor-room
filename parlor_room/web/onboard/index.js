@@ -4,7 +4,7 @@
 import { composer, conversationHistory, element, lists, upcalls } from "../core/legacy-dom.js";
 import { createSlice, getState, subscribe, useStore } from "../core/store.js";
 import { followFirstLine } from "../rooms/first-line.js";
-import { RoomsDialog, refreshUntil } from "../rooms/new-room.js";
+import { RoomsDialog, connectPowers, refreshUntil } from "../rooms/new-room.js";
 import { html, render, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Command, FirstAgent, startCommand } from "./first-agent.js";
 import { JoinCards, PowerSwitch, agentsState, changeAgent, isAsking, loadAgents, openAgent } from "./join-card.js";
@@ -203,6 +203,7 @@ function start() {
 }
 
 export function init() {
+  connectPowers(PowerSwitch);
   // Before the first list nobody is signed in.
   const stop = subscribe(({ site }) => {
     if (!site) return;

@@ -3,7 +3,6 @@
 // in a test without a page; index.js connects it.
 import { can } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
-import { PowerSwitch, agentsState } from "../onboard/join-card.js";
 import { Face, memberName, text, useMembers } from "../room-feed/members.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { beginRoom } from "./first-line.js";
@@ -173,6 +172,15 @@ export function AgentList({ rows, ticked, locked, notes = {}, onTick, extra }) {
 }
 
 // --- The dialog ---
+
+// onboard/ imports this file, and imports run one way. So what the server says about the agents comes from the store, and
+// onboard/index.js brings the switch.
+const NO_AGENTS = { state: "loading", agents: [] };
+const agentsState = state => state["ui.agents"] ?? NO_AGENTS;
+let PowerSwitch = () => null;
+export function connectPowers(component) {
+  PowerSwitch = component;
+}
 
 function NewRoomDialog() {
   const { sessions, read, state, line } = useStore(roomsState);

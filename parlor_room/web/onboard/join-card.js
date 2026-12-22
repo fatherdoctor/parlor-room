@@ -1,6 +1,6 @@
 // The agents that ask to join (docs/designs/first-install.md, sections 4.1 to 4.3): what the server says about them, the four
-// changes, the card "… wants to join" and the two switches. This file knows no page element, so the dialog "New room" can
-// import it in a test without a page; index.js puts the parts in their places and says when to ask.
+// changes, the card "… wants to join" and the two switches. index.js puts the parts in their places, brings the switch to the
+// dialog "New room", and says when to ask.
 import { answered } from "../core/api.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { text } from "../room-feed/members.js";
