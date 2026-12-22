@@ -27,9 +27,17 @@ class Observer:
         self.bound = None
         self.tail = self.partial = b""
         self.count = 0
+        self.proven = False  # a row of this session was read
         self.invalid = False
 
     def sample(self, registrations, peer, safe_path, prompt, snapshot, audit, action="status"):
+        try:
+            return self._sample(registrations, peer, safe_path, prompt, snapshot, audit, action)
+        except (TypeError, AttributeError):  # a sample of a wrong type is a fault, as any other
+            self.invalid = True
+            return "unavailable"
+
+    def _sample(self, registrations, peer, safe_path, prompt, snapshot, audit, action):
         if peer != "verified":
             audit("peer_refused")
             return "unavailable"
@@ -61,6 +69,7 @@ class Observer:
                     row = json.loads(line.decode("utf8"))
                     if not isinstance(row, dict) or row.get("sessionId") != key.session:
                         raise ValueError
+                    self.proven = True
                     if claude_receipt_text(row):
                         self.count += 1
             self.tail = data[: len(data) - len(partial)]
@@ -68,4 +77,4 @@ class Observer:
         except (OSError, ValueError, RecursionError):
             self.invalid = True
             return "unavailable"
-        return "ready" if self.tail and not partial and prompt == "empty_idle" else "unavailable"
+        return "ready" if self.proven and not partial and prompt == "empty_idle" else "unavailable"

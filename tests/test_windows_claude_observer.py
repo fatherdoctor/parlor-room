@@ -40,6 +40,20 @@ class WindowsClaudeObserverTests(TestCase):
             self.check(safe_path=path)
         self.read.assert_not_called()
 
+    def test_blank_lines_prove_no_session(self):
+        self.read.return_value = b"\n\r\n\n"
+        self.check()
+        self.read.return_value = b"\n\r\n\n" + ROW
+        self.check("ready")
+
+    def test_a_sample_of_a_wrong_type_ends_the_observer(self):
+        for changes in (dict(registrations=None), dict(snapshot=None), dict(snapshot=lambda _limit: None),
+                        dict(snapshot=lambda _limit: "text")):
+            with self.subTest(changes=list(changes)):
+                self.o = Observer()
+                self.check(**changes)
+                self.check()  # the next good sample does not bring it back
+
     def test_change(self):
         for field in vars(KEY):
             self.o = Observer()
