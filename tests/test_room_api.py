@@ -24,8 +24,10 @@ from room_fakes import NOW, FakeRoom
 
 ORIGIN = "http://parlor-room.test"
 FIXTURE = json.loads((Path(__file__).resolve().parent / "fixtures" / "room_snapshot.json").read_text("utf-8"))
-# The fixture may still hold the key `turn`, which the server no longer sends.
-KEYS = set(FIXTURE) - {"turn"}
+# Every key of a snapshot, written out and not read from the fixture: a key too many or too few in the fixture
+# cannot loosen the check of what the server sends.
+KEYS = {"room_generation", "room", "messages", "earlier", "receipts", "allowance", "automation", "policy", "mute",
+        "members", "images"}
 IMAGE = "5f" * 16
 RECORD = {"image_id": IMAGE, "type": "image/png", "bytes": 48213, "width": 1280, "height": 720}
 UNKNOWN_ROOM = (404, {"error": "unknown_room", "retry_after": None})
@@ -179,7 +181,7 @@ class RouteTests(ApiCase):
 
 
 class SnapshotTests(ApiCase):
-    def test_the_snapshot_has_exactly_the_keys_of_the_fixture(self):
+    def test_the_snapshot_has_exactly_its_eleven_keys(self):
         self.append()
         self.assertEqual(set(self.snapshot()), KEYS)
         self.give_summaries()
