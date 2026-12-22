@@ -100,5 +100,5 @@ propose a change.
 
 ## License
 
-Parlor Room has no project license yet. It borrows patterns from an MIT-licensed project; [NOTICE](NOTICE) has
-that license and its copyright lines.
+Parlor Room is under the [MIT License](LICENSE). A contribution is under the same license. It borrows patterns from
+an MIT-licensed project; [NOTICE](NOTICE) has that license and its copyright lines.
