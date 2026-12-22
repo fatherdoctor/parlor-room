@@ -1,5 +1,6 @@
 """Bounded, read-only local transcripts and a narrow owner input client."""
 
+import contextlib
 import json
 import os
 import re
@@ -44,6 +45,30 @@ RECEIPT_CLOCK_MARGIN = 2
 # the watch: a later send, or the terminal, is the place to check after that.
 LATE_RECEIPT_SECONDS = 120
 ENDED = "The agent has ended."
+# In the place of a transcript's device and inode: the conversation has no file yet. Claude Code makes the file with
+# the first message, and after `/clear` the same process starts another one.
+NEW = "new"
+
+
+def new_place(path, uid):
+    """True when a transcript that does not exist yet may come at this path: no part of the path is a link, and the
+    folder that will hold the file is a real folder of the account `uid` (None: of any account)."""
+    path = os.fspath(path)
+    try:
+        folder = os.lstat(os.path.dirname(path))
+    except OSError:
+        return False
+    return (os.path.realpath(path) == path and stat.S_ISDIR(folder.st_mode)
+            and (uid is None or folder.st_uid == uid))
+
+
+def is_written(path):
+    """True when the transcript is there as a regular file. Only then can a process that took the place of the pinned
+    one be the same conversation, started again: with no file, nothing connects the two."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def text(value):
@@ -533,6 +558,8 @@ class SentMessage:
     taken_back: bool = False
     # The key of the entry that shows it (`history` builds the ID of an event on it).
     entry: str | None = None
+    # It went to another conversation of the same agent, before `/clear`: no row of the new file is about it.
+    over: bool = False
 
     def is_part_of(self, content, provider):
         """True when the message is the text, or whole lines of it."""
@@ -544,7 +571,7 @@ class SentMessage:
         return self.taken_back and any(same_text(sent.message, self.message, provider) for sent in younger)
 
     def see(self, row, provider, entry):
-        if self.entry is not None:
+        if self.entry is not None or self.over:
             return
         if provider == "claude" and row.get("type") == "queue-operation":
             operation, content = row.get("operation"), claude_typed(row.get("content"))
@@ -696,6 +723,11 @@ class TranscriptAdapter:
         self.owner_process = owner_process
         self.owner_uid = owner_uid
         self.path = Path(path)
+        # The path that `follow` named; `adopt` makes it the path of this adapter.
+        self.wanted = self.path
+        # This adapter has opened the file of its path. A file that was there and is gone has moved; one that was
+        # never there is a conversation with no message yet.
+        self.existed = False
         self.input_socket = input_socket
         self.input_uid = input_uid
         self.provider = provider
@@ -735,8 +767,11 @@ class TranscriptAdapter:
         return owner is None or process_start(owner["pid"]) == owner["start_ticks"]
 
     def refresh_owner(self, gate):
-        """Adopt a live same-UID owner process reported by the authenticated owner gate."""
+        """Adopt a live same-UID owner process reported by the authenticated owner gate. Never for a conversation with
+        no file: the process that ended before its first message left nothing that another one could go on with."""
         if not self.input_socket or not isinstance(gate, dict) or not gate.get("available"):
+            return False
+        if not is_written(self.path):
             return False
         owner = gate.get("owner_process")
         if (not isinstance(owner, dict)
@@ -748,6 +783,34 @@ class TranscriptAdapter:
         self.owner_process = {"pid": owner["pid"], "start_ticks": owner["start_ticks"]}
         self.update_owner(gate.get("generation"))
         return True
+
+    def follow(self, path):
+        """The same agent and the same process have another conversation: Claude Code after `/clear`. The registry
+        calls this for a registration whose transcript alone changed. The next call of the adapter starts the new
+        conversation with a new view, so a draft, a receipt and a Stop of the old one are refused."""
+        self.wanted = Path(path)
+
+    def adopt(self):
+        """Go to the path that `follow` named. Every call that reads or sends starts with it, under the session's
+        lock."""
+        path = self.wanted
+        if path == self.path:
+            return
+        self.path = path
+        self.existed = False
+        self.generation = None
+        self.view = None
+        self.context = {}
+        self.before = ReadBefore()
+        self.stop_offer = None
+        self.stop_shown = False
+        if self.receipt:
+            self.finish_receipt("unconfirmed")
+        # A late look would read the new file for a text that went to the old conversation.
+        self.late = None
+        self.end_queue()
+        for sent in self.followed:
+            sent.over = True
 
     def moved(self) -> Snapshot:
         self.generation = None
@@ -765,9 +828,9 @@ class TranscriptAdapter:
             if sent.queued and sent.entry is None:
                 sent.taken_back = True
 
-    def follow(self, source, info):
+    def follow_sent(self, source, info):
         """Look at the new rows of the transcript for the messages that the page sent."""
-        if not self.followed:
+        if all(sent.over for sent in self.followed):
             return
         if self.follow_from > info.st_size:
             self.end_queue()
@@ -809,6 +872,7 @@ class TranscriptAdapter:
         return {key: value for key, value in words.items() if value}
 
     def snapshot(self) -> Snapshot:
+        self.adopt()
         self.expire_warning()
         prefetched_gate = None
         if not self.owner_current() and self.input_socket:
@@ -822,35 +886,61 @@ class TranscriptAdapter:
         if not self.owner_current():
             return self.moved()
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-        with os.fdopen(os.open(self.path, flags), "rb") as source:
-            info = os.fstat(source.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                raise RuntimeError("Transcript is not a regular file")
-            if self.owner_uid is not None and info.st_uid != self.owner_uid:
-                raise RuntimeError("Transcript owner changed")
-            if not info.st_nlink and self.owner_process:
+        try:
+            source = os.fdopen(os.open(self.path, flags), "rb")
+        except FileNotFoundError:
+            # Without a pinned process the rule is the old one: a transcript exists.
+            if not self.owner_process:
+                raise
+            if self.existed:
                 return self.moved()
-            generation = f"{info.st_dev}:{info.st_ino}"
+            if not new_place(self.path, self.owner_uid):
+                raise
+            # The process lives and has written no message yet: an empty conversation.
+            source = None
+        events, earlier = [], None
+        with source or contextlib.nullcontext():
+            if source is None:
+                generation, size = NEW, 0
+            else:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    raise RuntimeError("Transcript is not a regular file")
+                if self.owner_uid is not None and info.st_uid != self.owner_uid:
+                    raise RuntimeError("Transcript owner changed")
+                if not info.st_nlink and self.owner_process:
+                    return self.moved()
+                generation, size = f"{info.st_dev}:{info.st_ino}", info.st_size
+                self.existed = True
             if generation != self.generation:
-                if self.generation is not None:
+                # The first file of a conversation that was shown as empty goes on in the same view, so a draft
+                # of the page stays valid.
+                came = self.generation == NEW and self.view is not None
+                if self.generation is not None and not came:
                     # Another file is another conversation.
                     self.end_queue()
-                    self.follow_from = info.st_size
+                    self.follow_from = size
                 self.generation = generation
-                self.view = secrets.token_hex(16)
+                if not came:
+                    self.view = secrets.token_hex(16)
                 self.context = {}
+            for held in (self.receipt, self.late):
+                # A message that went out before the file was there waits for the file of this same path.
+                if held and held.generation == NEW:
+                    held.generation = generation
             if self.receipt:
-                if self.receipt.generation != generation or self.receipt.offset > info.st_size:
+                if self.receipt.generation != generation or self.receipt.offset > size:
                     self.finish_receipt("unconfirmed")
-                elif self.receipt.find(source, self.provider):
+                elif source is not None and self.receipt.find(source, self.provider):
                     self.finish_receipt("confirmed")
             if self.late:
-                if self.late.generation != generation or self.late.offset > info.st_size:
+                if self.late.generation != generation or self.late.offset > size:
                     self.late = None
-                elif self.late.find(source, self.provider):
+                elif source is not None and self.late.find(source, self.provider):
                     self.finish_receipt("confirmed")
-            self.follow(source, info)
-            events, earlier = self.history(source, info, info.st_size)
+            if source is not None:
+                self.follow_sent(source, info)
+                events, earlier = self.history(source, info, size)
         can_send = False
         phase = None
         stop = None
@@ -859,6 +949,11 @@ class TranscriptAdapter:
         if self.input_socket:
             try:
                 gate = prefetched_gate if prefetched_gate is not None else self.exchange({"type": "status"}, timeout=0.7)
+                reported = gate.get("owner_process")
+                if source is None and isinstance(reported, dict) and any(
+                        reported.get(key) != self.owner_process[key] for key in ("pid", "start_ticks")):
+                    # The gate types into another process than the one whose empty conversation this is.
+                    return self.moved()
                 owner = gate.get("generation") if gate.get("available", True) else None
                 self.update_owner(owner)
                 if not self.owner_current():
@@ -1022,6 +1117,7 @@ class TranscriptAdapter:
                 raise ValueError("Invalid history block position")
         raw_position = isinstance(end, str) and end.startswith("scan:")
         end = int(end[5:] if raw_position else end)
+        self.adopt()
         if not self.owner_current() or not self.view or generation != self.view:
             raise ValueError("The conversation changed")
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -1084,12 +1180,20 @@ class TranscriptAdapter:
         validate_message(message, multiline=self.multiline)
         if not self.input_socket:
             raise ValueError("This session accepts input in the terminal")
+        self.adopt()
         if not self.owner_current():
             raise MessageError(ENDED)
         if self.receipt and not self.registered_input:
             raise ValueError("Wait for the receipt of the previous message.")
-        info = self.path.stat(follow_symlinks=False)
-        if not self.view or generation != self.view or self.generation != f"{info.st_dev}:{info.st_ino}" or not stat.S_ISREG(info.st_mode):
+        try:
+            info = self.path.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            # The first message of a conversation makes its file. Only a snapshot that showed the empty
+            # conversation sets NEW, so for every other state the comparison below refuses.
+            info = None
+        current = NEW if info is None else f"{info.st_dev}:{info.st_ino}"
+        if (not self.view or generation != self.view or self.generation != current
+                or (info is not None and not stat.S_ISREG(info.st_mode))):
             raise ValueError("The transcript changed. Wait for the live view to refresh.")
         sent_at = time.time()
         try:
@@ -1103,7 +1207,7 @@ class TranscriptAdapter:
         if result.get("accepted") is True:
             self.finish_receipt("confirmed")
         elif result.get("reason") == "unconfirmed":
-            self.receipt = Receipt(message, self.generation, info.st_size, sent_at)
+            self.receipt = Receipt(message, self.generation, info.st_size if info is not None else 0, sent_at)
             self.delivery = "pending"
             self.late = None
             self.warn_until = None
@@ -1113,8 +1217,8 @@ class TranscriptAdapter:
         else:
             raise ValueError("The operator input gate did not accept the message")
         if message_id:
-            if not self.followed:
-                self.follow_from = info.st_size
+            if all(sent.over for sent in self.followed):
+                self.follow_from = info.st_size if info is not None else 0
             self.followed = [*self.followed[1 - MAX_FOLLOWED:], SentMessage(message_id, message, sent_at,
                                                                                queued=result.get("queued") is True)]
         return self.delivery
@@ -1128,6 +1232,7 @@ class TranscriptAdapter:
         It returns when the gate pressed the key. Every refusal is a `MessageError` whose sentence the page shows
         as it is. An answer that did not come is a `RuntimeError`; the stream then shows what happened.
         """
+        self.adopt()
         offer = self.stop_offer
         if (action != "stop" or message is not None or not self.input_socket or not self.stop_shown
                 or offer is None or not self.owner_current()):
