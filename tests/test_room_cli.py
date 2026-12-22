@@ -20,9 +20,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from parlor_room.main import main
 from parlor_room.messages import MAX_MESSAGE
 from parlor_room.room import cli
-from parlor_room.server import main
 
 FIXTURE = json.loads((Path(__file__).resolve().parent / "fixtures" / "room_read.json").read_text(encoding="utf-8"))
 TRIGGER = FIXTURE["triggers"][0]["trigger"]

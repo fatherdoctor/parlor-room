@@ -24,9 +24,9 @@ from unittest.mock import patch
 from zlib import crc32
 
 from parlor_room import audit
+from parlor_room.main import main
 from parlor_room.room import cli, images, members, pipeline, store
 from parlor_room.room.pipeline import PostContext
-from parlor_room.server import main
 from parlor_room.site_config import RoomConfig, RoomMember
 
 from room_fakes import NOW, OPERATOR, FakeRoom

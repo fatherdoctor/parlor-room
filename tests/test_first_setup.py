@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from parlor_room import config_store
-from parlor_room.server import main
+from parlor_room.main import main
 from parlor_room.sessions import Settings
 
 

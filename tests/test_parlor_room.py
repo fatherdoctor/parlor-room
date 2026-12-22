@@ -23,8 +23,9 @@ from parlor_room.gemini_terminal import GeminiHandler
 from parlor_room.terminal_gate import Handler
 
 from parlor_room.access import Access
+from parlor_room.main import main
 from parlor_room.server import Handler as WebHandler
-from parlor_room.server import Server, main
+from parlor_room.server import Server
 from parlor_room.sessions import Session, Settings
 from parlor_room.transcript import MAX_HISTORY_SCAN, Receipt, TranscriptAdapter, matches_receipt
 
@@ -1070,7 +1071,7 @@ class WebTests(unittest.TestCase):
                                      "sessions": []}))
         stdout = io.StringIO()
         with (contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()),
-              patch("parlor_room.server.Access.issue") as issue):
+              patch("parlor_room.access.Access.issue") as issue):
             with self.assertRaises(SystemExit):
                 main(["key", str(config), "http://parlor-room.test"])
         issue.assert_not_called()
@@ -1085,11 +1086,11 @@ class WebTests(unittest.TestCase):
         origin = "http://parlor-room.test"
         stdout = io.StringIO()
         with (contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()),
-              patch("parlor_room.server.Access.issue", return_value="synthetic-link") as issue):
-            with patch("parlor_room.server.os.geteuid", return_value=1000):
+              patch("parlor_room.access.Access.issue", return_value="synthetic-link") as issue):
+            with patch("parlor_room.main.os.geteuid", return_value=1000):
                 with self.assertRaises(SystemExit):
                     main([*args, origin])
-            with patch("parlor_room.server.os.geteuid", return_value=999):
+            with patch("parlor_room.main.os.geteuid", return_value=999):
                 with self.assertRaises(SystemExit):
                     main([*args, "http://unrelated.test"])
                 main([*args, origin])
