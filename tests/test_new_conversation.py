@@ -102,6 +102,14 @@ class FirstMessageTests(NewConversationCase):
         self.assertEqual(self.adapter.send("And a second line, Rivet", empty["generation"]), "confirmed")
         self.assertEqual(self.texts(), ["Hello, Rivet", "And a second line, Rivet"])
 
+    def test_the_entry_of_the_first_message_is_known_as_the_message_of_the_page(self):
+        empty = self.adapter.snapshot()
+        self.assertEqual(self.adapter.send("Hello, Rivet", empty["generation"], message_id="first"), "confirmed")
+        shown = self.adapter.snapshot()
+        self.assertEqual(list(shown["sent_as"].values()), ["first"])
+        self.assertTrue(shown["events"][0]["id"].startswith(next(iter(shown["sent_as"]))))
+        self.assertNotIn("taken_back", shown)
+
     def test_the_file_that_the_first_message_makes(self):
         text = "Hello, Moss"
 
@@ -307,6 +315,28 @@ class AfterClearTests(NewConversationCase):
         self.assertEqual(self.adapter.send("Hello again, Pebble", cleared["generation"]), "confirmed")
         self.assertEqual(self.texts(after), ["Are you there, Juniper?", "Hello again, Pebble"])
         self.assertEqual(self.transcript.read_text(), before)
+
+    def test_a_message_of_before_gets_no_row_of_the_new_conversation(self):
+        self.transcript.write_text("")
+        self.silent()
+        self.gate.send_seconds = 0.3
+        shown = self.adapter.snapshot()
+        self.assertEqual(self.adapter.send("Are you there, Juniper?", shown["generation"], message_id="old"), "pending")
+        self.adapter.followed[0].queued = True
+        after = self.root / "after-clear.jsonl"
+        self.assertTrue(self.gate.follow(after, owner_process=self.process))
+        self.adapter.follow(after)
+        self.terminal.transcript = after
+        del self.terminal.record
+        cleared = self.adapter.snapshot()
+        self.assertEqual(cleared["taken_back"], ["old"])
+        # The person types the same text again, in the new conversation.
+        self.terminal.record("Are you there, Juniper?")
+        shown = self.adapter.snapshot()
+        self.assertEqual((shown["taken_back"], "sent_as" in shown), (["old"], False))
+        self.assertEqual(self.adapter.send("Hello again, Pebble", shown["generation"], message_id="new"), "confirmed")
+        shown = self.adapter.snapshot()
+        self.assertEqual((shown["taken_back"], list(shown["sent_as"].values())), (["old"], ["new"]))
 
     def test_where_the_gate_follows(self):
         outside = Path(self.enterContext(tempfile.TemporaryDirectory()))

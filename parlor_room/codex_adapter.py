@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import client_version
 from .local_socket import peer_uid
-from .snapshot import QueuedEntry, Snapshot, TurnControls, transcript_detail
+from .snapshot import QueuedEntry, Snapshot, TurnControls, shown_answer, transcript_detail
 from .messages import MAX_MESSAGE, MAX_TEXT, approval_field, display_text, validate_message
 
 
@@ -342,7 +342,7 @@ class CodexAdapter:
             return
         if isinstance(text, str) and text:
             event = {"id": item_id, "kind": kind, "role": role,
-                     "text": display_text(text) if kind == "message" else text}
+                     "text": text if kind != "message" else shown_answer(text, MAX_TEXT) if role == "assistant" else display_text(text)}
             if summary:
                 event["summary"] = summary
             if direction:
@@ -810,7 +810,7 @@ class CodexAdapter:
                     self._queue_targets.clear()
             return result
 
-    def send(self, text, generation):
+    def send(self, text, generation, message_id=None):
         """Send one message: "turn" when a turn reads it now, "queue" when it waits for the next turn.
 
         The queue gets the text only when Codex certainly did not take it for the running turn. A RuntimeError that is

@@ -26,7 +26,7 @@ from .site_config import MAX_SESSION_ID
 
 
 # The names of web/lib/colors.js without the standard one, which is stored as no choice.
-COLOR_SETS = ("warm", "green", "violet", "gray", "lime")
+COLOR_SETS = ("warm", "green", "violet", "gray", "lime", "charcoal")
 OWN_COLOR = re.compile(r"#[0-9a-f]{6}")
 # An agent that is not linked now can come back, so its choice stays. The oldest ones go.
 MAX_CHATS = 200

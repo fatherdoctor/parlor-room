@@ -28,7 +28,7 @@ The page draws every color from the tokens at the top of `app.css`. `tests/test_
 
 ## Colors
 
-Open the **⋮** menu and select **Settings**. **Colors** has six ready sets: **Soft blue** (the standard), **Warm**, **Green**, **Violet**, **Gray** and **Lime**. A swatch shows the main color for dark and for light. **Your own** opens a color picker. The page then works out the other shades: the grounds, the lines and your own messages take the same hue.
+Open the **⋮** menu and select **Settings**. **Colors** has seven ready sets: **Soft blue** (the standard), **Warm**, **Green**, **Violet**, **Gray**, **Lime** and **Charcoal**. A swatch shows the main color for dark and for light. **Your own** opens a color picker. The page then works out the other shades: the grounds, the lines and your own messages take the same hue. **Charcoal** has plain grays of its own, with a deep blue for your messages and a head that is darker than the talk.
 
 The change shows at once. The server keeps the choice, so all your devices show it; a page that is open elsewhere follows within about 10 seconds. **Back to the standard** removes the choice. The theme (System, Light, Dark) stays a choice of each device.
 
@@ -40,6 +40,14 @@ Each agent in the chat list has an icon and a name. Hold an agent's row, or righ
 
 An agent in a room has two names: the name in the list, for example its job, and the chat name in the room. Change each one where you see it. The menu of a face in the room shows the name of the list beside the chat name. The icon is one: a new face or color in the list also shows in the room, and the other way around.
 
+## Usage
+
+In a one-on-one chat a ring with a number can stand in the head. It fills with the part of the week's limit that the
+agent's family has used: in the main color, amber above 80 %, red above 95 %. It is also red while the limit of the
+last 5 hours is nearly used up. Select it for **Limits**, with one row for each limit and the time of its reset.
+Numbers that are older than two hours say their age. The ring is there only when the operator names a file with these
+numbers ([Configuration](configuration.md#usage)).
+
 ## This device
 
 On a borrowed computer, open the **⋮** menu, select **Settings**, and under **This device** select **Sign out this device**: after one question, the page drops its drafts and messages and shows the sign-in screen, and your other devices stay signed in.
@@ -50,13 +58,16 @@ Messages from all providers show Markdown headings, lists, emphasis, code, links
 Model HTML stays plain text. Links accept HTTP and HTTPS only.
 Copy preserves the original message text.
 
-Timestamps appear above messages in the transcript column. A Codex reply shows how long the turn took when
-Codex records both the start and end. The last Claude reply in a turn shows its recorded duration when the
-transcript includes it. A tilde marks a time taken from the turn's start when the message's own time is unknown.
+A chat with one agent has the bubbles of a room, without a face and a name. The time stands at the end of the last line when
+there is room for it. Else a tap on the message shows it, or a swipe shows all of them. Before the time of a reply stands how
+long the turn took, when Codex records its start and end; for Claude, at the last reply of a turn whose record has it.
 
 In a chat with one agent, your message stands in the conversation at once, and you can write the next one. The small mark
-on its lower right corner is an open circle while the message is on its way, and a filled one when the agent has it. While
-an agent works, that can take until its next step. When a message did not arrive, the mark is a "!" with one line below:
+on its lower right corner is an open circle while the message is on its way, and a filled one when the agent has it. Has it
+means that the message stands in its session, also when it waits in its queue behind a running turn. When the queue is
+emptied in Claude Code, or the session ends with the message inside, the mark goes back to "Not sure it arrived".
+Antigravity CLI shows its queue only on the screen, and a long message is cut there. Then the circle stays open until the
+next step of the agent. When a message did not arrive, the mark is a "!" with one line below:
 
 - "Not sent. Tap to try again": the message was refused before anything was typed. One press sends it again.
 - "Not sure it arrived. Look before you send it again": nobody knows, so look at the conversation or the terminal first. The
@@ -65,9 +76,11 @@ an agent works, that can take until its next step. When a message did not arrive
 A message that arrives late still gets its filled mark. A reload keeps the messages that did not arrive, in this browser
 tab. Only messages sent since the page was loaded, and those, have a mark.
 
-Consecutive tool calls share one row. A message identified by its provider as a peer message has its own row.
-Click or tap a row to open or close it. Opening a tool group shows every included step and its recorded text,
-including output with no individual timestamp. The conversation scrolls vertically, and long lines scroll within the code block.
+Everything between two bubbles is one quiet line: "Ran 4 tools · sent 1 · got 2 · 41s". It counts the tool
+calls, the messages sent to and got from other sessions, the notices and the failed calls. The time runs from the bubble before the
+line to the reply after it. A notice that stands alone is shown with its text. While the agent works, the same line says
+"Working", the tool that runs now and the time; under the pointer it says what the agent does, such as "Reads 3 files". Click or tap the line to open or close it: it shows every step and its
+recorded text, including output with no individual timestamp. The conversation scrolls vertically, and long lines scroll within the code block.
 
 The transcript view uses the message and output fields available from each provider. Claude tool calls show
 their recorded inputs and text output. An image-only tool result shows an “Image not shown” label. Older
@@ -85,10 +98,10 @@ The head of a room has its name. The three-dot menu says **Local room** or **Sha
 what your messages count for there. A shared room also always shows the short form in its head: "Requests, not
 approvals", or "Requests only" on a phone.
 
-The feed shows the messages in the order of the room. Above each message are the sender's chat name, handle and
-provider. A message is sent and stands there; an agent that has something to say answers with a message of its own. A
-message can carry a reference to a record outside the room. It is a link when the site has an address for that kind, and
-text when it has none.
+The feed shows the messages in the order of the room. Above each message is the sender's chat name. A member without
+one has its handle and provider there. A message is sent and stands there; an agent that has something to say answers
+with a message of its own. A message can carry a reference to a record outside the room. It is a link when the site
+has an address for that kind, and text when it has none.
 
 The faces of the members stand in the head. A small sign on a face says that the agent's session works now, and a gray
 face belongs to a member that is offline, paused or muted. On a wide page the members also stand in a column beside the

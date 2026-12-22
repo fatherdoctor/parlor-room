@@ -126,6 +126,30 @@ class FirstSetupTests(unittest.TestCase):
         self.assertIn("Session helper-one (claude):", out)
         self.assertIn("Session helper-two (gemini):", out)
 
+    @unittest.skipIf(os.name == "nt", "a Windows host runs no room")
+    def test_check_says_what_the_rooms_of_a_site_need(self):
+        site = {**self.existing(), "sessions": []}
+        example = str(Path(site["access_file"]).parent / "agents.sock")
+        grant = {"registrations": [{"uid": 4243, "dir": str(self.root / "links"), "providers": ["claude"],
+                                    "roots": [str(self.root)]}]}
+        room = {"rooms": [{"id": "desk", "label": "Desk", "database": str(self.root / "desk.sqlite3"),
+                           "member_socket": str(self.root / "desk.sock"), "members": []}]}
+        self.path.write_text(json.dumps(site))
+        before = run("check", self.path)[1].splitlines()
+        # What is added to the site, and the words of the one line more; None is no line.
+        for name, added, words in (("nothing", {}, None),
+                                   ("registrations only", grant, ('"agent_socket"', example)),
+                                   ("the key as the line shows it", {**grant, "agent_socket": example}, None),
+                                   ("a group room", {**grant, **room}, ('"Desk"', "page"))):
+            with self.subTest(name):
+                self.path.write_text(json.dumps({**site, **added}))
+                code, out, err = run("check", self.path)
+                self.assertEqual(code, 0, err)
+                more = [line for line in out.splitlines() if line not in before]
+                self.assertEqual(len(more), 0 if words is None else 1, out)
+                for word in words or ():
+                    self.assertIn(word, more[0])
+
     def test_check_names_an_unready_access_folder(self):
         config = self.existing()
         os.chmod(Path(config["access_file"]).parent, 0o755)

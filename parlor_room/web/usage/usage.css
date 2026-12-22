@@ -1,0 +1,58 @@
+/* The ring in the header of a one-on-one chat, with its number in the middle, and the sheet "Limits". */
+#usage { flex: none; }
+#usage:empty { display: none; }
+:is(.usage-ring, .usage-meter) { --level: var(--accent); }
+:is(.usage-ring, .usage-meter)[data-level="high"] { --level: var(--amber); }
+:is(.usage-ring, .usage-meter)[data-level="full"] { --level: var(--error); }
+
+/* The target is a finger wide and gives the space around the ring back to the title. */
+.usage-ring {
+  display: grid;
+  place-items: center;
+  inline-size: 44px;
+  block-size: 44px;
+  min-block-size: 0;
+  margin-inline: -4px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.usage-ring > *, .usage-ring::before { grid-area: 1 / 1; }
+/* The number fits the ring at every text size: the words of the button and the sheet have it larger. */
+.usage-number { color: var(--text); font-size: 11px; font-variant-numeric: tabular-nums; font-weight: 700; line-height: 1; }
+.usage-ring::before {
+  content: "";
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: 50%;
+  background: conic-gradient(var(--level) calc(var(--used) * 1%), var(--line) 0);
+  mask: radial-gradient(circle closest-side, transparent calc(100% - 3.5px), var(--text) calc(100% - 3px));
+}
+/* An old number is paler; the words of the button say its age. */
+.usage-ring[data-old]::before { opacity: .55; }
+.usage-ring[data-old] > .usage-number { color: var(--muted); }
+
+.usage-sheet {
+  inline-size: min(26rem, calc(100% - 2rem));
+  max-inline-size: none;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: var(--panel);
+  color: var(--text);
+}
+.usage-sheet::backdrop { background: var(--backdrop); }
+.usage-body { display: grid; gap: .75rem; padding: 1rem; }
+.usage-body h2 { font-size: 1.05rem; }
+.usage-body ul { display: grid; gap: 2px; margin: 0; padding: 0; overflow: hidden; border-radius: .75rem; list-style: none; }
+.usage-meter { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: .5rem; padding: .85rem 1rem; background: var(--raised); }
+.usage-label { font-weight: 600; overflow-wrap: anywhere; }
+.usage-used, .usage-reset, .usage-age { color: var(--muted); font-size: .875rem; }
+.usage-bar { grid-column: 1 / -1; block-size: .5rem; overflow: hidden; border: 1px solid var(--line); border-radius: .25rem; background: var(--page); }
+.usage-bar::before { content: ""; display: block; inline-size: calc(var(--used) * 1%); block-size: 100%; background: var(--level); }
+.usage-reset { grid-column: 1 / -1; }
+.usage-body > button { justify-self: end; }
+@media (max-width: 44rem) {
+  .usage-sheet { inset: auto 0 calc(100% - var(--visible-top, 0px) - var(--visible-height, 100%)); inline-size: 100%; margin: 0; border-width: 1px 0 0; border-radius: 1.1rem 1.1rem 0 0; }
+  .usage-body { padding: 1rem max(1rem, var(--corner-side)) max(1rem, var(--corner-bottom)); }
+}

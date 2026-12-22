@@ -597,9 +597,18 @@ class Gate:
             raise TimeoutError("Probe timed out")
         return min(remaining, 0.6)
 
+    def waits_in_queue(self, message):
+        """True when the screen of the provider shows the message in its queue. Only Gemini needs it: Claude records it."""
+        return False
+
     def received(self, source, message, sent_at, deadline):
         total = 0
+        look_at = 0
         while time.monotonic() < deadline and total < MAX_TRANSCRIPT_DELTA:
+            if time.monotonic() >= look_at:
+                look_at = time.monotonic() + 0.25
+                if self.waits_in_queue(message):
+                    return True
             offset = source.tell()
             line = source.readline(MAX_TRANSCRIPT_DELTA - total)
             if not line.endswith(b"\n"):

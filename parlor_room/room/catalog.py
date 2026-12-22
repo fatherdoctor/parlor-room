@@ -294,7 +294,7 @@ class Catalog:
         for agent_id, handle in row.agents:
             member = self.record(agent_id, block, linked) or RoomMember(agent_id, handle, "")
             members.append(member if member.handle == handle else replace(member, handle=handle))
-        kept = {"waker": block.waker, "links": block.links} if block else {}
+        kept = {"waker": block.waker, "links": block.links, "notes": block.notes} if block else {}
         return RoomConfig(row.id, row.label, str(self.path(row)), block.member_socket if block else "", tuple(members), **kept)
 
     # The handles that the links and the configuration bring.

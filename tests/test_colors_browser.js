@@ -61,7 +61,7 @@ async function main() {
     const phone = await device("dark");
     await becomes(phone, "#93c5fd", "the standard");
     await openSettings(phone);
-    assert.equal(await phone.locator(".color-set").count(), 6);
+    assert.equal(await phone.locator(".color-set").count(), 7);
     for (const box of await phone.locator(".color-set, .own-color").evaluateAll(list => list.map(item => item.getBoundingClientRect().height))) {
       assert(box >= 44, `a target of ${box} pixels`);
     }
@@ -139,6 +139,28 @@ async function main() {
     color = "url(x)";
     await phone.reload();
     await becomes(phone, "#93c5fd", "a bad value");
+
+    // A set with shades of its own has more than the others: its own head, its own drawing. Nothing of it stays behind.
+    const extra = () => phone.evaluate(() => {
+      const { dataset, style } = document.documentElement;
+      return [style.getPropertyValue("--header"), dataset.colors, document.querySelector('meta[name="theme-color"]').content];
+    });
+    await openSettings(phone);
+    await phone.locator(".color-set", { hasText: "Charcoal" }).click();
+    await becomes(phone, "#6ea8ec", "charcoal");
+    assert.deepEqual(await extra(), ["#0b0b0b", "charcoal", "#0b0b0b"]);
+    await saved(4);
+    // The copy comes with the answer of the save, a moment after the server got it.
+    await phone.waitForFunction(() => JSON.parse(localStorage.getItem("parlor-room-colors"))?.choice === "charcoal");
+    answers = false;
+    await phone.reload();
+    assert.deepEqual((await extra()).slice(0, 2), ["#0b0b0b", "charcoal"], "the copy of this browser");
+    answers = true;
+    await phone.reload();
+    await openSettings(phone);
+    await phone.getByRole("button", { name: "Back to the standard" }).click();
+    await becomes(phone, "#93c5fd", "the standard after charcoal");
+    assert.deepEqual(await extra(), ["", "blue", "#211b34"]);
     assert.deepEqual([...phone.errors, ...desktop.errors], []);
   } finally {
     await browser.close();

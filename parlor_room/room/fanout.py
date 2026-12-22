@@ -18,6 +18,8 @@ BUILT = True
 # One `read` answer: at most this many `items`, and this many bytes of JSON for `triggers` and `items` together.
 MAX_ITEMS = 50
 MAX_BYTES = 256 * 1024
+# The notes under them: the newest ones, each cut at so many characters.
+MAX_NOTES, MAX_NOTE = 10, 200
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS deliveries (
@@ -133,6 +135,25 @@ class Audience:
         return tx.room.form == "direct" or len(members.roster(tx)) == 1
 
 
+class Notes:
+    """The notes of a `read` answer. They have no delivery row, so they are never unread and never hold an `ack` back."""
+
+    @staticmethod
+    def of(tx, member_id):
+        """The newest notes of the others since the member last acknowledged, oldest first. A muted member gets none,
+        as it gets no message."""
+        handles = {member.member_id: member.handle for member in members.roster(tx)}
+        notes = []
+        for note in store.Notes.after(tx, Cursor.acked_through(tx, member_id), MAX_NOTES, but=member_id):
+            if mutes.hides(tx, member_id, note) is not False:
+                continue
+            text, to = note["body"], next(iter(note["mentions"]), None)
+            notes.append({"seq": note["seq"], "from": handles.get(note["sender_id"], note["sender_id"]),
+                          "to": handles.get(to, to), "time": note["created_at"],
+                          "body": text if len(text) <= MAX_NOTE else text[:MAX_NOTE - 1] + "…"})
+        return notes
+
+
 def ensure_schema(tx):
     """Create this module's tables."""
     for statement in SCHEMA:
@@ -169,10 +190,11 @@ def stage(tx, stored, sender):
 
 def feed(tx, member_id, after_seq, limit):
     """The part of a `read` answer that this module knows: a dict with `acked_through`, `unread`, `items`,
-    `triggers` and `more`.
+    `triggers`, `more` and `notes`.
 
     `after_seq` None means after the member's acknowledgement, so an item comes again until it is acknowledged.
     `triggers` holds the messages with an open trigger, wherever they lie; such a message is not in `items` too.
+    `notes` comes with the first page only, so that a member that reads on does not get them twice.
     """
     limit = max(1, min(limit, MAX_ITEMS))
     after = Cursor.acked_through(tx, member_id) if after_seq is None else after_seq
@@ -195,7 +217,8 @@ def feed(tx, member_id, after_seq, limit):
                    (member_id, seq))
     # The member reads, so none of its messages waits for its return any more.
     tx.execute("UPDATE deliveries SET offline = 0 WHERE member_id = ? AND offline = 1", (member_id,))
-    return {**Cursor.state(tx, member_id), "items": items, "triggers": asked, "more": follows or page.full}
+    return {**Cursor.state(tx, member_id), "items": items, "triggers": asked, "more": follows or page.full,
+            "notes": Notes.of(tx, member_id) if after_seq is None else []}
 
 
 def ack(tx, member_id, through_seq):

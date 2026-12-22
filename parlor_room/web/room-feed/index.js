@@ -7,6 +7,7 @@ import { getState, subscribe, useStore } from "../core/store.js";
 import { NoAgents, RoomActs, RoomName } from "../rooms/room-menu.js";
 import { savePerson, usePerson } from "../settings/person.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { Asks, askWords } from "./asks.js";
 import { isDirect, roomLabel } from "./direct.js";
 import { Feed, followSnapshots, isShown, roomUi, setRoomUi } from "./feed.js";
 import { DraftImage, openPicker } from "./image.js";
@@ -31,7 +32,7 @@ function blockedReason(snapshot, draft, posts) {
   if (snapshot.connection !== "connected") return CONNECTIONS[snapshot.connection] ?? CONNECTIONS.connecting;
   if (snapshot.policy?.may_send === false) {
     const { send_reason: reason } = snapshot.policy;
-    return `Sending is off in this room${typeof reason === "string" ? `: ${reason.replaceAll("_", " ")}` : ""}.`;
+    return `This room takes no messages now${typeof reason === "string" ? `: ${reason.replaceAll("_", " ")}` : ""}.`;
   }
   // The limit is the device's own, so another text does not lift it.
   if (posts.some(post => post.until > Date.now())) return "Too many messages. Wait a moment.";
@@ -50,7 +51,7 @@ function typeMention(field) {
 }
 
 // The message bar. It alone reads the draft, so a key in the text draws no message again.
-function MessageBar({ roomId, snapshot, mention, field }) {
+function MessageBar({ roomId, snapshot, members, mention, field }) {
   const draft = useStore(state => state.drafts[roomId] ?? "");
   const posts = useStore(state => postsOf(roomId, state));
   const [, redraw] = useState(0);
@@ -70,6 +71,11 @@ function MessageBar({ roomId, snapshot, mention, field }) {
     if (!reason && cleanText(text).trim()) sendPost(roomId, text);
   }
   const speaks = snapshot.connection !== "connected" || draft.trim();
+  // Before the first snapshot the place is there already, so that the text keeps its width when the members come.
+  const hasAsks = mention && (!Array.isArray(snapshot.members) || members.length > 1);
+  // A paused room asks nobody, and a reason of the send goes first.
+  const asked = snapshot.policy?.paused === true ? members.map(member => ({ ...member, paused: true })) : members;
+  const words = hasAsks && members.length && !reason ? askWords(cleanText(draft), asked) : "";
   // The press is stopped so that the field keeps its focus and the phone keyboard stays open.
   // With one agent every message is for it, so there is nobody to pick.
   const actions = html`
@@ -77,6 +83,7 @@ function MessageBar({ roomId, snapshot, mention, field }) {
       onMouseDown=${event => event.preventDefault()} onClick=${() => typeMention(field())}>@</button>`}
     <button type="button" class="icon-button add-button" title="Add an image" aria-label="Add an image"
       onClick=${() => openPicker(context)}>+</button>
+    ${hasAsks && html`<${Asks} words=${words} draft=${draft} field=${field} onPress=${() => typeMention(field())} />`}
     <p class="send-line" role="status">${speaks ? reason : ""}</p>
   `;
   // The place of the image is always there. A part that comes and goes beside the box would take the focus out of it.
@@ -326,7 +333,7 @@ function Room({ entry }) {
       ${nobody && silent ? html`<section class="feed" aria-label="Messages"><${NoAgents} setAct=${setAct} /></section>`
         : html`<${Feed} roomId=${roomId} snapshot=${snapshot} members=${members} about=${roomKind(room.kind)?.line}
         direct=${mention ? null : members[0]} onMember=${openMenu} onPerson=${openPerson} onChoose=${member => {
-          if (mention) writeDraft(roomId, text => `@${member.handle} ${text}`);
+          if (mention) writeDraft(roomId, text => text.startsWith(`@${member.handle} `) ? text : `@${member.handle} ${text}`);
           field()?.focus();
         }} onAsk=${() => {
           writeDraft(roomId, withRequest);
@@ -336,7 +343,7 @@ function Room({ entry }) {
           setRenaming(member.id);
         }} />`}
       ${nobody && !silent && html`<${NoAgents} setAct=${setAct} />`}
-      <${MessageBar} roomId=${roomId} snapshot=${snapshot} mention=${mention} field=${field} />
+      <${MessageBar} roomId=${roomId} snapshot=${snapshot} members=${members} mention=${mention} field=${field} />
       ${details && html`<${RoomDialog} key="details" title=${label} onClose=${() => setRoomUi("details", roomId, undefined)}>
         <${RoomDetails} room=${room} members=${members} direct=${direct} /></${RoomDialog}>`}
       ${listing && html`<${RoomDialog} key="members" title="Members" onClose=${() => setRoomUi("listing", roomId, undefined)}>

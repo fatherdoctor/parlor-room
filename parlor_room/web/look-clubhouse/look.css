@@ -113,6 +113,25 @@
 [data-look="clubhouse"] #session-drawer { border-width: 0; border-inline-end-width: 1px; border-radius: 0; }
 [data-look="clubhouse"] .conversation-footer:has(> .approvals:not([hidden])) { gap: 8px; }
 
+/* The set "Charcoal": the talk is a sheet with round corners below a darker head, and the round buttons have a ground. */
+[data-look="clubhouse"][data-colors="charcoal"] :is(.topbar, .room-head) { position: relative; border-block-end: 0; }
+[data-look="clubhouse"][data-colors="charcoal"] .topbar { z-index: 3; }
+[data-look="clubhouse"][data-colors="charcoal"] :is(.topbar:not(:has(~ .active-view > .active-view-body > .room)), .room-head)::after {
+  --round: 24px;
+  content: "";
+  position: absolute;
+  z-index: 2;
+  inset: 100% 0 auto;
+  block-size: var(--round);
+  background:
+    radial-gradient(circle at 100% 100%, transparent calc(var(--round) - 1.5px), var(--line) calc(var(--round) - 1px) var(--round), var(--header) calc(var(--round) + .5px)) 0 0 / var(--round) 100% no-repeat,
+    radial-gradient(circle at 0 100%, transparent calc(var(--round) - 1.5px), var(--line) calc(var(--round) - 1px) var(--round), var(--header) calc(var(--round) + .5px)) 100% 0 / var(--round) 100% no-repeat,
+    linear-gradient(var(--line) 0 0) 50% 0 / calc(100% - 2 * var(--round)) 1px no-repeat;
+  pointer-events: none;
+}
+[data-look="clubhouse"][data-colors="charcoal"] .composer { border-color: var(--line); border-radius: 24px; }
+[data-look="clubhouse"][data-colors="charcoal"] :is(.topbar, .composer) .icon-button:not(.send-button) { background-color: var(--raised); color: var(--text); }
+
 /* A face is a pixel image on the member's color. The ground stays bright in both schemes: the images need it. */
 [data-look="clubhouse"] .face {
   display: block;
@@ -204,7 +223,7 @@
 [data-look="clubhouse"] :is(.room, .room-side, .room-dialog) :where(button:not(.name, .session-button)) {
   font-weight: 600;
 }
-[data-look="clubhouse"] .room-head { border-block-end: 1px solid var(--line); background: var(--panel); }
+[data-look="clubhouse"] .room-head { border-block-end: 1px solid var(--line); background: var(--header, var(--panel)); }
 [data-look="clubhouse"] .room-title h1 {
   /* At a very large text size the name still has to fit between two buttons. */
   font-size: min(1.25rem, 8.5vw);
@@ -221,17 +240,17 @@
 }
 [data-look="clubhouse"] .room-side h2 { font-size: 1rem; font-weight: 800; }
 
-/* A message starts at its face: the small corner of the bubble points there. */
-[data-look="clubhouse"] .message[data-kind] {
+/* The bubble, the same in a room and in a one-on-one chat. In a room it starts at a face, and its small corner points
+   there. */
+[data-look="clubhouse"] .room .message[data-kind] {
   grid-template-columns: var(--face) minmax(0, 1fr);
   column-gap: 8px;
-  padding: 0;
 }
 [data-look="clubhouse"] .message[data-kind] .body {
   padding: 8px 10px 9px;
   border: 1px solid var(--line);
   border-radius: 4px 14px 14px;
-  background: var(--raised);
+  background: var(--theirs, var(--raised));
 }
 [data-look="clubhouse"] .message[data-kind] .by { color: var(--muted); font-size: .75rem; line-height: 1.35; }
 [data-look="clubhouse"] .message[data-kind] .by time { font-variant-numeric: tabular-nums; }
@@ -243,9 +262,6 @@
   font-weight: 800;
 }
 [data-look="clubhouse"] .message[data-kind] .copy {
-  padding: 0;
-  border: 0;
-  background: none;
   font-size: .875rem;
   line-height: 1.4;
 }
@@ -259,26 +275,29 @@
 [data-look="clubhouse"] .message[data-kind="notice"] .copy {
   color: var(--muted);
 }
-/* The person's own messages stand out: filled, with the face at the right. In a one-on-one chat the bubble is the text. */
+/* A message to the person: the name is filled, and a thin line runs down the edge. The bubble stays the same. */
+[data-look="clubhouse"] .mention.at-person { background: var(--accent); color: var(--on-accent); }
+[data-look="clubhouse"] .message[data-to-person] .body { box-shadow: inset 3px 0 var(--accent); }
+/* The person's own messages stand out: filled, with the face at the right. In a one-on-one chat there is no face. */
 @media (min-width: 44.0625rem) {
-  [data-look="clubhouse"] .message[data-kind="message"][data-role="operator"] { grid-template-columns: minmax(0, 1fr) var(--face); }
-  [data-look="clubhouse"] .message[data-kind="message"][data-role="operator"] > .face { grid-column: 2; grid-row: 1; }
-  [data-look="clubhouse"] .message[data-kind="message"][data-role="operator"] > .body { grid-column: 1; grid-row: 1; }
+  [data-look="clubhouse"] .room .message[data-kind="message"][data-role="operator"] { grid-template-columns: minmax(0, 1fr) var(--face); }
+  [data-look="clubhouse"] .room .message[data-kind="message"][data-role="operator"] > .face { grid-column: 2; grid-row: 1; }
+  [data-look="clubhouse"] .room .message[data-kind="message"][data-role="operator"] > .body { grid-column: 1; grid-row: 1; }
 }
-[data-look="clubhouse"] :is(.message[data-role="operator"] .body, .message.user .copy) {
+[data-look="clubhouse"] .message[data-role="operator"] .body {
   border-color: var(--mine);
   border-radius: 14px 4px 14px 14px;
   background: var(--mine);
   color: var(--on-mine);
 }
-[data-look="clubhouse"] .message[data-role="operator"] .body :is(.by, .by time, .name, .fold, .reference a, figcaption, .image p) { color: inherit; }
-[data-look="clubhouse"] :is(.message[data-role="operator"] .body, .message.user .copy) :is(a, th, blockquote) { color: inherit; }
-[data-look="clubhouse"] :is(.message[data-role="operator"] .body, .message.user .copy) :is(.mention, code) {
-  background: rgb(255 255 255 / 18%);
+[data-look="clubhouse"] .message[data-role="operator"] .body :is(.by, .by time, .stamp[data-place="line"], .name, .fold, .reference a, figcaption, .image p) { color: inherit; }
+[data-look="clubhouse"] .message[data-role="operator"] .body :is(a, th, blockquote) { color: inherit; }
+[data-look="clubhouse"] .message[data-role="operator"] .body :is(.mention, code) {
+  background: color-mix(in srgb, var(--on-mine) 18%, transparent);
   color: inherit;
 }
-[data-look="clubhouse"] :is(.message[data-role="operator"] .body, .message.user .copy) pre { color: var(--text); }
-[data-look="clubhouse"] :is(.message[data-role="operator"] .body, .message.user .copy) pre code { background: none; }
+[data-look="clubhouse"] .message[data-role="operator"] .body pre { color: var(--text); }
+[data-look="clubhouse"] .message[data-role="operator"] .body pre code { background: none; }
 [data-look="clubhouse"] .message[data-kind="notice"] .body { padding: 2px 12px; border: 0; background: none; }
 [data-look="clubhouse"] .message[data-kind="notice"] .copy { font-size: .8125rem; text-align: center; }
 [data-look="clubhouse"] .message[data-new] .body { border-inline-start: 4px solid var(--signal); }
@@ -399,7 +418,7 @@
 }
 [data-look="clubhouse"] .rename .colors button::before { border-radius: 50%; background: var(--ground, linear-gradient(135deg, var(--muted) 50%, var(--raised) 50%)); }
 [data-look="clubhouse"] .rename .dialog-head .face { --face: 64px; }
-[data-look="clubhouse"] .rename .part-head [aria-pressed="false"] { color: var(--main); }
+[data-look="clubhouse"] .rename .part-head [aria-pressed="false"] { color: var(--accent); }
 [data-look="clubhouse"] .face-choices .face { --face: 40px; }
 [data-look="clubhouse"] .rename :is(.colors, .face-choices) button { border-color: transparent; background: none; }
 [data-look="clubhouse"] .rename :is(.colors, .face-choices) [aria-pressed="true"] { border-color: var(--main); background: var(--current); }
@@ -418,17 +437,17 @@
 }
 @media (min-width: 50rem) {
   [data-look="clubhouse"] { --face: 48px; }
-  [data-look="clubhouse"] .message[data-kind] { column-gap: 12px; }
+  [data-look="clubhouse"] .room .message[data-kind] { column-gap: 12px; }
   [data-look="clubhouse"] .message[data-kind="message"] .copy { font-size: .9375rem; }
-  [data-look="clubhouse"] .message[data-kind="message"] { max-inline-size: 710px; }
+  [data-look="clubhouse"] .room .message[data-kind="message"] { max-inline-size: 710px; }
   [data-look="clubhouse"] .room-title h1 { font-size: 1.625rem; }
 }
 /* On a phone the face stands in the line of the name, so that the text has the width of the page. */
 @media (max-width: 44rem) {
-  [data-look="clubhouse"] .message[data-kind="message"] { grid-template-columns: minmax(0, 1fr); }
-  [data-look="clubhouse"] .message[data-kind="message"] > * { grid-area: 1 / 1; }
-  [data-look="clubhouse"] .message[data-kind="message"] > .face { --face: 26px; z-index: 1; margin: 7px 0 0 9px; }
+  [data-look="clubhouse"] .room .message[data-kind="message"] { grid-template-columns: minmax(0, 1fr); }
+  [data-look="clubhouse"] .room .message[data-kind="message"] > * { grid-area: 1 / 1; }
+  [data-look="clubhouse"] .room .message[data-kind="message"] > .face { --face: 26px; z-index: 1; margin: 7px 0 0 9px; }
   [data-look="clubhouse"] .message[data-kind="message"] .by { min-block-size: 26px; margin-block-end: 3px; padding-inline-start: 34px; }
-  [data-look="clubhouse"] .message[data-kind="message"][data-role="operator"] > .face { justify-self: end; margin: 7px 9px 0 0; }
+  [data-look="clubhouse"] .room .message[data-kind="message"][data-role="operator"] > .face { justify-self: end; margin: 7px 9px 0 0; }
   [data-look="clubhouse"] .message[data-kind="message"][data-role="operator"] .by { padding-inline: 0 34px; }
 }
