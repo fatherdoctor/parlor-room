@@ -50,7 +50,8 @@ export function RenameDialog({ subject, members = [], title, hint, save, onClose
   // back to what opened the dialog.
   useLayoutEffect(() => {
     dialog.current.showModal();
-    dialog.current.querySelector('.face-choices [aria-pressed="true"], .name-form button')?.focus();
+    const { current } = dialog;
+    (current.querySelector('.face-choices [aria-pressed="true"]') ?? current.querySelector("button")).focus({ preventScroll: true });
   }, []);
   useLayoutEffect(() => {
     if (refused.field) dialog.current.querySelector(`[data-part="${refused.field}"] :is(input, button)`)?.focus();
@@ -89,6 +90,18 @@ export function RenameDialog({ subject, members = [], title, hint, save, onClose
           <${Face} member=${drawn} />
           <h2 id="rename-title">${title ?? (person ? "Your name and icon" : `Name and icon of ${memberName(subject)}`)}</h2>
         </div>
+        <div data-part="name">
+          <div class="name-line">
+            <label for="rename-name">Name</label>
+            <input id="rename-name" type="text" autocomplete="off" value=${name} onInput=${event => setName(event.target.value)}
+              placeholder=${person ? "You" : subject.label} aria-invalid=${refused.field === "name" ? "true" : "false"}
+              aria-describedby="rename-hint rename-note-name" />
+            <button type="button" class="quiet" aria-pressed=${String(!name.trim())} onClick=${() => setName("")}>Standard</button>
+          </div>
+          <p class="visually-hidden" id="rename-hint">${hint ?? (person ? 'Empty: "You". Only this page shows the name.'
+            : html`Empty: the name from the configuration. ${subject.handle && `@${subject.handle} stays.`}`)}</p>
+          ${note("name")}
+        </div>
         ${faces.length > 0 && html`<div data-part="face" role="group" aria-labelledby="rename-face" aria-describedby="rename-note-face">
           <div class="part-head"><p id="rename-face">Icon</p>${standard(face, setFace)}</div>
           <div class="face-choices" data-role=${person ? "operator" : "agent"}>
@@ -110,15 +123,6 @@ export function RenameDialog({ subject, members = [], title, hint, save, onClose
               onClick=${() => setColor(word)}></button>`)}
           </div>
           ${note("look")}
-        </div>
-        <div data-part="name">
-          <div class="part-head"><label for="rename-name">Name</label>
-            <button type="button" class="quiet" aria-pressed=${String(!name.trim())} onClick=${() => setName("")}>Standard</button></div>
-          <input id="rename-name" type="text" autocomplete="off" value=${name} onInput=${event => setName(event.target.value)}
-            aria-invalid=${refused.field === "name" ? "true" : "false"} aria-describedby="rename-hint rename-note-name" />
-          <p class="hint" id="rename-hint">${hint ?? (person ? 'Empty: "You". Only this page shows the name.'
-            : html`Empty: the name from the configuration. ${subject.handle && `@${subject.handle} stays.`}`)}</p>
-          ${note("name")}
         </div>
         ${note("")}
         <div class="actions">

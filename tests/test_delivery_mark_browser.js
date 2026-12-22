@@ -74,7 +74,9 @@ for (const width of [360, 412, 1280]) {
         for (const text of texts) plain.push(await measure(page, text));
         for (const [index, text] of texts.entries()) {
           await page.locator("#message").fill(text);
+          const answered = page.waitForResponse(`${origin}/api/send`);
           await page.locator("#send").click();
+          await answered;
           await page.locator('.receipt[data-word="Sent"]').waitFor({ state: "attached" });
           const sent = await measure(page, text);
           checkSign(sent, `sent, ${index}`);

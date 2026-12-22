@@ -561,6 +561,23 @@ class TranscriptTests(unittest.TestCase):
                     "type": "queued_command", "prompt": "mid-turn note", "commandMode": "prompt"}})
                 self.assertEqual(adapter.snapshot()["delivery"], "confirmed")
 
+    def test_the_word_on_a_delivery_names_the_message_of_the_page(self):
+        from parlor_room import sessions
+        adapter = Mock(supports_approvals=False, multiline=False)
+        with patch.dict(sessions.ADAPTERS, {"sample": lambda config: adapter}):
+            session = sessions.Session({"id": "one", "label": "One", "provider": "sample", "send": True})
+        session.adapter.snapshot.side_effect = lambda: {**Session.unavailable(), "delivery": "confirmed"}
+        session.adapter.send.return_value = "confirmed"
+        self.assertIsNone(session.read()["delivery_id"], "a message from before this server, or from a terminal")
+        session.send("Hello", "g", "ab" * 16)
+        self.assertEqual(session.read()["delivery_id"], "ab" * 16)
+        session.adapter.send.side_effect = ValueError
+        with self.assertRaises(ValueError):
+            session.send("Refused", "g", "cd" * 16)
+        self.assertEqual(session.read()["delivery_id"], "ab" * 16, "a refused message has no delivery")
+        session.adapter.snapshot.side_effect = Session.unavailable
+        self.assertNotIn("delivery_id", session.read())
+
     def timed_out(self, directory, clock):
         """A send whose receipt ran out while the session sat idle; returns the transcript and adapter."""
         idle = {"generation": "owner", "ready": True, "phase": "idle"}

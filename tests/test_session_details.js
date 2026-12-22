@@ -81,7 +81,7 @@ test("the details dialog lists the same provider details as the chips", async ()
   const rows = detailRows({ id: "s", label: "Chat A", provider: "codex", send: false, approvals: false },
     { connection: "connected", context: { branch: "main", model: "m1" } }, "Connected");
   assert.deepEqual(rows, [
-    ["Chat", "Chat A"], ["Provider", "codex"], ["Status", "Connected"], ["Sending", "From the terminal only"],
+    ["Chat", "Chat A"], ["Provider", "codex"], ["Status", "Connected"], ["Messages", "From the terminal only"],
     ["Approvals", "In the terminal"], ["Branch", "main"], ["Model", "m1"],
   ]);
   assert.equal(detailRows({ id: "s", label: "B", send: true, approvals: true }, {}, "Ready")[1][1], "Unknown");
@@ -328,7 +328,7 @@ test("Connection details lists the selected session, or only the status with non
   doc.getElementById("open-details").fire("click");
   assert.deepEqual(rows(), [
     ["dt", "Chat"], ["dd", "Demo session"], ["dt", "Provider"], ["dd", "codex"],
-    ["dt", "Status"], ["dd", "Ready for a message"], ["dt", "Sending"], ["dd", "From this page"],
+    ["dt", "Status"], ["dd", "Ready for a message"], ["dt", "Messages"], ["dd", "From this page"],
     ["dt", "Approvals"], ["dd", "On this page"], ["dt", "Model"], ["dd", "m1"],
   ]);
   await until(() => panel.hidden);

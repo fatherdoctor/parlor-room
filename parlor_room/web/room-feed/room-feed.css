@@ -186,7 +186,7 @@
 .menu-items > button { padding-inline: 0; border: 0; text-align: start; }
 /* On a phone the menu is a sheet at the lower edge, near the thumb. A tap beside it closes it. */
 @media (max-width: 44rem) {
-  .member-menu { inset: auto 0 0; width: 100%; max-width: none; margin: 0; }
+  .member-menu { inset: auto 0 calc(100% - var(--visible-top, 0px) - var(--visible-height, 100%)); width: 100%; max-width: none; margin: 0; }
   .member-menu::backdrop { background: var(--backdrop); }
   .menu-body { padding: .75rem max(1rem, var(--corner-side)) max(.75rem, var(--corner-bottom)); }
   .menu-items > button { min-height: 3.25rem; }
@@ -196,9 +196,9 @@
 .menu-note { color: var(--muted); overflow-wrap: anywhere; }
 
 .room-dialog {
-  --gaps: calc(2 * max(1rem, var(--room-gap)));
+  --gaps: calc(2 * max(1rem, var(--room-gap, 0px)));
   width: min(28rem, calc(100% - var(--gaps)));
-  max-height: calc(100% - var(--gaps));
+  max-height: calc(var(--visible-height, 100%) - var(--gaps));
   padding: 1rem;
   overflow: auto;
 }

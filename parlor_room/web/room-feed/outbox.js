@@ -76,7 +76,7 @@ export function restorePosts(roomId) {
   if (posts.length) setPosts(roomId, posts);
 }
 
-// --- Sending ---
+// --- On the way ---
 
 // What a failed try means: { state, line, until }. Only `unconfirmed` is tried again by itself.
 function outcomeOf(error) {

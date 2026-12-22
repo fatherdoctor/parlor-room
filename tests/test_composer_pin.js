@@ -133,7 +133,9 @@ test("pasted text replaces an inline completion and sends its trailing backslash
     const sent = page.waitForResponse(response => new URL(response.url()).pathname === "/api/send");
     await input.press("Enter");
     assert.equal((await sent).status(), 204);
-    assert.deepEqual(attempts, [{ session: session.id, text: expected, generation: snapshot.generation }]);
+    const [{ id, ...attempt }] = attempts;
+    assert.match(id, /^[a-f0-9]{32}$/);
+    assert.deepEqual([attempt, attempts.length], [{ session: session.id, text: expected, generation: snapshot.generation }, 1]);
   } finally {
     await browser.close();
   }
