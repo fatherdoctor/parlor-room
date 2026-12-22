@@ -64,6 +64,8 @@ DEFAULT_LOOK = 300
 OPERATOR_SOURCE = "mention"
 # After this many `unknown` answers in a row for an idle session, the page says that its screen is not recognized.
 UNKNOWN_LOOKS = 3
+# The answers of an endpoint after which the page says that the member cannot be woken.
+CANNOT_WAKE = ("off", "unavailable", "unknown")
 # The operator messages that are remembered as sent for a running turn. The oldest go first.
 TURNED_KEPT = 4096
 
@@ -843,18 +845,25 @@ def prune(tx, below_seq):
 
 def summary(tx):
     """The keys `allowance` and `automation` of the stream snapshot: the automatic wakes left under the room
-    cap, for each member the whole seconds until its next wake of each cause, and whether the room stopped
+    cap, for each member the whole seconds until its next wake of each cause and, after a refusal of its endpoint, the
+    word in `refused`, and whether the room stopped
     waking a member that did not answer."""
     gates = pipeline.real_gates()
     roster = gates.members.roster(tx)
     left = pipeline.ROOM_WAKE_LIMIT + len(roster) - Tables.room_wakes(tx, pipeline.ROOM_WAKE_WINDOW)
+    room = Pass(gates, tx)
+    stopped, waiting = room.stopped(), room.waiting()
     members = {}
     for member in roster:
         waits = {}
         for key, cause in (("operator_in", "operator"), ("auto_in", "auto")):
             wait = gates.wake_ledger.next_allowed(member.member_id, cause, Plan.kind(member), tx.now)
             waits[key] = math.ceil(Look.delay(wait, 0)) if wait else 0
+        # What the endpoint of the member said at the last look, when it cannot wake: the page shows it in the menu.
+        words = [row["reason"] for _, row in waiting.get(member.member_id, ())
+                 if row is not None and row["state"] == "deferred" and row["reason"] in CANNOT_WAKE]
+        if words:
+            waits["refused"] = words[-1]
         members[member.member_id] = waits
-    stopped = Pass(gates, tx).stopped()
     return {"allowance": {"room_auto_left": max(0, left), "members": members},
             "automation": {"state": "stopped" if stopped else "on", "reason": "no_response" if stopped else None}}

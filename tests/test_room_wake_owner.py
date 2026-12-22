@@ -117,7 +117,8 @@ class WakeCase(unittest.TestCase):
         self.addCleanup(self.native.close)
         self.native.bind(str(self.root / "native.sock"))
         self.transcript = self.root / "view.jsonl"
-        self.transcript.write_text("")
+        # A conversation from before the registration, as its first row says.
+        self.transcript.write_text('{"type": "system", "sessionId": "view", "timestamp": "2020-01-01T00:00:00Z"}\n')
         self.send_switch = self.write("send.enabled", "enabled\n")
         self.wake_switch = self.write("wake.enabled", "enabled\n")
         self.member_file = self.write("desk.json", json.dumps(self.member()))
@@ -643,8 +644,11 @@ class WakeTests(WakeCase):
             self.assertEqual(self.gate.wake("auto"), {"accepted": False, "reason": "unavailable"})
         self.assert_nothing_typed()
 
-    def test_the_endpoint_does_not_start_without_its_transcript(self):
+    def test_the_endpoint_starts_without_a_transcript_only_for_a_first_message(self):
+        # What may come where no file is has its tests in test_room_wake_first.py.
         self.transcript.unlink()
+        self.assertIsNone(self.make_gate().transcript_identity)
+        self.transcript.mkdir()
         with self.assertRaisesRegex(ValueError, "transcript"):
             self.make_gate()
 

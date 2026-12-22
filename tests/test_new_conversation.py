@@ -338,6 +338,26 @@ class AfterClearTests(NewConversationCase):
         shown = self.adapter.snapshot()
         self.assertEqual((shown["taken_back"], list(shown["sent_as"].values())), (["old"], ["new"]))
 
+    def test_another_file_after_a_time_with_no_session_is_another_conversation(self):
+        for swapped in (True, False):
+            with self.subTest(swapped=swapped):
+                self.fresh()
+                self.transcript.write_text("")
+                write = self.silent()
+                self.gate.send_seconds = 0.3
+                shown = self.adapter.snapshot()
+                self.assertEqual(self.adapter.send("Hello, Scout", shown["generation"], message_id="old"), "pending")
+                with patch.object(self.adapter, "owner_current", return_value=False), \
+                        patch.object(self.gate, "owner_current", return_value=False), \
+                        patch.object(self.gate, "rediscover", return_value=False):
+                    self.assertIsNone(self.adapter.snapshot()["generation"])
+                if swapped:
+                    (self.root / "other.jsonl").write_text("")
+                    os.replace(self.root / "other.jsonl", self.transcript)
+                write("Hello, Scout")
+                # The row of the other file is not the message; the row of the same file is.
+                self.assertEqual("sent_as" in self.adapter.snapshot(), not swapped)
+
     def test_where_the_gate_follows(self):
         outside = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.root / "real").mkdir()
@@ -385,8 +405,11 @@ class AfterClearTests(NewConversationCase):
                     self.assertEqual(gate.generation, generation)
 
     def test_a_wake_endpoint_follows_to_the_new_file_and_to_no_other(self):
-        self.transcript.write_text("")
-        wake = SimpleNamespace(stamp_file=str(self.root / "wake.stamp"), member_file=None, member=None, limits=None)
+        self.transcript.write_text('{"type": "system", "sessionId": "view", "timestamp": "2020-01-01T00:00:00Z"}\n')
+        registration = self.root / "registration.json"
+        registration.write_text("{}")
+        wake = SimpleNamespace(registration=str(registration), stamp_file=str(self.root / "wake.stamp"),
+                               member_file=None, member=None, limits=None)
         gate = wake_owner.ClaudeWakeGate(self.case.config(), wake)
         gate.call = self.terminal.call
         # The paste has its own tests; here it only says that the wake came so far.

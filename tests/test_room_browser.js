@@ -153,7 +153,7 @@ test("the menu of a face does each of its five things", async () => {
     await later(61);
     await face(first, "Reviewer").click();
     await choose("Nudge");
-    await says("Nudged.");
+    await says("Asked to look.");
     assert.equal((await later(0)).reviewer, 2);
 
     // Mute, and back. The other window shows it.
