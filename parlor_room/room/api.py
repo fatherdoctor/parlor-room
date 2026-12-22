@@ -119,7 +119,7 @@ def history(request):
         if rows:
             oldest = rows[0]["seq"]
             names = {row["seq"]: row["msg_id"] for row in rows}
-            data["messages"] = [gates.store.Row.event(row) for row in rows]
+            data["messages"] = gates.store.Row.events(tx, rows)
             if gates.store.Notes.older(tx, oldest):
                 data["earlier"] = oldest
             data["images"] = {names[seq]: {key: record[key] for key in IMAGE_KEYS if key in record}

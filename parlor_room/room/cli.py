@@ -841,7 +841,7 @@ def add_arguments(commands):
     working.add_argument("--stdin", action="store_true",
                          help='take the line from standard input instead of the fixed "On it."')
     note = add("note", _run_note, "put one line into the room that asks nobody and wakes nobody, from standard input")
-    note.add_argument("--to", type=_handle, metavar="HANDLE", help="the member that the line is for")
+    note.add_argument("--to", type=_handle, metavar="HANDLE", help="the member that the line is for, or operator for the person")
     for parser in (post, working):
         parser.add_argument("--ref", type=_ref, metavar="KIND:ID", help="a record outside the room")
     image = add("image", _run_image, "copy the image of a message into your image folder and print its path")

@@ -275,6 +275,9 @@
 [data-look="clubhouse"] .message[data-kind="notice"] .copy {
   color: var(--muted);
 }
+/* A message to the person: the name is filled, and a thin line runs down the edge. The bubble stays the same. */
+[data-look="clubhouse"] .mention.at-person { background: var(--accent); color: var(--on-accent); }
+[data-look="clubhouse"] .message[data-to-person] .body { box-shadow: inset 3px 0 var(--accent); }
 /* The person's own messages stand out: filled, with the face at the right. In a one-on-one chat there is no face. */
 @media (min-width: 44.0625rem) {
   [data-look="clubhouse"] .room .message[data-kind="message"][data-role="operator"] { grid-template-columns: minmax(0, 1fr) var(--face); }
