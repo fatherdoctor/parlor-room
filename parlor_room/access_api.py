@@ -1,25 +1,205 @@
 """The routes of the people and their devices: `GET /api/me`, `POST /api/devices/revoke`, `GET` and
-`POST /api/accounts` and `POST /api/accounts/update` (design card-172.md, sections 4 to 6).
+`POST /api/accounts` and `POST /api/accounts/update` (design card-172.md, sections 2, 4.5, 5.2 and 6).
 
-None is built yet. Each answers `503 not_built` and nothing else: it reads no file and its answer holds no data. The
-names, the action words and the rows of `routes.PERMISSIONS` are fixed here, so that later changes are built against
-them.
+    GET  /api/me              {account, label, role, revision, capabilities, mail: [{id, label}], devices: [device]}
+    GET  /api/accounts        {accounts: [{id, label, role, enabled, mail: [pair ID], revision, devices: [device]}],
+                               devices: [device with `account`], mail: [{id, label}], can_add}
+    POST /api/accounts/update {account, revision} and one or more of label, role, enabled and mail
+    POST /api/devices/revoke  {device}
+
+A device is `{id, issued, last_used_day, this, this_device}`: the public ID, the time of issue in seconds, of which the
+page shows the day, the last day of use, and whether it is the one that asks. Both last keys say the same.
+
+Every answer is made from `access.accounts()`, which holds no digest, and names its keys one by one. Every change goes
+through `access.change`: the person who asks is looked up again in the record that the change is made on, under the lock,
+so a person who was demoted or signed out a moment ago changes nothing.
+
+While the access file holds no accounts (`access` has no `accounts` and no `change`), each route answers `503 not_built`
+as before: it reads no file and its answer holds no data.
 """
 
-from .routes import Response, Route
+from .routes import PERMISSIONS, ROLES, Response, Route, capabilities, permitted
+
+
+ME = ("GET", "/api/me")
+REVOKE = ("POST", "/api/devices/revoke")
+LIST = ("GET", "/api/accounts")
+CREATE = ("POST", "/api/accounts")
+UPDATE = ("POST", "/api/accounts/update")
+
+SIGN_IN = "Open a one-time Parlor Room link"
+MAX_LABEL = 60
+# What an update may change. The last three end every device and link of the person: they add one to the revision.
+CHANGES = ("label", "role", "enabled", "mail")
+WITH_REVISION = ("role", "enabled", "mail")
+CHECKS = {
+    "label": lambda value: (isinstance(value, str) and 1 <= len(value) <= MAX_LABEL and value.isprintable()
+                            and not value.isspace()),
+    "role": lambda value: isinstance(value, str) and value in ROLES,
+    "enabled": lambda value: type(value) is bool,
+    "mail": lambda value: (isinstance(value, list) and all(isinstance(pair, str) for pair in value)
+                           and len(set(value)) == len(value)),
+}
+
+
+class Refused(Exception):
+    """An answer that is no success. It is not a ValueError: that one is the last-owner rule of `access.change`."""
+
+    def __init__(self, code, error):
+        super().__init__(error)
+        self.code = code
+        self.error = error
 
 
 def not_built(request):
     return Response(503, {"error": "not_built"})
 
 
+def mail_pairs(settings):
+    """The mailbox pairs that the host names, as `[{"id", "label"}]`. Until the mail block of the configuration exists
+    there are none, so nobody is shown a pair and no pair can be granted."""
+    return []
+
+
+def with_accounts(handler):
+    """A route over the accounts: `handler(request, audit)`, where `audit` collects the fields of the record."""
+    def route(request):
+        access = request.settings.access
+        if not (callable(getattr(access, "accounts", None)) and callable(getattr(access, "change", None))):
+            return not_built(request)
+        audit = {}
+        try:
+            return handler(request, audit)
+        except Refused as refused:
+            if refused.code != 401:
+                audit["code"] = refused.error
+            return Response(refused.code, {"error": refused.error}, audit=audit)
+    return route
+
+
+def one(rows, wanted):
+    return next((row for row in rows if row["id"] == wanted), None) if isinstance(wanted, str) else None
+
+
+def caller(record, device, key):
+    """The account that `device` stands for in `record`, by the rule of `access.principal`: the device is there, its
+    account is enabled and both have one revision. The role is the one of the record, not of the request, and must be
+    enough for the route `key`."""
+    row = one(record["devices"], device.device_id)
+    account = one(record["accounts"], row["account"]) if row else None
+    if (not account or account["id"] != device.account_id or account["enabled"] is not True
+            or account["revision"] != row["revision"]):
+        raise Refused(401, SIGN_IN)
+    if not permitted(account["role"], PERMISSIONS[key]):
+        raise Refused(403, "forbidden")
+    return account
+
+
+def shown(device, here, **more):
+    this = device["id"] == here
+    return {"id": device["id"], "issued": device.get("issued"), "last_used_day": device.get("last_used_day"),
+            "this": this, "this_device": this, **more}
+
+
+def me(request, audit):
+    listing = request.settings.access.accounts()
+    account = caller(listing, request.device, ME)
+    here = request.device.device_id
+    return Response(200, {
+        "account": account["id"], "label": account["label"], "role": account["role"],
+        "revision": account["revision"], "capabilities": list(capabilities(account["role"])),
+        "mail": [pair for pair in mail_pairs(request.settings) if pair["id"] in account["mail"]],
+        "devices": [shown(device, here) for device in listing["devices"] if device["account"] == account["id"]]})
+
+
+def accounts(request, audit):
+    listing = request.settings.access.accounts()
+    caller(listing, request.device, LIST)
+    here = request.device.device_id
+    return Response(200, {
+        "accounts": [{"id": account["id"], "label": account["label"], "role": account["role"],
+                      "enabled": account["enabled"], "mail": list(account["mail"]), "revision": account["revision"],
+                      "devices": [shown(device, here) for device in listing["devices"]
+                                  if device["account"] == account["id"]]}
+                     for account in listing["accounts"]],
+        "devices": [shown(device, here, account=device["account"]) for device in listing["devices"]],
+        "mail": mail_pairs(request.settings),
+        # False while making an account refuses.
+        "can_add": ROUTES[CREATE].handler is not not_built})
+
+
+def change(request, key, audit, edit):
+    """One change of the access record: `edit(record, actor)` runs under the lock, after the check of who asks. What it
+    returns joins the answer. When it raises, nothing is written."""
+    answer = {}
+
+    def checked(record):
+        answer.update(edit(record, caller(record, request.device, key)) or {})
+
+    try:
+        request.settings.access.change(checked)
+    except ValueError:
+        raise Refused(409, "last_owner") from None
+    return Response(200, {"ok": True, **answer}, audit=audit)
+
+
+def update(request, audit):
+    body = request.body
+    if not isinstance(body, dict) or not set(body) <= {"account", "revision", *CHANGES} or not set(body) & set(CHANGES):
+        raise Refused(422, "invalid_key")
+    if type(body.get("revision")) is not int:
+        raise Refused(422, "invalid_revision")
+    for key, good in CHECKS.items():
+        if key in body and not good(body[key]):
+            raise Refused(422, f"invalid_{key}")
+    named = {pair["id"] for pair in mail_pairs(request.settings)}
+
+    def edit(record, actor):
+        account = one(record["accounts"], body.get("account"))
+        if account is None:
+            raise Refused(404, "unknown_account")
+        audit["subject_id"] = account["id"]
+        if account["revision"] != body["revision"]:
+            raise Refused(409, "stale")
+        # A grant that the host no longer names can stay or go. It cannot be given.
+        if "mail" in body and not set(body["mail"]) <= named | set(account["mail"]):
+            raise Refused(422, "invalid_mail")
+        if "label" in body:
+            account["label"] = body["label"]
+        moved = [key for key in WITH_REVISION if key in body
+                 and (sorted(account[key]) != sorted(body[key]) if key == "mail" else account[key] != body[key])]
+        if "role" in moved:
+            audit.update(old_role=account["role"], new_role=body["role"])
+        for key in moved:
+            account[key] = body[key]
+        if moved:
+            account["revision"] += 1
+        return {"account": account["id"], "revision": account["revision"]}
+
+    return change(request, UPDATE, audit, edit)
+
+
+def revoke(request, audit):
+    wanted = request.body.get("device") if isinstance(request.body, dict) else None
+
+    def edit(record, actor):
+        device = one(record["devices"], wanted)
+        # A device of another person is, for everybody but an owner, the same as one that does not exist.
+        if device is None or (device["account"] != actor["id"] and "administer" not in capabilities(actor["role"])):
+            raise Refused(404, "unknown_device")
+        audit.update(subject_id=device["account"], device_id=device["id"])
+        record["devices"].remove(device)
+
+    return change(request, REVOKE, audit, edit)
+
+
 ROUTES = {
-    ("GET", "/api/me"): Route(handler=not_built),
-    ("POST", "/api/devices/revoke"): Route(handler=not_built, action="device_revoke"),
-    ("GET", "/api/accounts"): Route(handler=not_built),
+    ME: Route(handler=with_accounts(me)),
+    REVOKE: Route(handler=with_accounts(revoke), action="device_revoke"),
+    LIST: Route(handler=with_accounts(accounts)),
     # This one keeps the refusal until every other check exists: the roles on every route, the projections by role,
     # the versioned access file. An account made before that would be a second person whom no route can tell from
     # the owner.
-    ("POST", "/api/accounts"): Route(handler=not_built, action="account_create"),
-    ("POST", "/api/accounts/update"): Route(handler=not_built, action="account_change"),
+    CREATE: Route(handler=not_built, action="account_create"),
+    UPDATE: Route(handler=with_accounts(update), action="account_change"),
 }
