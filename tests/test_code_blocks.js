@@ -49,9 +49,9 @@ const env = vm.createContext({
   window: {}, navigator: {}, events, conversationHistory: { scrollHeight: 100, scrollTop: 0, clientHeight: 100 },
   getSelection: () => selection, setTimeout: callback => timers.push(callback),
 });
-for (const name of ['markdown.js', 'transcript-view.js']) {
+for (const name of ['lib/markdown.js', 'messages/transcript-view.js']) {
   vm.runInContext(fs.readFileSync(path.join(web, name), 'utf8').replace(/^import .*;$/gm, '').replaceAll('export ', ''), env);
-  if (name === 'markdown.js') vm.runInContext('const showToolSteps = false;', env);
+  if (name === 'lib/markdown.js') vm.runInContext('const showToolSteps = false;', env);
 }
 vm.runInContext(declarations(['renderEvents', 'copyReply', 'initReplyActions', ...(baseline ? [] : ['sameTranscriptEvent'])], baseline || undefined), env);
 vm.runInContext("let displayedActivity = null;", env);

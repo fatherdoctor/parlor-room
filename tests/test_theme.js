@@ -1,6 +1,8 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
+const { scripts, web } = require("./web_source.js");
 
 const key = "parlor-room-theme";
 
@@ -50,7 +52,7 @@ function openPage(initTheme, storage, prefersDark) {
 
 (async () => {
   const { BAR_COLORS, initTheme, resolveScheme } =
-    await import(pathToFileURL(path.join(__dirname, "../parlor_room/web/theme.js")).href);
+    await import(pathToFileURL(path.join(__dirname, "../parlor_room/web/lib/theme.js")).href);
 
   assert.equal(resolveScheme("system", true), "dark");
   assert.equal(resolveScheme("system", false), "light");
@@ -117,5 +119,14 @@ function openPage(initTheme, storage, prefersDark) {
   const locked = openPage(initTheme, blocked, true);
   locked.choose("light");
   assert.equal(locked.scheme(), "light");
+
+  // No script of a module folder names a color: each one uses a token of shell/app.css. The one pair a script needs,
+  // the browser bar, is in web/theme.js, where tests/test_theme_contrast.py compares it with the tokens.
+  const folderScripts = scripts.filter(name => name.includes("/"));
+  assert.ok(folderScripts.includes("messages/ui-messages.js") && folderScripts.includes("lib/theme.js"));
+  for (const name of folderScripts) {
+    const text = fs.readFileSync(path.join(web, name), "utf8");
+    assert.doesNotMatch(text, /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/, name);
+  }
   console.log("Theme follows the device in System mode, keeps Light and Dark, and stays local to the browser.");
 })();

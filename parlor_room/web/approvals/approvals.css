@@ -1,0 +1,6 @@
+/* The approval cards above the composer. */
+.approvals { display: grid; gap: .4rem; max-height: 35vh; overflow: auto; }
+.approval { padding: .7rem; border: 1px solid var(--approval-line); border-radius: .62rem; background: var(--approval); }
+.approval .copy { margin: .3rem 0 .65rem; }
+.approval strong { color: var(--amber); }
+.approval-actions { display: flex; flex-wrap: wrap; gap: .4rem; }

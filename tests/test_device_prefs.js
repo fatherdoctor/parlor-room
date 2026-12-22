@@ -20,7 +20,7 @@ const blocked = {
 
 (async () => {
   const { DEVICE_PREFS, readDevicePref, saveDevicePref, resetDevicePrefs } =
-    await import(pathToFileURL(path.join(__dirname, "../parlor_room/web/device-prefs.js")).href);
+    await import(pathToFileURL(path.join(__dirname, "../parlor_room/web/lib/device-prefs.js")).href);
 
   // The text size key predates the model; a saved choice must survive the upgrade.
   assert.equal(DEVICE_PREFS.textSize.key, "parlor-room-text-size");

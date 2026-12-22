@@ -1,0 +1,27 @@
+/* The More menu of the header and the list in Connection details. */
+.menu-anchor { position: relative; flex: none; }
+.app-menu {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: calc(100% + .35rem);
+  inset-inline-end: 0;
+  display: grid;
+  min-inline-size: 13rem;
+  padding: .3rem;
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  background: var(--panel);
+  box-shadow: 0 .5rem 1.5rem var(--shadow);
+}
+.app-menu button {
+  justify-content: start;
+  text-align: start;
+  background: transparent;
+  color: inherit;
+  font-weight: 500;
+}
+.app-menu button:hover { background: var(--raised); }
+
+.connection-details { display: grid; grid-template-columns: auto 1fr; gap: .4rem .9rem; margin-block: .75rem; }
+.connection-details dt { color: var(--muted); }
+.connection-details dd { margin: 0; overflow-wrap: anywhere; }

@@ -12,11 +12,11 @@ class Node {
 }
 const context = vm.createContext({ document: { createElement: tag => new Node(tag) } });
 const web = path.join(__dirname, '../parlor_room/web');
-vm.runInContext(fs.readFileSync(path.join(web, 'markdown.js'), 'utf8').replaceAll('export ', ''), context);
+vm.runInContext(fs.readFileSync(path.join(web, 'lib/markdown.js'), 'utf8').replaceAll('export ', ''), context);
 vm.runInContext('const showToolSteps = false;', context);
 const transcript = process.env.BASELINE_APP
   ? fs.readFileSync(process.env.BASELINE_APP, 'utf8').split('function isToolStep(')[1].split('function renderEvents(')[0]
-  : fs.readFileSync(path.join(web, 'transcript-view.js'), 'utf8').replace(/^import .*;$/gm, '').replaceAll('export ', '');
+  : fs.readFileSync(path.join(web, 'messages/transcript-view.js'), 'utf8').replace(/^import .*;$/gm, '').replaceAll('export ', '');
 if (process.env.BASELINE_APP) vm.runInContext("function textElement(tag, text, className = '') { const node = document.createElement(tag); node.textContent = text; node.className = className; return node; }", context);
 vm.runInContext(process.env.BASELINE_APP ? 'function isToolStep(' + transcript : transcript, context);
 function descendants(node, tag) {
@@ -48,7 +48,7 @@ assert.equal(context.renderMarkdown('unclosed **text').textContent, 'unclosed **
 const escapedTable = context.renderMarkdown('| Name \\| Alias | State |\n| --- | --- |\n| left \\| mid \\| end | Ready |');
 assert.deepEqual(descendants(escapedTable, 'th').map(node => node.textContent), ['Name | Alias', 'State']);
 assert.deepEqual(descendants(escapedTable, 'td').map(node => node.textContent), ['left | mid | end', 'Ready']);
-for (const file of fs.readdirSync(web).filter(name => name.endsWith('.js'))) {
+for (const file of require('./web_source.js').scripts) {
   assert.equal(/\(\?<[=!]/.test(fs.readFileSync(path.join(web, file), 'utf8')), false, `${file} must avoid lookbehind regex`);
 }
 console.log('Markdown fixtures cover all three providers, required elements, and unsafe HTML/links.');

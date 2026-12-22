@@ -4,7 +4,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 const { pathToFileURL } = require("node:url");
 
-const load = () => import(pathToFileURL(path.join(__dirname, "../parlor_room/web/session-details.js")).href);
+const load = () => import(pathToFileURL(path.join(__dirname, "../parlor_room/web/menu/session-details.js")).href);
 
 const full = {
   project: "demo-project", branch: "feature/example", model: "example-model-1", effort: "high",
@@ -84,6 +84,49 @@ test("the details dialog lists the same provider details as the chips", async ()
     ["Approvals", "In the terminal"], ["Branch", "main"], ["Model", "m1"],
   ]);
   assert.equal(detailRows({ id: "s", label: "B", send: true, approvals: true }, {}, "Ready")[1][1], "Unknown");
+});
+
+const page = name => import(pathToFileURL(path.join(__dirname, "../parlor_room/web", name)).href);
+
+test("a slot shows its components by order, and refuses a wrong name, a repeat and a non-component", async () => {
+  const { provide, useSlot } = await page("core/slots.js");
+  const [first, second, third] = [() => null, () => null, () => null];
+  assert.deepEqual(useSlot("menu:session"), []);
+  provide("menu:session", { id: "late", order: 20, component: third });
+  provide("menu:session", { id: "b", order: 10, component: second });
+  provide("menu:session", { id: "a", order: 10, component: first });
+  assert.deepEqual(useSlot("menu:session"), [first, second, third]);
+  assert.equal(useSlot("menu:session"), useSlot("menu:session"), "an unchanged slot answers with the same array");
+  assert.throws(() => provide("menu:session", { id: "a", order: 1, component: first }), /"a"/);
+  assert.throws(() => provide("menu:sesion", { id: "x", component: first }), /menu:sesion/);
+  assert.throws(() => useSlot("menu:sesion"), /menu:sesion/);
+  assert.throws(() => provide("menu:all", { id: "x", component: "text" }), TypeError);
+  assert.throws(() => provide("menu:all", { component: first }), TypeError);
+  assert.equal(useSlot("menu:session").length, 3);
+});
+
+test("the room stubs fill their slots and draw nothing", async () => {
+  const { useSlot } = await page("core/slots.js");
+  for (const name of ["room-feed", "room-controls", "room-mute"]) (await page(`${name}/index.js`)).init();
+  const filled = { "view:room": 1, "list-row:room": 1, "composer-extra:room": 1, "menu:room": 2, settings: 2, banner: 1 };
+  for (const [slot, count] of Object.entries(filled)) {
+    assert.equal(useSlot(slot).length, count, slot);
+    for (const component of useSlot(slot)) assert.equal(component({}), null, slot);
+  }
+});
+
+test("a refused request carries its status, word and wait; only a 422 brings its own message", async t => {
+  const { request } = await page("core/api.js");
+  const { fetch } = globalThis;
+  t.after(() => { globalThis.fetch = fetch; });
+  const answer = (status, json) => { globalThis.fetch = async () => ({ ok: false, status, json }); };
+  answer(429, async () => ({ error: "rate_limited", retry_after: 12 }));
+  await assert.rejects(request("/api/room/send", {}), { message: "Parlor Room request failed", status: 429,
+    error: "rate_limited", retry_after: 12 });
+  answer(422, async () => ({ error: "Use one line." }));
+  await assert.rejects(request("/api/send", {}), { message: "Use one line.", status: 422 });
+  answer(502, async () => { throw new SyntaxError("not JSON"); });
+  await assert.rejects(request("/api/sessions"), { message: "Parlor Room request failed", status: 502 });
 });
 
 // A small stand-in for the DOM: enough for the chip list to build its items.
