@@ -212,9 +212,19 @@ class MemberPostTests(unittest.TestCase):
         self.assertEqual(self.fakes.log[0], ("store.begin", ("desk",)))
         self.assertEqual(stored.seq, 1)
         message = self.fakes.store.messages[0][1]
-        self.assertEqual((message.sender_id, message.sender_role, message.trigger_id),
-                         ("claude-a", "agent", ctx.trigger_id))
+        self.assertEqual((message.sender_id, message.sender_role, message.trigger_id, message.for_seq),
+                         ("claude-a", "agent", ctx.trigger_id, 412))
         self.assertEqual(self.fakes.triggers.states[ctx.trigger_id], "consumed")
+
+    def test_no_field_of_a_request_names_the_ask(self):
+        desk = RoomRecord("desk", "Desk", "/nonexistent/desk.sqlite3", "/nonexistent/desk.sock", ())
+        fields = {"id": "d1" * 16, "verb": "post", "room": "desk", "trigger": "d2" * 16, "client_msg_id": "d3" * 16,
+                  "body": "Reviewed."}
+        self.assertEqual(members.Request.check(fields, desk), "post")
+        for name, value in (("for_seq", 7), ("in_reply_to", "d4" * 16)):
+            with self.subTest(name=name), self.assertRaises(Refusal) as caught:
+                members.Request.check({**fields, name: value}, desk)
+            self.assertEqual((caught.exception.code, caught.exception.error), (422, "invalid_message"))
 
     def test_with_handoffs_off_a_member_post_opens_no_trigger(self):
         # Even when the reply names another agent. An unclear answer of the policy counts as off.

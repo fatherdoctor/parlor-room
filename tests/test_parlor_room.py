@@ -1237,7 +1237,9 @@ class WebTests(unittest.TestCase):
         args = ["key", str(config)]
         origin = "http://parlor-room.test"
         stdout = io.StringIO()
+        # An agent may run these tests, so what is above this process does not count here.
         with (contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()),
+              patch("parlor_room.onboard.person.agent_above", return_value=False),
               patch("parlor_room.access.Access.issue", return_value="synthetic-link") as issue):
             with patch("parlor_room.main.os.geteuid", return_value=1000):
                 with self.assertRaises(SystemExit):

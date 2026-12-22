@@ -10,6 +10,7 @@ When the test is killed, its programs end with it. Its tmux server and its folde
 `python3 tests/test_room_live.py --serve` keeps this house open for tests/test_room_browser.js.
 """
 
+import contextlib
 import ctypes
 import hashlib
 import http.client
@@ -20,6 +21,7 @@ import shlex
 import shutil
 import signal
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -38,6 +40,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TMUX = "/usr/bin/tmux"
 WAIT = 20
 PREFIX = "room-live-"
+WAKE_LINE = 'Run "parlor-room member read" now and answer in the room.'
 PR_SET_PDEATHSIG = 1
 # Looked up here, because a process between fork and exec must do as little as possible.
 PRCTL = ctypes.CDLL(None).prctl if sys.platform == "linux" else None
@@ -45,7 +48,8 @@ if PRCTL:
     PRCTL.argtypes = (ctypes.c_int, ctypes.c_ulong)
 
 # The live agent: a composer that a real pane draws. Enter writes the operator's record and starts a turn. A wake line
-# makes it read the room and answer each ask, with the real command. It is at work while the file `work` exists.
+# makes it read the room and answer each ask, with the real command. It is at work while the file `work` exists, and the
+# text of that file stands on its screen.
 AGENT = r'''
 import json, os, re, select, subprocess, sys, tty
 
@@ -54,7 +58,7 @@ draft = ""
 
 
 def draw(busy):
-    rows = ["-" * 20, "> " + draft, "-" * 20, "Working (esc to interrupt)" if busy else "Ready"]
+    rows = ["-" * 20, "> " + draft, "-" * 20, "Ready" if busy is None else "Working (esc to interrupt)", busy or ""]
     out = "\x1b[2J" + "".join("\x1b[%d;1H%s" % (index + 1, row) for index, row in enumerate(rows))
     os.write(1, (out + "\x1b[2;%dH" % (3 + len(draft))).encode())
 
@@ -64,9 +68,17 @@ def record(role, text):
         out.write(json.dumps({"type": role, "message": {"role": role, "content": text}}) + "\n")
 
 
+def working():
+    try:
+        with open(work, encoding="utf-8") as text:
+            return text.read()
+    except FileNotFoundError:
+        return None
+
+
 def turn(text):
     record("user", text)
-    draw(True)
+    draw(working() or "")
     if "member read" in text:
         feed = subprocess.run([*member, "read"], capture_output=True, text=True, timeout=20).stdout
         for trigger in re.findall(r"asks you: trigger ([0-9a-f]{32})", feed):
@@ -76,10 +88,10 @@ def turn(text):
 
 
 tty.setraw(0)
-busy = None
+busy = False
 while True:
-    if busy != os.path.exists(work):
-        busy = os.path.exists(work)
+    if busy != working():
+        busy = working()
         draw(busy)
     if not select.select([0], [], [], 0.05)[0]:
         continue
@@ -140,6 +152,8 @@ class House:
         self.write("house.json", {"pid": os.getpid(), "start_ticks": process_identity(os.getpid(), self.uid)[1]})
         remove_left_houses()
         self.work = folder / "work"
+        self.plan = folder / "plan"  # what the runner's agent answers
+        self.write("plan", "Planned.")
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             self.port = free.getsockname()[1]
@@ -245,7 +259,8 @@ class House:
         (self.folder / "runner").mkdir(mode=0o700)
         answer = ("import json, re, subprocess, sys\n"
                   "asks = re.findall('^- ([0-9a-f]{32})$', sys.stdin.read(), re.MULTILINE)\n"
-                  "reply = {'replies': [{'trigger': ask, 'body': 'Planned.'} for ask in asks], 'state': None}\n"
+                  f"body = open({str(self.plan)!r}, encoding='utf-8').read()\n"
+                  "reply = {'replies': [{'trigger': ask, 'body': body} for ask in asks], 'state': None}\n"
                   f"sys.exit(subprocess.run([sys.executable, {str(ROOT / 'tests' / 'fake_cli.py')!r}, '--message',\n"
                   "    json.dumps(reply), '--sleep', '0', '--last',\n"
                   "    sys.argv[sys.argv.index('--output-last-message') + 1]], stdin=subprocess.DEVNULL).returncode)\n")
@@ -317,7 +332,7 @@ class HouseTests(unittest.TestCase):
         self.house.say("@everyone who is here?")
         for name in ("reviewer", "planner"):
             self.house.until(lambda name=name: self.house.said(name), f"{name} did not answer")
-        self.assertEqual(self.house.typed(), ['Run "parlor-room member read" now and answer in the room.'])
+        self.assertEqual(self.house.typed(), [WAKE_LINE])
         self.assertEqual((self.house.said("reviewer"), self.house.said("planner")), (1, 1))
 
     def test_each_program_starts_again_after_it_was_killed(self):
@@ -329,19 +344,61 @@ class HouseTests(unittest.TestCase):
         for name in ("reviewer", "planner"):
             self.house.until(lambda name=name: self.house.said(name), f"{name} did not answer after the restart")
 
-    def test_an_agent_at_work_is_woken_when_it_is_done(self):
+    def start_work(self, screen=""):
+        """The agent is at work, and `screen` stands on its screen."""
+        self.house.write("work", screen)
+        self.house.until(lambda: "Working" in (seen := self.house.tmux("capture-pane", "-p", "-t", "agent"))
+                         and screen in seen, "the agent does not work")
+
+    def wake_log(self):
+        """What the wake endpoint did, in its order: the word of each answer, and "note" for each idle note it sent."""
+        rows = [json.loads(line) for line in (self.house.folder / "wake.log").read_text().splitlines()
+                if line.startswith("{")]
+        return ["note" if row["action"] == "wake_idle" else row["result"] for row in rows
+                if row["action"] == "gate_wake" or (row["action"], row["result"]) == ("wake_idle", "sent")]
+
+    def assert_waits_for_the_end_of_the_work(self, looks):
+        """The room looks so often in vain and nothing is typed. The end of the work brings the one wake, by the note of
+        the endpoint and not by the next look of the room."""
         house = self.house
-        house.work.touch()
-        house.until(lambda: "Working" in house.tmux("capture-pane", "-p", "-t", "agent"), "the agent does not work")
-        house.say("@reviewer when you are done")
-        # The room looks at once and after 5 and 15 seconds. Its next look is 20 seconds later, so before that only the
-        # note of the endpoint can bring the wake.
-        log = house.folder / "wake.log"
-        house.until(lambda: log.read_text().count('"busy"') >= 3, "the room did not look three times", 25)
-        self.assertEqual(house.typed(), [])
+        house.until(lambda: self.wake_log().count("busy") >= looks, f"the room did not look {looks} times", 40)
+        self.assertEqual((house.typed(), self.wake_log()), ([], ["busy"] * looks))
         house.work.unlink()
-        house.until(lambda: house.said("reviewer"), "the note that the agent is idle was lost", 12)
-        self.assertEqual(len(house.typed()), 1)
+        house.until(lambda: house.said("reviewer") and "accepted" in self.wake_log(),
+                    "the agent was not woken after its work", 60)
+        self.assertEqual((house.typed(), self.wake_log()), ([WAKE_LINE], [*["busy"] * looks, "note", "accepted"]))
+
+    def test_the_operators_message_reaches_an_agent_at_work_once(self):
+        house = self.house
+        self.start_work()
+        house.say("@reviewer now, please")
+        house.until(lambda: house.said("reviewer"), "the agent at work did not get the message")
+        self.assertTrue(house.work.exists(), "the agent answers while it works")
+        # The plain request was refused, and the one second request typed the line.
+        house.until(lambda: self.wake_log() == ["busy", "accepted"], "the endpoint did not type the line once")
+        # Neither the end of the work nor the time of the next look types it again.
+        house.work.unlink()
+        time.sleep(12)
+        self.assertEqual([word for word in self.wake_log() if word != "note"], ["busy", "accepted"])
+        self.assertEqual((house.typed(), house.said("reviewer")), ([WAKE_LINE], 1))
+
+    def test_an_agent_at_work_whose_composer_is_not_open_is_woken_when_it_is_done(self):
+        self.start_work("Compacting the conversation")
+        self.house.say("@reviewer when you are done")
+        # The room looks at once and after 5 and 15 seconds. Its next look is 20 seconds later.
+        self.assert_waits_for_the_end_of_the_work(3)
+
+    def test_an_agents_message_waits_until_the_other_agent_is_done(self):
+        house = self.house
+        house.write("plan", "@reviewer please check this.")
+        # One agent may ask another only when the room allows it.
+        with contextlib.closing(sqlite3.connect(house.folder / "desk.sqlite3", timeout=5)) as room, room:
+            room.execute("INSERT INTO room_policy (member_id, key, value) VALUES ('', 'handoffs', '1')")
+        self.start_work()
+        house.say("@planner make a plan")
+        house.until(lambda: house.said("planner"), "planner did not answer")
+        # For the message of an agent the room looks once, and then 5 minutes later.
+        self.assert_waits_for_the_end_of_the_work(1)
 
 
 @unittest.skipUnless(sys.platform == "linux" and os.path.exists(TMUX) and os.geteuid(),
