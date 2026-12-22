@@ -30,6 +30,36 @@ class Access:
         self._cache_lock = threading.Lock()
         self._cache = None
 
+    @staticmethod
+    def _own(info, is_kind):
+        """The right kind of entry, of this account, that no other account can write."""
+        return is_kind(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o022
+
+    def _folder_private(self):
+        try:
+            return self._own(os.lstat(self.path.parent), stat.S_ISDIR)
+        except OSError:
+            return False
+
+    def private(self):
+        """Whether only this account can change the record. Others may read the folder: that admits nobody."""
+        if not self._folder_private():
+            return False
+        try:
+            return self._own(os.lstat(self.path), stat.S_ISREG)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+
+    def _refused(self):
+        """Not private. In a private folder, a link at the record's path stays the OSError that read() raises."""
+        if self.private():
+            return False
+        if self._folder_private() and self.path.is_symlink():
+            self.read()
+        return True
+
     @contextmanager
     def locked(self):
         flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
@@ -62,6 +92,8 @@ class Access:
             Path(path).unlink(missing_ok=True)
 
     def issue(self, *, reset=False):
+        if self._refused():
+            raise ValueError("The access folder must belong to this account and not be writable by others")
         token = secrets.token_urlsafe(32)
         with self.locked():
             sessions = [] if reset else self.valid_sessions(self.read())
@@ -72,6 +104,8 @@ class Access:
         return self.issue(reset=True)
 
     def redeem(self, key):
+        if self._refused():
+            return None
         with self.locked():
             record = self.read()
             if not self.matches(record, "enroll", key):
@@ -120,6 +154,11 @@ class Access:
                 self._cache = None
                 return self.read()
 
+            # Checked on every call: a change of mode or owner does not change the cache key below.
+            if not self._own(info, stat.S_ISREG):
+                self._cache = None
+                return {}
+
             # Atomic replacement changes the inode even when the timestamp and size match.
             key = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
             if self._cache is None or self._cache[0] != key:
@@ -127,4 +166,7 @@ class Access:
             return self._cache[1]
 
     def allows(self, token):
+        # The same rule as private(), with the record's part on the stat that _read_cached makes anyway.
+        if not self._folder_private():
+            return False
         return any(self.matches(record, "session", token) for record in self.valid_sessions(self._read_cached()))
