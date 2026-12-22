@@ -237,6 +237,9 @@ class HealthCodexAdapter(CodexAdapter):
             if getattr(taken, "allowed", None) is not True or not isinstance(getattr(taken, "line", None), str):
                 if getattr(taken, "reason", None) == "floor":
                     return "floor", getattr(taken, "retry_after", None)
+                if getattr(taken, "reason", None) == "off":
+                    # A switch that is a function said no at its second question: nothing was written.
+                    return "off", None
                 return "unavailable", None
             # From here the stamp line is written and synced: a crash or a restart gives no free wake.
             if turn == "steer" and turn_id:
@@ -272,7 +275,12 @@ class CodexWake:
     KEYS = ("wake_enable_file", "stamp_file", "member_file", "operator_wakes_per_hour")
 
     def __init__(self, enable_file, stamp_file, member_file=None, operator_wakes_per_hour=120,
-                 send_enable_file=None):
+                 send_enable_file=None, switch=None):
+        if switch is not None and not callable(switch):
+            raise ValueError("The wake switch is a function or the enable file")
+        # The wake switch as a function with no argument, or None for the enable file. Only the helper of an agent
+        # (`onboard/attend.py`) gives one; the function is then asked and the file is never read.
+        self.switch = switch
         paths = [enable_file, stamp_file] + ([] if member_file is None else [member_file])
         if any(not isinstance(path, str) or not Path(path).is_absolute() for path in paths):
             raise ValueError("Each path of the wake settings must be absolute")
@@ -294,8 +302,9 @@ class CodexWake:
         self.offered = None  # the time of an offer of the turn that nobody took yet; in memory only
 
     @classmethod
-    def from_config(cls, config, send_enable_file=None):
-        """The settings of a bridge file, or None for a bridge whose owner named no wake switch."""
+    def from_config(cls, config, send_enable_file=None, switch=None):
+        """The settings of a bridge file, or None for a bridge whose owner named no wake switch. `switch` is a
+        function in the place of that switch."""
         if config.get("wake_enable_file") is None:
             if any(config.get(key) is not None for key in cls.KEYS):
                 raise ValueError("The wake keys need wake_enable_file")
@@ -303,7 +312,13 @@ class CodexWake:
         if config.get("stamp_file") is None:
             raise ValueError("A wake switch needs stamp_file")
         return cls(config["wake_enable_file"], config["stamp_file"], config.get("member_file"),
-                   config.get("operator_wakes_per_hour", 120), send_enable_file)
+                   config.get("operator_wakes_per_hour", 120), send_enable_file, switch)
+
+    def on(self):
+        """The wake switch now: the enable file, or the answer of the function, where only True means yes."""
+        if self.switch is None:
+            return input_enabled(self.enable_file)
+        return self.switch() is True
 
     @staticmethod
     def same(first, second):
@@ -337,13 +352,17 @@ class CodexWake:
         `turn` is the key of the request. The word `offer` means: a turn runs, nothing was written, and a second
         request with the key would steer it. Only a cause `operator` that the owner honors offers or steers.
         """
-        if not input_enabled(self.enable_file) or getattr(adapter, "allow_wake", None) is not True:
+        if not self.on() or getattr(adapter, "allow_wake", None) is not True:
             return "off", None
         if wake_stamp is None or wake_stamp.BUILT is not True:
             return "unavailable", None
         cause = "operator" if cause == "operator" and self.honors_operator() else "auto"
 
         def take_stamp():
+            # The adapter calls this right before it writes the line. A function is asked again here: its first
+            # answer is not kept. An enable file is read once, as before.
+            if self.switch is not None and not self.on():
+                return wake_stamp.Taken(False, "off")
             return wake_stamp.take(self.stamp_file, cause, "live", self.limits, CLOCK())
 
         def give_back_stamp(line):
@@ -499,7 +518,7 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                     data["turn_started_at"] = state["turn_started_at"]
                 if "context" in state:
                     data["context"] = state["context"]
-                data["send"] = state["send"] is True and input_enabled(self.server.enable_file)
+                data["send"] = state["send"] is True and self.send_on()
                 if data["send"] and "controls" in state:
                     data["controls"] = state["controls"]
             elif len(request) <= MAX_JSON and request.endswith(b"\n"):
@@ -579,8 +598,21 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
             reply["retry_after"] = retry_after
         return reply
 
+    def send_on(self):
+        """The send switch now: the enable file, or the answer of the server's function, where only True means yes.
+        It also stands before every queue control and before Stop."""
+        switch = getattr(self.server, "send_switch", None)
+        if switch is None:
+            return input_enabled(self.server.enable_file)
+        return switch() is True
+
+    def still_on(self):
+        """Right before the adapter is told to write: a function is asked again, and its first answer is not kept. An
+        enable file was read at the start of the request, as before."""
+        return getattr(self.server, "send_switch", None) is None or self.send_on()
+
     def submit(self, request):
-        if not isinstance(request, dict) or not input_enabled(self.server.enable_file):
+        if not isinstance(request, dict) or not self.send_on():
             return {"accepted": False}
         action, generation = request.get("type"), request.get("generation")
         if not isinstance(generation, str) or not re.fullmatch(r"[a-f0-9]{32}", generation):
@@ -588,6 +620,8 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
         try:
             if action == "send" and set(request) == {"type", "text", "generation"}:
                 validate_message(request["text"], multiline=True)
+                if not self.still_on():
+                    return {"accepted": False}
                 if self.server.adapter.send(request["text"], generation) == "queue":
                     return {"accepted": True, "queued": True}
             elif action in ("stop", "run", "delete", "edit", "steer"):
@@ -599,6 +633,9 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                     return {"accepted": False}
                 if action in ("edit", "steer"):
                     validate_message(request["text"], multiline=True)
+                if not self.still_on():
+                    return {"accepted": False}
+                if action in ("edit", "steer"):
                     self.server.adapter.control(action, token, generation, request["text"])
                 else:
                     self.server.adapter.control(action, token, generation)
@@ -611,10 +648,44 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
         return {"accepted": True}
 
 
-def bridge_adapter(config, enable_file, wake):
-    """The owner's adapter. Sends and queue controls follow the send switch only, and wakes the wake switch only."""
-    return HealthCodexAdapter(config["app_socket"], config["thread"], allow_send=enable_file is not None,
-                              allow_controls=enable_file is not None, allow_wake=wake is not None)
+def bridge_adapter(config, enable_file, wake, send_switch=None):
+    """The owner's adapter. Sends and queue controls follow the send switch only, and wakes the wake switch only. A
+    send switch is the enable file or a function."""
+    sends = enable_file is not None or send_switch is not None
+    return HealthCodexAdapter(config["app_socket"], config["thread"], allow_send=sends,
+                              allow_controls=sends, allow_wake=wake is not None)
+
+
+def open_bridge(config, send_switch=None, wake_switch=None):
+    """The bound server of one bridge file, which does not serve yet. A ValueError says why the file is refused.
+
+    `send_switch` and `wake_switch` are functions with no argument in the place of the two enable files: the helper
+    of an agent gives them. Without them the bridge reads the files, as before. The caller serves, and at the end
+    closes `server.adapter` and removes the socket.
+    """
+    endpoint = Path(config["read_socket"])
+    caller = config["caller_uid"]
+    check_endpoint(endpoint, caller)
+    if os.geteuid() == 0:
+        raise ValueError("Run the bridge under the registered Codex owner")
+    if any(switch is not None and not callable(switch) for switch in (send_switch, wake_switch)):
+        raise ValueError("A switch is a function or the enable file")
+    enable_file = config.get("send_enable_file")
+    if enable_file is not None and not Path(enable_file).is_absolute():
+        raise ValueError("Configure an absolute owner switch path")
+    try:
+        wake = CodexWake.from_config(config, enable_file, wake_switch)
+    except (OSError, ValueError) as error:
+        raise ValueError(f"The wake settings are refused: {error}") from error
+    adapter = bridge_adapter(config, enable_file, wake, send_switch)
+    clear_socket(endpoint)
+    server = unix_server(endpoint, SnapshotRequest)
+    server.caller_uid = caller
+    server.enable_file = enable_file
+    server.send_switch = send_switch
+    server.wake = wake
+    server.adapter = adapter
+    return server
 
 
 def main():
@@ -622,30 +693,16 @@ def main():
     parser.add_argument("config", type=Path)
     args = parser.parse_args()
     config = json.loads(args.config.read_text(encoding="utf-8"))
-    endpoint = Path(config["read_socket"])
-    caller = config["caller_uid"]
-    check_endpoint(endpoint, caller)
-    if os.geteuid() == 0:
-        parser.error("Run the bridge under the registered Codex owner")
-    enable_file = config.get("send_enable_file")
-    if enable_file is not None and not Path(enable_file).is_absolute():
-        parser.error("Configure an absolute owner switch path")
     try:
-        wake = CodexWake.from_config(config, enable_file)
-    except (OSError, ValueError) as error:
-        parser.error(f"The wake settings are refused: {error}")
-    adapter = bridge_adapter(config, enable_file, wake)
-    clear_socket(endpoint)
-    with unix_server(endpoint, SnapshotRequest) as server:
-        server.caller_uid = caller
-        server.enable_file = enable_file
-        server.wake = wake
-        server.adapter = adapter
+        server = open_bridge(config)
+    except ValueError as error:
+        parser.error(str(error))
+    with server:
         try:
             server.serve_forever()
         finally:
-            adapter.close()
-            endpoint.unlink(missing_ok=True)
+            server.adapter.close()
+            Path(config["read_socket"]).unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

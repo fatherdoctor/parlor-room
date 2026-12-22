@@ -88,6 +88,10 @@ class WakeGate:
             raise ValueError("The wake line must be one plain line") from error
         if len(WAKE_LINE) > 60:
             raise ValueError("The wake line must be at most 60 characters")
+        # The wake switch as a function, or None for the enable file. Only the helper of an agent gives one.
+        self.switch = getattr(wake, "switch", None)
+        if self.switch is not None and not callable(self.switch):
+            raise ValueError("The wake switch is a function or the enable file")
         self.stamp_file = wake.stamp_file
         self.member_file = wake.member_file
         self.member = wake.member
@@ -105,6 +109,15 @@ class WakeGate:
             self.transcript_identity = self.proven_at_start()
         elif self.transcript_identity is None:
             raise ValueError("The registered transcript must be a regular file of the owner")
+
+    # The switch
+
+    def enabled(self):
+        """The wake switch: the enable file, or the function of the helper. The function is asked at each call, at
+        the start of an attempt and at each look of the paste, and only the answer True means yes."""
+        if self.switch is None:
+            return super().enabled()
+        return self.switch() is True
 
     # No arbitrary text
 
@@ -538,6 +551,7 @@ class WakeConfig:
         self.member_file = values["member_file"]
         self.member = values["member"]
         self.limits = wake_stamp.Limits(operator_per_hour=hourly)
+        self.switch = None  # no key of the file: `gate` takes it from the helper
 
     @classmethod
     def read(cls, path):
@@ -554,9 +568,13 @@ class WakeConfig:
         except OSError:
             return False
 
-    def gate(self):
+    def gate(self, switch=None):
         """The gate of the session's own registration, with the wake socket and the wake switch in place of the
-        send socket and the send switch. It keeps the session's `input_lock`."""
+        send socket and the send switch. It keeps the session's `input_lock`. With `switch`, a function with no
+        argument, the gate asks that function and never reads the enable file."""
+        if switch is not None and not callable(switch):
+            raise ValueError("The wake switch is a function or the enable file")
+        self.switch = switch
         registration = read_registration(self.registration)
         if not isinstance(registration, dict) or not isinstance(registration.get("automatic"), dict):
             raise ValueError("The wake file must name the owner registration of one session")

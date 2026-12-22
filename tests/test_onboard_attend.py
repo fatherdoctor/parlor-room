@@ -1,0 +1,546 @@
+"""The helper of one agent (`parlor-room attend`) and the rule that it adds.
+
+The agent is a small terminal program in a tmux server of the test, under the name of the provider's command. It draws
+a composer, and Enter writes what was typed into its transcript, as Claude Code does. The server is a stand-in on a
+socket of the test: it answers the verb `powers` as the test says. The files of the agent are those that `join` writes.
+Every name, text and value is invented, and all of it lies in the test's own folder.
+"""
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+import re
+import secrets
+import shlex
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from parlor_room.onboard import ask_server, attend, join, member_files, permission_rule
+from parlor_room.room.wake_paste import WAKE_LINE
+from parlor_room.terminal_owner import process_identity
+from test_ask_server import StandIn
+
+
+ROOT = Path(__file__).resolve().parents[1]
+TMUX = "/usr/bin/tmux"
+WAIT = 20
+AGENT_ID = "claude-rivet"
+OWN_VARIABLES = ("XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "PARLOR_ROOM_HOME", "PARLOR_ROOM_MEMBER", "CLAUDE_CONFIG_DIR",
+                 "CODEX_HOME", "TMUX", "TMUX_PANE")
+YES = {"answer": "allowed", "write": True, "wake": True}
+NO = {"answer": "allowed", "write": False, "wake": False}
+
+# The agent: a composer that a real pane draws. It keeps the record of its session as Claude Code does, and Enter
+# writes the typed line into the transcript of the session that the record names at that moment.
+AGENT = r'''
+import datetime, json, os, re, select, sys, tty
+from pathlib import Path
+
+home = Path.home() / ".claude"
+project = home / "projects" / re.sub(r"[^A-Za-z0-9]", "-", os.getcwd())
+note = home / "sessions" / f"{os.getpid()}.json"
+ticks = Path("/proc/self/stat").read_bytes().rsplit(b")", 1)[1].split()[19].decode()
+draft = ""
+
+
+def draw():
+    rows = ["-" * 20, "> " + draft, "-" * 20, "Ready", ""]
+    out = "\x1b[2J" + "".join("\x1b[%d;1H%s" % (index + 1, row) for index, row in enumerate(rows))
+    os.write(1, (out + "\x1b[2;%dH" % (3 + len(draft))).encode())
+
+
+def record(text):
+    session = json.loads(note.read_text())["sessionId"]
+    row = {"sessionId": session, "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+           "type": "user", "message": {"role": "user", "content": text}}
+    with open(project / f"{session}.jsonl", "a", encoding="utf-8") as out:
+        out.write(json.dumps(row) + "\n")
+
+
+new = note.with_suffix(".new")
+new.write_text(json.dumps({"pid": os.getpid(), "procStart": ticks, "sessionId": sys.argv[1], "cwd": os.getcwd()}))
+new.rename(note)
+tty.setraw(0)
+draw()
+while True:
+    if not select.select([0], [], [], 0.05)[0]:
+        continue
+    typed = os.read(0, 4096)
+    if not typed:  # The terminal is gone.
+        break
+    for char in typed.decode("utf-8", "replace"):
+        if char == "\r":
+            record(draft)
+            draft = ""
+        elif char.isprintable():
+            draft += char
+    draw()
+'''
+
+
+def allowed(write, wake):
+    return {"answer": "allowed", "write": write, "wake": wake}
+
+
+class Tap(StandIn):
+    """The stand-in server of one agent. It gives `once` to the first question after the test set `fresh`, and `then`
+    to every other one. `asks` counts the questions."""
+
+    def __init__(self, path):
+        self.once, self.then, self.fresh, self.asks, self.broken = None, NO, False, 0, False
+        super().__init__(path)
+        self.reply = self.script
+
+    def script(self, request):
+        self.asks += 1
+        answer = self.once if self.fresh and self.once is not None else self.then
+        self.fresh = False
+        return b"yes\n" if self.broken else self.line({"id": request["id"], "ok": True, **answer})
+
+
+@unittest.skipUnless(os.path.exists(TMUX) and os.path.exists("/proc/self/stat") and hasattr(socket, "SO_PEERCRED")
+                     and os.geteuid(), "requires non-root tmux, /proc and SO_PEERCRED")
+class HelperTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="attend-"))).resolve()
+        self.home, self.sockets, self.links = (self.root / name for name in ("home", "run", "links"))
+        for folder in (self.home, self.sockets, self.links):
+            folder.mkdir(mode=0o700)
+        environ = {key: value for key, value in os.environ.items() if key not in OWN_VARIABLES}
+        environ.update(HOME=str(self.home), TMUX_TMPDIR=str(self.root), SHELL="/bin/sh", PYTHONPATH=str(ROOT),
+                       PYTHONDONTWRITEBYTECODE="1")
+        self.enterContext(patch.dict(os.environ, environ, clear=True))
+        self.log = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        self.server = Tap(self.sockets / "agents.sock")
+        self.addCleanup(lambda: self.server.close())
+        self.folder = member_files.agents_folder() / AGENT_ID
+        self.write_socket, self.wake_socket = self.sockets / "rivet-write", self.sockets / "rivet-wake"
+        self.addCleanup(self.tmux, "kill-server", check=False)
+        self.start_agent()
+        self.write_files()
+
+    # The terminal and the agent.
+
+    def tmux(self, *words, check=True):
+        return subprocess.run([TMUX, "-S", str(self.root / "tmux.sock"), "-f", "/dev/null", *words],
+                              capture_output=True, text=True, timeout=10, check=check).stdout.strip()
+
+    def until(self, look, what):
+        deadline = time.monotonic() + WAIT
+        while not (found := look()):
+            self.assertLess(time.monotonic(), deadline, what)
+            time.sleep(0.02)
+        return found
+
+    def screen(self):
+        return self.tmux("capture-pane", "-p", "-t", self.pane)
+
+    def start_agent(self):
+        self.work = self.home / "rivet"
+        claude = self.home / ".claude"
+        self.project = claude / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.work))
+        for folder in (self.work, self.project, claude / "sessions"):
+            folder.mkdir(parents=True)
+        self.transcript = self.project / "session-a.jsonl"
+        # A conversation from before the link, as its first row says.
+        self.transcript.write_text(json.dumps({"type": "system", "sessionId": "session-a",
+                                               "timestamp": "2020-01-01T00:00:00Z"}) + "\n")
+        program = self.root / "claude"  # The link gives the interpreter the name of the provider's command.
+        program.symlink_to(os.path.realpath(sys.executable))
+        (self.root / "agent.py").write_text(AGENT)
+        command = shlex.join([str(program), "-B", str(self.root / "agent.py"), "session-a"])
+        self.tmux("new-session", "-d", "-s", "rivet", "-x", "100", "-y", "12", "-c", str(self.work), command)
+        self.tag = secrets.token_hex(16)
+        self.tmux("set-option", "-s", "@parlor_room_owner", self.tag)
+        self.pane = self.tmux("list-panes", "-t", "rivet", "-F", "#{pane_id}")
+        self.until(lambda: "Ready" in self.screen(), "the agent did not start")
+        self.pid = int(next((claude / "sessions").glob("*.json")).stem)
+        uid = os.geteuid()
+        self.process = {"pid": self.pid, "start_ticks": process_identity(self.pid, uid)[1]}
+        pane_pid = int(self.tmux("display-message", "-p", "-t", self.pane, "#{pane_pid}"))
+        self.pane_process = {"pane_pid": pane_pid, "pane_start_ticks": process_identity(pane_pid, uid)[1]}
+
+    def clear(self, session):
+        """What `/clear` does to the record of the session: the same process, another conversation."""
+        note = self.home / ".claude" / "sessions" / f"{self.pid}.json"
+        new = note.with_suffix(".new")
+        new.write_text(json.dumps({**json.loads(note.read_text()), "sessionId": session}))
+        new.rename(note)
+
+    # The files that `join` writes.
+
+    def put(self, name, value):
+        member_files.put(self.folder / name, value)
+
+    def write_files(self, marked=True, console=None):
+        uid, path = os.geteuid(), self.folder
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.value = secrets.token_hex(32)
+        (path / "token").write_text(self.value + "\n")
+        (path / "token").chmod(0o600)
+        self.put("agent.json", {"id": AGENT_ID, "program": "claude", "name": "Rivet", "folder": str(self.work)})
+        self.put("member.json", {"id": AGENT_ID, "kind": "local", "token_file": str(path / "token"),
+                                 "socket": self.server.path, "console_uid": console or uid,
+                                 "owner_process": self.process})
+        self.put("session.json", {
+            "provider": "claude", "owner_tag": self.tag, "owner_process": self.process, "session_name": "rivet",
+            "tmux_socket": str(self.root / "tmux.sock"), "pane": self.pane, "gate_socket": str(self.write_socket),
+            "transcript": str(self.transcript), "input_lock": str(path / "input.lock"), "caller_uid": uid,
+            "automatic": {**self.pane_process, "enable_file": str(path / "write.enabled")}})
+        wake = {"registration": str(path / "session.json"), "wake_socket": str(self.wake_socket), "caller_uid": uid,
+                "enable_file": str(path / "wake.enabled"), "stamp_file": str(path / "wake.stamp"),
+                "member_file": str(path / "member.json")}
+        self.put("helper.json", {
+            "id": AGENT_ID, "link": str(self.links / f"{AGENT_ID}.json"), "registration": str(path / "session.json"),
+            "wake": wake, "member_file": str(path / "member.json"),
+            "stop_files": {power: str(path / f"{power}.stopped") for power in ("write", "wake")},
+            **({"page_decides": True} if marked else {})})
+        link = self.links / f"{AGENT_ID}.json"
+        link.write_text(json.dumps({
+            "id": AGENT_ID, "provider": "claude", "send": True, "handle": "rivet",
+            "token_sha256": hashlib.sha256(self.value.encode()).hexdigest(), "wake_socket": str(self.wake_socket),
+            "asks": {"program": "claude", "folder": "~/rivet", "wake": True}, "label": "Rivet",
+            "transcript": str(self.transcript), "input_socket": str(self.write_socket),
+            "owner_process": self.process}, indent=2) + "\n")
+
+    def link(self):
+        return json.loads((self.links / f"{AGENT_ID}.json").read_text())
+
+    # The helper.
+
+    def start_helper(self):
+        """The helper in this process, so that a test can stand in for the account of the server."""
+        helper = attend.Helper(AGENT_ID)
+        self.addCleanup(helper.close)
+        helper.open()
+        thread = threading.Thread(target=helper.attend, daemon=True)
+        thread.start()
+
+        def end():
+            helper.ended.set()
+            thread.join(WAIT)
+
+        self.addCleanup(end)
+        return helper
+
+    def helper_command(self):
+        return [sys.executable, "-B", "-m", "parlor_room.onboard.attend", AGENT_ID]
+
+    def helper_process(self, log):
+        """The helper as a process of its own, with a log file as `join` gives it one."""
+        out = open(log, "ab")
+        self.addCleanup(out.close)
+        process = subprocess.Popen(self.helper_command(), cwd=ROOT, stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+
+        def end():
+            process.kill()
+            process.wait(WAIT)
+
+        self.addCleanup(end)
+        return process
+
+    # What the server's side asks of the gates, and what the agent got.
+
+    def ask_gate(self, path, **request):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            channel.settimeout(WAIT)
+            channel.connect(str(path))
+            channel.sendall(json.dumps({"id": secrets.token_hex(16), **request}).encode() + b"\n")
+            with channel.makefile("rb") as stream:
+                line = stream.readline()
+        return json.loads(line) if line else {}
+
+    def answers(self):
+        try:
+            return "generation" in self.ask_gate(self.write_socket, type="status")
+        except OSError:
+            return False
+
+    def send(self, text, transcript=None):
+        """One message as the page sends it: a look, then the text for the conversation that the page shows."""
+        status = self.ask_gate(self.write_socket, type="status")
+        if transcript is None:
+            info = os.stat(self.transcript)
+            transcript = f"{info.st_dev}:{info.st_ino}"
+        self.server.fresh = True
+        return self.ask_gate(self.write_socket, type="send", text=text, transcript=transcript,
+                             owner_generation=status.get("generation"))
+
+    def wake(self):
+        # The agent draws its empty box a moment after it wrote the row of a message.
+        self.until(lambda: self.box() == ">", "the box of the agent did not get empty")
+        self.server.fresh = True
+        return self.ask_gate(self.wake_socket, type="wake", cause="auto")
+
+    def typed(self, transcript=None):
+        rows = [json.loads(line) for line in (transcript or self.transcript).read_text().splitlines()]
+        return [row["message"]["content"] for row in rows if row["type"] == "user"]
+
+    def box(self):
+        """The row of the composer: only its sign while nothing waits there."""
+        return self.screen().splitlines()[1].rstrip()
+
+    # What can stand against a yes.
+
+    @contextlib.contextmanager
+    def stopped(self, *powers):
+        paths = [self.folder / f"{power}.stopped" for power in powers]
+        for path in paths:
+            path.write_text("stopped\n")
+        try:
+            yield
+        finally:
+            for path in paths:
+                path.unlink()
+
+    @contextlib.contextmanager
+    def server_is(self, **changes):
+        before = {name: getattr(self.server, name) for name in changes}
+        for name, value in changes.items():
+            setattr(self.server, name, value)
+        try:
+            yield
+        finally:
+            for name, value in before.items():
+                setattr(self.server, name, value)
+
+    @contextlib.contextmanager
+    def no_server(self):
+        self.server.close()
+        yield
+
+    # The tests.
+
+    def test_an_input_is_typed_only_with_the_yes_of_the_console_for_that_input(self):
+        self.start_helper()
+        other_account = patch.object(ask_server, "peer_uid", return_value=os.geteuid() + 1)
+        # The answer to the first question of an input, the answer to every other one, what else holds, and whether the
+        # message and the wake line are typed.
+        cases = [
+            ("no power", None, NO, None, False, False),
+            ("both powers", None, YES, None, True, True),
+            ("the power to write alone", None, allowed(True, False), None, True, False),
+            ("the power to wake alone", None, allowed(False, True), None, False, True),
+            ("a stop file against a yes", None, YES, self.stopped("write", "wake"), False, False),
+            ("a stop file for the messages alone", None, YES, self.stopped("write"), False, True),
+            ("a power that goes off between the look and the paste", YES, NO, None, False, False),
+            ("a server of another account", None, YES, other_account, False, False),
+            ("a slow server", None, YES, self.server_is(delay=ask_server.ASK_SECONDS + 0.4), False, False),
+            ("a broken answer", None, YES, self.server_is(broken=True), False, False),
+            ("not now", None, {"answer": "not_now", "write": False, "wake": False}, None, False, False),
+            ("taken back", None, {"answer": "taken_back", "write": False, "wake": False}, None, False, False),
+            ("a true power beside asks", None, {"answer": "asks", "write": True, "wake": True}, None, False, False),
+            ("no server", None, YES, self.no_server(), False, False),
+        ]
+        settings = self.work / ".claude" / "settings.local.json"
+        expected = []
+        for number, (name, once, then, more, sends, wakes) in enumerate(cases):
+            with self.subTest(name), more or contextlib.nullcontext():
+                self.server.once, self.server.then = once, then
+                # Each case has the wake limits of a fresh agent.
+                (self.folder / "wake.stamp").unlink(missing_ok=True)
+                text = f"Message {number} of the test."
+                sent, woke = self.send(text), self.wake()
+                expected += [text] * sends + [WAKE_LINE] * wakes
+                self.assertEqual((sent.get("accepted"), woke.get("accepted")), (sends, wakes))
+                self.assertEqual((self.typed(), self.box()), (expected, ">"))
+            if name == "no power":
+                self.assertFalse(settings.exists(), "the rule came before a wake was allowed")
+        # The first allowed wake brought the rule, and its note for `leave`.
+        self.assertEqual(json.loads(settings.read_text()), {"permissions": {"allow": [permission_rule.RULE]}})
+        self.assertEqual(json.loads((self.folder / "rule.json").read_text()),
+                         {"file": str(settings), "rule": permission_rule.RULE})
+        # The log has words, and nothing of what was typed or of the agent's own value.
+        shown = self.log.getvalue()
+        digest = hashlib.sha256(self.value.encode()).hexdigest()
+        self.assertTrue(shown.strip(), "the helper logged nothing")
+        self.assertFalse(any(text in shown for text in ("of the test.", self.value, digest)))
+
+    def test_stop_needs_the_power_to_write(self):
+        self.start_helper()
+        words = []
+        for then in (allowed(False, True), YES):
+            self.server.then = then
+            status = self.ask_gate(self.write_socket, type="status")
+            answer = self.ask_gate(self.write_socket, type="stop", turn="turn-of-the-test",
+                                   owner_generation=status["generation"])
+            words.append(answer.get("reason"))
+        # With the power, the gate comes to its own checks, and no turn runs here.
+        self.assertEqual((words[0], words[1] != "off"), ("off", True))
+        self.assertEqual((self.typed(), self.box()), ([], ">"))
+
+    def test_a_helper_without_the_mark_follows_the_enable_files_and_asks_no_server(self):
+        self.write_files(marked=False)
+        self.server.then = YES
+        self.start_helper()
+        self.assertEqual((self.send("Without a switch.").get("accepted"), self.wake().get("accepted")), (False, False))
+        for power in ("write", "wake"):
+            switch = self.folder / f"{power}.enabled"
+            switch.write_text("enabled\n")
+            switch.chmod(0o600)
+        self.assertEqual((self.send("With the switch.").get("accepted"), self.wake().get("accepted")), (True, True))
+        (self.folder / "wake.stamp").unlink()
+        with self.stopped("write", "wake"):
+            self.assertEqual((self.send("Stopped.").get("accepted"), self.wake().get("accepted")), (False, False))
+        self.assertEqual((self.typed(), self.box(), self.server.asks), (["With the switch.", WAKE_LINE], ">", 0))
+
+    def test_the_mark_with_the_console_of_another_account_is_refused(self):
+        self.write_files(console=os.geteuid() + 1)
+        self.server.then = YES
+        with self.assertRaises(attend.Refused):
+            attend.Helper(AGENT_ID)
+        done = subprocess.run(self.helper_command(), cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=WAIT)
+        self.assertEqual((done.returncode, bool(done.stderr.strip())), (1, True))
+        self.assertEqual((list(self.sockets.glob("rivet-*")), self.server.asks), ([], 0))
+
+    def test_after_clear_the_helper_follows_the_conversation_and_renews_the_link(self):
+        self.start_helper()
+        self.server.then = YES
+        self.assertIs(self.send("Before the clear.").get("accepted"), True)
+        before, old, new = self.link(), self.transcript, self.project / "session-b.jsonl"
+        self.clear("session-b")
+        # The page still shows the old conversation: its message is not typed into the new one.
+        self.assertIsNot(self.send("For the old conversation.").get("accepted"), True)
+        after = self.link()
+        self.assertEqual((after, list(after)), ({**before, "transcript": str(new)}, list(before)))
+        self.assertFalse(new.exists())
+        self.transcript = new
+        self.assertIs(self.send("After the clear.", transcript="new").get("accepted"), True)
+        self.assertIs(self.wake().get("accepted"), True)
+        self.assertEqual((self.typed(old), self.typed(new), self.box()),
+                         (["Before the clear."], ["After the clear.", WAKE_LINE], ">"))
+
+    def test_one_helper_for_an_agent_and_a_killed_one_stops_no_next(self):
+        self.server.then = YES
+        log = self.root / "helper.log"
+        log.write_bytes(b"x" * attend.MAX_LOG)
+        log.chmod(0o644)
+        first = self.helper_process(log)
+        self.until(self.answers, "the helper did not start")
+        second = subprocess.run(self.helper_command(), cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, timeout=WAIT)
+        self.assertEqual((second.returncode, bool(second.stderr.strip()), first.poll()), (1, True, None))
+        self.assertTrue(self.answers(), "the second helper took something of the first")
+
+        first.kill()
+        first.wait(WAIT)
+        self.assertFalse(self.answers())
+        third = self.helper_process(log)
+        self.until(self.answers, "no helper started after a killed one")
+        self.assertIs(self.send("After a killed helper.").get("accepted"), True)
+
+        # The agent ends: the helper ends, and takes its sockets with it.
+        os.kill(self.pid, signal.SIGKILL)
+        self.assertEqual(third.wait(WAIT), 0)
+        self.assertEqual(list(self.sockets.glob("rivet-*")), [])
+        info = log.stat()
+        self.assertEqual(stat.S_IMODE(info.st_mode), 0o600)
+        self.assertLessEqual(info.st_size, attend.MAX_LOG)
+        self.assertNotIn("After a killed helper.", log.read_text())
+        self.assertEqual(self.typed(), ["After a killed helper."])
+
+
+class RuleTests(unittest.TestCase):
+    """`permission_rule.add`: what it writes, and what it leaves alone."""
+
+    OTHERS = {"env": {"A": "1"}, "permissions": {"deny": ["Bash(rm:*)"], "allow": ["Bash(ls:*)"]}, "model": "kite"}
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="rule-"))).resolve()
+        self.count = 0
+
+    def place(self, text=None, mode=0o644):
+        """A working folder of its own, with this text as its settings; the folder, the file and the note."""
+        self.count += 1
+        work = self.root / f"work-{self.count}"
+        (work / ".claude").mkdir(parents=True)
+        path = work / ".claude" / "settings.local.json"
+        if text is not None:
+            path.write_text(text)
+            path.chmod(mode)
+        return work, path, self.root / f"rule-{self.count}.json"
+
+    def test_the_rule_is_added_once_and_every_other_key_stays(self):
+        work, path, note = self.place()
+        path.parent.rmdir()  # No file and no folder for it.
+        for run, word in (("first", permission_rule.ADDED), ("second", permission_rule.THERE)):
+            with self.subTest(run):
+                self.assertEqual(permission_rule.add(str(work), note), word)
+                self.assertEqual(json.loads(path.read_text()), {"permissions": {"allow": [permission_rule.RULE]}})
+                self.assertEqual(json.loads(note.read_text()), {"file": str(path), "rule": permission_rule.RULE})
+        self.assertIsNone(permission_rule.fault(str(work)))
+
+        work, path, note = self.place(json.dumps(self.OTHERS), 0o600)
+        self.assertEqual(permission_rule.add(str(work), note), permission_rule.ADDED)
+        found = json.loads(path.read_text())
+        wanted = {**self.OTHERS, "permissions": {"deny": ["Bash(rm:*)"], "allow": ["Bash(ls:*)", permission_rule.RULE]}}
+        self.assertEqual((found, list(found), list(found["permissions"])), (wanted, list(self.OTHERS), ["deny", "allow"]))
+        self.assertEqual((stat.S_IMODE(path.stat().st_mode), [entry.name for entry in path.parent.iterdir()]),
+                         (0o600, [path.name]))
+        self.assertTrue(note.exists())
+
+    def test_a_rule_that_was_there_is_not_ours(self):
+        text = json.dumps({"permissions": {"allow": [permission_rule.RULE, "Bash(ls:*)"]}})
+        work, path, note = self.place(text)
+        self.assertEqual(permission_rule.add(str(work), note), permission_rule.THERE)
+        self.assertEqual((path.read_text(), note.exists()), (text, False))
+
+    def test_a_damaged_file_and_a_link_stay_as_they_are(self):
+        for name, text in (("not JSON", '{"permissions": '), ("a list", "[]"), ("empty", ""),
+                           ("permissions of another form", '{"permissions": ["all"]}'),
+                           ("an allow of another form", '{"permissions": {"allow": "all"}}')):
+            with self.subTest(name):
+                work, path, note = self.place(text)
+                self.assertEqual(permission_rule.add(str(work), note), permission_rule.DAMAGED)
+                self.assertEqual((path.read_text(), note.exists(), [entry.name for entry in path.parent.iterdir()]),
+                                 (text, False, [path.name]))
+                self.assertIn(str(path), permission_rule.fault(str(work)))
+
+        elsewhere = self.root / "elsewhere.json"
+        text = json.dumps(self.OTHERS)
+        elsewhere.write_text(text)
+        work, path, note = self.place()
+        path.symlink_to(elsewhere)
+        self.assertEqual(permission_rule.add(str(work), note), permission_rule.LINK)
+        self.assertEqual((elsewhere.read_text(), path.is_symlink(), note.exists()), (text, True, False))
+        self.assertIsNotNone(permission_rule.fault(str(work)))
+
+        work, path, note = self.place()
+        folder = self.root / "folder"
+        folder.mkdir()
+        path.parent.rmdir()
+        path.parent.symlink_to(folder)
+        self.assertEqual(permission_rule.add(str(work), note), permission_rule.LINK)
+        self.assertEqual((list(folder.iterdir()), note.exists()), ([], False))
+
+
+class CommandTests(unittest.TestCase):
+    def test_the_command_that_join_starts_is_a_command_of_parlor_room(self):
+        # `join` starts the helper with this command line. The folder of the agents is empty, so the helper says so.
+        with tempfile.TemporaryDirectory() as folder:
+            environment = {**os.environ, "HOME": folder, "PYTHONPATH": str(Path(attend.__file__).parents[2])}
+            for name in [name for name in environment if name.startswith(("PARLOR_", "XDG_"))]:
+                del environment[name]
+            command = join.helper_command("moss")
+            self.assertEqual(command[-2:], ["attend", "moss"])
+            ended = subprocess.run([part for part in command if part != "-P"], env=environment, cwd=folder,
+                                   capture_output=True, text=True, timeout=60)
+        self.assertEqual(ended.returncode, 1, ended.stderr)
+        self.assertNotIn("invalid choice", ended.stderr)
+        self.assertIn(attend.NOT_LINKED.format(id="moss"), ended.stderr + ended.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
