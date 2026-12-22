@@ -39,7 +39,8 @@ request on the owner's socket. The owner's side checks them, and writes them int
 - Before a byte leaves, the server writes its own record: the ID, the session, the direction, the picture IDs **in their order**, a hash of the text, and
   the state `asked`. The state then becomes `delivered`, `unsent` or `unsure`, the three words of the marks of today.
 - **`unsent` only when it is certain that no Enter was pressed** and no call to Codex left. Any time limit, lost connection or restart after that is `unsure`.
-- A request with an ID that is known gives the state back and types nothing. The owner's side remembers the last 64 IDs too and refuses a second one.
+- A request with an ID that is known gives the state back and types nothing. **Both sides keep the ID on the disk before the first key**, so a send
+  that ran into the time limit stays one send, also when the server and the helper both start again.
 - Nothing is tried again by itself, not by the page, the server or the helper. A second send is a new ID, and only the person makes it: "Not sure it
   arrived. Look before you send it again", and two presses. A receipt that comes late turns `unsure` into `delivered`.
 
@@ -50,7 +51,6 @@ request on the owner's socket. The owner's side checks them, and writes them int
 | The path inside a sentence | It stays text. Claude wants to read the file and **asks for permission** |
 | Path, text and Enter with no wait between | **The text was sent without the picture**, and the sign stood alone in the box |
 | The sign came after | About 40 ms for a small file, 220 ms for 1 MiB, more than 4 seconds for 27 MiB |
-| A file that is missing or not readable | It stays text |
 | The file is deleted after the sign | The picture still arrives |
 | A draft was in the box | Ctrl+S puts it aside. After Enter Claude **brings it back by itself**, also with two lines and in a turn |
 | A draft was in the box, and we stop | Ctrl+U empties the box, Ctrl+S brings the draft back, whole |
@@ -60,9 +60,14 @@ A number of signs alone does not say which pictures are sent. So with pictures t
 1. The box is empty, or Ctrl+S makes it empty. It looks again. Not empty, or a draft was put aside before: `unsent`, "The terminal has a draft."
 2. For each ID in order: the path of this ID alone in a paste, then wait until the box holds **exactly** the signs so far and one new one, with the next
    number. At most 1.5 seconds each. Because the box was empty and each step added one, the order of the signs is the order of the IDs.
-3. The text in a paste of its own. The box must still begin with exactly these signs. Then the look at the process as today, then Enter.
-4. Anything else before Enter: no Enter, Ctrl+U, look that the box is empty, Ctrl+S when a draft was put aside. `unsent`: "The picture did not
-   reach Claude. Nothing was sent." If a person types there meanwhile, the gate presses nothing more.
+3. The text in a paste of its own. The box must still begin with exactly these signs, and end with the text.
+4. **The guarded Enter.** A look is not exclusive: a person can type after it. So the gate turns the input of the pane off (`select-pane -d`), waits 0.1
+   seconds until keys that are on their way are drawn, and looks at the whole box and the process once more. Then **one** tmux command compares the pane,
+   the program, the tag and the cursor, turns the input on, and presses Enter; or it turns the input on and says `stale`. A key of the person in this
+   moment is dropped, never mixed in. tmux itself turns the input on after 2 seconds, also when the gate ends [trial: tmux 3.5a].
+5. A stop before Enter, and the box holds only what we typed: Ctrl+U in the same guarded way, then Ctrl+S for a draft that was put aside. The box holds
+   anything else: **no more keys, nothing is deleted**, and the page adds "Your draft is put aside there. Ctrl+S brings it back."
+   Both are `unsent`: "The picture did not reach Claude. Nothing was sent."
 
 A send with pictures has 8 seconds in all; one without keeps its 2.7 seconds and its rules, and never touches a draft.
 **The receipt** compares four things with the submission: the text without the signs, the number of pictures, the names in the record against the IDs
@@ -70,8 +75,9 @@ in their order, and the time. When the text fits and a name does not, it is `uns
 
 ### Gemini
 The same steps with its own sign, which stands over the box. agy **copies the file under a name of its own** [trial], so its record
-does not show our ID: the empty box, the count at each step, the text and the time are the proof. A way to put a draft aside is not known: with a draft in the
-box the answer is `unsent`.
+does not name our pictures. The owner's side compares the copies with ours by sha256: it knows the upload folder from the place of its registered
+transcript, and takes only the last part of the name. All fit, in their order: `delivered`. **Else, or when a copy cannot be read, it stays `unsure`,**
+also when text, number and time fit [open: are the copies the same bytes?]. No way is known to put a draft aside: a box with a draft gives `unsent`.
 
 ### Codex
 - `turn/start` and `turn/steer` say yes to a file that does not exist [trial]. So the file is written and checked before the call.
@@ -89,20 +95,19 @@ device. Then the file is opened below the folder of the store: a plain file of t
 the record. Else `404`.
 
 ## 4. From the agent to the person
+**(a) `parlor-room show FILE "caption"`**, run by Claude. **The owner is fixed when the receipt is issued, never at a first look:**
 
-**(a) `parlor-room show FILE "caption"`**, run by the agent:
+1. The command asks the gate of its session over the owner's socket. The gate takes the process of the caller from the socket, not from its words, and it
+   must descend from the agent process of **this** gate (the walk of the room's members [code: `members.Identity`]). Two sessions of one account are two processes.
+2. The transcript has the running tool call already while the command runs [trial]. The gate takes the one open call whose command has
+   `parlor-room show`. None or two: refused, "Run it alone".
+3. The gate reads the picture's bytes from the command, cleans them (at most 5 MiB), writes the file, and keeps the receipt on the disk: a new random ID,
+   the session, the ID of the tool call, the sha256. The command prints `Shown in the chat: <id> caption`.
+4. The server sees this line in the answer of a call, and asks **the gate of that session** for the ID **and** the ID of that call. The gate gives the bytes only when
+   both are those of the receipt. The server keeps the picture with session, call and direction. **No side opens a path that a transcript names.**
 
-1. It runs in the agent's account. It opens the file with that account's rights, cleans it with `image_check`, and refuses other types and more than 5 MiB.
-   It writes the clean copy as `<id>` into the same private folder.
-2. It prints one line: `Shown in the chat: <id> caption`. It needs no key, no address and no server.
-3. The transcript holds this line as the answer of a command. The page draws the picture at that place. The server's record binds the ID to this session,
-   this entry and the direction "from the agent", at the first sight; the same ID in another entry or session shows nothing.
-4. The server asks the owner's side for `<id>` over its socket, once, and checks the bytes. The owner's side opens only a plain file of its
-   folder, no link. **No side opens a path that a transcript names.**
-
-A made-up line shows nothing: the ID must be in that owner's folder. For Claude, one rule lets it pass with no question:
-`Bash(parlor-room show:*)`. A Codex in its sandbox may not write there [trial];
-the owner can add the folder to `writable_roots`. For the pictures that Codex makes itself this is not needed.
+The line in another session, another call or a printed file shows nothing. One rule lets the command pass with no question: `Bash(parlor-room show:*)`. For Codex and
+Gemini there is no `show` yet: the sandbox of Codex denies the write [trial], and its commands share one process for all its threads.
 
 **(b) Without a new habit**
 
@@ -110,8 +115,8 @@ the owner can add the folder to `writable_roots`. For the pictures that Codex ma
 |---|---|---|
 | Claude, a file tool | **Nothing.** The program knows a tool `SendUserFile`, but a plain terminal session does not have it [trial] | (a) is the way |
 | Claude reads a picture | The bytes are in the transcript | The row says "Image not shown". It is Claude's look, not a message |
-| Codex makes a picture | An item `imageGeneration` with the PNG in `result`, in the event and in the history [trial] | Drawn like (a), from the bytes of `result`. Its `savedPath` is not used |
-| Gemini makes a picture | A link to a JPEG file in the answer [trial] | The link stays text; (a) is the way |
+| Codex makes a picture | An item `imageGeneration` with the PNG in `result`, in the event and in the history [trial] | Drawn like (a), from the bytes of `result`, bound to its thread and item. `savedPath` is not used |
+| Gemini makes a picture | A link to a JPEG file in the answer [trial] | The link stays text |
 
 ## 5. Keeping, and the limits
 
@@ -120,30 +125,25 @@ the owner can add the folder to `writable_roots`. For the pictures that Codex ma
 | Types | PNG, JPEG, WebP; a moving one is refused; **no GIF** | The same on the server; the page and `show` turn nothing else in. A GIF becomes a still on the page; `show` refuses it |
 | A message | One picture | Up to four |
 | Size | 10 MiB, 8,192 pixels a side, 32 million in all | 1 MiB from the page, 5 MiB from `show`, the same pixels |
-| All together | 1 GiB a room; the oldest over a day go first | 1 GiB for all chats, the same rule |
+| All together | 1 GiB a room; the oldest over a day go first | The same for all chats |
 | Age | **No 30 days of its own.** A picture goes with its message: after 30 days, or later while it is one of the newest 2,000 | 30 days, then the caption and "Picture removed" |
 
-A chat reaches back 7 days at most [code: `history`], so a person will seldom see "Picture removed". The owner's folder keeps its files 30 days too:
-the agent may still need the file ("put this into the page").
-
-**No second store of files.** The check, the cleaning, the folder with its rights and the answer headers are those of the room. The room's list is
-bound to a room and to one picture for each message, so the chats get a list of their own (`pictures.sqlite` beside the access file).
+The owner's folder keeps its files 30 days too: the agent may still need one ("put this into the page").
+**No second store of files:** the check, the folder and the headers are those of the room. Only the list is new (`pictures.sqlite` beside the access file).
 
 ## 6. What can go wrong
 
 | Case | Answer |
 |---|---|
 | An older helper | It names no `pictures` in its status: no "+", and the server refuses such a send. It must never type the text alone |
-| A picture that is really a page or a script | Only checked types; `nosniff` and the sandbox header of the room |
 | No receipt after Enter | `unsure`. The pictures stay with the message, for a second send that the person decides |
-| The server stops between `asked` and the answer | At the start each `asked` becomes `unsure` |
+| A side stops between `asked` and the answer | At its start each `asked` becomes `unsure` |
+| Stop is pressed right after a send with pictures | Claude puts signs and text back into the box. They stay there; the page says so [open with pictures] |
 
 ## 7. The changes, in order
-
 1. The reader and long records (section 2). 2. The list, the routes and `show`. 3. The way to Claude and Codex, and the records back. 4. The page. 5. Gemini.
 
 ## 8. The drawing
-
 A phone, a chat with one agent named Kite. On the right the person's bubble: two small pictures side by side, a kitchen shelf and a
 hand-drawn plan, and under them "Which shelf fits the plan?". On the left Kite's answer in two lines, and under it one wide picture, a simple
 drawing of a shelf with three boards, with the caption "The shelf with your measures". At the bottom the box: "+" at the left, one waiting picture
