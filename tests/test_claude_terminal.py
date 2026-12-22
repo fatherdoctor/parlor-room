@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import secrets
 import socket
 import socketserver
@@ -14,7 +15,8 @@ from unittest.mock import patch
 
 from parlor_room import sessions
 from parlor_room.claude_terminal import ClaudeGate, ClaudeHandler
-from parlor_room.terminal_gate import FIELDS
+from parlor_room.messages import MessageError
+from parlor_room.terminal_gate import FIELDS, AgentEnded
 from parlor_room.transcript import TranscriptAdapter, process_start
 
 
@@ -34,11 +36,14 @@ class FakeTerminal:
         self.above_line = None
         self.status_line = "Ready"
         self.draft = ""
+        self.suggestion = ""   # dim text in the empty composer
         self.dialog = False
         self.stale = False
         self.buffer = None
         self.pasted = []
         self.panes = None
+        self.program = "claude"   # the program in front of the pane
+        self.before_paste = None  # runs between the last look and the paste
 
     def record(self, text, uuid=None):
         row = {"type": "user", "uuid": uuid or secrets.token_hex(8) + "-0000",
@@ -54,7 +59,8 @@ class FakeTerminal:
     def screen(self):
         rule = "─" * self.width
         middle = "Do you want to proceed?" if self.dialog else rule
-        rows = [rule, "> " + self.draft, middle, self.status_line]
+        shown = self.draft or (f"\x1b[2m{self.suggestion}\x1b[0m" if self.suggestion else "")
+        rows = [rule, "> " + shown, middle, self.status_line]
         if self.above_line is not None:
             rows.insert(0, self.above_line)
         return rows
@@ -78,11 +84,15 @@ class FakeTerminal:
         if command == "display-message":
             if "-t" in args and args[args.index("-t") + 1] != self.pane_id:
                 raise OSError("can't find pane")
+            if args[-1] == "#{pane_current_command}":
+                return (self.program + "\n").encode()
             return (self.marker() + "\n").encode()
         if command == "capture-pane":
             if "-t" in args and args[args.index("-t") + 1] != self.pane_id:
                 raise OSError("can't find pane")
-            return ("\n".join(self.screen()) + "\n").encode()
+            text = "\n".join(self.screen()) + "\n"
+            # Only -e gives the attributes, as in the real tmux.
+            return (text if "-e" in args else re.sub(r"\x1b\[[0-9;]*m", "", text)).encode()
         if command == "load-buffer":
             self.buffer = data
             return b""
@@ -90,7 +100,11 @@ class FakeTerminal:
             return b""
         if command == "if-shell":
             submit = args[4]
-            if self.stale:
+            if self.before_paste is not None:
+                self.before_paste()
+            # The condition compares `#{pane_current_command}` with the name at the end of the marker.
+            if (self.stale or ":#{pane_current_command}," not in args[3]
+                    or f":{self.program}}}," not in args[3]):
                 return b"stale\n"
             if "paste-buffer" in submit:
                 text = self.buffer.decode()
@@ -230,6 +244,17 @@ class ClaudeGateTests(unittest.TestCase):
         self.assertTrue(self.send("idle after resize"))
         self.assertEqual(self.terminal.pasted, ["idle after resize"])
 
+    def test_a_dim_suggestion_in_the_empty_composer_is_idle(self):
+        self.terminal.suggestion = 'Try "fix typecheck errors"'
+        self.assertIn(b"\x1b[2mTry", self.terminal.call("capture-pane", "-e", "-p", "-t", "%1"))
+        self.assertIn(b'> Try "fix', self.terminal.call("capture-pane", "-p", "-t", "%1"))
+        status = self.gate.status()
+        self.assertEqual((status["reason"], status["phase"]), ("ready", "idle"))
+        self.terminal.status_line = "\x1b[2mWorking…\x1b[0m"
+        self.assertEqual(self.gate.status()["reason"], "busy")
+        self.terminal.status_line, self.terminal.draft = "Ready", "half a line"
+        self.assertEqual(self.gate.status()["reason"], "draft")
+
     def test_dead_pane_refuses_send(self):
         self.terminal.dead = True
         status = self.gate.status()
@@ -298,6 +323,75 @@ class ClaudeGateTests(unittest.TestCase):
         self.terminal.stale = True
         self.assertFalse(self.send("changed at the last check"))
         self.assertEqual(self.terminal.pasted, [reason for reason, _ in cases])
+
+    def test_a_program_that_ended_gets_no_text(self):
+        def end():
+            self.terminal.program = "bash"
+
+        for name, when in (("before the look", end), ("after the look", None)):
+            with self.subTest(name):
+                self.terminal.program = "claude"
+                self.terminal.before_paste = None if when else end
+                if when:
+                    when()
+                with self.assertRaises(AgentEnded):
+                    self.send("echo must not run")
+                self.assertEqual((self.terminal.pasted, self.rows()), ([], []))
+
+    def test_the_name_of_an_interpreter_counts_only_for_the_provider(self):
+        for program, command, accepted in (
+            ("Claude", None, True),
+            ("node", ("node", ["node", "--no-warnings", "/opt/bin/claude"]), True),
+            ("node", ("claude", ["node", "/opt/cli.js"]), True),
+            ("node", ("node", ["node", "/opt/server.js"]), False),
+            ("node", None, False),
+            # A shell is no interpreter of the provider, whatever the registered process says.
+            ("bash", ("claude", ["bash", "/opt/bin/claude"]), False),
+            ("", ("claude", ["claude"]), False),
+        ):
+            with self.subTest(program=program, command=command), patch(
+                    "parlor_room.terminal_owner.process_command", return_value=command):
+                self.assertIs(self.gate.program_accepted(program), accepted)
+
+    def test_a_program_name_with_tmux_format_characters_is_never_compared(self):
+        self.gate.owner_commands = ("claude", "x}},1")
+        self.terminal.program = "x}},1"
+        self.assertEqual(self.gate.program(), "")
+        with self.assertRaises(AgentEnded):
+            self.send("must not be typed")
+        self.assertEqual(self.terminal.pasted, [])
+
+    def test_the_handler_names_an_ended_agent_and_the_page_keeps_the_text(self):
+        server = socketserver.UnixStreamServer(str(self.gate.endpoint), ClaudeHandler)
+        server.gate = self.gate
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        adapter = TranscriptAdapter(self.transcript, str(self.gate.endpoint), provider="claude",
+                                    input_uid=os.geteuid())
+        generation = adapter.snapshot()["generation"]
+        self.terminal.before_paste = lambda: setattr(self.terminal, "program", "bash")
+        with redirect_stderr(StringIO()) as log:
+            reply = adapter.exchange({"type": "send", "transcript": self.identity(), "text": "echo must not run",
+                                      "owner_generation": self.gate.generation}, timeout=3)
+            self.assertEqual((reply["accepted"], reply["reason"]), (False, "ended"))
+            # The server answers a MessageError with its own words, and the page shows them beside the text.
+            with self.assertRaisesRegex(MessageError, r"^The agent has ended\. Your message stays here\.$"):
+                adapter.send("echo must not run", generation)
+        self.assertIn('"action":"gate_send","result":"refused"', log.getvalue())
+        self.assertIsNone(adapter.receipt)
+        self.assertEqual(self.terminal.pasted, [])
+
+    def test_a_process_that_ended_before_the_send_has_the_same_words(self):
+        pid = os.getpid()
+        adapter = TranscriptAdapter(self.transcript, str(self.gate.endpoint), provider="claude",
+                                    input_uid=os.geteuid(),
+                                    owner_process={"pid": pid, "start_ticks": process_start(pid) + 1})
+        with patch.object(adapter, "exchange") as exchange, \
+                self.assertRaisesRegex(MessageError, "The agent has ended"):
+            adapter.send("echo must not run", "0" * 32)
+        exchange.assert_not_called()
 
     def test_claude_read_and_send_before_and_after_restart(self):
         self.gate = self.make_gate(session_name="claude-desk", session_id="claude-01")

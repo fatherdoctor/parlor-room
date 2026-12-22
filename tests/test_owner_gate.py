@@ -2,8 +2,10 @@ import fcntl
 import json
 import os
 import pty
+import re
 import secrets
 import shutil
+import signal
 import socketserver
 import subprocess
 import sys
@@ -15,7 +17,10 @@ from unittest.mock import patch
 from pathlib import Path
 
 from probes.owner_gate import DeliveryUnconfirmed, Gate, Handler, PANE_FORMAT
-from parlor_room.transcript import TranscriptAdapter, user_text
+from parlor_room.claude_terminal import ClaudeGate
+from parlor_room.terminal_gate import AgentEnded
+from parlor_room.terminal_owner import process_stat
+from parlor_room.transcript import TranscriptAdapter, process_start, user_text
 
 
 @unittest.skipIf(os.getuid() == 0, "requires non-root probe")
@@ -133,7 +138,8 @@ class OwnerGateTests(unittest.TestCase):
 
         def call(command, *args, **kwargs):
             if command == "capture-pane":
-                return screen_text.encode()
+                # Only -e gives the attributes, as in the real tmux.
+                return (screen_text if "-e" in args else re.sub(r"\x1b\[[0-9;]*m", "", screen_text)).encode()
             if command == "display-message":
                 return ":".join(original).encode()
             return native_call(command, *args, **kwargs)
@@ -148,6 +154,12 @@ class OwnerGateTests(unittest.TestCase):
             screen_text = "────────────\n>\n────────────\n? for shortcuts · 2 task(s)\n"
             self.assertTrue(self.gate.status()["ready"])
             self.assertEqual(self.gate.status()["phase"], "idle")
+            # A dim suggestion changes neither the word nor the fingerprint; typed text is a draft.
+            empty = self.gate.inspect()
+            screen_text = screen_text.replace(">", "> \x1b[2mTry this\x1b[0m")
+            self.assertEqual(self.gate.inspect(), empty)
+            screen_text = screen_text.replace("\x1b[2m", "")
+            self.assertEqual(self.gate.status()["reason"], "draft")
             original[0] = str(pid + 1)
             self.assertEqual(self.gate.status()["reason"], "unavailable")
             self.assertFalse(self.gate.send(self.request("stale provider"), os.getuid()))
@@ -303,3 +315,119 @@ class OwnerGateTests(unittest.TestCase):
             client.wait(timeout=2)
             os.close(slave)
             os.close(master)
+
+
+@unittest.skipUnless(os.path.exists("/usr/bin/tmux") and os.getuid(), "requires non-root tmux")
+class ShellPaneTests(unittest.TestCase):
+    """An agent that a real shell started, in a tmux server of the test's own. When it ends, the shell is back."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="parlor-room-shell-test-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.socket = self.root / "tmux.sock"
+        self.transcript = self.root / "view.jsonl"
+        self.transcript.touch()
+        self.switch = self.root / "enable"
+        self.switch.write_text("enabled\n")
+        self.switch.chmod(0o600)
+
+    def tmux_try(self, *args):
+        return subprocess.run(["/usr/bin/tmux", "-S", str(self.socket), "-f", "/dev/null", *args],
+                              capture_output=True, text=True, timeout=2)
+
+    def tmux(self, *args):
+        result = self.tmux_try(*args)
+        result.check_returncode()
+        return result.stdout.strip()
+
+    def until(self, done, what):
+        for _ in range(200):
+            if done():
+                return
+            time.sleep(0.02)
+        self.fail(f"the scratch pane never showed {what}")
+
+    def program(self):
+        return self.tmux("display-message", "-p", "-t", self.pane, "#{pane_current_command}")
+
+    def start(self, program="claude", script="agent.py"):
+        # A link gives the interpreter the name that the process then has in tmux.
+        command = self.root / program
+        command.symlink_to(os.path.realpath(sys.executable))
+        source = self.root / script
+        source.write_text('import json, sys\nprint("Agent ready", flush=True)\n'
+                          'for line in sys.stdin:\n'
+                          '    with open(sys.argv[1], "a", encoding="utf-8") as out:\n'
+                          '        row = {"type": "user", "message": {"role": "user", "content": line.rstrip("\\n")}}\n'
+                          '        out.write(json.dumps(row) + "\\n")\n', encoding="utf-8")
+        self.tmux("new-session", "-d", "-s", "desk", "-x", "200", "-y", "20", "/bin/sh", "-i")
+        self.addCleanup(self.tmux_try, "kill-server")
+        tag = secrets.token_hex(16)
+        self.tmux("set-option", "-s", "@parlor_room_owner", tag)
+        self.pane = self.tmux("list-panes", "-t", "desk", "-F", "#{pane_id}")
+        self.tmux("send-keys", "-t", self.pane, f"{command} {source} {self.transcript}", "Enter")
+        self.until(lambda: "Agent ready" in self.tmux("capture-pane", "-p", "-t", self.pane).splitlines(), "the agent")
+        self.assertEqual(self.program(), program)
+        shell_pid = int(self.tmux("display-message", "-p", "-t", self.pane, "#{pane_pid}"))
+        self.agent = process_stat(shell_pid, os.geteuid())[3]  # the process group in front
+        self.assertNotEqual(self.agent, shell_pid)
+        self.gate = ClaudeGate({
+            "provider": "claude", "owner_tag": tag,
+            "owner_process": {"pid": self.agent, "start_ticks": process_start(self.agent)},
+            "tmux_socket": str(self.socket), "gate_socket": str(self.root / "gate.sock"),
+            "transcript": str(self.transcript), "input_lock": str(self.root / "input.lock"),
+            "caller_uid": os.geteuid(), "pane": self.pane,
+            "automatic": {"pane_pid": shell_pid, "pane_start_ticks": process_start(shell_pid),
+                          "enable_file": str(self.switch)}})
+
+    def end_agent(self):
+        os.kill(self.agent, signal.SIGKILL)
+        self.until(lambda: self.program() == "sh", "the shell")
+
+    def send(self, text):
+        info = self.transcript.stat()
+        return self.gate.send({"type": "send", "text": text, "transcript": f"{info.st_dev}:{info.st_ino}",
+                               "owner_generation": self.gate.generation}, os.geteuid())
+
+    def assert_the_shell_ran_nothing(self, wrong):
+        # The shell reads its input in order: once it ran this line, an earlier one would have run too.
+        after = self.root / "after"
+        self.tmux("send-keys", "-t", self.pane, f"touch {after}", "Enter")
+        self.until(after.exists, "the shell's own command")
+        self.assertFalse(wrong.exists())
+        self.assertNotIn(str(wrong), self.tmux("capture-pane", "-p", "-t", self.pane))
+        self.assertEqual(self.transcript.read_text(), "")
+        self.assertEqual(self.tmux_try("list-buffers").stdout, "")
+
+    def test_the_agent_takes_a_message_under_its_own_name(self):
+        self.start()
+        self.assertTrue(self.send("an invented message"))
+        self.assertIn("an invented message", self.transcript.read_text())
+
+    def test_the_agent_takes_a_message_under_the_name_of_its_interpreter(self):
+        self.start(program="node", script="claude")
+        self.assertTrue(self.send("an invented message"))
+        self.assertIn("an invented message", self.transcript.read_text())
+
+    def test_an_agent_that_ended_before_the_look(self):
+        self.start()
+        self.end_agent()
+        wrong = self.root / "wrong"
+        with self.assertRaises(AgentEnded):
+            self.send(f"touch {wrong}")
+        self.assert_the_shell_ran_nothing(wrong)
+
+    def test_an_agent_that_ended_between_the_look_and_the_paste(self):
+        self.start()
+        wrong = self.root / "wrong"
+        native_call = self.gate.call
+
+        def call(command, *args, **kwargs):
+            if command == "if-shell":
+                self.end_agent()
+            return native_call(command, *args, **kwargs)
+
+        with patch.object(self.gate, "call", side_effect=call), self.assertRaises(AgentEnded):
+            self.send(f"touch {wrong}")
+        self.assert_the_shell_ran_nothing(wrong)

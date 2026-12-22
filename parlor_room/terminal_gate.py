@@ -16,7 +16,7 @@ from pathlib import Path
 from parlor_room.audit import audit
 from parlor_room.local_socket import peer_uid, unix_server
 from parlor_room.messages import MAX_JSON, MessageError, validate_message
-from .terminal_readiness import classify_terminal
+from .terminal_readiness import classify_terminal, plain_rows
 from parlor_room.transcript import TRANSCRIPT_FORMATS, matches_receipt
 
 
@@ -28,10 +28,18 @@ FIELDS = (
 )
 INPUT_FORMAT = ":".join(f"#{{{name}}}" for name in FIELDS[:4])
 PANE_FORMAT = ":".join(f"#{{{name}}}" for name in FIELDS)
+# The program in front of the pane. `pane_pid` stays the same when a program ends and its shell comes back.
+PROGRAM_FORMAT = "#{pane_current_command}"
+# The name goes back into a tmux condition, so it holds no character with a meaning there.
+PROGRAM_NAME = re.compile(r"[A-Za-z0-9_.+-]+")
 
 
 class DeliveryUnconfirmed(RuntimeError):
     """The terminal may have received input before receipt could be verified."""
+
+
+class AgentEnded(RuntimeError):
+    """Another program is in front of the registered pane. Nothing was typed."""
 
 
 class Gate:
@@ -154,6 +162,38 @@ class Gate:
     def registered(self):
         return self.tag_option == "@parlor_room_owner"
 
+    def program(self):
+        """The name of the program in front of the pane, or an empty text for a name that cannot be compared."""
+        name = self.call("display-message", "-p", "-t", self.pane, PROGRAM_FORMAT).decode("utf-8", "replace").strip()
+        return name if PROGRAM_NAME.fullmatch(name) else ""
+
+    def program_accepted(self, name):
+        """True for the command names of the registered provider. The name of an interpreter counts only while
+        the registered process runs the provider in it."""
+        # terminal_owner.py imports this module.
+        from .terminal_owner import RUNTIME_WRAPPERS, command_matches, process_command
+
+        folded = name.casefold()
+        if folded in {command.casefold() for command in self.owner_commands}:
+            return True
+        if folded not in RUNTIME_WRAPPERS:
+            return False
+        command = process_command(self.owner_pid, self.uid)
+        return command is not None and command_matches(*command, self.owner_commands)
+
+    def agent_ended(self):
+        """True when tmux shows another program than the provider in front of the registered pane."""
+        try:
+            return self.registered and not self.program_accepted(self.program())
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def refused(self):
+        """The answer of a send that typed nothing: False, or `AgentEnded` when that is the reason."""
+        if self.agent_ended():
+            raise AgentEnded
+        return False
+
     def inspect(self, *, for_send=False):
         self.phase = None
         rediscovered = False
@@ -192,14 +232,17 @@ class Gate:
             # Only target identity and input flags belong in the atomic paste guard.
             state = (":".join(marker.split(":")[:4]), self.generation)
             if for_send:
-                return ("ready", state) if self.owner_current() else ("unavailable", None)
+                name = self.program()
+                if not self.program_accepted(name):
+                    return "ended", None
+                return ("ready", (*state, name)) if self.owner_current() else ("unavailable", None)
         try:
-            screen = self.call("capture-pane", "-p", "-t", self.pane)
+            screen = self.call("capture-pane", "-e", "-p", "-t", self.pane)
         except (OSError, subprocess.SubprocessError):
             if self.registered and self.owner_current():
                 return "unknown", state
             raise
-        lines = screen.decode("utf-8", errors="replace").splitlines()
+        lines = plain_rows(screen)
         after = self.call("display-message", "-p", "-t", self.pane, PANE_FORMAT).decode().strip()
         if self.registered:
             if after.split(":")[:4] != marker.split(":")[:4] or not self.owner_current():
@@ -209,7 +252,7 @@ class Gate:
             return reason, state
         if marker != after or not self.owner_current():
             return "unknown", None
-        fingerprint = marker, hashlib.sha256(screen).hexdigest()
+        fingerprint = marker, hashlib.sha256("".join(row + "\n" for row in lines).encode()).hexdigest()
         if self.automatic is None:
             if pane["session_attached"]:
                 return "terminal_attached", None
@@ -295,7 +338,7 @@ class Gate:
         with self.lock():
             state = self.verify_submission()
             if state is None or (self.automatic is not None and request.get("owner_generation") != self.generation):
-                return False
+                return self.refused()
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
             with os.fdopen(os.open(self.transcript, flags), "rb") as source:
                 info = os.fstat(source.fileno())
@@ -309,14 +352,19 @@ class Gate:
                 return True
 
     def paste(self, message, state, deadline):
-        marker, _ = state
+        marker = state[0]
         pane_format = INPUT_FORMAT if self.registered else PANE_FORMAT
-        condition = f"#{{&&:#{{==:{pane_format},{marker}}},#{{==:#{{{self.tag_option}}},{self.probe_tag}}}}}"
+        # The state of a registered pane holds the accepted name. A scratch probe has no provider process: its
+        # program is the one that stands behind the armed screen, which the look below compares again.
+        name = state[2] if self.registered else self.program()
+        # One tmux command checks the program in front and pastes, with no wait between the two.
+        condition = (f"#{{&&:#{{==:{pane_format}:{PROGRAM_FORMAT},{marker}:{name}}},"
+                     f"#{{==:#{{{self.tag_option}}},{self.probe_tag}}}}}")
         buffer = f"parlor-room-probe-{os.getpid()}"
         self.call("load-buffer", "-b", buffer, "-", data=message.encode(), timeout=self.remaining(deadline))
         try:
             if self.inspect(for_send=True) != ("ready", state):
-                return False
+                return self.refused()
             submit = (f"paste-buffer -p -b {buffer} -t {self.pane} ; "
                       f"send-keys -t {self.pane} Enter ; display-message -p sent")
             timeout = self.remaining(deadline)
@@ -326,7 +374,7 @@ class Gate:
             except (OSError, subprocess.SubprocessError) as exc:
                 raise DeliveryUnconfirmed from exc
             if result.strip() == b"stale":
-                return False
+                return self.refused()
             if result.strip() != b"sent":
                 raise DeliveryUnconfirmed
             return True
@@ -390,6 +438,9 @@ class Handler(socketserver.BaseRequestHandler):
         except DeliveryUnconfirmed:
             reply = {"accepted": False, "reason": "unconfirmed"}
             outcome = "unconfirmed"
+        except AgentEnded:
+            reply = {"accepted": False, "reason": "ended"}
+            outcome = "refused"
         except (OSError, RuntimeError, ValueError, KeyError, RecursionError, subprocess.SubprocessError):
             outcome = "error"
         if action:

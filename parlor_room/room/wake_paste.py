@@ -5,13 +5,15 @@ and `Gate.paste` of `terminal_gate.py` are made for an operator's message, which
 turn: they compare the first 4 pane fields and send the text and Enter in one step. A wake must not land in a
 turn, a dialog, a draft or a wrapped row, so this file has its own check and its own paste:
 
-1. State: the idle check gives the full pane marker (all 11 fields) and the hash of the screen.
+1. State: the idle check gives the full pane marker (all 11 fields) and the hash of the screen's plain rows,
+   without a dim suggestion behind the prompt: a suggestion is no draft, and it may change by itself.
 2. Look again after `load-buffer`: the same marker and the same hash, or stop.
-3. Take the stamp line, then paste without Enter under `if-shell -F` on all 11 fields and the owner tag.
-   `stale` means that nothing was typed: the stamp line goes back.
+3. Take the stamp line, then paste without Enter under `if-shell -F` on all 11 fields, the name of the provider's
+   program in front of the pane, and the owner tag. `stale` means that nothing was typed: the stamp line goes
+   back. The word is `ended` when another program, such as the shell, is in front.
 4. Read the composer every 0.1 seconds until its row is the prompt and the line as written, with the cursor at
    its end. A dialog, a busy marker, a changed pane or the deadline ends the wake with no Enter.
-5. Enter alone, under a second `if-shell -F` on the marker of step 4.
+5. Enter alone, under a second `if-shell -F` on the marker of step 4 and the same program name.
 
 Then the transcript must hold the line as a new operator record. Everything that fails before the paste of step 3
 is a clean refusal; everything after it is `unconfirmed`, and no key is sent to clear the composer.
@@ -30,8 +32,8 @@ import time
 from dataclasses import dataclass
 
 from ..audit import audit
-from ..terminal_gate import FIELDS, MAX_TRANSCRIPT_DELTA, PANE_FORMAT
-from ..terminal_readiness import classify, screen_busy
+from ..terminal_gate import FIELDS, MAX_TRANSCRIPT_DELTA, PANE_FORMAT, PROGRAM_FORMAT, PROGRAM_NAME
+from ..terminal_readiness import classify, plain_rows, screen_busy
 from ..transcript import matches_receipt
 
 
@@ -74,12 +76,13 @@ class Look:
     screen_hash: str
     pane: dict
     prefix: str  # the composer row up to the cursor
+    program: str  # the name of the program in front of the pane
 
 
 class Wake:
     """The helpers of the two calls below, over one gate."""
 
-    FORMAT = PANE_FORMAT + ":#{pane_width}"
+    FORMAT = PANE_FORMAT + ":#{pane_width}:" + PROGRAM_FORMAT
     TMUX_ERRORS = (OSError, subprocess.SubprocessError, ValueError)
 
     def __init__(self, gate):
@@ -101,17 +104,26 @@ class Wake:
         return self.gate.call(*args, data=data, timeout=self.left())
 
     def read_pane(self):
-        """`(marker, pane, width)` of the pane now, or None when tmux did not give 12 numbers."""
-        values = self.call("display-message", "-p", "-t", self.gate.pane, self.FORMAT).decode().strip().split(":")
+        """`(marker, pane, width, program)` of the pane now, or None when tmux did not give 12 numbers. A program
+        name that cannot be compared is an empty text."""
+        answer = self.call("display-message", "-p", "-t", self.gate.pane, self.FORMAT).decode("utf-8", "replace")
+        *values, program = answer.strip().split(":", len(FIELDS) + 1)
         if len(values) != len(FIELDS) + 1 or not all(re.fullmatch(r"[0-9]+", value) for value in values):
             return None
         numbers = [int(value) for value in values]
-        return ":".join(values[:-1]), dict(zip(FIELDS, numbers[:-1], strict=True)), numbers[-1]
+        return (":".join(values[:-1]), dict(zip(FIELDS, numbers[:-1], strict=True)), numbers[-1],
+                program if PROGRAM_NAME.fullmatch(program) else "")
 
-    def condition(self, marker):
-        """True in tmux while all 11 pane fields are those of `marker` and the server still has the owner tag."""
+    def condition(self, marker, program):
+        """True in tmux while all 11 pane fields are those of `marker`, `program` is in front of the pane and the
+        server still has the owner tag."""
         gate = self.gate
-        return f"#{{&&:#{{==:{PANE_FORMAT},{marker}}},#{{==:#{{{gate.tag_option}}},{gate.probe_tag}}}}}"
+        return (f"#{{&&:#{{==:{PANE_FORMAT}:{PROGRAM_FORMAT},{marker}:{program}}},"
+                f"#{{==:#{{{gate.tag_option}}},{gate.probe_tag}}}}}")
+
+    def ended_or(self, word):
+        """`ended` when another program is in front of the pane, else `word`."""
+        return "ended" if self.gate.agent_ended() else word
 
     def pane_pid(self):
         pid = getattr(self.gate, "pane_pid", None)
@@ -120,12 +132,12 @@ class Wake:
     # The idle check
 
     def look(self):
-        """A `Look` at an idle pane, or one reason word: `off`, `busy`, `unknown` or `unavailable`."""
+        """A `Look` at an idle pane, or one reason word: `off`, `busy`, `unknown`, `unavailable` or `ended`."""
         gate = self.gate
         if not isinstance(getattr(gate, "automatic", None), dict):
             return "unknown"
         if not gate.owner_current():
-            return "unavailable"
+            return self.ended_or("unavailable")
         if not gate.enabled():
             return "off"
         try:
@@ -137,20 +149,23 @@ class Wake:
             return "unavailable"
         if before is None:
             return "unknown"
-        marker, pane, width = before
+        marker, pane, width, program = before
         if pane["pane_dead"] or pane["pane_pid"] != self.pane_pid():
             return "unavailable"
+        if not gate.program_accepted(program):
+            return "ended"
         if pane["pane_in_mode"] or pane["pane_input_off"]:
             return "unknown"
         try:
-            screen = self.call("capture-pane", "-p", "-t", gate.pane)
+            screen = self.call("capture-pane", "-e", "-p", "-t", gate.pane)
             after = self.read_pane()
         except self.TMUX_ERRORS:
             return "unknown"
-        # All 11 fields and the width: an attached client, a moved cursor and a grown history all show here.
+        # All 11 fields, the width and the program: an attached client, a moved cursor and a grown history all
+        # show here.
         if after != before or not gate.owner_current():
-            return "unknown"
-        lines = screen.decode("utf-8", errors="replace").splitlines()
+            return self.ended_or("unknown")
+        lines = plain_rows(screen)
         cursor_x, cursor_y = pane["cursor_x"], pane["cursor_y"]
         reason = self.screen_word(lines, cursor_x, cursor_y)
         if reason != "ready":
@@ -159,7 +174,8 @@ class Wake:
         if cursor_y >= len(lines) or cursor_x + len(WAKE_LINE) >= width:
             return "unknown"
         prefix = lines[cursor_y][:cursor_x].ljust(cursor_x)
-        return Look(marker, hashlib.sha256(screen).hexdigest(), pane, prefix)
+        plain = "".join(line + "\n" for line in lines).encode()
+        return Look(marker, hashlib.sha256(plain).hexdigest(), pane, prefix, program)
 
     def screen_word(self, lines, cursor_x, cursor_y):
         """`ready` for an idle, empty composer. A draft, a dialog and a turn are all `busy` to a wake."""
@@ -264,7 +280,8 @@ class Wake:
                 second = self.look()
                 if not isinstance(second, Look):
                     raise Stop(second)
-                if (second.marker, second.screen_hash) != (first.marker, first.screen_hash):
+                if ((second.marker, second.screen_hash, second.program)
+                        != (first.marker, first.screen_hash, first.program)):
                     raise Stop("busy")
                 self.left()
                 # Step 3: the stamp, then the paste without Enter.
@@ -282,20 +299,20 @@ class Wake:
                     raise Stop("unknown") from error
                 sent_at = CLOCK()
                 self.typed = True  # From here every failure is `unconfirmed`.
-                answer = gate.call("if-shell", "-F", "-t", gate.pane, self.condition(first.marker),
+                answer = gate.call("if-shell", "-F", "-t", gate.pane, self.condition(first.marker, first.program),
                                    f"paste-buffer -p -b {buffer} -t {gate.pane} ; display-message -p pasted",
                                    "display-message -p stale", timeout=timeout).strip()
                 if answer == b"stale":
                     # tmux ran the other branch: nothing was typed, so the place is free again.
                     self.typed = False
                     self.give_back(give_back_stamp, taken)
-                    raise Stop("stale")
+                    raise Stop(self.ended_or("stale"))
                 if answer != b"pasted":
                     raise Stop("paste")
                 # Step 4: read the composer.
                 marker = self.composer(first)
                 # Step 5: Enter alone.
-                answer = self.call("if-shell", "-F", "-t", gate.pane, self.condition(marker),
+                answer = self.call("if-shell", "-F", "-t", gate.pane, self.condition(marker, first.program),
                                    f"send-keys -t {gate.pane} Enter ; display-message -p entered",
                                    "display-message -p stale").strip()
                 if answer != b"entered":
@@ -335,17 +352,17 @@ class Wake:
         cursor_x = first.pane["cursor_x"] + len(WAKE_LINE)
         while True:
             before = self.read_pane()
-            screen = self.call("capture-pane", "-p", "-t", gate.pane)
+            screen = self.call("capture-pane", "-e", "-p", "-t", gate.pane)
             after = self.read_pane()
             if before is None or after is None:
                 raise Stop("pane")
-            marker, pane, _ = before
-            if (pane["pane_dead"] or pane["pane_in_mode"] or pane["pane_input_off"]
+            marker, pane, _, program = before
+            if (program != first.program or pane["pane_dead"] or pane["pane_in_mode"] or pane["pane_input_off"]
                     or pane["pane_pid"] != first.pane["pane_pid"]
                     or pane["session_attached"] != first.pane["session_attached"] or not gate.owner_current()):
                 raise Stop("pane")
             if before == after:
-                lines = screen.decode("utf-8", errors="replace").splitlines()
+                lines = plain_rows(screen)
                 row = pane["cursor_y"]
                 words = [gate.classify_screen(lines, pane["cursor_x"], row)]
                 # A reviewed profile can look for a dialog higher above the prompt than `classify_screen` does.

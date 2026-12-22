@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import secrets
 import socket
 import socketserver
@@ -47,6 +48,7 @@ class FakeGeminiTerminal:
         self.above_line = None
         self.status_line = "auto · Gemini 4 Neon · high"
         self.draft = ""
+        self.suggestion = ""   # dim text in the empty composer
         self.dialog = False
         self.running_command = False
         self.activity_row = None
@@ -56,6 +58,8 @@ class FakeGeminiTerminal:
         self.buffer = None
         self.pasted = []
         self.panes = None
+        self.program = "agy"      # the program in front of the pane
+        self.before_paste = None  # runs between the last look and the paste
         self.step = 0
 
     def record(self, text, step=None):
@@ -95,7 +99,8 @@ class FakeGeminiTerminal:
                     "Upgrade to Antigravity CLI" if self.dialog else ""]
         rule = "─" * self.width
         middle = "Upgrade to Antigravity CLI" if self.dialog else rule
-        rows = [rule, "❯ " + self.draft, middle, *self.task_block()]
+        shown = self.draft or (f"\x1b[2m{self.suggestion}\x1b[0m" if self.suggestion else "")
+        rows = [rule, "❯ " + shown, middle, *self.task_block()]
         if self.above_line is not None:
             rows.insert(0, self.above_line)
         if self.activity_row is not None:
@@ -122,11 +127,15 @@ class FakeGeminiTerminal:
         if command == "display-message":
             if "-t" in args and args[args.index("-t") + 1] != self.pane_id:
                 raise OSError("can't find pane")
+            if args[-1] == "#{pane_current_command}":
+                return (self.program + "\n").encode()
             return (self.marker() + "\n").encode()
         if command == "capture-pane":
             if "-t" in args and args[args.index("-t") + 1] != self.pane_id:
                 raise OSError("can't find pane")
-            return ("\n".join(self.screen()) + "\n").encode()
+            text = "\n".join(self.screen()) + "\n"
+            # Only -e gives the attributes, as in the real tmux.
+            return (text if "-e" in args else re.sub(r"\x1b\[[0-9;]*m", "", text)).encode()
         if command == "load-buffer":
             self.buffer = data
             return b""
@@ -134,7 +143,11 @@ class FakeGeminiTerminal:
             return b""
         if command == "if-shell":
             submit = args[4]
-            if self.stale:
+            if self.before_paste is not None:
+                self.before_paste()
+            # The condition compares `#{pane_current_command}` with the name at the end of the marker.
+            if (self.stale or ":#{pane_current_command}," not in args[3]
+                    or f":{self.program}}}," not in args[3]):
                 return b"stale\n"
             if "paste-buffer" in submit:
                 text = self.buffer.decode()
@@ -380,6 +393,17 @@ class GeminiGateTests(unittest.TestCase):
         self.assertEqual(self.terminal.pasted, ["idle with a task"])
         self.assertIn("idle with a task", self.rows()[-1]["content"])
 
+    def test_a_dim_suggestion_in_the_empty_composer_is_idle(self):
+        self.terminal.suggestion = "Ask anything"
+        self.assertIn(b"\x1b[2mAsk", self.terminal.call("capture-pane", "-e", "-p", "-t", "%1"))
+        self.assertIn("❯ Ask".encode(), self.terminal.call("capture-pane", "-p", "-t", "%1"))
+        status = self.gate.status()
+        self.assertEqual((status["reason"], status["phase"]), ("ready", "idle"))
+        self.terminal.dialog = True
+        self.assertEqual(self.gate.status()["reason"], "dialog")
+        self.terminal.dialog, self.terminal.draft = False, "half a line"
+        self.assertEqual(self.gate.status()["reason"], "draft")
+
     def test_dead_pane_refuses_send(self):
         self.terminal.dead = True
         status = self.gate.status()
@@ -499,6 +523,38 @@ class GeminiGateTests(unittest.TestCase):
         self.terminal.stale = True
         self.assertFalse(self.send("changed at the last check"))
         self.assertEqual(self.terminal.pasted, [reason for reason, _ in cases])
+
+    def test_both_command_names_and_an_interpreter_take_a_message(self):
+        for program in ("agy", "gemini", "node"):
+            with self.subTest(program), patch("parlor_room.terminal_owner.process_command",
+                                              return_value=("node", ["node", "/opt/bin/gemini"])):
+                self.terminal.program = program
+                self.assertTrue(self.send(program))
+        self.assertEqual(self.terminal.pasted, ["agy", "gemini", "node"])
+
+    def test_a_program_that_ended_gets_no_text_and_the_handler_names_it(self):
+        server = socketserver.UnixStreamServer(str(self.gate.endpoint), GeminiHandler)
+        server.gate = self.gate
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        adapter = TranscriptAdapter(self.transcript, str(self.gate.endpoint), provider="gemini",
+                                    input_uid=os.geteuid())
+        request = {"type": "send", "transcript": self.identity(), "text": "echo must not run",
+                   "owner_generation": self.gate.generation}
+
+        def end():
+            self.terminal.program = "bash"
+
+        with redirect_stderr(StringIO()):
+            for name, before_paste in (("after the look", end), ("before the look", None)):
+                with self.subTest(name):
+                    self.terminal.program = "agy" if before_paste else "bash"
+                    self.terminal.before_paste = before_paste
+                    reply = adapter.exchange(request, timeout=3)
+                    self.assertEqual((reply["accepted"], reply["reason"]), (False, "ended"))
+        self.assertEqual((self.terminal.pasted, self.rows()), ([], []))
 
     def test_gemini_read_and_send_before_and_after_restart(self):
         self.gate = self.make_gate(session_name="gemini-desk", session_id="gemini-01")

@@ -69,6 +69,7 @@ class Pane:
     def __init__(self, pid, tag, transcript, provider):
         self.pid, self.tag, self.transcript, self.provider = pid, tag, transcript, provider
         self.pane_id = "%1"
+        self.program = "claude" if provider == "claude" else "agy"
         self.prompt = "> " if provider == "claude" else "❯ "
         self.width = 80
         self.top = []          # rows far above the composer
@@ -76,7 +77,8 @@ class Pane:
         self.status_line = "Ready"
         self.dialog = None
         self.draft = ""
-        self.dead = self.in_mode = self.input_off = False
+        self.suggestion = ""   # dim text that the composer shows while it is empty
+        self.dead =self.in_mode = self.input_off = False
         self.attached = 1
         self.history = 0
         self.cursor_shift = 0
@@ -122,8 +124,12 @@ class Pane:
     # The pane
 
     def screen(self):
-        rule = "─" * 20
-        rows = [rule, (self.prompt + self.draft).rstrip(), self.dialog or rule, self.status_line]
+        """The rows with their attributes, as `capture-pane -e` gives them."""
+        rule = "\x1b[38;5;2m" + "─" * 20
+        composer = (self.prompt + self.draft).rstrip(" ")
+        if self.suggestion and not self.draft:
+            composer = f"{self.prompt}\x1b[2m{self.suggestion}\x1b[0m"
+        rows = [rule, "\x1b[39m" + composer, self.dialog or rule, "\x1b[39m" + self.status_line]
         if self.above_line is not None:
             rows.insert(0, self.above_line)
         return self.top + rows
@@ -136,6 +142,7 @@ class Pane:
                       cursor_x=len(self.prompt) + len(self.draft) + self.cursor_shift,
                       cursor_y=len(self.top) + (2 if self.above_line is not None else 1))
         values["pane_width"] = self.width
+        values["pane_current_command"] = self.program
         values[OPTION] = self.tag
         return values
 
@@ -194,9 +201,10 @@ class Pane:
             return (self.tag + "\n").encode()
         if command == "display-message" and args[:3] == ("-p", "-t", self.pane_id) and len(args) == 4:
             return (self.evaluate(args[3]) + "\n").encode()
-        if command == "capture-pane" and args == ("-p", "-t", self.pane_id):
+        if command == "capture-pane" and args in (("-p", "-t", self.pane_id), ("-e", "-p", "-t", self.pane_id)):
             self.redraw()
-            return ("\n".join(self.screen()) + "\n").encode()
+            text = "\n".join(self.screen()) + "\n"
+            return (text if "-e" in args else re.sub(r"\x1b\[[0-9;]*m", "", text)).encode()
         if command == "load-buffer" and args[0] == "-b" and args[2:] == ("-",):
             self.buffers[args[1]] = data
             self.loaded.append(data)
@@ -347,6 +355,9 @@ NOT_IDLE = (
     ("a provider that restarted", lambda case: setattr(case.gate, "owner_ticks", case.gate.owner_ticks + 1),
      "unavailable"),
     ("the wake switch off", lambda case: case.switch.write_text("disabled\n"), "off"),
+    ("a shell in front", lambda case: setattr(case.pane, "program", "bash"), "ended"),
+    ("a provider that ended", lambda case: (setattr(case.gate, "owner_ticks", case.gate.owner_ticks + 1),
+                                            setattr(case.pane, "program", "bash")), "ended"),
 )
 # What changes a pane between two commands without drawing anything new.
 MOVES = (
@@ -358,11 +369,22 @@ MOVES = (
 
 
 class IdleCheckTests(PaneCase):
-    def test_an_idle_pane_gives_the_full_marker_and_the_hash_of_the_screen(self):
+    def test_an_idle_pane_gives_the_full_marker_and_the_hash_of_the_plain_screen(self):
         found = inspect_for_wake(self.gate)
-        screen = ("\n".join(self.pane.screen()) + "\n").encode()
+        screen = self.pane.call("capture-pane", "-p", "-t", "%1")
+        self.assertNotIn(b"\x1b", screen)
         self.assertEqual(found, (self.pane.evaluate(PANE_FORMAT), hashlib.sha256(screen).hexdigest()))
         self.assertEqual(len(found[0].split(":")), 11)
+
+    def test_a_suggestion_leaves_the_pane_idle_and_its_hash_the_same(self):
+        self.pane.prompt = "❯\u00a0"
+        empty = inspect_for_wake(self.gate)
+        self.assertIsInstance(empty, tuple)
+        for suggestion in ('Try "fix typecheck errors"', "Try another thing"):
+            with self.subTest(suggestion=suggestion):
+                self.pane.suggestion = suggestion
+                self.assertIn(suggestion.encode(), self.pane.call("capture-pane", "-p", "-t", "%1"))
+                self.assertEqual(inspect_for_wake(self.gate), empty)
 
     def test_the_check_reads_and_types_nothing(self):
         inspect_for_wake(self.gate)
@@ -450,6 +472,34 @@ class PasteTests(PaneCase):
         self.assertEqual((self.stamp.taken, self.stamp.given_back), (1, []))
         self.assertEqual(self.pane.buffers, {})
         self.assertEqual(self.audits, [])
+
+    def test_a_pane_that_shows_a_suggestion_takes_the_line_and_then_enter(self):
+        for prompt in ("❯\u00a0", "> "):
+            for delay in (0, 2):
+                with self.subTest(prompt=prompt, delay=delay):
+                    self.start()
+                    self.pane.prompt, self.pane.redraw_delay = prompt, delay
+                    self.pane.suggestion = 'Try "fix typecheck errors"'
+                    self.assertEqual(self.wake(), Pasted("accepted"))
+                    self.assertEqual((self.pane.pasted, self.pane.entered), ([WAKE_LINE], [WAKE_LINE]))
+
+    def test_a_suggestion_that_changes_between_the_two_looks_does_not_stop_the_wake(self):
+        for later in ("Try another thing", ""):
+            with self.subTest(later=later):
+                self.start()
+                self.pane.prompt, self.pane.suggestion = "❯\u00a0", 'Try "fix typecheck errors"'
+                self.pane.before(is_load, lambda later=later: setattr(self.pane, "suggestion", later))
+                self.assertEqual(self.wake(), Pasted("accepted"))
+                self.assertEqual(self.pane.entered, [WAKE_LINE])
+
+    def test_a_draft_is_busy_wherever_its_cursor_stands(self):
+        for shift in (0, -len("half a line")):
+            with self.subTest(shift=shift):
+                self.start()
+                self.pane.prompt, self.pane.suggestion = "❯\u00a0", "Try this"
+                self.pane.draft, self.pane.cursor_shift = "half a line", shift
+                self.assertEqual(self.wake(), Pasted("refused", "busy"))
+                self.assert_nothing_typed()
 
     def test_the_five_steps_in_their_order(self):
         self.wake()
@@ -582,7 +632,40 @@ class PasteTests(PaneCase):
                 self.assertEqual(self.wake(), Pasted("refused", "stale"))
                 self.assert_nothing_typed(stamps=1)
                 self.assertEqual(self.stamp.given_back, [STAMP_LINE])
-                self.assertEqual(self.commands()[-2:], ["if-shell", "delete-buffer"])
+                # After `stale` one more read asks which program is in front.
+                self.assertEqual(self.commands()[-3:], ["if-shell", "display-message", "delete-buffer"])
+
+    def test_a_program_that_ends_before_the_paste_gets_no_text(self):
+        for name, match, stamps in (("during the first look", is_capture, 0), ("before the second look", is_load, 0),
+                                    ("just before the paste", is_paste, 1)):
+            with self.subTest(ended=name):
+                self.start()
+                self.pane.before(match, lambda: setattr(self.pane, "program", "bash"))
+                self.assertEqual(self.wake(), Pasted("refused", "ended"))
+                self.assert_nothing_typed(stamps=stamps)
+                self.assertEqual(self.stamp.given_back, [STAMP_LINE] * stamps)
+
+    def test_a_program_that_ends_after_the_paste_gets_no_enter(self):
+        def end():
+            self.pane.program = "bash"
+
+        self.pane.after_paste = end
+        self.assertEqual(self.wake().result, "unconfirmed")
+        self.assert_no_enter()
+        self.start()
+        self.pane.before(is_enter, end)
+        self.assertEqual(self.wake(), Pasted("unconfirmed", "enter"))
+        self.assert_no_enter()
+
+    def test_the_interpreter_of_the_provider_takes_the_line(self):
+        self.pane.program = "node"
+        for command, result in ((("node", ["node", "/opt/bin/claude"]), Pasted("accepted")),
+                                (("node", ["node", "/opt/server.js"]), Pasted("refused", "ended"))):
+            with self.subTest(command=command), patch("parlor_room.terminal_owner.process_command",
+                                                      return_value=command):
+                self.pane.status_line = "Ready"
+                self.assertEqual(self.wake(), result)
+        self.assertEqual(self.pane.pasted, [WAKE_LINE])
 
     def test_stale_is_a_clean_refusal_even_when_the_stamp_line_cannot_go_back(self):
         self.pane.before(is_paste, lambda: setattr(self.pane, "history", 1))
@@ -822,7 +905,8 @@ draft, dialog = "", False
 
 
 def draw():
-    rows = ["-" * 20, "> " + draft, "Do you want to proceed?" if dialog else "-" * 20, "Ready"]
+    shown = draft or ("\x1b[2mTry this\x1b[0m" if mode == "suggestion" else "")
+    rows = ["-" * 20, "> " + shown, "Do you want to proceed?" if dialog else "-" * 20, "Ready"]
     out = "\x1b[2J"
     for index, row in enumerate(rows):
         out += "\x1b[%d;1H%s" % (index + 1, row)
@@ -891,8 +975,11 @@ class ScratchTmuxTests(unittest.TestCase):
         self.fail(f"the scratch pane never showed {shown!r}")
 
     def start(self, mode="plain", width=100):
+        # The link gives the interpreter the name of the provider's command in tmux.
+        command = self.root / "claude"
+        command.symlink_to(os.path.realpath(sys.executable))
         self.tmux("new-session", "-d", "-s", "scratch", "-x", str(width), "-y", "12",
-                  sys.executable, str(self.fixture), str(self.transcript), mode)
+                  str(command), str(self.fixture), str(self.transcript), mode)
         self.addCleanup(self.tmux_try, "kill-server")
         tag = secrets.token_hex(16)
         self.tmux("set-option", "-s", OPTION, tag)
@@ -933,6 +1020,12 @@ class ScratchTmuxTests(unittest.TestCase):
         self.assertTrue(any("> " + WAKE_LINE in rows for rows in self.screens))
         self.assertEqual((self.taken, self.given_back), ([STAMP_LINE], []))
         self.assertEqual(self.tmux_try("list-buffers").stdout, "")
+
+    def test_a_pane_that_shows_a_dim_suggestion_takes_the_line(self):
+        self.start(mode="suggestion")
+        self.wait_for("> Try this", 2)
+        self.assertEqual(self.wake(), Pasted("accepted"))
+        self.assertEqual(self.records(), [WAKE_LINE])
 
     def test_a_redraw_delay_inside_the_deadline_succeeds(self):
         self.start(mode="slow")

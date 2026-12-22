@@ -243,6 +243,30 @@ async function test() {
   assert.equal(dialogOpen.notice.hidden, false);
   assert.equal(dialogOpen.notice.textContent, "Answer permission prompts in the terminal.");
 
+  // A question that is open in the terminal is named, and a message still sends.
+  const question = makeHarness({}, { status: "A question is open in the terminal." }, "Hi");
+  question.env.renderFooter();
+  assert.equal(question.notice.textContent, "Answer permission prompts in the terminal.");
+  assert.equal(question.sendButton.getAttribute("aria-disabled"), null);
+  await question.env.sendMessage();
+  assert.equal(question.requests.length, 1);
+  question.state.delivery = "confirmed";
+  question.env.renderFooter();
+  assert.equal(question.notice.textContent, "Delivered. A question is open in the terminal.");
+  question.state.status = "Connected";
+  question.env.renderFooter();
+  assert.equal(question.notice.textContent, "Delivered.");
+
+  // A send to an agent that has ended: the text is in the field again, with the reason under the conversation.
+  const ended = makeHarness({}, {}, "Keep me");
+  ended.env.request = async () => {
+    throw Object.assign(new Error("The agent has ended. Your message stays here."), { status: 422 });
+  };
+  await ended.env.sendMessage();
+  assert.equal(ended.message.value, "Keep me");
+  assert.equal(ended.state.draft, "Keep me");
+  assert.equal(ended.notice.textContent, "The agent has ended. Your message stays here.");
+
   const pendingWithoutWebApprovals = makeHarness(
     { approvals: false },
     { canSend: true, status: "Connected", pending: [{ id: "1", summary: "Run command" }] },
