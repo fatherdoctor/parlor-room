@@ -7,6 +7,7 @@ Python takes over the connected socket.
 """
 
 import argparse
+import codecs
 import contextlib
 import ctypes
 import hmac
@@ -260,6 +261,15 @@ class WindowsCodexAdapter(CodexAdapter):
         return ReadOnlyWebSocket(self.socket_path, self.deadline)
 
 
+def plain_line(raw):
+    """Whether these bytes are framed as this link writes them: no byte order mark and no carriage return.
+
+    `json.loads` accepts both. They mean that something else wrote or rewrote the line, so it is refused, not repaired.
+    A carriage return inside a JSON string is written as an escape, so its byte never appears.
+    """
+    return not raw.startswith(codecs.BOM_UTF8) and b"\r" not in raw
+
+
 class PipeCodexAdapter(CodexBridgeAdapter):
     """The room's side of the bridge."""
 
@@ -269,7 +279,10 @@ class PipeCodexAdapter(CodexBridgeAdapter):
     def round_trip(self, request, limit):
         with windows_pipe.connect(self.path, REPLY_SECONDS) as channel:
             channel.sendall(request, REPLY_SECONDS)
-            return channel.readline(limit, REPLY_SECONDS)
+            reply = channel.readline(limit, REPLY_SECONDS)
+        if not plain_line(reply):
+            raise RuntimeError("The Codex connection returned an invalid response")
+        return reply
 
     def snapshot(self):
         result = super().snapshot()
@@ -288,7 +301,7 @@ def answer(adapter, request):
         data = {key: state[key] for key in ("events", "status", "generation", "earlier", "turn_started_at")
                 if key in state}
         return snapshot_bytes(dict(data, send=False), MAX_SNAPSHOT)
-    if len(request) > MAX_JSON or not request.endswith(b"\n"):
+    if len(request) > MAX_JSON or not request.endswith(b"\n") or not plain_line(request):
         return None
     try:
         payload = json.loads(request)
