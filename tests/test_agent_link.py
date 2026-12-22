@@ -29,6 +29,9 @@ class LinkCase(unittest.TestCase):
         self.home = Path(self.room.temp.name) / "home"
         self.home.mkdir(mode=0o700)
         self.enterContext(patch.dict(os.environ, {"HOME": str(self.home)}))
+        # A person can run the tests from an agent of a running copy. Its member file is not the one of this test.
+        os.environ.pop("PARLOR_ROOM_MEMBER", None)
+        os.environ.pop("PARLOR_ROOM_HOME", None)
         self.own = self.home / ".config" / "parlor-room"
 
     def link(self, name="rivet", *more, first=True, handle=True, pinned=True):
@@ -80,6 +83,22 @@ class OwnerTests(LinkCase):
         self.assertEqual(self.files(), files)
         self.assertEqual(self.registration("moss")["token_sha256"], row["token_sha256"])
         self.assertEqual((cli.load_member(shared=True).id, cli.load_member(shared=True).room), (None, None))
+
+    def test_a_second_copy_leaves_the_files_of_the_everyday_one_alone(self):
+        self.link()
+        everyday, second = self.files(), self.home / "second"
+        with patch.dict(os.environ, {"PARLOR_ROOM_HOME": str(second)}):
+            # Not the member file that is there already: this copy has none, so its first link asks for the socket.
+            self.assertIn("needs --socket", self.link("moss", first=False)[1])
+            status, said = self.link("moss")
+            self.assertEqual(status, 0, said)
+            self.assertIn(f"Made {second}/member.json", said)
+            self.assertEqual(cli.load_member(shared=True).token_file, str(second / "agent.token"))
+            os.environ["PARLOR_ROOM_HOME"] = "second"
+            status, said = self.link("ferry")
+            self.assertIn("PARLOR_ROOM_HOME must be a whole path", said)
+            self.assertNotEqual(status, 0)
+        self.assertEqual(self.files(), everyday)
 
     def test_a_switch_that_the_owner_removed_stays_away(self):
         self.link()

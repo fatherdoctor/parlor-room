@@ -81,6 +81,7 @@ class ImageCase(unittest.TestCase):
         self.home.mkdir(mode=0o700)
         self.folder = self.root / "pictures"
         self.enterContext(patch.dict(os.environ, {"HOME": str(self.home)}))
+        os.environ.pop("PARLOR_ROOM_HOME", None)
         # The socket belongs to the account that runs the tests, whatever its UID is.
         self.enterContext(patch.object(cli, "peer_uid", lambda channel: CONSOLE_UID))
 

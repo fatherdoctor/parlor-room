@@ -21,6 +21,7 @@ from typing import NamedTuple
 from .. import sessions
 from ..config_store import ConfigError, read_served_config, validated
 from . import find
+from .paths import own_folder
 from .words import say, short
 
 
@@ -251,8 +252,17 @@ def run(args, *, links=None, agents=find.agents):
     if args.screen is not None:
         return write_screen(args.screen, found)
     # A path that the person gave belongs in every command that we name.
-    site = f" {shlex.quote(str(args.config))}" if args.config else ""
-    lines = site_lines(args.config or Path(DEFAULT_CONFIG).expanduser(), site)
+    config = args.config
+    if config is None:
+        try:
+            own = own_folder()
+        except ValueError as error:
+            print(error)
+            return 1
+        # A second copy is named too: without its path a command, or the user service, would be that of the everyday one.
+        config = own / "config.json" if own else None
+    site = f" {shlex.quote(str(config))}" if config else ""
+    lines = site_lines(config or Path(DEFAULT_CONFIG).expanduser(), site)
     lines.append(command_line(found))
     for agent in found:
         lines += agent_lines(agent, links or Links())

@@ -10,6 +10,7 @@
     remove                           take away what these commands made; it asks first
 
 Everything is for one Linux account: the page, the agents and the team chat. The files are in ~/.config/parlor-room.
+A second copy beside it sets PARLOR_ROOM_HOME to a folder of its own: docs/two-copies.md.
 """
 
 import hashlib
@@ -36,20 +37,29 @@ HOME, REPO = Path.home(), Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from parlor_room.access import Access  # noqa: E402
 from parlor_room.config_store import read_config, save_config  # noqa: E402
+from parlor_room.onboard.paths import own_folder, owner_folder  # noqa: E402
 from parlor_room.sessions import PRIVATE_NETS, Settings  # noqa: E402
 from parlor_room.terminal_owner import (command_matches, pane_descendants, process_command,  # noqa: E402
                                         process_identity)
 
-BASE = HOME / ".config/parlor-room"
+try:
+    BASE, OWN = owner_folder(), own_folder() is not None
+except ValueError as error:
+    sys.exit(str(error))
 CONFIG, LINKS, RUN, KEYS = BASE / "config.json", BASE / "links", BASE / "run", BASE / "https"
 SOCKETS = BASE / "sockets"  # apart from the tokens, because the grant of the page names this folder
 MADE = BASE / "made-by-parlor-agent"
 TAG = BASE / "tmux-tag"
+CLONE = BASE / "clone"  # the clone that this folder belongs to
 FOLDERS = (BASE / "agents", BASE / "data", BASE / "access", LINKS, RUN, KEYS, SOCKETS)
 # Claude Code keeps its conversations in another folder when this variable names one.
 CLAUDE_HOME = os.environ.get("CLAUDE_CONFIG_DIR")
 CHATS = Path(CLAUDE_HOME or HOME / ".claude").absolute() / "projects"
 TMUX = "/usr/bin/tmux"  # the path that the endpoints use
+# A copy with a folder of its own has a tmux server of its own there, so no name and no option can meet the first copy.
+SERVER = ["-S", str(BASE / "tmux.sock")] if OWN else []
+# A browser shares the sign-in cookie between all ports of one host name, so the second copy goes by the other name.
+HERE = "localhost" if OWN else "127.0.0.1"
 ME = "./scripts/parlor-agent"
 UID = os.getuid()
 
@@ -59,14 +69,14 @@ class Stop(Exception):
 
 
 def tmux(*words, check=True):
-    done = subprocess.run([TMUX, *words], capture_output=True, text=True)
+    done = subprocess.run([TMUX, *SERVER, *words], capture_output=True, text=True)
     if check and done.returncode:
         raise Stop(f"tmux says: {done.stderr.strip()}")
     return done.stdout.strip()
 
 
 def runs(session):
-    return subprocess.run([TMUX, "has-session", "-t", f"={session}"], capture_output=True).returncode == 0
+    return subprocess.run([TMUX, *SERVER, "has-session", "-t", f"={session}"], capture_output=True).returncode == 0
 
 
 def ours(session):
@@ -129,6 +139,43 @@ def background(name, address, *words):
     raise Stop(f"{name} did not start. Its last words, from {log}:\n{log.read_text()[-800:]}")
 
 
+def is_clone(path):
+    return (Path(path) / "scripts/parlor-agent").exists()
+
+
+def serving_clone():
+    """The folder of the clone whose page runs from this configuration, or None. Older versions did not write it down."""
+    for entry in Path("/proc").glob("[0-9]*"):
+        try:
+            words = (entry / "cmdline").read_bytes().split(b"\0")[:-1]
+            if entry.stat().st_uid == UID and words[-2:] == [b"serve", os.fsencode(CONFIG)]:
+                return os.readlink(entry / "cwd")
+        except OSError:
+            continue
+    return None
+
+
+def check_clone():
+    """Two clones with one folder would end each other's page and open each other's data with another version."""
+    if not CONFIG.exists() and not MADE.exists():
+        return
+    owner = CLONE.read_text().strip() if CLONE.exists() else serving_clone()
+    if owner != str(REPO):
+        number, base = 2, HOME / ".config" / (REPO.name if REPO.name != "parlor-room" else "parlor-room-2")
+        while base.exists():
+            number, base = number + 1, base.with_name(f"{REPO.name}-{number}")
+        advice = ("Nothing was changed. For a page of its own beside it, run this line in each terminal, and then the same "
+                  f"command again:\n  export PARLOR_ROOM_HOME={shlex.quote(str(base))}")
+        if owner and is_clone(owner):
+            raise Stop(f"{BASE} belongs to another copy of Parlor Room: {owner}\n{advice}")
+        # No mark, or a copy that is not at its place any more: moved here, or a stranger's. Only the person knows.
+        if not confirmed(f"{BASE} belongs to a copy of Parlor Room that was at {owner}. Did you move that copy to {REPO}?"
+                         if owner else
+                         f"{BASE} does not say which copy of Parlor Room it belongs to. Is it this one, {REPO}?"):
+            raise Stop(advice)
+    write(CLONE, f"{REPO}\n")
+
+
 def configuration():
     if not CONFIG.exists():
         raise Stop(f"There is no page yet. Run: {ME} page")
@@ -157,6 +204,11 @@ def page(*options):
             raise Stop(done.stderr.strip())
         if not MADE.exists():
             write(MADE, before)
+        write(CLONE, f"{REPO}\n")
+        if OWN:
+            config = configuration()
+            config["hosts"].insert(0, f"{HERE}:{config['port']}")
+            save_config(CONFIG, config, Settings)
     LINKS.mkdir(exist_ok=True)
     SOCKETS.mkdir(exist_ok=True)
     CHATS.mkdir(parents=True, exist_ok=True)
@@ -235,13 +287,18 @@ def start(name, work):
                          *([f"CLAUDE_CONFIG_DIR={CLAUDE_HOME}"] if CLAUDE_HOME else []),
                          "claude", "--allowedTools", "Bash(parlor-room member *)",
                          "--resume" if known else "--session-id", chat]))
-    if os.environ.get("TMUX"):
+    inside = os.environ.get("TMUX")
+    if inside and not OWN:
         print(f"{name} runs. You are in tmux already, so go to it with: tmux switch-client -t {name}\n"
               "To come back, press Ctrl-b and then L. Not d, which leaves your own tmux.")
     elif sys.stdout.isatty():
-        subprocess.run([TMUX, "attach-session", "-t", f"={name}"])
+        if inside:
+            print("You are in tmux already. To leave the agent, press Ctrl-b two times, and then d.", flush=True)
+            time.sleep(3)
+        subprocess.run([TMUX, *SERVER, "attach-session", "-t", f"={name}"],
+                       env={key: value for key, value in os.environ.items() if key != "TMUX"})
     else:
-        print(f"{name} runs. To see it: tmux attach -t {name}")
+        print(f"{name} runs. To see it: {shlex.join(['tmux', *SERVER, 'attach', '-t', name])}")
     time.sleep(0.5)
     if not runs(name):
         raise Stop(f"{name} has stopped. Run claude by itself to see why, then run this command again.")
@@ -256,7 +313,8 @@ def connect(name):
         raise Stop(f"{name} does not run. Start it: {ME} start {name} ~/{name}")
     chat = next(CHATS.glob(f"*/{(own / 'conversation').read_text()}.jsonl"), None)
     if chat is None:
-        raise Stop(f"{name} has no conversation yet. Run tmux attach -t {name}, write hello and wait for the answer.")
+        raise Stop(f"{name} has no conversation yet. Run {ME} start {name} {HOME / name}, write hello "
+                   "and wait for the answer.")
     pane, pane_pid, server = tmux("list-panes", "-t", f"={name}:", "-F",
                                   "#{pane_id} #{pane_pid} #{socket_path}").splitlines()[0].split(" ", 2)
     pid = next((pid for pid, _, _ in pane_descendants(int(pane_pid), UID)
@@ -342,7 +400,8 @@ def phone(address=None):
                                        f"{address}. The phone must then trust a new file, as in the first setup."):
             raise Stop("Nothing was changed.")
         make_certificate(address)
-    config.update(binds=["127.0.0.1", address], hosts=[f"{host}:{config['port']}" for host in ("127.0.0.1", address)],
+    names = dict.fromkeys((HERE, "127.0.0.1", address))
+    config.update(binds=["127.0.0.1", address], hosts=[f"{host}:{config['port']}" for host in names],
                   clients=["127.0.0.1/32", str(ipaddress.ip_network(f"{address}/24", strict=False))],
                   certificate=str(KEYS / "page.crt"), private_key=str(KEYS / "page.key"))
     save_config(CONFIG, config, Settings)
@@ -369,7 +428,7 @@ def certificate_holds(config, address):
 
 def make_certificate(address):
     KEYS.mkdir(exist_ok=True)
-    write(KEYS / "names", f"subjectAltName=IP:{address},IP:127.0.0.1\nextendedKeyUsage=serverAuth\n"
+    write(KEYS / "names", f"subjectAltName=IP:{address},IP:127.0.0.1,DNS:localhost\nextendedKeyUsage=serverAuth\n"
                           "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\n"
                           "authorityKeyIdentifier=keyid\n")
     new = ["-newkey", "rsa:2048", "-nodes"]
@@ -391,23 +450,29 @@ def remove():
     before = read_config(MADE)
     agents = sorted(path.name for path in (BASE / "agents").glob("*"))
     print(f"This stops the page and deletes from {BASE}: the settings, the sign-ins, the certificate and the messages of the "
-          "team chat.\nYour agents, their conversations and their folders stay.")
+          "team chat.\n" + ("The agents of this copy end. Their" if OWN else "Your agents, their") +
+          " conversations and their folders stay.")
     if not confirmed("Nothing brings the deleted files back."):
         raise Stop("Nothing was removed.")
     for session in ("parlor-page", *(f"parlor-{name}-{part}" for name in agents for part in ("send", "wake"))):
         if ours(session):
             tmux("kill-session", "-t", f"={session}")
-    if TAG.exists() and tmux("show-options", "-s", "-q", "-v", "@parlor_room_owner", check=False) == TAG.read_text():
+    if OWN:
+        tmux("kill-server", check=False)
+        (BASE / "tmux.sock").unlink(missing_ok=True)
+    elif TAG.exists() and tmux("show-options", "-s", "-q", "-v", "@parlor_room_owner", check=False) == TAG.read_text():
         tmux("set-option", "-s", "-u", "@parlor_room_owner")
     # By name: a file that somebody else put into this folder stays.
     for path in FOLDERS:
         if path.exists() and path.name not in before["kept"]:
             shutil.rmtree(path)
-    for path in (CONFIG, CONFIG.with_name("config.json.last-good"), CONFIG.with_name("config.json.failed"), TAG, MADE):
+    for path in (CONFIG, CONFIG.with_name("config.json.last-good"), CONFIG.with_name("config.json.failed"), TAG, CLONE, MADE):
         path.unlink(missing_ok=True)
     left = sorted(path.name for path in BASE.iterdir())
     if left:
         print(f"This was not made by these commands and stays in {BASE}: {', '.join(left)}")
+    elif BASE.is_symlink():
+        print(f"{BASE} is a link of yours and stays.")
     else:
         BASE.rmdir()
         if not any(BASE.parent.iterdir()):
@@ -416,7 +481,7 @@ def remove():
             else:
                 print(f"{BASE.parent} is empty now. It was there before, so it stays.")
     print("Removed.")
-    for name in filter(ours, agents):
+    for name in () if OWN else filter(ours, agents):
         print(f"{name} still runs. To end it: tmux kill-session -t {name}")
 
 
@@ -430,7 +495,11 @@ def main(arguments):
         raise Stop("Run this as your normal user, not as root.")
     if not os.path.exists(TMUX):
         raise Stop(f"tmux is not at {TMUX}. Install it with your package manager.")
+    # The longest path of a socket: the name of an agent has at most 24 characters, and Linux takes 107 bytes.
+    if OWN and len(os.fsencode(SOCKETS / f"{'a' * 24}-send")) > 107:
+        raise Stop("PARLOR_ROOM_HOME is too long for a socket. Choose a shorter folder.")
     os.umask(0o077)
+    check_clone()
     try:
         VERBS[arguments[0]](*arguments[1:])
     except TypeError as error:

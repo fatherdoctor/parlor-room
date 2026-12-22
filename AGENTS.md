@@ -107,6 +107,7 @@ Run every command from the repository root.
 ## Read more
 
 - `README.md` - what it is and how a person starts it.
+- `docs/two-copies.md` - a second copy to build on, beside the one that a person uses every day.
 - `CONTRIBUTING.md` - issues, claims, plan changes and pull requests.
 - `docs/security-model.md` - what the room checks before it reads or sends; read it before you change access or input.
 - `docs/configuration.md`, `docs/linking-agents.md` - every configuration field and both ways to add a session.

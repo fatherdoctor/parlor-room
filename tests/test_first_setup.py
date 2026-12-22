@@ -201,7 +201,7 @@ class NoArgumentTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name)
         self.enterContext(patch.dict(os.environ, {"HOME": str(self.home)}))
-        for name in ("XDG_CONFIG_HOME", "XDG_RUNTIME_DIR"):
+        for name in ("XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "PARLOR_ROOM_HOME"):
             os.environ.pop(name, None)
         self.site = self.home / ".config" / "parlor-room" / "site.json"
 

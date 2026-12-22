@@ -33,7 +33,6 @@ ROOM_KEYS = ("handle", "token_sha256", "wake_socket")
 LINK_KEYS = ROOM_KEYS[1:]
 FILE_KEYS = {"id", "label", "provider", "transcript", "owner_process", "input_socket", "read_socket", "send", *ROOM_KEYS}
 # The owner's own files, made once by the first `link --room` of an account.
-OWNER_FOLDER = "~/.config/parlor-room"
 FILE_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}\.json")
 LINK_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MAX_FILE = 16 * 1024
@@ -532,12 +531,13 @@ def join(folder, identifier, handle, *, pinned=True, wake_socket=None, read_sock
     with no pinned process (`pinned` false, every Codex session) has nothing to walk to, so it gets a member file and a token
     of its own.
     """
+    from .onboard.paths import owner_folder
     from .room import cli
     if not identifier or not LINK_ID.fullmatch(identifier):
         raise ValueError("--room needs --id: a room remembers an agent by it, so it must be the same at each start")
     if handle is not None:
         check_handle(handle)
-    home = Path(os.path.expanduser(OWNER_FOLDER))
+    home = owner_folder()
     name = ("member", "agent") if pinned else (f"agent-{identifier}",) * 2
     member_file, token_file, switch = home / f"{name[0]}.json", home / f"{name[1]}.token", home / "wake.enabled"
     lines = []

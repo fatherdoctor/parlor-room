@@ -31,6 +31,7 @@ from pathlib import Path
 
 from ..local_socket import peer_uid
 from ..messages import MAX_JSON, MAX_MESSAGE
+from ..onboard.paths import image_folder, owner_folder
 
 
 BUILT = True
@@ -157,7 +158,8 @@ def read_token(path):
 def load_member(path=None, shared=False):
     """Find and check the member file and its token file: `path`, else the variable, else the default path. With `shared`
     the file may leave out `id` and `room`. A runner needs both, so it does not ask for that."""
-    path = os.path.expanduser(path or os.environ.get(MEMBER_VARIABLE) or DEFAULT_MEMBER_FILE)
+    path = path or os.environ.get(MEMBER_VARIABLE)
+    path = os.path.expanduser(path) if path else str(owner_folder() / "member.json")
     try:
         fields = json.loads(_owner_file(path, "member file"))
     except (json.JSONDecodeError, RecursionError):
@@ -450,7 +452,7 @@ def _image_folder(member, room):
     """The default folder. It is one member's own when the member file names the member. Agents that share a file share the
     folder of a room: they are one account, and its files are open to all of them anyway."""
     digest = hashlib.sha256(f"{room or member.room}\n{member.id}".encode()).hexdigest()
-    return os.path.join(os.path.expanduser(DEFAULT_IMAGE_FOLDERS), digest[:16])
+    return str(image_folder() / digest[:16])
 
 
 def _image_record(answer, seq):
