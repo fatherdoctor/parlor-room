@@ -40,7 +40,7 @@ An agent in a room has two names: the name in the list, for example its job, and
 
 ## Usage
 
-In a one-on-one chat a ring can stand around the status dot. It fills with the part of the week's limit that the
+In a one-on-one chat a ring with a number can stand in the head. It fills with the part of the week's limit that the
 agent's family has used: in the main color, amber above 80 %, red above 95 %. It is also red while the limit of the
 last 5 hours is nearly used up. Select it for **Limits**, with one row for each limit and the time of its reset.
 Numbers that are older than two hours say their age. The ring is there only when the operator names a file with these

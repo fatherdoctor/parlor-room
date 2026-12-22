@@ -46,17 +46,21 @@ async function withPage(run, families, { hash = "#s=moss", width = 390, status =
   }
 }
 
-test("the ring has the first week of the family, a level and a full target, with the dot in its middle", async () => {
+test("the ring has the first week of the family, its number, a level and a full target, and the dot is at the name", async () => {
   for (const [used, level] of [[0, "calm"], [80, "calm"], [81, "high"], [95, "high"], [96, "full"], [100, "full"]]) {
     await withPage(async ({ page, ring }) => {
       await ring.waitFor();
       assert.equal(await ring.getAttribute("data-level"), level, String(used));
       assert.equal(await ring.getAttribute("aria-label"), `Limits: ${used}% of the week used`);
-      const [box, dot] = [await ring.boundingBox(), await page.locator("#status-dot").boundingBox()];
+      const [box, number, dot, name] = await Promise.all([ring, ring.locator(".usage-number"), page.locator("#status-dot"),
+        page.locator("#session-title")].map(node => node.boundingBox()));
       assert.ok(box.width >= 44 && box.height >= 44, JSON.stringify(box));
+      assert.equal(await ring.textContent(), String(used));
+      assert.ok(number.width <= 25, "inside the ring");
       for (const [at, size] of [["x", "width"], ["y", "height"]]) {
-        assert.ok(Math.abs(box[at] + box[size] / 2 - dot[at] - dot[size] / 2) <= 1, "one middle");
+        assert.ok(Math.abs(box[at] + box[size] / 2 - number[at] - number[size] / 2) <= 1, "one middle");
       }
+      assert.ok(dot.x + dot.width <= name.x && name.x - dot.x - dot.width <= 12, "at the name");
     }, { claude: family([{ label: "5 hours", window: "5h", used: 95, resets_at: null }, week(used), week(99)]) });
   }
   await withPage(async ({ ring, sheet }) => {

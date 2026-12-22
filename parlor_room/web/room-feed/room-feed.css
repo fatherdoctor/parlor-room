@@ -29,7 +29,7 @@
   pointer-events: none;
 }
 .conversation:has(> .active-view > .active-view-body > .room) > .topbar > * { pointer-events: auto; }
-.conversation:has(> .active-view > .active-view-body > .room) > .topbar > :is(h1, .status-place) { display: none; }
+.conversation:has(> .active-view > .active-view-body > .room) > .topbar > :is(h1, .status-dot, #usage) { display: none; }
 .conversation:has(> .active-view > .active-view-body > .room) > .topbar > .menu-anchor { margin-inline-start: auto; }
 .active-view:has(> .active-view-body > .room) {
   grid-area: 1 / 1 / -1 / -1;

@@ -1,5 +1,5 @@
 // How much of its limits an agent's family has used (docs/configuration.md, "Usage"). The server gives the numbers of one
-// file. Without a file, or without the family of the open chat in it, nothing is drawn, and the status dot stands alone.
+// file. Without a file, or without the family of the open chat in it, nothing is drawn, and the header has no ring.
 import { request } from "../core/api.js";
 import { createSlice, useStore } from "../core/store.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
@@ -98,7 +98,7 @@ export function UsageRing() {
         // Not every browser gives a pressed button the focus, and the dialog gives it back at the end.
         event.currentTarget.focus();
         setOpen(true);
-      }}></button>
+      }}><span class="usage-number">${week.used}</span></button>
     ${open && html`<${UsageSheet} family=${family} onClose=${() => setOpen(false)} />`}
   `;
 }
