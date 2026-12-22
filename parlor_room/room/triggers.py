@@ -14,15 +14,24 @@ What this module reads and writes outside its own table:
 - `wake_state`, the table of `wake.py`: the rows of a trigger that ended become `cancelled`, and a new operator
   mention that attaches takes the row away, so the controller looks again. Only the columns `trigger_id` and
   `state` are used, and a table that `wake.py` does not create yet counts as empty.
+- `store.find_duplicate`, `store.append` and `fanout.stage`, for the one notice of a chain that reached the
+  handoff limit.
 
-`handoff` is a stub until design task 43.
+**Handoffs** (design, section 6.7). A reply may ask another member: that is one trigger with the source `handoff`.
+All the handoffs that follow from one operator message share its `root_seq`, and the rows with that `root_seq` are
+the count. So the count outlasts a restart, no agent can reset it, and only a new operator message starts a new one.
 """
 
+# The class `Handoff` is adapted from agentchattr, router.py (the hop cap that only a person's message resets).
+# Source: https://github.com/bcurts/agentchattr/blob/54736676d7df/router.py#L6-L113
+# License: MIT. Copyright line, license text and the list of changes: notices/room-triggers.txt.
+
+import hashlib
 import re
 import secrets
 from importlib import import_module
 
-from .pipeline import PostContext, Principal, Refusal
+from .pipeline import Message, PostContext, Principal, Refusal
 
 
 BUILT = True
@@ -31,6 +40,11 @@ BUILT = True
 CHAT_LIFE = 60 * 60
 # With an acknowledgement: 4 hours from the acknowledgement, 1 to 12 by the room's setting.
 WORKING_LIFE, WORKING_LIFE_MIN, WORKING_LIFE_MAX = 4 * 3600, 1 * 3600, 12 * 3600
+
+# The ceiling of the handoffs for one operator message, whatever the policy answers.
+HANDOFFS_MAX = 5
+# A trigger that opened later than this after its operator message hands nothing on.
+CHAIN_LIFE = 60 * 60
 
 SOURCES = ("mention", "handoff")
 # What a member may say in a `decline`, and why the room cancels.
@@ -120,14 +134,15 @@ class Room:
 
     @classmethod
     def handoffs(cls, tx, message):
-        """The number of handoffs that the room allows for the reply `message`; 0 for any unclear answer."""
+        """The number of handoffs that the room allows for the reply `message`, at most HANDOFFS_MAX; 0 for any
+        unclear answer."""
         ctx = PostContext(tx.room.id, Principal(message["sender_id"], "agent"), message["client_msg_id"],
                           message["body"], trigger_id=message["trigger_id"])
         try:
             rounds = cls.module("policy").allows_handoff(tx, ctx)
         except Exception:
             return 0
-        return rounds if type(rounds) is int and rounds > 0 else 0
+        return min(rounds, HANDOFFS_MAX) if type(rounds) is int and rounds > 0 else 0
 
 
 class Wake:
@@ -229,11 +244,15 @@ class Rows:
         used = Rows.own(tx, message["trigger_id"], source_sender_id)
         if used is None or used["state"] != "consumed":
             return None
-        opened = tx.execute("SELECT COUNT(*) FROM reply_triggers WHERE source = 'handoff' AND root_seq = ?",
-                            (used["root_seq"],)).fetchone()[0]
-        if opened >= Room.handoffs(tx, message):
+        if Rows.handed(tx, used["root_seq"]) >= Room.handoffs(tx, message):
             return None
         return used["root_seq"], used["round"] + 1
+
+    @staticmethod
+    def handed(tx, root_seq):
+        """The number of handoffs of one operator message, whoever handed to whom and however they ended."""
+        return tx.execute("SELECT COUNT(*) FROM reply_triggers WHERE source = 'handoff' AND root_seq = ?",
+                          (root_seq,)).fetchone()[0]
 
     @staticmethod
     def attach(tx, held, trigger_seq, by_operator):
@@ -266,6 +285,59 @@ class Rows:
         if key == "all" and value is True:
             return "1 = ?", 1
         raise ValueError(f"triggers.cancel does not know {where!r}")
+
+
+class Handoff:
+    """The rules of a handoff that `open` does not hold by itself (design, section 6.7)."""
+
+    LIMIT_NOTICE = "Handoff limit reached for this message."
+
+    @staticmethod
+    def used(tx, trigger_id, message):
+        """The row of the trigger that the final reply `message` used, or None. An acknowledgement, a message of
+        the operator and a trigger that another message used are None."""
+        if message is None or message["kind"] != "message" or message["sender_role"] != "agent":
+            return None
+        row = Rows.own(tx, trigger_id, message["sender_id"])
+        if row is None or row["state"] != "consumed":
+            return None
+        if message["trigger_id"] != trigger_id or row["client_msg_id"] != message["client_msg_id"]:
+            return None
+        return row
+
+    @staticmethod
+    def in_time(tx, used):
+        """The used trigger opened at most CHAIN_LIFE after its operator message. False when that message is gone."""
+        root = Room.message(tx, used["root_seq"])
+        return root is not None and used["opened_at"] - root["created_at"] <= CHAIN_LIFE
+
+    @staticmethod
+    def closed_to(tx, member_id, root_seq):
+        """The member has an open trigger of this operator message, or the operator stopped one. `asked_seq` finds
+        the trigger that the operator message joined in the preset "Scheduled". The word `stopped` in a member's
+        own decline is not a stop by the operator."""
+        found = tx.execute("SELECT 1 FROM reply_triggers WHERE member_id = ? AND (root_seq = ? OR asked_seq = ?)"
+                           " AND (state = 'open' OR (state = 'cancelled' AND reason = 'stopped'"
+                           " AND closed_by = 'room')) LIMIT 1", (member_id, root_seq, root_seq)).fetchone()
+        return found is not None
+
+    @classmethod
+    def may_take(cls, tx, member_id, delivery, used):
+        """Every rule but the number: the member may get a handoff from the reply that used the trigger `used`."""
+        return (member_id != used["member_id"]
+                and delivery is not None and delivery.mentioned is True and delivery.state == "staged"
+                and Room.active(tx, member_id) and not Room.paused(tx, member_id)
+                and not cls.closed_to(tx, member_id, used["root_seq"]))
+
+    @classmethod
+    def notify_limit(cls, tx, root_seq):
+        """The one notice of a chain that reached its limit. Its ID comes from the operator message, so a second
+        one for the same message is a repeat."""
+        store = Room.module("store")
+        notice_id = hashlib.sha256(f"handoff-limit:{root_seq}".encode()).hexdigest()[:32]
+        if store.find_duplicate(tx, "room", notice_id, cls.LIMIT_NOTICE) is None:
+            stored = store.append(tx, Message("room", "system", notice_id, cls.LIMIT_NOTICE, kind="notice"))
+            Room.module("fanout").stage(tx, stored, Principal("room", "system"))
 
 
 def ensure_schema(tx):
@@ -322,8 +394,35 @@ def open(tx, member_id, trigger_seq, source_sender_id, source="mention"):
 
 def handoff(tx, consumed_trigger_id, stored, deliveries):
     """Record the reply on the consumed trigger and open the handoff triggers that the reply may open; return
-    their IDs. A stub until design task 43: it opens none."""
-    return []
+    their IDs, in the order in which the reply names the members.
+
+    A name that may not get a handoff is text. When only the number of the room stops one, the room writes one
+    notice for that operator message. In the preset "Scheduled" a handoff can attach to an open trigger of
+    another operator message; the ID of that trigger is returned, and it uses none of the number.
+    """
+    Rows.settle(tx)
+    message = Room.message(tx, stored.seq)
+    used = Handoff.used(tx, consumed_trigger_id, message)
+    if used is None:
+        return []
+    tx.execute("UPDATE reply_triggers SET reply_seq = ? WHERE trigger_id = ?", (stored.seq, used["trigger_id"]))
+    allowed = Room.handoffs(tx, message)
+    if allowed == 0 or not Handoff.in_time(tx, used):
+        return []
+    staged = {delivery.member_id: delivery for delivery in deliveries}
+    opened = []
+    # The names were resolved when the message was stored; no text is parsed here.
+    for member_id in message["mentions"]:
+        if not Handoff.may_take(tx, member_id, staged.get(member_id), used):
+            continue
+        # Counted again for each name, so a reply that names two members uses two.
+        if Rows.handed(tx, used["root_seq"]) >= allowed:
+            Handoff.notify_limit(tx, used["root_seq"])
+            break
+        trigger_id = open(tx, member_id, stored.seq, message["sender_id"], "handoff")
+        if trigger_id is not None:
+            opened.append(trigger_id)
+    return opened
 
 
 def consume(tx, trigger_id, member_id, client_msg_id):

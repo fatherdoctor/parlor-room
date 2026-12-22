@@ -1,0 +1,49 @@
+Adapted code for module room/triggers: parlor_room/room/triggers.py
+
+upstream name: agentchattr
+upstream: https://github.com/bcurts/agentchattr
+commit: 54736676d7df
+file: router.py
+permalink: https://github.com/bcurts/agentchattr/blob/54736676d7df/router.py#L6-L113
+license: MIT
+status: adapted, changed as listed below
+
+Taken from it: a cap on the messages that agents route to each other, which only a person's message resets; an
+agent's message without a name routes to nobody; no agent routes to itself; one mark for each chain, so its notice
+is written once.
+
+Changes made for Parlor Room:
+- The count is the number of rows of the chain in the table reply_triggers, not a number in memory. It outlasts a
+  restart.
+- Each trigger that opens counts, not each message: a reply that names two members uses two.
+- The count belongs to one operator message, not to a channel. A new operator message has a count of its own and
+  leaves the older one as it is.
+- A cap of 0 means that no handoff opens. Upstream, 0 turns the guard off.
+- There is no call that continues a chain that reached its cap, and no default target.
+- The mark of the notice is the ID of the stored notice, made from the number of the operator message.
+- The rules for a muted, paused, offline or stopped member and for a chain older than 60 minutes are new and not
+  from this source.
+
+Learned from, no code taken: Crosstalk, hub.py (MIT), its reply cap.
+
+MIT License
+
+Copyright (c) 2026 Ben Curtis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
