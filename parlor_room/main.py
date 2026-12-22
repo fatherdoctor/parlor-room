@@ -1,32 +1,55 @@
 """Open Parlor Room without starting a provider process."""
 
 import argparse
+import ipaddress
 import os
 import ssl
-import sys
 import threading
 from contextlib import ExitStack
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from . import sessions
+from . import onboard, sessions
 from .audit import audit
-from .config_store import ConfigError, read_served_config, validated
-from .first_setup import add_arguments as add_setup_arguments, run_check, run_setup
+from .config_store import ConfigError, last_good_path, read_served_config, validated
+from .first_setup import CONFIG_HELP, add_arguments as add_setup_arguments, run_check, run_setup
+from .onboard.paths import site_file
+from .onboard.person import NoPerson, need_person
+from .onboard.words import say
 from .registry import confirm, join, link, unlink
 from .room import cli as member_cli
 from .server import UPLOADS_AT_ONCE, ClientSlots, HistoryLimits, Server
+
+
+def is_loopback(host):
+    name = urlsplit(f"//{host}").hostname or ""
+    try:
+        return name == "localhost" or ipaddress.ip_address(name).is_loopback
+    except ValueError:
+        return False
+
+
+def add_new_commands(commands):
+    """Add the parsers of `onboard.commands()`; return the function of each new command by its name."""
+    functions = {}
+    for module in onboard.commands():
+        known = set(commands.choices)
+        module.add_arguments(commands)
+        functions.update(dict.fromkeys(set(commands.choices) - known, module.run))
+    return functions
 
 
 def main(argv=None):
     # The docstring of this module is the first text of --help.
     parser = argparse.ArgumentParser(prog="parlor-room", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("serve", help="serve the configured private room").add_argument("config", type=Path)
+    serve = commands.add_parser("serve", help="serve the configured private room")
+    serve.add_argument("config", type=Path, nargs="?", help=CONFIG_HELP)
     for command, help_text in (("key", "reset access and create a one-use link"),
                                ("enroll-device", "create an additional one-use device link")):
         enrollment = commands.add_parser(command, help=help_text)
-        enrollment.add_argument("config", type=Path)
-        enrollment.add_argument("origin")
+        enrollment.add_argument("config", type=Path, nargs="?", help=CONFIG_HELP)
+        enrollment.add_argument("origin", nargs="?", help="the address of the page (default: the first loopback host of the site)")
     linker = commands.add_parser("link", help="as an agent's owner, register its session in a grant folder")
     linker.add_argument("folder", type=Path)
     linker.add_argument("--provider", required=True)
@@ -48,7 +71,13 @@ def main(argv=None):
     unlinker.add_argument("id")
     add_setup_arguments(commands)
     member_cli.add_arguments(commands)
+    new_commands = add_new_commands(commands)
     args = parser.parse_args(argv)
+    if args.command in new_commands:
+        status = new_commands[args.command](args)
+        if status:
+            parser.exit(status)
+        return
     if args.command == "member":
         # The member command runs as an agent's own account. It reads no console configuration; room/cli.py
         # owns its options and its exit status.
@@ -78,6 +107,12 @@ def main(argv=None):
         except (OSError, ValueError) as error:
             parser.error(str(error))
         return
+    if args.config is None:
+        args.config = site_file()
+        # A lost file with a recovery copy is a case for `check`, which names --restore.
+        restorable = args.command == "check" and last_good_path(args.config).exists()
+        if args.command != "setup" and not args.config.exists() and not restorable:
+            parser.exit(1, say("no_site") + "\n")
     if args.command in ("setup", "check"):
         try:
             (run_setup if args.command == "setup" else run_check)(args, sessions.Settings)
@@ -85,16 +120,30 @@ def main(argv=None):
             parser.exit(1, f"parlor-room: {exc}\n")
         return
     try:
-        settings = validated(read_served_config(args.config), sessions.Settings)
-    except ConfigError as exc:
+        config = read_served_config(args.config)
+        settings = validated(config, sessions.Settings)
+    except (OSError, ConfigError) as exc:
+        # OSError too: an address typed alone lands in the place of the configuration.
         parser.exit(1, f"parlor-room: Refused: {exc}. Run: parlor-room check {args.config}\n")
     if args.command != "serve":
-        origin = args.origin
-        can_enroll = (sys.stdout.isatty() if settings.enrollment_uid is None
-                      else os.geteuid() == settings.enrollment_uid)
-        if not can_enroll or origin not in {f"{settings.scheme}://{host}" for host in settings.hosts}:
-            parser.error("Use the configured enrollment account and origin")
         action = "reset_access" if args.command == "key" else "create_enrollment"
+        try:
+            # A configured enrollment account stands in for the terminal, and never for the check for an agent.
+            need_person(terminal=settings.enrollment_uid is None)
+        except NoPerson as exc:
+            audit(action, "refused")
+            parser.exit(1, f"{exc}\n")
+        origin = args.origin
+        if origin is None:
+            # From the file: `settings.hosts` has no order.
+            host = next(filter(is_loopback, config["hosts"]), None)
+            if host is None:
+                parser.exit(1, "This site has no loopback address. Name one of its addresses: "
+                               f"parlor-room {args.command} {args.config} ORIGIN\n")
+            origin = f"{settings.scheme}://{host}"
+        if (settings.enrollment_uid not in (None, os.geteuid())
+                or origin not in {f"{settings.scheme}://{host}" for host in settings.hosts}):
+            parser.error("Use the configured enrollment account and origin")
         try:
             key = settings.access.issue(reset=args.command == "key")
         except (OSError, ValueError):
