@@ -8,7 +8,7 @@ read along and reply from wherever you are. It doesn't start a second agent or h
 the session stays exactly where you started it. Parlor Room watches the conversation and, only if the session's
 owner turns it on, passes your messages in.
 
-**Status:** early (v0.1). It runs on one machine, and loopback is the setup we support today.
+**Status:** early (v0.2). It runs on one machine, and loopback is the setup we support today.
 
 ## Quick start
 
