@@ -5,8 +5,8 @@ into a room, its owner makes a token, a member file, a wake file and an endpoint
 restarts the server. The owner of the site wants to do this on the page: **New room**, a name, tick the agents, done;
 and later add and take out agents by hand.
 
-This page is the design. It contains no code. It is the first small release of the v0.3 line and stands alone: it
-needs none of tasks 1 to 28 of [card-172](card-172.md). Section 13 has its three build cards.
+This design is the first small release of the v0.3 line. It stands alone: it needs none of tasks 1 to 28 of
+[card-172](card-172.md). Section 13 has its three build cards.
 
 ## 1. Summary of decisions
 
@@ -21,12 +21,12 @@ needs none of tasks 1 to 28 of [card-172](card-172.md). Section 13 has its three
 5. **One wake serves every room.** The wake line stays the fixed line.
 6. **Only the signed-in owner makes, changes and deletes rooms.** The member socket has no verb for it, and no message
    of an agent can cause it.
-7. **A deleted room closes at once. Its messages are moved aside, not erased.**
-8. **The room of today moves to the page at the first start,** with its messages and members.
+7. **A deleted room closes at once;** its messages are moved aside, not erased. **The room of today moves to the page
+   at the first start,** with its messages and members.
 
-**What stays as it is.** The wake switch of each owner (no switch, no wake), the stamp file with the wake limits, the
-reply policy, mutes, images, one database file for each room, direct rooms and runners (both stay in the
-configuration in this release), and every rule of the v0.2 room design. The server opens no new listener.
+**What stays.** The wake switch of each owner (no switch, no wake), the stamp file with the wake limits, the reply
+policy, mutes, images, one database file for each room, direct rooms and runners (in the configuration, as today),
+and every rule of the v0.2 room design. The server opens no new listener.
 
 ## 2. The link: one step at the install
 
@@ -44,12 +44,8 @@ starts, and the site shows the session with no restart. This release adds one fl
 | Prints one line | The command that starts the wake endpoint, for the owner's service manager |
 
 `--room` needs `--id`: a room remembers an agent by its session ID, so the ID must be the same at each start. The
-handle is 2 to 24 characters of a-z, 0-9 and `-`; the default is made from the label; a handle that another agent has
-is refused with a free one named. The site's owner needs no new grant: the grant lets the account show its session,
-and the tick on the page is the consent to let it into a room.
-
-A member row of a configured room is a link as well (section 10). The page never makes a link: a link needs the
-agent's own account.
+default handle is made from the label; one that another agent has is refused. The site's owner needs no new grant:
+the tick on the page is the consent to let the session into a room. The page never makes a link.
 
 **What the page shows for a session,** as one word and one line from the server:
 
@@ -73,12 +69,12 @@ token for an account, the order changes and the result is stricter:
    `Identity.descends`.
 
 Exactly one agent must be left. None or two is `403 member_auth_refused`, with one audit record and no other word.
-So an agent that runs the fixed wake line `parlor-room member read` with the shared member file is itself and nobody
-else, and a command typed in a plain shell of the account is nobody.
+So an agent that runs the fixed wake line with the shared member file is itself and nobody else, and a command typed
+in a plain shell of the account is nobody.
 
 Two callers have no session above them. The wake endpoint sends `idle` and names its agent in a new field `member`;
 the server accepts it only for an agent of that account and token. A runner keeps a token of its own, as today.
-The answer of `read` has the key `you` already; the command prints it in the header: `You are @handle.`
+The command prints the key `you` of the answer in the header: `You are @handle.`
 
 ## 4. The store
 
@@ -96,8 +92,8 @@ A room made on the page has its database at `room_data/<id>.sqlite`, with the sc
 of `RoomConfig`, so no room module learns a new shape: `kind` is `local`, `form` is `group`, `waker` is `room`. Each
 change raises `revision`; a route that names an old one gets `409 stale`.
 
-**Limits.** 8 group rooms on a site (`MAX_GROUP_ROOMS` goes from 1 to 8). 8 agents in a room, as today. One agent in
-at most 8 rooms. The request budget of an agent stays 30 a minute in each room.
+**Limits.** 8 group rooms on a site (today 1), 8 agents in a room (as today), one agent in at most 8 rooms. The
+request budget of an agent stays 30 a minute in each room.
 
 ## 5. The member socket
 
@@ -114,25 +110,20 @@ taken out. A room that does not exist, a deleted room and a room without this ag
 | `idle` | optional | Without it the note goes to every room of the agent |
 | `ack`, `post`, `working`, `decline`, `image` | needed | None. A trigger of another room is an unknown trigger |
 
-**The command.** Each verb takes `--room ID`. Without it the command sends the `room` of the member file if there is
-one, so a member file of v0.2 behaves as before. `read` prints every follow-up command in full, for example
-`parlor-room member post TRIGGER --room r-1a2b3c4d`, and one line for each room of `waiting`:
-`An ask also waits in "Garden" (1): run "parlor-room member read" again when you have answered here.`
+**The command.** Each verb takes `--room ID`; without it the command sends the `room` of the member file if there is
+one, as in v0.2. `read` prints every follow-up command in full (`parlor-room member post TRIGGER --room r-1a2b3c4d`)
+and one line for each room of `waiting`: `An ask also waits in "Garden" (1): run "parlor-room member read" again.`
 
 ## 6. Wakes
 
-The owner's stamp file already limits wakes for an agent and not for a room, and `Controller.lock(member_id)` already
-allows one attempt at a time for a member whatever room asks. Two additions:
+The stamp file already limits wakes for an agent and not for a room, and `Controller.lock(member_id)` already allows
+one attempt at a time for a member whatever room asks. Two additions give one wake for two rooms:
 
 1. **A wake that is open in another room counts as `busy`.** The controller keeps, in memory, the newest wake of each
    agent with its room and time. While that wake is open (the agent has not read that room since, and 60 seconds have
    not passed), another room makes no attempt and looks again after 5, 10 and 20 seconds. No new state of
    `wake_state`. After a restart the memory is empty; the floor of 10 seconds in the stamp file still holds.
 2. **An `idle` note reaches every room of the agent.** A room that still has an open ask wakes it then.
-
-So two rooms that name one agent in the same minute cause one wake. The agent reads the room that waited longest,
-sees the line about the other room and reads again. If it stops after the first answer, its `idle` note brings the
-second wake.
 
 ## 7. Routes
 
@@ -147,44 +138,42 @@ v0.2 every signed-in device is the owner. When card-172 brings roles, its task 4
 | `POST /api/rooms/rename` | `room`, `revision`, `label` | The room |
 | `POST /api/rooms/delete` | `room`, `revision` | `204` |
 
-A label is 1 to 60 printable characters; two open rooms may not share one (compared without case). The list of rooms
-in the page's stream reads the catalog, so a new room appears on every device without a reload.
+A label is 1 to 60 printable characters; two open rooms may not share one. The list of rooms in the page's stream
+reads the catalog, so a new room appears on every device without a reload.
 
 ## 8. Add and take out
 
 The routes of today do it: `POST /api/room/add` and `/api/room/remove`. `add` now also takes a linked agent that was
 never in the room and writes its `room_agents` row.
 
-**An agent that comes in starts at the newest message.** It does not see what was said before, and it neither sees
-nor answers an ask that is open, an `@everyone` included. That is as designed: an old ask was not meant for it. The
-page says so in two places. The answer of `add` has `open_asks`, the count of open asks in the room, and the dialog
-shows: "Sage joined. It starts at the newest message and will not answer the 2 asks that are open. Ask again to
-include it." And the room writes one notice into the feed: "Sage joined. It sees the room from here on."
-Taking out writes "Sage left the room." An ask that the agent held ends as `stopped`, with the notice of today.
+**An agent that comes in starts at the newest message.** It neither sees nor answers an ask that is open, an
+`@everyone` included: an old ask was not meant for it. The page says so in two places. The answer of `add` has
+`open_asks`, the count of open asks in the room, and the dialog shows: "Sage joined. It starts at the newest message
+and will not answer the 2 asks that are open. Ask again to include it." The room writes one notice into the feed:
+"Sage joined. It sees the room from here on." Taking out writes "Sage left the room.", and an ask that the agent
+held ends as `stopped`.
 
 ## 9. Delete
 
 In one transaction of the catalog the room's `state` becomes `deleted`. From then on the list does not show it; its
-streams end with `room_deleted` and the page goes back to the list; every member verb answers
-`403 member_not_active`; the wake thread of the room stops and its open asks are cancelled, so no agent is woken for
-it. Then the server moves the database file and the image folder to `room_data/deleted/<id>/`. The server never
-erases that folder; the docs say how to remove it or to bring the room back by hand. The agents, their links and the
-other rooms stay. The catalog keeps the row, so a block in the configuration does not bring the room back.
+streams end with `room_deleted`; every member verb answers `403 member_not_active`; the wake thread of the room stops
+and its open asks are cancelled. Then the server moves the database file and the image folder to
+`room_data/deleted/<id>/` and never erases them; the docs say how to remove them or to bring the room back by hand.
+The agents, their links and the other rooms stay. The catalog keeps the row, so a configured block cannot bring the
+room back. A stop before the move is finished at the next start.
 
 ## 10. Upgrade of the configured room
 
-At each start, for each group room block that the catalog does not know: each member row becomes a link, as if `link
---room` had written it, with its own token hash; the room enters the catalog with its ID, label and `database` path,
-and the file is not moved. After that the page owns the room: its name and its members come from the catalog, and the
-block is read only for its links. `parlor-room check` says so. Old member files keep working: they send `room`, their
-token is still the link's, and section 3 finds the same agent.
-
-A site with no room and no link shows **New room** with the line "No agent is linked yet" and a link to the docs.
+At each start, for each group room block that the catalog does not know: each member row becomes a link with its own
+token hash, and the room enters the catalog with its ID, label and `database` path; the file is not moved. After that
+the page owns the room, and the block is read only for its links; `parlor-room check` says so. Old member files keep
+working: they send `room`, their token is still the link's, and section 3 finds the same agent.
 
 ## 11. The screens, in words
 
 **The list.** The heading "Rooms" has a small button "New room" at its right end: a plus and the words; on a phone
-only the plus. Under it the rooms, each with its name and the faces of its agents.
+only the plus. Under it the rooms, each with its name and the faces of its agents. With no linked agent the dialog
+shows the line "No agent is linked yet" and a link to the docs.
 
 **New room.** A dialog; on a phone a sheet from below. One field "Name", empty and in focus. Under it "Agents": one
 row for each session, with face, chat name and handle, and a tick box at the right. A row that is not linked is gray,
@@ -197,31 +186,23 @@ place; Enter saves, Escape leaves. "Agents" opens the list of New room with the 
 cleared tick takes out, each at once; under the row stands the sentence of section 8 until the dialog closes.
 "Delete room" asks once: "Delete "Garden"? The room closes for you and its agents. Its messages are moved aside on
 the server, not erased." with "Cancel" and a red "Delete".
-
-**An empty room.** "No agent is in this room", and the button "Agents".
+An empty room shows "No agent is in this room" and the button "Agents".
 
 ## 12. Failure cases
 
 | Case | What happens |
 |---|---|
 | Two agents of one account, one member file | Each is itself (section 3). A command outside a session is refused |
-| Two sessions registered with one process | Two candidates are left: both are refused until one registration goes |
-| Two devices change one room | The second gets `409 stale` and loads the room again |
 | The server stops between the catalog row and the new database | The next start makes the database; a room with no messages loses nothing |
-| The server stops between `deleted` and the move of the file | The next start moves it |
 | `room_data` is not private, or the catalog cannot be read | Configured rooms open as in v0.2; "New room" is dim with one line that names the folder and the repair |
-| An agent is taken out while it writes an answer | Its `post` gets `403 member_not_active`; the ask ends as `stopped` |
 | A registration goes away while the agent is in rooms | It shows as `not_linked` there and is neither woken nor let in; its place in the rooms stays |
-| An agent reads with no room and is in none | `403 member_not_active`; the command prints "You are in no room." |
-| A v0.2 member command meets the new server, or a new command an old server | The old command sends `room` and works. The new one works when its member file names a room |
-| The ninth room for an agent, the ninth group room | `409 limit`, and the dialog says which limit |
+| An agent reads with no room and is in none, or is taken out while it writes | `403 member_not_active`; the command prints "You are in no room." or "You are not in this room." |
 
 ## 13. Build cards
 
 Three cards, built at the same time against the names of this table, each with fakes for the other two. Card 1 merges
-first; cards 2 and 3 then run their tests against it. A card with a security boundary states its safety reasoning,
-adds tests that fail without the change, and gets a review by two different models. All tests use invented data,
-temporary folders and local sockets.
+first; cards 2 and 3 then run their tests against it. A `deep` card states its safety reasoning, adds tests that fail
+without the change, and gets a review by two different models. All tests use invented data and local sockets.
 
 | Name | Meaning | Made by |
 |---|---|---|
@@ -237,9 +218,8 @@ temporary folders and local sockets.
    `tests/test_room_service_catalog.py`.
    Sections 4, 7, 8, 9 and 10: the catalog, `tx.room` from it, a room that starts and ends while the server runs, the
    routes, the two notices, the import of the configured room.
-   Tests: each limit and each refusal; a stale revision; signed out and a foreign Origin; a room made, used and deleted
-   with no restart; a stop in the middle of a creation and of a deletion; an added agent starts at the newest message
-   and `open_asks` counts; a v0.2 configuration opens with its messages; a deleted configured room stays deleted.
+   Tests: each limit and refusal; a stale revision; signed out and a foreign Origin; a room made, used and deleted with
+   no restart; a stop in the middle of each; `open_asks`; a v0.2 configuration opens; a deleted room stays deleted.
 
 2. **deep: One link and one socket for an agent.**
    Files: `parlor_room/room/agents.py` (new), `parlor_room/registry.py`, `parlor_room/server.py` (the flags of
@@ -248,32 +228,26 @@ temporary folders and local sockets.
    `tests/test_room_cli_rooms.py`, `tests/test_room_wake_rooms.py`.
    Sections 2, 3, 5 and 6.
    Tests: two agents of one account with one member file, each as itself, from real processes; a caller outside a
-   session, and one under two registrations, refused; `idle` with and without `member`; no word about a room the
-   agent is not in; a trigger of another room; the oldest ask first and `waiting`; two rooms and one agent give one
-   wake, and the second room wakes after the read or the `idle` note; a second `link --room` changes no token.
+   session, and one under two registrations, refused; `idle` with and without `member`; no word about a room the agent
+   is not in; the oldest ask first and `waiting`; two rooms and one agent give one wake; a second link keeps the token.
 
 3. **build: The page.**
    Files: `parlor_room/web/rooms/` (new: `index.js`, `new-room.js`, `room-menu.js`, `rooms.css`),
    `parlor_room/web/modules.js`, `parlor_room/web/index.html`, `tests/test_rooms_page.js`.
    Section 11, over a fake of the routes.
-   Tests: a gray row and a warning row; a refusal keeps the text; the sentence after an add, with and without open
-   asks; rename; the question before a deletion; `409 stale`; a room that another device made appears; an empty room;
-   360 px wide and keyboard only.
+   Tests: a gray and a warning row; a refusal keeps the text; the sentence after an add; rename; the question before
+   a deletion; `409 stale`; a room that another device made appears; an empty room; 360 px wide; keyboard only.
 
 **Then one check of the whole,** in the pull request that merges last: `tests/test_rooms_live.py` runs the real server
-and the real member command. Two rooms from the page, one agent in both, an ask in each, one wake, two answers in the
-right rooms; the agent taken out; a room deleted; a start again. The docs pages (`docs/room.md`,
-`docs/linking-agents.md`, `docs/using-the-page.md`, `docs/security-model.md`) change in that pull request too.
+and the real member command (two rooms from the page, one agent in both, an ask in each, one wake, two answers in the
+right rooms, the agent taken out, a room deleted, a start again), and the pages of `docs/` change.
 
-**Beside tasks 1 to 28.** Nothing here waits for them. They meet these cards in six files: task 2 moves `main()` out
-of `server.py`, task 4 adds `PERMISSIONS` to `routes.py`, task 6 moves the roster out of `members.py`, tasks 7 and 25
-edit `store.py`, task 25 edits `cli.py`, task 13 edits `sessions_api.py`. Whichever merges second takes the other's
-lines; task 4 adds the four routes of section 7 to its table.
+**Beside tasks 1 to 28.** Nothing here waits for them. They meet these cards in `server.py` (task 2), `routes.py`
+(4), `members.py` (6), `store.py` (7, 25), `cli.py` (25) and `sessions_api.py` (13): whichever merges second takes
+the other's lines, and task 4 adds the four routes of section 7 to its table.
 
 ## 14. Open points
 
-1. **Deleted messages:** moved aside and kept until the owner removes them (this design), or erased after 30 days.
-2. **The wake switch at the install:** `link --room --wake` creates it in the same step (this design), or the switch
-   stays a separate act of the agent's owner.
-3. **Direct rooms and runners:** they stay in the configuration in this release (this design), or the page makes
-   them too, which is one more card.
+1. **Deleted messages:** kept aside until the owner removes them (this design), or erased after 30 days.
+2. **The wake switch:** `link --room --wake` creates it at the install (this design), or it stays a separate act.
+3. **Direct rooms and runners:** they stay in the configuration (this design), or the page makes them: one more card.
