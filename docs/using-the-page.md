@@ -69,6 +69,10 @@ Consecutive tool calls share one row. A message identified by its provider as a 
 Click or tap a row to open or close it. Opening a tool group shows every included step and its recorded text,
 including output with no individual timestamp. The conversation scrolls vertically, and long lines scroll within the code block.
 
+While an agent works, the line below the last message says what it does now, such as "Reads 3 files", in fixed words that
+never show a command, a path or the name of an unknown tool. Press the line to open the newest group of steps, and press
+it again to close the group.
+
 The transcript view uses the message and output fields available from each provider. Claude tool calls show
 their recorded inputs and text output. An image-only tool result shows an “Image not shown” label. Older
 history still follows the session's normal history limits. Rapid requests for earlier messages are limited; the
