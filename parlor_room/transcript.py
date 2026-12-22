@@ -66,6 +66,26 @@ def claude_peer(row):
     return row.get("type") == "user" and isinstance(origin, dict) and origin.get("kind") == "peer"
 
 
+def claude_queued(row):
+    """What a running turn of Claude took in, a queued_command attachment: (who, the raw text) or None.
+
+    Not only the person writes there: a peer or a program can, and the row names it in "origin". Older records name nobody."""
+    attachment = row.get("attachment") if row.get("type") == "attachment" else None
+    if (not isinstance(attachment, dict) or attachment.get("type") != "queued_command"
+            or attachment.get("commandMode", "prompt") != "prompt"):
+        return None
+    origin = attachment.get("origin")
+    if isinstance(origin, dict):
+        who = "human" if attachment.get("humanTurn") is True else origin.get("kind")
+    else:
+        who = "human" if origin is None and not attachment.get("isMeta") else None
+    prompt = attachment.get("prompt")
+    if (isinstance(prompt, list) and len(prompt) == 1 and isinstance(prompt[0], dict)
+            and prompt[0].get("type") == "text"):
+        prompt = prompt[0].get("text")
+    return who, prompt
+
+
 def claude_notice_text(value):
     if not isinstance(value, str):
         return False
@@ -120,6 +140,10 @@ def display(row):
     if taken_in is not None:
         # The person wrote it while a turn ran, and the turn took it in.
         return [DisplayRow("message", "user", text(taken_in))]
+    queued = claude_queued(row)
+    if queued and queued[0] == "peer" and not (row.get("isSidechain") or row.get("isCompactSummary")):
+        body = transcript_detail(queued[1])
+        return [DisplayRow("peer", "system", body, "Peer message", "received")] if body else []
     if claude_hidden(row) or row.get("type") not in ("user", "assistant"):
         return []
     if not isinstance(message, dict):
@@ -225,17 +249,10 @@ def claude_user_text(row):
 
 def claude_queued_text(row):
     """Text typed while a Claude turn runs: Claude Code records it as a queued_command attachment."""
-    if claude_hidden(row) or row.get("type") != "attachment":
+    queued = None if claude_hidden(row) else claude_queued(row)
+    if not queued or queued[0] != "human":
         return None
-    attachment = row.get("attachment")
-    if (not isinstance(attachment, dict) or attachment.get("type") != "queued_command"
-            or attachment.get("commandMode", "prompt") != "prompt"):
-        return None
-    prompt = attachment.get("prompt")
-    if (isinstance(prompt, list) and len(prompt) == 1 and isinstance(prompt[0], dict)
-            and prompt[0].get("type") == "text"):
-        prompt = prompt[0].get("text")
-    prompt = claude_typed(prompt)
+    prompt = claude_typed(queued[1])
     return prompt if claude_operator_text(prompt) else None
 
 

@@ -26,7 +26,7 @@ from parlor_room.access import Access
 from parlor_room.server import Handler as WebHandler
 from parlor_room.server import Server, main
 from parlor_room.sessions import Session, Settings
-from parlor_room.transcript import MAX_HISTORY_SCAN, Receipt, TranscriptAdapter, matches_receipt
+from parlor_room.transcript import MAX_HISTORY_SCAN, Receipt, TranscriptAdapter, display, matches_receipt
 
 
 def event(role, content):
@@ -501,7 +501,8 @@ class TranscriptTests(unittest.TestCase):
         for row in (queued("mid-turn"), queued("mid-turn", commandMode="prompt"),
                     queued([{"type": "text", "text": "mid-turn"}])):
             self.assertTrue(matches_receipt(row, "claude", "mid-turn", 0))
-        for row in (queued("mid-turn", commandMode="bash"), {**queued("mid-turn"), "isSidechain": True},
+        for row in (queued("mid-turn", origin={"kind": "peer", "from": "uds:/invented.sock"}, isMeta=True),
+                    queued("mid-turn", commandMode="bash"), {**queued("mid-turn"), "isSidechain": True},
                     {**queued("mid-turn"), "isMeta": True}, queued(["mid-turn"]),
                     queued([{"type": "text", "text": "mid-turn"}, {"type": "text", "text": "more"}]),
                     {"type": "attachment", "attachment": {"type": "silent_turn_reminder", "text": "mid-turn"}},
@@ -549,6 +550,25 @@ class TranscriptTests(unittest.TestCase):
                 self.assertEqual(adapter.snapshot()["delivery"], "confirmed")
                 requests = [call.args[0] for call in exchange.call_args_list]
                 self.assertEqual([r["text"] for r in requests if r["type"] == "send"], ["first", "second"])
+
+    def test_what_a_running_turn_took_in_belongs_to_the_one_who_wrote_it(self):
+        def shown(prompt, **extra):
+            row = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": prompt, "commandMode": "prompt", **extra}}
+            return [(entry.kind, entry.role, entry.text) for entry in display(row)]
+
+        words, block = "Second thought", [{"type": "text", "text": "Second thought"}]
+        his = [("message", "user", words)]
+        # The forms of Claude Code 2.1.355: from its app, from the terminal, and from an older version that names nobody.
+        self.assertEqual(shown(block, origin={"kind": "human"}, humanTurn=True), his)
+        self.assertEqual(shown(words, origin={"kind": "human"}), his)
+        self.assertEqual(shown(words), his)
+        # A colleague's message is never the person's, also when the turn takes it in.
+        peer = shown(words, origin={"kind": "peer", "from": "uds:/invented.sock", "name": "Moss"}, isMeta=True)
+        self.assertEqual([entry[:2] for entry in peer], [("peer", "system")])
+        for extra in ({"origin": {"kind": "task-notification"}}, {"origin": {"kind": "something new"}}, {"isMeta": True},
+                      {"origin": {"kind": "human"}, "commandMode": "task-notification"}):
+            with self.subTest(extra=extra):
+                self.assertEqual(shown(words, **extra), [])
 
     def test_mid_turn_send_confirms_from_queued_command(self):
         busy = {"generation": "owner", "ready": True, "phase": "busy"}
