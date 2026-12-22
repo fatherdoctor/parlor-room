@@ -228,7 +228,8 @@ class SeamTests(unittest.TestCase):
         # gets the trigger, and the other member gets the two lines; the part that is missing is the fixture's.
         first = self.answer("claude-a")
         self.assertEqual(first["items"], [])
-        self.assertEqual(shape({**first, "items": READ["items"]}), shape(READ))
+        self.assertEqual(first["notes"], [])
+        self.assertEqual(shape({**first, "items": READ["items"], "notes": READ["notes"]}), shape(READ))
         self.assertEqual(first["you"], {"id": "claude-a", "handle": "reviewer"})
         self.assertEqual((first["room"], first["policy"]), (READ["room"], READ["policy"]))
         self.assertEqual((first["acked_through"], first["unread"], first["more"]), (0, 1, False))
@@ -240,9 +241,12 @@ class SeamTests(unittest.TestCase):
         self.assertEqual(self.command("claude-a", "post", trigger, "--uncertain", cli.action_key(trigger),
                                       "--ref", "mail:t-4821a", stdin=REPLY)[0], 0)
 
+        self.assertEqual(self.command("claude-a", "note", "--to", "planner-b", stdin=READ["notes"][0]["body"]), (0, "", ""))
+
         second = self.answer("planner-b")
         self.assertEqual((second["triggers"], len(second["items"])), ([], 3))
         self.assertEqual(shape({**second, "items": second["items"][1:], "triggers": READ["triggers"]}), shape(READ))
+        self.assertEqual((second["notes"][0]["from"], second["notes"][0]["to"]), ("reviewer", "planner-b"))
         self.assertEqual(second["you"], READ["you"])
         self.assertEqual(second["room_generation"], first["room_generation"])
         # The operator's message is the same item for both, without the trigger of the first member.

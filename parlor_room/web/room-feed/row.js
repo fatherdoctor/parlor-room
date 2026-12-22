@@ -4,7 +4,7 @@ import { request } from "../core/api.js";
 import { getState, useStore } from "../core/store.js";
 import { html, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 import { isDirect, roomLabel } from "./direct.js";
-import { markSeen, newestSeq, roomUi, seenSeq, setRoomUi } from "./feed.js";
+import { markSeen, roomUi, seenHere, seenSeq, setRoomUi } from "./feed.js";
 import { Face, peopleWords, roster } from "./members.js";
 
 // --- The kind of a room ---
@@ -48,8 +48,10 @@ async function readSummary(roomId) {
   if (reading.has(roomId)) return;
   reading.add(roomId);
   let summary = null;
+  // The server counts what is new after the last line that this device showed: the page does not know which are notes.
+  const after = seenHere(roomId);
   try {
-    summary = await request(`/api/room/summary?room=${encodeURIComponent(roomId)}`);
+    summary = await request(`/api/room/summary?${new URLSearchParams({ room: roomId, ...(after ? { after: after.seq } : {}) })}`);
   } catch {
     // The row says that the room cannot be reached; the next refresh tries again.
   } finally {
@@ -60,8 +62,22 @@ async function readSummary(roomId) {
     return setRoomUi("summaries", roomId, { ...roomUi().summaries[roomId], failed: true });
   }
   // A device that never showed this room starts to count now: its whole history is not news.
-  if (seenSeq(roomId, summary.room_generation) === null) markSeen(roomId, summary.room_generation, summary.last_seq);
-  setRoomUi("summaries", roomId, summary);
+  if (seenSeq(roomId, summary.room_generation) === null) {
+    markSeen(roomId, summary.room_generation, Math.max(summary.last_seq, summary.last_note ?? 0));
+  }
+  setRoomUi("summaries", roomId, { ...summary, after: after?.seq ?? null });
+}
+
+// How many messages are new, and whether notes are. The count of the server holds for the line it was asked about; for
+// another one, and from a server without the count, it is the difference of the numbers.
+export function newsOf({ feed, summary, seen, fromFeed }) {
+  if (seen === null) return { unread: 0, notes: false };
+  if (fromFeed) {
+    const later = feed.messages.filter(item => item.seq > seen);
+    return { unread: later.filter(item => item.kind === "message").length, notes: later.some(item => item.kind === "note") };
+  }
+  const counted = Number.isSafeInteger(summary?.new) && summary.after === seen;
+  return { unread: counted ? summary.new : Math.max(0, (summary?.last_seq ?? 0) - seen), notes: (summary?.last_note ?? 0) > seen };
 }
 
 let listed = null;
@@ -99,9 +115,8 @@ function Row({ entry, current, agent }) {
   const [kind, words] = rowStatus(current, room, summary);
   const count = current || !Number.isSafeInteger(summary?.member_count) ? room && roster(room).length : summary.member_count;
   const fromFeed = feed && (current || !Number.isSafeInteger(summary?.last_seq));
-  const newest = fromFeed ? newestSeq(feed) : summary?.last_seq ?? 0;
   const seen = seenSeq(entry.id, fromFeed ? feed.generation : summary?.room_generation);
-  const unread = seen === null ? 0 : Math.max(0, newest - seen);
+  const { unread, notes } = newsOf({ feed, summary, seen, fromFeed });
   const known = roomKind(room?.room?.kind ?? entry.room_kind);
   const members = Number.isSafeInteger(count) ? peopleWords(count) : null;
 
@@ -119,6 +134,7 @@ function Row({ entry, current, agent }) {
     <span ref=${root}><strong>${roomLabel(entry, room)}</strong>${!isDirect(entry, room) && html` <small>${members
       ? [known?.word, members].filter(Boolean).join(" · ") : known?.title ?? "Room"}</small>`}</span>
     ${unread > 0 && html`<span class="unread" data-new="true">${unread > 99 ? "99+" : unread} new</span>`}
+    ${unread === 0 && notes && html`<span class="new-notes"><span class="visually-hidden">new notes</span></span>`}
     <span class="session-list-status" data-paused=${kind === "paused" ? "true" : undefined}
       data-muted=${kind === "muted" ? "true" : undefined}>
       <span class="status-dot" data-state=${kind} aria-hidden="true"></span> <span>${words}</span>

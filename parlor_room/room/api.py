@@ -120,7 +120,7 @@ def history(request):
             oldest = rows[0]["seq"]
             names = {row["seq"]: row["msg_id"] for row in rows}
             data["messages"] = [gates.store.Row.event(row) for row in rows]
-            if gates.store.page(tx, oldest, 1):
+            if gates.store.Notes.older(tx, oldest):
                 data["earlier"] = oldest
             data["images"] = {names[seq]: {key: record[key] for key in IMAGE_KEYS if key in record}
                               for seq, record in gates.images.describe(tx, list(names)).items()}
@@ -161,17 +161,22 @@ def send(request):
 
 @refusing
 def summary(request):
-    """What the room's row in the chat list shows while another chat is open. `last_seq` is 0 in an empty room."""
+    """What the room's row in the chat list shows while another chat is open. `last_seq` is the newest line that is no
+    note, and `last_note` the newest note; each is 0 when there is none. With `after`, the newest line that the device
+    showed, `new` counts the messages after it."""
     room = queried_room(request)
+    after = request.query.get("after", [None])[0]
+    if after is not None and not CURSOR.fullmatch(after):
+        raise Refusal(422, "invalid_cursor")
     gates = pipeline.real_gates()
     with gates.store.transaction(room.id) as tx:
         stored = gates.store.summary(tx)
         policy = gates.policy.summary(tx) or {}
         mutes = (gates.mutes.summary(tx) or {}).get("active", [])
         members = len(gates.members.roster(tx))
-    messages = stored["messages"]
+        news = gates.store.Notes.news(tx, None if after is None else int(after))
     return Response(200, {"room_generation": stored["room_generation"],
-                          "last_seq": messages[-1]["seq"] if messages else 0, "member_count": members,
+                          **news, "member_count": members,
                           "paused": policy.get("paused") is True,
                           # A mute that names a member leaves the rest of the room as it is.
                           "muted": any(mute.get("member") is None for mute in mutes)})
