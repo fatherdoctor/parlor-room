@@ -65,7 +65,8 @@ class TapCase(unittest.TestCase):
     """A site with one grant. `link` writes the link of an agent as `join` does: it asks, with a hash of its own."""
 
     def setUp(self):
-        self.room = Room(send=True)
+        # More agents than the four that a grant allows when it names no number.
+        self.room = Room(send=True, max_sessions=8)
         self.addCleanup(self.room.temp.cleanup)
         # The send gate of the agents: a socket of the owner, which nobody asks here.
         self.gate = socket.socket(socket.AF_UNIX)
@@ -333,6 +334,32 @@ class StateTests(TapCase):
         self.assertEqual((sorted(self.settings.sessions), {name: member.handle for name, member in agents.linked().items()}),
                          (["rivet"], {"rivet": "pebble"}))
         self.assertEqual(self.call("/api/agents"), (200, {"agents": []}))
+        # Neither a store that breaks now nor a link with no hash at all shows an agent that had an answer.
+        path = self.folder / powers.AGENTS_NAME
+        good = path.read_bytes()
+        path.write_bytes(b"no database " * 400)
+        self.assertEqual((sorted(self.settings.sessions), sorted(agents.linked())), ([], []))
+        path.write_bytes(good)
+        self.assertEqual(sorted(self.settings.sessions), ["rivet"])
+        for name in ("rivet", "moss"):
+            self.link(name, asks=None, handle=None, token_sha256=None, wake_socket=None)
+        self.assertEqual((sorted(self.settings.sessions), sorted(agents.linked())), ([], []))
+        # Its answer is kept for the agent with the hash.
+        for name in ("rivet", "moss"):
+            self.link(name)
+        self.assertEqual((self.state("rivet"), self.state("moss")), ("allowed", "not_now"))
+
+    def test_a_write_that_failed_allows_nobody_until_the_store_works(self):
+        for name in ("rivet", "moss"):
+            self.link(name)
+            self.allow(name)
+        self.link("moss", turn=1)
+        with patch.object(self.settings.powers, "write", side_effect=OSError):
+            self.assertEqual((self.state("rivet"), sorted(self.settings.sessions)), ("asks", []))
+            self.assertEqual(self.call("/api/agents")[0], 503)
+            # What had to be written is gone with this link, so the answers in memory are right again.
+            self.unlink("moss")
+            self.assertEqual((self.state("rivet"), sorted(self.settings.sessions)), ("allowed", ["rivet"]))
 
     def test_a_switch_that_is_off_answers_a_send_before_the_gate(self):
         self.link("rivet")

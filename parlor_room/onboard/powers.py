@@ -109,7 +109,7 @@ class Tap:
     agent_id: str
     state: str  # one of ANSWERS
     asks: dict | None  # the field of its link; None when the link of an agent with a row does not ask any more
-    token_sha256: str
+    token_sha256: str | None  # None when the link of an agent with a row has no hash any more
     owner_uid: int
     handle: str | None  # the one that the person gave it
     suggested: str | None  # the one that its link suggests
@@ -203,7 +203,10 @@ class Store:
                 rows, trouble = {}, error
         self.rows, self.seen, self.trouble, self.looked = rows, seen, trouble, None
         self.report()
-        self.publish()
+        if trouble is None:
+            # Else the registrations keep the IDs of the last good read: an agent that had an answer stays under the tap,
+            # and is not allowed, also when its link does not ask any more.
+            self.publish()
 
     def fresh(self):
         """Read the file at the first look, and again when another file stands in its place or it could not be read."""
@@ -265,7 +268,10 @@ class Store:
 
     @staticmethod
     def same(row, link):
-        return hmac.compare_digest(row.token_sha256, link["token_sha256"]) and row.owner_uid == link["owner_uid"]
+        """Whether the row can stay. A link with no hash names no other agent, so it takes no answer away; `states` lets it
+        use none either."""
+        digest = link.get("token_sha256")
+        return row.owner_uid == link["owner_uid"] and (digest is None or hmac.compare_digest(row.token_sha256, digest))
 
     def settle(self, links, now):
         """What a look has to write: the row of an ID that another agent took goes, a row whose link is there notes it
@@ -280,10 +286,10 @@ class Store:
                 statements.append(("DELETE FROM agents WHERE agent_id = ?", (agent_id,)))
             elif not 0 <= now - row.last_seen < SEEN_SECONDS:
                 statements.append(("UPDATE agents SET last_seen = ? WHERE agent_id = ?", (now, agent_id)))
-        if not statements:
-            return
         try:
-            self.write(statements)
+            # With nothing to write the rows in memory are right, also after a write that failed before.
+            if statements:
+                self.write(statements)
         except store.DATABASE_ERRORS as error:
             # The rows in memory can hold the answer of an agent that is gone, so none of them counts.
             self.broken = error
@@ -297,19 +303,20 @@ class Store:
         self.settle(links, now)
         off, mine, taps = self.line() is not None, own_account(), {}
         for agent_id, link in links.items():
-            row = None if off else self.rows.get(agent_id)
-            asks = link.get("asks")
-            if asks is None and row is None:
+            asks, digest = link.get("asks"), link.get("token_sha256")
+            if asks is None and agent_id not in self.registry.tapped:
                 continue
+            # No answer counts while the store is off, and none for a link that does not say which agent it is.
+            row = None if off or digest is None else self.rows.get(agent_id)
             if row is None:
-                mark = (link["token_sha256"], link["owner_uid"])
+                mark = (digest, link["owner_uid"])
                 if self.first.get(agent_id, (None,))[0] != mark:
                     self.first[agent_id] = (mark, now)
             can_write = link.get("send") is True
             can_wake = True if asks is None else asks["wake"] is True
             why = None if can_write and can_wake else "no_terminal" if link["owner_uid"] == mine else "owner_says_no"
             allowed = row is not None and row.state == "allowed"
-            taps[agent_id] = Tap(agent_id, "asks" if row is None else row.state, asks, link["token_sha256"],
+            taps[agent_id] = Tap(agent_id, "asks" if row is None else row.state, asks, digest,
                                  link["owner_uid"], None if row is None else row.handle, link.get("handle"),
                                  can_write, can_wake, why, allowed and row.write and can_write,
                                  allowed and row.wake and can_wake, self.first[agent_id][1] if row is None else row.since)

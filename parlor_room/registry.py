@@ -284,7 +284,9 @@ class Registry:
         self.taken = {}  # the same for one whose handle another agent has: its session is shown, and it is not linked
         self.handles = {}  # the handles of the configuration -> member ID; the start of the rooms sets it
         self.kept = {}  # session ID -> the handle that was accepted before; the catalog of the rooms sets it
-        self.checked = {}  # session ID -> the checked row of each registration for the rooms; `onboard.powers` reads it
+        # session ID -> the checked row of each registration for the rooms, and of each other one whose ID is in `tapped`;
+        # `onboard.powers` reads it.
+        self.checked = {}
         self.tapped = {}  # agent ID -> the handle that the page gave it, or None; `onboard.powers` sets it
 
     def linked(self):
@@ -421,6 +423,9 @@ class Registry:
                 checked[session.id] = verified
                 (taken if session.id in self.refused else links)[session.id] = RoomMember(
                     session.id, self.handle_of(verified), *(verified[key] for key in LINK_KEYS))
+            elif session.id in self.tapped:
+                # A link without the fields of the rooms takes no answered agent away from the tap.
+                checked[session.id] = verified
         self.sessions, self.fingerprints, self.links, self.taken, self.checked = sessions, fingerprints, links, taken, checked
 
     def report(self, key, result, fingerprint=None):
