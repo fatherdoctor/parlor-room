@@ -246,7 +246,7 @@ Folders have the mode `0700` and files `0600`. No file is made before the first 
 that wait for a send, each for 60 minutes, and may upload 20 in 10 minutes.
 
 **Each fetch is checked again.** An earlier one counts for nothing. The server looks at the sign-in and at the
-session, before and after the read: a session that was removed or replaced meanwhile gives nothing. The picture must belong
+session, before and after the read: a session that was removed or replaced meanwhile gives nothing (the server sees an `unlink` within about a second). The picture must belong
 to this session and to a message in it. One without a message is only for the device that sent it. Everything else is `404`, and a removed picture is `410`. The answer has the type of the
 row and the headers of the room's images, so it never runs as a page or a script.
 
