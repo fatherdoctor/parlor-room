@@ -299,7 +299,7 @@ test("phone drag reveals times temporarily and taps expose reply and code action
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), text);
     await row.locator(".code-copy").tap();
     assert.equal((await page.evaluate(() => navigator.clipboard.readText())).trim(), "example()");
-    assert.equal(await scroll(), initial);
+    assert.ok(Math.abs(await scroll() - initial) <= 1, "the text does not move"); // a pixel of rounding
     await row.locator("code").evaluate(code => {
       const node = code.firstChild;
       window.getSelection().setBaseAndExtent(node, 0, node, node.length);
@@ -308,7 +308,7 @@ test("phone drag reveals times temporarily and taps expose reply and code action
     await page.getByText("Later", { exact: true }).waitFor();
     await emit(page, [...replies, { id: "new", role: "assistant", text: "Updated" }]);
     await page.getByText("Updated", { exact: true }).waitFor();
-    assert.equal(await scroll(), initial);
+    assert.ok(Math.abs(await scroll() - initial) <= 1, "the text does not move"); // a pixel of rounding
     assert.equal(await page.evaluate(() => window.getSelection().toString().trim()), "example()");
   } finally {
     await browser.close();
