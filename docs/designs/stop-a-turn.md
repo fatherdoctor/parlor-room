@@ -13,9 +13,10 @@ The owner asked for it: no voice button in a chat, and a Stop button while an ag
 | idle | has text | the arrow |
 
 - The voice button goes. A room has no Stop.
-- After a press: "Stopping…", then "Stopped.", or "Could not stop:" with the reason. A second press for one turn does nothing.
+- After a press: "Stopping…". Then "Stopped." only when the gate answered `pressed` and the turn is gone; "The turn ended." when it
+  was over before the key; or "Could not stop:" with the reason. A second press for one turn does nothing.
 - **A send that is tapped twice must not become a Stop.** After a send the box is empty and the agent works, so Stop
-  comes to the place under the finger. Stop takes a press only when it began at least one second after Stop was **drawn**; an
+  comes to the place under the finger. Stop takes a press only when it began at least one second **since Stop became the button**; an
   earlier press does nothing, and a new one is needed. Enter in an empty box never stops.
 
 ## 2. What exists today [code]
@@ -53,8 +54,13 @@ The request names the transcript, the owner generation and the turn that the pag
    start of the gate, 5 seconds pass: Escape twice can open the history of Claude Code. A failure is never pressed again.
    The memory ends with the gate. What holds after a restart: the pause of 5 seconds, a new look, and a new generation, so an old
    token is refused. The same turn can then get a second Escape, but only when it still works and the person presses again.
-6. It answers at once and presses nothing more. **The page judges the result** from the stream: no turn, or another one, is
-   "Stopped."; the same turn after 8 seconds is "Could not stop". So the session is not locked while it waits.
+6. **A message that comes back.** Escape in the first second or two, before the answer starts, puts the person's message back into the
+   terminal's box (section 6, S1c). The next message would be glued to it. So the gate looks once more after half a second. When
+   the box was empty before, and now holds exactly the text of the stopped prompt on one row, it presses Ctrl+U once: Claude Code
+   keeps a cleared text for Ctrl+Y. Any other text stays, and the answer has `text_left`: the page says "There is text in the
+   terminal's box." This is the only other key.
+7. It answers and presses nothing more. **The page judges the result** from the stream: after `pressed`, no turn or another
+   one is "Stopped."; the same turn after 8 seconds is "Could not stop". The refusal `ended` is "The turn ended." So the session is not locked while it waits.
 
 **Who may.** Only `POST /api/control`, with the sign-in cookie and the Origin check, for a session whose send switch is on. The gate
 takes it only from the server's account. No verb of the member socket, no room route, no wake and no message can cause a stop.
@@ -65,18 +71,18 @@ takes it only from the server's account. No verb of the member socket, no room r
 
 | What happens in between | Answer |
 |---|---|
-| The turn ended before the look | Refused: "The turn has ended." |
-| It ends between the look and the key | One Escape reaches an idle, empty prompt. What it does there is **[NOT KNOWN: S2]** |
+| The turn ended before the look | Refused: "The turn ended." |
+| It ends between the look and the key | One Escape reaches an idle, empty prompt. Nothing happens (S2) |
 | A question, a pager or an unknown menu is open | Refused: the cursor is on no empty prompt row |
-| A permission menu opens between the look and the key | Escape most likely says no to it **[NOT KNOWN: S3]**. It must never say yes. The turn may end by it: that was asked for |
+| A permission menu opens between the look and the key | Escape says no to it, and the turn ends (S3) |
 | A new turn starts between | It is stopped instead. The look and the key are milliseconds apart; tmux cannot compare the turn. This rest stays and is written in the security page |
-| The owner presses Escape at the same moment | Two Escapes. The history can open; it changes nothing by itself **[NOT KNOWN: S4]**. The gate sends no key to close it |
+| The owner presses Escape at the same moment | Two Escapes. Within about half a second the history opens; it changes nothing by itself (S4). The gate sends no key to close it |
 | Text stands in the terminal's prompt | Refused: "There is text in the terminal's box." So nothing of it can be lost |
-| A message was sent into the turn and not read yet | It may come back into the prompt, or start the next turn **[NOT KNOWN: S5]** |
+| A message was sent into the turn and not read yet | It starts the next turn at once (S5). The page says "Stopped.", and the agent works on that message |
 | A send or a wake holds the lock | Refused: "Try again in a moment." |
 | The agent ended; a shell is in front | The program check refuses. In the last milliseconds an Escape in a shell runs nothing |
 | A tool runs that ignores the interruption | "Could not stop" after 8 seconds. The reason: "It still works." |
-| Vim mode | Escape may only change the mode, and the next message would act as commands **[NOT KNOWN: S6]** |
+| Vim mode | In INSERT, Escape changes only the mode, and the turn goes on (S6). A badge refuses. In NORMAL one Escape stops, and a paste still arrives as text |
 
 A refusal is a sentence on the page (`MessageError`, 422). An answer that is lost is "Could not stop: no answer", and the
 stream still shows the truth.
@@ -120,6 +126,35 @@ the state of the turn. Then with an old ID: an error, and the new turn goes on.
 **Stop rules.** S1: the cursor is not on the empty prompt row while the agent works: Stop could never be offered, so think again
 before the build. S1 fails, S3 says yes to the menu, or S9 or S10 passes the look of section 4: no Stop for that program. S2
 changes something: no Stop until the gate can tell. S4 decides the 5 seconds. S6 changes the mode only: no Stop with vim mode.
+
+### Results: Claude Code 2.1.355, 2026-12-22
+
+A scratch session, model Haiku 5.5, 120 x 40, manual mode, tmux; each case once or twice. "Empty" is the test of section 4, step 2. The word is that of
+`classify_terminal` before the key.
+
+| Case | Word | Empty | What one Escape did |
+|---|---|---|---|
+| S1a: a command runs (`sleep 42`) | `busy` | yes | Idle in under 0.3 seconds; the command was ended; the record "[Request interrupted by user for tool use]" |
+| S1b: writes a long text | `busy` | yes | Stopped; the text so far stays; "[Request interrupted by user]" |
+| S1c: 0.7 seconds after the prompt | `busy` | yes | Stopped, **no record, and the prompt is back in the box**. The same once at 3.5 seconds, before any answer |
+| S2: idle, empty | `ready` | yes | Nothing. The next message arrived whole |
+| S3: permission for a command | `dialog` | no | Said no; nothing ran; the turn ended |
+| S3: permission for a file | **`busy`** | no | The same |
+| S4: idle, two Escapes | | | 0.5 seconds apart: the Rewind list opens. 0.8, 1 and 2 seconds: nothing. In a turn 0.2, 1 and 3 seconds: no list |
+| S5: a message waits in Claude's queue | `draft` | no | Stopped; the waiting message became the next turn at once. Its hint in the box reads as a draft, so Stop refuses here |
+| S6: vim, INSERT | `ready` | yes | **Only the mode changed; the turn went on.** Without "esc to interrupt" and with a notice row the working screen even reads `ready` |
+| S6: vim, NORMAL | `busy` | yes | Stopped |
+| S7: "half a" in the box | `draft` | no | Stopped, and the text stayed |
+| S9: a question of the agent | **`busy`** | no | The question was declined, the turn ended |
+| S10: transcript viewer | `busy` | no | The viewer closed, the turn went on |
+| S11: a background command and a text | `busy` | yes | The text stopped; the background command went on |
+
+**Two more facts.** For some seconds after its start an idle Claude Code shows "◐ medium · /effort" above the box. The sign counts as a spinner, so
+the idle screen reads `busy` with an empty prompt. One Escape there does nothing, but a wake waits: `has_spinner` must leave that row
+out. And the trust question of a new folder reads `busy` too; its cursor is on no prompt.
+
+**The verdict for Claude:** Stop may press Escape once, under step 2 and with step 6 of section 4. The pause can stay 5 seconds; 1 was enough here.
+Not tried: a subagent, a very narrow pane, another version.
 
 ## 7. What is built
 
