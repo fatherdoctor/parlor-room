@@ -6,6 +6,8 @@ import json
 import os
 import socket
 import ssl
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1250,6 +1252,54 @@ class WebTests(unittest.TestCase):
                 main([*args, origin])
         issue.assert_called_once_with(reset=True)
         self.assertEqual(stdout.getvalue(), origin + "/#key=synthetic-link\n")
+
+    @unittest.skipUnless(hasattr(os, "openpty"), "needs a pseudo terminal")
+    def test_the_link_stands_alone_on_standard_output(self):
+        config = Path(self.temp.name) / "cli.json"
+        config.write_text(json.dumps({"binds": ["127.0.0.1"], "port": 0, "hosts": ["parlor-room.test"],
+                                     "clients": ["127.0.0.1/32"], "access_file": str(Path(self.temp.name) / "cli-access"),
+                                     "sessions": []}))
+        # The check for a person is not the subject here, and an agent may run these tests.
+        code = ("import sys; from unittest.mock import patch; from parlor_room.main import main; "
+                "patch('parlor_room.main.need_person').start(); main(sys.argv[1:])")
+
+        def run(command, **streams):
+            return subprocess.run([sys.executable, "-B", "-c", code, command, str(config), "http://parlor-room.test"],
+                                  cwd=Path(__file__).resolve().parents[1], check=True, timeout=30, **streams)
+
+        def in_a_pipe(command):
+            done = run(command, capture_output=True, text=True)
+            return done.stdout, done.stderr
+
+        def in_a_terminal(command):
+            # One terminal for each output stream, so that each is read alone.
+            pairs = [os.openpty(), os.openpty()]
+            try:
+                try:
+                    run(command, stdin=pairs[0][1], stdout=pairs[0][1], stderr=pairs[1][1])
+                finally:
+                    # Before the read: a stream with nothing in it then ends, and does not wait.
+                    for _, child_end in pairs:
+                        os.close(child_end)
+                return tuple(everything(main_end) for main_end, _ in pairs)
+            finally:
+                for main_end, _ in pairs:
+                    os.close(main_end)
+
+        def everything(end):
+            data = b""
+            # Linux ends a terminal without a child side with an error.
+            with contextlib.suppress(OSError):
+                while piece := os.read(end, 65536):
+                    data += piece
+            return data.decode().replace("\r\n", "\n")
+
+        for command, action in (("enroll-device", "create_enrollment"), ("key", "reset_access")):
+            for where in (in_a_pipe, in_a_terminal):
+                with self.subTest(command=command, where=where.__name__):
+                    out, err = where(command)
+                    self.assertRegex(out, r"\Ahttp://parlor-room\.test/#\S+\n\Z")
+                    self.assertEqual(json.loads(err)["action"], action)
 
     def test_unchanged_stream_snapshot_still_reports_liveness(self):
         cookie = self.check(200, "POST", "/api/enroll", data={"key": self.access.rotate()}).split(";", 1)[0]
