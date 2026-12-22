@@ -15,14 +15,17 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
+from weakref import WeakKeyDictionary
 
 from . import assets, logout_api, pictures
 from .access import COOKIE, SESSION_SECONDS, Access
 from .audit import audit
+from .enroll_limit import Limit
 from .logout_api import LOGOUT
 from .messages import MAX_JSON, MessageError
 from .room.pipeline import Refusal
-from .routes import ENROLL, Blob, Device, Request, Response, Stream, build_table, load_table
+from .routes import (ENROLL, PERMISSIONS, ROLES, Blob, Device, Request, Response, Stream, build_table,
+                     check_permissions, load_table, permitted)
 from .sessions_api import named_session
 
 
@@ -46,6 +49,11 @@ PER_CLIENT_CONNECTIONS = 12
 HISTORY = "/api/history"
 HISTORY_SCANS = 4
 HISTORY_WINDOW_SECONDS = 2
+# The streams of one account, out of the eight of the site, for all its devices and all listeners together.
+STREAMS_PER_ACCOUNT = 3
+# The actor of a sign-in that failed: nobody is known yet.
+ANONYMOUS = "anonymous"
+UNAUTHORIZED = {"error": "Open a one-time Parlor Room link"}
 
 
 def close_quietly(request):
@@ -137,15 +145,54 @@ class HistoryLimits:
             return 0
 
 
+class AccountStreams:
+    """Count the open streams of each account, so that one person cannot hold every stream of the site."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.counts = {}
+
+    def acquire(self, account_id):
+        """Count one stream; False when the account has all of its own open."""
+        with self.lock:
+            count = self.counts.get(account_id, 0)
+            if count >= STREAMS_PER_ACCOUNT:
+                return False
+            self.counts[account_id] = count + 1
+            return True
+
+    def release(self, account_id):
+        with self.lock:
+            self.counts[account_id] -= 1
+            if not self.counts[account_id]:
+                del self.counts[account_id]
+
+
+_limits, _limits_guard = WeakKeyDictionary(), threading.Lock()
+
+
+def limits_of(access):
+    """The stream counts of the accounts and the counter of failed sign-ins of this access file. All listeners of a
+    site share them, as they share the list of `pictures.of`: a second address is no second set of tries."""
+    with _limits_guard:
+        if access not in _limits:
+            _limits[access] = SimpleNamespace(account_streams=AccountStreams(), enroll_limit=Limit())
+        return _limits[access]
+
+
 class Server(ThreadingHTTPServer):
     # A cold page opens a burst of short connections for separate assets.
     request_queue_size = 32
 
     def __init__(self, settings, address=None, connections=None, streams=None, client_slots=None,
-                 history_limits=None, uploads=None):
+                 history_limits=None, uploads=None, account_streams=None, enroll_limit=None):
         self.settings = settings
-        # Before the socket opens: a table with a path named twice must stop the start.
+        # Before the socket opens: a table with a path named twice, or a route without a role, must stop the start.
         self.routes = api_table()
+        check_permissions(self.routes)
+        shared = limits_of(settings.access)
+        self.account_streams = account_streams or shared.account_streams
+        self.enroll_limit = enroll_limit or shared.enroll_limit
         self.bind_address = address or settings.binds[0]
         self.address_family = socket.AF_INET6 if self.bind_address.version == 6 else socket.AF_INET
         self.connections = connections or threading.BoundedSemaphore(16)
@@ -288,6 +335,10 @@ class Server(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
+    # The action word of the audit record that this request still owes, and who asked. A handler serves one request.
+    post_audit = None
+    actor = {}
+
     def log_message(self, *_):
         pass
 
@@ -305,11 +356,11 @@ class Handler(BaseHTTPRequestHandler):
         if length is not None:
             self.send_header("Content-Length", str(length))
 
-    def json_response(self, code, data, token=None, fields=None, retry_after=None):
+    def json_response(self, code, data, token=None, fields=None, retry_after=None, result=None):
         """Send `data`. A `token` sets the cookie, "" clears it, and None leaves it alone."""
         # An answer 204 has no body and no length.
         raw = b"" if code == 204 else json.dumps(data, ensure_ascii=True).encode()
-        self.audit_response(code, fields)
+        self.audit_response(code, fields, result)
         self.headers_for(code, "application/json; charset=utf-8", None if code == 204 else len(raw))
         if retry_after is not None:
             self.send_header("Retry-After", str(retry_after))
@@ -344,7 +395,7 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if (len(self.headers.get_all("Host", [])) != 1 or len(self.headers.get_all("Origin", [])) > 1
                 or host not in self.settings.hosts or ((write or origin) and origin != f"{self.settings.scheme}://{host}")):
-            self.json_response(403, {"error": "Request origin is not allowed"})
+            self.json_response(403, {"error": "Request origin is not allowed"}, result="origin_refused")
             return False
         return True
 
@@ -355,17 +406,61 @@ class Handler(BaseHTTPRequestHandler):
             return ""
         return cookie[COOKIE].value if COOKIE in cookie else ""
 
+    def principal(self):
+        """Who the cookie stands for at this moment, or None. Each call asks the access file again."""
+        return self.settings.access.principal(self.session_token())
+
     def authorized(self):
-        return self.admitted(self.settings.access.allows(self.session_token()))
+        """The principal of the cookie, who is the actor of this request from here on. None: the answer 401 is sent."""
+        principal = self.principal()
+        self.name_actor(principal)
+        self.admitted(principal is not None)
+        return principal
 
     def may_sign_out(self):
-        """A session that is gone passes too: a second sign-out gets the answer of the first. No cookie is refused."""
+        """A session that is gone passes too: a second sign-out gets the answer of the first. No cookie is refused.
+        The role is not asked: every role may leave."""
+        self.name_actor(self.principal())
         return self.admitted(Access.well_formed(self.session_token()))
 
     def admitted(self, allowed):
         if not allowed:
-            self.json_response(401, {"error": "Open a one-time Parlor Room link"})
+            self.json_response(401, UNAUTHORIZED)
         return allowed
+
+    def name_actor(self, principal):
+        # The IDs of the access file only: never the cookie, its digest or the address.
+        self.actor = {"actor_id": principal.account_id, "device_id": principal.device_id} if principal else {}
+
+    def not_allowed(self, route):
+        """The answer to a role below the minimum of `route`, and the action word of its audit record."""
+        # A read has no action word of its own.
+        self.post_audit = route.action or ("read" if self.command == "GET" else "write")
+        return Response(403, {"error": "not_allowed"}, audit={"code": "not_allowed"})
+
+    def role_allows(self, principal, url, route):
+        """Whether the role reaches the route. The row has the key under which the route itself was found, so no other
+        method, query or body finds a row with a lower role."""
+        # Only a table that a test replaced by hand can hold a route without a row: it asks for the highest role.
+        minimum = PERMISSIONS.get((self.command, url.path)) or ROLES[-1]
+        if permitted(principal.role, minimum):
+            return True
+        self.answer(self.not_allowed(route))
+        return False
+
+    @staticmethod
+    def stands_for(now, principal):
+        """Whether `now`, a later look at the same cookie (a Principal, a Device or None), is still `principal`."""
+        return (now is not None and now.account_id is not None
+                and (now.account_id, now.role, now.revision)
+                == (principal.account_id, principal.role, principal.revision))
+
+    def moved(self, principal, now, route):
+        """The refusal for a cookie that no longer stands for `principal`, or None while it does. Gone is 401, and
+        another account, role or revision is 403, because what a handler makes is made for the role that it was given."""
+        if now is None or now.account_id is None:
+            return Response(401, UNAUTHORIZED)
+        return None if self.stands_for(now, principal) else self.not_allowed(route)
 
     def do_GET(self):
         # A GET has no body: the request is read, and a stream may outlast the deadline.
@@ -385,16 +480,29 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(raw)
         elif not route:
             self.json_response(404, {"error": "Unknown route"})
-        elif self.authorized():
-            request = self.checked_request(url)
-            if url.path == HISTORY and not self.history_allowed(request):
-                return
-            response = route.handler(request)
-            if isinstance(response, Stream):
-                self.events(response.snapshots)
-            # A read can take long enough for the device to be revoked, so content needs a second look.
-            elif response.code != 200 or self.authorized():
-                self.answer(response)
+        else:
+            principal = self.authorized()
+            if principal and self.role_allows(principal, url, route):
+                self.answer_read(url, route, principal)
+
+    def answer_read(self, url, route, principal):
+        request = self.checked_request(url)
+        # The device of the request is a second look at the cookie: the handler gets the role that was checked.
+        refusal = self.moved(principal, request.device, route)
+        if refusal:
+            self.answer(refusal)
+            return
+        if url.path == HISTORY and not self.history_allowed(request):
+            return
+        response = route.handler(request)
+        if isinstance(response, Stream):
+            self.events(response.snapshots, principal)
+        elif response.code != 200:
+            self.answer(response)
+        else:
+            # A read can take long enough for the device to be revoked or its role to change, so content needs a
+            # second look. The handler has returned: no lock of it is held here.
+            self.answer(self.moved(principal, self.principal(), route) or response)
 
     def history_allowed(self, request):
         session = named_session(request)
@@ -404,32 +512,44 @@ class Handler(BaseHTTPRequestHandler):
             self.json_response(429, {"error": "Too many history requests", "retry_after": wait}, retry_after=wait)
         return not wait
 
-    def events(self, snapshots):
-        if not self.server.streams.acquire(blocking=False):
+    def events(self, snapshots, principal):
+        # The account first: a person at their own limit takes no stream of the site, not even for a moment.
+        if not self.server.account_streams.acquire(principal.account_id):
             self.json_response(503, {"error": "Too many streams"})
             return
-        token = self.session_token()
         try:
-            self.headers_for(200, "text/event-stream; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(b"retry: 500\n\n")
-            previous = None
-            deadline = time.monotonic() + STREAM_SECONDS
-            while time.monotonic() < deadline and self.settings.access.allows(token):
-                snapshot = next(snapshots, None)
-                if snapshot is None or not self.settings.access.allows(token):
-                    break
-                self.wfile.write(b"event: snapshot\ndata: " + snapshot + b"\n\n" if snapshot != previous else b"event: heartbeat\ndata: {}\n\n")
-                self.wfile.flush()
-                previous = snapshot
-                time.sleep(min(STREAM_POLL_SECONDS, max(0, deadline - time.monotonic())))
-            if time.monotonic() >= deadline and self.settings.access.allows(token):
-                self.wfile.write(b"event: rotate\ndata: {}\n\n")
-                self.wfile.flush()
-        except OSError:
-            pass
+            if not self.server.streams.acquire(blocking=False):
+                self.json_response(503, {"error": "Too many streams"})
+                return
+            try:
+                self.stream(snapshots, lambda: self.stands_for(self.principal(), principal))
+            except OSError:
+                pass
+            finally:
+                self.server.streams.release()
         finally:
-            self.server.streams.release()
+            self.server.account_streams.release(principal.account_id)
+
+    def stream(self, snapshots, same):
+        """Send the snapshots while `same()` says that the cookie stands for the principal of the start. It is asked
+        before and after each snapshot, also one that is only a heartbeat: the snapshots are made for one role, so a
+        changed role ends the stream, and nothing made after the change is sent. No lock is held across the wait."""
+        self.headers_for(200, "text/event-stream; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(b"retry: 500\n\n")
+        previous = None
+        deadline = time.monotonic() + STREAM_SECONDS
+        while time.monotonic() < deadline and same():
+            snapshot = next(snapshots, None)
+            if snapshot is None or not same():
+                break
+            self.wfile.write(b"event: snapshot\ndata: " + snapshot + b"\n\n" if snapshot != previous else b"event: heartbeat\ndata: {}\n\n")
+            self.wfile.flush()
+            previous = snapshot
+            time.sleep(min(STREAM_POLL_SECONDS, max(0, deadline - time.monotonic())))
+        if time.monotonic() >= deadline and same():
+            self.wfile.write(b"event: rotate\ndata: {}\n\n")
+            self.wfile.flush()
 
     def body(self):
         length = int(self.headers.get("Content-Length", 0))
@@ -444,7 +564,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Expected a JSON object")
         return body
 
-    def upload(self, url, route):
+    def upload(self, url, route, principal):
         """Check, read and handle the body of a bytes route. The length, the type and a free slot are checked before the read."""
         length = self.declared_length(route.max_bytes)
         if length is None:
@@ -457,9 +577,14 @@ class Handler(BaseHTTPRequestHandler):
         # Held until the handler is done with the bytes, not only while they arrive.
         try:
             request = self.checked_request(url, raw=self.raw_body(length), content_type=content_type)
-            # The read can take long enough for the device to be revoked.
+            # The read can take long enough for the device to be revoked or its role to change. The device was
+            # made after the read, so its fields are the look of now.
+            refusal = self.moved(principal, request.device, route)
+            if refusal:
+                return refusal
+            # The device itself is asked too, as each handler asks it again before it stores.
             if not request.device.allowed():
-                return Response(401, {"error": "Open a one-time Parlor Room link"})
+                return Response(401, UNAUTHORIZED)
             return route.handler(request)
         finally:
             self.server.uploads.release()
@@ -503,13 +628,17 @@ class Handler(BaseHTTPRequestHandler):
         return Request(settings=self.settings, query=parse_qs(url.query), body=body,
                        device=Device(self.settings.access, self.session_token()), raw=raw, content_type=content_type)
 
-    def audit_response(self, code, fields=None):
-        action = getattr(self, "post_audit", None)
+    def audit_response(self, code, fields=None, result=None):
+        """Write the record that this request owes, once. A 403 is a refused role or a refusal of a handler; the
+        refusal of an Origin and a throttled sign-in name their own `result`."""
+        action = self.post_audit
         if action:
             self.post_audit = None
-            result = {200: "accepted", 201: "accepted", 204: "accepted", 401: "unauthorized", 403: "origin_refused",
-                      409: "refused", 413: "invalid_input", 415: "invalid_input", 422: "invalid_input", 503: "unconfirmed"}.get(code, "error")
-            audit(action, result, **(fields or {}))
+            result = result or {200: "accepted", 201: "accepted", 204: "accepted", 401: "unauthorized", 403: "refused",
+                                409: "refused", 413: "invalid_input", 415: "invalid_input", 422: "invalid_input",
+                                503: "unconfirmed"}.get(code, "error")
+            # The actor last: a handler cannot name another one.
+            audit(action, result, **{**(fields or {}), **self.actor})
 
     def do_POST(self):
         url = urlsplit(self.path)
@@ -525,22 +654,24 @@ class Handler(BaseHTTPRequestHandler):
     def post_action(self, url, route):
         try:
             if url.path == ENROLL:
-                token = self.settings.access.redeem(self.body().get("key"))
-                if token:
-                    self.json_response(200, {"ok": True}, token)
-                else:
-                    self.json_response(401, {"error": "Enrollment link expired or was already used"})
+                self.enroll()
             elif not route:
                 self.json_response(404, {"error": "Unknown route"})
             elif url.path == LOGOUT:
                 if self.may_sign_out():
                     response = route.handler(self.checked_request(url, self.body()))
                     self.json_response(response.code, response.data, token="")
-            elif self.authorized():
+            else:
+                principal = self.authorized()
+                # The role comes before the body: a refused write is not read and reaches no handler.
+                if not principal or not self.role_allows(principal, url, route):
+                    return
                 if route.body == "bytes":
-                    self.answer(self.upload(url, route))
+                    self.answer(self.upload(url, route, principal))
                 else:
-                    self.answer(route.handler(self.checked_request(url, self.body())))
+                    request = self.checked_request(url, self.body())
+                    # The device was made after the body came: the handler gets the role that was checked.
+                    self.answer(self.moved(principal, request.device, route) or route.handler(request))
         except MessageError as exc:
             self.json_response(422, {"error": str(exc)})
         except (ValueError, RecursionError):
@@ -548,8 +679,23 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, RuntimeError):
             self.json_response(503, {"error": "Provider unavailable or delivery unconfirmed"})
 
-
-def main(argv=None):
-    """The address of the command before it moved to main.py. The import is here, because main.py imports this module."""
-    from .main import main as run
-    run(argv)
+    def enroll(self):
+        """Redeem a sign-in key. A try takes its place before the key is looked at, and only a success gives it back,
+        so guesses at the same moment cannot all pass. The peer is the address of the connection: no header names it."""
+        self.actor = {"actor_id": ANONYMOUS}
+        offered = self.body().get("key")
+        peer = self.client_address[0]
+        wait = self.server.enroll_limit.reserve(peer)
+        if wait:
+            self.json_response(429, {"error": "Too many sign-in attempts", "retry_after": wait}, retry_after=wait,
+                               result="throttled")
+            return
+        token = self.settings.access.redeem(offered)
+        if not token:
+            # One body for a key that is unknown, used, expired or of a disabled account: a guess learns nothing.
+            self.json_response(401, {"error": "Enrollment link expired or was already used"})
+            return
+        self.server.enroll_limit.give_back(peer)
+        # The new device made no request yet: the record of a success names no actor.
+        self.actor = {}
+        self.json_response(200, {"ok": True}, token)

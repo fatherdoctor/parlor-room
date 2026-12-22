@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room import audit, room, server
+from parlor_room.access import digest
 from parlor_room.room import api, members, pipeline, rate, store
 from parlor_room.room.pipeline import Message, Refusal
 from parlor_room.routes import Device, Request, Stream
@@ -394,7 +395,7 @@ class SendTests(ApiCase):
         record = self.record()
         self.assertEqual({key: record[key] for key in record if key != "time"}, {
             "action": "room_send", "result": "accepted", "room_id": "desk", "member_id": "operator",
-            "correlation_id": row["msg_id"]})
+            "correlation_id": row["msg_id"], "actor_id": "operator", "device_id": digest(self.token)[:12]})
 
     def test_no_field_of_the_request_sets_the_sender_or_the_standing(self):
         self.send(standing="shared", sender_id="claude-a", sender_role="agent", kind="notice", trigger_id="t" * 32)

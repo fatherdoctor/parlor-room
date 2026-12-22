@@ -15,8 +15,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from parlor_room import registry
+from parlor_room.main import main
 from parlor_room.room import agents, cli, members
-from parlor_room.server import main
 from test_registry import Room, current, own
 
 DIGEST = "ab" * 32
