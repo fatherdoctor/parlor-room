@@ -1,4 +1,4 @@
-"""The one-to-one session model and the room settings, moved from server.py with no change in behavior."""
+"""The one-to-one session model and the room settings."""
 
 import ipaddress
 import json
@@ -19,6 +19,8 @@ from .windows_codex import PipeCodexAdapter
 
 # A state that was read longer ago than this says nothing about now.
 WORKING_SECONDS = 10
+# The longest wait of a caller for a slow provider: for a snapshot, and for the lock of a send, stop, decision or page.
+SNAPSHOT_WAIT_SECONDS = 2
 
 PRIVATE_NETS = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fd00::/8")))
 
@@ -46,6 +48,33 @@ def transcript_session(config):
 ADAPTERS = {"codex": codex_session, **dict.fromkeys(TRANSCRIPT_FORMATS, transcript_session)}
 
 
+class AdapterLock:
+    """A reentrant lock. `with` waits at most SNAPSHOT_WAIT_SECONDS for it and then raises RuntimeError."""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        # Without a time limit, for the refresh thread.
+        self.acquire = self._lock.acquire
+        self.release = self._lock.release
+
+    def __enter__(self):
+        if not self._lock.acquire(timeout=SNAPSHOT_WAIT_SECONDS):
+            raise RuntimeError("The provider is slow")
+        return self
+
+    def __exit__(self, *_):
+        self._lock.release()
+
+
+class Refresh:
+    """One read of a provider on its own thread."""
+
+    def __init__(self):
+        self.started = time.monotonic()
+        self.done = threading.Event()
+        self.error = None
+
+
 class Session:
     def __init__(self, config):
         self.id = config["id"]
@@ -63,7 +92,11 @@ class Session:
             raise ValueError("Unknown provider")
         self.adapter: Adapter = factory(config)
         self.approvals_enabled = self.adapter.supports_approvals and config.get("approvals") is True
-        self.lock = threading.RLock()
+        # Held for every adapter call, so they run one at a time.
+        self.lock = AdapterLock()
+        # Guards `refresh`, the read that runs now or None. Never held during an adapter call.
+        self.refresh_guard = threading.Lock()
+        self.refresh = None
         self.cached = b""
         self.refreshed = 0
         self.last_activity = 0
@@ -103,7 +136,7 @@ class Session:
     def working_now(self):
         """The `working` word of `summary()` as the server read it last; false when that read is too old.
 
-        It takes no lock and asks no provider: a slow read holds `lock`, and the room's snapshot must not wait.
+        It takes no lock and asks no provider: the room's snapshot must not wait for a slow read.
         """
         working, at = self.last_working
         return working and time.monotonic() - at <= WORKING_SECONDS
@@ -115,12 +148,16 @@ class Session:
                 "pending": len(snapshot["pending"]),
                 "lastActivity": snapshot["last_activity"]}
 
+    @staticmethod
+    def unavailable():
+        return Snapshot(events=[], pending=[], status="Provider unavailable", send=False,
+                        generation=None, delivery=None)
+
     def read(self):
         try:
             result = self.adapter.snapshot()
         except (OSError, RuntimeError, ValueError):
-            result = Snapshot(events=[], pending=[], status="Provider unavailable", send=False,
-                              generation=None, delivery=None)
+            result = self.unavailable()
         if not self.approvals_enabled:
             result["pending"] = []
         result["send"] = self.send_enabled and result.get("send", False)
@@ -132,19 +169,63 @@ class Session:
         return result
 
     def snapshot(self):
-        with self.lock:
-            if not self.cached or time.monotonic() - self.refreshed >= 1:
-                result = self.read()
-                timestamps = [result.get("turn_started_at")]
-                timestamps.extend(event.get("timestamp") for event in result["events"] if isinstance(event, dict))
-                recent = (stamp for stamp in timestamps if type(stamp) is int and 0 < stamp <= 8_640_000_000_000)
-                self.last_activity = max(self.last_activity, max(recent, default=0))
-                result["last_activity"] = self.last_activity or None
-                self.cached = json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode()
-                self.refreshed = time.monotonic()
-                # Not `refreshed`: a send sets that to 0, and the word of the last read is still true then.
-                self.last_working = (self.is_working(result), self.refreshed)
-            return self.cached
+        """The snapshot in bytes: a read at most one second old, or the slow form when the provider takes too long.
+
+        The provider is read on a thread of its own, at most one for each session. A caller waits until that read
+        is SNAPSHOT_WAIT_SECONDS old, so a read that is already late delays no further caller.
+        """
+        with self.refresh_guard:
+            refresh = self.refresh
+            if refresh is None:
+                if self.cached and time.monotonic() - self.refreshed < 1:
+                    return self.cached
+                refresh = Refresh()
+                # The new thread needs `refresh_guard` to end, so it cannot end before it is recorded here.
+                threading.Thread(target=self.run_refresh, args=(refresh,), daemon=True).start()
+                self.refresh = refresh
+        if not refresh.done.wait(max(0, refresh.started + SNAPSHOT_WAIT_SECONDS - time.monotonic())):
+            return self.slow_snapshot()
+        if refresh.error is not None:
+            raise refresh.error
+        return self.cached
+
+    def run_refresh(self, refresh):
+        # No time limit here: this thread may wait for a slow send, and its callers do not wait with it.
+        self.lock.acquire()
+        try:
+            self.store(self.read())
+        except BaseException as error:
+            # For the callers that still wait. A traceback of this thread could print a private path.
+            refresh.error = error
+        finally:
+            # Before the lock is free: a snapshot after a send must not join a read from before that send.
+            with self.refresh_guard:
+                self.refresh = None
+            self.lock.release()
+            refresh.done.set()
+
+    def store(self, result):
+        timestamps = [result.get("turn_started_at")]
+        timestamps.extend(event.get("timestamp") for event in result["events"] if isinstance(event, dict))
+        recent = (stamp for stamp in timestamps if type(stamp) is int and 0 < stamp <= 8_640_000_000_000)
+        self.last_activity = max(self.last_activity, max(recent, default=0))
+        result["last_activity"] = self.last_activity or None
+        self.cached = json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode()
+        self.refreshed = time.monotonic()
+        # Not `refreshed`: a send sets that to 0, and the word of the last read is still true then.
+        self.last_working = (self.is_working(result), self.refreshed)
+
+    def slow_snapshot(self):
+        """The last snapshot, marked as slow and with no way to send, or the unavailable one when there is none."""
+        cached = self.cached
+        if cached:
+            result = json.loads(cached)
+            result.update(status="Provider is slow.", send=False)
+            # As in read(): a snapshot that cannot send offers no stop.
+            result.pop("controls", None)
+        else:
+            result = {**self.unavailable(), "last_activity": None}
+        return json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode()
 
     def send(self, message, generation):
         if not self.send_enabled:
