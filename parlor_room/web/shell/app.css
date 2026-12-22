@@ -79,6 +79,8 @@ body { margin: 0; }
   grid-template-columns: clamp(13rem, 22vw, 18rem) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   height: var(--visible-height, 100dvh);
+  /* The page reaches under a notch (viewport-fit in index.html). Its content does not. The bottom belongs to each view. */
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
   position: fixed;
   inset: var(--visible-top, 0px) 0 auto;
 }

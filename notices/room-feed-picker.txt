@@ -1,0 +1,12 @@
+Sources of the mention picker of module room-feed: parlor_room/web/room-feed/mention-picker.js
+
+Idea only: the "Everyone" row
+
+upstream name: Crosstalk
+permalink: https://github.com/Difaverz/crosstalk/blob/82490f00c1aa/web/app.js#L804-L845
+license: MIT, as docs/sources/index.md records it
+status: no line copied or adapted
+
+The room design names this file for a first row "Everyone" and for the roles of the rows. The file could not be opened
+when the picker was written, so the row, the roles and the keys are new code, written from the description in
+docs/designs/card-171.md. A later change that takes code from it adds its copyright lines and its license here.

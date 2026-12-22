@@ -1,0 +1,3 @@
+Room runner process control is an original implementation of the task 59 design.
+The two-pass descendant watch follows the approach credited in that design to
+feishu-agent-bridge (procs.py, MIT). No upstream source was copied.

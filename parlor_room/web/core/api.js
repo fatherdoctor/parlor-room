@@ -1,6 +1,6 @@
 // Requests to the server (docs/architecture.md, section 5.5). No other page module calls `fetch`.
 
-// A GET answers with its JSON; a POST answers with nothing. A refusal throws an error that carries `status`, and the
+// A GET answers with its JSON, and a POST with its JSON or null when it has none. A refusal throws an error that carries `status`, and the
 // `error` word and `retry_after` seconds when the server gave them.
 export async function request(path, body) {
   const options = { cache: "no-store", credentials: "same-origin" };
@@ -25,5 +25,10 @@ export async function request(path, body) {
     if (response.status === 422 && typeof answer?.error === "string") error.message = answer.error;
     throw error;
   }
-  return body === undefined ? response.json() : undefined;
+  if (body === undefined) return response.json();
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
 }

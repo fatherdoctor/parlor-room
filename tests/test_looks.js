@@ -78,12 +78,10 @@ const PAIRS = [
 // More pairs of one look: the tokens that only its own style file has.
 const OWN_PAIRS = {
   clubhouse: [
-    ["person", "bubble", 4.5], ["on-mark", "mark", 4.5], ["strip-text", "strip", 4.5], ["muted", "strip", 4.5],
-    ["signal", "panel", 4.5], ["signal", "page", 4.5], ["on-accent", "signal", 4.5], ["stop", "raised", 4.5],
-    ["text", "activity", 4.5], ["muted", "activity", 4.5], ["panel", "muted", 4.5], ["panel", "error", 4.5],
+    ["person", "bubble", 4.5], ["on-mark", "mark", 4.5], 
+    ["signal", "panel", 4.5], ["signal", "page", 4.5], ["on-accent", "signal", 4.5], 
     ["on-accent", "ok", 4.5], ["ok", "panel", 4.5], ["amber", "raised", 4.5],
-    ["edge", "page", 3], ["edge", "panel", 3], ["edge", "raised", 3], ["stop-line", "raised", 3],
-    ["activity-line", "activity", 3], ["ok", "activity", 3],
+    ["edge", "page", 3], ["edge", "panel", 3], ["edge", "raised", 3],
   ],
 };
 

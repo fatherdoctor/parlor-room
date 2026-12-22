@@ -441,7 +441,7 @@ after the folder.
 | **approvals** | `approvals/` | the approval part of `ui-messages.js` | permission cards and the decision |
 | **menu** | `menu/` | the menu part of `ui-sessions.js`, `session-details.js` | the three-dot menu and its sections |
 | **settings** | `settings/` | `ui-settings.js`, `settings.js`, `first-setup.js`, `settings.css` | Settings, This device, first setup |
-| **room-feed** | `room-feed/` | new | the room view: feed, sender labels, delivery chip, mention picker, the room row in the chat list |
+| **room-feed** | `room-feed/` | new | the room view: feed, sender labels, the menu of a face, mention picker, the room row in the chat list |
 | **room-controls** | `room-controls/` | new | Reply controls, Participants, the room sections of the menu |
 | **room-mute** | `room-mute/` | new | the Mute dialog, the banner, Active mutes |
 
