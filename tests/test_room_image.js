@@ -363,11 +363,11 @@ test("on a phone the text keeps its width with an image in the draft and in the 
     const sizes = await page.locator(".room .composer").evaluate(form => {
       const box = node => node.getBoundingClientRect();
       return { inner: form.clientWidth, text: box(form.querySelector("textarea")).toJSON(),
-        plus: box(form.querySelector(".add-button")).bottom, top: box(form).top,
+        plus: box(form.querySelector(".add-button")).top, top: box(form).top,
         draft: box(document.querySelector(".draft-image")).bottom, page: document.documentElement.scrollWidth };
     });
-    assert.ok(sizes.text.width >= sizes.inner * 0.4, `the text has ${sizes.text.width} of ${sizes.inner} px`);
-    assert.ok(Math.abs(sizes.plus - sizes.text.bottom) <= 1, "the menu button stands in the row of the text");
+    assert.ok(sizes.text.width >= sizes.inner * 0.85, `the text has ${sizes.text.width} of ${sizes.inner} px`);
+    assert.ok(sizes.plus >= sizes.text.bottom, "the button for an image stands below the text");
     assert.ok(sizes.draft <= sizes.top, "the preview is above the box");
     assert.ok(sizes.page <= 360, "the page does not scroll sideways");
     const remove = await draft(page).getByRole("button").boundingBox();

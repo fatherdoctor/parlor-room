@@ -9,6 +9,7 @@
   --room-side: max(.75rem, var(--corner-side));
   --room-top: var(--corner-top);
   --room-bottom: calc(.5rem + env(safe-area-inset-bottom, 0px));
+  --room-typing: max(.3rem, var(--corner-typing));
   /* The space between the edge of the page and a menu or a dialog. */
   --room-gap: max(8px, var(--corner-x));
 }
@@ -73,7 +74,6 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.room-title .site { display: block; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The kind and the state of the room, the last line of the title. The target of the kind reaches over the lines around it
    and takes no space of its own. */
 .room-about { color: var(--muted); font-size: .75rem; line-height: 1.25; }
@@ -157,27 +157,21 @@
 .empty-room > p + p { margin-block-start: .5rem; }
 .empty-room :is(.faces, .choices) { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem; margin-block: .75rem; }
 
-/* One row: the @ button, the text, the button for an image, and Send. The panel has the width of the feed.
-   The line about the send stands above, and has no height while it is empty. */
-.room > .composer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: .3rem .5rem;
-  padding: .2rem var(--room-edge) var(--room-bottom);
-  border-width: 1px 0 0;
+/* The box of a room is the box of a one-on-one chat (composer/composer.css), with the width of the feed. The line about
+   the send stands between the buttons on a phone and above the text on a wide page; empty, it takes no space there. */
+.room > .composer { margin: .3rem var(--room-edge) var(--room-bottom); }
+.room .send-line { flex: 1 1 0; min-width: 0; padding-inline: .25rem; color: var(--muted); font-size: .8125rem; line-height: 1.3; overflow-wrap: anywhere; }
+.room .send-button { margin-inline-start: auto; }
+@media (min-width: 44.0625rem) {
+  .room > .composer { grid-template-columns: minmax(0, 1fr) repeat(3, auto); }
+  .room > .composer > .composer-actions { display: contents; }
+  .room > .composer > textarea { grid-column: 1; }
+  .room .send-line { grid-row: 1; grid-column: 1 / -1; padding-inline: .7rem; }
+  .room .send-button { grid-column: -2; }
 }
-.room > .composer > .composer-extra { flex: 1 0 100%; }
-.room > .composer > textarea {
-  flex: 1 1 5rem;
-  width: auto;
-  border: 1px solid transparent;
-  padding-block: calc((var(--composer-control) - var(--composer-line)) / 2 - 1px);
+@media (max-width: 44rem) {
+  .room > .composer:focus-within { margin-block-end: var(--room-typing); }
 }
-.room > .composer > .composer-actions { display: contents; }
-.room > .composer .send-button { inline-size: auto; margin-inline-start: auto; min-inline-size: 44px; padding-inline: .9rem; }
-.room .composer textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.room .send-line { order: -1; flex: 1 0 100%; min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
 .member { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: .5rem; padding-block: .5rem; overflow-wrap: anywhere; }
 .member > .face { grid-row: 1 / span 2; }
 .member > :not(.face) { grid-column: 2; justify-self: start; }
@@ -234,7 +228,6 @@
   .room-head { padding-inline-end: 1rem; }
   /* The kind stands beside the title here. */
   .room-title { flex-basis: 15rem; display: grid; grid-template-columns: fit-content(70%) minmax(0, 1fr); align-items: baseline; column-gap: .75rem; }
-  .room-title .site { grid-column: 1 / -1; }
   .room > .feed { gap: .9rem; }
 }
 

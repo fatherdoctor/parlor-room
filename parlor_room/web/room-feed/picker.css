@@ -7,7 +7,7 @@
   position: absolute;
   z-index: 2;
   inset-block-end: calc(100% + .35rem);
-  inset-inline: var(--room-edge);
+  inset-inline: 0;
   max-block-size: min(20rem, calc(var(--visible-height, 100dvh) * .4));
   margin: 0;
   padding: 0;

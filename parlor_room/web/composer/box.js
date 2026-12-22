@@ -13,10 +13,7 @@
 //     text, working           session: the text in the field; a turn runs, so Send reads "Send now" on a desktop
 //     stop, onStop            session: { disabled } while a turn can be stopped, else null
 //     voice, onVoice          session: { listening, disabled } where voice entry is allowed, else null
-//     before                  room: what stands before the text
 //     actions                 room: more buttons for the row of Send
-//
-// Send is an arrow in a session and the word "Send" in a room.
 //
 // The text of a room is `drafts[viewId]` in the store. The text of a session stays in the field itself, because the
 // v0.1 modules still read and write it there (core/legacy-dom.js).
@@ -78,7 +75,6 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
       ${room && html`<div class="composer-extra">
         ${extras.map(Extra => html`<${Extra} viewId=${viewId} text=${text} field=${field} />`)}
       </div>`}
-      ${room && controls.before}
       <textarea id=${ids.field} name="message" rows="1" placeholder=${controls.placeholder ?? "Message"}
         autocorrect="on" autocapitalize="sentences" spellcheck="true" disabled=${Boolean(controls.disabled)}
         ref=${field} onInput=${edit} onKeyDown=${press} ...${room ? { value: text } : {}} />
@@ -95,7 +91,7 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
         <button type="submit" id=${ids.send} class="icon-button send-button" title=${reason || "Send"} aria-label="Send"
           aria-disabled=${reason ? "true" : null} data-reason=${reason || null} data-turn=${String(Boolean(controls.working))}
           hidden=${!room && empty} onMouseDown=${event => event.preventDefault()}>
-          ${room ? "Send" : html`<span class="send-arrow" aria-hidden="true"></span>`}
+          <span class="send-arrow" aria-hidden="true"></span>
         </button>
       </div>
     </form>
