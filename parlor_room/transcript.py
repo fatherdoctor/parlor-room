@@ -62,6 +62,15 @@ def new_place(path, uid):
             and (uid is None or folder.st_uid == uid))
 
 
+def is_written(path):
+    """True when the transcript is there as a regular file. Only then can a process that took the place of the pinned
+    one be the same conversation, started again: with no file, nothing connects the two."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
 def text(value):
     return display_text(value, MAX_TEXT)
 
@@ -559,8 +568,11 @@ class TranscriptAdapter:
         return owner is None or process_start(owner["pid"]) == owner["start_ticks"]
 
     def refresh_owner(self, gate):
-        """Adopt a live same-UID owner process reported by the authenticated owner gate."""
+        """Adopt a live same-UID owner process reported by the authenticated owner gate. Never for a conversation with
+        no file: the process that ended before its first message left nothing that another one could go on with."""
         if not self.input_socket or not isinstance(gate, dict) or not gate.get("available"):
+            return False
+        if not is_written(self.path):
             return False
         owner = gate.get("owner_process")
         if (not isinstance(owner, dict)
@@ -680,6 +692,11 @@ class TranscriptAdapter:
         if self.input_socket:
             try:
                 gate = prefetched_gate if prefetched_gate is not None else self.exchange({"type": "status"}, timeout=0.7)
+                reported = gate.get("owner_process")
+                if source is None and isinstance(reported, dict) and any(
+                        reported.get(key) != self.owner_process[key] for key in ("pid", "start_ticks")):
+                    # The gate types into another process than the one whose empty conversation this is.
+                    return self.moved()
                 owner = gate.get("generation") if gate.get("available", True) else None
                 self.update_owner(owner)
                 if not self.owner_current():

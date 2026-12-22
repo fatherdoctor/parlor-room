@@ -12,8 +12,10 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from parlor_room.room import wake_owner
 from parlor_room.terminal_gate import AgentEnded, DeliveryUnconfirmed
 from parlor_room.transcript import NEW, TranscriptAdapter, process_start
 
@@ -197,6 +199,39 @@ class FirstMessageTests(NewConversationCase):
         self.assertEqual((ended["delivery"], ended["send"], ended["generation"]), ("unconfirmed", False, None))
         self.assertFalse(self.transcript.exists())
 
+    def test_another_process_in_the_session_is_taken_only_for_a_file_that_exists(self):
+        pid, ticks = self.process["pid"], self.process["start_ticks"]
+
+        def ended(written):
+            """The registered process is gone, and another agent runs in the same tmux session."""
+            self.fresh()
+            if written:
+                self.transcript.write_text("")
+            self.gate.session_name = "claude-desk"
+            self.gate.owner_ticks += 1
+            self.adapter.owner_process["start_ticks"] += 1
+
+        self.enterContext(patch("parlor_room.terminal_owner.pane_descendants", return_value=[(pid, ticks, 0)]))
+        self.enterContext(patch("parlor_room.terminal_owner.process_command", return_value=("claude", ["claude"])))
+        # The rule of before: the agent started again and goes on with its file.
+        ended(written=True)
+        self.assertTrue(self.adapter.snapshot()["send"])
+        self.assertEqual(self.gate.owner_ticks, ticks)
+
+        ended(written=False)
+        shown = self.adapter.snapshot()
+        self.assertEqual((shown["events"], shown["send"], shown["generation"]), ([], False, None))
+        self.assertEqual(self.first_send("Hello, Rivet"), "refused")
+        self.assertFalse(self.gate.rediscover())
+        self.assertEqual((self.terminal.pasted, self.gate.owner_ticks), ([], ticks + 1))
+
+        # The page's own process lives, but the gate is the one of another process.
+        self.fresh()
+        self.adapter.owner_process["start_ticks"] += 1
+        with patch.object(self.adapter, "owner_current", return_value=True):
+            shown = self.adapter.snapshot()
+        self.assertEqual((shown["send"], shown["generation"]), (False, None))
+
     def test_what_a_missing_file_is_for_the_page(self):
         def gone(adapter):
             self.transcript.write_text("")
@@ -318,6 +353,30 @@ class AfterClearTests(NewConversationCase):
                     generation = gate.generation
                     self.assertTrue(gate.follow(path))
                     self.assertEqual(gate.generation, generation)
+
+    def test_a_wake_endpoint_follows_to_the_new_file_and_to_no_other(self):
+        self.transcript.write_text("")
+        wake = SimpleNamespace(stamp_file=str(self.root / "wake.stamp"), member_file=None, member=None, limits=None)
+        gate = wake_owner.ClaudeWakeGate(self.case.config(), wake)
+        gate.call = self.terminal.call
+        # The paste has its own tests; here it only says that the wake came so far.
+        self.enterContext(patch.object(wake_owner.wake_paste, "paste", return_value=wake_owner.wake_paste.Pasted("accepted")))
+        self.assertTrue(gate.wake("auto")["accepted"])
+
+        written, later = self.root / "written.jsonl", self.root / "later.jsonl"
+        written.write_text("")
+        self.assertTrue(gate.follow(written))
+        self.assertTrue(gate.wake("auto")["accepted"])
+        # The file comes after the move, and the helper asks again before an input.
+        self.assertTrue(gate.follow(later))
+        later.write_text("")
+        self.assertTrue(gate.follow(later))
+        self.assertTrue(gate.wake("auto")["accepted"])
+        # Another file at the same path is not the pinned one, also when the helper asks again.
+        (self.root / "swapped.jsonl").write_text("")
+        os.replace(self.root / "swapped.jsonl", later)
+        self.assertTrue(gate.follow(later))
+        self.assertFalse(gate.wake("auto")["accepted"])
 
     def test_a_send_at_work_keeps_the_gate_where_it_is(self):
         moved = []

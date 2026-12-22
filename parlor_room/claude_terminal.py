@@ -28,7 +28,7 @@ from .local_socket import clear_socket, peer_uid, unix_server
 from .messages import MAX_JSON
 from .terminal_gate import AgentEnded, DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate, read_registration
-from .transcript import CLAUDE_INTERRUPTS, MAX_TAIL, claude_hidden, claude_user_text, new_place
+from .transcript import CLAUDE_INTERRUPTS, MAX_TAIL, claude_hidden, claude_user_text, is_written, new_place
 
 
 TURN_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
@@ -109,6 +109,11 @@ class ClaudeGate(RegisteredGate):
             raise ValueError("The transcript root must be an absolute path")
         self.transcript_root = Path(root) if root is not None else self.transcript.parent
 
+    def rediscover(self):
+        """The start of a gate and a wake call this with no look before it, so the rule of `find_again` is here too:
+        with no file, another process in the session is another agent."""
+        return is_written(self.transcript) and super().rediscover()
+
     # The transcript
 
     def follow(self, path, owner_process=None):
@@ -125,6 +130,9 @@ class ClaudeGate(RegisteredGate):
         Another path gives the gate a new generation: a draft, a receipt and a Stop that the page holds for the old
         conversation name the old generation and are refused. The same path changes nothing, so the helper can
         call this before each input.
+
+        A wake endpoint pins the file itself. A move pins the file of the new conversation; when that file comes
+        later, the next call with the same path pins it. A pinned file never changes by a call with the same path.
         """
         try:
             word = self.try_follow(path, owner_process)
@@ -152,10 +160,16 @@ class ClaudeGate(RegisteredGate):
             info = None
         if info is not None and (not stat.S_ISREG(info.st_mode) or info.st_uid != self.uid):
             return "refused"
+        # Only the wake endpoint (room/wake_owner.py) has a pin.
+        pin = getattr(self, "pin", None)
         if Path(path) == self.transcript:
+            if callable(pin) and self.transcript_identity is None:
+                self.transcript_identity = pin()
             return "same"
         with self.lock():
             self.transcript = Path(path)
+            if callable(pin):
+                self.transcript_identity = pin()
             self.generation = secrets.token_hex(16)
             self.look = None
             self.pressed = None

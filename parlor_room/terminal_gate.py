@@ -18,7 +18,7 @@ from parlor_room.audit import audit
 from parlor_room.local_socket import clear_socket, peer_uid, unix_server
 from parlor_room.messages import MAX_JSON, MessageError, validate_message
 from .terminal_readiness import classify_terminal, is_rule_line, on_empty_prompt, plain_rows, screen_busy
-from parlor_room.transcript import NEW, TRANSCRIPT_FORMATS, matches_receipt, new_place
+from parlor_room.transcript import NEW, TRANSCRIPT_FORMATS, is_written, matches_receipt, new_place
 
 
 READY_SECONDS = 30
@@ -214,19 +214,24 @@ class Gate:
             raise AgentEnded
         return False
 
+    def find_again(self):
+        """`rediscover`, but only for a conversation that has its file. Without one, the process that `rediscover`
+        finds in the same session is another agent, and a first message would be typed into it."""
+        return is_written(self.transcript) and self.rediscover()
+
     def inspect(self, *, for_send=False):
         self.phase = None
         self.look = None
         rediscovered = False
         if not self.owner_current():
-            if not self.rediscover():
+            if not self.find_again():
                 return "unavailable", None
             rediscovered = True
         while True:
             try:
                 error, marker, pane = self._read_pane()
             except (OSError, subprocess.SubprocessError):
-                if not rediscovered and self.rediscover():
+                if not rediscovered and self.find_again():
                     rediscovered = True
                     continue
                 return "unavailable", None
@@ -236,7 +241,7 @@ class Gate:
                 self.automatic is not None and pane["pane_pid"] != self.automatic["pane_pid"]
             )
             if stale_pane:
-                if not rediscovered and self.rediscover():
+                if not rediscovered and self.find_again():
                     rediscovered = True
                     continue
                 return "unavailable", None
