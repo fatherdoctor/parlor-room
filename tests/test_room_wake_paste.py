@@ -985,7 +985,7 @@ class ScratchTmuxTests(unittest.TestCase):
             script = self.root / "keep-running"
             script.write_text(f"#!/bin/bash\n{shlex.join(program)}\nsleep 30\n")
             script.chmod(0o700)
-            program = [str(script)]
+            program = [str(script), "run"]  # With one word alone, tmux would put a shell of its own in front.
         self.tmux("new-session", "-d", "-s", "scratch", "-x", str(width), "-y", "12", *program)
         self.addCleanup(self.tmux_try, "kill-server")
         tag = secrets.token_hex(16)
