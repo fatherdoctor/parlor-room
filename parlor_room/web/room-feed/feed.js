@@ -112,6 +112,9 @@ export function seenSeq(roomId, generation) {
   return seen && seen.generation === generation ? seen.seq : null;
 }
 
+// The same as { generation, seq } or null, for a question to the server before the page knows the generation.
+export const seenHere = roomId => roomUi().seen[roomId] ?? storedSeen(roomId);
+
 export function markSeen(roomId, generation, seq) {
   const known = seenSeq(roomId, generation);
   if (known !== null && known >= seq) return;
@@ -254,9 +257,75 @@ function Message({ item, post, feed, members, snapshot, roomId, onMember, onPers
   `;
 }
 
+// --- Notes ---
+
+const isNote = item => item.kind === "note";
+
+// The rows of the feed: each message alone, and the notes of one agent that follow each other as one row.
+export function rowsOf(messages) {
+  const rows = [];
+  for (const item of messages) {
+    const last = rows.at(-1);
+    if (last && isNote(item) && isNote(last[0]) && last[0].sender_id === item.sender_id) last.push(item);
+    else rows.push([item]);
+  }
+  return rows;
+}
+
+function NoteLine({ item, headed, members }) {
+  const source = typeof item.text === "string" ? item.text : "";
+  // An @ in a note is text: it names nobody.
+  const drawn = useMemo(() => drawText(source, []), [source]);
+  return html`
+    ${headed && html`<p class="note-to">${noteTo(item, members) && `to ${noteTo(item, members)} `}<${Time} stamp=${item.timestamp} /></p>`}
+    <${Copy} drawn=${drawn} />
+  `;
+}
+
+function noteTo(item, members) {
+  const id = Array.isArray(item.mentions) ? item.mentions[0] : null;
+  if (typeof id !== "string") return null;
+  const member = members.find(other => other.id === id);
+  return member ? memberName(member) : id;
+}
+
+// A line between agents that asks nobody. The row has the newest note; the ones before it open on a press. A press on the
+// row names its sender in the message box and sends nothing.
+function Note({ items, members, onMember, onChoose }) {
+  const [open, setOpen] = useState(false);
+  const item = items.at(-1);
+  const sender = senderOf({ ...item, role: "assistant" }, members, null);
+  const to = noteTo(item, members);
+  const before = items.length - 1;
+  function press(event) {
+    // A link, a name and a button do their own work, and a text that is being selected is no press.
+    if (event.target.closest("a, button, .face") || String(getSelection()) || !sender.member) return;
+    onChoose(sender.member);
+  }
+  // The first note names the row, so that the reader's place and an open row stay when another note joins.
+  return html`
+    <article class="message" data-kind="note" data-role="agent" data-color=${sender.member?.color}
+      data-message-id=${items[0].id} data-seq=${item.seq} onClick=${press}>
+      <${Face} member=${sender.face} onClick=${sender.member && pressName} />
+      <div class="body">
+        <div class="by">
+          ${sender.member ? html`<button type="button" class="name" aria-haspopup="menu"
+            onClick=${event => onMember(sender.member, event.currentTarget)}>${sender.name}</button>`
+            : html`<span class="name">${sender.name}</span>`}
+          ${to && !open && html` <span class="note-to">to ${to}</span>`}
+          ${" "}${!open && html`<${Time} stamp=${item.timestamp} />`}
+        </div>
+        ${(open ? items : [item]).map(one => html`<${NoteLine} key=${one.id} item=${one} headed=${open} members=${members} />`)}
+        ${before > 0 && html`<button type="button" class="fold quiet" aria-expanded=${String(open)}
+          onClick=${() => setOpen(!open)}>${open ? "Show less" : `and ${before} more`}</button>`}
+      </div>
+    </article>
+  `;
+}
+
 // An acknowledgement ("On it.") stays in the data: the busy sign at the face says as much. So does an entry of a
 // kind that this page does not know.
-export const isShown = item => item.kind === "message" || item.kind === "notice";
+export const isShown = item => item.kind === "message" || item.kind === "notice" || isNote(item);
 
 // --- The list ---
 
@@ -305,11 +374,11 @@ export function Feed({ roomId, snapshot, members, about, direct, onMember, onPer
   // The person's messages that the room did not show yet stand at the end. The key of a message is the ID that this page
   // gave it, so the copy of the room takes over its row and nothing is drawn anew.
   const posts = useStore(state => postsOf(roomId, state)).filter(post => !messages.some(item => item.client_msg_id === post.id));
-  const rows = [...messages.map(item => ({ key: isOwn(item) ? item.client_msg_id : item.id, item })),
-    ...posts.map(post => ({ key: post.id, post, item: { id: post.id, kind: "message", role: "user", text: post.text,
-      timestamp: post.at, mentions: members.map(member => member.id) } }))];
-  // An acknowledgement or an earlier page says that the talk began.
-  const first = useNameless(roomId, members) && feed?.messages.length === 0 && !posts.length && feed.earlier === null;
+  const rows = [...rowsOf(messages).map(items => ({ key: isOwn(items[0]) ? items[0].client_msg_id : items[0].id, items })),
+    ...posts.map(post => ({ key: post.id, post, items: [{ id: post.id, kind: "message", role: "user", text: post.text,
+      timestamp: post.at, mentions: members.map(member => member.id) }] }))];
+  // An acknowledgement or an earlier page says that the talk began. A note does not: the person did not speak yet.
+  const first = useNameless(roomId, members) && feed?.messages.every(isNote) === true && !posts.length && feed.earlier === null;
   const scroller = useRef(null);
   const opened = useRef(false);
   const pinned = useRef(true);
@@ -320,7 +389,7 @@ export function Feed({ roomId, snapshot, members, about, direct, onMember, onPer
   const drawnIn = useRef(look);
   const follow = !opened.current || !place || place.end || (pinned.current && drawnIn.current !== look);
   const seen = feed ? seenSeq(roomId, feed.generation) : null;
-  const arrivals = follow || seen === null ? 0 : messages.filter(item => item.seq > seen).length;
+  const arrivals = follow || seen === null ? 0 : messages.filter(item => item.seq > seen && !isNote(item)).length;
 
   function settle() {
     if (!scroller.current) return; // A scroll event can arrive after the person left the room.
@@ -369,8 +438,10 @@ export function Feed({ roomId, snapshot, members, about, direct, onMember, onPer
       ${first && html`<${FirstPage} roomId=${roomId} members=${members} about=${about} onAsk=${onAsk} onName=${onName} />`}
       ${feed && !rows.length && !first && html`<${EmptyRoom}members=${members} about=${about} direct=${direct}
         onChoose=${onChoose} />`}
-      ${feed && rows.map(({ key, item, post }) => html`<${Message} key=${key} item=${item} post=${post} feed=${feed}
-        members=${members} snapshot=${snapshot} roomId=${roomId} onMember=${onMember} onPerson=${onPerson} />`)}
+      ${feed && rows.map(({ key, items, post }) => isNote(items[0])
+        ? html`<${Note} key=${key} items=${items} members=${members} onMember=${onMember} onChoose=${onChoose} />`
+        : html`<${Message} key=${key} item=${items[0]} post=${post} feed=${feed}
+          members=${members} snapshot=${snapshot} roomId=${roomId} onMember=${onMember} onPerson=${onPerson} />`)}
       <div class="new-line" role="status" data-new=${arrivals ? "true" : undefined} key="new-line">
         ${arrivals > 0 && html`<button type="button" class="primary" onClick=${() => {
           toEnd();

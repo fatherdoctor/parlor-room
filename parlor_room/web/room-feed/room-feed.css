@@ -132,6 +132,11 @@
 /* In a cell, a word that breaks anywhere would make the column one letter wide. The table scrolls instead. */
 .room .table-scroll :is(th, td) { overflow-wrap: normal; }
 .room .by :is(.handle, .provider, time) { color: var(--muted); }
+/* A note between agents is quieter than an answer: its text has the color of the second words. */
+.room .message[data-kind="note"] { cursor: pointer; }
+.room .message[data-kind="note"] :is(.copy, .note-to) { color: var(--muted); }
+.room .message[data-kind="note"] .note-to { font-size: .75rem; }
+.room p.note-to { margin-block-start: .4rem; }
 .room .mention, .room .reference a { color: var(--accent); }
 .room .reference { overflow-wrap: anywhere; }
 
@@ -238,5 +243,6 @@
 
 /* The room's row in the chat list, and the headings of the list. */
 .session-button .unread { grid-column: 2; grid-row: 1; color: var(--accent); white-space: nowrap; }
+.session-button .new-notes { grid-column: 2; grid-row: 1; align-self: center; inline-size: .45rem; block-size: .45rem; background: var(--muted); clip-path: circle(); }
 .list-heading { padding-inline: .65rem; color: var(--muted); font-size: .77rem; }
 .session-button ~ .list-heading { margin-block-start: .6rem; }

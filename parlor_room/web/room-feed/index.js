@@ -351,7 +351,7 @@ function Room({ entry }) {
       </header>
       <${Feed} roomId=${roomId} snapshot=${snapshot} members=${members} about=${roomKind(room.kind)?.line}
         direct=${direct ? members[0] : null} onMember=${openMenu} onPerson=${openPerson} onChoose=${member => {
-          if (!direct) writeDraft(roomId, text => `@${member.handle} ${text}`);
+          if (!direct) writeDraft(roomId, text => text.startsWith(`@${member.handle} `) ? text : `@${member.handle} ${text}`);
           field()?.focus();
         }} onAsk=${() => {
           writeDraft(roomId, withRequest);

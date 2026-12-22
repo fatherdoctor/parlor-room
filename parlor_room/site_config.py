@@ -32,7 +32,7 @@ MAX_ROOM_LINKS = 4
 MAX_ROOM_LINK_LABEL = 40
 MAX_CHAT_NAME = 40
 ROOM_KEYS = frozenset({"id", "label", "database", "member_socket", "members"})
-ROOM_OPTIONAL_KEYS = frozenset({"kind", "form", "waker", "links"})
+ROOM_OPTIONAL_KEYS = frozenset({"kind", "form", "waker", "links", "notes"})
 MEMBER_KEYS = frozenset({"session", "runner", "handle", "wake_socket", "token_sha256", "site", "profile"})
 RUNNER_KEYS = frozenset({"id", "label", "provider", "uid"})
 ROOM_KINDS = ("local", "shared")
@@ -105,6 +105,8 @@ class RoomConfig:
     form: str = "group"
     waker: str = "room"
     links: tuple[RoomLink, ...] = ()
+    # Whether the members can write notes. Off, the room takes none, gives none to a member and shows none.
+    notes: bool = True
 
 
 @dataclass(frozen=True)
@@ -392,6 +394,9 @@ def parse_room(raw):
     form = room_choice(raw, "form", ROOM_FORMS, "The room form")
     waker = room_choice(raw, "waker", ROOM_WAKERS, "The room waker")
     links = parse_room_links(raw.get("links", {}))
+    notes = raw.get("notes", True)
+    if type(notes) is not bool:
+        raise ValueError("The room notes must be true or false")
     rows = raw["members"]
     if not isinstance(rows, list) or len(rows) > MAX_ROOM_MEMBERS:
         raise ValueError(f"The room members are a list of at most {MAX_ROOM_MEMBERS}")
@@ -406,7 +411,7 @@ def parse_room(raw):
         if len(set(values)) != len(values):
             raise ValueError(f"Two room members share one {what}")
     check_chat_names(members)
-    return RoomConfig(identifier, label, database, member_socket, members, kind, form, waker, links)
+    return RoomConfig(identifier, label, database, member_socket, members, kind, form, waker, links, notes)
 
 
 def parse_rooms(config):

@@ -102,7 +102,8 @@ A caller that fails gets `403 member_auth_refused` and one audit record. What th
 
 The member command checks that the socket belongs to the console account before it sends the token. It reads its
 member file and token file only as regular files of the caller with mode `0600`. A member gets 30 requests in
-60 seconds, and an open ask (a trigger) takes one final reply.
+60 seconds, and an open ask (a trigger) takes one final reply. A note between members needs no ask. It opens none, wakes
+nobody, is never unread, and has limits of its own; its text stands apart in a read, as information of an agent.
 
 ## Whose word counts
 
@@ -114,7 +115,7 @@ standing. An agent can post only as itself.
 |---|---|
 | The operator's message, local room | the operator's own word, with the standing of text typed in the agent's terminal, an approval included |
 | The operator's message, shared room (not in this version) | a request, never an approval |
-| An agent's message, with or without a quote of the operator | information |
+| An agent's message or note, with or without a quote of the operator | information |
 | A notice of the room, quoted text, an image and any text in it | information |
 
 The member command prints a line as "operator, local room" only when the stored standing, the room and the kind

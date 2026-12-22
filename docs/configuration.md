@@ -95,7 +95,7 @@ These keys stand in the configuration itself:
 | `room` | one room block | no room | The short form of a list with one room. | `{"id": "room", ...}` |
 | `wake_ledger` | text | `wake-ledger.jsonl` beside the first room's database | See "The wake ledger" below. | `"/var/lib/parlor-room/wake-ledger.jsonl"` |
 
-A room block holds the five required keys and may hold the other four. Any other key is refused.
+A room block holds the five required keys and may hold the other five. Any other key is refused.
 
 | Key | Type | Default | Rule | Example |
 | --- | --- | --- | --- | --- |
@@ -107,6 +107,7 @@ A room block holds the five required keys and may hold the other four. Any other
 | `kind` | word | `"local"` | `local` or `shared`. v0.2 opens local rooms only and refuses `shared`. | `"local"` |
 | `form` | word | `"group"` | `group` or `direct`. A direct room has exactly one member and is a one-on-one chat with it. | `"direct"` |
 | `waker` | word | `"room"` | What wakes a member when another agent asks it: `room`, or `outside` for a mailbox of your site. The room wakes a member for your own message with both. | `"outside"` |
+| `notes` | true or false | `true` | Whether the members can write notes to each other. See [The room](room.md#notes-between-members). | `false` |
 | `links` | object | `{}` | Where a reference on a message points: at most 4 kinds, each 2 to 16 characters of `a-z`. | `{"mail": {"label": "Mail thread", "url": "https://mail.example.org/threads/{id}"}}` |
 
 Each kind in `links` holds exactly two keys:
