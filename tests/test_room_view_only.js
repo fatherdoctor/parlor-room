@@ -95,7 +95,7 @@ for (const width of [360, 1280]) {
         const found = {
           newRoom: await count("#session-list .new-room"), holds: await count('#session-list [title^="Hold for"]'),
           viewOnly: await page.getByText("View only", { exact: true }).count(), box: await count(".room .composer"),
-          roomMenu: await count(".room-dots"), headFaces: await count(".face-row button"),
+          roomMenu: await roomGroup(page), headFaces: await count(".face-row button"),
           agentName: await count('.feed [data-seq="2"] button.name'), ownName: await count('.feed [data-seq="1"] button.name'),
           pitch: await count(".pitch"), entries: null,
         };
@@ -131,14 +131,21 @@ const menuEntry = async (page, name) => {
   await page.getByRole("menuitem", { name }).click();
 };
 const roomEntry = async (page, name) => {
-  await page.locator(".room-dots").click();
+  await page.locator("#open-menu").click();
   await page.getByRole("menuitem", { name, exact: true }).click();
+};
+// The entries of the room are a group in the menu More: how many such groups the menu shows.
+const roomGroup = async page => {
+  await page.locator("#open-menu").click();
+  const groups = await page.getByRole("group", { name: "Room" }).count();
+  await page.keyboard.press("Escape");
+  return groups;
 };
 const faceMenu = page => page.locator(".face-row button").first().click();
 const NAMING = "dialog.rename[open]";
 const CONTROLS = [
   ["New room", page => page.locator("#session-list .new-room").click(), ".rooms-dialog[open]"],
-  ["the menu of the room", page => page.locator(".room-dots").click(), "dialog[open]"],
+  ["the menu of the room", page => page.locator("#open-menu").click(), '[role=group][aria-label="Room"]'],
   ["Rename of the room", page => roomEntry(page, "Rename"), ".name-edit"],
   ["Agents of the room", page => roomEntry(page, "Agents"), "dialog[open]"],
   ["Delete room", page => roomEntry(page, "Delete room"), "dialog[open]"],
@@ -172,8 +179,8 @@ for (const [name, open, gone] of CONTROLS) {
       await become("owner");
       await page.locator("#session-list .new-room").waitFor();
       await page.waitForTimeout(100);
-      // The part of an open Settings is there again with the right. A dialog, a menu and a field are not.
-      const dialogs = gone.split(", ").filter(selector => !/color-sets|person-choice/.test(selector));
+      // The part of an open Settings is there again with the right. A dialog, a menu and a field are not. The menu More stays open as the person left it, and shows the entries of the room again.
+      const dialogs = gone.split(", ").filter(selector => !/color-sets|person-choice|aria-label="Room"/.test(selector));
       for (const selector of dialogs) assert.equal(await page.locator(selector).count(), 0, selector);
     });
   });

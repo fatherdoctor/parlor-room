@@ -441,6 +441,34 @@ for (const [width, height] of [[1280, 720], [390, 844], [320, 640]]) {
   });
 }
 
+for (const width of [640, 704, 768, 1440]) {
+  test(`at ${width} px "@", "+" and Send lie side by side at the end of the box, with one gap`, async () => {
+    await withRoom(async ({ page, emit }) => {
+      const one = { members: fixture.members.slice(0, 1), room: { ...fixture.room, needs_mention: false } };
+      // The words about whom the text asks stand before the buttons, and a room with one agent has no "@".
+      for (const [extra, text, names] of [[{}, "", [".at-button", ".add-button", ".send-button"]],
+        [{}, "@claude-a please look", [".asks button", ".at-button", ".add-button", ".send-button"]],
+        [one, "", [".add-button", ".send-button"]]]) {
+        await emit({ ...fixture, ...extra });
+        await waitForSeq(page, 415);
+        await lookLoaded(page);
+        await page.locator(".room .composer textarea").fill(text);
+        await page.locator(`.room ${names[0]}`).waitFor();
+        await page.waitForFunction(count => document.querySelectorAll(".room .at-button").length === count, names.includes(".at-button") ? 1 : 0);
+        const parts = await Promise.all(names.map(name => boxOf(page, `.room ${name}`)));
+        const words = `${text}: ${JSON.stringify(parts)}`;
+        for (const [index, part] of parts.entries()) {
+          if (index) assert.ok(part.left >= parts[index - 1].right && part.bottom === parts[0].bottom, words);
+          if (names[index].startsWith(".asks")) continue;
+          assert.ok(Math.abs(part.width - 44) <= .5, words);
+          if (index && !names[index - 1].startsWith(".asks")) assert.ok(Math.abs(part.left - parts[index - 1].right - 4) <= .5, words);
+        }
+        assert.ok((await boxOf(page, ".room .composer")).right - parts.at(-1).right < 10, words);
+      }
+    }, { viewport: { width, height: 740 } });
+  });
+}
+
 test("on a phone of 360 px the message box takes at least 85 % of the page, and the text grows to five lines", async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(fixture);

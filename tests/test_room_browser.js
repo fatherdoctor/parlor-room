@@ -168,9 +168,9 @@ test("the menu of a face does each of its five things", async () => {
     await menu.waitFor({ state: "detached" });
     await face(second, "Reviewer").waitFor({ state: "detached" });
 
-    // Agents, in the menu of the room, brings it back on both pages, because the agent has no face now.
+    // Agents, in the menu of the head, brings it back on both pages, because the agent has no face now.
     await face(first, "Reviewer").waitFor({ state: "detached" });
-    await first.getByRole("button", { name: "Room menu" }).click();
+    await first.getByRole("button", { name: "More", exact: true }).click();
     await first.getByRole("menuitem", { name: "Agents", exact: true }).click();
     const agents = first.locator("dialog.room-dialog[open]");
     await agents.getByRole("checkbox", { name: /^Reviewer/ }).click();

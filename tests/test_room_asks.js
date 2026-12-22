@@ -140,11 +140,15 @@ for (const width of [360, 1280]) {
       const before = await places();
       const check = async name => {
         assert.deepEqual(await places(), before, name);
-        const { box, plus, send } = await line.evaluate(node => {
+        const { box, at, plus, send } = await line.evaluate(node => {
           const edges = item => item.getBoundingClientRect().toJSON();
-          return { box: edges(node), plus: edges(document.querySelector(".room .add-button")), send: edges(document.querySelector(".room .send-button")) };
+          return { box: edges(node), at: edges(document.querySelector(".room .at-button")), plus: edges(document.querySelector(".room .add-button")), send: edges(document.querySelector(".room .send-button")) };
         });
-        assert.ok(box.height >= 44 && box.width >= 44 && box.left >= plus.right && box.right <= send.left, `${name}: ${JSON.stringify(box)}`);
+        assert.ok(box.height >= 44 && box.width >= 44, `${name}: ${JSON.stringify(box)}`);
+        // On a phone the words stand between "+" and Send; on a wide screen before the three buttons, which stay together.
+        const order = width === 360 ? [at, plus, box, send] : [box, at, plus, send];
+        for (const [n, item] of order.slice(1).entries())
+          assert.ok(order[n].right <= item.left, `${name}: ${n + 1} of ${JSON.stringify(order)}`);
       };
       for (const [text, words, members = four] of ROWS) {
         await emit(members);
