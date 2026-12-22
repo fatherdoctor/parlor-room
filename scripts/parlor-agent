@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""The commands of docs/first-install.md, until the program has its own.
+
+    page [--port N]                  make the page if there is none, and start or restart it
+    link [phone]                     a sign-in link for a browser on this computer, or for your phone
+    start NAME FOLDER                start Claude Code in a tmux session and show it
+    connect NAME                     let the page read this agent and write to it
+    team "CHAT NAME" NAME NAME...    make the team chat, or change its name and its agents
+    phone [ADDRESS]                  serve the page with HTTPS in your private network too
+    remove                           take away what these commands made; it asks first
+
+Everything is for one Linux account: the page, the agents and the team chat. The files are in ~/.config/parlor-room.
+"""
+
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+if sys.version_info < (3, 11):
+    sys.exit("Parlor Room needs Python 3.11 or newer. This is " + sys.version.split()[0])
+
+import tomllib  # noqa: E402  (new in Python 3.11, so after the check)
+
+HOME, REPO = Path.home(), Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+from parlor_room.access import Access  # noqa: E402
+from parlor_room.config_store import read_config, save_config  # noqa: E402
+from parlor_room.sessions import PRIVATE_NETS, Settings  # noqa: E402
+from parlor_room.terminal_owner import (command_matches, pane_descendants, process_command,  # noqa: E402
+                                        process_identity)
+
+BASE = HOME / ".config/parlor-room"
+CONFIG, LINKS, RUN, KEYS = BASE / "config.json", BASE / "links", BASE / "run", BASE / "https"
+SOCKETS = BASE / "sockets"  # apart from the tokens, because the grant of the page names this folder
+MADE = BASE / "made-by-parlor-agent"
+TAG = BASE / "tmux-tag"
+FOLDERS = (BASE / "agents", BASE / "data", BASE / "access", LINKS, RUN, KEYS, SOCKETS)
+CHATS = HOME / ".claude/projects"
+TMUX = "/usr/bin/tmux"  # the path that the endpoints use
+ME = "./scripts/parlor-agent"
+UID = os.getuid()
+
+
+class Stop(Exception):
+    """A plain message for the person. It names the next command."""
+
+
+def tmux(*words, check=True):
+    done = subprocess.run([TMUX, *words], capture_output=True, text=True)
+    if check and done.returncode:
+        raise Stop(f"tmux says: {done.stderr.strip()}")
+    return done.stdout.strip()
+
+
+def runs(session):
+    return subprocess.run([TMUX, "has-session", "-t", f"={session}"], capture_output=True).returncode == 0
+
+
+def ours(session):
+    """These commands started this tmux session. Another session with the same name is the person's own."""
+    return tmux("show-options", "-q", "-v", "-t", f"={session}:", "@parlor_agent", check=False) == str(BASE)
+
+
+def new_session(name, *words):
+    tmux("new-session", "-d", "-s", name, *words, ";", "set-option", "-t", f"={name}:", "@parlor_agent", str(BASE))
+
+
+def refuse_other(session, advice):
+    if runs(session) and not ours(session):
+        raise Stop(f"You have a tmux session {session} of your own. It stays as it is. {advice}")
+
+
+def check_agent_session(name):
+    refuse_other(name, "Choose another name for the agent.")
+    if runs(name) and not (folder(name) / "conversation").exists():
+        raise Stop(f"{name} still runs from a page that was removed. End it first: tmux kill-session -t {name}")
+
+
+def confirmed(question):
+    try:
+        return input(f"{question} Write yes to go on: ").strip().lower() == "yes"
+    except EOFError:
+        return False
+
+
+def write(path, value):
+    path.write_text(value if isinstance(value, str) else json.dumps(value, indent=2) + "\n", encoding="utf-8")
+    path.chmod(0o600)
+
+
+def listens(address):
+    with socket.socket(socket.AF_UNIX if isinstance(address, str) else socket.AF_INET) as probe:
+        return probe.connect_ex(address) == 0
+
+
+def background(name, address, *words):
+    """Run a module in a tmux session of its own, in place of an older one, and wait until it listens."""
+    RUN.mkdir(exist_ok=True)
+    log = RUN / f"{name}.log"
+    refuse_other(name, "Rename it, then run this command again.")
+    if runs(name):
+        tmux("kill-session", "-t", f"={name}")
+        for _ in range(25):
+            if not listens(address):
+                break
+            time.sleep(0.2)
+    if isinstance(address, tuple) and listens(address):
+        raise Stop(f"Another program uses port {address[1]}.")
+    write(log, "")
+    new_session(name, f"cd {shlex.quote(str(REPO))} && exec "
+                f"{shlex.join([sys.executable, '-m', *words])} 2>>{shlex.quote(str(log))}")
+    for _ in range(50):
+        time.sleep(0.2)
+        if listens(address):
+            return
+    raise Stop(f"{name} did not start. Its last words, from {log}:\n{log.read_text()[-800:]}")
+
+
+def configuration():
+    if not CONFIG.exists():
+        raise Stop(f"There is no page yet. Run: {ME} page")
+    return read_config(CONFIG)
+
+
+def folder(name):
+    if not re.fullmatch(r"[a-z][a-z0-9-]{1,23}", name) or name.startswith("parlor-"):
+        raise Stop("The name of an agent is 2 to 24 small letters, digits and hyphens, and starts with a letter.")
+    return BASE / "agents" / name
+
+
+def page(*options):
+    new = not CONFIG.exists()
+    if options and (len(options) != 2 or options[0] != "--port"):
+        raise TypeError
+    if options and not new:
+        raise Stop(f"The page has its port already. To begin again, remove {CONFIG} first.")
+    # What was there before the first run belongs to the person, so `remove` leaves it.
+    before = {"made_parent": not BASE.parent.exists(), "kept": [path.name for path in FOLDERS if path.exists()]}
+    BASE.mkdir(parents=True, exist_ok=True)
+    if new:
+        done = subprocess.run([str(REPO / "parlor-room"), "setup", str(CONFIG), *options],
+                              capture_output=True, text=True)
+        if done.returncode:
+            raise Stop(done.stderr.strip())
+        if not MADE.exists():
+            write(MADE, before)
+    LINKS.mkdir(exist_ok=True)
+    SOCKETS.mkdir(exist_ok=True)
+    CHATS.mkdir(parents=True, exist_ok=True)
+    config = configuration()
+    if not config.get("registrations"):
+        config["registrations"] = [{"uid": UID, "dir": str(LINKS), "providers": ["claude"],
+                                    "roots": [str(CHATS), str(SOCKETS)], "max_sessions": 8, "send": True}]
+        save_config(CONFIG, config, Settings)
+    try:
+        serve(config)
+    except Stop:
+        if new:
+            CONFIG.unlink()  # So that the same command works again with another port.
+        raise
+    if signed_in(config):
+        print(f"Your browser is still signed in, and needs no new link. On this computer, open {address_of(config, 0)}")
+        if config.get("certificate"):
+            print(f"On your phone, open {address_of(config, -1)}")
+    else:
+        link()
+    if new:
+        print(f"Then start an agent: {ME} start anna ~/anna")
+
+
+def serve(config):
+    background("parlor-page", (config["binds"][0], config["port"]), "parlor_room", "serve", str(CONFIG))
+    version = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    print(f"The page runs, with Parlor Room {version}.")
+
+
+def signed_in(config):
+    access = Access(config["access_file"])
+    return Path(config["access_file"]).exists() and bool(access.valid_sessions(access.read()))
+
+
+def address_of(config, which):
+    """The address of this computer is the first host, and the one of the phone is the last."""
+    return f"{'https' if config.get('certificate') else 'http'}://{config['hosts'][which]}"
+
+
+def link(device="computer"):
+    if device not in ("computer", "phone"):
+        raise TypeError
+    config = configuration()
+    if device == "phone" and not config.get("certificate"):
+        raise Stop(f"The page is not ready for a phone yet. Run: {ME} phone")
+    origin = address_of(config, -1 if device == "phone" else 0)
+    if not sys.stdout.isatty():
+        print(f"For a sign-in link, run in a terminal: {ME} link{' phone' if device == 'phone' else ''}")
+        return
+    print(f"Link for {'your phone' if device == 'phone' else 'a browser on this computer'}. "
+          "It works once, for 10 minutes, and replaces a link that nobody used:", flush=True)
+    done = subprocess.run([str(REPO / "parlor-room"), "enroll-device", str(CONFIG), origin],
+                          stderr=subprocess.PIPE, text=True)
+    if done.returncode:
+        raise Stop(done.stderr.strip())
+
+
+def start(name, work):
+    own, work = folder(name), Path(work).expanduser().absolute()
+    configuration()
+    if not shutil.which("claude"):
+        raise Stop("The command claude is not here. Install Claude Code, run claude once and sign in.")
+    check_agent_session(name)
+    if not runs(name):
+        own.mkdir(parents=True, exist_ok=True)
+        work.mkdir(parents=True, exist_ok=True)
+        if not (own / "conversation").exists():
+            write(own / "conversation", str(uuid.uuid4()))
+        chat = (own / "conversation").read_text()
+        known = any(CHATS.glob(f"*/{chat}.jsonl"))
+        # Each agent has a member file of its own: without the variable, two agents of one account share one file.
+        new_session(name, "-x", "120", "-y", "40", "-c", str(work),
+             # `env`, not `tmux -e`: tmux puts the caller's own PATH over the one of -e.
+             shlex.join(["env", f"PARLOR_ROOM_MEMBER={own / 'member.json'}", f"PATH={REPO}:{os.environ['PATH']}",
+                         "claude", "--allowedTools", "Bash(parlor-room member *)",
+                         "--resume" if known else "--session-id", chat]))
+    if os.environ.get("TMUX"):
+        print(f"{name} runs. You are in tmux already, so go to it with: tmux switch-client -t {name}\n"
+              "To come back, press Ctrl-b and then L. Not d, which leaves your own tmux.")
+    elif sys.stdout.isatty():
+        subprocess.run([TMUX, "attach-session", "-t", f"={name}"])
+    else:
+        print(f"{name} runs. To see it: tmux attach -t {name}")
+    time.sleep(0.5)
+    if not runs(name):
+        raise Stop(f"{name} has stopped. Run claude by itself to see why, then run this command again.")
+    print(f"When {name} has answered your first hello, run: {ME} connect {name}")
+
+
+def connect(name):
+    own = folder(name)
+    configuration()
+    check_agent_session(name)
+    if not (own / "conversation").exists() or not runs(name):
+        raise Stop(f"{name} does not run. Start it: {ME} start {name} ~/{name}")
+    chat = next(CHATS.glob(f"*/{(own / 'conversation').read_text()}.jsonl"), None)
+    if chat is None:
+        raise Stop(f"{name} has no conversation yet. Run tmux attach -t {name}, write hello and wait for the answer.")
+    pane, pane_pid, server = tmux("list-panes", "-t", f"={name}:", "-F",
+                                  "#{pane_id} #{pane_pid} #{socket_path}").splitlines()[0].split(" ", 2)
+    pid = next((pid for pid, _, _ in pane_descendants(int(pane_pid), UID)
+                if command_matches(*(process_command(pid, UID) or ("", [])), ("claude",))), None)
+    if pid is None:
+        raise Stop(f"Claude Code does not run in the tmux session {name}.")
+    # The tag belongs to the whole tmux server, so all agents in it have the same one.
+    tag = tmux("show-options", "-s", "-q", "-v", "@parlor_room_owner")
+    if not tag:
+        tag = secrets.token_hex(16)
+        write(TAG, tag)  # `remove` takes the option away only when it still holds this value.
+        tmux("set-option", "-s", "@parlor_room_owner", tag)
+    send, wake = str(SOCKETS / f"{name}-send"), str(SOCKETS / f"{name}-wake")
+    if not (own / "token").exists():
+        write(own / "token", secrets.token_hex(32) + "\n")
+    for switch in ("send.enabled", "wake.enabled"):
+        write(own / switch, "enabled\n")
+    write(own / "member.json", {"id": name, "room": "team", "kind": "local", "socket": str(RUN / "team.sock"),
+                                "console_uid": UID, "token_file": str(own / "token")})
+    write(own / "session.json", {
+        "provider": "claude", "owner_tag": tag, "session_name": name, "tmux_socket": server, "pane": pane,
+        "owner_process": {"pid": pid, "start_ticks": process_identity(pid, UID)[1]},
+        "gate_socket": send, "transcript": str(chat), "input_lock": str(own / "input.lock"),
+        "caller_uid": UID, "automatic": {
+            "pane_pid": int(pane_pid), "pane_start_ticks": process_identity(int(pane_pid), UID)[1],
+            "enable_file": str(own / "send.enabled")}})
+    write(own / "wake.json", {
+        "registration": str(own / "session.json"), "wake_socket": wake, "caller_uid": UID,
+        "enable_file": str(own / "wake.enabled"), "stamp_file": str(own / "wake.stamp"),
+        "member_file": str(own / "member.json")})
+    background(f"parlor-{name}-send", send, "parlor_room.terminal_owner", str(own / "session.json"))
+    background(f"parlor-{name}-wake", wake, "parlor_room.room.wake_owner", str(own / "wake.json"))
+    done = subprocess.run([str(REPO / "parlor-room"), "link", str(LINKS), "--provider", "claude", "--id", name,
+                           "--label", name.capitalize(), "--transcript", str(chat), "--pid", str(pid), "--send",
+                           "--input-socket", send], capture_output=True, text=True)
+    if done.returncode:
+        raise Stop(done.stderr.strip())
+    print(f"{name.capitalize()} is connected. The page shows the chat in about 10 seconds.")
+
+
+def team(label, *names):
+    if len(names) < 1:
+        raise TypeError
+    config, members = configuration(), []
+    for name in names:
+        if not (folder(name) / "token").exists():
+            raise Stop(f"{name} is not connected yet. Run: {ME} connect {name}")
+        token = (folder(name) / "token").read_text().strip()
+        members.append({"session": name, "handle": name, "wake_socket": str(SOCKETS / f"{name}-wake"),
+                        "token_sha256": hashlib.sha256(token.encode()).hexdigest()})
+    (BASE / "data").mkdir(exist_ok=True)
+    config["rooms"] = [{"id": "team", "label": label, "database": str(BASE / "data/team.sqlite3"),
+                        "member_socket": str(RUN / "team.sock"), "members": members}]
+    save_config(CONFIG, config, Settings)
+    serve(config)
+    print(f'The team chat "{label}" is ready, with {", ".join(names)}. Reload the page and open it.')
+
+
+def own_address():
+    """The address of this computer in its network. A datagram socket that only connects sends nothing."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))
+            return probe.getsockname()[0]
+        except OSError:
+            raise Stop(f"This computer has no network address. Give one: {ME} phone ADDRESS") from None
+
+
+def phone(address=None):
+    config = configuration()
+    moved = not config.get("certificate")
+    address = ipaddress.IPv4Address(address or own_address())
+    if not address.is_loopback and not any(address in network for network in PRIVATE_NETS):
+        raise Stop(f"{address} is not a private address. See yours with hostname -I, then run: {ME} phone ADDRESS")
+    address = str(address)
+    with socket.socket() as probe:
+        try:
+            probe.bind((address, 0))
+        except OSError:
+            raise Stop(f"This computer does not have the address {address}. See its own with: hostname -I") from None
+    if not certificate_holds(config, address):
+        if not moved and not confirmed("The phone trusts one certificate, for one address. A new one is needed now, for "
+                                       f"{address}. The phone must then trust a new file, as in the first setup."):
+            raise Stop("Nothing was changed.")
+        make_certificate(address)
+    config.update(binds=["127.0.0.1", address], hosts=[f"{host}:{config['port']}" for host in ("127.0.0.1", address)],
+                  clients=["127.0.0.1/32", str(ipaddress.ip_network(f"{address}/24", strict=False))],
+                  certificate=str(KEYS / "page.crt"), private_key=str(KEYS / "page.key"))
+    save_config(CONFIG, config, Settings)
+    serve(config)
+    if moved:
+        print("The old http address stops working.")
+    here = address_of(config, 0)
+    if signed_in(config):
+        print(f"On this computer: the browser stays signed in. Open {here}, with no new link. If it warns about the "
+              "certificate, go on.")
+    else:
+        print(f"On this computer: the address is {here}. For a link, run {ME} link")
+    print(f"On your phone:\n  1. Put this file on it, and let the phone trust it: {KEYS / 'parlor-ca.crt'}\n"
+          f"  2. Run {ME} link phone, and open that link on the phone.")
+
+
+def certificate_holds(config, address):
+    """The page has a certificate for this address that lasts for 30 more days. The phone goes on trusting it."""
+    if f"{address}:{config['port']}" not in config["hosts"] or not (KEYS / "page.key").exists():
+        return False
+    return subprocess.run(["openssl", "x509", "-noout", "-checkend", str(30 * 86400), "-in", str(KEYS / "page.crt")],
+                          capture_output=True).returncode == 0
+
+
+def make_certificate(address):
+    KEYS.mkdir(exist_ok=True)
+    write(KEYS / "names", f"subjectAltName=IP:{address},IP:127.0.0.1\nextendedKeyUsage=serverAuth\n"
+                          "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\n"
+                          "authorityKeyIdentifier=keyid\n")
+    new = ["-newkey", "rsa:2048", "-nodes"]
+    for words in (["req", "-x509", *new, "-days", "800", "-subj", "/CN=Parlor Room", "-addext",
+                   "keyUsage=critical,keyCertSign,cRLSign", "-keyout", "ca.key", "-out", "parlor-ca.crt"],
+                  ["req", *new, "-subj", f"/CN={address}", "-keyout", "page.key", "-out", "page.csr"],
+                  ["x509", "-req", "-in", "page.csr", "-CA", "parlor-ca.crt", "-CAkey", "ca.key", "-CAcreateserial",
+                   "-days", "800", "-extfile", "names", "-out", "page.crt"]):
+        done = subprocess.run(["openssl", *words], cwd=KEYS, capture_output=True, text=True)
+        if done.returncode:
+            raise Stop(f"openssl says: {done.stderr.strip()}")
+    # Without this key nobody can make another certificate that the phone would trust.
+    (KEYS / "ca.key").unlink()
+
+
+def remove():
+    if not MADE.exists():
+        raise Stop(f"These commands did not make a page here, so nothing was removed. Look at {BASE} yourself.")
+    before = read_config(MADE)
+    agents = sorted(path.name for path in (BASE / "agents").glob("*"))
+    print(f"This stops the page and deletes from {BASE}: the settings, the sign-ins, the certificate and the messages of the "
+          "team chat.\nYour agents, their conversations and their folders stay.")
+    if not confirmed("Nothing brings the deleted files back."):
+        raise Stop("Nothing was removed.")
+    for session in ("parlor-page", *(f"parlor-{name}-{part}" for name in agents for part in ("send", "wake"))):
+        if ours(session):
+            tmux("kill-session", "-t", f"={session}")
+    if TAG.exists() and tmux("show-options", "-s", "-q", "-v", "@parlor_room_owner", check=False) == TAG.read_text():
+        tmux("set-option", "-s", "-u", "@parlor_room_owner")
+    # By name: a file that somebody else put into this folder stays.
+    for path in FOLDERS:
+        if path.exists() and path.name not in before["kept"]:
+            shutil.rmtree(path)
+    for path in (CONFIG, CONFIG.with_name("config.json.last-good"), CONFIG.with_name("config.json.failed"), TAG, MADE):
+        path.unlink(missing_ok=True)
+    left = sorted(path.name for path in BASE.iterdir())
+    if left:
+        print(f"This was not made by these commands and stays in {BASE}: {', '.join(left)}")
+    else:
+        BASE.rmdir()
+        if not any(BASE.parent.iterdir()):
+            if before["made_parent"]:
+                BASE.parent.rmdir()
+            else:
+                print(f"{BASE.parent} is empty now. It was there before, so it stays.")
+    print("Removed.")
+    for name in filter(ours, agents):
+        print(f"{name} still runs. To end it: tmux kill-session -t {name}")
+
+
+VERBS = {"page": page, "link": link, "start": start, "connect": connect, "team": team, "phone": phone, "remove": remove}
+
+
+def main(arguments):
+    if not arguments or arguments[0] not in VERBS:
+        raise Stop(__doc__.strip())
+    if UID == 0:
+        raise Stop("Run this as your normal user, not as root.")
+    if not os.path.exists(TMUX):
+        raise Stop(f"tmux is not at {TMUX}. Install it with your package manager.")
+    os.umask(0o077)
+    try:
+        VERBS[arguments[0]](*arguments[1:])
+    except TypeError as error:
+        # Only a wrong number of words; a TypeError from deeper in the program is a fault of the program.
+        if error.__traceback__.tb_next is not None and error.args:
+            raise
+        raise Stop(__doc__.strip()) from None
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (Stop, OSError, ValueError) as error:
+        sys.exit(f"{error}")
