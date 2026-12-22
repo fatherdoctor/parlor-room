@@ -11,9 +11,10 @@ from parlor_room.codex_adapter import CodexAdapter
 from parlor_room.transcript import Receipt, TranscriptAdapter, display, display_gemini
 
 
-def codex_text(body):
+def codex_text(body, person=False):
+    row = {"type": "userMessage", "content": [{"type": "text", "text": body}]} if person else {"type": "agentMessage", "text": body}
     events = {}
-    CodexAdapter("/no/socket", "thread")._remember({"id": "a", "type": "agentMessage", "text": body}, events)
+    CodexAdapter("/no/socket", "thread")._remember({"id": "a", **row}, events)
     return events["a"]["text"]
 
 
@@ -78,6 +79,8 @@ class TranscriptDisplayTests(unittest.TestCase):
                 with self.subTest(show=show.__name__, length=length):
                     self.assertEqual([(row.role, row.text) for row in show("x" * length)],
                                      [("user", "x" * min(length, 6000) + end)])
+        for length, end in ((16383, ""), (16384, ""), (16385, "\n\n[shortened]")):
+            self.assertEqual(codex_text("x" * length, person=True), "x" * min(length, 16384) + end)
 
     def test_claude_history_keeps_received_peers_and_native_durations(self):
         def message(role, content, **more):
