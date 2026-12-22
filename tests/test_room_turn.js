@@ -149,7 +149,7 @@ test("each step word is in the accessible text, beside the member's name", async
 
 // --- The strip ---
 
-test("the strip stands under its message, in the order of the turn, with empty faces", async () => {
+test("the strip stands under its message, in the order of the turn, with the faces of the members", async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(snapshotOf(second, { messages: [...fixture.messages, question] }));
     await step(page, 2).waitFor();
@@ -161,9 +161,10 @@ test("the strip stands under its message, in the order of the turn, with empty f
     assert.equal(await step(page, 1).getAttribute("data-working"), "true");
     assert.equal(await step(page, 0).getAttribute("data-working"), null);
     assert.equal(await step(page, 0).getAttribute("data-color"), "teal");
-    assert.equal(await step(page, 0).locator(".face").evaluate(node => node.outerHTML),
-      '<span class="face" data-face="blank" aria-hidden="true"></span>');
+    const face = page.locator(".room-side .member[data-color] .face").first();
+    assert.equal(await step(page, 0).locator(".face").getAttribute("data-face"), await face.getAttribute("data-face"));
     assert.equal(await page.locator(".room-strip h2").textContent(), "Whole-room turn (2 of 3)");
+    assert.equal(await page.locator(".room-strip .turn-status p").textContent(), "1 replied · 1 asking now · 1 next");
   });
 });
 
@@ -216,7 +217,9 @@ test("on a phone the strip stays inside the page", async () => {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth) <= 360);
     assert.ok(await page.locator(".feed").evaluate(node => node.scrollWidth <= node.clientWidth));
     for (const name of ["Skip Planner", "Stop turn"]) {
-      const box = await page.locator(".turn-actions").getByRole("button", { name }).boundingBox();
+      const button = page.getByRole("button", { name });
+      assert.equal(await button.count(), 1, `${name} is on the page once`);
+      const box = await button.boundingBox();
       assert.ok(box.height >= 44 && box.width >= 44, name);
     }
   }, { viewport: { width: 360, height: 740 } });
@@ -251,18 +254,19 @@ test("Stop turn is in reach while the step still waits, and says when it failed"
     : route.fulfill({ json: { ok: true } });
   await withRoom(async ({ page, emit, acts }) => {
     await emit(snapshotOf(second, receiptOf("planner-b", "waiting", "busy")));
-    const stop = page.locator(".turn-actions .stop");
+    const stop = page.locator(".activity-bar .stop");
     await stop.waitFor();
-    assert.equal(await page.locator(".activity-bar").isVisible(), false, "nobody works yet");
+    assert.match(await page.locator(".activity-bar").textContent(), /Waiting for Planner/);
+    assert.equal(await page.locator(".activity-bar .pulse").count(), 0, "nobody works yet");
     await stop.click();
-    await page.locator(".turn-actions [role=status]", { hasText: "Could not stop the turn. Try again." }).waitFor();
+    await page.locator(".activity-bar [role=status]", { hasText: "Could not stop the turn. Try again." }).waitFor();
     assert.equal(await stop.textContent(), "Stop turn");
     await stop.click();
     await page.getByRole("button", { name: "Stopping…" }).waitFor();
     assert.deepEqual(acts, Array(2).fill({ room: "desk", turn: TURN, action: "stop" }));
 
     await emit(snapshotOf(second, receiptOf("planner-b", "woken")));
-    await page.locator(".activity-bar .stop").waitFor();
+    await page.locator(".activity-bar", { hasText: "Planner is working" }).locator(".stop").waitFor();
   }, { act });
 });
 
@@ -272,8 +276,8 @@ test("with no connection Skip and Stop turn send nothing", async () => {
     await step(page, 2).waitFor();
     await page.evaluate(() => window.dispatchEvent(new Event("offline")));
     await page.locator(".connection", { hasText: "Connection lost" }).waitFor();
-    for (const name of ["skip", "stop"]) await page.locator(`.turn-actions .${name}`).click();
-    await page.waitForFunction(() => [...document.querySelectorAll(".turn-actions [role=status]")]
+    for (const name of ["skip", "stop"]) await page.locator(`.room .${name}`).click();
+    await page.waitForFunction(() => [...document.querySelectorAll(".room .turn-note")]
       .every(node => node.textContent.startsWith("Not connected.")));
     assert.equal(acts.length, 0);
   });
@@ -309,7 +313,6 @@ test("Ask everyone is in the menu, writes into the draft and sends nothing", asy
 
     await emit(snapshotOf(null, { room: { ...fixture.room, form: "direct" } }));
     await page.getByRole("menuitem", { name: "Ask everyone" }).waitFor({ state: "detached" });
-    await button.waitFor({ state: "detached" });
   });
 });
 

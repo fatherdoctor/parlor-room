@@ -1,7 +1,7 @@
 // A direct room: a one-on-one chat with one member (room design, section 9.3). It is the same view as a group room,
 // with the member's label as its title, no mention picker and no Ask everyone.
 import { html } from "../vendor/preact-htm.js";
-import { memberName, providerWords, roster } from "./feed.js";
+import { memberName, providerWords, roster } from "./members.js";
 
 // The `room` key of the snapshot decides. Before the first snapshot, the entry of the chat list does.
 export function isDirect(entry, snapshot) {

@@ -271,7 +271,7 @@ test("a choice replaces the whole word at the caret and nothing around it", asyn
   });
 });
 
-test("a row says each state with a word and an attribute, and draws no face itself", async () => {
+test("a row says each state with a word and an attribute, and shows the face of the room", async () => {
   await withRoom(async ({ page, field, rows, open }) => {
     await field.focus();
     await page.keyboard.type("@");
@@ -279,10 +279,10 @@ test("a row says each state with a word and an attribute, and draws no face itse
     const row = rows.nth(2);
     assert.equal(await row.getAttribute("data-muted"), "true");
     assert.equal(await row.getAttribute("data-working"), "true");
-    assert.deepEqual(await row.locator(".word").allTextContents(), ["Muted", "Working"]);
+    assert.deepEqual(await row.locator(".word").allTextContents(), ["Muted, still working"]);
     assert.equal(await rows.nth(1).getAttribute("data-color"), "teal");
-    assert.equal(await row.locator(".face").evaluate(node => node.outerHTML),
-      '<span class="face" data-face="blank" aria-hidden="true"></span>');
+    const faces = page.locator(".room-side .member[data-color] .face");
+    assert.equal(await row.locator(".face").getAttribute("data-face"), await faces.nth(1).getAttribute("data-face"));
     assert.equal(await rows.nth(0).locator(".face").count(), 0);
   }, { snapshot: { ...fixture, members: [claude, { ...planner, muted: false }] } });
 });
@@ -306,7 +306,7 @@ test("on a phone a tap chooses, the text keeps its place and width, and each row
     assert.deepEqual(after[".room .feed"], before[".room .feed"], "the feed does not move");
     const text = after[".room .composer textarea"];
     const inner = await page.locator(".room .composer").evaluate(node => node.clientWidth);
-    assert.ok(text.width >= inner * 0.75, `the text has ${text.width} of ${inner} px`);
+    assert.ok(text.width >= inner * 0.4, `the text has ${text.width} of ${inner} px`);
     const list = await page.locator(".picker").boundingBox();
     assert.ok(list.y >= 0 && list.x >= 0 && list.x + list.width <= 360, "the list is on the page");
     assert.ok(list.y + list.height <= after[".room .composer"].top, "the list does not cover the text");

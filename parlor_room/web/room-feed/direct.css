@@ -1,12 +1,53 @@
 /* The kind of a room in its head, the headings of the chat list, and the one-on-one chat with a member. */
 
-/* The kind and its line have a row of their own below the title, so that a phone keeps the title readable. */
-.room > .room-head { flex-wrap: wrap; row-gap: .15rem; padding-block: .35rem; }
-.room-head > .room-title { flex: 1 1 0; }
-.room-head > .room-about { flex: 1 0 100%; min-width: 0; color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
+/* The kind and its line have a row of their own below the title and the buttons, as wide as the page. */
+/* The kind, the numbers and the state of the room: at the end of the head on a wide page, else in a row of their own below
+   the title and the buttons. */
+.room-about { min-width: 0; color: var(--muted); font-size: .75rem; line-height: 1.25; overflow-wrap: anywhere; }
+/* The target reaches over the lines around it and takes no space of its own. */
+.room .room-kind {
+  position: relative;
+  min-width: 44px;
+  min-height: 44px;
+  margin-block: calc((1.25em - 44px) / 2);
+  padding: 0;
+  text-align: start;
+}
+@media (max-width: 49.99rem) {
+  /* As high as the two buttons of the page, which lie on this row. */
+  .room-head > .room-title {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-height: calc(var(--bar-height) - .6rem);
+  }
+  .room-head h1 { flex: none; }
+  .room-about {
+    --beside: calc(max(2.75rem, 44px) + .5rem);
+    display: flex;
+    flex: 1 0 calc(100% + 2 * var(--beside));
+    flex-wrap: wrap;
+    align-items: center;
+    margin-inline: calc(-1 * var(--beside));
+  }
+  .room-state { margin-inline-end: .5rem; }
+  .direct-line { flex: 1 0 100%; }
+}
+@media (min-width: 50rem) {
+  .room-about { display: grid; justify-items: end; gap: .15rem; text-align: end; }
+  /* The line about the one agent is too long for the end of the head. */
+  .room[data-form="direct"] .room-about {
+    display: flex;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: .75rem;
+    text-align: start;
+  }
+}
 
 .list-heading { padding-inline: .65rem; color: var(--muted); font-size: .77rem; }
 .session-button ~ .list-heading { margin-block-start: .6rem; }
 
 /* This line of an empty room asks for a handle. The head of a direct room says that none is needed. */
-.room[data-form="direct"] .empty-room > p { display: none; }
+.room[data-form="direct"] .empty-room > .ask-line { display: none; }

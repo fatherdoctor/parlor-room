@@ -7,11 +7,11 @@
 import { writeDraft } from "../composer/box.js";
 import { useStore } from "../core/store.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { cleanText } from "./clean-text.js";
 import {
-  Face, StateWords, memberName, memberStates, providerWords, roomUi, roster, useMembers, workingMembers,
-} from "./feed.js";
-// index.js imports this file too. That is safe: the function is called only after both are loaded.
-import { cleanText } from "./index.js";
+  Face, StateWords, memberName, memberStates, providerWords, roster, useMembers, workingMembers,
+} from "./members.js";
+import { roomUi } from "./ui-state.js";
 
 // --- Whom a text asks: the rules of room/mentions.py ---
 
@@ -198,9 +198,10 @@ function Choice({ row, selected, snapshot, working, onChoose }) {
       onMouseDown=${event => event.preventDefault()} onClick=${() => onChoose(row)}>
       ${member && html`<${Face} member=${member} />`}
       <span class="name">${member ? memberName(member) : "Everyone"}</span>
-      ${" "}<span class="handle">@${handle}</span>
-      ${" "}<span class="provider">${member ? providerWords(member) : "asks each member in order"}</span>
-      ${" "}${member && html`<span class="states"><${StateWords} states=${memberStates({ ...member, muted }, works)} /></span>`}
+      <small>
+        <span class="handle">@${handle}</span> · <span class="provider">${member ? providerWords(member) : "asks each member in order"}</span>
+        ${" "}${member && html`<span class="states"><${StateWords} states=${memberStates({ ...member, muted }, works)} /></span>`}
+      </small>
     </li>
   `;
 }

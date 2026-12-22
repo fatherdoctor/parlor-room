@@ -4,13 +4,16 @@ import { request } from "../core/api.js";
 import { getState, useStore } from "../core/store.js";
 import { html, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 import { isDirect, roomLabel } from "./direct.js";
-import { markSeen, newestSeq, roomUi, roster, seenSeq, setRoomUi } from "./feed.js";
+import { markSeen, newestSeq, seenSeq } from "./feed.js";
+import { peopleWords, roster } from "./members.js";
+import { roomUi, setRoomUi } from "./ui-state.js";
 
 // --- The kind of a room ---
 
 const KINDS = {
-  local: { word: "Local", title: "Local room", line: "Your messages here count as typed in each agent's terminal" },
-  shared: { word: "Shared", title: "Shared room", line: "Your messages here are requests, not approvals" },
+  local: { word: "Local", title: "Local room", line: "Your messages here count as typed in each agent's terminal." },
+  shared: { word: "Shared", title: "Shared room", short: "Requests, not approvals",
+    line: "Your messages here are requests, not approvals." },
 };
 
 // The words of a kind, or null: the page says nothing about a kind that it does not know.
@@ -108,7 +111,7 @@ function Row({ entry, current }) {
   const seen = seenSeq(entry.id, fromFeed ? feed.generation : summary?.room_generation);
   const unread = seen === null ? 0 : Math.max(0, newest - seen);
   const known = roomKind(room?.room?.kind ?? entry.room_kind);
-  const members = Number.isSafeInteger(count) ? `${count} ${count === 1 ? "member" : "members"}` : null;
+  const members = Number.isSafeInteger(count) ? peopleWords(count) : null;
 
   const root = useRef(null);
   // After each draw, because the list draws every row again when an entry comes or goes.

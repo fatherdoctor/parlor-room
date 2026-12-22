@@ -4,17 +4,21 @@ import { ComposerBox, writeDraft } from "../composer/box.js";
 import { request } from "../core/api.js";
 import { provide } from "../core/slots.js";
 import { getState, subscribe, useStore } from "../core/store.js";
+import { currentLook } from "../looks.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { cleanText } from "./clean-text.js";
+import { WorkClock } from "./clock.js";
 import { DirectRoom, groupOnly, isDirect, roomLabel } from "./direct.js";
-import {
-  Face, Feed, MemberCard, StateWords, Time, followSnapshots, memberName, memberStates, peopleWords, providerWords, roomUi,
-  setRoomUi, useMembers, workingMembers,
-} from "./feed.js";
+import { Feed, followSnapshots } from "./feed.js";
 import { DraftImage, clearDraftImage, uploadDraftImage } from "./image.js";
+import {
+  Face, MemberCard, StateWords, memberName, memberStates, peopleWords, providerWords, useMembers, workingMembers,
+} from "./members.js";
 import { MentionPicker, SendPreview } from "./mention-picker.js";
 import { EntryMenu } from "./menu.js";
 import { RoomRow, followSummaries, roomKind } from "./row.js";
-import { StopTurn, TurnTitle, entries as turnEntries } from "./turn.js";
+import { StopTurn, TurnTitle, activeStep, entries as turnEntries } from "./turn.js";
+import { roomUi, setRoomUi } from "./ui-state.js";
 
 // --- The operator's own post (room design, section 6.5) ---
 
@@ -23,12 +27,6 @@ const SEND_TIMEOUT_MS = 10000;
 // The waits before the second, third and fourth try of a post that got no answer.
 const REPEAT_WAITS_MS = [1000, 2000, 4000];
 const UNCONFIRMED = "Not confirmed. Your text is kept. Sending it again cannot post it twice.";
-
-// The table of `clean_body` in room/cli.py: a space-like character becomes a space, and the other characters that the
-// room refuses go. People paste both kinds without seeing them.
-export function cleanText(text) {
-  return text.replace(/[\p{Zs}\p{Zl}\p{Zp}]/gu, " ").replace(/[^\P{C}\n\t]/gu, "");
-}
 
 function newMessageId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -49,7 +47,7 @@ function turnProgress(turn) {
 }
 
 const secondsClock = new Intl.DateTimeFormat(undefined, {
-  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  hour: "numeric", minute: "2-digit", second: "2-digit",
 });
 
 // What a failed try means: { state, note, until }. Only `unconfirmed` is tried again by itself.
@@ -148,7 +146,7 @@ function typeMention(field) {
   field.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-function Composer({ roomId, label, snapshot, context }) {
+function Composer({ roomId, snapshot, context }) {
   const { draft } = context;
   const post = useStore(state => roomUi(state).posts[roomId]);
   const [, redraw] = useState(0);
@@ -168,7 +166,8 @@ function Composer({ roomId, label, snapshot, context }) {
   }
   const shown = draft.trim() || post?.state === "sending" ? reason || note : "";
   // The press is stopped so that the field keeps its focus and the phone keyboard stays open.
-  const before = html`
+  // In a direct room every message is for the one member.
+  const before = !context.direct && html`
     <button type="button" class="icon-button at-button" title="Mention a member" aria-label="Mention a member"
       onMouseDown=${event => event.preventDefault()} onClick=${() => typeMention(context.field())}>@</button>
   `;
@@ -177,7 +176,7 @@ function Composer({ roomId, label, snapshot, context }) {
     <p class="send-line" role="status">${shown || html`<${SendPreview} text=${draft} snapshot=${snapshot} />`}</p>
   `;
   return html`<${ComposerBox} viewId=${roomId} kind="room" onSubmit=${submit}
-    controls=${{ reason, before, actions, placeholder: `Message ${label}` }} />`;
+    controls=${{ reason, before, actions, placeholder: "Message" }} />`;
 }
 
 // A direct room has one member and every message is for it, so there is nobody to pick.
@@ -189,14 +188,37 @@ function GroupPicker(props) {
 
 // --- The view ---
 
-// What the operator's words count for in this room. Only the `room` key of the snapshot decides it.
-function RoomKind({ kind }) {
+// What the operator's words count for in this room. Only the `room` key of the snapshot decides it. The word opens the
+// details with the whole sentence; for a shared room the short form of it is always in sight.
+function RoomKind({ kind, onOpen }) {
   const words = roomKind(kind);
-  return words && html`<p class="room-kind"><strong>${words.title}</strong><br />${words.line}</p>`;
+  if (!words) return null;
+  const shown = [words.title, words.short].filter(Boolean).join(" · ");
+  return html`<button type="button" class="room-kind quiet" aria-haspopup="dialog" aria-label=${`${shown}: what this means`}
+    onClick=${onOpen}><strong>${words.title}</strong>${words.short && ` · ${words.short}`}</button>`;
+}
+
+function RoomDetails({ room, members }) {
+  const words = roomKind(room.kind);
+  return html`
+    ${words && html`<p>${words.line}</p>`}
+    <dl class="facts">
+      ${words && html`<dt>Kind</dt><dd>${words.title}</dd>`}
+      <dt>Members</dt><dd>${peopleWords(members.length)}</dd>
+    </dl>
+  `;
 }
 
 function MemberList({ members, working, onMember }) {
-  return html`<div role="list">${members.map(member => {
+  const look = useStore(currentLook);
+  return html`<div role="list">
+    <div class="member" role="listitem" data-role="operator">
+      <${Face} member=${{ face: look?.person }} />
+      <span class="name">You</span>
+      <small><span class="state" data-state="active">
+        <span class="sign" aria-hidden="true">●</span> <span class="word">Here</span></span></small>
+    </div>
+    ${members.map(member => {
     const works = working.has(member.id);
     return html`
       <div class="member" role="listitem" key=${member.id} data-color=${member.color}
@@ -242,23 +264,26 @@ function askedAt(memberId, turn, messages) {
 
 function ActivityBar({ roomId, snapshot, members, working, messages }) {
   const { turn } = snapshot;
+  // A step that still waits is not work, but the turn runs and can be stopped.
+  const asking = activeStep(turn)?.member;
   const memberOf = id => members.find(member => member.id === id) ?? { id };
   const nameOf = id => memberName(memberOf(id));
-  const [first] = working;
+  const first = [...working][0] ?? asking;
   const next = turn?.state === "running" && Array.isArray(turn.steps) ? turn.steps.find(step => step.state === "next") : null;
   const names = [...working].map(nameOf);
   const asked = first === undefined ? null : askedAt(first, turn, messages);
   return html`
-    <section class="activity-bar" aria-label="Activity" hidden=${!names.length}>
-      ${names.length > 0 && html`
+    <section class="activity-bar" aria-label="Activity" hidden=${first === undefined}>
+      ${first !== undefined && html`
         <${Face} member=${memberOf(first)} />
         <p>
-          <span class="pulse" aria-hidden="true"></span>
-          <span class="word">${names.join(", ")} ${names.length === 1 ? "is" : "are"} working</span>
-          ${(asked || next) && html`<small>${asked && html`asked <${Time} stamp=${asked} />`}
+          ${names.length > 0 && html`<span class="pulse" aria-hidden="true"></span>`}
+          <span class="word">${names.length ? `${names.join(", ")} ${names.length === 1 ? "is" : "are"} working`
+            : `Waiting for ${nameOf(first)}`}</span>
+          ${(asked || next) && html`<small>${asked && html`<${WorkClock} since=${asked} />`}
             ${asked && next && " · "}${next && `${nameOf(next.member)} is next`}</small>`}
         </p>
-        <${StopTurn} turn=${turn ?? null} member=${memberOf(first)} roomId=${roomId} />
+        <${StopTurn} turn=${turn} roomId=${roomId} />
       `}
     </section>
   `;
@@ -272,7 +297,7 @@ function MembersButton({ members, onOpen }) {
   const more = members.length - shown.length;
   return html`
     <button type="button" class="open-members" aria-haspopup="dialog" title="Members"
-      aria-label=${`Members: ${peopleWords(members)}`} onClick=${onOpen}>
+      aria-label=${`Members: ${peopleWords(members.length)}`} onClick=${onOpen}>
       ${shown.map(member => html`<${Face} key=${member.id} member=${member} />`)}
       ${more > 0 && html`<span class="more">+${more}</span>`}
       ${!members.length && "Members"}
@@ -325,13 +350,14 @@ function Room({ entry }) {
           ${site?.name && html`<span class="site">${site.name}</span>`}
           <h1 id="room-title">${label}</h1>
         </div>
-        <p class="count">
-          <span class="people">${peopleWords(members)}${(paused || muted) && " · "}</span>
-          ${[paused && "Paused", muted && "Muted"].filter(Boolean).join(" · ")}
-        </p>
         ${!inTurn && membersButton}
         <div class="room-about">
-          <${RoomKind} kind=${room.kind} />
+          <p class="count">
+            <span class="people">${peopleWords(members.length)}${(paused || muted) && " · "}</span>
+            ${(paused || muted) && html`<span class="room-state">${[paused && "Paused", muted && "Muted"].filter(Boolean)
+              .join(" · ")}</span>`}
+          </p>
+          <${RoomKind} kind=${room.kind} onOpen=${() => setDialog({ room: true })} />
           ${direct && html`<${DirectRoom} member=${members[0]} />`}
         </div>
       </header>
@@ -342,19 +368,20 @@ function Room({ entry }) {
         <p class="connection" role="status">${connection}</p>
         ${inTurn && membersButton}
       </section>
-      <${Feed} roomId=${roomId} snapshot=${snapshot} members=${members} onMember=${openMember} onChoose=${member => {
+      <${Feed} roomId=${roomId} snapshot=${snapshot} members=${members} about=${roomKind(room.kind)?.line} onMember=${openMember} onChoose=${member => {
         if (!direct) writeDraft(roomId, text => `@${member.handle} ${text}`);
         focus();
       }} />
       <${ActivityBar} roomId=${roomId} snapshot=${snapshot} members=${members} working=${working}
         messages=${feed?.messages ?? []} />
       <${DraftImage} context=${context} />
-      <${Composer} roomId=${roomId} label=${label} snapshot=${snapshot} context=${context} />
-      ${dialog && html`<${RoomDialog} title=${shown ? memberName(shown) : "Members"} onClose=${() => {
+      <${Composer} roomId=${roomId} snapshot=${snapshot} context=${context} />
+      ${dialog && html`<${RoomDialog} title=${shown ? memberName(shown) : dialog.room ? label : "Members"} onClose=${() => {
         setDialog(null);
         focus();
       }}>
         ${shown ? html`<${MemberCard} member=${shown} working=${working.has(shown.id)} />`
+          : dialog.room ? html`<${RoomDetails} room=${room} members=${members} />`
           : html`<${MemberList} members=${members} working=${working} onMember=${openMember} />`}
       </${RoomDialog}>`}
     </main>

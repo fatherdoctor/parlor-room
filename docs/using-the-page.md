@@ -47,9 +47,13 @@ page then says "Could not load earlier messages. Try again."
 
 ## A room
 
-A room stands in the chat list with its member count, its state as a word, and the number of new messages. The count
+The chat list has two headings: **Chats**, with the sessions and the direct rooms (one agent each), and **Rooms**. A room
+stands there with its kind, its people and agents, its state as a word, and the number of new messages. The count
 belongs to this browser: the page remembers the last message it showed here. A browser that never showed the room
 starts to count from the moment it first sees it.
+
+The head of a room says **Local room** or **Shared room**. Select the word to read what your messages count for there. A
+shared room always shows the short form: "Requests, not approvals".
 
 The feed shows the messages in the order of the room. Above each message are the sender's chat name, handle and
 provider. Select a chat name to see the member's card with the real agent: handle, provider, model and kind. On a wide
@@ -61,11 +65,16 @@ When you have scrolled up, a new message does not move the view. A button with t
 end. **Earlier messages** loads the page before the oldest message shown. After a long disconnect the page may hold
 messages that no longer meet the newest ones. It then shows only the newest, and **Earlier messages** fills the gap.
 
-The **@** button puts an "@" into the text, for the handle of a member. Enter or Send posts the message; Shift+Enter starts a new line. The text stays in the box until the room has it. With
-no answer, the page tries the same message three more times and then says "Not confirmed". When the room refuses it for
-too many messages, the page says when you can send again. In both cases the text stays, and sending the unchanged text
-again cannot post it twice. An edited text is a new message. Unusual spaces become plain spaces, and invisible
-characters are removed before the send.
+The **@** button puts an "@" into the text and opens the list of members. The **+** button adds an image or asks
+everyone. While you write, a line above the text says who will be asked. A direct room has no **@**: every message is
+for its one agent. While an agent works, a bar above the text shows who it is and for how long. During a whole-room turn
+the message that started it lists each member with its state, and the bar has **Stop turn**.
+
+Enter or Send posts the message; Shift+Enter starts a new line. The text stays in the box until the room has it. With no
+answer, the page tries the same message three more times and then says "Not confirmed". When the room refuses it for too
+many messages, the page says when you can send again. In both cases the text stays, and sending the unchanged text again
+cannot post it twice. An edited text is a new message. Unusual spaces become plain spaces, and invisible characters are
+removed before the send.
 
 ## Session details
 

@@ -3,8 +3,8 @@
 import { request } from "../core/api.js";
 import { useStore } from "../core/store.js";
 import { html, useState } from "../vendor/preact-htm.js";
-// feed.js imports this file too. Use its names only inside functions: at load time they may not be there yet.
-import { Face, memberName, roomUi } from "./feed.js";
+import { Face, memberName } from "./members.js";
+import { roomUi } from "./ui-state.js";
 
 // --- Ask everyone ---
 
@@ -56,6 +56,8 @@ export function stepWords(turn, step, receipt) {
 }
 
 const stepsOf = turn => Array.isArray(turn?.steps) ? turn.steps.filter(step => typeof step?.member === "string") : [];
+export const activeStep = turn => stepsOf(turn)[activeIndex(turn)];
+
 const activeIndex = turn => turn?.state === "running" ? stepsOf(turn).findIndex(step => ACTIVE.includes(step.state)) : -1;
 
 // --- Skip and Stop turn ---
@@ -94,8 +96,8 @@ function SkipStep({ turn, step, member, roomId }) {
   return html`<${ActionButton} action=${action} name="secondary skip" label=${`Skip ${memberName(member)}`} busy="Skipping…" />`;
 }
 
-// StopTurn({ turn, roomId }), in `.activity-bar` and in the strip: the button `.stop`. The bar is hidden while nobody
-// works, for example while a step waits for a busy member; the strip's button is there then too.
+// StopTurn({ turn, roomId }), at the end of `.activity-bar`: the button `.stop`. The bar stands there as long as the turn
+// runs, also while a step waits for a busy member. No route stops one agent outside a turn, so there is no button then.
 export function StopTurn({ turn, roomId }) {
   const action = useTurnAction({
     turn, roomId, action: "stop", target: turn?.turn_id, failed: "Could not stop the turn. Try again.",
@@ -106,14 +108,16 @@ export function StopTurn({ turn, roomId }) {
 
 // --- The strip and the title ---
 
+// The delivery records of the message that started the turn.
+const receiptsOf = (feed, turn) => feed?.receipts[feed.messages.find(item => item.seq === turn.seq)?.id];
+
 // TurnStrip({ turn, members, roomId }), under the message that started the turn. It draws `ol.turn` with one
 // `li[data-state]` for each step.
 export function TurnStrip({ turn, members, roomId }) {
   const feed = useStore(state => roomUi(state).feeds[roomId]);
   const steps = stepsOf(turn);
   if (!steps.length) return null;
-  const asked = feed?.messages.find(item => item.seq === turn.seq);
-  const receipts = feed?.receipts[asked?.id];
+  const receipts = receiptsOf(feed, turn);
   const memberOf = id => members.find(member => member.id === id) ?? { id };
   const active = steps[activeIndex(turn)];
   const why = turn.reason === "paused" ? "room paused" : reasonWords(turn.reason);
@@ -127,8 +131,8 @@ export function TurnStrip({ turn, members, roomId }) {
           data-working=${turn.state === "running" && ["asking", "working"].includes(state) ? "true" : undefined}
           aria-current=${step === active ? "step" : undefined}>
           <${Face} member=${member} />
-          <span class="name">${memberName(member)}</span>
-          ${" "}${member.handle && html`<span class="handle">@${member.handle}</span>`}
+          <span class="who"><span class="name">${memberName(member)}</span>
+            ${" "}${member.handle && html`<span class="handle">@${member.handle}</span>`}</span>
           ${" "}<span class="sign" aria-hidden="true">${sign}</span>
           ${" "}<span class="word">${word}</span>
         </li>
@@ -136,16 +140,27 @@ export function TurnStrip({ turn, members, roomId }) {
     })}</ol>
     ${turn.state === "stopped" && html`<p class="turn-end"><span class="sign" aria-hidden="true">■</span>${" "}
       <span class="word">${why ? `Turn stopped: ${why}` : "Turn stopped"}</span></p>`}
-    ${turn.state === "running" && html`<div class="actions turn-actions">
-      ${active && html`<${SkipStep} turn=${turn} step=${active} member=${memberOf(active.member)} roomId=${roomId} />`}
-      <${StopTurn} turn=${turn} roomId=${roomId} />
+    ${active && html`<div class="actions turn-actions">
+      <${SkipStep} turn=${turn} step=${active} member=${memberOf(active.member)} roomId=${roomId} />
     </div>`}
   `;
 }
 
-// TurnTitle({ turn, members, roomId }), in `.room-strip`: the title of a running turn.
-export function TurnTitle({ turn }) {
+// "2 replied · 1 working · 1 next": how many steps have each word, in the order of the turn.
+function countWords(turn, receipts) {
+  const counts = new Map();
+  for (const step of stepsOf(turn)) {
+    const word = stepWords(turn, step, receipts?.[step.member]).word.split(":")[0].toLowerCase();
+    counts.set(word, (counts.get(word) ?? 0) + 1);
+  }
+  return Array.from(counts, ([word, count]) => `${count} ${word}`).join(" · ");
+}
+
+// TurnTitle({ turn, members, roomId }), in `.room-strip`: the title of a running turn and the state of its steps.
+export function TurnTitle({ turn, roomId }) {
+  const feed = useStore(state => roomUi(state).feeds[roomId]);
   if (turn?.state !== "running") return null;
   const at = activeIndex(turn);
-  return html`<h2 class="turn-title">Whole-room turn${at < 0 ? "" : ` (${at + 1} of ${stepsOf(turn).length})`}</h2>`;
+  return html`<h2 class="turn-title">Whole-room turn${at < 0 ? "" : ` (${at + 1} of ${stepsOf(turn).length})`}</h2>
+    <p>${countWords(turn, receiptsOf(feed, turn))}</p>`;
 }

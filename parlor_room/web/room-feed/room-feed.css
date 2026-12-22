@@ -74,9 +74,12 @@
 .room-strip .turn-status:empty { display: none; }
 .room-strip .connection { color: var(--muted); }
 
-.open-members { display: flex; align-items: center; gap: .2rem; min-width: 44px; min-height: 44px; padding-inline: .5rem; }
+.open-members { display: flex; flex: none; align-items: center; gap: .2rem; min-width: 44px; min-height: 44px; padding-inline: .5rem; }
 /* The head has less room than the strip. */
 .room-head .open-members .face + .face { margin-inline-start: -.6rem; }
+@media (max-width: 24rem) {
+  .room-strip .open-members .face + .face { margin-inline-start: -.6rem; }
+}
 .room-head .open-members { margin-inline-start: auto; }
 /* The name of the button says the numbers there. */
 @media (max-width: 49.99rem) {
@@ -125,7 +128,8 @@
 .room .message[data-role="operator"] .copy { padding: .625rem .75rem; border: 1px solid var(--line); background: var(--bubble); }
 .room .message[data-folded] .copy { max-height: 12lh; overflow: hidden; }
 .room .copy > p { white-space: pre-line; }
-.room .by { display: flex; flex-wrap: wrap; align-items: center; column-gap: .5rem; min-width: 0; overflow-wrap: anywhere; }
+.room time { white-space: nowrap; }
+.room .by { display: flex; flex-wrap: wrap; align-items: center; column-gap: .35rem; min-width: 0; overflow-wrap: anywhere; }
 .room .message[data-kind="message"] .by time { margin-inline-start: auto; }
 /* In a cell, a word that breaks anywhere would make the column one letter wide. The table scrolls instead. */
 .room .table-scroll :is(th, td) { overflow-wrap: normal; }
@@ -142,6 +146,7 @@
 }
 
 .empty-room { text-align: center; }
+.empty-room > p + p { margin-block-start: .5rem; }
 .empty-room :is(.faces, .choices) { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem; margin-block: .75rem; }
 
 /* The bar is as wide as the messages. Its button stands at the end and wraps only when the words need the row. */
@@ -159,13 +164,13 @@
 .activity-bar .stop { flex: none; min-height: 44px; }
 
 /* One row: the @ button, the text, the menu button when it has an entry, and Send. The panel has the width of the feed.
-   The line about the send stands below, and has no height while it is empty. */
+   The line about the send stands above, and has no height while it is empty. */
 .room > .composer {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
   gap: .3rem .5rem;
-  padding: .5rem var(--room-edge) calc(.2rem + env(safe-area-inset-bottom, 0px));
+  padding: .2rem var(--room-edge) calc(.5rem + env(safe-area-inset-bottom, 0px));
   border-width: 1px 0 0;
 }
 .room > .composer > .composer-extra { flex: 1 0 100%; }
@@ -180,18 +185,19 @@
 .room > .composer > .composer-actions { display: contents; }
 .room > .composer .send-button { inline-size: auto; margin-inline-start: auto; min-inline-size: 44px; padding-inline: .9rem; }
 .room .composer textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.room .send-line { order: 1; flex: 1 0 100%; min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
+.room .send-line { order: -1; flex: 1 0 100%; min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
 .entry-anchor { position: relative; flex: none; }
 .entry-menu {
   position: absolute;
   z-index: 2;
   inset-block-end: calc(100% + .35rem);
-  inset-inline-start: 0;
+  inset-inline-end: 0;
   display: grid;
   min-inline-size: 13rem;
   border: 1px solid var(--line);
   background: var(--panel);
 }
+.entry-menu > button { text-align: start; }
 
 .member { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: .5rem; padding-block: .5rem; overflow-wrap: anywhere; }
 .member > .face { grid-row: 1 / span 2; }

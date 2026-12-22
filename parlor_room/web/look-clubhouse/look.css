@@ -269,6 +269,7 @@
   color: var(--who, var(--text));
   font-weight: 700;
 }
+[data-look="clubhouse"] .room .image-open { border: 0; border-radius: 8px; background: none; }
 [data-look="clubhouse"] .message .image img { border-radius: 8px; }
 
 /* States: the page writes the sign and the word. */
@@ -301,6 +302,8 @@
 [data-look="clubhouse"] .turn { border-block-start: 1px solid var(--line); font-size: .875rem; }
 [data-look="clubhouse"] .turn li + li { border-block-start: 1px solid var(--line); }
 [data-look="clubhouse"] .turn .face { --face: 24px; }
+[data-look="clubhouse"] .room .turn-actions button { font-size: .875rem; }
+[data-look="clubhouse"] .message[data-kind] .turn .name { color: var(--text); font-size: inherit; font-weight: inherit; }
 [data-look="clubhouse"] .turn :is([data-state="asking"], [data-state="working"]) { font-weight: 700; }
 [data-look="clubhouse"] :is(.member, .message, .member-card):is([data-paused], [data-muted]) .face {
   filter: grayscale(1);
@@ -345,7 +348,7 @@
   font-size: .875rem;
   font-weight: 800;
 }
-[data-look="clubhouse"] .room .at-button { font-size: 1.25rem; font-weight: 700; }
+[data-look="clubhouse"] .room .composer .icon-button:not(.send-button) { font-size: 1.25rem; font-weight: 700; }
 [data-look="clubhouse"] .send-line { color: var(--muted); font-size: .8125rem; }
 [data-look="clubhouse"] .picker {
   border: 1px solid var(--edge);
@@ -353,7 +356,22 @@
   background: var(--panel);
   box-shadow: 0 8px 24px var(--shadow);
 }
-[data-look="clubhouse"] .picker .member { border-radius: 8px; }
+[data-look="clubhouse"] .picker .member { border-inline-start-color: transparent; border-radius: 8px; }
+[data-look="clubhouse"] .entry-menu {
+  padding: 6px;
+  border-color: var(--edge);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px var(--shadow);
+}
+[data-look="clubhouse"] .room .entry-menu button { color: var(--text); }
+[data-look="clubhouse"] .draft-image {
+  border-block-start: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: .8125rem;
+}
+[data-look="clubhouse"] .room .draft-image + .composer { border-block-start-color: transparent; }
+[data-look="clubhouse"] .draft-image canvas { border-radius: 8px; }
 [data-look="clubhouse"] .picker [aria-selected="true"] {
   background: var(--current);
   box-shadow: inset 4px 0 var(--signal);
@@ -361,6 +379,7 @@
 
 /* Members, sheets, lists */
 [data-look="clubhouse"] .member .face { --face: 36px; }
+[data-look="clubhouse"] .member .name { font-weight: 700; }
 [data-look="clubhouse"] .member small { color: var(--muted); font-size: .8125rem; }
 [data-look="clubhouse"] .unread {
   border-radius: 6px;

@@ -14,7 +14,14 @@
   padding: 0;
   background: none;
 }
-.image-open img { display: block; max-width: var(--image-limit); height: auto; }
+/* The stored ratio also holds after the load: a file with another one must not move the feed. */
+.image-open img {
+  display: block;
+  max-width: var(--image-limit);
+  height: auto;
+  aspect-ratio: var(--image-ratio, auto);
+  object-fit: contain;
+}
 
 .room-dialog.image-view { width: fit-content; max-width: calc(100% - 2rem); }
 .room-dialog.image-view[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; }

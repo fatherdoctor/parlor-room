@@ -150,7 +150,7 @@ test("a message shows its named members, or a short summary when it names nobody
 
 test("the chip names a member as the feed does, without importing the feed", async () => {
   const { receiptName } = await load();
-  const { memberName } = await import(pathToFileURL(path.join(web, "room-feed/feed.js")).href);
+  const { memberName } = await import(pathToFileURL(path.join(web, "room-feed/members.js")).href);
   const full = { id: "left-d", handle: "left", label: "Fourth", profile: { name: "Dora" } };
   for (const [member, name] of [
     [full, "Dora"], [{ ...full, profile: { name: " " } }, "Fourth"], [{ ...full, profile: null, label: 7 }, "left"],

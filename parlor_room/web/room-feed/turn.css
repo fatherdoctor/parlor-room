@@ -1,16 +1,20 @@
 /* The strip of a whole-room turn: the layout that every look needs. */
 .room .turn { margin: .5rem 0 0; padding: 0; list-style: none; }
 .room .turn > li {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto fit-content(45%);
   align-items: center;
   gap: .15rem .5rem;
   min-width: 0;
-  padding-block: .35rem;
+  min-height: 2.75rem;
+  padding-block: .25rem;
   overflow-wrap: anywhere;
 }
-.room .turn .handle { color: var(--muted); }
+.room .turn .handle { color: var(--muted); font-size: .75rem; }
+.room .turn .who { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .5rem; min-width: 0; }
 .room .turn-end { margin-block-start: .35rem; }
 .room .turn-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-block-start: .35rem; }
 .room .turn-note { min-width: 0; overflow-wrap: anywhere; }
+/* An empty note keeps its place in the page for a screen reader, and takes none beside the button. */
+.room .turn-note:empty { position: absolute; }
 .room .turn-title { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }

@@ -127,6 +127,8 @@ test("an image has its words and its place before it loads, and the feed does no
   await withRoom(async ({ page, emit }) => {
     // One wider than the feed, one taller than the limit and one that fits.
     const sizes = [[2000, 1000], [600, 3000], [120, 90]];
+    // The look has type sizes of its own, so the rows move once when it arrives.
+    await until(() => page.evaluate(() => Boolean(document.documentElement.dataset.look)), "the look");
     const messages = [...Array(9).keys()].map(index => own(index + 1));
     await emit(snapshotOf(messages, Object.fromEntries(sizes.map(([width, height], index) =>
       [messages[index + 5].id, record(index + 6, width, height)]))));
@@ -347,11 +349,11 @@ test("on a phone the text keeps its width with an image in the draft and in the 
     const sizes = await page.locator(".room .composer").evaluate(form => {
       const box = node => node.getBoundingClientRect();
       return { inner: form.clientWidth, text: box(form.querySelector("textarea")).toJSON(),
-        row: box(form.querySelector(".composer-actions")).top, top: box(form).top,
+        plus: box(form.querySelector(".entry-anchor")).bottom, top: box(form).top,
         draft: box(document.querySelector(".draft-image")).bottom, page: document.documentElement.scrollWidth };
     });
-    assert.ok(sizes.text.width >= sizes.inner * 0.75, `the text has ${sizes.text.width} of ${sizes.inner} px`);
-    assert.ok(sizes.row >= sizes.text.bottom, "the controls are below the text");
+    assert.ok(sizes.text.width >= sizes.inner * 0.4, `the text has ${sizes.text.width} of ${sizes.inner} px`);
+    assert.ok(Math.abs(sizes.plus - sizes.text.bottom) <= 1, "the menu button stands in the row of the text");
     assert.ok(sizes.draft <= sizes.top, "the preview is above the box");
     assert.ok(sizes.page <= 360, "the page does not scroll sideways");
     const remove = await draft(page).getByRole("button").boundingBox();

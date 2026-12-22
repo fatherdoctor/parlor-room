@@ -4,33 +4,16 @@
 // (`.face`, `.body`, `.by`) in fixed places, and the props of MessageRow have no place for them. Both use
 // lib/markdown.js for the text, so model HTML stays plain text here too.
 import { request } from "../core/api.js";
-import { createSlice, getState, useStore } from "../core/store.js";
+import { useStore } from "../core/store.js";
 import { renderMarkdown } from "../lib/markdown.js";
-import { colorWords, currentLook, faceWords } from "../looks.js";
+import { currentLook } from "../looks.js";
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
 import { DeliveryChip } from "./chip.js";
+import { learnClock } from "./clock.js";
 import { MessageImage } from "./image.js";
+import { Face, memberName, providerWords, text } from "./members.js";
 import { TurnStrip } from "./turn.js";
-
-// This module's own slice. Each part has one value for each room ID.
-//   feeds      the messages the page holds (joinSnapshot)
-//   seen       { generation, seq }: the newest message this device showed; also in local storage
-//   summaries  the last answer of /api/room/summary (row.js)
-//   posts      the message on its way to the room (index.js)
-const slice = createSlice("ui.room-feed", { feeds: {}, seen: {}, summaries: {}, posts: {} });
-
-export function roomUi(state = getState()) {
-  return state["ui.room-feed"];
-}
-
-// `undefined` takes the value out.
-export function setRoomUi(part, roomId, value) {
-  slice.update(ui => {
-    if (ui[part][roomId] === value) return ui;
-    const { [roomId]: _, ...rest } = ui[part];
-    return { ...ui, [part]: value === undefined ? rest : { ...rest, [roomId]: value } };
-  });
-}
+import { roomUi, setRoomUi } from "./ui-state.js";
 
 // --- The messages the page holds ---
 
@@ -94,14 +77,22 @@ export async function loadEarlier(roomId) {
   setRoomUi("feeds", roomId, page ? joinPage(current, page) : { ...current, loading: null, failed: true });
 }
 
+// The rooms whose stream was connected at the last write: a message that is new on it arrived just now.
+const connected = new Set();
+
 // Runs after every write of the store. Joining here and not in the view keeps the list when the view is closed.
 export function followSnapshots(state) {
   const rooms = state.rooms ?? {};
   for (const [id, room] of Object.entries(rooms)) {
     const held = roomUi().feeds[id];
     if (Array.isArray(room?.messages) && held?.source !== room.messages) {
-      setRoomUi("feeds", id, joinSnapshot(held, room));
+      const next = joinSnapshot(held, room);
+      const live = connected.has(id) && held?.generation === next.generation && newestSeq(next) > newestSeq(held);
+      learnClock(next.messages.at(-1)?.timestamp, live);
+      setRoomUi("feeds", id, next);
     }
+    if (room?.connection === "connected") connected.add(id);
+    else connected.delete(id);
   }
   // A room that left the list, or a refused cookie, takes its messages out of the page's memory.
   for (const id of Object.keys(roomUi().feeds)) if (!Object.hasOwn(rooms, id)) setRoomUi("feeds", id, undefined);
@@ -140,107 +131,9 @@ export function markSeen(roomId, generation, seq) {
 
 export const newestSeq = feed => feed?.messages.at(-1)?.seq ?? 0;
 
-// --- Members ---
-
-const text = value => typeof value === "string" && value.trim() ? value : null;
-// A color or a face is a word for the look. Anything else never reaches the markup.
-const word = value => typeof value === "string" && /^[a-z]{2,16}$/.test(value) ? value : undefined;
-
-export function roster(snapshot) {
-  return Array.isArray(snapshot?.members) ? snapshot.members.filter(member => typeof member?.id === "string") : [];
-}
-
-export function memberName(member) {
-  return text(member.profile?.name) ?? text(member.label) ?? text(member.handle) ?? member.id;
-}
-
-// The roster with the `face` and the `color` of each member as words for the look. Every place that shows a member takes
-// both from here, so that they agree.
-export function useMembers(snapshot) {
-  const look = useStore(currentLook);
-  const members = roster(snapshot);
-  const faces = faceWords(members.map(({ id, role, profile }) => ({ id, role, face: word(profile?.face) })), look);
-  const colors = colorWords(members.map(({ id, role, profile }) => ({ id, role, color: word(profile?.look) })));
-  return members.map(member => ({ ...member, face: faces.get(member.id), color: colors.get(member.id) }));
-}
-
-export function providerName(member) {
-  const name = text(member.provider);
-  return name && name[0].toUpperCase() + name.slice(1);
-}
-
-export function providerWords(member) {
-  const name = providerName(member);
-  return name ? `${name} agent` : "Agent";
-}
-
-// The person who runs the room is not in the roster.
-export function peopleWords(members) {
-  return `1 person · ${members.length} ${members.length === 1 ? "agent" : "agents"}`;
-}
-
-export function Face({ member }) {
-  return html`<span class="face" data-face=${member?.face ?? "blank"} data-color=${member?.color} aria-hidden="true"></span>`;
-}
-
-// The members that work now: a runner whose call runs, and the member whose step of a whole-room turn is asking. A step
-// that still waits for its wake is not work.
-export function workingMembers(snapshot, feed) {
-  const working = new Set(roster(snapshot).filter(member => member.running === true).map(member => member.id));
-  const { turn } = snapshot;
-  if (turn?.state === "running" && Array.isArray(turn.steps)) {
-    const asked = feed?.messages.find(item => item.seq === turn.seq);
-    for (const step of turn.steps) {
-      const waits = feed?.receipts[asked?.id]?.[step.member]?.word === "waiting";
-      if (step.state === "working" || (step.state === "asking" && !waits)) working.add(step.member);
-    }
-  }
-  return working;
-}
-
-const STATES = {
-  offline: ["○", "Offline"], paused: ["‖", "Paused"], muted: ["⊘", "Muted"], working: ["…", "Working"],
-  active: ["●", "Active"], still_working: ["⊘", "Muted, still working"],
-};
-
-// Each state is an attribute for the look and, always, a sign and a word in the text.
-export function memberStates(member, working) {
-  const states = ["offline", "paused", "muted", "working"].filter(state => ({
-    offline: member.state === "offline", paused: member.paused === true, muted: member.muted === true, working,
-  })[state]);
-  // A mute stops the next wake and not the work that runs, so the two are one state in words.
-  if (working && member.muted === true) states.splice(-2, 2, "still_working");
-  return states.length ? states : ["active"];
-}
-
-export function StateWords({ states }) {
-  return states.map(state => html`<span class="state" data-state=${state} key=${state}>
-    <span class="sign" aria-hidden="true">${STATES[state][0]}</span> <span class="word">${STATES[state][1]}</span>
-  </span>`);
-}
-
-export function MemberCard({ member, working }) {
-  const facts = [
-    ["Handle", text(member.handle) ? `@${member.handle}` : "None"],
-    ["Provider", providerName(member) ?? "Not reported"],
-    ["Model", text(member.model) ?? "Not reported"],
-    ["Kind", member.kind === "runner" ? "Per-turn runner" : "Live session"],
-    ["Label", text(member.label) ?? "None"],
-  ];
-  return html`
-    <div class="member-card" data-color=${member.color}>
-      <${Face} member=${member} />
-      <dl class="facts">
-        ${facts.map(([name, value]) => html`<dt>${name}</dt><dd>${value}</dd>`)}
-        <dt>State</dt><dd><${StateWords} states=${memberStates(member, working)} /></dd>
-      </dl>
-    </div>
-  `;
-}
-
 // --- One message ---
 
-const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 export function Time({ stamp }) {
@@ -310,7 +203,7 @@ function Reference({ item, links }) {
 
 function senderOf(item, members, look) {
   if (item.role === "user") {
-    return { role: "operator", name: "You", provider: "Operator", member: null, face: { face: look?.person } };
+    return { role: "operator", name: "You", member: null, face: { face: look?.person } };
   }
   if (item.role !== "assistant") return { name: "Room" };
   const member = members.find(({ id }) => id === item.sender_id);
@@ -403,11 +296,12 @@ function returnTo(node, place) {
   }
 }
 
-function EmptyRoom({ members, onChoose }) {
+function EmptyRoom({ members, about, onChoose }) {
   return html`
     <div class="empty-room">
       <div class="faces" aria-hidden="true">${members.map(member => html`<${Face} key=${member.id} member=${member} />`)}</div>
-      <p>No messages yet. Name a member with @ to ask it for a reply.</p>
+      ${about && html`<p class="room-line">${about}</p>`}
+      <p class="ask-line">No messages yet. Name a member with @ to ask it for a reply.</p>
       <div class="choices">
         ${members.filter(member => text(member.handle)).map(member => html`<button type="button" class="secondary"
           key=${member.id} onClick=${() => onChoose(member)}>Write to ${memberName(member)}</button>`)}
@@ -416,7 +310,7 @@ function EmptyRoom({ members, onChoose }) {
   `;
 }
 
-export function Feed({ roomId, snapshot, members, onMember, onChoose }) {
+export function Feed({ roomId, snapshot, members, about, onMember, onChoose }) {
   const feed = useStore(state => roomUi(state).feeds[roomId]);
   // Read below through seenSeq; this line draws again when it moves.
   useStore(state => roomUi(state).seen[roomId]);
@@ -425,12 +319,19 @@ export function Feed({ roomId, snapshot, members, onMember, onChoose }) {
   const pinned = useRef(true);
   // This runs before Preact changes the rows, so it is the place the reader sees now.
   const place = scroller.current && placeOf(scroller.current);
-  const follow = !opened.current || !place || place.end;
+  // The look can arrive after the messages and make them higher. A reader who was at the end stays there.
+  const look = useStore(currentLook);
+  const drawnIn = useRef(look);
+  // The feed can also get shorter between two events, when the strip or the bar appears. That is no scroll of the reader.
+  const height = useRef(0);
+  const shorter = () => scroller.current.clientHeight < height.current;
+  const follow = !opened.current || !place || place.end || (pinned.current && (drawnIn.current !== look || shorter()));
   const seen = feed ? seenSeq(roomId, feed.generation) : null;
   const arrivals = follow || seen === null ? 0 : feed.messages.filter(item => item.seq > seen).length;
 
   function settle() {
     pinned.current = atEnd(scroller.current);
+    height.current = scroller.current.clientHeight;
     if (pinned.current && feed) markSeen(roomId, feed.generation, newestSeq(feed));
   }
 
@@ -439,7 +340,13 @@ export function Feed({ roomId, snapshot, members, onMember, onChoose }) {
     settle();
   }
 
+  function scrolled() {
+    if (pinned.current && shorter()) toEnd();
+    else settle();
+  }
+
   useLayoutEffect(() => {
+    drawnIn.current = look;
     if (!feed) return;
     opened.current = true;
     if (follow) return toEnd();
@@ -463,13 +370,13 @@ export function Feed({ roomId, snapshot, members, onMember, onChoose }) {
 
   // role=log would read each row aloud. Only the arrival line speaks.
   return html`
-    <section class="feed" role="log" aria-live="off" aria-label="Messages" tabindex="0" ref=${scroller} onScroll=${settle}>
+    <section class="feed" role="log" aria-live="off" aria-label="Messages" tabindex="0" ref=${scroller} onScroll=${scrolled}>
       ${feed && feed.earlier !== null && html`<div class="actions">
         <button type="button" class="earlier secondary" disabled=${feed.loading !== null}
           onClick=${() => loadEarlier(roomId)}>${feed.loading !== null ? "Loading…" : "Earlier messages"}</button>
         ${feed.failed && html`<p role="status">Could not load earlier messages. Try again.</p>`}
       </div>`}
-      ${feed && !feed.messages.length && html`<${EmptyRoom} members=${members} onChoose=${onChoose} />`}
+      ${feed && !feed.messages.length && html`<${EmptyRoom} members=${members} about=${about} onChoose=${onChoose} />`}
       ${feed && arrange(feed.messages).map(item => html`<${Message} key=${item.id} item=${item} feed=${feed}
         members=${members} snapshot=${snapshot} roomId=${roomId} onMember=${onMember} onShow=${show} />`)}
       <div class="new-line" role="status" data-new=${arrivals ? "true" : undefined} key="new-line">

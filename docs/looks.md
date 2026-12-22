@@ -37,11 +37,11 @@ The markup is the same for every look.
 | Part | Elements |
 |---|---|
 | Frame | `.workspace` with `.rail`, `main.room` and `.room-side` (the members, on a wide page) |
-| In `.room`, in this order | `.room-head` (`.icon-button`, `.room-title` with `.site` and `h1`, `.count`), `.room-strip` (`.turn-status`, `.connection`), `.banner`, `.feed`, `.picker`, `.activity-bar` (`.face`, `.pulse`, `.word`, `small`, `.stop`), `.composer` (`.at-button`, `textarea`, `.send-button`, `.send-line`) |
+| In `.room`, in this order | `.room-head` (`.icon-button`, `.room-title` with `.site` and `h1`, `.room-about` with `.count` and `.room-kind`), `.room-strip` (`.turn-status`, `.connection`), `.banner`, `.feed`, `.picker`, `.activity-bar` (`.face`, `.pulse`, `.word`, `.clock`, `.stop`), `.draft-image`, `.composer` (`.at-button`, `.entry-menu`, `textarea`, `.send-button`, `.send-line`) |
 | The faces that open the members | `.open-members` with `.face` and `.more`; in `.room-strip` while a turn shows there, else in `.room-head`; not on a wide page |
 | A message | `.message[data-kind]` with `.face` and `.body`; in the body `.by` (`.name`, `.handle`, `.provider`, `time`), `.copy`, `.image`, `.turn`, `.receipts`, `.fold`. A notice has no `.face` and no `.by`: its `time` follows the text |
 | A delivery state | `.receipt[data-word]` with `.sign` and `.word` |
-| A step of a whole-room turn | `.turn li[data-state]` |
+| A step of a whole-room turn | `.turn li[data-state]` with `.face`, `.who` (`.name`, `.handle`), `.sign`, `.word` |
 | Members and dialogs | `.member` with `.face`, `.name` and `small` (`.handle`, `.provider`, `.states`), `.room-dialog`, `.dialog-head`, `.member-card`, `.facts`, `.pitch`, `.name-form`, `.colors`, `.actions`, `.primary`, `.quiet` |
 | Lists and text | `.session-button`, `.unread`, `.empty-room` (`.faces`, `.choices`), `.new-line`, `.mention`, `.table-scroll` |
 
