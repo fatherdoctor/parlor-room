@@ -1,0 +1,14 @@
+Sources of the part "People" of Settings:
+parlor_room/web/access/people.js and people.css
+
+No code of another project is in this part. One source was looked at for its behavior, on its own page and as this
+repository describes it (docs/sources/projects/openclaw.md, "Role picker"). No line of it was copied or adapted.
+
+- OpenClaw (MIT), commit 45efc6cf1bad, ui/src/pages/access/role-picker.tsx, lines 7 to 29: one choice out of the roles
+  that can be given, and a choice outside of them is not passed on. It is a thin cover of that project's own picker
+  component for SolidJS, which this page does not have, so the choice here is made of the browser's radio buttons.
+
+The three roles and their words, the question before a change and the command for a new link follow Parlor Room's own
+design (docs/designs/card-172.md, sections 2, 4.4 and 6).
+
+A later change that takes code from the source adds its copyright lines and its license here.
