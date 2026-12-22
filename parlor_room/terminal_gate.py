@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 from parlor_room.audit import audit
-from parlor_room.local_socket import peer_uid, unix_server
+from parlor_room.local_socket import clear_socket, peer_uid, unix_server
 from parlor_room.messages import MAX_JSON, MessageError, validate_message
 from .terminal_readiness import classify_terminal, plain_rows
 from parlor_room.transcript import TRANSCRIPT_FORMATS, matches_receipt
@@ -472,6 +472,7 @@ def main():
 
 
 def serve(gate):
+    clear_socket(gate.endpoint)
     with unix_server(gate.endpoint, Handler) as server:
         server.gate = gate
         try:

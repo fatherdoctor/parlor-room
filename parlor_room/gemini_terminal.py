@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 
 from .audit import audit
-from .local_socket import peer_uid, unix_server
+from .local_socket import clear_socket, peer_uid, unix_server
 from .messages import MAX_JSON
 from .terminal_gate import AgentEnded, DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate, read_registration
@@ -197,6 +197,7 @@ class GeminiHandler(socketserver.BaseRequestHandler):
 
 
 def serve(gate):
+    clear_socket(gate.endpoint)
     with unix_server(gate.endpoint, GeminiHandler) as server:
         server.gate = gate
         try:

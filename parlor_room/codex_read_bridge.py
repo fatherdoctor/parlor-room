@@ -23,7 +23,7 @@ from pathlib import Path
 
 from .audit import audit
 from .codex_adapter import CodexAdapter, CodexRejected
-from .local_socket import peer_uid, unix_server
+from .local_socket import clear_socket, peer_uid, unix_server
 from .messages import MAX_JSON, validate_message
 from .snapshot import Snapshot
 
@@ -552,6 +552,7 @@ def main():
     except (OSError, ValueError) as error:
         parser.error(f"The wake settings are refused: {error}")
     adapter = bridge_adapter(config, enable_file, wake)
+    clear_socket(endpoint)
     with unix_server(endpoint, SnapshotRequest) as server:
         server.caller_uid = caller
         server.enable_file = enable_file
