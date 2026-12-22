@@ -2,6 +2,7 @@ import fcntl
 import json
 import os
 import pty
+import re
 import secrets
 import shutil
 import socketserver
@@ -133,7 +134,8 @@ class OwnerGateTests(unittest.TestCase):
 
         def call(command, *args, **kwargs):
             if command == "capture-pane":
-                return screen_text.encode()
+                # Only -e gives the attributes, as in the real tmux.
+                return (screen_text if "-e" in args else re.sub(r"\x1b\[[0-9;]*m", "", screen_text)).encode()
             if command == "display-message":
                 return ":".join(original).encode()
             return native_call(command, *args, **kwargs)
@@ -148,6 +150,12 @@ class OwnerGateTests(unittest.TestCase):
             screen_text = "────────────\n>\n────────────\n? for shortcuts · 2 task(s)\n"
             self.assertTrue(self.gate.status()["ready"])
             self.assertEqual(self.gate.status()["phase"], "idle")
+            # A dim suggestion changes neither the word nor the fingerprint; typed text is a draft.
+            empty = self.gate.inspect()
+            screen_text = screen_text.replace(">", "> \x1b[2mTry this\x1b[0m")
+            self.assertEqual(self.gate.inspect(), empty)
+            screen_text = screen_text.replace("\x1b[2m", "")
+            self.assertEqual(self.gate.status()["reason"], "draft")
             original[0] = str(pid + 1)
             self.assertEqual(self.gate.status()["reason"], "unavailable")
             self.assertFalse(self.gate.send(self.request("stale provider"), os.getuid()))

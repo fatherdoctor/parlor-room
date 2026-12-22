@@ -16,7 +16,7 @@ from pathlib import Path
 from parlor_room.audit import audit
 from parlor_room.local_socket import peer_uid, unix_server
 from parlor_room.messages import MAX_JSON, MessageError, validate_message
-from .terminal_readiness import classify_terminal
+from .terminal_readiness import classify_terminal, plain_rows
 from parlor_room.transcript import TRANSCRIPT_FORMATS, matches_receipt
 
 
@@ -194,12 +194,12 @@ class Gate:
             if for_send:
                 return ("ready", state) if self.owner_current() else ("unavailable", None)
         try:
-            screen = self.call("capture-pane", "-p", "-t", self.pane)
+            screen = self.call("capture-pane", "-e", "-p", "-t", self.pane)
         except (OSError, subprocess.SubprocessError):
             if self.registered and self.owner_current():
                 return "unknown", state
             raise
-        lines = screen.decode("utf-8", errors="replace").splitlines()
+        lines = plain_rows(screen)
         after = self.call("display-message", "-p", "-t", self.pane, PANE_FORMAT).decode().strip()
         if self.registered:
             if after.split(":")[:4] != marker.split(":")[:4] or not self.owner_current():
@@ -209,7 +209,7 @@ class Gate:
             return reason, state
         if marker != after or not self.owner_current():
             return "unknown", None
-        fingerprint = marker, hashlib.sha256(screen).hexdigest()
+        fingerprint = marker, hashlib.sha256("".join(row + "\n" for row in lines).encode()).hexdigest()
         if self.automatic is None:
             if pane["session_attached"]:
                 return "terminal_attached", None
