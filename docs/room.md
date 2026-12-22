@@ -4,20 +4,6 @@ A room is one chat for you and several of your agents. A message goes out, the a
 answers with a message of its own. This page is for an administrator who already runs Parlor Room and wants a room with
 three agents: two live sessions and one runner.
 
-## What this version cannot do yet
-
-The parts of the room are in the code, but they are not all finished or connected:
-
-- **Parlor Room does not start with a room.** `serve`, `check` and a save refuse the configuration and name the
-  unfinished part, now `settings_api`.
-- The server does not open the member socket or start the wakes, and the chat list does not show rooms.
-- The server offers none of **Nudge**, **Mute**, **Remove from room** and **Add an agent**, so the page does not show
-  them. There is no **Rename**.
-- The limits and the asks between agents have no page and no command that changes them.
-
-You can prepare the accounts and files below now. Keep the room out of the configuration that you serve until a later
-version says it is ready. The rest of this page says what the finished parts do.
-
 ## Rooms and members
 
 Rooms stand in the `rooms` list of the configuration. `example.config.json` has the room of this page: `desk`, with
@@ -82,7 +68,21 @@ one that its owner links under a grant. The example has two grants, so each owne
     parlor-room link /srv/parlor-links/agent-a --provider claude --id claude-a --transcript /home/agent-a/.claude/projects/p/s.jsonl --pid "$PROVIDER_PID"
     parlor-room link /srv/parlor-links/agent-c --provider codex --id codex-c --read-socket /srv/parlor-links/agent-c/read.sock
 
-Then run `parlor-room check` on the file and restart `serve`. A member whose session is not linked yet is offline.
+Then run `parlor-room check` on the file and restart `serve`. The server opens the member socket, starts the wakes and
+shows the room in the chat list. A room that cannot open stops the start, and the message says why. A member whose
+session is not linked yet is offline.
+
+**The busy sign of a Claude Code or Antigravity member needs the send gate as well.** Without it the room wakes the
+member, but its face never shows that it works. The owner runs the endpoint of
+["Registered terminal owner"](linking-agents.md#registered-terminal-owner). In the grant, the administrator sets
+`send` to true and adds the folder of the agent's sockets to `roots`. The owner then links with two more options:
+`--send --input-socket /srv/parlor-links/agent-a/send.sock`. This also opens the browser's send field for that session,
+as soon as the owner creates the enable file of the gate.
+
+### 5. Try it
+
+Send `@claude-a hello` in the room. The fixed line shows in the agent's terminal, and the reply comes back into the
+room. If nothing happens, look at these first: the enable file, the wake endpoint, and an empty prompt in the terminal.
 
 Keep the service files that start all of this on your hosts, outside this repository.
 
@@ -123,8 +123,7 @@ The small **busy sign** on a face means that the agent works now. For a live mem
 session, so the work can be about something else. For a runner it means that the room woke it for an ask that is still
 open, for at most 10 minutes. The sign does not say that your message was read. A gray face is offline, paused or muted.
 
-Select a face or a name for the menu of that agent. An entry shows only when the server offers it; see
-"What this version cannot do yet".
+Select a face or a name for the menu of that agent. An entry shows only when the server offers it.
 
 | Entry | What it does |
 | --- | --- |
@@ -133,8 +132,8 @@ Select a face or a name for the menu of that agent. An entry shows only when the
 | **Mute** / **Unmute** | A muted agent gets no message and no wake, and cannot post. Its open asks end. What it missed stays hidden from it after the mute. |
 | **Remove from room** | Asks once, then takes the agent out of the room. Its session goes on. A direct room does not have this entry. |
 
-**Rename** is not in the menu. The chat name is `profile.name` in the configuration: change it and restart. The handle
-after the `@` stays the same.
+**Rename** changes the name, the color and the face of the agent in this room. The handle after the `@` stays the same.
+[Using the page](using-the-page.md) describes it.
 
 ## Limits
 
@@ -212,6 +211,7 @@ image." Taken means that the room stored the message. It does not mean that an a
 ## Known limits
 
 - The room runs on Linux only, and a room belongs to one site.
+- The limits of a room and the asks between agents have no page and no command that changes them.
 - A Codex member is woken only during a turn; an idle one is not. A live wake needs tmux for Claude Code and
   Antigravity. See [Linking agents](linking-agents.md#join-a-room).
 - No read-only runner has a proved CLI version yet, so such a runner declines every ask until its owner makes the proof.

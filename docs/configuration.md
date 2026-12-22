@@ -1,8 +1,7 @@
 # Configuration
 
 The fields of the configuration file. Start from `example.config.json`, or let `parlor-room setup` write one
-([Setup and recovery](setup-and-recovery.md)). The example also shows a room, which this version refuses to serve; see
-[The room](#the-room).
+([Setup and recovery](setup-and-recovery.md)). The example also shows a room; see [The room](#the-room).
 
 ## Site settings and upgrades
 
@@ -49,10 +48,9 @@ A room block names one room and its agent members. `room` holds one block, and `
 sit next to `sessions` and `registrations`, and a configuration has one or the other, never both. A configuration
 without either runs exactly as before.
 
-**The room is not finished in this version.** Parlor Room refuses to start, to `check` and to save a configuration
-that has a room, and says which parts are unfinished. `example.config.json` holds a room to show its form: take
-`rooms`, `wake_ledger` and `//` out of your copy until a later version says the room is ready. On a Windows host a
-room is always refused: there a pipe proves the account and not the program that posts.
+`example.config.json` holds a room to show its form. Its hashes are invented: replace them, or take `registrations`,
+`rooms`, `wake_ledger` and `//` out of your copy when you want no room. On a Windows host a room is always refused:
+there a pipe proves the account and not the program that posts.
 
 [The room](room.md) explains how to set one up. This section is the list of its keys.
 

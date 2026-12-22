@@ -28,7 +28,7 @@ Run `./parlor-room check /path/to/local-config.json` to validate a file. The che
 ## What a restart of a room keeps
 
 Parlor Room reads the room's configuration once, at the start. A new member, handle, chat name or room needs a restart.
-[The room](room.md) says what this version of the room cannot do yet.
+[The room](room.md) lists its known limits.
 
 | Kept | Where |
 | --- | --- |
