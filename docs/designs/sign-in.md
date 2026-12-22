@@ -14,27 +14,22 @@ known, try `Tn` of section 12 settles it; **[code]** read in this repository. No
    No mail, no recovery codes, no question, no second secret.
 3. **A session lasts 30 days on a device.** A normal message never asks for the finger. Giving power does: "Allow" of
    an agent, people and roles, a new device. One touch covers five minutes of such work.
-4. **No outside package.** The server checks the signature with code of our own on Python's standard library, for
-   ES256 and RS256 only. That code is small, checks public data only, and ships with the known test vectors and a
-   reader that is not its builder's model family (section 6).
+4. **No outside package.** The server gives the signature check to the system's `openssl` program, behind one
+   function, for ES256 and RS256 only. Every doubt there means "not signed in" (section 6).
 5. **A passkey needs a name.** `http://localhost` works with no certificate. A real name needs HTTPS with a trusted
-   certificate. A bare IP address cannot have a passkey at all [spec 5.1.3]. A site without a name keeps the link
-   sign-in of v0.3 and says so (section 5).
+   certificate. A bare IP address cannot have a passkey at all [spec 5.1.3]. Where a passkey cannot be, the link
+   sign-in of v0.3 stays, with one line that says what is missing (section 5).
 6. **The update locks nobody out.** Each person makes a passkey once. Until an account has its first passkey, its old
    sign-in and the terminal's link still open the door to "Make a passkey" and to nothing else (section 9).
 
-**What stays as it is:** accounts, roles, the revision, the last-owner rule, the policy table, the throttle of
-failed sign-ins, the private access file with its lock, the cookie's name and flags, every gate of an agent's owner.
-
 ## 2. The first device
 
-1. `parlor-room setup` and `parlor-room key` print a one-use link as today, now with the name `localhost`:
-   `http://localhost:8447/#…`. It lives ten minutes.
+1. `parlor-room setup` and `parlor-room key` print a one-use link as today, now with the name `localhost`. It lives
+   ten minutes.
 2. The page behind the link shows the site's name, "Make a passkey for this site" and one button. A look uses nothing.
 3. The press asks the server for the options (`POST /api/passkey/options` with the link's key). The server makes a
    challenge of 32 random bytes that belongs to this link, and uses nothing up.
-4. The browser asks the person for the finger and makes the passkey. The page sends the result
-   (`POST /api/passkey/register` with the link's key).
+4. The browser asks for the finger and makes the passkey; the page sends it (`POST /api/passkey/register`).
 5. Under the access lock the server checks the result (section 7), stores the public key, **ends the link** and gives
    the cookie of a signed-in device. Two browsers with one link have one winner.
 
@@ -50,10 +45,12 @@ and for no attestation. The user handle is the account's random ID: it holds not
 | A phone with the passkey, and a computer without | The computer's browser offers "Use a phone": it shows its own code, the phone scans it | Nothing. The browser and the phone do it; whether the person's pair can is theirs to try |
 | A device that shares nothing | On a signed-in device: Settings → Devices → **Add a device**, a touch, then a code to scan and the same link as text. The new device opens it and makes its own passkey, as in section 2 | `POST /api/devices/link`: a one-use link for the caller's own account, ten minutes, only after a fresh touch |
 
-"Add a device" is the first browser route that makes a link: for the caller's own account only, after the fresh
-touch, with an audit record. A link for another person still comes from the terminal (question 2 of section 13). An
-account holds at most 8 passkeys; the page lists each with a name that the person can change, the day of the last
-use, and "syncs" where the device said so (flags BE and BS [spec 6.1]).
+"Add a device" makes a link for the caller's own account, after the fresh touch, with an audit record. **An owner
+makes the link for a new person the same way:** Settings → People → the account → "Make a sign-in link", a touch, the
+link once on the screen (`POST /api/accounts/link`). So card-172's rule changes: the terminal is no longer the only
+place that makes a link, and no link is made without a touch or a terminal. An account holds at most 8 passkeys; the
+page lists each with a name that the person can change, the day of the last use, and "syncs" where the device said
+so (flags BE and BS [spec 6.1]).
 
 ## 4. The lost phone, and every other way out
 
@@ -79,47 +76,54 @@ holds for secure **[NOT VERIFIED: T1]**: HTTPS with a certificate that it trusts
 | `http://localhost:8447`, on the same computer or through `ssh -L` | Yes, with no certificate | The default. Setup writes `localhost:8447` into `hosts` beside `127.0.0.1:8447`, and every link that it prints uses `localhost` |
 | `https://parlor.example.net`, a real name with a trusted certificate in front | Yes | The new key `sign_in.name` holds the name; it must be one of `hosts` or a suffix |
 | `http://127.0.0.1:8447`, or any bare IP address, with or without HTTPS | No, never | The page sends the browser to the same page at `localhost` when the server is on this computer. Else it shows: "Passkeys need a name. Open this site as …" |
-| A name with a certificate that the browser does not trust, or a name over plain HTTP | No | `doctor`: `This site has no name that a passkey can use, so it signs in with links only. See docs/sign-in.md` |
+| A name with a certificate that the browser does not trust, or a name over plain HTTP | No | The link sign-in stays. Settings and `doctor` say: `Passkeys are off: this site has no name that a passkey can use (HTTPS with a trusted certificate, or localhost)` |
+| Any of the above, and no usable `openssl` on the server | No | The link sign-in stays. The line is: `Passkeys are off: they need the program openssl, version 1.1.1 or newer, at /usr/bin/openssl` |
 
 **So a small install without a certificate gets passkeys on `localhost`,** where setup puts it; a phone reaches it
-through the SSH line of the first-install design. A site that is served under an address gets no passkey. It keeps
-the link sign-in of v0.3 with `sign_in.mode: "link"`, a yellow line in Settings and the sentences about a stolen page
-in the security page. The server chooses nothing by itself: a new site has `passkey`, and a site that cannot have one
-does not start until its owner writes `link`. A passkey for `localhost` is shared by every program that serves under
-that name on the computer. Such a program gains nothing from a touch: the signed data holds the origin with its
-port, and the server refuses every origin but its own (section 7).
+through the SSH line of the first-install design. **Where a passkey cannot be, the link stays:** the terminal's link
+signs a browser in, as in v0.3, the security page's sentences about a stolen page hold, and one line in Settings and
+in `doctor` says what is missing. The server decides this at its start and prints it. It never goes back for an
+account that has a passkey: that account signs in with it or not at all, and `key` is its way out. A passkey for
+`localhost` is shared by every program that serves under that name on the computer. Such a program gains nothing from
+a touch: the signed data holds the origin with its port, and the server refuses every origin but its own.
 
-## 6. The signature check: code of our own, or the first dependency
+## 6. The signature check: `openssl` behind one function
 
-Python's standard library has hashes and no public-key check. Three ways:
+Python's standard library has hashes and no public-key check. Three ways were weighed:
 
 | | Code of our own | The package `cryptography` | The system's `openssl` program |
 |---|---|---|---|
 | What it costs the person | Nothing | A `pip install` with a compiled part before the first start; the ten minutes of the first install do not hold | Nothing on most systems; one more thing that `doctor` checks |
-| Who wrote and read the code | We did: about 300 lines | Many people, for years | Many people, for years |
-| What can go wrong | A fault in our arithmetic or in a length check takes a false signature for a true one, and that is the whole door | A bad release or a taken-over package runs inside the server; the version must be pinned by its hash | A child process for each sign-in; key and data go through pipes; another `openssl` first on the `PATH` |
-| Fits "one process, no outside packages" | Yes | No: it ends that promise | Half: no package, but an outside program on the sign-in path |
+| Who wrote and read the code | We would: about 300 lines of arithmetic | Many people, for years | Many people, for years |
+| What can go wrong | A fault in our arithmetic takes a false signature for a true one, and that is the whole door | A bad release or a taken-over package runs inside the server | A child process for each sign-in; a wrong program in its place; an answer that is read too kindly |
 
-**Decision: code of our own, kept small and checked from outside,** under these conditions:
+**Decision: the `openssl` program.** Many people read its arithmetic; few would read ours. These rules keep the
+child process from being a new door:
 
-- **It only verifies.** There is no secret key, no random number and no timing to hide: every input is public. The
-  hard parts of such code are all on the signing side, and we build none of them.
-- **Two algorithms, nothing else.** ES256 (ECDSA on P-256 with SHA-256, signature in ASN.1 DER) and RS256 (RSASSA-
-  PKCS1-v1_5 with SHA-256) [spec 6.5.5]. The options name only these two. Anything else is refused at registration.
-- **One file, one function:** `parlor_room/passkey_verify.py`, `verify(algorithm, public_key, data, signature)` gives
-  true or false and raises nothing to its caller. A later release can put a package behind this function in one day.
-- **Strict inputs.** ES256: `r` and `s` between 1 and n-1, the point on the curve and not at infinity, uncompressed
-  only, DER with no spare byte. RS256: a modulus of 2048 to 4096 bits, an odd exponent, and the padded block is
-  **built and compared whole**, never read apart (the known forgery of this scheme lives in a lenient reader).
-- **The known vectors are in the tests:** Project Wycheproof (`ecdsa_secp256r1_sha256`, `rsa_signature_2048`, `3072`
-  and `4096` with SHA-256), the signature-verification vectors of NIST's CAVP for both, and for the small CBOR reader
-  the examples of RFC 8949, appendix A. Every vector must give the stated answer, the invalid ones above all.
-- **A differential test** where the system has `openssl`: 10,000 true, changed and random signatures for each
-  algorithm must get the same answer from both. It runs in the tests, never in the server.
-- **A reader that is not the builder.** The task is `deep`, and one of its two reviews comes from a model of another
-  maker than the builder's. The pull request lists every vector file with its source and its count.
+- **One file, one function:** `parlor_room/passkey_verify.py`, `verify(algorithm, public_key, data, signature)`. It
+  gives true or false and raises nothing to its caller.
+- **A fixed absolute path and a fixed argument list.** The path is `/usr/bin/openssl`, or the absolute path in the
+  new key `sign_in.openssl`; never a name that the `PATH` resolves. The file and its folders belong to root and no
+  other account can write them, else passkeys are off. No shell, an empty environment, the working folder `/`.
+- **No input on a command line.** The data goes to standard input. The key (built by us as a DER public key from the
+  stored numbers) and the signature go through two pipes that the child inherits **[NOT VERIFIED: T5]**; else through
+  two files in a new folder with mode 0700 that the call removes.
+- **A time limit of 5 seconds,** then the child is killed.
+- **Every doubt is "no".** True needs all of: exit status 0, the exact answer `Verified OK`, nothing on standard
+  error. A missing program, a version older than 1.1.1, a time-out, a signal, any other output, any exception: false,
+  "not signed in", and an audit record with the kind of failure. No path of the code turns a failure into a sign-in.
+- **Two algorithms, nothing else:** ES256 (ECDSA on P-256 with SHA-256, signature in ASN.1 DER) and RS256 (RSASSA-
+  PKCS1-v1_5 with SHA-256) [spec 6.5.5]. Before the call our code refuses what it can judge itself: a key of
+  another type or curve, a compressed point, a modulus outside 2048 to 4096 bits, an even exponent, an ES256
+  signature that is not strict DER of two numbers from 1 to n-1.
+- **The known vectors run against our function all the same:** Project Wycheproof (`ecdsa_secp256r1_sha256`,
+  `rsa_signature_2048`, `3072` and `4096` with SHA-256) and the signature-verification vectors of NIST's CAVP; for
+  the small CBOR reader the examples of RFC 8949, appendix A. Every invalid vector must give false. One that the
+  installed `openssl` takes for true is a finding: our check before the call gets stricter until it is false.
+- **The task is `deep`,** and one of its two reviews comes from a model of another maker than the builder's.
 
-If one condition cannot be met, the answer is `openssl` behind the same function, and not a weaker check.
+**Where `openssl` is missing or too old,** passkeys are off, the page and `doctor` say the line of section 5, and the
+link sign-in stays. When it goes missing later, an account with a passkey cannot sign in until it is back.
 
 ## 7. What the server checks
 
@@ -181,7 +185,7 @@ Nobody has a passkey on the day of the update, and the owner may be far from the
 
 An account in transition that nobody uses stays open by its old cookie until that cookie's 30 days end; then only
 the terminal's link opens it. A site from v0.2 follows card-172 4.6 first (`key` makes the owner account) and is then
-in transition. A site with `sign_in.mode: "link"` has no transition.
+in transition. A site where passkeys are off has no transition.
 
 ## 10. Which holes this closes
 
@@ -191,25 +195,22 @@ in transition. A site with `sign_in.mode: "link"` has no transition.
 | A stolen cookie can make itself a second way in | **Closed:** a new device and a new passkey need a touch |
 | An agent that drives a browser of the same account can press "Allow" for itself | **Closed,** as long as the passkey needs a person: a finger, a face or a PIN that the agent does not know |
 | Whoever sees the terminal's link first has the site for 30 days, and nobody notices | **Smaller:** the link makes one passkey and dies; the true owner then cannot use it, runs `key`, and the thief is out |
-| A person who leaves keeps a signed-in browser | Closed by card-172 already (the revision); now the passkey goes with it |
 | A stolen cookie can read everything and send a normal message to an agent that is allowed; text typed into a terminal is a command | **Stays,** by decision: a message never asks for the finger. It ends with the session, the role or `key` |
 | A process that runs as the server's account can write the access file or answer an agent's helper in the server's place | **Stays.** No sign-in closes a thief who is already the server |
 | A stolen device that is unlocked, or whose PIN the thief knows | **Stays.** The passkey is as strong as the device's own lock |
-| A site in `link` mode | **Nothing closes.** The page and `doctor` say so |
+| A site where passkeys are off | **Nothing closes.** The page and `doctor` say what is missing |
 
 ## 11. The screens, in words
 
 **Sign-in.** A quiet page: the word "Parlor Room" (a signed-out browser learns no site name), one wide button
-"Sign in with a passkey", and under it in small letters "Lost your device? Run `parlor-room key` on the computer where
-Parlor Room runs." The press opens the system's own sheet. A refusal is one sentence under the button: "That passkey
-is not known here." or "Too many tries. Wait a minute."
+"Sign in with a passkey", and in small letters "Lost your device? Run `parlor-room key` on the computer where Parlor
+Room runs." A refusal is one sentence under the button: "That passkey is not known here." or "Too many tries."
 
 **The first passkey.** Behind the link: the site's name, a small picture of a key, "This device will open Parlor Room
 with your finger, face or PIN. Nothing leaves this device.", and the button "Make a passkey". After it: "Done. This
 link no longer works." In transition one more line on top: "Parlor Room now signs in with passkeys. Make yours once."
 
-**A fresh touch.** No page: the system's sheet comes over the place of the press, with our line "Confirm it is you
-to allow Garden." A cancel leaves everything as it was.
+**A fresh touch.** No page: the system's sheet, with our line "Confirm it is you to allow Garden."
 
 **Devices.** "Your passkeys", each with its name, "syncs" or "this device only", the last day of use and "Remove".
 Under them "Add a device": after the touch, a square code to scan, the link as text with "Copy", and "Works once,
@@ -221,20 +222,16 @@ and its question; the printed link; the page "Make a passkey".
 | Case | What happens |
 |---|---|
 | The browser or the device has no passkeys | The button's place says: "This browser cannot make a passkey. Use a current browser, or sign in on your phone." The link is not used up |
-| The person cancels the system's sheet | Nothing changes; the button is there again |
 | The page is opened at `127.0.0.1` | It moves to `localhost` (section 5) |
-| Two people open one link | One passkey is stored; the other gets "This link was used." |
-| The server starts again during a sign-in | The challenge is gone; the page asks again by itself, once |
-| A passkey is removed on the device and not on the site | It stays in the list as "not used since …"; the person removes it. The site cannot see it |
 | The last passkey of the last owner is removed | Allowed after a second question that names `parlor-room key`; the last-owner rule guards the account, not the key |
 | A security key with no PIN | It cannot give UV; registration says: "This key has no PIN. Set one, or use another device." |
 | A counter that goes back | Refused, one audit record, and the Devices page marks the passkey: "Refused on …: its counter went back" |
 
-**Tries,** before task S2 starts, with a scratch site and invented accounts: T1 read in the specification that the
+**Tries,** before tasks S1 and S2, with a scratch site and invented accounts: T1 read in the specification that the
 API exists only in a secure context, and try that `http://localhost:PORT` makes and uses a passkey in Chrome, Firefox
 and Safari, on a desktop and through `ssh -L` from a phone; T2 read steps 7 and later of section 7.2; T3 which
-desktops and phones show their own "use a phone" code for row 2 of section 3; T4 that the page of today moves from
-`127.0.0.1` to `localhost` without losing the link's key.
+devices show their own "use a phone" code (section 3); T4 that the page moves from `127.0.0.1` to `localhost` and
+keeps the link's key; T5 that `openssl dgst -sha256 -verify` reads a DER key and a signature from inherited pipes.
 
 ## 13. Build tasks
 
@@ -244,13 +241,14 @@ file. Tests use invented data and no real authenticator: a helper makes keys and
 
 **New shared names.** `passkey_verify.verify(algorithm, key, data, signature)`; `passkey.registration(...)` and
 `passkey.assertion(...)` give the stored record or raise `Refused`; `access.principal(token)` gains `fresh` and
-`transition`; `routes.PERMISSIONS` rows gain the word `fresh`.
+`transition`; a row of `routes.PERMISSIONS` may hold the word `fresh`.
 
-- S1. **deep: The signature check.** After: this design.
+- S1. **deep: The signature check.** After: this design, T5.
   Files: `parlor_room/passkey_verify.py` (new), `tests/test_passkey_verify.py`, `tests/vectors/` (new, with a
   `README` of sources and licenses), `NOTICE`.
-  Section 6 in full. Tests: every vector; the differential test; a signature with a spare byte, `r` of 0, `s` of n, a
-  point off the curve, a modulus of 1024 bits, an even exponent, a padded block with spare data at its end.
+  Section 6 in full. Tests: every vector; a false program in the place of `openssl` that answers `Verified OK` late,
+  on standard error, with status 1, with spare output, or never; a missing and an old program; a path that another
+  account can write; no argument holds a byte of the input; each gives false and one audit record.
 - S2. **deep: The two ceremonies.** After: this design, T1, T2; over a fake of S1 until it merges.
   Files: `parlor_room/passkey.py` (new, with the strict CBOR reader), `tests/test_passkey.py`.
   Section 7: client data, authenticator data, flags, the key out of the attested data, the counter. Tests: each check
@@ -265,15 +263,15 @@ file. Tests use invented data and no real authenticator: a helper makes keys and
   `401 touch_needed`), `tests/test_signin_api.py`.
   The eight routes of sections 2, 3 and 8, the challenge store, the throttle on each. Tests: every route as each role,
   signed out and in transition; a fresh touch ends after five minutes and at a restart; one body for every refusal.
-- S5. **build: The name.** After: this design.
+- S5. **build: The name and the program.** After: this design.
   Files: `parlor_room/site_config.py`, `parlor_room/first_setup.py`, `tests/test_sign_in_name.py`.
-  `sign_in.name` and `mode`, `localhost` in a new configuration and in every printed link, the start that refuses.
+  `sign_in.name`, `sign_in.openssl`, `localhost` in a new configuration and in each printed link, the line of section 5.
 - S6. **build: The sign-in page and the first passkey.** After: card-172 task 16 (same files).
   Files: `parlor_room/web/access/sign-in.js`, `parlor_room/web/access/sign-in.css`, `parlor_room/web/app.js`,
   `tests/test_sign_in_page.js` (the browser's API is a fake).
 - S7. **build: The fresh touch on the page.** After: card-172 task 8.
   Files: `parlor_room/web/core/touch.js` (new), `parlor_room/web/core/api.js`, `tests/test_touch.js`.
-  One place that answers `touch_needed` and sends the request again; "Allow" and People use it with no code of theirs.
+  One place answers `touch_needed` and sends the request again; "Allow" and People need no code of their own.
 - S8. **build: Passkeys and "Add a device" in Devices.** After: card-172 task 18 (same files).
   Files: `parlor_room/web/access/devices.js`, `parlor_room/web/access/devices.css`, `parlor_room/web/access/qr.js`
   (new: a code for a short link, checked against known pictures), `tests/test_devices_passkeys.js`, `tests/test_qr.js`.
@@ -281,20 +279,22 @@ file. Tests use invented data and no real authenticator: a helper makes keys and
   Files: `parlor_room/onboard/doctor.py`, `docs/sign-in.md` (new), `docs/security-model.md`, `README.md`.
 - S10. **deep: The whole.** After: all.
   Files: `tests/test_passkey_site.py`, `tests/test_passkey_page.js`.
-  The real server and file: first device, second device by link, a touch for "Allow", a removed passkey, the lost
-  phone, the update from a version-2 file with two people. Then one run by hand on a real phone and a real laptop,
-  written into the pull request.
+  The real server and file: first device, second device by link, a new person's link, a touch for "Allow", a removed
+  passkey, the lost phone, the update with two people. Then one run by hand on a real phone and a real laptop.
 
-**What changes in card-172's tasks.** Task 4: `Principal` gains `fresh` and `transition`, the fake too. Task 9: the
-throttle also guards the sign-in and touch routes; the audit gains `passkey` (a short ID, never a key). Task 11: the
-`fresh` word of a row. Task 12: it writes version 2 as designed, and S3 follows it; or, when it has not started, it
-writes version 3 at once and S3 joins it. Task 14: no cookie comes from `/api/enroll` alone any more. Tasks 16 and
-18: S6 and S8 follow them in the same files. Task 26: its test signs in with the test helper's passkeys. Task 28:
-the upgrade guide gains section 9. In the first-install design: setup prints `localhost`, the link's page is "Make a
-passkey", and "Allow" asks for the touch.
+**What changes in card-172's tasks.** None falls away.
 
-**Questions for the owner of the project.** (1) Code of our own for the signature check, with the conditions of
-section 6, or the system's `openssl` behind the same function? (2) May an owner, after a touch, make the link for a
-**new person** on the page, or does that stay at the terminal as card-172 has it? (3) A site with no name that a
-passkey can use: does it keep the link sign-in (as designed here), or does 0.4.0 refuse to serve it anywhere but
-`localhost`?
+| Task of card-172 | | The change |
+|---|---|---|
+| 4, the server's shared names | changes | `Principal` gains `fresh` and `transition`, in the fake too; a row of the table may hold `fresh` |
+| 9, the throttle and the audit fields | stays | S4 puts the new routes under its limit and adds the audit field `passkey` (a short ID, never a key) |
+| 11, the table on every request | changes | It also checks the `fresh` word and answers `401 touch_needed` |
+| 12, the access file | changes | It writes version 3 at once: the collection `passkeys`, empty, and `passkey` on a device. S3 adds the transition and `key` |
+| 14, accounts and devices | changes | `/api/enroll` alone gives a cookie only in link sign-in; it gains "Make a sign-in link" for an account, after a touch |
+| 17, the People section | changes | The command to copy becomes the button "Make a sign-in link"; the command stays as a second way |
+| 13, 15, 19 and 22 (sessions by role, mail, the mail view, room posts by person) | stay | |
+| 16 and 18 (identity first, the Devices section) | stay | S6 and S8 follow them in the same files |
+| 26 and 28 | change | The test of 26 signs in with the helper's passkeys; the upgrade guide of 28 gains section 9 |
+
+In the first-install design: setup prints `localhost`, the link's page is "Make a passkey", "Allow" asks for the
+touch, and `doctor` checks `openssl`.
