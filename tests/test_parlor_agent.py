@@ -43,7 +43,8 @@ class FirstInstallTests(unittest.TestCase):
         claude = self.home / "bin/claude"
         claude.write_text(CLAUDE + AGENT)
         claude.chmod(0o700)
-        self.env = {"HOME": str(self.home), "TMUX_TMPDIR": str(self.home), "TERM": "xterm", "LANG": "C.UTF-8",
+        # tmux starts each command with the login shell of the account, and a service account that runs the tests has none.
+        self.env = {"HOME": str(self.home), "TMUX_TMPDIR": str(self.home), "TERM": "xterm", "LANG": "C.UTF-8", "SHELL": "/bin/sh",
                     "PATH": f"{self.home / 'bin'}:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}
         self.addCleanup(self.tmux, "kill-server")
         with socket.socket() as free:
