@@ -3,16 +3,30 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-function node(tag, textContent = "", className = "") {
+// Enough of a DOM for the page's scripts and for a first draw by the vendored Preact.
+function node(tag, text = "", className = "") {
   return {
-    tag, textContent, className, dataset: {}, children: [], open: false, classList: { add() {} },
+    tag, className, dataset: {}, children: text ? [text] : [], open: false, classList: { add() {} }, parentNode: null,
+    set textContent(value) { this.children = [String(value)]; },
+    get textContent() { return this.children.map(textOf).join(""); },
+    get childNodes() { return this.children; },
+    get firstChild() { return this.children[0] ?? null; },
     get firstElementChild() { return this.children[0] ?? null; },
-    setAttribute() {},
-    append(...children) { this.children.push(...children); },
-    replaceChildren(...children) { this.children = children; },
+    get nextSibling() { return this.parentNode?.children[this.parentNode.children.indexOf(this) + 1] ?? null; },
+    setAttribute(key, value) {
+      if (key === "class") this.className = value;
+      else if (key.startsWith("data-")) this.dataset[key.slice(5).replace(/-(.)/g, (_, letter) => letter.toUpperCase())] = value;
+    },
+    addEventListener() {},
+    append(...children) {
+      for (const child of children) if (typeof child !== "string") child.parentNode = this;
+      this.children.push(...children);
+    },
+    appendChild(child) { this.append(child); return child; },
+    replaceChildren(...children) { this.children = []; this.append(...children); },
     querySelectorAll(selector) {
       return this.children.flatMap(child => {
-        const match = selector === "details.activity" && child.tag === "details" && child.className === "activity"
+        const match = selector === "details.activity" && child.tag === "details" && child.className.split(" ").includes("activity")
           || selector === "[data-activity-id]" && child.dataset?.activityId !== undefined;
         return [...(match ? [child] : []), ...(child.querySelectorAll?.(selector) ?? [])];
       });
@@ -22,17 +36,24 @@ function node(tag, textContent = "", className = "") {
 }
 
 function textOf(node) {
-  if (typeof node === "string") return node;
-  return node.textContent + node.children.map(textOf).join("");
+  return typeof node === "string" ? node : node.textContent;
 }
 
-const file = fs.readFileSync(process.env.BASELINE_APP ?? path.join(__dirname, "../parlor_room/web/messages/transcript-view.js"), "utf8");
+const web = path.join(__dirname, "../parlor_room/web");
+const file = process.env.BASELINE_APP ? fs.readFileSync(process.env.BASELINE_APP, "utf8")
+  : ["transcript-view.js", "row.js", "rows.js"].map(name => fs.readFileSync(path.join(web, "messages", name), "utf8")).join("\n");
 const source = process.env.BASELINE_APP ? file.slice(file.indexOf("function isToolStep("), file.indexOf("function renderEvents(")) : file;
 const part = source.replace(/^import .*;$/gm, "").replaceAll("export ", "");
-assert.match(fs.readFileSync(path.join(__dirname, "../parlor_room/web/settings/settings.js"), "utf8"), /export const showToolSteps = false;/);
-const sandbox = { document: { createElement: node }, textElement: node, active: { label: "Assistant" } };
+assert.match(fs.readFileSync(path.join(web, "settings/settings.js"), "utf8"), /export const showToolSteps = false;/);
+const sandbox = {
+  document: { createElement: tag => node(tag), createTextNode: text => node("#text", String(text)) },
+  textElement: node, active: { label: "Assistant" },
+};
 vm.createContext(sandbox);
-vm.runInContext(fs.readFileSync(path.join(__dirname, "../parlor_room/web/lib/markdown.js"), "utf8").replaceAll("export ", ""), sandbox);
+// The vendored module as a script: its exports become globals of the context, as the imports are in the page.
+vm.runInContext(`(() => {${fs.readFileSync(path.join(web, "vendor/preact-htm.js"), "utf8").replace(/export\s*\{([^}]*)\};?\s*$/,
+  (_, names) => `Object.assign(globalThis, {${names.replace(/(\w+) as (\w+)/g, "$2: $1")}});`)}})();`, sandbox);
+vm.runInContext(fs.readFileSync(path.join(web, "lib/markdown.js"), "utf8").replaceAll("export ", ""), sandbox);
 vm.runInContext("let showToolSteps = false;", sandbox);
 vm.runInContext(part, sandbox);
 const longOutput = "Example output\\n\n".repeat(180) + "The final line.";

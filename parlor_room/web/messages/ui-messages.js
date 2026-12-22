@@ -1,7 +1,12 @@
-// The conversation: the transcript, the working row under it, and the reply and code actions.
+// The conversation: the list of rows, the working row under it, and the touch gestures. The rows are Preact components
+// (row.js, rows.js); what their buttons do is in ui-actions.js.
 import { request } from "../core/api.js";
 import { conversationHistory, element, events, followSessions, setNotice, textElement } from "../core/legacy-dom.js";
-import { elapsedLabel, eventRows, hasPeerResultChanges, isToolStep } from "./transcript-view.js";
+import { eventRows } from "./rows.js";
+import { elapsedLabel, hasPeerResultChanges, isToolStep } from "./transcript-view.js";
+import { stopPlayback } from "./ui-actions.js";
+
+export { stopPlayback };
 
 // The selected entry, read from the store. sessions/ui-sessions.js owns and writes it.
 let active;
@@ -181,7 +186,7 @@ function saveMessageSelection(selection, next) {
     const row = next.find(item => item.dataset.messageId === messageId && item.dataset.rawText === rawText);
     if (!row) return null;
     const path = [];
-    // Code buttons are inserted after the Markdown is rendered.
+    // Code buttons are not part of the message text.
     const children = parent => [...parent.childNodes].filter(child => !child.classList?.contains("code-bar"));
     for (let child = node; child !== copy; child = child.parentNode) {
       path.push(children(child.parentNode).indexOf(child));
@@ -227,7 +232,8 @@ export function renderEvents(state, resetScroll = false) {
     }
   }
   if (!append) {
-    if (typeof playing !== "undefined") playing?.stop();
+    // The page tests run this function without the playback module.
+    if (typeof stopPlayback === "function") stopPlayback();
     delete events.dataset.times;
   }
   displayedActivity = { state, generation: state.generation, rows };
@@ -248,15 +254,6 @@ export function renderEvents(state, resetScroll = false) {
     if (restore) restore();
   } else {
     events.replaceChildren(textElement("p", "No conversation messages yet.", "empty"));
-  }
-  for (const pre of events.querySelectorAll(".message.assistant pre")) {
-    if (pre.querySelector(".code-bar")) continue;
-    const bar = textElement("div", "", "code-bar");
-    const button = textElement("button", "Copy", "code-copy");
-    button.type = "button";
-    button.setAttribute("aria-label", "Copy code");
-    bar.append(button);
-    pre.prepend(bar);
   }
   events.querySelector(".load-earlier")?.remove();
   if (state.earlier) {
@@ -312,96 +309,6 @@ async function loadEarlier(state) {
   }
 }
 
-function copyReply(button, text, target = button.closest(".message").querySelector(".copy")) {
-  const done = () => {
-    button.dataset.done = "true";
-    setTimeout(() => delete button.dataset.done, 1500);
-  };
-  const selectInstead = () => {
-    // Select only the requested text when clipboard access is unavailable or refused.
-    const range = document.createRange();
-    range.selectNodeContents(target);
-    getSelection().removeAllRanges();
-    getSelection().addRange(range);
-  };
-  if (!navigator.clipboard) return selectInstead();
-  navigator.clipboard.writeText(text).then(done, selectInstead);
-}
-
-let playing = null;
-
-export function stopPlayback() {
-  playing?.stop();
-}
-
-function playMessage(button, text) {
-  const synth = window.speechSynthesis;
-  const previous = playing;
-  const canceled = Boolean(previous?.stop());
-  if (previous?.button === button) return;
-  if (!synth) return setNotice("No local playback voice is available.", true);
-  let timer = null;
-  let onVoices = null;
-  let speech = null;
-  const entry = { button, stop: null };
-  const cleanup = () => {
-    if (timer !== null) clearTimeout(timer);
-    timer = null;
-    if (onVoices) synth.removeEventListener?.("voiceschanged", onVoices);
-    onVoices = null;
-  };
-  const finish = () => {
-    cleanup();
-    if (playing !== entry) return;
-    playing = null;
-    button.textContent = "Play";
-  };
-  entry.stop = () => {
-    const hadSpeech = Boolean(speech);
-    finish();
-    if (hadSpeech) synth.cancel();
-    return hadSpeech;
-  };
-  playing = entry;
-  button.textContent = "Stop";
-
-  const speakVoices = voices => {
-    if (playing !== entry) return;
-    const voice = voices.find(item => item.localService);
-    if (!voice) {
-      finish();
-      return setNotice("No local playback voice is available.", true);
-    }
-    speech = new SpeechSynthesisUtterance(text);
-    speech.voice = voice;
-    speech.onend = speech.onerror = finish;
-    const startSpeech = () => {
-      timer = null;
-      if (playing !== entry) return;
-      synth.speak(speech);
-    };
-    // Defer speak() across a 0 ms turn after cancel() or while speech is tearing down so iOS does not drop it.
-    if (canceled || synth.speaking || synth.pending) {
-      timer = setTimeout(startSpeech, 0);
-    } else {
-      startSpeech();
-    }
-  };
-
-  const voices = synth.getVoices();
-  if (!voices.length && typeof synth.addEventListener === "function") {
-    onVoices = () => {
-      synth.removeEventListener?.("voiceschanged", onVoices);
-      onVoices = null;
-      if (playing !== entry) return;
-      speakVoices(synth.getVoices());
-    };
-    synth.addEventListener("voiceschanged", onVoices, { once: true });
-    return;
-  }
-  speakVoices(voices);
-}
-
 export function initReplyActions() {
   const phone = window.matchMedia?.("(max-width: 44rem)") ?? { matches: false };
   let drag;
@@ -447,25 +354,14 @@ export function initReplyActions() {
   events.addEventListener("lostpointercapture", event => {
     if (event.target === events) finish(event);
   });
-  events.addEventListener("mousedown", event => {
-    if (event.target.closest(".message-actions, .code-copy")) event.preventDefault();
-  });
+  // Runs in the capture phase, before the buttons of a row (row.js): they leave a canceled click alone.
   events.addEventListener("click", event => {
     if (suppressTap && event.detail) {
       event.preventDefault();
       return;
     }
-    const row = event.target.closest(".message");
-    const button = event.target.closest("button");
-    if (button?.matches(".code-copy")) {
-      const code = button.closest("pre")?.querySelector("code");
-      if (code) copyReply(button, code.textContent, code);
-    } else if (button?.matches(".message-copy")) {
-      copyReply(button, row.dataset.rawText);
-    } else if (button?.matches(".message-play")) {
-      playMessage(button, row.querySelector(".copy").innerText);
-    } else if (phone.matches && !event.target.closest("button, a, summary") && getSelection().isCollapsed) {
-      toggleActions(row);
+    if (phone.matches && !event.target.closest("button, a, summary") && getSelection().isCollapsed) {
+      toggleActions(event.target.closest(".message"));
     }
-  });
+  }, true);
 }

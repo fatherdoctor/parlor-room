@@ -1,13 +1,5 @@
-import { renderMarkdown } from "../lib/markdown.js";
-import { showToolSteps } from "../settings/settings.js";
-
-function textElement(tag, text, className = "") {
-  const node = document.createElement(tag);
-  node.className = className;
-  node.textContent = text;
-  return node;
-}
-
+// What the rows of a transcript are made from: the kind of an item, the result of a peer message, and the forms of a
+// time. Nothing here draws; row.js and rows.js do.
 export function isToolStep(item) {
   return item.kind === "tool" || (item.kind === "notice" && item.role === "system"
     && /^Tool (?:step failed|failed|declined)\b/.test(item.text));
@@ -17,7 +9,7 @@ function isPeerSend(item) {
   return item.kind === "peer" && item.direction === "sent";
 }
 
-function isToolResult(item) {
+export function isToolResult(item) {
   return isToolStep(item) && item.tool_result === true;
 }
 
@@ -32,7 +24,7 @@ export function hasPeerResultChanges(previous, added) {
   return calls.size > 0 && previous.some(item => calls.has(peerCallId(item)));
 }
 
-function peerResults(items) {
+export function peerResults(items) {
   const sends = new Map(), results = new Map();
   for (const [index, item] of items.entries()) {
     const id = peerCallId(item);
@@ -59,119 +51,4 @@ export function elapsedLabel(seconds) {
   const remainder = String(seconds % 60).padStart(2, "0");
   if (seconds < 3600) return `${minutes}m ${remainder}s`;
   return `${Math.floor(seconds / 3600)}h ${String(minutes).padStart(2, "0")}m ${remainder}s`;
-}
-
-function rowTimestamp(item) {
-  if (!Number.isSafeInteger(item.timestamp) || item.timestamp <= 0) return null;
-  const date = new Date(item.timestamp * 1000);
-  if (!Number.isFinite(date.getTime())) return null;
-  const turnStart = item.time_source === "turn_start";
-  const stamp = textElement("time", rowClock.format(date), "row-time");
-  stamp.dateTime = date.toISOString();
-  stamp.title = (turnStart ? "Turn started " : "") + rowDate.format(date);
-  return stamp;
-}
-
-function transcriptRow(item, currentTurn = false) {
-  const text = typeof item.text === "string" ? item.text : "";
-  const role = item.role === "user" || item.role === "assistant" ? item.role : "system";
-  const sent = role === "user" && item.sent === true;
-  const row = document.createElement("article");
-  row.className = `message ${role}${sent ? " sent" : ""}`;
-  row.dataset.currentTurn = String(currentTurn);
-  if (sent) row.dataset.sent = "true";
-  const stamp = rowTimestamp(item);
-  const duration = role === "assistant" && Number.isFinite(item.duration_seconds)
-    && item.duration_seconds >= 0 && item.duration_seconds <= Number.MAX_SAFE_INTEGER
-    ? `Worked for ${elapsedLabel(Math.floor(item.duration_seconds))}` : null;
-  if (stamp || duration || sent) {
-    const heading = textElement("p", "", "row-meta");
-    if (stamp) heading.append(stamp);
-    if (duration) heading.append(textElement("span", duration));
-    if (sent) heading.append(textElement("span", "Sent", "sent-label"));
-    row.append(heading);
-  }
-  const content = role === "system" ? textElement("p", text, "copy system-copy") : renderMarkdown(text);
-  if (item.id != null) row.dataset.messageId = String(item.id);
-  row.dataset.rawText = text;
-  row.append(content);
-  if (role !== "system" && text) {
-    const actions = textElement("div", "", "message-actions");
-    for (const label of ["Copy", "Play"]) {
-      const button = textElement("button", label, "message-" + label.toLowerCase());
-      button.type = "button";
-      actions.append(button);
-    }
-    row.append(actions);
-  }
-  return row;
-}
-
-function activityRow(items, activityStates, tool) {
-  const first = items[0];
-  const group = document.createElement("details");
-  group.className = "activity";
-  const savedStates = items.map(item => activityStates.get(String(item.id))).filter(open => open !== undefined);
-  const savedPeer = tool ? undefined : activityStates.get(String(first.id));
-  group.open = savedPeer ?? (savedStates.length ? savedStates.includes(true) : tool && showToolSteps);
-  const summary = textElement("summary", "");
-  const caret = textElement("span", "", "activity-caret");
-  caret.setAttribute("aria-hidden", "true");
-  const meta = textElement("span", "", "row-meta");
-  const stamp = rowTimestamp(first);
-  if (stamp) meta.append(stamp);
-  const callCount = tool ? new Set(items.map(item => item.call_id ?? item.id)).size : 0;
-  const peerLabel = first.direction === "sent" ? "Sent a message to another session"
-    : first.direction === "received" ? "Received a message from another session" : "Message from another session";
-  const label = tool ? `Ran ${callCount} tool ${callCount === 1 ? "call" : "calls"}`
-    : peerLabel;
-  meta.append(textElement("span", label));
-  summary.append(caret, meta);
-  const body = textElement("div", "", "activity-body");
-  let failed = false;
-  for (const item of items) {
-    const toolDetail = tool || isToolResult(item);
-    const entry = textElement("div", "", "activity-item");
-    entry.dataset.activityId = String(item.id);
-    if (toolDetail && typeof item.summary === "string" && item.summary && item.summary !== item.text) {
-      entry.append(textElement("p", item.summary, "activity-title"));
-    }
-    if (toolDetail && (item.kind === "notice" || item.status === "failed" || item.failed === true)) {
-      entry.classList.add("activity-failed");
-      failed = true;
-    }
-    entry.append(renderMarkdown(typeof item.text === "string" ? item.text : "", { literal: toolDetail }));
-    body.append(entry);
-  }
-  if (failed) {
-    group.classList.add("failed");
-    meta.append(textElement("span", " · failed"));
-  }
-  group.append(summary, body);
-  return group;
-}
-
-export function eventRows(items, activityStates = new Map()) {
-  const rows = [];
-  const paired = peerResults(items);
-  if (paired.size) {
-    const folded = new Set(paired.values());
-    items = items.filter(item => !folded.has(item));
-  }
-  const turnStart = items.findLastIndex(item => item.role === "user" && item.kind !== "peer");
-  for (let index = 0; index < items.length;) {
-    const currentTurn = index > turnStart;
-    const first = items[index++];
-    if (isToolStep(first)) {
-      const group = [first];
-      while (items[index] && isToolStep(items[index])) group.push(items[index++]);
-      rows.push(activityRow(group, activityStates, true));
-    } else if (first.kind === "peer") {
-      const result = paired.get(first);
-      rows.push(activityRow(result ? [first, result] : [first], activityStates, false));
-    } else {
-      rows.push(transcriptRow(first, currentTurn));
-    }
-  }
-  return rows;
 }

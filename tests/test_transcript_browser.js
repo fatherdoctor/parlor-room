@@ -315,6 +315,59 @@ test("phone drag reveals times temporarily and taps expose reply and code action
   }
 });
 
+test("a room item shows its sender above and its chip below, and its buttons work outside the session's list", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const page = await openTranscript(browser, { viewport: { width: 1280, height: 800 },
+      permissions: ["clipboard-read", "clipboard-write"] });
+    const text = "The plan is ready.\n\n```js\nexample()\n```";
+    const item = { id: "ab".repeat(16), seq: 7, kind: "message", role: "assistant", text, timestamp,
+      sender_id: "planner-b", mentions: [] };
+    await page.evaluate(async item => {
+      Object.defineProperty(window, "speechSynthesis", { value: {
+        getVoices: () => [{ localService: true }], speak() {}, cancel() {},
+      } });
+      window.SpeechSynthesisUtterance = class {};
+      const { MessageRow } = await import("/messages/row.js");
+      const { html, render } = await import("/vendor/preact-htm.js");
+      const host = document.createElement("div");
+      host.id = "room-fixture";
+      document.getElementById("history").prepend(host);
+      window.drawRoomRow = chip => render(html`<${MessageRow} item=${{ ...item }} sender="Planner" chip=${chip} />`, host);
+      window.drawRoomRow("Sent");
+    }, item);
+    const row = page.locator("#room-fixture .message");
+    const [sender, copy, chip] = await Promise.all([".message-sender", ".copy", ".message-chip"]
+      .map(selector => row.locator(selector).boundingBox()));
+    assert.ok(sender.y + sender.height <= copy.y + 1, "the sender is above the text");
+    assert.ok(copy.y + copy.height <= chip.y + 1, "the chip is below the text");
+    assert.ok(Math.abs(sender.x - copy.x) <= 1 && Math.abs(chip.x - copy.x) <= 1);
+
+    await row.locator(".message-copy").click();
+    await row.locator(".message-copy[data-done]").waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), text);
+    await row.locator(".code-copy").click();
+    await row.locator(".code-copy[data-done]").waitFor();
+    assert.equal((await page.evaluate(() => navigator.clipboard.readText())).trim(), "example()");
+
+    // A redraw for a new chip keeps the drawn text and the state of playback.
+    await row.locator(".message-play").click();
+    await row.locator(".message-play", { hasText: "Stop" }).waitFor();
+    await page.evaluate(() => {
+      window.drawnCode = document.querySelector("#room-fixture code");
+      window.drawRoomRow("Read");
+    });
+    assert.equal(await row.locator(".message-chip").textContent(), "Read");
+    assert.equal(await row.locator(".message-play").textContent(), "Stop");
+    assert.equal(await page.evaluate(() => document.querySelector("#room-fixture code") === window.drawnCode), true);
+    assert.equal(await row.locator(".code-bar").count(), 1);
+    await row.locator(".message-play").click();
+    await row.locator(".message-play", { hasText: "Play" }).waitFor();
+  } finally {
+    await browser.close();
+  }
+});
+
 test("removing the last session cancels private playback", async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
