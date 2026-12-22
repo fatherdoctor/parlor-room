@@ -168,12 +168,14 @@ test("the menu of a face does each of its five things", async () => {
     await menu.waitFor({ state: "detached" });
     await face(second, "Reviewer").waitFor({ state: "detached" });
 
-    // Add stands in the menu of the page, because the agent has no face now.
+    // Agents, in the menu of the room, brings it back on both pages, because the agent has no face now.
     await face(first, "Reviewer").waitFor({ state: "detached" });
-    await first.locator("#open-menu").click();
-    await first.getByRole("menuitem", { name: "Add an agent" }).click();
-    await first.locator("dialog.room-dialog[open]").getByRole("button", { name: "Add Reviewer" }).click();
-    await face(second, "Reviewer").waitFor();
+    await first.getByRole("button", { name: "Room menu" }).click();
+    await first.getByRole("menuitem", { name: "Agents", exact: true }).click();
+    const agents = first.locator("dialog.room-dialog[open]");
+    await agents.getByRole("checkbox", { name: /^Reviewer/ }).click();
+    await agents.getByText(/^Reviewer joined\./).waitFor();
+    await Promise.all([first, second].map(page => face(page, "Reviewer").waitFor()));
     await first.keyboard.press("Escape");
 
     // Open session goes to the agent's own chat.
