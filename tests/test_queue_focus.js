@@ -16,7 +16,7 @@ const code = outbox + declarations(["stopPlayback", "accessRequired", "closeStre
 function fakeBox(env) {
   return ({ disabled, placeholder, reason }) => {
     Object.assign(env.message, { disabled, placeholder });
-    Object.assign(env.sendButton, { hidden: disabled, title: reason || "Send" });
+    env.sendButton.title = reason || "Send";
     if (reason) env.sendButton.setAttribute("aria-disabled", "true");
     else env.sendButton.removeAttribute("aria-disabled");
   };
@@ -49,7 +49,6 @@ function openComposer() {
   const env = {
     active, states: new Map([[active.id, state]]), message, sendButton,
     source: null, sessions: [active], drawer: { close() {} },
-    stopButton: {},
     approvals: { replaceChildren() {} }, events: { replaceChildren() {} },
     setTimeout: (act, ms) => timers.push([act, ms]), clearTimeout() {},
     renderEvents() {}, conversationHistory: {}, turnControls: {}, activityStatus: {}, setNotice() {}, setSessionStatus() {}, renderSessions() {},

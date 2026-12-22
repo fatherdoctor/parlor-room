@@ -5,8 +5,7 @@
 import { displayedRecovery, showDraftRecovery, syncComposer } from "../composer/ui-composer.js";
 import { request } from "../core/api.js";
 import {
-  activityStatus, answerUpcalls, approvals, drawer, element, events, lists, message, sendButton, setNotice,
-  stopButton, textElement,
+  activityStatus, answerUpcalls, approvals, drawer, element, events, lists, message, setNotice, textElement,
 } from "../core/legacy-dom.js";
 import { createSlice } from "../core/store.js";
 import { closeStream, connectSession, source } from "../core/stream.js";
@@ -65,11 +64,8 @@ export function accessRequired(text = "Ask the console administrator for a new a
   events.replaceChildren(textElement("p", text, "empty"));
   drawer.close();
   setNotice("");
-  stopButton.hidden = true;
   activityStatus.hidden = true;
   renderContextChips(element("composer-context"), null, null);
-  sendButton.title = "Send";
-  sendButton.hidden = false;
   element("session-title").textContent = "Parlor Room";
   setSessionStatus("plain", "Access required");
   renderSessions();
