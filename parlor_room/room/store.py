@@ -23,6 +23,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from ..messages import MAX_MESSAGE
+from ..site_config import OPERATOR_ID
 from . import MODULES
 from .pipeline import Refusal, Stored
 
@@ -243,6 +244,21 @@ class Row:
         if columns["outcome"] is not None:
             event["outcome"] = {"state": columns["outcome"], "key": columns["outcome_key"]}
         return event
+
+    @classmethod
+    def events(cls, tx, rows):
+        """`event` of each row, with `to_person` on a line of an agent that goes to the person: a reply to an ask of the
+        person, and a note to `operator`. It is for the page to draw, and nothing that asks or wakes reads it."""
+        used = [row["trigger_id"] for row in rows if row["trigger_id"] is not None]
+        others = import_module(f"{__package__}.triggers").Rows.asked_by_agents(tx, used) if used else frozenset()
+        events = []
+        for row in rows:
+            event = cls.event(row)
+            if row["sender_role"] == "agent" and (row["mentions"] == [OPERATOR_ID] if row["kind"] == "note" else
+                    row["kind"] == "message" and row["trigger_id"] is not None and row["trigger_id"] not in others):
+                event["to_person"] = True
+            events.append(event)
+        return events
 
 
 class Notes:
@@ -475,5 +491,5 @@ def summary(tx):
     generation = tx.execute("SELECT value FROM room_meta WHERE key = 'room_generation'").fetchone()["value"]
     messages = latest(tx, SNAPSHOT_MESSAGES)
     older = messages and Notes.older(tx, messages[0]["seq"])
-    return {"room_generation": generation, "messages": [Row.event(message) for message in messages],
+    return {"room_generation": generation, "messages": Row.events(tx, messages),
             "earlier": messages[0]["seq"] if older else None}

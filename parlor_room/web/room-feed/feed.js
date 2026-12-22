@@ -138,35 +138,47 @@ export function Time({ stamp }) {
   return html`<time dateTime=${date.toISOString()} title=${rowDate.format(date)}>${rowClock.format(date)}</time>`;
 }
 
-function markMentions(node, handles) {
+const HANDLES = /(^|[^\w.@/-])(@([a-z0-9-]{2,24}))(?![\w-])/gi;
+const AT_PERSON = "mention at-person";
+// The person's name of today, and the word that agents know the person by.
+const personWords = name => [name, "operator"].map(word => word.toLowerCase());
+const personPattern = name => new RegExp(`(^|[^\\p{L}\\p{N}_.@/-])(@(${
+  personWords(name).map(word => word.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")).join("|")}))(?![\\p{L}\\p{N}_-])`, "giu");
+// What stands there: the person's name for that word, else the name as it was typed.
+const personShown = name => typed => typed.toLowerCase() === "@operator" ? `@${name}` : typed;
+
+function markMentions(node, words, pattern = HANDLES, mark = "mention", shown = typed => typed) {
   for (const child of [...node.childNodes]) {
     if (child.nodeType !== 3) {
-      // Text in code or in a link names nobody.
-      if (!["CODE", "PRE", "A"].includes(child.nodeName)) markMentions(child, handles);
+      // Text in code, in a link or in a quote names nobody, and a name that is marked is done.
+      if (!["CODE", "PRE", "A", "BLOCKQUOTE"].includes(child.nodeName) && !child.classList.contains("mention")) {
+        markMentions(child, words, pattern, mark, shown);
+      }
       continue;
     }
     const parts = [];
     let from = 0;
-    for (const match of child.data.matchAll(/(^|[^\w.@/-])(@([a-z0-9-]{2,24}))(?![\w-])/gi)) {
-      if (!handles.includes(match[3].toLowerCase())) continue;
+    for (const match of child.data.matchAll(pattern)) {
+      if (!words.includes(match[3].toLowerCase())) continue;
       const at = match.index + match[1].length;
       const mention = document.createElement("span");
-      mention.className = "mention";
-      mention.textContent = match[2];
+      mention.className = mark;
+      mention.textContent = shown(match[2]);
       parts.push(child.data.slice(from, at), mention);
       from = at + match[2].length;
     }
-    if (parts.length) child.replaceWith(...parts, child.data.slice(from));
+    if (parts.length) child.replaceWith(...[...parts, child.data.slice(from)].filter(part => part !== ""));
   }
 }
 
-// Puts the name that a note goes to before its text. This is display only: the stored text never has it. A text that
+// Puts the name that a message goes to before its text. This is display only: the stored text never has it. A text that
 // begins with the same name keeps its own.
-function addressTo(box, name, seated) {
+function addressTo(box, name, mark) {
   const start = document.createTreeWalker(box, NodeFilter.SHOW_TEXT).nextNode();
-  const own = start?.data.slice(0, name.length).toLowerCase() === name.toLowerCase() && !/^[\w-]/.test(start.data.slice(name.length));
+  const own = start?.data.slice(0, name.length).toLowerCase() === name.toLowerCase() && !/^[\p{L}\p{N}_-]/u.test(start.data.slice(name.length));
+  if (own && start.parentNode.className === mark) return;
   const mention = document.createElement("span");
-  if (seated) mention.className = "mention";
+  if (mark) mention.className = mark;
   mention.textContent = own ? start.data.slice(0, name.length) : name;
   if (own) {
     start.data = start.data.slice(name.length);
@@ -180,14 +192,16 @@ function addressTo(box, name, seated) {
   }
 }
 
-function drawText(source, handles, to, seated) {
+// `person` is the person's name in a message of an agent, else null: each "@name" there is one to the person.
+function drawText(source, handles, to, person) {
   const box = renderMarkdown(source);
+  if (person) markMentions(box, personWords(person), personPattern(person), AT_PERSON, personShown(person));
+  if (to) addressTo(box, to.name, to.mark);
   if (handles.length) markMentions(box, handles);
-  if (to) addressTo(box, to, seated);
   for (const table of box.querySelectorAll(".markdown-table")) table.classList.add("table-scroll");
   const short = box.children.length === 1 && box.firstElementChild.localName === "p"
     && !box.querySelector("code, a, img") && [...box.textContent.trim()].length <= 40;
-  return { nodes: [...box.childNodes], short };
+  return { nodes: [...box.childNodes], short, atPerson: box.querySelector(".at-person") !== null };
 }
 
 // Preact owns only the box: the nodes change only with the text, so another redraw leaves a selection alone.
@@ -220,12 +234,14 @@ function Reference({ item, links }) {
 // A line between two agents that asks nobody. It looks like every other message; only its kind tells them apart.
 const isNote = item => item.kind === "note";
 
-// The member that a note goes to: its @ name of today, or its ID as plain text when it has no seat here. Or null.
-function noteTo(item, members) {
+// Who a message goes to, with the name of today, or null: the person, for an answer to a message of the person; or the
+// member of a note. A member without a seat here has its ID as plain text.
+function addressee(item, members, person) {
+  if (item.to_person === true) return { name: `@${person.name}`, mark: AT_PERSON };
   const id = isNote(item) && Array.isArray(item.mentions) ? item.mentions[0] : null;
   if (typeof id !== "string") return null;
   const handle = text(members.find(member => member.id === id)?.handle);
-  return { name: `@${handle ?? id}`, seated: handle !== null };
+  return { name: `@${handle ?? id}`, mark: handle !== null ? "mention" : "" };
 }
 
 function senderOf(item, members, person) {
@@ -241,18 +257,21 @@ function senderOf(item, members, person) {
 // Long enough to push the talk around it off the screen.
 const isLong = source => source.length > 1500 || source.split("\n").length > 24;
 
-function Message({ item, post, feed, members, snapshot, roomId, onMember, onPerson }) {
+function Message({ item, post, feed, members, snapshot, roomId, direct, onMember, onPerson }) {
   const source = typeof item.text === "string" ? item.text : "";
   const kind = item.role === "system" ? "notice" : "message";
-  const sender = senderOf(item, members, usePerson());
-  const to = noteTo(item, members);
+  const person = usePerson();
+  const sender = senderOf(item, members, person);
+  // In a direct room every message is for the person, so none says it.
+  const to = direct ? null : addressee(item, members, person);
+  const personName = sender.role === "agent" && !direct ? person.name : null;
   // An @ in the text of a note names nobody.
   const named = Array.isArray(item.mentions) && !isNote(item) ? item.mentions : [];
   const handles = members.filter(member => named.includes(member.id) && text(member.handle))
     .map(member => member.handle.toLowerCase());
   // Both words ask the whole room, in a message of the person only.
   if (sender.role === "operator") handles.push("everyone", "all");
-  const drawn = useMemo(() => drawText(source, handles, to?.name, to?.seated), [source, handles.join(" "), to?.name, to?.seated]);
+  const drawn = useMemo(() => drawText(source, handles, to, personName), [source, handles.join(" "), to?.name, to?.mark, personName]);
   const [folded, setFolded] = useState(false);
   // Only a sender that is in the room now has a member, and the person never has one.
   const pitch = useMemo(() => sender.member && !isNote(item) ? parse(source) : null, [source, !sender.member, item.kind]);
@@ -273,7 +292,7 @@ function Message({ item, post, feed, members, snapshot, roomId, onMember, onPers
     <${Bubble} id=${item.id} kind=${kind} role=${sender.role} face=${face} head=${head}
       after=${mark && html`<${Receipt} ...${mark} again=${() => sendPostAgain(roomId, item.id)} />`} data-color=${(sender.member ?? sender.person)?.color}
       data-short=${drawn.short && !image && !item.ref && !pitch ? "true" : undefined} data-folded=${folded ? "true" : undefined} data-seq=${item.seq}
-      data-note=${isNote(item) ? "true" : undefined}>
+      data-note=${isNote(item) ? "true" : undefined} data-to-person=${drawn.atPerson ? "true" : undefined}>
       <${Copy} drawn=${drawn} />
       ${kind === "notice" && html`<${Time} stamp=${item.timestamp} />`}
       <${Reference} item=${item} links=${snapshot.room?.links} />
@@ -402,7 +421,7 @@ export function Feed({ roomId, snapshot, members, about, direct, onMember, onPer
       ${feed && !rows.length && !first && html`<${EmptyRoom}members=${members} about=${about} direct=${direct}
         onChoose=${onChoose} />`}
       ${feed && rows.map(({ key, item, post }) => html`<${Message} key=${key} item=${item} post=${post} feed=${feed}
-        members=${members} snapshot=${snapshot} roomId=${roomId} onMember=${onMember} onPerson=${onPerson} />`)}
+        members=${members} snapshot=${snapshot} roomId=${roomId} direct=${direct} onMember=${onMember} onPerson=${onPerson} />`)}
       <div class="new-line" role="status" data-new=${arrivals ? "true" : undefined} key="new-line">
         ${arrivals > 0 && html`<button type="button" class="primary" onClick=${() => {
           toEnd();

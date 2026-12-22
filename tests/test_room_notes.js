@@ -30,7 +30,7 @@ const talk = [
 const snapshotOf = (messages, extra = {}) => ({ ...fixture, room: { ...fixture.room, label: "Signal Lab", kind: "local" },
   earlier: null, images: {}, messages, members, removed: [], offers: [], mute: { members: [] }, ...extra });
 
-async function withRoom(run, { viewport = { width: 1280, height: 720 }, summary, hash = "#s=desk", scheme = "dark" } = {}) {
+async function withRoom(run, { viewport = { width: 1280, height: 720 }, summary, hash = "#s=desk", scheme = "dark", person } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await browser.newPage({ viewport, colorScheme: scheme });
@@ -45,7 +45,7 @@ async function withRoom(run, { viewport = { width: 1280, height: 720 }, summary,
     const sends = [], asked = [];
     await page.route(`${origin}/**`, route => {
       const url = new URL(route.request().url());
-      if (url.pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions: [chat, desk] } });
+      if (url.pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site", person: person?.() ?? undefined }, sessions: [chat, desk] } });
       if (url.pathname === "/api/room/summary") {
         asked.push(url.searchParams.get("after"));
         return route.fulfill({ json: { room_generation: fixture.room_generation, member_count: 3, paused: false, muted: false,
@@ -136,6 +136,59 @@ test("the name before a note is the @ name of today, in every kind of text, and 
   assert.equal(await page.locator(".feed .receipt, .new-line button").count(), 0);
   assert.deepEqual(sends, []);
 }));
+
+test("a line to the person has the person's name of today, filled, and the edge, and the form of every other", async () => {
+  let person = { name: "Juniper", look: null, face: null };
+  await withRoom(async ({ page, emit, sends }) => {
+    const me = { to_person: true };
+    const talk = [say(1, "kite", "Two are off.", me), say(2, "kite", "@juniper, two are off.", me), say(3, "kite", "@operator two are off.", me),
+      note(4, "rivet", "The tests are green.", "operator"), note(5, "rivet", "Ask @Juniper about it.", "moss"),
+      say(6, "kite", "Mail a@juniper.example, `@Juniper`, @Junipers."), say(7, "operator", "@Juniper is me.")];
+    Object.assign(talk[3], me);
+    await emit(snapshotOf(talk));
+    await page.locator('.feed [data-seq="7"]').waitFor();
+    const pills = () => page.locator(".feed .message").evaluateAll(rows => rows.map(row =>
+      [Array.from(row.querySelectorAll(".at-person"), node => node.textContent).join(), row.dataset.toPerson === "true"]));
+    const wanted = name => [[name, true], ["@juniper", true], [name, true], [name, true], ["@Juniper", true], ["", false], ["", false]];
+    assert.deepEqual(await pills(), wanted("@Juniper"));
+    assert.equal(await page.locator('[data-seq="1"] .copy').innerText(), "@Juniper Two are off.");
+    assert.equal(await page.locator('[data-seq="2"] .copy').innerText(), "@juniper, two are off.");
+    const look = seq => page.locator(`[data-seq="${seq}"] .body`).evaluate(node => {
+      const { backgroundColor, border, borderRadius, padding } = getComputedStyle(node);
+      return [backgroundColor, border, borderRadius, padding, Math.round(node.getBoundingClientRect().left)];
+    });
+    assert.deepEqual(await look(1), await look(6), "the same bubble");
+    const names = await page.locator('.feed [data-color="violet"] .name').evaluateAll(list => list.map(node => getComputedStyle(node).color));
+    assert.deepEqual(new Set(names).size, 1, "one color of a name in every row");
+    const accent = await page.locator('[data-seq="1"]').evaluate(row => {
+      const probe = document.createElement("i");
+      probe.style.color = "var(--accent)";
+      row.append(probe);
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return [color, getComputedStyle(row.querySelector(".at-person")).backgroundColor,
+        getComputedStyle(row.querySelector(".body")).boxShadow.startsWith(color)];
+    });
+    assert.deepEqual(accent.slice(1), [accent[0], true]);
+    assert.deepEqual(sends, []);
+
+    // Another name in the profile: the old lines have it, but for what an agent typed.
+    person = { ...person, name: "Pebble (P.)" };
+    await page.reload();
+    await page.waitForFunction(() => window.testStream);
+    await emit(snapshotOf(talk));
+    await page.locator('[data-seq="1"] .at-person', { hasText: "@Pebble (P.)" }).waitFor();
+    assert.equal(await page.locator('[data-seq="3"] .copy').innerText(), "@Pebble (P.) two are off.");
+    person = null;
+    await page.reload();
+    await page.waitForFunction(() => window.testStream);
+    await emit(snapshotOf(talk));
+    await page.locator('[data-seq="1"] .at-person', { hasText: "@You" }).waitFor();
+    // With one agent every message is for the person.
+    await emit(snapshotOf(talk, { room: { ...fixture.room, label: "Moss", kind: "local", form: "direct" }, members: members.slice(2) }));
+    await page.waitForFunction(() => document.querySelectorAll(".at-person").length === 0);
+  }, { person: () => person });
+});
 
 test("markup in a note is text, an @ in it names nobody, and a member that is gone has its ID", () => withRoom(async ({ page, emit }) => {
   await emit(snapshotOf([note(1, "rivet", '<img src=x onerror="window.bad = 1"> @moss **look**', "scout"), note(2, "juniper", "I am gone.")]));

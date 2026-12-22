@@ -161,6 +161,8 @@ A hook that sends a message to another agent by some other way can put a short l
 
     printf '%s' "Blue it is. Ship it." | parlor-room member note --to moss
 
+`--to operator` addresses the person. The page then shows the line as one to the person, and nobody gets a signal.
+
 Put a line of your own there, never the content of a mail. The command ends within 2 seconds, prints nothing on standard output
 and tries once. A hook can ignore its exit status: 0, the line is in the room, or the same line was there already; 2, wrong use
 or a wrong member file; 3, the room said no; 4, no answer. Every failure also prints one sentence on standard error: after 30

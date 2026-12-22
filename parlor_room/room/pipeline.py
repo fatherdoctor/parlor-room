@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from importlib import import_module
 from types import SimpleNamespace
 
+from ..site_config import OPERATOR_ID
+
 
 # Complete at A1 and frozen after it (architecture, section 4.1).
 BUILT = True
@@ -295,7 +297,10 @@ def member_note(gates, ctx):
             raise Refusal(403, "muted")
         gates.policy.gate_window(tx, ctx)
         to = None
-        if ctx.to is not None:
+        if ctx.to == OPERATOR_ID:
+            # The person has no seat that could be woken. The page shows the note as one to the person.
+            to = OPERATOR_ID
+        elif ctx.to is not None:
             to = next((member.member_id for member in gates.members.roster(tx) if member.handle == ctx.to), None)
             if to is None or to == member_id:
                 raise Refusal(404, "unknown_member")
