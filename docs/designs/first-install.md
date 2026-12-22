@@ -13,8 +13,9 @@ No code comes with this page.
    wrong and how to cure it. Each works with no argument.
 2. **The first install is one Linux account** for the page's server and the agents.
 3. **The owner allows an agent on the page, with one tap.** A linked agent shows as "wants to join" with two
-   switches and "Allow". No command gives a power, whoever runs it, so an agent cannot say yes for itself. An agent
-   of another Linux account gets its powers from its own owner, by that owner's link command (section 4).
+   switches and "Allow". No command gives a power to an agent of this account. The commands that could be a way
+   around the tap refuse under an agent and without a terminal (section 7). An agent of another Linux account gets
+   its powers from its own owner, by that owner's link command (section 4).
 4. **One helper for one agent,** with the send gate and the wake endpoint of that session. No JSON, no process
    number and no hash is shown to a person. **Each agent has its own token and member file,** found by its session.
 5. **Nothing listens outside `127.0.0.1`.** Setup writes a loopback site only.
@@ -39,8 +40,10 @@ Setup gives no power. It ends with: `2 agents wait for you on the page. Open it 
   account with its link folder, `agent_socket` and `room_data`. So "New room" works with no further edit.
 - **The command's name, with nothing left to the `PATH`.** Setup puts a link `parlor-room` into the first folder of
   the person's `PATH` that lies in the home folder, else into `~/.local/bin`, and asks a new login shell whether it
-  finds the command. When it does not, each helper types the wake's command with its full path **[NOT KNOWN:
-  T4]**, and our messages print the full path too. So no ask fails in silence.
+  finds the command. `start-agent` puts that folder on the `PATH` of its session. For an agent that ran before, `join`
+  reads the `PATH` of its process; when the command is not found there, the room does not wake it, and its row says
+  "Start it again with: parlor-room start-agent claude". The wake line itself never changes (T4). Our messages print the
+  full path when the person's shell does not find the name.
 - For each agent with a yes at question 3: what `join` writes (section 4).
 
 **The sign-in, last.** A one-use link must reach the right browser, so setup looks where the person sits:
@@ -59,7 +62,7 @@ The command reads `/proc` for processes of its own account whose program is `cla
 
 | What it needs | Claude Code, Antigravity | Codex |
 |---|---|---|
-| The conversation | The transcript that this process writes **[NOT KNOWN: T1]**. With two candidates it asks: "Type one word in that session now", and takes the file that grows | The thread of its app-server socket **[NOT KNOWN: T2]** |
+| The conversation | Claude Code writes `~/.claude/sessions/<PID>.json` with the session ID and the start ticks of its process; the transcript is the file with that ID below `~/.claude/projects/` (T1). Without that file it asks: "Type one word in that session now", and takes the file that grows. Antigravity: the second way until it is tried | The app-server's list of loaded threads, each with its folder and state (T2) |
 | A place to type | The tmux pane whose process is the agent or its parent, from `tmux list-panes -a` on the account's own tmux server | Not needed: the app-server takes the message |
 | The name | The last part of the working folder, first letter large: "Shop". The @ name by the rule of the rooms design | The same |
 
@@ -70,7 +73,10 @@ terminal that a small program named tmux holds; setup says so with the next comm
 the work, it starts the agent inside tmux in this same window (it installs nothing; when tmux is missing it names the
 system's install line). It prints four lines and waits for Enter: `Your agent runs inside tmux, a program that keeps
 it running when this window closes. To leave it running: press Ctrl+B, then D. To come back: parlor-room start-agent
-claude. It waits on the page for your "Allow".` The helper links the agent when its conversation exists. A second
+claude. It waits on the page for your "Allow".` The card on the page comes at once. **Before the first message there is no
+transcript file** (T1), so the gate and the page take an agent without one: an empty conversation, whose file the first
+message makes. After `/clear` the same process writes another file; the helper reads the session ID before each input and
+gives the server the new one. A second
 call in the same folder comes back to the running agent and starts no second one. For Codex it starts the agent with
 the app-server socket that the page reads. When no agent runs at all, setup prints this command.
 
@@ -93,9 +99,9 @@ Room and press Allow.` It stops at the first failure with the sentence of `docto
 After a restart of the agent, `start-agent` or `join` brings it back with what the owner allowed: the server keeps
 it by the agent's ID. `parlor-room leave [NAME]` stops the helper and removes the link.
 
-**The tap.** The page shows a linked agent that has no answer yet as a card: "Shop wants to join", the folder and the
-program, two switches, "You can write to it" and "The room can wake it", both on, and the buttons **Allow** and
-"Not now". `POST /api/agents/allow` (`agent`, `write`, `wake`) needs the sign-in cookie and the Origin check of a
+**The tap.** The page shows a linked agent that has no answer yet as a card: "Shop wants to join", **its @ name in a field**
+("@shop", with the rules of the rooms design; "Allow" is the yes to it), the folder and the program, two switches, "You can write to it" and "The room can wake it", both on, and the buttons **Allow** and
+"Not now". `POST /api/agents/allow` (`agent`, `handle`, `write`, `wake`) needs the sign-in cookie and the Origin check of a
 send, and writes an audit record. The server keeps the answer in its own data (`room_data/agents.sqlite`, opened only
 by `onboard/powers.py`). The two switches stay in the agent's details for a later change. Until "Allow", the agent is
 in no list, cannot be read on the page and can be put in no room.
@@ -106,14 +112,17 @@ the console's account, and sends the verb `powers` with the agent's token. The a
 believes no other account and keeps no answer, so a switch that is turned off counts at the next message; no answer
 means no. Every check of today's gate stays: the pane, the process, the program, the conversation, the caller's
 account, one input at a time [code: `terminal_gate.py`]. At the first allowed wake the helper adds for Claude Code
-the one rule that lets the session run `parlor-room member` without a dialog **[NOT KNOWN: T3]**.
+the one rule that lets the session run `parlor-room member` without a dialog: `Bash(parlor-room member:*)` in
+`.claude/settings.local.json` of the agent's folder (T3). It works in a session that runs.
 
 **The agent owner's stop.** `parlor-room stop NAME [--write] [--wake]` makes a stop file in the agent's folder; the
-helper looks for it before it asks the server, and no tap gets past it. `parlor-room stop NAME --off` removes it.
+helper looks for it before it asks the server, and no tap gets past it. `parlor-room stop NAME --off` removes it, and
+refuses under an agent like the commands of section 7.
 
 **An agent of another Linux account.** The page's owner cannot say yes for it. Its own owner runs one command in his
-account, after the grant of today: `parlor-room join --site FOLDER [--write] [--wake]`. That run is his yes: it makes
-the enable files of today, and its helper is not marked "the page decides". On the page, "Allow" takes it into the
+account, after the grant of today: `parlor-room join --site FOLDER [--write] [--wake]`. That run is his yes, so with one of
+the two flags it refuses under an agent and without a terminal (section 7). It makes the enable files of today, and its
+helper is not marked "the page decides". On the page, "Allow" takes it into the
 list; its switches show what its owner gave and can only take away.
 
 **One member file for each agent.** The fixed wake line names no file, so `parlor-room member`, with no `--member` and
@@ -172,8 +181,14 @@ link "Something does not work?" use the same sentences.
 
 ## 7. What stays safe, and what does not yet
 
-- **No command gives a power,** so an agent that runs `join`, by a message or a text that it read, gains nothing.
-  Under an agent `join` links only its own ancestor. No verb of the member socket allows.
+- **No command gives a power to an agent of this account,** so an agent that runs `join`, by a message or a text that it
+  read, gains nothing. Under an agent `join` links only its own ancestor. No verb of the member socket allows.
+- **The ways around the tap refuse.** A new sign-in link would let an agent press "Allow" for itself. So `key`,
+  `enroll-device`, the link at the end of `setup`, `stop --off`, and `join --site` with `--write` or `--wake` stop with one
+  sentence when an agent's program is among their ancestors, or when input and output are no terminal: `Run this
+  yourself, in a terminal of your own.` A configured `enrollment_uid` replaces the terminal, as today, and not the first check.
+- **The limit, in one sentence for the page and the docs:** this stops a text that talks an agent into it; an agent that sets
+  out to do it can start a terminal of its own, away from its ancestors, and only the sign-in for each person closes that.
 - **Only a signed-in page allows,** with the cookie and the Origin check. The helper believes only the console's
   account, asked afresh each time. The agent's owner can always stop it (the stop files, `leave`).
 - **Nothing that protects today is taken out:** the gate's checks, the wake's limits and stamp file, the reply policy,
@@ -205,10 +220,14 @@ that needs a thief who is already inside is a line in the follow-ups of the sign
 
 ## 9. Tries, the measure and the build
 
-**Tries,** in scratch sessions with invented text, before tasks 2 and 5: T1 which file tells the transcript of a
-running Claude Code and `agy` process; T2 how Codex starts with an app-server socket, and how its thread is named; T3
-the exact permission rule, and whether it ends the dialog for `parlor-room member`; T4 that the wake's command with a
-full path fits one row, else the helper puts the folder on the session's `PATH`.
+**Tries,** in scratch sessions with invented text, 2026-12-22, Claude Code 2.1.355 and Codex 0.179.0:
+
+| Try | Result |
+|---|---|
+| T1 | `~/.claude/sessions/<PID>.json` has the session ID, the folder and the start ticks, equal to field 22 of `/proc/PID/stat`. The transcript exists only after the first message. `/clear` gives the same process a new ID and a new file. The process holds no open descriptor of its transcript. The file is Claude Code's own and not documented: the growing file stays as the second way. `agy`: not tried |
+| T2 | `codex app-server daemon start` makes `$CODEX_HOME/app-server-control/app-server-control.sock` (a link). `thread/loaded/list` and `thread/read` name each thread with its folder and state, with no sign-in needed. A thread does not say which window shows it: with two in one folder, ask. Not tried: that a plain `codex` window joins that server |
+| T3 | Without the rule each new command asks. With `Bash(parlor-room member:*)` a fresh wake runs `read` and `post` with no dialog, also with a pipe or a text block before it; `parlor-room member read; touch x` still asks. The full path needs a rule of its own. After a refused dialog the agent hesitates to run the command again, so the rule comes before the first wake |
+| T4 | The line has 57 characters. With a path of 33 it has 79 and fits a pane from 82 columns; the endpoint refuses a line over 60. So the line stays as it is, and the `PATH` carries the name |
 
 **The measure: a simulated person.** A model with no source, no word from us and no earlier run gets a clean account
 with one agent open in a plain terminal, and the public pages only (the README and `docs/first-ten-minutes.md`, a
@@ -226,25 +245,20 @@ and `@everyone ` in the box. From card 4 and the @ names addition: an ask that r
 handle, the rename. **It changes card 2 in one point:** a token and a member file for each agent, found by the
 session's process, in place of one for the account.
 
-**Build tasks,** about 30 minutes each, parallel by files. Every new command lives in the new package
-`parlor_room/onboard/`; only task 1 touches `server.py`.
+**Build cards,** nine, in place of the fourteen tasks of the first version. Every new command lives in the new package
+`parlor_room/onboard/`.
 
-| # | Task | Files | After |
-|---|---|---|---|
-| 1 | The default paths; `setup`, `serve`, `key`, `check` with no argument; the hooks of the new commands | `onboard/paths.py`, `onboard/__init__.py`, `server.py`, `first_setup.py`, `tests/test_onboard_paths.py` | rooms card 2 (same file) |
-| 2 | Find the agents | `onboard/find.py`, `tests/test_onboard_find.py` (an invented `/proc` folder, a tmux server of the test) | T1, T2 |
-| 3 | The questions of setup, where the browser is, the command's name, and what it writes | `onboard/wizard.py`, `tests/test_onboard_wizard.py` | rooms card 1 for the two keys |
-| 4 | `join`, `leave` and `stop`; no power from any command | `onboard/join.py`, `tests/test_onboard_join.py` | rooms card 2 |
-| 5 | The helper `attend`: it asks the server before each input, believes only the console's account, obeys the stop files; `start-agent` | `onboard/attend.py`, `onboard/ask_server.py`, `onboard/start_agent.py`, `tests/test_onboard_attend.py`, `tests/test_ask_server.py`, `tests/test_start_agent.py` | T2, T4 |
-| 6 | The member command finds its file | `room/cli.py`, `tests/test_room_cli_agent_file.py` | rooms card 2 (same file) |
-| 7 | A token for each agent on the server's side, and the verb `powers` | `room/agents.py`, `room/members.py`, `tests/test_agent_tokens.py` | rooms card 2 (same files) |
-| 8 | `doctor` | `onboard/doctor.py`, `tests/test_onboard_doctor.py` | none; the agent checks use a fake until task 4 |
-| 9 | The page: the card "wants to join" and its switches, "Say hello", "Add your first agent", the button "Sign in" of a link | `web/settings/first-setup.js`, `web/onboard/` (new: `join-card.js`, `first-agent.js`, `say-hello.js`, `sign-in.js`, `onboard.css`), `access.py`, `tests/test_join_card_page.js`, `tests/test_link_press.py` | none, over a fake of task 14 |
-| 10 | The page: the ticks, the first line and `@everyone ` of a new room | `web/rooms/new-room.js`, `web/rooms/first-line.js` (new), `tests/test_rooms_first_line.js` | rooms card 3 (same file) |
-| 11 | A new agent reaches the page in 2 seconds | `registry.py`, `sessions_api.py`, `tests/test_link_appears.py` | rooms card 1 (same file) |
-| 12 | The README's quick start, `docs/first-ten-minutes.md` with its pictures, the user service's text | `README.md`, `docs/`, `scripts/parlor-room.service` | tasks 3, 4, 9, 10 |
-| 13 | The whole story as a test; then the runs of the simulated person | `tests/test_first_install.py` | all |
-| 14 | The tap on the server: the route, the stored answer, the audit record; an agent that is not allowed is in no list and no room | `onboard/powers.py`, `onboard/allow_api.py`, `routes.py`, `tests/test_allow_api.py` | rooms card 1 (same file `routes.py`) |
+| # | Card | After |
+|---|---|---|
+| 1 | The commands with no argument, the default paths, and the check for a person at a terminal | the command line in `main.py` |
+| 2 | An agent with no message yet, and after `/clear` (deep) | the @ names; Stop for Claude |
+| 3 | Find the agents, and `doctor` | nothing |
+| 4 | The tap on the server: one token for each agent, `powers`, the stored answer (deep) | rooms cards 1, 2 and 4, the @ names |
+| 5 | The helper `attend`: it asks before each input (deep) | 2, 4 |
+| 6 | `join`, `leave`, `stop`, and the member command that finds its file | 1, 3, 4 |
+| 7 | `start-agent` and the questions of `setup` | 5, 6 |
+| 8 | The page: the card, the first agent, "Say hello", the first line of a room | rooms card 3, the page's shared names |
+| 9 | The story as a test, the README, the ten minutes in pictures, the security page | all |
 
-Tasks 2, 8 and 9 can start today, beside the tries. Tasks 5, 6, 7 and 14 are `deep`: they hold the powers and the
-identity, state their safety reasoning, and get a review by two different models.
+Card 9 takes the script `scripts/parlor-agent` and `docs/first-install.md` away: they carry a new person until then. The
+runs of the simulated person come after card 9.
