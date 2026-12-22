@@ -63,11 +63,14 @@ export function placeHeading(list) {
 // --- The summaries of the rooms that are not open ---
 
 const reading = new Set();
-const waiting = new Set();
+// The rooms that were asked for while a read of them ran. The value is true when the open room needs the answer.
+const waiting = new Map();
 
-async function readSummary(roomId) {
+// One read more follows a read that others waited for. After a failed one it follows only for the open room that needs its
+// time: that room asks once, so a server that keeps failing gets no loop. A question of the list has its next refresh.
+async function readSummary(roomId, needed = false) {
   if (reading.has(roomId)) {
-    waiting.add(roomId);
+    waiting.set(roomId, needed || waiting.get(roomId) === true);
     return;
   }
   reading.add(roomId);
@@ -81,17 +84,20 @@ async function readSummary(roomId) {
   } finally {
     reading.delete(roomId);
   }
+  const asked = waiting.get(roomId);
+  waiting.delete(roomId);
   if (!(getState().sessions ?? []).some(entry => entry.id === roomId)) return;
   if (!Number.isSafeInteger(summary?.last_seq)) {
-    waiting.delete(roomId);
-    return setRoomUi("summaries", roomId, { ...roomUi().summaries[roomId], failed: true });
+    setRoomUi("summaries", roomId, { ...roomUi().summaries[roomId], failed: true });
+    if (asked === true) void readSummary(roomId);
+    return;
   }
   // A device that never showed this room starts to count now: its whole history is not news.
   if (seenSeq(roomId, summary.room_generation) === null) {
     markSeen(roomId, summary.room_generation, Math.max(summary.last_seq, summary.last_note ?? 0));
   }
   setRoomUi("summaries", roomId, { ...summary, after: after?.seq ?? null });
-  if (waiting.delete(roomId)) void readSummary(roomId);
+  if (asked !== undefined) void readSummary(roomId);
 }
 
 // How many messages are new, and whether notes are. The count of the server holds for the line it was asked about; for
@@ -182,7 +188,7 @@ function Row({ entry, current, agent, picture }) {
   const stamp = talkedAt(feed, summary, current);
   const date = stamp === null ? null : new Date(stamp * 1000);
   const asks = current && lacksTalk(feed, summary);
-  useLayoutEffect(() => { if (asks) void readSummary(entry.id); }, [asks]);
+  useLayoutEffect(() => { if (asks) void readSummary(entry.id, true); }, [asks]);
 
   const root = useRef(null);
   // After each draw, because the list draws every row again when an entry comes or goes.

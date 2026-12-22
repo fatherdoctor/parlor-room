@@ -25,7 +25,8 @@ const replaced = {
     export function MentionPicker() { return html\`<ul class="picker"><li>Test picker</li></ul>\`; }`,
 };
 
-// `fresh` is true for a page that opens no chat. `summaries` is what the server says of a room beside the usual, by its ID.
+// `fresh` is true for a page that opens no chat. `summaries` is what the server says of a room beside the usual, by its ID: the
+// values, or a function that gives them, also later.
 async function withPage(sessions, run, { hash = "", viewport = { width: 1280, height: 720 }, fresh = false, summaries = {} } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
@@ -44,7 +45,7 @@ async function withPage(sessions, run, { hash = "", viewport = { width: 1280, he
       };
     });
     const server = { sessions, reads: 0 };
-    await page.route(`${origin}/**`, route => {
+    await page.route(`${origin}/**`, async route => {
       const url = new URL(route.request().url());
       if (url.pathname === "/api/sessions") {
         server.reads += 1;
@@ -52,8 +53,9 @@ async function withPage(sessions, run, { hash = "", viewport = { width: 1280, he
       }
       if (url.pathname === "/api/room/summary") {
         const room = url.searchParams.get("room");
+        const own = typeof summaries[room] === "function" ? await summaries[room]() : summaries[room];
         return route.fulfill({ json: { room_generation: fixture.room_generation, last_seq: 0,
-          member_count: room === direct.id ? 1 : 2, paused: false, muted: false, ...summaries[room] } });
+          member_count: room === direct.id ? 1 : 2, paused: false, muted: false, ...own } });
       }
       if (Object.hasOwn(replaced, url.pathname)) {
         return route.fulfill({ contentType: "text/javascript", body: replaced[url.pathname] });
@@ -74,7 +76,7 @@ async function withPage(sessions, run, { hash = "", viewport = { width: 1280, he
         await new Promise(resolve => setTimeout(resolve, 50));
       }
     };
-    await run({ page, emit, refresh });
+    await run({ page, emit, refresh, server });
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
@@ -305,6 +307,46 @@ test("the time of such a room is read again after an old summary and after a fai
     await refresh([chat, desk]);
     await timeIs(page, talkedAt);
   }, { hash: "#s=desk", summaries: failed });
+});
+
+test("a room that opens while an older read of its summary is held back has the newest time after both answers", async () => {
+  const notices = { ...fixture, messages: fixture.messages.filter(({ kind }) => kind === "notice"), earlier: 415 };
+  const newest = { last_at: talkedAt, last_seq: 415 };
+  const failed = { last_seq: null }; // An answer without `last_seq` is a failed one.
+  for (const [why, older, later, seconds] of [
+    ["the older answer is old", { last_at: talkedAt - 900, last_seq: 2 }, newest, talkedAt],
+    ["the older answer failed", failed, newest, talkedAt],
+    ["both failed", failed, failed, null],
+  ]) {
+    let asked = 0;
+    let release;
+    const held = new Promise(resolve => { release = () => resolve(older); });
+    const summaries = { desk: () => {
+      asked += 1;
+      return asked === 1 ? held : later;
+    } };
+    await withPage([chat, desk], async ({ page, emit, server }) => {
+      // The page reads the list twice when it starts. After that only a refresh reads it.
+      while (server.reads < 2 || asked < 1) await page.waitForTimeout(20);
+      await rowOf(page, "desk").click();
+      await page.waitForFunction(() => window.testStream.url.startsWith("/api/room/events"));
+      await emit(notices);
+      await page.locator(".feed .message").first().waitFor({ state: "attached" });
+      await page.waitForTimeout(100);
+      assert.equal(asked, 1, `${why}: the older read still runs`);
+      const reads = server.reads;
+      release();
+      const time = rowOf(page, "desk").locator("time");
+      if (seconds !== null) {
+        await page.waitForFunction(iso => document.querySelector('#session-list [data-session="desk"] time').getAttribute("datetime") === iso,
+          new Date(seconds * 1000).toISOString(), { timeout: 5000 });
+      }
+      await page.waitForTimeout(300);
+      assert.equal(await time.isVisible(), seconds !== null, why);
+      assert.equal(asked, 2, `${why}: one read more, and no loop`);
+      assert.equal(server.reads, reads, `${why}: without a refresh of the list`);
+    }, { hash: "#s=demo", summaries });
+  }
 });
 
 // --- A fresh page ---
