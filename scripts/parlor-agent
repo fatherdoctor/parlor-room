@@ -2,7 +2,7 @@
 """The commands of docs/first-install.md, until the program has its own.
 
     page [--port N]                  make the page if there is none, and start or restart it
-    link                             a sign-in link for one more browser or phone
+    link [phone]                     a sign-in link for a browser on this computer, or for your phone
     start NAME FOLDER                start Claude Code in a tmux session and show it
     connect NAME                     let the page read this agent and write to it
     team "CHAT NAME" NAME NAME...    make the team chat, or change its name and its agents
@@ -134,13 +134,18 @@ def page(*options):
         print(f"Then start an agent: {ME} start anna ~/anna")
 
 
-def link():
+def link(device="computer"):
+    if device not in ("computer", "phone"):
+        raise TypeError
     config = configuration()
-    origin = f"{'https' if config.get('certificate') else 'http'}://{config['hosts'][-1]}"
+    if device == "phone" and not config.get("certificate"):
+        raise Stop(f"The page is not ready for a phone yet. Run: {ME} phone")
+    origin = f"{'https' if config.get('certificate') else 'http'}://{config['hosts'][-1 if device == 'phone' else 0]}"
     if not sys.stdout.isatty():
-        print(f"For a sign-in link, run in a terminal: {ME} link")
+        print(f"For a sign-in link, run in a terminal: {ME} link{' phone' if device == 'phone' else ''}")
         return
-    print("Open this link in the browser. It works once, for 10 minutes:", flush=True)
+    print(f"Link for {'your phone' if device == 'phone' else 'a browser on this computer'}. "
+          "It works once, for 10 minutes, and replaces a link that nobody used:", flush=True)
     done = subprocess.run([str(REPO / "parlor-room"), "enroll-device", str(CONFIG), origin],
                           stderr=subprocess.PIPE, text=True)
     if done.returncode:
@@ -249,6 +254,7 @@ def own_address():
 
 def phone(address=None):
     config = configuration()
+    moved = not config.get("certificate")
     address = ipaddress.IPv4Address(address or own_address())
     if not address.is_loopback and not any(address in network for network in PRIVATE_NETS):
         raise Stop(f"{address} is not a private address. See yours with hostname -I, then run: {ME} phone ADDRESS")
@@ -278,9 +284,12 @@ def phone(address=None):
                   certificate=str(KEYS / "page.crt"), private_key=str(KEYS / "page.key"))
     save_config(CONFIG, config, Settings)
     page()
-    print(f"The new address is https://{address}:{config['port']}\n"
+    if moved:
+        print(f"The old http address stops working. On this computer, use this one: https://127.0.0.1:{config['port']}\n"
+              "That browser stays signed in, and warns about the certificate until it trusts the file below.")
+    print(f"For your phone, the address is https://{address}:{config['port']}\n"
           f"1. Put this file on your phone and let the phone trust it: {KEYS / 'parlor-ca.crt'}\n"
-          f"2. Then make a link for the phone: {ME} link")
+          f"2. Then make a link for the phone: {ME} link phone")
 
 
 VERBS = {"page": page, "link": link, "start": start, "connect": connect, "team": team, "phone": phone}

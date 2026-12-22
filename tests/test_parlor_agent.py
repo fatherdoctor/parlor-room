@@ -57,6 +57,17 @@ class FirstInstallTests(unittest.TestCase):
         self.assertEqual(done.returncode, status, done.stdout + done.stderr)
         return done.stdout + done.stderr
 
+    def link(self, *words):
+        """What `link` prints in a terminal, as "link for DEVICE. ADDRESS"."""
+        main, terminal = os.openpty()
+        self.addCleanup(os.close, main)
+        done = subprocess.run([sys.executable, str(HELPER), "link", *words], env=self.env, stdout=terminal,
+                              stderr=subprocess.PIPE, text=True, timeout=60)
+        os.close(terminal)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        first, second = os.read(main, 4096).decode().split("\r\n")[:2]
+        return f"{first[0].lower()}{first[1:].split('.')[0]}. {second}"
+
     def until(self, look):
         for _ in range(200):
             if found := look():
@@ -119,7 +130,13 @@ class FirstInstallTests(unittest.TestCase):
         import ssl
         self.helper("page", "--port", str(self.port))
         self.assertIn("not a private address", self.helper("phone", "192.0.2.1", status=1))
-        self.helper("phone", "127.0.0.2")
+        self.assertIn("./scripts/parlor-agent phone", self.helper("link", "phone", status=1))
+        self.assertIn(f"link for a browser on this computer. http://127.0.0.1:{self.port}/", self.link())
+        said = self.helper("phone", "127.0.0.2")
+        self.assertIn(f"old http address stops working. On this computer, use this one: https://127.0.0.1:{self.port}", said)
+        self.assertIn(f"link for your phone. https://127.0.0.2:{self.port}/", self.link("phone"))
+        self.assertIn(f"link for a browser on this computer. https://127.0.0.1:{self.port}/", self.link())
+        self.assertNotIn("old http address", self.helper("phone", "127.0.0.2"))
         trust = ssl.create_default_context(cafile=str(self.base / "https/parlor-ca.crt"))
         with urllib.request.urlopen(f"https://127.0.0.2:{self.port}/", context=trust, timeout=10) as answer:
             self.assertEqual(answer.status, 200)

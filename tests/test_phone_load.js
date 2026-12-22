@@ -55,6 +55,16 @@ test("phone loads a real session and reconnects with its cookie", async t => {
   });
 });
 
+test("a used link says so in plain words", async t => {
+  await withPhone(t, [], async (page, link) => {
+    await page.goto(link, { waitUntil: "domcontentloaded" });
+    await page.locator("#events").getByText("Fixture message").waitFor({ timeout: 10000 });
+    await page.goto("about:blank");
+    await page.goto(link, { waitUntil: "domcontentloaded" });
+    await page.locator("#events").getByText("Each link works once, on one device").waitFor({ timeout: 10000 });
+  });
+});
+
 test("a silent retry after a stream error recovers without a reload", async t => {
   await withPhone(t, ["--interrupt"], async (page, link) => {
     let streams = 0;

@@ -16,8 +16,11 @@ async function start() {
     window.history.replaceState(null, "", location.pathname);
     try {
       await request("/api/enroll", { key });
-    } catch {
-      return accessRequired("This access link could not be redeemed. Request a fresh link.");
+    } catch (error) {
+      // The server gives one answer for a used, an expired and a replaced link, so the words name all three.
+      return accessRequired(error.status === 401
+        ? "This sign-in link does not work any more. Each link works once, on one device, for 10 minutes, and a newer link replaces it. Ask for a new link."
+        : "Parlor Room did not answer. Open the link again.");
     }
   }
   try {
