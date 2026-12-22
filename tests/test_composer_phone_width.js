@@ -142,6 +142,7 @@ test("the page's own session box keeps the phone layout while idle, busy and sen
     const input = page.locator("#message");
     await emit({});
     assert.deepEqual(await checkLayout(page, form, "idle"), ["Voice"]);
+    assert.ok((await form.boundingBox()).width >= 360 * 0.85, "the box of a one-on-one chat, as in a room (test_room_feed.js)");
     const row = (await input.boundingBox()).y;
     await emit({ status: "Working", controls: { active: true, stop: "demo-stop" } });
     assert.deepEqual(await checkLayout(page, form, "busy"), ["Stop", "Voice"]);

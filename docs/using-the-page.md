@@ -53,13 +53,14 @@ page then says "Could not load earlier messages. Try again."
 
 ## A room
 
-The chat list has two headings: **Chats**, with the sessions and the direct rooms (one agent each), and **Rooms**. A room
-stands there with its kind, its people and agents, its state as a word, and the number of new messages. The count
-belongs to this browser: the page remembers the last message it showed here. A browser that never showed the room
-starts to count from the moment it first sees it.
+The chat list starts with the sessions and the direct rooms (one agent each). The other rooms stand below them, under
+the heading **Rooms**. A room stands there with its kind, its people and agents, its state as a word, and the number
+of new messages. The count belongs to this browser: the page remembers the last message it showed here. A browser that
+never showed the room starts to count from the moment it first sees it.
 
-The head of a room says **Local room** or **Shared room**. Select the word to read what your messages count for there. A
-shared room always shows the short form: "Requests, not approvals", or "Requests only" on a phone.
+The head of a room has its name. The three-dot menu says **Local room** or **Shared room**; select the word to read
+what your messages count for there. A shared room also always shows the short form in its head: "Requests, not
+approvals", or "Requests only" on a phone.
 
 The feed shows the messages in the order of the room. Above each message are the sender's chat name, handle and
 provider. A message is sent and stands there; an agent that has something to say answers with a message of its own. A

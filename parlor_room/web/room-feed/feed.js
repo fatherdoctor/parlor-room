@@ -18,7 +18,8 @@ import { FirstPage, PitchCard, parse, useNameless } from "./pitch.js";
 //   summaries  the last answer of /api/room/summary (row.js)
 //   posts      the message on its way to the room (index.js)
 //   adding     true while the dialog that adds an agent is open (index.js)
-const slice = createSlice("ui.room-feed", { feeds: {}, seen: {}, summaries: {}, posts: {}, adding: {} });
+//   details    true while the dialog with the kind of the room is open (index.js)
+const slice = createSlice("ui.room-feed", { feeds: {}, seen: {}, summaries: {}, posts: {}, adding: {}, details: {} });
 
 export function roomUi(state = getState()) {
   return state["ui.room-feed"];

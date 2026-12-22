@@ -210,11 +210,9 @@ function MessageBar({ roomId, snapshot, direct, field }) {
   const speaks = snapshot.connection !== "connected" || draft.trim() || post?.state === "sending";
   // The press is stopped so that the field keeps its focus and the phone keyboard stays open.
   // In a direct room every message is for the one member.
-  const before = !direct && html`
-    <button type="button" class="icon-button at-button" title="Mention a member" aria-label="Mention a member"
-      onMouseDown=${event => event.preventDefault()} onClick=${() => typeMention(field())}>@</button>
-  `;
   const actions = html`
+    ${!direct && html`<button type="button" class="icon-button at-button" title="Mention a member" aria-label="Mention a member"
+      onMouseDown=${event => event.preventDefault()} onClick=${() => typeMention(field())}>@</button>`}
     <button type="button" class="icon-button add-button" title="Add an image" aria-label="Add an image"
       onClick=${() => openPicker(context)}>+</button>
     <p class="send-line" role="status">${speaks ? reason || note : ""}</p>
@@ -223,24 +221,25 @@ function MessageBar({ roomId, snapshot, direct, field }) {
   return html`
     <div class="draft-place"><${DraftImage} context=${context} /></div>
     <${ComposerBox} viewId=${roomId} kind="room" onSubmit=${submit}
-      controls=${{ reason, before, actions, placeholder: "Message" }} />
+      controls=${{ reason, actions, placeholder: "Message" }} />
   `;
 }
 
 // --- The view ---
 
-// What the operator's words count for in this room. Only the `room` key of the snapshot decides it. The word opens the
-// details with the whole sentence; for a shared room the short form of it is always in sight.
+// What the operator's words count for in this room. Only the `room` key of the snapshot decides it. The three-dot menu
+// has the word, which opens the details with the whole sentence. A shared room also has its short form in the head, always
+// in sight; a local room has only its name there.
 // A one-to-one chat is no room for the reader, so its head says "chat".
 const kindTitle = (words, direct) => direct ? words.title.replace(/room$/, "chat") : words.title;
 
 function RoomKind({ kind, direct, onOpen }) {
   const words = roomKind(kind);
-  if (!words) return null;
+  if (!words?.short) return null;
   // A phone has room for the brief form only. room-feed.css shows one of the two, on the page and to a screen reader.
   return html`<button type="button" class="room-kind quiet" aria-haspopup="dialog" title="What this means"
-    onClick=${onOpen}><strong>${kindTitle(words, direct)}</strong>${words.short && html` · <span
-      class="short">${words.short}</span><span class="brief">${words.brief}</span>`}</button>`;
+    onClick=${onOpen}><strong>${kindTitle(words, direct)}</strong> · <span
+      class="short">${words.short}</span><span class="brief">${words.brief}</span></button>`;
 }
 
 function RoomDetails({ room, members, direct }) {
@@ -367,6 +366,18 @@ function AddEntry() {
   }}>Add an agent</button>`;
 }
 
+// What the operator's words count for in this room: a word in the menu, the sentence behind it.
+function KindEntry() {
+  const entry = activeRoom(getState());
+  const snapshot = getState().rooms?.[entry?.id];
+  const words = roomKind(snapshot?.room?.kind);
+  if (!words) return null;
+  return html`<button type="button" role="menuitem" aria-haspopup="dialog" onClick=${() => {
+    document.getElementById("open-menu").focus();
+    setRoomUi("details", entry.id, true);
+  }}>${kindTitle(words, isDirect(entry, snapshot))}</button>`;
+}
+
 function AddAgent({ roomId, agents }) {
   const [note, setNote] = useState("");
   // One press adds an agent once. Only a failure frees its button again.
@@ -393,8 +404,8 @@ function AddAgent({ roomId, agents }) {
 function Room({ entry }) {
   const roomId = entry.id;
   const snapshot = useStore(state => state.rooms?.[roomId]) ?? {};
-  const site = useStore(state => state.site);
   const adding = useStore(state => roomUi(state).adding[roomId]);
+  const details = useStore(state => roomUi(state).details[roomId]);
   const [dialog, setDialog] = useState(null);
   const [menu, setMenu] = useState(null);
   const [renaming, setRenaming] = useState(null);
@@ -437,12 +448,11 @@ function Room({ entry }) {
     <main class="room" role="region" aria-labelledby="room-title" ref=${root} data-form=${direct ? "direct" : "group"}>
       <header class="room-head">
         <div class="room-title">
-          ${site?.name && html`<span class="site">${site.name}</span>`}
           <h1 id="room-title">${label}</h1>
-          <p class="room-about">
-            <${RoomKind} kind=${room.kind} direct=${direct} onOpen=${() => setDialog("details")} />
+          ${(roomKind(room.kind)?.short || paused) && html`<p class="room-about">
+            <${RoomKind} kind=${room.kind} direct=${direct} onOpen=${() => setRoomUi("details", roomId, true)} />
             ${paused && html`<span class="room-state">Paused</span>`}
-          </p>
+          </p>`}
         </div>
         <${HeadFaces} members=${members} onMember=${openMenu} onList=${() => setDialog("members")} />
       </header>
@@ -458,7 +468,7 @@ function Room({ entry }) {
           setRenaming(member.id);
         }} />
       <${MessageBar} roomId=${roomId} snapshot=${snapshot} direct=${direct} field=${field} />
-      ${dialog === "details" && html`<${RoomDialog} key="details" title=${label} onClose=${() => setDialog(null)}>
+      ${details && html`<${RoomDialog} key="details" title=${label} onClose=${() => setRoomUi("details", roomId, undefined)}>
         <${RoomDetails} room=${room} members=${members} direct=${direct} /></${RoomDialog}>`}
       ${dialog === "members" && html`<${RoomDialog} key="members" title="Members" onClose=${() => setDialog(null)}>
         <${MemberList} members=${members} onMember=${openMenu} /></${RoomDialog}>`}
@@ -497,6 +507,7 @@ export function init() {
   provide("view:room", { id: "room-feed", order: 10, component: RoomView });
   provide("list-row:room", { id: "room-feed", order: 10, component: RoomRow });
   provide("composer-extra:room", { id: "room-feed", order: 10, component: MentionPicker });
+  provide("menu:room", { id: "room-feed-kind", order: 4, component: KindEntry });
   provide("menu:room", { id: "room-feed", order: 5, component: AddEntry });
   subscribe(followSnapshots);
   subscribe(followPosts);

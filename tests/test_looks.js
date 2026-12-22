@@ -127,6 +127,11 @@ async function checkFolder(name) {
     const set = scheme === look.schemes[0] ? { ...base, ...own } : own;
     assert.deepEqual(page.filter(token => !(token in set)), [], `look-${name}, ${scheme}: tokens not set`);
     const tokens = { ...base, ...own };
+    // A token can name another one, such as var(--main).
+    for (const key of Object.keys(tokens)) {
+      const name = /^var\(--([a-z-]+)\)$/.exec(tokens[key])?.[1];
+      if (name) tokens[key] = tokens[name];
+    }
     for (const [front, back, minimum] of [...PAIRS, ...(OWN_PAIRS[name] ?? [])]) {
       const ratio = contrast(tokens[front], tokens[back]);
       assert(ratio >= minimum, `look-${name}, ${scheme}: ${front} on ${back} is ${ratio.toFixed(2)}, not ${minimum}`);

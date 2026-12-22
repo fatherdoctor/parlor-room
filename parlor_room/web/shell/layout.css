@@ -24,6 +24,11 @@
     --corner-typing: var(--corner-bottom);
   }
 }
+/* A page that is upright and still this low has the keyboard below it, so its bottom is not in the corners. */
+@media (display-mode: standalone) and (pointer: coarse) and (orientation: portrait) and (max-height: 34rem),
+  (display-mode: fullscreen) and (pointer: coarse) and (orientation: portrait) and (max-height: 34rem) {
+  :root { --corner-typing: .3rem; }
+}
 
 .visually-hidden {
   position: absolute;

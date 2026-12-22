@@ -18,33 +18,26 @@ const KINDS = {
 // The words of a kind, or null: the page says nothing about a kind that it does not know.
 export const roomKind = kind => Object.hasOwn(KINDS, kind ?? "") ? KINDS[kind] : null;
 
-// --- The two headings of the chat list ---
+// --- The heading of the rooms in the chat list ---
 
 const isGroup = entry => entry.kind === "room" && !isDirect(entry);
-const HEADINGS = [["chats", "Chats", entry => !isGroup(entry)], ["rooms", "Rooms", isGroup]];
 
-// The list owns its rows and has no place for a heading, so the rooms' rows put the headings beside them. Only a
-// heading ever moves here: a row that moves would lose the focus. Preact leaves elements alone that it did not make.
-// A list without a room stays as it is.
-function placeHeadings(list) {
+// The list owns its rows and has no place for a heading, so the rooms' rows put it beside them. The chats above need
+// none: the page calls the whole list "Chats". Only the heading ever moves here: a row that moves would lose the focus.
+// Preact leaves elements alone that it did not make. A list without a room stays as it is.
+function placeHeading(list) {
   const { sessions = [] } = getState();
-  const rooms = sessions.some(entry => entry.kind === "room");
-  for (const [group, words, belongs] of HEADINGS) {
-    const first = rooms ? sessions.find(belongs) : undefined;
-    const row = first && [...list.children].find(node => node.dataset.session === first.id);
-    let heading = [...list.children].find(node => node.dataset.group === group);
-    if (!row) {
-      heading?.remove();
-      continue;
-    }
-    if (!heading) {
-      heading = document.createElement("h2");
-      heading.className = "list-heading";
-      heading.dataset.group = group;
-      heading.textContent = words;
-    }
-    if (heading.nextElementSibling !== row) list.insertBefore(heading, row);
+  const first = sessions.find(isGroup);
+  const row = first && [...list.children].find(node => node.dataset.session === first.id);
+  let heading = [...list.children].find(node => node.dataset.group === "rooms");
+  if (!row) return heading?.remove();
+  if (!heading) {
+    heading = document.createElement("h2");
+    heading.className = "list-heading";
+    heading.dataset.group = "rooms";
+    heading.textContent = "Rooms";
   }
+  if (heading.nextElementSibling !== row) list.insertBefore(heading, row);
 }
 
 // --- The summaries of the rooms that are not open ---
@@ -78,7 +71,7 @@ export function followSummaries({ sessions = [], activeId = null }) {
   if (sessions === listed) return;
   listed = sessions;
   // The server lists the rooms in the order of its configuration, and a direct room can stand after the group room.
-  // The new array is put in order here, before the list draws it, so each heading has all of its rows below it. The
+  // The new array is put in order here, before the list draws it, so the heading has all of its rows below it. The
   // sort is stable and changes no entry.
   sessions.sort((a, b) => isGroup(a) - isGroup(b));
   for (const entry of sessions) if (entry.kind === "room" && entry.id !== activeId) void readSummary(entry.id);
@@ -114,11 +107,11 @@ function Row({ entry, current }) {
 
   const root = useRef(null);
   // After each draw, because the list draws every row again when an entry comes or goes.
-  useLayoutEffect(() => placeHeadings(root.current.closest(".session-button").parentElement));
+  useLayoutEffect(() => placeHeading(root.current.closest(".session-button").parentElement));
   useLayoutEffect(() => {
     const list = root.current.closest(".session-button").parentElement;
-    // The last room can leave the list, and then no row is left to take the headings away.
-    return () => queueMicrotask(() => placeHeadings(list));
+    // The last room can leave the list, and then no row is left to take the heading away.
+    return () => queueMicrotask(() => placeHeading(list));
   }, []);
 
   return html`

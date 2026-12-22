@@ -1,5 +1,5 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
-// The kind of a room in words, the two headings of the chat list, and the direct room. Every name is invented, and no
+// The kind of a room in words, the heading of the rooms in the chat list, and the direct room. Every name is invented, and no
 // request leaves the test.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -84,37 +84,42 @@ const waitForList = (page, expected, list = "#session-list") => page.waitForFunc
   return JSON.stringify(found) === JSON.stringify(wanted);
 }, [list, expected], { timeout: 5000 });
 const rowOf = (page, id) => page.locator(`#session-list [data-session="${id}"]`);
+const openKind = async (page, name) => {
+  await page.locator("#open-menu").click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+  await page.locator("dialog[open]").waitFor();
+};
 const kindText = page => page.locator(".room-kind").innerText();
 
 // --- The chat list ---
 
-test("one list has two headings, with a direct room under Chats, whatever the order of the server", async () => {
+test("the rooms have a heading, and a direct room stands above it with the chats, whatever the order of the server", async () => {
   await withPage([desk, chat, direct], async ({ page, emit, refresh }) => {
-    const all = ["h2 Chats", "demo", "planner-chat", "h2 Rooms", "desk"];
+    const all = ["demo", "planner-chat", "h2 Rooms", "desk"];
     await waitForList(page, all);
     await waitForList(page, all, "#mobile-session-list");
 
     await refresh([direct, desk, chat, { ...chat, id: "late", label: "Late chat" }]);
-    await waitForList(page, ["h2 Chats", "planner-chat", "demo", "late", "h2 Rooms", "desk"]);
+    await waitForList(page, ["planner-chat", "demo", "late", "h2 Rooms", "desk"]);
     await refresh([desk, direct]);
-    await waitForList(page, ["h2 Chats", "planner-chat", "h2 Rooms", "desk"]);
+    await waitForList(page, ["planner-chat", "h2 Rooms", "desk"]);
     await refresh([desk]);
     await waitForList(page, ["h2 Rooms", "desk"]);
     await refresh([chat]);
     await waitForList(page, ["demo"]);
 
     await refresh([chat, desk]);
-    await waitForList(page, ["h2 Chats", "demo", "h2 Rooms", "desk"]);
+    await waitForList(page, ["demo", "h2 Rooms", "desk"]);
     await rowOf(page, "desk").click();
     await page.waitForFunction(() => window.testStream.url === "/api/room/events?room=desk");
     await emit(fixture);
-    await page.locator(".room-kind").waitFor();
+    await page.locator(".room .message").first().waitFor();
   }, { hash: "#s=demo" });
 });
 
 test("a new draw of the list moves no row and keeps the focus", async () => {
   await withPage([desk, chat, direct], async ({ page, emit }) => {
-    await waitForList(page, ["h2 Chats", "demo", "planner-chat", "h2 Rooms", "desk"]);
+    await waitForList(page, ["demo", "planner-chat", "h2 Rooms", "desk"]);
     await emit(fixture);
     await rowOf(page, "desk").focus();
     await page.evaluate(() => {
@@ -147,22 +152,23 @@ test("the head follows the room key of the snapshot", async () => {
     await page.locator(".room-head").waitFor();
     assert.equal(await page.locator(".room-kind").count(), 0, "nothing is promised before the snapshot");
     await emit(fixture);
-    await page.locator(".room-kind").waitFor();
-    assert.equal(await kindText(page), "Local room");
+    await page.locator(".room .message").first().waitFor();
+    assert.equal(await page.locator(".room-title").textContent(), "Desk", "a local room has only its name in the head");
+    assert.equal(await page.getByText("count as typed").count(), 0, "the sentence is behind the word in the menu");
+    await openKind(page, "Local room");
+    await page.locator("dialog[open]").getByText("Your messages here count as typed in each agent's terminal.").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator("dialog[open]").waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => document.activeElement.id), "open-menu");
+
+    await emit({ ...fixture, room: { ...fixture.room, label: "Annex", kind: "shared" } });
+    await page.locator(".room-kind", { hasText: "Shared room" }).waitFor();
+    assert.equal(await kindText(page), "Shared room · Requests, not approvals");
     // The target is higher than the word: 20 pixels above and below its middle still press it.
     assert.ok(await page.locator(".room-kind").evaluate(node => {
       const { left, top, height } = node.getBoundingClientRect();
       return [-20, 20].every(step => document.elementFromPoint(left + 5, top + height / 2 + step) === node);
     }), "the word is a full target");
-    assert.equal(await page.getByText("count as typed").count(), 0, "the sentence is one tap away");
-    await page.getByRole("button", { name: "Local room", exact: true }).click();
-    await page.locator("dialog[open]").getByText("Your messages here count as typed in each agent's terminal.").waitFor();
-    await page.keyboard.press("Escape");
-    await page.locator("dialog[open]").waitFor({ state: "detached" });
-
-    await emit({ ...fixture, room: { ...fixture.room, label: "Annex", kind: "shared" } });
-    await page.locator(".room-kind", { hasText: "Shared room" }).waitFor();
-    assert.equal(await kindText(page), "Shared room · Requests, not approvals");
     await page.setViewportSize({ width: 390, height: 844 });
     assert.equal(await kindText(page), "Shared room · Requests only");
     await page.getByRole("button", { name: "Shared room · Requests only", exact: true }).click();
@@ -180,7 +186,7 @@ test("the head follows the room key of the snapshot", async () => {
 test("on a phone the head keeps its title and its line inside the page", async () => {
   await withPage([desk], async ({ page, emit }) => {
     await emit({ ...fixture, room: { ...fixture.room, label: "A room with quite a long name for a phone" } });
-    await page.locator(".room-kind").waitFor();
+    await page.locator(".room .message").first().waitFor();
     const sizes = await page.locator(".room-head").evaluate(head => {
       const box = selector => head.querySelector(selector).getBoundingClientRect();
       return { title: box(".room-title"), faces: box(".open-members"),
@@ -201,12 +207,13 @@ test("a direct room has its member's label, its kind, and needs no handle", asyn
     assert.equal(await page.getByRole("button", { name: "Mention a member" }).count(), 0, "there is nobody to pick");
     assert.equal(await page.locator(".room-title h1").textContent(), "Planner");
     assert.match(await rowOf(page, direct.id).textContent(), /^Planner Local · 1 person · 1 agent/);
-    assert.equal(await kindText(page), "Local chat");
+    await openKind(page, "Local chat");
+    await page.keyboard.press("Escape");
     await emit({ ...directSnapshot, room: { ...directSnapshot.room, kind: "shared" } });
     await page.locator(".room-kind", { hasText: "Shared chat" }).waitFor();
     assert.match(await kindText(page), /^Shared chat/);
     await emit(directSnapshot);
-    await page.locator(".room-kind", { hasText: "Local chat" }).waitFor();
+    await page.locator(".room-kind").waitFor({ state: "detached" });
     assert.equal(await page.locator(".empty-room .room-line").textContent(),
       "Your messages here count as typed in each agent's terminal.");
     assert.equal(await page.getByText("Name a member with @").isVisible(), false);

@@ -43,6 +43,8 @@ export function peerResults(items) {
 export const rowClock = new Intl.DateTimeFormat(undefined, {
   hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
 });
+// The chat list has no use for seconds.
+export const listClock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 export const rowDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 export function elapsedLabel(seconds) {

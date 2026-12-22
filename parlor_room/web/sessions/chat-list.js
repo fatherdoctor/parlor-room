@@ -2,7 +2,7 @@
 // drawer. They get everything as props, because a chat's state is still changed in place (see ui-sessions.js) and a
 // store hook would miss such a change.
 import { useSlot } from "../core/slots.js";
-import { rowClock, rowDate } from "../messages/transcript-view.js";
+import { listClock, rowDate } from "../messages/transcript-view.js";
 import { sessionStatus } from "../messages/ui-messages.js";
 import { html } from "../vendor/preact-htm.js";
 
@@ -32,10 +32,12 @@ function rowTime(entry, state, current) {
 export function SessionRow({ entry, state, current }) {
   const kind = rowStatus(entry, state, current);
   const date = rowTime(entry, state, current);
+  // A chat with the name of its provider needs no second line that repeats it.
+  const provider = entry.label.trim().toLowerCase() === entry.provider?.toLowerCase() ? null : entry.provider;
   return html`
-    <span><strong>${entry.label}</strong><small>${entry.provider}</small></span>
+    <span><strong>${entry.label}</strong>${provider && html`<small>${provider}</small>`}</span>
     <time class="session-list-time" hidden=${!date} dateTime=${date?.toISOString()}
-          title=${date ? rowDate.format(date) : undefined}>${date && rowClock.format(date)}</time>
+          title=${date ? rowDate.format(date) : undefined}>${date && listClock.format(date)}</time>
     <span class="session-list-status">
       <span class="status-dot" data-state=${kind} aria-hidden="true"></span>
       <span>${chatStatusLabels[kind]}</span>

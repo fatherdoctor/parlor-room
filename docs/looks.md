@@ -39,7 +39,7 @@ The markup is the same for every look.
 | Part | Elements |
 |---|---|
 | Frame | `.workspace` with `.rail`, `main.room` and `.room-side` (the members, on a wide page) |
-| In `.room`, in this order | `.room-head` (`.room-title` with `.site`, `h1` and `.room-about` (`.room-kind` with `.short` for a wide page and `.brief` for a phone), then the faces), `.feed`, `.draft-place` (`.draft-image`), `.composer` (`.picker`, `.at-button`, `textarea`, `.add-button`, `.send-button`, `.send-line`) |
+| In `.room`, in this order | `.room-head` (`.room-title` with `h1` and, in a shared or a paused room, `.room-about` (`.room-kind` with `.short` for a wide page and `.brief` for a phone), then the faces), `.feed`, `.draft-place` (`.draft-image`), `.composer` (`.picker`, `textarea`, `.at-button`, `.add-button`, `.send-line`, `.send-button`), the same box as in a one-on-one chat |
 | The faces in the head | `.face-row` with one button for each member on a wide page; `.open-members` with `.face` and `.more`, one button for the list, on a phone |
 | The menu of a face | `.member-menu` with `.menu-body`: `.member`, `.menu-items`, `.actions`, `.menu-note` |
 | A message | `.message[data-kind]` with `.face` and `.body`; in the body `.by` (`.name`, `.handle`, `.provider`, `time`), `.copy`, `.image`, `.fold`. A notice has no `.face` and no `.by`: its `time` follows the text |
