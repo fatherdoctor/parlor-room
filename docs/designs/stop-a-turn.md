@@ -57,7 +57,7 @@ The request names the transcript, the owner generation and the turn that the pag
 6. **A message that comes back.** Escape in the first second or two, before the answer starts, puts the person's message back into the
    terminal's box (section 6, S1c). The next message would be glued to it. So the gate looks once more after half a second. When
    the box was empty before, and now holds exactly the text of the stopped prompt on one row, it presses Ctrl+U once: Claude Code
-   keeps a cleared text for Ctrl+Y. Any other text stays, and the answer has `text_left`: the page says "There is text in the
+   keeps a cleared text for Ctrl+Y. Any other text stays, and the page says "Stopped. There is text in the
    terminal's box." This is the only other key.
 7. It answers and presses nothing more. **The page judges the result** from the stream: after `pressed`, no turn or another
    one is "Stopped."; the same turn after 8 seconds is "Could not stop". The refusal `ended` is "The turn ended." So the session is not locked while it waits.
