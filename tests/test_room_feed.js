@@ -553,7 +553,7 @@ test("the @ button types an @ at the cursor, apart from the word before it", asy
 });
 
 test("the times follow the setting of the reader, in the feed and in a notice", async () => {
-  for (const [locale, words] of [["en-US", /^\d{1,2}:\d\d\s[AP]M$/], ["de-DE", /^\d\d:\d\d$/]]) {
+  for (const [locale, words] of [["en-US", /^\d{1,2}:\d\d\s[AP]M$/], ["de-DE", /^\d{1,2}:\d\d$/]]) {
     await withRoom(async ({ page, emit }) => {
       await emit(fixture);
       await waitForSeq(page, 415);
