@@ -478,7 +478,8 @@ function Room({ entry }) {
         offers=${offersOf(snapshot).filter(word => word !== "remove" || !direct)}
         rename=${canRename ? () => { setMenu(null); setRenaming(chosen.id); } : null}
         openChat=${chat && (() => { location.hash = `s=${encodeURIComponent(chat)}`; })} onClose=${() => setMenu(null)} />`}
-      ${renamed && html`<${RenameDialog} key=${`rename ${renamed.id}`} roomId=${roomId} member=${renamed} members=${members}
+      ${renamed && html`<${RenameDialog} key=${`rename ${renamed.id}`} subject=${renamed} members=${members}
+        save=${values => request("/api/room/profile", { room: roomId, member: renamed.id, ...values })}
         onClose=${() => setRenaming(null)} />`}
     </main>
     <aside class="room-side" aria-label="Members">

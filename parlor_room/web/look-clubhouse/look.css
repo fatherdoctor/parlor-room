@@ -153,6 +153,20 @@
 [data-look="clubhouse"] .face[data-face="wizard"] { background-image: url("face-wizard.png"); }
 [data-look="clubhouse"] .face[data-face="frog"] { background-image: url("face-frog.png"); }
 [data-look="clubhouse"] .face[data-face="dog"] { background-image: url("face-dog.png"); }
+[data-look="clubhouse"] .face[data-face="fox"] { background-image: url("face-fox.png"); }
+[data-look="clubhouse"] .face[data-face="cat"] { background-image: url("face-cat.png"); }
+[data-look="clubhouse"] .face[data-face="bear"] { background-image: url("face-bear.png"); }
+[data-look="clubhouse"] .face[data-face="rabbit"] { background-image: url("face-rabbit.png"); }
+[data-look="clubhouse"] .face[data-face="penguin"] { background-image: url("face-penguin.png"); }
+[data-look="clubhouse"] .face[data-face="panda"] { background-image: url("face-panda.png"); }
+[data-look="clubhouse"] .face[data-face="ghost"] { background-image: url("face-ghost.png"); }
+[data-look="clubhouse"] .face[data-face="alien"] { background-image: url("face-alien.png"); }
+[data-look="clubhouse"] .face[data-face="bob"] { background-image: url("face-bob.png"); }
+[data-look="clubhouse"] .face[data-face="afro"] { background-image: url("face-afro.png"); }
+[data-look="clubhouse"] .face[data-face="pirate"] { background-image: url("face-pirate.png"); }
+[data-look="clubhouse"] .face[data-face="mustache"] { background-image: url("face-mustache.png"); }
+[data-look="clubhouse"] .face[data-face="knight"] { background-image: url("face-knight.png"); }
+[data-look="clubhouse"] .face[data-face="scarf"] { background-image: url("face-scarf.png"); }
 
 /* The sign for a group: three heads from blocks on the grid of the images, 20 by 20. Its colors stay the same in both
    schemes, as those of the images do, because the ground does. The first block is on top: the head in front (two eyes,
@@ -380,12 +394,12 @@
   color: var(--text);
   font-size: 1rem;
 }
-[data-look="clubhouse"] .colors button { border-block-end: 4px solid var(--who); }
-[data-look="clubhouse"] .colors [aria-pressed="true"] {
-  background: var(--current);
-  font-weight: 700;
-  outline: 2px solid var(--who);
-}
+[data-look="clubhouse"] .rename .colors button::before { background: var(--ground, linear-gradient(135deg, var(--muted) 50%, var(--raised) 50%)); }
+[data-look="clubhouse"] .rename .dialog-head .face { --face: 64px; }
+[data-look="clubhouse"] .rename .part-head [aria-pressed="false"] { color: var(--main); }
+[data-look="clubhouse"] .face-choices .face { --face: 40px; }
+[data-look="clubhouse"] .rename :is(.colors, .face-choices) button { border-color: transparent; background: none; }
+[data-look="clubhouse"] .rename :is(.colors, .face-choices) [aria-pressed="true"] { border-color: var(--main); background: var(--current); }
 [data-look="clubhouse"] .empty-room h2 { font-size: 1.375rem; font-weight: 900; letter-spacing: -.035em; }
 [data-look="clubhouse"] .empty-room .choices button { font-weight: 700; }
 [data-look="clubhouse"] :is(.room, .room-dialog) .primary {

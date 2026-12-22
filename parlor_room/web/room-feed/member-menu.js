@@ -98,7 +98,7 @@ export function MemberMenu({ roomId, member, at, offers, openChat, rename, onClo
     offers.includes("nudge") && item("Nudge", () => run("nudge")),
     offers.includes("mute") && item(member.muted ? "Unmute" : "Mute",
       () => run("mute", { muted: !member.muted }, member.muted ? "Unmuted." : "Muted.")),
-    rename && item("Rename", () => {
+    rename && item("Name and icon", () => {
       // The face has the focus again before the next dialog opens, so that dialog gives it back there.
       dialog.current.close();
       rename();

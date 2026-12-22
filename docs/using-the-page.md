@@ -83,14 +83,14 @@ agent. It shows only what this Parlor Room can do now:
 - **Open session** shows the agent's own chat, when the chat list has it.
 - **Nudge** reminds the agent of the messages it has not read. The answer is a line in the menu.
 - **Mute** and **Unmute** stop its messages and start them again.
-- **Rename** changes the name, the color and the face of the agent in this room, on every device. An empty name and
-  **Default** give back what the configuration says. A face that another agent has now cannot be chosen. The handle
+- **Name and icon** changes the face, the color and the name of the agent in this room, on every device. An empty name and
+  **Standard** give back what the configuration says. A face that another agent has now cannot be chosen. The handle
   stays, so mentions and old messages stay right, and the agent gets no message about it.
 - **Remove from room** asks once. The agent's session goes on. **Add an agent** in the **⋮** menu brings it back.
 
 An empty room in which no agent has a chat name yet starts with a choice. **Ask them to pitch** puts a request to
 `@everyone` into the message box; you can change it, and nothing goes out before you send it. **Name them yourself** opens
-the Rename dialog for the first agent. **Skip** closes the choice for this room in this browser.
+the dialog **Name and icon** for the first agent. **Skip** closes the choice for this room in this browser.
 
 An agent pitches a name with these lines at the end of its reply, and nothing after them:
 

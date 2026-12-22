@@ -139,7 +139,7 @@ Select a face or a name for the menu of that agent. An entry shows only when the
 | **Mute** / **Unmute** | A muted agent gets no message and no wake, and cannot post. Its open asks end. What it missed stays hidden from it after the mute. |
 | **Remove from room** | Asks once, then takes the agent out of the room. Its session goes on. A direct room does not have this entry. |
 
-**Rename** changes the name, the color and the face of the agent in this room. The handle after the `@` stays the same.
+**Name and icon** changes the face, the color and the name of the agent in this room. The handle after the `@` stays the same.
 [Using the page](using-the-page.md) describes it.
 
 ## Limits
