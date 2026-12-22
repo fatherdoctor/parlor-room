@@ -1,6 +1,7 @@
 """Owner-side terminal input probes for an isolated, tagged pane."""
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -17,7 +18,7 @@ from parlor_room.audit import audit
 from parlor_room.local_socket import clear_socket, peer_uid, unix_server
 from parlor_room.messages import MAX_JSON, MessageError, validate_message
 from .terminal_readiness import classify_terminal, is_rule_line, on_empty_prompt, plain_rows, screen_busy
-from parlor_room.transcript import TRANSCRIPT_FORMATS, matches_receipt
+from parlor_room.transcript import NEW, TRANSCRIPT_FORMATS, matches_receipt, new_place
 
 
 READY_SECONDS = 30
@@ -53,6 +54,8 @@ class AgentEnded(RuntimeError):
 class Gate:
     tag_option = "@parlor_room_probe"
     default_modal_markers = ()
+    # One send, from the first look to the receipt in the transcript.
+    send_seconds = 2.7
 
     def owner_current(self):
         return True
@@ -352,28 +355,63 @@ class Gate:
             validate_message(message, multiline=False)
         except MessageError:
             return False
-        deadline = time.monotonic() + 2.7
+        deadline = time.monotonic() + self.send_seconds
         sent_at = time.time()
         with self.lock():
             state = self.verify_submission()
             if state is None or (self.automatic is not None and request.get("owner_generation") != self.generation):
                 return self.refused()
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-            with os.fdopen(os.open(self.transcript, flags), "rb") as source:
-                info = os.fstat(source.fileno())
-                if not stat.S_ISREG(info.st_mode) or request.get("transcript") != f"{info.st_dev}:{info.st_ino}":
+            try:
+                source = os.fdopen(os.open(self.transcript, flags), "rb")
+            except FileNotFoundError:
+                if not self.registered:
+                    raise
+                # The first message of a conversation makes its file. The page says that it showed no file, and
+                # there is none now: a file that came since then holds rows that the page has not shown.
+                if request.get("transcript") != NEW or not new_place(self.transcript, os.geteuid()):
                     return False
-                source.seek(info.st_size)
+                source = None
+            with source or contextlib.nullcontext():
+                if source is not None:
+                    info = os.fstat(source.fileno())
+                    if not stat.S_ISREG(info.st_mode) or request.get("transcript") != f"{info.st_dev}:{info.st_ino}":
+                        return False
+                    source.seek(info.st_size)
                 if not self.paste(message, state, deadline):
                     return False
                 # From here on the text is typed, so no failure may read as a refusal: the page would offer to send it again.
                 try:
-                    seen = self.received(source, message, sent_at, deadline)
+                    if source is None:
+                        with self.first_file(deadline) as made:
+                            seen = self.received(made, message, sent_at, deadline)
+                    else:
+                        seen = self.received(source, message, sent_at, deadline)
                 except (OSError, RuntimeError, ValueError) as exc:
                     raise DeliveryUnconfirmed from exc
                 if not seen:
                     raise DeliveryUnconfirmed
                 return True
+
+    def first_file(self, deadline):
+        """Wait for the file that the pasted message makes, and give it open at its first byte. It is a regular
+        file of this account at the registered path, and no part of that path is a link. Anything else, and no file
+        inside the time limit, is an error: the text is typed, so the caller answers `unconfirmed`."""
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        while True:
+            try:
+                source = os.fdopen(os.open(self.transcript, flags), "rb")
+                break
+            except FileNotFoundError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.03)
+        info = os.fstat(source.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or not info.st_nlink
+                or not new_place(self.transcript, os.geteuid())):
+            source.close()
+            raise RuntimeError("The new transcript is not a regular file of the owner")
+        return source
 
     def pane_condition(self, pane_format, marker, name):
         """True in tmux while the pane fields, the program in front and the owner tag are the given ones."""

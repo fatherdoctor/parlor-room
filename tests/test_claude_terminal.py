@@ -245,6 +245,24 @@ class ClaudeGateTests(unittest.TestCase):
         self.assertEqual([row["message"]["content"] for row in self.rows()], ["check ; literal $value"])
         self.assertNotIn("queued", self.gate.status())
 
+    def test_a_send_names_the_file_that_is_there(self):
+        # The rule for a file that exists is the one of before: its own device and inode, and no other word.
+        other = self.root / "other.jsonl"
+        other.touch()
+        info = other.stat()
+        for named in ("new", f"{info.st_dev}:{info.st_ino}", "", None):
+            with self.subTest(named=named):
+                self.assertFalse(self.gate.send({"type": "send", "text": "Hello, Rivet", "transcript": named,
+                                                 "owner_generation": self.gate.generation}, os.geteuid()))
+        self.assertEqual((self.terminal.pasted, self.rows()), ([], []))
+        self.assertTrue(self.send("Hello, Rivet"))
+        # A file that is gone is not a new conversation for a page that showed the old one.
+        gone = self.identity()
+        self.transcript.unlink()
+        self.assertFalse(self.gate.send({"type": "send", "text": "Hello, Moss", "transcript": gone,
+                                         "owner_generation": self.gate.generation}, os.geteuid()))
+        self.assertEqual(self.terminal.pasted, ["Hello, Rivet"])
+
     def test_busy_spinner_and_markers_allow_send(self):
         turn = self.start_turn()
         for label, setup in (

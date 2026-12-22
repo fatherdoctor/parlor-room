@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import socketserver
 import stat
 import subprocess
@@ -27,7 +28,7 @@ from .local_socket import clear_socket, peer_uid, unix_server
 from .messages import MAX_JSON
 from .terminal_gate import AgentEnded, DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate, read_registration
-from .transcript import CLAUDE_INTERRUPTS, MAX_TAIL, claude_hidden, claude_user_text
+from .transcript import CLAUDE_INTERRUPTS, MAX_TAIL, claude_hidden, claude_user_text, new_place
 
 
 TURN_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
@@ -101,8 +102,64 @@ class ClaudeGate(RegisteredGate):
         # The memory of Stop. It ends with the gate, so the pause also runs from the start of the gate.
         self.pressed_turns = []
         self.last_escape = time.monotonic()
+        # Where the conversations of this session lie: `follow` leaves it for no path. Claude Code keeps the files
+        # of one project in one folder, so the folder of the registered transcript is the root when none is named.
+        root = config.get("transcript_root")
+        if root is not None and (not isinstance(root, str) or not Path(root).is_absolute()):
+            raise ValueError("The transcript root must be an absolute path")
+        self.transcript_root = Path(root) if root is not None else self.transcript.parent
 
     # The transcript
+
+    def follow(self, path, owner_process=None):
+        """Move the gate to the conversation that its process has now: Claude Code after `/clear` writes another
+        file. True when the gate is at `path` after the call, and False when it stays where it was.
+
+        The helper names the path; nothing here looks for a file. `owner_process`, the PID and the start ticks of
+        the process whose conversation `path` is, must be the registered process when it is given, and the
+        registered process must live in front of the pane. The path lies inside the transcript root, no part of it
+        is a link, and its folder is a folder of this account. The file may be missing, as before a first message;
+        one that is there is a regular file of this account. A send, a stop or a wake that holds the input lock
+        refuses the move; the helper asks again.
+
+        Another path gives the gate a new generation: a draft, a receipt and a Stop that the page holds for the old
+        conversation name the old generation and are refused. The same path changes nothing, so the helper can
+        call this before each input.
+        """
+        try:
+            word = self.try_follow(path, owner_process)
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+            word = "refused"
+        if word != "same":
+            audit("gate_follow", word)
+        return word != "refused"
+
+    def try_follow(self, path, owner_process):
+        path = os.fspath(path)
+        if not isinstance(path, str) or not os.path.isabs(path) or "\x00" in path:
+            return "refused"
+        if owner_process is not None and owner_process != {"pid": self.owner_pid, "start_ticks": self.owner_ticks}:
+            return "refused"
+        if not self.owner_current():
+            return "refused"
+        root = os.path.realpath(self.transcript_root)
+        # `new_place` takes only a path with no link in it, so this compares real paths.
+        if not new_place(path, self.uid) or os.path.commonpath([path, root]) != root:
+            return "refused"
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            info = None
+        if info is not None and (not stat.S_ISREG(info.st_mode) or info.st_uid != self.uid):
+            return "refused"
+        if Path(path) == self.transcript:
+            return "same"
+        with self.lock():
+            self.transcript = Path(path)
+            self.generation = secrets.token_hex(16)
+            self.look = None
+            self.pressed = None
+        return "accepted"
 
     def open_transcript(self, request):
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
