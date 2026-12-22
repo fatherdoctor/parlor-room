@@ -13,20 +13,6 @@ const root = path.join(__dirname, "..");
 const desk = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" };
 const NOTES = 60; // the messages that the room holds at the start
 
-// Finding: parlor_room/sessions_api.py:6-15 lists the sessions only, while parlor_room/web/room-feed/index.js:464-466
-// opens the entry of /api/sessions with the kind "room". The entry is added here so that the rest can be tested. The
-// expected failure for it is in tests/test_room_whole.py.
-async function listRoom(route) {
-  try {
-    const response = await route.fetch();
-    const body = await response.json();
-    if (body.sessions && !body.sessions.some(({ kind }) => kind === "room")) body.sessions.unshift(desk);
-    await route.fulfill({ response, json: body });
-  } catch {
-    await route.abort().catch(() => {}); // The window closed during the request.
-  }
-}
-
 async function withRoom(run) {
   const server = spawn("python3", ["-B", "tests/test_room_whole.py", "--serve"], {
     cwd: root, env: { ...process.env, PYTHONPATH: root }, stdio: ["pipe", "pipe", "inherit"],
@@ -44,7 +30,6 @@ async function withRoom(run) {
     for (const token of tokens) {
       const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
       await context.addCookies([{ name: cookie, value: token, domain: "127.0.0.1", path: "/api", httpOnly: true, sameSite: "Strict" }]);
-      await context.route(url => url.pathname === "/api/sessions", listRoom);
       const page = await context.newPage();
       page.on("pageerror", error => errors.push(error.message));
       await page.goto(`${origin}/#s=desk`);

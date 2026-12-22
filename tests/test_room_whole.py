@@ -6,7 +6,7 @@ for each wake, and that process is tests/fake_cli.py. Only two things stand in f
 endpoint of a live member, because the real one types into a terminal, and the program of the runner. The clock is
 simulated, so two hours pass at once.
 
-A difference between two modules is a finding. Its test is an expected failure that carries the text of the finding.
+tests/test_room_serve.py runs the start command itself.
 
 `python3 tests/test_room_whole.py --serve` runs the same room for tests/test_room_browser.js. All names, tokens and
 messages are invented, and every file and socket lies in a temporary folder.
@@ -50,12 +50,6 @@ MINUTE, HOUR = 60, 3600
 LIVE = {"reviewer": ("claude-a", "claude"), "checker": ("gemini-b", "gemini")}  # handle -> session ID, provider
 PLANNER = "planner-b"
 TOKENS = {"claude-a": "a1" * 32, "gemini-b": "b2" * 32, PLANNER: "c3" * 32}
-
-NO_START = ("Finding: `parlor-room serve` never starts the room. parlor_room/server.py:585-594 starts only the HTTP "
-            "servers, while parlor_room/room/members.py:18-19 and parlor_room/room/wake.py:20 leave it to the start "
-            "code to set Site.settings, to call members.serve and to start the wake controller. No member socket opens.")
-NO_ENTRY = ("Finding: the page can never open the room. parlor_room/sessions_api.py:6-15 lists the sessions only, while "
-            "parlor_room/web/room-feed/index.js:464-466 opens the entry of /api/sessions with the kind \"room\".")
 
 # The program of the runner. It takes the arguments of the provider's CLI, answers each open ask of its prompt once, and
 # leaves the output to tests/fake_cli.py. An image that the runner fetched shows as its hash in the reply.
@@ -600,40 +594,11 @@ class ImageTests(RoomCase):
         self.assertIn(f"saw {hashlib.sha256(shown).hexdigest()}", reply[0])
 
 
-class FindingTests(RoomCase):
-    @unittest.expectedFailure
+class ChatListTests(RoomCase):
     def test_the_chat_list_of_the_page_has_the_room(self):
         status, answer = self.room.request("GET", "/api/sessions")
         entries = {entry["id"]: entry["kind"] for entry in json.loads(answer)["sessions"]}
-        self.assertEqual((status, entries.get("desk")), (200, "room"), NO_ENTRY)
-
-
-class StartTests(unittest.TestCase):
-    """The start command itself, with the same configuration. Everything up to its first answer must work."""
-
-    def setUp(self):
-        if os.geteuid() == 0:
-            self.skipTest("needs an unprivileged account")
-        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="room-start-")))
-        with socket.socket() as free:
-            free.bind(("127.0.0.1", 0))
-            port = free.getsockname()[1]
-        config = private(self.folder / "config.json", json.dumps(configuration(self.folder, os.geteuid(), port)))
-        process = subprocess.Popen([sys.executable, "-B", "-m", "parlor_room", "serve", config], cwd=ROOT,
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(process.wait, 10)
-        self.addCleanup(process.kill)
-
-        def answers():
-            self.assertIsNone(process.poll(), "the server did not start")
-            with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port), 1):
-                return True
-
-        until(answers, "the server did not answer")
-
-    @unittest.expectedFailure
-    def test_serve_opens_the_member_socket(self):
-        until((self.folder / "desk.sock").exists, NO_START, seconds=3)
+        self.assertEqual((status, entries.get("desk")), (200, "room"))
 
 
 def serve_for_the_browser():
