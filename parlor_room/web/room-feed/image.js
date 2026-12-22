@@ -28,14 +28,8 @@ function setDraftImage(roomId, value) {
   });
 }
 
-// Nothing draws these two: the upload on its way, and the last one that the room answered, each by room ID.
-const running = new Map();
+// Nothing draws this: the uploads that the room answered, by the `client_msg_id` of their message.
 const uploaded = new Map();
-
-function forgetUpload(roomId) {
-  running.get(roomId)?.abort();
-  uploaded.delete(roomId);
-}
 
 const SIZE_WORDS = "An image can have at most 10 MiB.";
 const TYPE_WORDS = "The room takes PNG, JPEG and WebP images only.";
@@ -44,7 +38,6 @@ const FULL_WORDS = "The room has no space for another image.";
 const REFUSALS = new Map([
   ["body_too_large", SIZE_WORDS], ["body_type", TYPE_WORDS], ["image_type", TYPE_WORDS],
   ["invalid_image", UNREADABLE_WORDS], ["image_store_full", FULL_WORDS],
-  ["rate_limited", "The room takes no more images for now."],
   // A refusal of a proxy has no word, only its status.
   [413, SIZE_WORDS], [415, TYPE_WORDS], [422, UNREADABLE_WORDS],
 ]);
@@ -58,11 +51,9 @@ function chooseImage(context, files) {
     const reason = known.length ? SIZE_WORDS : TYPE_WORDS;
     return setDraftImage(roomId, { file: held, note: held ? `The other file was not added. ${reason}` : reason });
   }
-  forgetUpload(roomId);
   const note = files.length > 1 ? "A message holds one image. Only this one was added."
     : held ? "This image replaced the one before." : "";
   setDraftImage(roomId, { file, note });
-  context.changed();
 }
 
 // Kept here: a browser may drop an input that nothing holds while its picker is open.
@@ -85,7 +76,7 @@ const sizeWords = bytes => bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KiB
 const PREVIEW_SIDE = 160;
 
 // A canvas and not an <img>: the page's security header allows no blob: and no data: address.
-function Preview({ file }) {
+export function Preview({ file }) {
   const canvas = useRef(null);
   const [size, setSize] = useState(null);
   useEffect(() => {
@@ -116,7 +107,7 @@ function Preview({ file }) {
 }
 
 // DraftImage({ context }), above the text field: the chosen image with Remove, its size and the reason of a refusal.
-// `context` is the one of index.js. A changed or removed image calls `context.changed()`.
+// `context` is the one of index.js.
 export function DraftImage({ context }) {
   const { roomId } = context;
   const image = useStore(state => draftImage(roomId, state));
@@ -158,8 +149,7 @@ export function DraftImage({ context }) {
   const { file, note } = image;
 
   function remove() {
-    clearDraftImage(roomId);
-    if (file) context.changed();
+    setDraftImage(roomId, undefined);
     context.focus();
   }
 
@@ -192,45 +182,41 @@ async function postImage(path, file, signal) {
   error.status = response.status === 507 ? 409 : response.status;
   error.error = answer?.error ?? (response.status === 507 ? "image_store_full" : undefined);
   error.retry_after = answer?.retry_after;
+  error.upload = true;
   throw error;
 }
 
-// Called before each try of a send, with { roomId, clientMsgId }. The answer is the `image_id` to send, or null with no
-// image. A refused upload throws the error of core/api.js: the draft stays.
-export async function uploadDraftImage({ roomId, clientMsgId }) {
-  const file = draftImage(roomId)?.file;
-  if (!file) return null;
-  const known = uploaded.get(roomId);
-  if (known?.clientMsgId === clientMsgId && Date.now() - known.at < KEPT_MS) return known.imageId;
-
-  running.get(roomId)?.abort();
+// Called before each try of a send. The answer is the `image_id` to send. A refused upload throws the error of core/api.js.
+export async function uploadImage({ roomId, clientMsgId, file }) {
+  const known = uploaded.get(clientMsgId);
+  if (known && Date.now() - known.at < KEPT_MS) return known.imageId;
   const stop = new AbortController();
-  running.set(roomId, stop);
   const timer = setTimeout(() => stop.abort(), UPLOAD_TIMEOUT_MS);
-  setDraftImage(roomId, { file, note: "" });
   try {
     const imageId = await postImage(imagePath({ room: roomId, client_msg_id: clientMsgId }), file, stop.signal);
-    // The image was removed or changed while the answer was on its way. The draft is another message now, so this one
-    // must not go out: the throw ends the send.
-    if (stop.signal.aborted) throw new Error("The upload was stopped");
-    uploaded.set(roomId, { clientMsgId, imageId, at: Date.now() });
+    uploaded.set(clientMsgId, { imageId, at: Date.now() });
     return imageId;
-  } catch (error) {
-    const reason = REFUSALS.get(error.error) ?? REFUSALS.get(error.status);
-    if (reason && !stop.signal.aborted) setDraftImage(roomId, { file, note: reason });
-    throw error;
   } finally {
     clearTimeout(timer);
-    if (running.get(roomId) === stop) running.delete(roomId);
   }
 }
 
-export const hasDraftImage = roomId => Boolean(draftImage(roomId)?.file);
+// What the room has against the image, or undefined when the refusal is about something else.
+export const imageRefusal = error => error.upload && error.status !== 429
+  ? REFUSALS.get(error.error) ?? REFUSALS.get(error.status) : undefined;
 
-// Called with the room's ID when the room has the message.
-export function clearDraftImage(roomId) {
-  forgetUpload(roomId);
+// The image leaves the box with its message.
+export function takeDraftImage(roomId) {
+  const file = draftImage(roomId)?.file ?? null;
   setDraftImage(roomId, undefined);
+  return file;
+}
+
+// Puts a refused image back with the reason. False when the box has another one meanwhile.
+export function putBackImage(roomId, file, note) {
+  if (draftImage(roomId)?.file) return false;
+  setDraftImage(roomId, { file, note });
+  return true;
 }
 
 // --- The image of a message ---
@@ -243,7 +229,8 @@ function FullImage({ src, alt, image, onClose }) {
     <dialog class="room-dialog image-view" ref=${dialog} aria-label=${alt} onClose=${onClose}>
       <div class="dialog-head">
         <h2>Image</h2>
-        <button type="button" class="secondary" onClick=${() => dialog.current.close()}>Close</button>
+        <button type="button" class="icon-button" title="Close" aria-label="Close"
+          onClick=${() => dialog.current.close()}><span class="close-cross" aria-hidden="true"></span></button>
       </div>
       <div class="image-scroll" role="region" aria-label="Full size" tabindex="0">
         <img src=${src} alt=${alt} width=${image.width} height=${image.height} />

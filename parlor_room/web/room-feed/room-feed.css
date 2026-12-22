@@ -7,6 +7,8 @@
    of a phone comes from shell/layout.css, the same as for a one-to-one chat. */
 .conversation {
   --room-side: max(.75rem, var(--corner-side));
+  /* The icon, and not the space for the finger around it, stands on the line of the messages. */
+  --head-side: calc(var(--room-side) - .7rem);
   --room-top: var(--corner-top);
   --room-bottom: calc(.5rem + env(safe-area-inset-bottom, 0px));
   --room-typing: max(.3rem, var(--corner-typing));
@@ -20,7 +22,7 @@
   grid-area: 1 / 1;
   z-index: 1;
   min-height: calc(var(--bar-height) + var(--room-top));
-  padding: calc(.65rem + var(--room-top)) var(--room-side) .65rem;
+  padding: calc(.2rem + var(--room-top)) var(--head-side) .2rem;
   /* The head can be taller than this bar, so only the head draws the line below. */
   border: 0;
   background: none;
@@ -50,7 +52,7 @@
 }
 .room > * { flex: none; }
 /* A small text size makes no target smaller. */
-:is(.room, .room-side, .room-dialog) :where(button) { min-height: max(2.75rem, 44px); }
+:is(.room, .room-side, .room-dialog) :where(button) { min-height: var(--tap); }
 
 /* A look draws the face. Without one it is a plain square, so that the button with the faces is never empty. */
 .face { display: block; flex: none; inline-size: 1.5rem; block-size: 1.5rem; background: var(--muted); }
@@ -63,17 +65,10 @@
   align-content: center;
   gap: 0 .5rem;
   min-height: calc(var(--bar-height) + var(--room-top));
-  padding: calc(.3rem + var(--room-top)) calc(var(--room-side) + max(2.75rem, 44px) + .5rem) .3rem;
+  padding: calc(.2rem + var(--room-top)) calc(var(--head-side) + var(--tap) + .25rem) .2rem;
   background: var(--panel);
 }
 .room-title { flex: 1 1 4.5rem; min-width: 0; }
-.room-title h1 {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
 /* The kind and the state of the room, the last line of the title. The target of the kind reaches over the lines around it
    and takes no space of its own. */
 .room-about { color: var(--muted); font-size: .75rem; line-height: 1.25; }
@@ -86,17 +81,10 @@
 }
 .room-state { margin-inline-start: .5rem; }
 
-.face-row { display: none; }
-.face-row button { display: grid; place-items: center; min-width: max(2.75rem, 44px); padding: 0; }
-.open-members {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: .3rem;
-  min-width: 44px;
-  margin-inline-start: auto;
-  padding-inline: .35rem;
-}
+/* The faces keep their size at a large text size, and so do their targets. On a phone these stand close, so that four of
+   them fit beside the title. */
+.face-row { display: flex; flex-wrap: wrap; justify-content: end; margin-inline-start: auto; }
+.face-row button { display: grid; place-items: center; min-width: 40px; min-height: 44px; padding: 0; border: 0; background-color: transparent; }
 
 /* The view keeps the reader's place itself (feed.js). The browser's own anchoring would move it a second time. */
 .room > .feed {
@@ -123,6 +111,8 @@
   padding-inline-start: 0;
 }
 .room .message > .body { grid-column: 2; min-width: 0; }
+/* The mark of the person's own message lies on the lower edge of its body (messages/messages.css). */
+.room .message[data-kind="message"] > .receipt { grid-area: 2 / 1; }
 /* A notice has no face and no sender: it is a line across the feed. */
 .room .message[data-kind="notice"] { display: block; max-inline-size: none; color: var(--muted); text-align: center; }
 .room .message[data-kind="notice"] > .body {
@@ -147,7 +137,7 @@
 
 :is(.room, .room-side) .name { min-width: 0; padding: 0; border: 0; line-height: 1.5rem; text-align: start; overflow-wrap: anywhere; }
 :is(.room, .room-side) button.name { min-height: 1.5rem; background: none; color: inherit; }
-.room .quiet { background: none; color: var(--accent); }
+.room .quiet { background-color: transparent; color: var(--accent); }
 @media (pointer: coarse) {
   /* The target reaches over the space around the line and takes none of its own. */
   :is(.room, .room-side) button.name { min-height: 44px; min-width: 44px; margin-block: min(0px, (1.5rem - 44px) / 2); }
@@ -176,6 +166,7 @@
 .member > .face { grid-row: 1 / span 2; }
 .member > :not(.face) { grid-column: 2; justify-self: start; }
 .member small { color: var(--muted); }
+.member .list-name { font-weight: 400; }
 /* The whole row presses its button. */
 .member > button.name::after { content: ""; position: absolute; inset: 0; }
 
@@ -192,7 +183,14 @@
 .member-menu::backdrop { background: none; }
 .menu-body { padding: .5rem .75rem; }
 .menu-items { display: grid; }
-.menu-items > button { padding-inline: 0; text-align: start; }
+.menu-items > button { padding-inline: 0; border: 0; text-align: start; }
+/* On a phone the menu is a sheet at the lower edge, near the thumb. A tap beside it closes it. */
+@media (max-width: 44rem) {
+  .member-menu { inset: auto 0 0; width: 100%; max-width: none; margin: 0; }
+  .member-menu::backdrop { background: var(--backdrop); }
+  .menu-body { padding: .75rem max(1rem, var(--corner-side)) max(.75rem, var(--corner-bottom)); }
+  .menu-items > button { min-height: 3.25rem; }
+}
 /* Two halves: member-menu.js puts Remove on the one that was not pressed before. */
 .menu-body > .actions { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; margin-block: .75rem .25rem; }
 .menu-note { color: var(--muted); overflow-wrap: anywhere; }
@@ -211,6 +209,9 @@
 .facts dd { margin: 0; overflow-wrap: anywhere; }
 
 .room-side { display: none; }
+/* The person in Settings */
+.person-choice { display: flex; align-items: center; gap: .75rem; inline-size: 100%; min-block-size: 3.5rem; margin-block-start: .5rem; text-align: start; }
+.person-choice > :last-child { margin-inline-start: auto; color: var(--accent); }
 .room-side h2 { margin-block-end: .5rem; }
 @media (min-width: 50rem) {
   .conversation { --room-side: 1.5rem; }
@@ -222,8 +223,7 @@
     padding: calc(var(--bar-height) + var(--room-top) + .5rem) 1rem max(1rem, var(--room-bottom));
     border-inline-start: 1px solid var(--line);
   }
-  .face-row { display: flex; flex-wrap: wrap; margin-inline-start: auto; }
-  .open-members { display: none; }
+  .face-row button { min-width: 44px; }
   /* More lies on the member column here. */
   .room-head { padding-inline-end: 1rem; }
   /* The kind stands beside the title here. */

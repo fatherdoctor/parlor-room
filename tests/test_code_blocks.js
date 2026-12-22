@@ -49,7 +49,7 @@ class Node {
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
 const web = path.join(__dirname, '../parlor_room/web');
-const { css: pageCss, declarations } = require('./web_source.js');
+const { css: pageCss, declarations, moduleScript } = require('./web_source.js');
 // APP_SOURCE names a single baseline script to check instead of the page's modules.
 const baseline = process.env.APP_SOURCE && fs.readFileSync(process.env.APP_SOURCE, 'utf8');
 const events = new Node('section');
@@ -65,10 +65,12 @@ const env = vm.createContext({
 // The vendored module as a script: its exports become globals of the context, as the imports are in the page.
 vm.runInContext(`(() => {${fs.readFileSync(path.join(web, 'vendor/preact-htm.js'), 'utf8').replace(/export\s*\{([^}]*)\};?\s*$/,
   (_, names) => `Object.assign(globalThis, {${names.replace(/(\w+) as (\w+)/g, '$2: $1')}});`)}})();`, env);
-for (const name of ['lib/markdown.js', 'messages/transcript-view.js', 'messages/row.js', 'messages/rows.js']) {
+for (const name of ['lib/markdown.js', 'messages/transcript-view.js', 'messages/receipt.js', 'messages/row.js', 'messages/rows.js']) {
   vm.runInContext(fs.readFileSync(path.join(web, name), 'utf8').replace(/^import .*;$/gm, '').replaceAll('export ', ''), env);
   if (name === 'lib/markdown.js') vm.runInContext('const showToolSteps = false;', env);
 }
+env.sendAgain = () => {};
+vm.runInContext(moduleScript('messages/ui-outbox.js'), env);
 vm.runInContext(declarations(['renderEvents', 'copyReply', 'initReplyActions', ...(baseline ? [] : ['sameTranscriptEvent'])], baseline || undefined), env);
 vm.runInContext("let displayedActivity = null;", env);
 env.initReplyActions();

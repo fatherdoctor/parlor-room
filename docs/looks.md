@@ -23,9 +23,9 @@ A look that does not load gives way to the default. When the default does not lo
    };
    ```
 
-   `schemes` lists what the style file draws. With only one of the two, the page keeps its own style in the other scheme. `faces` are the words an agent can get, at least eight, because a room holds eight agents. `person` is the word for the person who runs the room.
+   `schemes` lists what the style file draws. With only one of the two, the page keeps its own style in the other scheme. `faces` are the words an agent can get, at least eight, because a room holds eight agents. `person` is the word for the person who runs the room. `more` can list further faces that a person can choose; no agent gets one of them by itself, so a new one there changes nobody's face.
 3. Write `look.css`. Every rule starts with `[data-look="NAME"]`. The rules for light start with `[data-look="NAME"][data-scheme="light"]`. The name of each `@keyframes` starts with `NAME-`.
-4. Set every color token of `shell/app.css` in each scheme, and the eight member colors `--look-teal`, `--look-blue`, `--look-violet`, `--look-rose`, `--look-amber`, `--look-green`, `--look-slate` and `--look-brown`. The pages outside a room follow these tokens.
+4. Set every color token of `shell/app.css` in each scheme, and the eight member colors `--look-teal`, `--look-blue`, `--look-violet`, `--look-rose`, `--look-amber`, `--look-green`, `--look-slate` and `--look-brown`. The pages outside a room follow these tokens. Give the main color as six-digit hex in `--main` and its text in `--on-main`: **Settings → Colors** replaces `--main` and turns the quiet tokens that `web/lib/colors.js` lists to the hue of the chosen color. `--mine` and `--on-mine` are the ground and the text of the person's own message when a look fills it; let them follow `--main` and `--on-main`. A look without `--main` keeps its own colors.
 5. Put images in the same folder as `.png` files. A face image is a square. The look sets the size on the page, about 22 to 64 pixels. Draw pixel art small (the default look uses 20 by 20 pixels and `image-rendering: pixelated`) and any other image at 128 by 128 pixels or more. The page's security header refuses `data:` addresses and other sites, and the server sends no other kind of image and no font file. Use system fonts.
 6. Add `NAME` to `LOOKS` in `web/looks.js`, and to `LOOKS` in `web/look-start.js` with the same `schemes` as in `look.js`. No other file of the page names a look, except that the head of `web/index.html` links the default. To change the default, change `DEFAULT_LOOK` in both scripts and that link.
 7. Run `node tests/test_looks.js`. It checks the folder, the reach of each rule, the files and the contrast. When the look has color tokens of its own, add their pairs to `OWN_PAIRS` in that file.
@@ -40,7 +40,7 @@ The markup is the same for every look.
 |---|---|
 | Frame | `.workspace` with `.rail`, `main.room` and `.room-side` (the members, on a wide page) |
 | In `.room`, in this order | `.room-head` (`.room-title` with `h1` and, in a shared or a paused room, `.room-about` (`.room-kind` with `.short` for a wide page and `.brief` for a phone), then the faces), `.feed`, `.draft-place` (`.draft-image`), `.composer` (`.picker`, `textarea`, `.at-button`, `.add-button`, `.send-line`, `.send-button`), the same box as in a one-on-one chat |
-| The faces in the head | `.face-row` with one button for each member on a wide page; `.open-members` with `.face` and `.more`, one button for the list, on a phone |
+| The faces in the head | `.face-row` with one button for each member; on a phone only the first ones, and then `.open-members`, the button for the list |
 | The menu of a face | `.member-menu` with `.menu-body`: `.member`, `.menu-items`, `.actions`, `.menu-note` |
 | A message | `.message[data-kind]` with `.face` and `.body`; in the body `.by` (`.name`, `.handle`, `.provider`, `time`), `.copy`, `.image`, `.fold`. A notice has no `.face` and no `.by`: its `time` follows the text |
 | Members and dialogs | `.member` with `.face`, `.name` and `small` (`.handle`, `.provider`), `.room-dialog`, `.dialog-head`, `.facts`, `.pitch`, `.name-form`, `.colors`, `.actions`, `.primary`, `.quiet` |
@@ -53,7 +53,7 @@ States are attributes:
 | Attribute | On | Meaning |
 |---|---|---|
 | `data-kind` | a message | `message` or `notice` |
-| `data-role` | a message or a member | `operator` (a person) or `agent` |
+| `data-role` | a message or a member | `operator` (a person) or `agent`. The sender of a person's message is a button as well, and its look can fill the message: `--mine` is the ground and `--on-mine` all the text on it |
 | `data-color` | a message, a member or a face | the member's color, one of the eight names |
 | `data-busy` | a face | the member's session works now. The look draws a small sign; the word "busy" stands beside it for a screen reader |
 | `data-away` | a face | no message reaches the member: it is offline, paused or muted. The word stands beside it for a screen reader |
@@ -76,6 +76,8 @@ A member has the color that the room's configuration gives it. `colorWords` in `
 - **The words.** No text from CSS, and no part hidden that has no other place.
 - **The order** on the page and the order of the focus.
 - **The targets.** Every control stays at least 44 by 44 pixels on a phone, and the focus outline stays visible.
+  The eye sees less: a button has an invisible border of `--tap-edge`, and its ground stops there. So a look sets
+  `background-color` on a button and never the `background` shorthand, and it draws no `border` on one.
 - **The states.** A busy face has a sign with a form of its own, not only a color. A person and an agent differ by a word too.
 - **Readable text.** 4.5:1 for text and 3:1 for the edge of a control, in every scheme. Text sizes follow the reader's text size, so use `rem`.
 - **The edge of a phone.** In full screen the round corners of a phone cut into the page, so a room keeps a least space there: `--room-side`, `--room-top`, `--room-bottom` and `--room-gap` of `room-feed/room-feed.css`. A look draws nothing across a corner.

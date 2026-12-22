@@ -220,6 +220,9 @@ test("the image is uploaded before the send, with the client_msg_id of the send"
     await field(page).press("Enter");
     await draft(page).waitFor({ state: "detached" });
     assert.equal(await field(page).inputValue(), "");
+    // The picture stands in the message at once, before the room has it.
+    await page.locator('.message[data-role="operator"] .image canvas').last().waitFor();
+    await until(() => calls.length === 2, "the send");
     assert.deepEqual(calls.map(([kind]) => kind), ["upload", "send"]);
     const [[, query, type], [, body]] = calls;
     assert.equal(type, "image/png");
@@ -234,7 +237,7 @@ test("the image is uploaded before the send, with the client_msg_id of the send"
   });
 });
 
-test("a refused upload keeps the draft and the image, and shows its reason", async () => {
+test("a refused upload puts the text and the image back into the box, and shows its reason", async () => {
   const refusals = [
     [413, { error: "body_too_large" }, "at most 10 MiB"],
     [415, { error: "image_type" }, "PNG, JPEG and WebP images only"],
@@ -250,7 +253,6 @@ test("a refused upload keeps the draft and the image, and shows its reason", asy
       await field(page).press("Enter");
       await until(() => count("upload") === index + 1, `upload ${index + 1}`);
       await note(page, words).waitFor();
-      await page.locator(".send-line", { hasText: "Your text is kept." }).waitFor();
       assert.equal(await field(page).inputValue(), "Look at this", String(status));
       assert.equal(await draft(page).getByRole("button", { name: "Remove the image" }).count(), 1);
     }
@@ -261,37 +263,32 @@ test("a refused upload keeps the draft and the image, and shows its reason", asy
   }, { upload: (route, count) => route.fulfill({ status: refusals[count - 1][0], json: refusals[count - 1][1] }) });
 });
 
-test("a repeat keeps the client_msg_id and the upload; a changed or removed image gives a new one", async () => {
+const again = page => page.locator(".receipt .again");
+
+test("a second try keeps the client_msg_id and the upload; the next message has its own", async () => {
   await withRoom(async ({ page, emit, calls, count }) => {
     await emit(fixture);
     await addImage(page, small);
     await field(page).fill("The same words");
-    const send = async times => {
-      await field(page).press("Enter");
-      await until(() => count("send") === times, `send ${times}`);
-      await page.locator(".send-line", { hasText: "The room refused this message." }).waitFor();
-      return calls.at(-1)[1];
-    };
-    const first = await send(1);
-    const second = await send(2);
-    assert.equal(second.client_msg_id, first.client_msg_id);
-    assert.equal(second.image, first.image);
+    await field(page).press("Enter");
+    await until(() => count("send") === 1, "the send");
+    await again(page).waitFor();
+    assert.equal(await again(page).textContent(), "Not sent. Tap to try again");
+    const first = calls.at(-1)[1];
+    await again(page).click();
+    await until(() => count("send") === 2, "the second try");
+    assert.deepEqual(calls.at(-1)[1], first);
     assert.equal(count("upload"), 1);
 
+    await again(page).waitFor();
     await addImage(page, large);
-    await note(page, "replaced").waitFor();
-    const changed = await send(3);
-    assert.notEqual(changed.client_msg_id, first.client_msg_id);
-    assert.equal(changed.image, hexId("5f", 2));
-    assert.equal(calls.at(-2)[1].client_msg_id, changed.client_msg_id);
-
-    await draft(page).getByRole("button", { name: "Remove the image" }).click();
-    await draft(page).waitFor({ state: "detached" });
-    assert.equal(await field(page).evaluate(node => node === document.activeElement), true);
-    const removed = await send(4);
-    assert.ok(![first.client_msg_id, changed.client_msg_id].includes(removed.client_msg_id));
-    assert.equal("image" in removed, false);
-    assert.equal(count("upload"), 2);
+    await field(page).fill("The same words");
+    await field(page).press("Enter");
+    await until(() => count("send") === 3, "the next message");
+    const next = calls.at(-1)[1];
+    assert.notEqual(next.client_msg_id, first.client_msg_id);
+    assert.equal(next.image, hexId("5f", 2));
+    assert.equal(calls.at(-2)[1].client_msg_id, next.client_msg_id);
   }, { send: route => route.fulfill({ status: 409, json: { error: "other" } }) });
 });
 
@@ -305,27 +302,11 @@ test("a reload during a send keeps the text and says that the picture is lost", 
     await page.reload();
     await until(() => page.evaluate(() => Boolean(window.testStream)), "the stream");
     await emit(fixture);
-    await page.locator(".send-line", { hasText: "The picture is lost" }).waitFor();
-    assert.equal(await field(page).inputValue(), "Look at this");
+    await again(page).waitFor();
+    assert.equal(await again(page).textContent(), "Not sure it arrived. Tap to try again. The picture is lost");
+    assert.equal(await page.locator('.message[data-role="operator"]').last().locator(".copy").textContent(), "Look at this");
+    assert.equal(await field(page).inputValue(), "");
   }, { send: () => new Promise(() => {}) });
-});
-
-test("an image that is removed during its upload stops the send", async () => {
-  let held = null;
-  await withRoom(async ({ page, emit, count }) => {
-    await emit(fixture);
-    await addImage(page, small);
-    await field(page).fill("Wait for it");
-    await field(page).press("Enter");
-    await until(() => held, "the upload");
-    await draft(page).getByRole("button", { name: "Remove the image" }).click();
-    // The page has given the request up, so its answer may find nobody.
-    await accept(held, 1).catch(() => {});
-    await pause(300);
-    assert.equal(count("send"), 0);
-    assert.equal(await field(page).inputValue(), "Wait for it");
-    assert.equal(await draft(page).count(), 0, "the image does not come back");
-  }, { upload: route => { held = route; } });
 });
 
 test("a picture can be pasted or dropped, and a file that the room refuses is named at once", async () => {

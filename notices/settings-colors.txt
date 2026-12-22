@@ -1,0 +1,10 @@
+Sources of the colors in module settings: parlor_room/web/lib/colors.js
+
+The conversion between sRGB and OKLab uses the published matrices of the color space.
+
+name: OKLab, by Björn Ottosson
+page: https://bottosson.github.io/posts/oklab/
+status: the numbers of the two conversions, written into new code
+terms: public domain, or MIT (said on the page)
+
+The contrast formula is the one of WCAG 2. The sets, the tint and the correction are new code.

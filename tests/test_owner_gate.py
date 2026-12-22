@@ -92,6 +92,11 @@ class OwnerGateTests(unittest.TestCase):
             self.gate.send(candidate, os.getuid())
         self.assertEqual(len(self.transcript.read_text().splitlines()), 1)
 
+    def test_a_failure_after_the_paste_is_never_a_refusal(self):
+        with patch.object(self.gate, "received", side_effect=OSError("the record went away")):
+            with self.assertRaises(DeliveryUnconfirmed):
+                self.gate.send(self.request("fixture"), os.getuid())
+
     def test_gate_refuses_terminal_controls_and_command_prefixes(self):
         messages = ("\x1b[201~probe", "two\nlines", "two\tparts",
                     " /example", " !example", " #example", " @example")
@@ -342,11 +347,12 @@ class ShellPaneTests(unittest.TestCase):
         return result.stdout.strip()
 
     def until(self, done, what):
-        for _ in range(200):
+        limit = time.monotonic() + 20  # a new shell and a new Python can take seconds on a busy machine
+        while time.monotonic() < limit:
             if done():
                 return
             time.sleep(0.02)
-        self.fail(f"the scratch pane never showed {what}")
+        self.fail(f"the scratch pane never showed {what}: {self.tmux_try('capture-pane', '-p', '-t', self.pane).stdout[-400:]}")
 
     def program(self):
         return self.tmux("display-message", "-p", "-t", self.pane, "#{pane_current_command}")
@@ -366,6 +372,8 @@ class ShellPaneTests(unittest.TestCase):
         tag = secrets.token_hex(16)
         self.tmux("set-option", "-s", "@parlor_room_owner", tag)
         self.pane = self.tmux("list-panes", "-t", "desk", "-F", "#{pane_id}")
+        # Keys that come before the prompt are shown before it, and the agent's first line then stands behind the prompt.
+        self.until(lambda: self.tmux("capture-pane", "-p", "-t", self.pane), "a prompt")
         self.tmux("send-keys", "-t", self.pane, f"{command} {source} {self.transcript}", "Enter")
         self.until(lambda: "Agent ready" in self.tmux("capture-pane", "-p", "-t", self.pane).splitlines(), "the agent")
         self.assertEqual(self.program(), program)

@@ -2,7 +2,8 @@
 .menu-anchor { position: relative; flex: none; }
 .app-menu {
   position: absolute;
-  z-index: 2;
+  /* Above the buttons of a message (messages/messages.css), which can stand right below the bar. */
+  z-index: 3;
   inset-block-start: calc(100% + .35rem);
   inset-inline-end: 0;
   display: grid;
@@ -16,6 +17,8 @@
 .app-menu button {
   justify-content: start;
   text-align: start;
+  border: 0;
+  border-radius: .5rem;
   background: transparent;
   color: inherit;
   font-weight: 500;

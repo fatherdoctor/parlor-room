@@ -384,7 +384,7 @@ class ClaudeGateTests(unittest.TestCase):
                                       "owner_generation": self.gate.generation}, timeout=3)
             self.assertEqual((reply["accepted"], reply["reason"]), (False, "ended"))
             # The server answers a MessageError with its own words, and the page shows them beside the text.
-            with self.assertRaisesRegex(MessageError, r"^The agent has ended\. Your message stays here\.$"):
+            with self.assertRaisesRegex(MessageError, r"^The agent has ended\.$"):
                 adapter.send("echo must not run", generation)
         self.assertIn('"action":"gate_send","result":"refused"', log.getvalue())
         self.assertIsNone(adapter.receipt)

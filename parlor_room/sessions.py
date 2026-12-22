@@ -231,8 +231,9 @@ class Session:
         if not self.send_enabled:
             raise ValueError("Send from the terminal")
         with self.lock:
-            self.adapter.send(message, generation)
+            delivery = self.adapter.send(message, generation)
             self.refreshed = 0
+        return delivery
 
     def control(self, action, token, generation, message=None):
         if not self.send_enabled or action != "stop" or message is not None:

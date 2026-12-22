@@ -1,13 +1,14 @@
 // The composer of a session and the footer around it: the draft, Send and Stop, delivery notices and recovered
 // drafts. ComposerBox (box.js) draws the box; this file decides what it shows.
 import { renderApprovals } from "../approvals/ui-approvals.js";
-import { request } from "../core/api.js";
+import { answered, request } from "../core/api.js";
 import {
-  activityStatus, answerUpcalls, composer, element, events, followSessions, message, notice, setNotice,
+  activityStatus, answerUpcalls, composer, conversationHistory, element, events, followSessions, message, notice, setNotice,
   textElement, upcalls,
 } from "../core/legacy-dom.js";
 import { renderContextChips } from "../menu/session-details.js";
-import { recordSentMessage, renderEvents, renderSessionStatus, sentBaseline } from "../messages/ui-messages.js";
+import { renderEvents, renderSessionStatus } from "../messages/ui-messages.js";
+import { addToOutbox, askFor, pressedAgain, saveOutbox, sendOnceMore, settle } from "../messages/ui-outbox.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { ComposerBox } from "./box.js";
 
@@ -22,7 +23,8 @@ followSessions((entry, chats) => {
 // function has one plain declaration, in the module that owns it.
 const { accessRequired } = upcalls("accessRequired");
 // approvals/ui-approvals.js is below this module and redraws the footer after a decision.
-answerUpcalls({ renderFooter });
+// messages/ui-messages.js draws the line of a message that did not arrive.
+answerUpcalls({ renderFooter, sendAgain });
 
 // What the Stop button shows. renderTurnControls writes it and drawBox hands it to the box; it is not the element.
 const stopButton = { hidden: true, disabled: false };
@@ -37,7 +39,6 @@ export const STALE_DRAFT_KEPT = "Draft kept for the conversation shown now. Pres
 export function sendBlockReason(session, state, draft = "") {
   if (!session || !state) return "Select a session.";
   if (!session.send) return state.status && state.status !== "Connected" ? state.status : "Read-only session.";
-  if (state.sending) return "Sending…";
   if (state.connection !== "connected") {
     if (state.connection === "connecting") return "Connecting…";
     if (state.connection === "stalled") return "No recent updates. Waiting for connection…";
@@ -71,7 +72,7 @@ function logBlockReason(session, state, reason) {
 
 // The phone never shows a button's title: a reason that stops a draft is written under the conversation.
 function visibleBlockReason(session, state, reason) {
-  if (!reason || !session?.send || state.sending || !message.value.trim()) return "";
+  if (!reason || !session?.send || !message.value.trim()) return "";
   return reason;
 }
 
@@ -82,15 +83,14 @@ export function syncComposer() {
   if (active) logBlockReason(active, state, reason);
   drawBox({
     text: message.value,
-    // Only a missing or read-only session locks the field. A field locked while connecting or sending drops
-    // focus, closes the phone keyboard and resets voice entry and spell check; Send carries the block instead.
+    // Only a missing or read-only session locks the field. A field locked while connecting drops
+    // focus, closes the phone keyboard and resets spell check; Send carries the block instead.
     disabled: !active?.send,
     reason,
     working: Boolean(state?.controls?.active || state?.status === "Working"),
-    voice: active?.send ? { listening: Boolean(state.recognition), disabled: Boolean(state.sending) } : null,
     multiline: active?.multiline !== false,
     placeholder: !active ? "Select a session" : !active.send ? "Read-only session" :
-      state.sending ? "Sending…" : state.connection !== "connected" ? "Waiting for connection…" :
+      state.connection !== "connected" ? "Waiting for connection…" :
       canSubmit ? `Message ${active.label}` :
       state.delivery === "pending" ? "Sent. Receipt pending…" :
       !state.lastGeneration ? "Send from the terminal" : "Draft a message…",
@@ -105,17 +105,13 @@ export function syncComposer() {
 function drawBox(controls) {
   const stop = active && !stopButton.hidden ? { disabled: stopButton.disabled } : null;
   render(html`<${ComposerBox} viewId=${active?.id ?? ""} kind="session" onSubmit=${sendMessage} controls=${{
-    ...controls, stop, onStop: stopTurn, onVoice: toggleVoice, onInput: editDraft, onRefusedLine: refuseLine,
+    ...controls, stop, onStop: stopTurn, onInput: editDraft, onRefusedLine: refuseLine,
   }} />`, composer.parentNode, composer);
 }
 
 function renderActivity(state) {
-  let text = "";
-  if (state.sending) text = "Sending…";
-  else {
-    const reason = visibleBlockReason(active, state, sendBlockReason(active, state, message.value));
-    if (reason && (notice.hidden || notice.textContent !== reason)) text = reason;
-  }
+  const reason = visibleBlockReason(active, state, sendBlockReason(active, state, message.value));
+  const text = reason && (notice.hidden || notice.textContent !== reason) ? reason : "";
   if (activityStatus.textContent !== text) activityStatus.textContent = text;
   activityStatus.hidden = !text;
 }
@@ -161,11 +157,6 @@ export function renderFooter() {
   }
   if (state.feedback) {
     setNotice(state.feedback.text, state.feedback.error);
-  } else if (state.delivery === "pending") {
-    setNotice("Sent. Receipt pending.");
-  } else if (state.delivery === "unconfirmed" && state.receipt?.delivery !== "delivered") {
-    // The page can find the text in the transcript when the server no longer looks for it.
-    setNotice("Delivery could not be confirmed. Check the terminal before sending again.", true);
   } else if (state.connection === "connected" && !active.approvals && hasPermissionPrompt(state)) {
     setNotice("Answer permission prompts in the terminal.");
   } else {
@@ -173,6 +164,8 @@ export function renderFooter() {
   }
   renderActivity(state);
   syncComposer();
+  // Messages that a short break of the conversation held back.
+  if (state.outbox?.some(copy => copy.stage === "queued")) void emptyOutbox(active, state);
 }
 
 export function showDraftRecovery(state) {
@@ -193,7 +186,7 @@ function keepStaleDraft(state) {
   renderFooter();
 }
 
-async function sendMessage() {
+function sendMessage() {
   const session = active;
   const state = session && states.get(session.id);
   const reason = sendBlockReason(session, state, message.value);
@@ -202,7 +195,7 @@ async function sendMessage() {
     return;
   }
   if (reason) {
-    if (state && !state.sending) {
+    if (state) {
       state.feedback = {
         text: reason,
         error: (!state.canSend && state.delivery !== "pending") || state.connection !== "connected",
@@ -215,116 +208,78 @@ async function sendMessage() {
     }
     return;
   }
-  const text = message.value;
-  const selection = [message.selectionStart, message.selectionEnd, message.selectionDirection];
-  const generation = state.draftGeneration;
-  const baseline = typeof sentBaseline === "function" ? sentBaseline(state) : null;
-  state.sending = true;
+  addToOutbox(state, message.value, state.draftGeneration);
   state.feedback = null;
-  // Empty the field now, so text typed while the request runs is a new draft that no reply can erase.
   state.draft = message.value = "";
   state.draftGeneration = null;
   message.focus({ preventScroll: true });
+  showOwnMessage(state);
+  void emptyOutbox(session, state);
+}
+
+// The person's own message is always in sight at the moment it is sent.
+function showOwnMessage(state) {
+  renderEvents(state);
+  conversationHistory.scrollTop = conversationHistory.scrollHeight;
   renderFooter();
+}
+
+// Sends the waiting messages one after the other, so that they keep their order. Nothing is ever sent again by itself.
+async function emptyOutbox(session, state) {
+  if (state.emptying) return;
+  state.emptying = true;
   try {
-    await request("/api/send", { session: session.id, text, generation });
-    if (active === session && !state.draft && !message.value && globalThis.navigator?.maxTouchPoints > 0) {
-      message.blur();
-      // Some mobile browsers keep the keyboard offset until the next viewport event.
-      const style = document.documentElement.style;
-      style.removeProperty("--visible-top");
-      style.removeProperty("--visible-height");
-    }
-    if (typeof recordSentMessage === "function" && recordSentMessage(state, text, generation, baseline)
-      && active?.id === session.id && typeof renderEvents === "function") {
-      renderEvents(state);
-    }
-  } catch (error) {
-    if (!state.draft) {
-      state.draft = text;
-      state.draftGeneration = generation;
-      if (active === session) {
-        message.value = text;
-        message.setSelectionRange?.(...selection);
+    for (let copy; (copy = state.outbox?.find(item => item.stage === "queued"));) {
+      await put(session, state, copy);
+      saveOutbox(state);
+      if (active?.id === session.id) {
+        renderEvents(state);
+        renderFooter();
       }
-    } else {
-      state.recoveredDrafts = [...state.recoveredDrafts, text];
-    }
-    if (error.status === 401) {
-      return accessRequired(undefined, [...state.recoveredDrafts, state.draft].filter(Boolean));
-    }
-    state.feedback = {
-      text: [409, 423].includes(error.status) ? "The session changed. Check the terminal before sending again." :
-        error.status === 422 ? error.message : "Delivery could not be confirmed. Check the terminal before sending again.",
-      error: true,
-      // The line goes when this text arrives late (reconcileSentMessages).
-      sentText: text,
-    };
-    if (typeof recordSentMessage === "function" && recordSentMessage(state, text, generation, baseline, "unconfirmed")
-      && active?.id === session.id && typeof renderEvents === "function") {
-      renderEvents(state);
     }
   } finally {
-    state.sending = false;
-    if (active?.id === session.id) renderFooter();
+    state.emptying = false;
   }
 }
 
-function toggleVoice() {
-  if (!active?.send || message.value.trim()) return;
-  const state = states.get(active.id);
-  if (state.sending) return;
-  if (state.recognition) {
-    state.recognition.abort();
-    state.recognition = null;
-    syncComposer();
-    return;
-  }
-  const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
-  const recognition = Recognition && new Recognition();
-  // Never fall back to sending microphone audio to a remote recognition service.
-  if (!recognition || !("processLocally" in recognition)) {
-    setNotice("Local voice input unavailable. Use keyboard dictation.", true);
-    message.focus({ preventScroll: true });
-    return;
-  }
-  recognition.processLocally = true;
-  const generation = state.generation;
-  const current = () => active && states.get(active.id) === state && state.recognition === recognition;
-  recognition.onresult = event => {
-    if (!current() || !active.send || generation !== state.generation || message.value.trim()) return;
-    const text = event.results?.[event.resultIndex]?.[0]?.transcript ?? "";
-    if (!text.trim()) return;
-    message.value = text;
-    message.dispatchEvent(new Event("input", { bubbles: true }));
-  };
-  recognition.onerror = () => {
-    if (current()) setNotice("Voice input unavailable. Use keyboard dictation.", true);
-  };
-  recognition.onend = () => {
-    if (!current()) return;
-    state.recognition = null;
-    syncComposer();
-  };
-  state.recognition = recognition;
-  syncComposer();
+// Longer than the server waits for an agent (transcript.py, codex_adapter.py).
+const SEND_ANSWER_MS = 15000;
+
+async function put(session, state, copy) {
+  if (globalThis.navigator?.onLine === false) return settle(copy, "unsent");
+  askFor(state, copy);
   try {
-    recognition.start();
-  } catch {
-    recognition.onerror();
-    recognition.onend();
+    const answer = await answered(request("/api/send", { session: session.id, text: copy.text, generation: copy.generation }), SEND_ANSWER_MS);
+    settle(copy, answer?.delivery === "confirmed" ? "delivered" : "sent");
+    state.receipt = copy;
+  } catch (error) {
+    // The server refuses a message before anything is typed. After every other failure nobody knows.
+    const refused = error.status >= 400 && error.status < 500;
+    settle(copy, refused ? "unsent" : "unsure", error.status === 422 ? `Not sent. ${error.message} Tap to try again` : "");
+    if (error.status === 401) {
+      const texts = state.outbox.filter(item => item.delivery !== "delivered").map(item => item.text);
+      state.outbox = [];
+      accessRequired(undefined, [...state.recoveredDrafts, ...texts, state.draft].filter(Boolean));
+    }
   }
 }
 
-// After each edit of the field: typing, a paste, or dictated text.
+function sendAgain(state, copy) {
+  // The draft in the box plays no part, so the reason is asked for the text of the message.
+  const reason = sendBlockReason(active, { ...state, draftGeneration: state.generation }, copy.text);
+  if (reason) setNotice(reason, true);
+  else if (pressedAgain(copy)) {
+    sendOnceMore(state, copy, state.generation);
+    showOwnMessage(state);
+    return void emptyOutbox(active, state);
+  }
+  renderEvents(state);
+}
+
+// After each edit of the field: typing, a paste, or the dictation of the keyboard.
 function editDraft() {
   if (!active) return;
   const state = states.get(active.id);
-  if (state.recognition) {
-    const recognition = state.recognition;
-    state.recognition = null;
-    recognition.abort();
-  }
   if (!state.draft?.trim() || !message.value) {
     state.draftGeneration = message.value ? (state.generation ?? state.lastGeneration) : null;
     state.feedback = null;

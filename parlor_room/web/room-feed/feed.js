@@ -4,35 +4,19 @@
 // (`.face`, `.body`, `.by`) in fixed places, and the props of MessageRow have no place for them. Both use
 // lib/markdown.js for the text, so model HTML stays plain text here too.
 import { request } from "../core/api.js";
-import { createSlice, getState, useStore } from "../core/store.js";
+import { useStore } from "../core/store.js";
 import { renderMarkdown } from "../lib/markdown.js";
 import { currentLook } from "../looks.js";
+import { Receipt } from "../messages/receipt.js";
+import { usePerson } from "../settings/person.js";
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
-import { MessageImage } from "./image.js";
-import { Face, memberName, providerWords, text } from "./members.js";
+import { MessageImage, Preview } from "./image.js";
+import { isOwn, markOf, postsOf, sendPostAgain } from "./outbox.js";
+import { Face, memberName, pressName, providerWords, text } from "./members.js";
+import { roomUi, setRoomUi } from "./state.js";
 import { FirstPage, PitchCard, parse, useNameless } from "./pitch.js";
 
-// This module's own slice. Each part has one value for each room ID.
-//   feeds      the messages the page holds (joinSnapshot)
-//   seen       { generation, seq }: the newest message this device showed; also in local storage
-//   summaries  the last answer of /api/room/summary (row.js)
-//   posts      the message on its way to the room (index.js)
-//   adding     true while the dialog that adds an agent is open (index.js)
-//   details    true while the dialog with the kind of the room is open (index.js)
-const slice = createSlice("ui.room-feed", { feeds: {}, seen: {}, summaries: {}, posts: {}, adding: {}, details: {} });
-
-export function roomUi(state = getState()) {
-  return state["ui.room-feed"];
-}
-
-// `undefined` takes the value out.
-export function setRoomUi(part, roomId, value) {
-  slice.update(ui => {
-    if (ui[part][roomId] === value) return ui;
-    const { [roomId]: _, ...rest } = ui[part];
-    return { ...ui, [part]: value === undefined ? rest : { ...rest, [roomId]: value } };
-  });
-}
+export { roomUi, setRoomUi };
 
 // --- The messages the page holds ---
 
@@ -212,10 +196,8 @@ function Reference({ item, links }) {
     : `${ref.kind}: ${ref.id}`}</p>`;
 }
 
-function senderOf(item, members, look) {
-  if (item.role === "user") {
-    return { role: "operator", name: "You", member: null, face: { face: look?.person } };
-  }
+function senderOf(item, members, person) {
+  if (item.role === "user") return { ...person, member: null, person };
   if (item.role !== "assistant") return { name: "Room" };
   const member = members.find(({ id }) => id === item.sender_id);
   if (!member) return { role: "agent", name: String(item.sender_id ?? "Unknown"), provider: "agent, not in this room now" };
@@ -227,10 +209,10 @@ function senderOf(item, members, look) {
 // Long enough to push the talk around it off the screen.
 const isLong = source => source.length > 1500 || source.split("\n").length > 24;
 
-function Message({ item, feed, members, snapshot, roomId, onMember }) {
+function Message({ item, post, feed, members, snapshot, roomId, onMember, onPerson }) {
   const source = typeof item.text === "string" ? item.text : "";
   const kind = item.role === "system" ? "notice" : "message";
-  const sender = senderOf(item, members, useStore(currentLook));
+  const sender = senderOf(item, members, usePerson());
   const named = Array.isArray(item.mentions) ? item.mentions : [];
   const handles = members.filter(member => named.includes(member.id) && text(member.handle))
     .map(member => member.handle.toLowerCase());
@@ -241,18 +223,18 @@ function Message({ item, feed, members, snapshot, roomId, onMember }) {
   // Only a sender that is in the room now has a member, and the person never has one.
   const pitch = useMemo(() => sender.member ? parse(source) : null, [source, !sender.member]);
   const image = feed.images[item.id];
+  const mark = markOf(item, post);
   return html`
-    <article class="message" data-kind=${kind} data-role=${sender.role} data-color=${sender.member?.color}
+    <article class="message" data-kind=${kind} data-role=${sender.role} data-color=${(sender.member ?? sender.person)?.color}
       data-short=${drawn.short && !image && !item.ref && !pitch ? "true" : undefined} data-folded=${folded ? "true" : undefined}
       data-message-id=${item.id} data-seq=${item.seq}>
-      ${kind !== "notice" && html`<${Face} member=${sender.face} onClick=${sender.member && (event => {
-        // The name is the button. The face is a larger place to press it.
-        event.currentTarget.parentNode.querySelector("button.name").click();
-      })} />`}
+      ${kind !== "notice" && html`<${Face} member=${sender.person ?? sender.face} onClick=${(sender.member || sender.person) && pressName} />`}
       <div class="body">
         ${kind !== "notice" && html`<div class="by">
           ${sender.member ? html`<button type="button" class="name" aria-haspopup="menu"
             onClick=${event => onMember(sender.member, event.currentTarget)}>${sender.name}</button>`
+            : sender.person ? html`<button type="button" class="name" aria-haspopup="dialog" title="Your name and icon"
+              onClick=${onPerson}>${sender.name}</button>`
             : html`<span class="name">${sender.name}</span>`}
           ${" "}${sender.handle && html`<span class="handle">@${sender.handle}</span>`}
           ${" "}${sender.provider && html`<span class="provider">${sender.provider}</span>`}
@@ -265,7 +247,9 @@ function Message({ item, feed, members, snapshot, roomId, onMember }) {
         ${isLong(source) && html`<button type="button" class="fold quiet" aria-expanded=${String(!folded)}
           onClick=${() => setFolded(!folded)}>${folded ? "Show all" : "Show less"}</button>`}
         ${pitch && html`<${PitchCard} roomId=${roomId} member=${sender.member} pitch=${pitch} />`}
+        ${post?.image && html`<figure class="image"><${Preview} file=${post.image} /></figure>`}
       </div>
+      ${mark && html`<${Receipt} ...${mark} again=${() => sendPostAgain(roomId, item.id)} />`}
     </article>
   `;
 }
@@ -313,13 +297,19 @@ function EmptyRoom({ members, about, direct, onChoose }) {
   `;
 }
 
-export function Feed({ roomId, snapshot, members, about, direct, onMember, onChoose, onAsk, onName }) {
+export function Feed({ roomId, snapshot, members, about, direct, onMember, onPerson, onChoose, onAsk, onName }) {
   const feed = useStore(state => roomUi(state).feeds[roomId]);
   // Read below through seenSeq; this line draws again when it moves.
   useStore(state => roomUi(state).seen[roomId]);
   const messages = (feed?.messages ?? []).filter(isShown);
+  // The person's messages that the room did not show yet stand at the end. The key of a message is the ID that this page
+  // gave it, so the copy of the room takes over its row and nothing is drawn anew.
+  const posts = useStore(state => postsOf(roomId, state)).filter(post => !messages.some(item => item.client_msg_id === post.id));
+  const rows = [...messages.map(item => ({ key: isOwn(item) ? item.client_msg_id : item.id, item })),
+    ...posts.map(post => ({ key: post.id, post, item: { id: post.id, kind: "message", role: "user", text: post.text,
+      timestamp: post.at, mentions: members.map(member => member.id) } }))];
   // An acknowledgement or an earlier page says that the talk began.
-  const first = useNameless(roomId, members) && feed?.messages.length === 0 && feed.earlier === null;
+  const first = useNameless(roomId, members) && feed?.messages.length === 0 && !posts.length && feed.earlier === null;
   const scroller = useRef(null);
   const opened = useRef(false);
   const pinned = useRef(true);
@@ -343,11 +333,17 @@ export function Feed({ roomId, snapshot, members, about, direct, onMember, onCho
     settle();
   }
 
+  // The person's own message is always in sight at the moment it is sent.
+  const newest = posts.at(-1)?.id;
+  const sentHere = useRef(newest);
+
   useLayoutEffect(() => {
     drawnIn.current = look;
     if (!feed) return;
     opened.current = true;
-    if (follow) return toEnd();
+    const sent = newest !== undefined && newest !== sentHere.current;
+    sentHere.current = newest ?? sentHere.current;
+    if (follow || sent) return toEnd();
     returnTo(scroller.current, place);
     settle();
   });
@@ -371,10 +367,10 @@ export function Feed({ roomId, snapshot, members, about, direct, onMember, onCho
         ${feed.failed && html`<p role="status">Could not load earlier messages. Try again.</p>`}
       </div>`}
       ${first && html`<${FirstPage} roomId=${roomId} members=${members} about=${about} onAsk=${onAsk} onName=${onName} />`}
-      ${feed && !messages.length && !first && html`<${EmptyRoom}members=${members} about=${about} direct=${direct}
+      ${feed && !rows.length && !first && html`<${EmptyRoom}members=${members} about=${about} direct=${direct}
         onChoose=${onChoose} />`}
-      ${messages.map(item => html`<${Message} key=${item.id} item=${item} feed=${feed}
-        members=${members} snapshot=${snapshot} roomId=${roomId} onMember=${onMember} />`)}
+      ${feed && rows.map(({ key, item, post }) => html`<${Message} key=${key} item=${item} post=${post} feed=${feed}
+        members=${members} snapshot=${snapshot} roomId=${roomId} onMember=${onMember} onPerson=${onPerson} />`)}
       <div class="new-line" role="status" data-new=${arrivals ? "true" : undefined} key="new-line">
         ${arrivals > 0 && html`<button type="button" class="primary" onClick=${() => {
           toEnd();

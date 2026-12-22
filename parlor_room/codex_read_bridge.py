@@ -371,6 +371,7 @@ class CodexBridgeAdapter:
     def send(self, message, generation):
         validate_message(message, multiline=self.multiline)
         self.submit({"type": "send", "text": message, "generation": generation})
+        return "confirmed"
 
     def control(self, action, token, generation, message=None):
         request = {"type": action, "token": token, "generation": generation}

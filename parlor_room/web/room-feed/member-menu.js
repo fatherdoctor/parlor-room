@@ -21,8 +21,11 @@ export async function changeMember(action, roomId, memberId, extra) {
   }
 }
 
+const isSheet = () => matchMedia("(max-width: 44rem)").matches;
+
 // Below the face, or above it near the end of the page. The margin of the menu keeps it away from every edge.
 function place(node, at) {
+  if (isSheet()) return node.removeAttribute("style"); // room-feed.css puts it at the lower edge.
   const edge = parseFloat(getComputedStyle(node).marginLeft);
   const { width, height } = node.getBoundingClientRect();
   const { clientWidth, clientHeight } = document.documentElement;
@@ -33,9 +36,9 @@ function place(node, at) {
 }
 
 // `at` is the box of the face or name that was pressed, and `offers` has the words of the entries that work here.
-// `openChat` is null for a member without a chat in the list, and `rename` is null when the server cannot rename. With no
-// entry left, the menu only says who the member is.
-export function MemberMenu({ roomId, member, at, offers, openChat, rename, onClose }) {
+// `openChat` is null for a member without a chat in the list, `listName` is the name of the same agent in the chat list, and
+// `rename` is null when the server cannot rename. With no entry left, the menu only says who the member is.
+export function MemberMenu({ roomId, member, at, offers, openChat, listName, rename, onClose }) {
   const dialog = useRef(null);
   // While the question stands, the side of its Remove: "start" or "end".
   const [asking, setAsking] = useState(null);
@@ -98,7 +101,7 @@ export function MemberMenu({ roomId, member, at, offers, openChat, rename, onClo
     offers.includes("nudge") && item("Nudge", () => run("nudge")),
     offers.includes("mute") && item(member.muted ? "Unmute" : "Mute",
       () => run("mute", { muted: !member.muted }, member.muted ? "Unmuted." : "Muted.")),
-    rename && item("Rename", () => {
+    rename && item("Name and icon", () => {
       // The face has the focus again before the next dialog opens, so that dialog gives it back there.
       dialog.current.close();
       rename();
@@ -112,7 +115,8 @@ export function MemberMenu({ roomId, member, at, offers, openChat, rename, onClo
       <div class="menu-body">
         <div class="member" data-color=${member.color}>
           <${Face} member=${member} state />
-          <span class="name">${name}<span class="visually-hidden">${stateWords(member)}</span></span>
+          <span class="name">${name}<span class="visually-hidden">${stateWords(member)}</span>
+            ${listName && listName !== name && html` <small class="list-name" title="The name in the chat list">${listName}</small>`}</span>
           <small>${member.handle && html`<span class="handle">@${member.handle}</span> · `}${providerWords(member)}</small>
         </div>
         ${asking ? html`

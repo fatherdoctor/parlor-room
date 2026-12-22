@@ -18,6 +18,7 @@ function rule(selector) {
   }));
 }
 
+const tap = css.match(/--tap: ([^;]+);/)[1];
 const box = rule(".composer");
 const field = rule(".composer textarea");
 const actions = rule(".composer-actions");
@@ -26,7 +27,8 @@ const button = rule(".composer .icon-button");
 // The sizes the rules give at one root font size, in px. The formulas are asserted as written below.
 function sizes(rootPx) {
   const rem = value => parseFloat(value) * rootPx;
-  const [, controlRem, floorPx] = box["--composer-control"].match(/^max\(([\d.]+)rem,\s*(\d+)px\)$/);
+  assert.equal(box["--composer-control"], "var(--tap)");
+  const [, controlRem, floorPx] = tap.match(/^max\(([\d.]+)rem,\s*(\d+)px\)$/);
   const control = Math.max(rem(controlRem), Number(floorPx));
   const line = rem(box["--composer-line"]);
   const maxLines = Number(box["--composer-max-lines"]);
