@@ -47,6 +47,14 @@ class ConfigStoreTests(unittest.TestCase):
         self.assertTrue(self.link.is_symlink())
         self.assertEqual(os.readlink(self.link), str(self.real))
 
+    @unittest.skipUnless(os.name == "posix", "needs file modes")
+    def test_a_file_that_every_account_can_write_is_refused(self):
+        self.linked(mode=0o666)
+        with self.assertRaisesRegex(ConfigError, "Every account can write the configuration: run chmod o-w"):
+            config_store.read_served_config(self.link)
+        self.real.chmod(0o664)
+        self.assertEqual(config_store.read_served_config(self.link), {"value": "old"})
+
     def test_save_through_a_link_writes_the_real_file(self):
         self.linked()
         save_config(self.link, {"value": "new"}, accept)

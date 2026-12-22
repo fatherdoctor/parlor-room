@@ -65,6 +65,14 @@ def read_config(path):
     return config
 
 
+def read_served_config(path):
+    """`read_config` for the server and its check: a file that every account can write is refused. Such an account
+    could give a member another token or another owner. Windows has no such bit."""
+    if os.name == "posix" and os.stat(path).st_mode & 0o002:
+        raise ConfigError(f"Every account can write the configuration: run chmod o-w {path}")
+    return read_config(path)
+
+
 def checked(path, validate):
     """Read and validate a file; return its configuration, or None when it is missing or refused."""
     try:

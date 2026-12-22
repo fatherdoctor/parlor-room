@@ -1291,7 +1291,23 @@ class WebTests(unittest.TestCase):
         self.check(200, "GET", "/")
 
     def test_public_binding_and_public_clients_are_rejected(self):
-        with self.assertRaises(ValueError):
-            Settings({"bind": "0.0.0.0"})
-        with self.assertRaises(ValueError):
-            Settings({"bind": "127.0.0.1", "port": 0, "clients": ["0.0.0.0/0"]})
+        whole = {"bind": "127.0.0.1", "port": 0, "clients": ["127.0.0.1/32"], "hosts": ["127.0.0.1:1"],
+                 "access_file": str(Path(self.temp.name) / "other-access.json"), "sessions": []}
+        Settings(whole)
+        for change, refusal in (
+            ({"bind": "0.0.0.0"}, "Bind to an explicit private"), ({"bind": "::"}, "Bind to an explicit private"),
+            ({"bind": "198.51.100.7"}, "Bind to an explicit private"),
+            ({"clients": ["0.0.0.0/0"]}, "Allow only explicit private"),
+            ({"clients": ["198.51.100.0/24"]}, "Allow only explicit private"), ({"clients": []}, "Allow only"),
+            ({"bind": "10.0.0.0"}, "Private HTTP requires"),
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, refusal):
+                Settings({**whole, **change})
+
+    def test_a_client_outside_the_ranges_gets_no_answer(self):
+        self.check(200, "GET", "/")
+        allowed = self.server.settings.clients
+        self.server.settings.clients = (ipaddress.ip_network("10.0.0.0/8"),)
+        self.addCleanup(setattr, self.server.settings, "clients", allowed)
+        with self.assertRaises(ConnectionError):
+            self.request("GET", "/")
