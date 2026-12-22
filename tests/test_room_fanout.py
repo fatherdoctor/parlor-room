@@ -1,4 +1,4 @@
-"""The delivery rows, the member feed, `ack` and the receipts, over the real store in a temporary folder.
+"""The delivery rows, the member feed and `ack`, over the real store in a temporary folder.
 
 The other modules are stand-ins with the tables that section 6 of the room design describes, so these tests hold
 while those modules are stubs and after they are built. All members, rooms and messages are invented.
@@ -18,8 +18,6 @@ from parlor_room.site_config import Profile, RoomConfig, RoomMember
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 NOW = 1797724800.0
 OPERATOR = Principal("operator", "operator")
-WORDS = ("muted", "replied", "declined", "failed", "timeout", "stopped", "working", "read", "delivered",
-         "no_response", "not_confirmed", "woken", "offline", "left_to_mailbox", "waiting")
 IMAGE = {"image_id": "5f" * 16, "type": "image/png", "bytes": 48213, "width": 1280, "height": 720,
          "sha256": "0123456789abcdef" * 4}
 
@@ -58,8 +56,7 @@ class FanoutCase(unittest.TestCase):
                     seq: self.described[seq] for seq in seqs if seq in self.described}),
                 (triggers, "open", self.open_trigger),
                 (triggers, "ensure_schema", self.trigger_table if self.tables else nothing),
-                (wake, "ensure_schema", self.wake_table if self.tables else nothing),
-                (images, "ensure_schema", self.image_table if self.tables else nothing)):
+                (wake, "ensure_schema", self.wake_table if self.tables else nothing)):
             stand_in = patch.object(target, name, value)
             stand_in.start()
             self.addCleanup(stand_in.stop)
@@ -76,10 +73,6 @@ class FanoutCase(unittest.TestCase):
     def wake_table(tx):
         tx.execute("CREATE TABLE IF NOT EXISTS wake_state (trigger_id TEXT PRIMARY KEY, state TEXT, reason TEXT,"
                    " earliest REAL)")
-
-    @staticmethod
-    def image_table(tx):
-        tx.execute("CREATE TABLE IF NOT EXISTS image_reads (image_id TEXT, member_id TEXT, fetched_at REAL)")
 
     def open_trigger(self, tx, member_id, trigger_seq, source_sender_id, source="mention"):
         self.opened.append((member_id, trigger_seq))
@@ -117,10 +110,6 @@ class FanoutCase(unittest.TestCase):
 
     def states(self, member_id="claude-a"):
         return dict(self.execute("SELECT seq, state FROM deliveries WHERE member_id = ? ORDER BY seq", (member_id,)))
-
-    def receipts(self, since_seq=0):
-        with store.transaction("desk") as tx:
-            return fanout.receipts(tx, since_seq)
 
     def set_trigger(self, **fields):
         for name, value in fields.items():
@@ -485,141 +474,23 @@ class PruneTests(FanoutCase):
         self.assertEqual(self.read(), {"acked_through": 2, "unread": 0, "items": [], "triggers": [], "more": False})
 
 
-class ReceiptTests(FanoutCase):
-    def setUp(self):
-        super().setUp()
-        self.stored = self.post("@claude-a please look")[0]
-
-    def record(self, member_id="claude-a"):
-        return self.receipts()[self.stored.msg_id][member_id]
-
-    def word(self, member_id="claude-a"):
-        return self.record(member_id)["word"]
-
-    def test_a_record_for_each_member_of_an_operator_message(self):
-        self.post(sender="codex-c")
-        found = self.receipts()
-        self.assertEqual(list(found), [self.stored.msg_id])
-        self.assertEqual(list(found[self.stored.msg_id]), ["claude-a", "runner-7", "codex-c"])
-        self.assertEqual(self.record("codex-c"), {"word": "waiting", "reason": None, "earliest": None,
-                                                  "reply_seq": None, "outcome": None, "image": None})
-
-    def test_the_first_message_asked_for_is_included(self):
-        second = self.post()[0]
-        self.assertEqual(list(self.receipts(second.seq)), [second.msg_id])
-
-    def test_the_words_follow_the_order_of_the_design(self):
-        """Every fact stays true while a stronger one joins it, from the last row of the table to the first."""
-        self.assertEqual(self.word(), "waiting")
-        self.set_wake("outside")
-        self.assertEqual(self.word(), "left_to_mailbox")
-        self.execute("UPDATE deliveries SET offline = 1")
-        self.assertEqual(self.word(), "offline")
-        for state, word in (("sent", "woken"), ("repeated", "woken"), ("uncertain", "not_confirmed"),
-                            ("stopped", "no_response")):
-            self.set_wake(state)
-            self.assertEqual(self.word(), word)
-        self.execute("UPDATE deliveries SET state = 'fetched'")
-        self.assertEqual(self.word(), "delivered")
-        self.execute("UPDATE deliveries SET state = 'acked'")
-        self.assertEqual(self.word(), "read")
-        self.set_trigger(working_at=NOW)
-        self.assertEqual(self.word(), "working")
-        for reason in ("stopped", "timeout", "failed", "declined"):
-            self.set_trigger(state="cancelled", reason=reason)
-            self.assertEqual(self.word(), reason)
-        self.set_trigger(state="consumed")
-        self.assertEqual(self.word(), "replied")
-        self.execute("UPDATE deliveries SET state = 'suppressed'")
-        self.assertEqual(self.word(), "muted")
-
-    def test_an_expired_trigger_has_no_response(self):
-        self.set_trigger(state="expired")
-        self.set_wake("sent")
-        self.assertEqual((self.word(), self.record()["reply_seq"]), ("no_response", None))
-        self.read()
-        self.assertEqual(self.word(), "delivered")
-
-    def test_another_cancel_reason_is_no_word_of_the_member(self):
-        self.set_trigger(state="cancelled", reason="member_paused")
-        self.set_wake("cancelled")
-        self.assertEqual(self.word(), "waiting")
-        self.read()
-        self.assertEqual(self.word(), "delivered")
-
-    def test_a_reply_is_linked_with_its_outcome(self):
-        self.set_trigger(state="consumed", working_at=NOW)
-        reply = self.seq(sender="claude-a", trigger_id=f"{1:032x}")
-        record = self.record()
-        self.assertEqual((record["word"], record["reply_seq"], record["outcome"]), ("replied", reply, None))
-        self.execute("UPDATE messages SET outcome = 'uncertain' WHERE seq = ?", (reply,))
-        self.assertEqual(self.record()["outcome"], "uncertain")
-
-    def test_a_failure_with_an_unclear_outcome(self):
-        self.set_trigger(state="cancelled", reason="failed", outcome="uncertain")
-        record = self.record()
-        self.assertEqual((record["word"], record["outcome"]), ("failed", "uncertain"))
-
-    def test_working_is_linked_to_its_line(self):
-        self.set_trigger(working_at=NOW)
-        line = self.seq("On it.", sender="claude-a", kind="working", for_seq=1)
-        record = self.record()
-        self.assertEqual((record["word"], record["reply_seq"]), ("working", line))
-
-    def test_no_final_reply_is_no_response_with_the_line(self):
-        line = self.seq("On it.", sender="claude-a", kind="working", for_seq=1)
-        self.read()
-        self.ack(1)
-        self.set_trigger(working_at=NOW, state="expired")
-        record = self.record()
-        self.assertEqual((record["word"], record["reply_seq"]), ("no_response", line))
-
-    def test_a_handoff_is_left_to_the_mailbox(self):
-        plain = self.post(sender="claude-a")[0]
-        asked = self.post("@codex-c your turn", sender="claude-a")[0]
-        with store.transaction("desk") as tx:
-            trigger_id = self.open_trigger(tx, "codex-c", asked.seq, "claude-a", "handoff")
-            tx.execute("INSERT INTO wake_state (trigger_id, state) VALUES (?, 'outside')", (trigger_id,))
-        found = self.receipts()
-        self.assertNotIn(plain.msg_id, found)
-        self.assertEqual(list(found[asked.msg_id]), ["codex-c"])
-        self.assertEqual(found[asked.msg_id]["codex-c"]["word"], "left_to_mailbox")
-
-    def test_a_wait_gives_its_reason_and_its_time(self):
-        for reason, word in (("busy", "busy"), ("unknown", "busy"), ("reply_limit", "reply_limit"),
-                             ("floor", "floor"), ("window", "window"), ("off", "off"), ("room_cap", None)):
-            with self.subTest(reason=reason):
-                self.set_wake("deferred", reason, NOW + 30)
-                record = self.record()
-                self.assertEqual((record["word"], record["reason"], record["earliest"]), ("waiting", word, NOW + 30))
-        self.set_wake("sending", "busy", NOW + 30)
-        self.assertEqual((self.record()["reason"], self.record()["earliest"]), (None, None))
-
+class OfflineTests(FanoutCase):
     def test_offline_ends_when_the_member_reads(self):
         self.active.discard("codex-c")
-        late = self.post("@codex-c please look")[0]
+        self.post("@codex-c please look")
         self.post()
-        word = lambda: self.receipts()[late.msg_id]["codex-c"]["word"]
-        self.assertEqual(word(), "offline")
-        # It reads the first page only: this message is still staged, and the member is back.
+        rows = lambda: self.execute("SELECT state, offline FROM deliveries WHERE member_id = 'codex-c' ORDER BY seq")
+        self.assertEqual(rows(), [("staged", 1), ("staged", 1)])
+        # It reads the first page only: the second message is still staged, and the member is back.
         self.read("codex-c", limit=1)
-        self.assertEqual(self.states("codex-c")[late.seq], "staged")
-        self.assertEqual(word(), "waiting")
+        self.assertEqual(rows(), [("fetched", 0), ("staged", 0)])
 
-    def test_the_image_of_a_message(self):
-        self.described[1] = IMAGE
-        self.assertEqual(self.record()["image"], "not_fetched")
-        self.execute("INSERT INTO image_reads VALUES (?, 'claude-a', ?)", (IMAGE["image_id"], NOW))
-        self.assertEqual((self.record()["image"], self.record("codex-c")["image"]), ("fetched", "not_fetched"))
-        self.described[1] = {"removed": True}
-        self.assertIsNone(self.record()["image"])
 
-    def test_the_summary_covers_the_messages_of_the_snapshot(self):
-        newest = self.post()[0]
-        with store.transaction("desk") as tx:
-            self.assertEqual(list(fanout.summary(tx)["receipts"]), [self.stored.msg_id, newest.msg_id])
-            with patch.object(store, "SNAPSHOT_MESSAGES", 1):
-                self.assertEqual(list(fanout.summary(tx)["receipts"]), [newest.msg_id])
+class NoReceiptTests(unittest.TestCase):
+    def test_the_module_gives_the_page_nothing(self):
+        for name in ("receipts", "summary", "Receipt"):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(fanout, name))
 
 
 class NoTableTests(FanoutCase):
@@ -627,14 +498,11 @@ class NoTableTests(FanoutCase):
 
     tables = False
 
-    def test_the_feed_and_the_receipts_work_without_them(self):
-        with store.transaction("desk") as tx:
-            self.assertEqual(fanout.summary(tx), {"receipts": {}})
-        stored = self.post("@claude-a please look")[0]
-        self.described[1] = IMAGE
-        self.assertEqual(self.seqs(self.read()["items"]), [1])
-        record = self.receipts()[stored.msg_id]["claude-a"]
-        self.assertEqual((record["word"], record["image"]), ("delivered", "not_fetched"))
+    def test_the_feed_and_the_ack_work_without_them(self):
+        self.post("@claude-a please look")
+        answer = self.read()
+        self.assertEqual((self.seqs(answer["items"]), answer["triggers"]), ([1], []))
+        self.assertEqual(self.ack(1), {"acked_through": 1, "unread": 0})
 
 
 class FixtureTests(FanoutCase):
@@ -642,12 +510,12 @@ class FixtureTests(FanoutCase):
     roster = (ROSTER[0], RoomMember(None, "planner-b", "cd" * 32, "/nonexistent/runner.sock", member_id="planner-b",
                                     kind="runner"))
 
-    def store_message(self, tx, item, sender_id, trigger_id=None):
+    def store_message(self, tx, item, sender_id):
         """Store and stage one message with the number, the ID and the time of the fixture."""
         ref, outcome = item.get("ref", {}), item.get("outcome", {})
         role = "operator" if sender_id == "operator" else "agent"
         stored = store.append(tx, Message(
-            sender_id, role, item["msg_id"], item["body"], kind=item.get("kind", "message"), trigger_id=trigger_id,
+            sender_id, role, item["msg_id"], item["body"], kind=item.get("kind", "message"),
             standing=item.get("standing"), outcome=outcome.get("state"), outcome_key=outcome.get("key"),
             for_seq=item.get("for_seq"), ref_kind=ref.get("kind"), ref_id=ref.get("id")))
         tx.execute("UPDATE messages SET seq = ?, msg_id = ?, created_at = ? WHERE seq = ?",
@@ -667,25 +535,6 @@ class FixtureTests(FanoutCase):
         answer = self.read("planner-b")
         self.assertEqual(answer, {key: expected[key] for key in answer})
         self.assertEqual(set(expected) - set(answer), {"room", "room_generation", "you", "policy"})
-
-    def test_the_summary_gives_the_receipt_of_the_snapshot_fixture(self):
-        expected = fixture("room_snapshot.json")
-        asked, line, reply = expected["messages"][:3]
-        self.described[412] = IMAGE
-        with store.transaction("desk") as tx:
-            for message, trigger_id in ((asked, None), (line, None), (reply, f"{1:032x}")):
-                self.store_message(tx, {**message, "msg_id": message["id"], "body": message["text"],
-                                        "time": message["timestamp"]}, message["sender_id"], trigger_id)
-            tx.execute("UPDATE reply_triggers SET state = 'consumed', working_at = ?", (NOW,))
-            tx.execute("INSERT INTO image_reads VALUES (?, 'claude-a', ?)", (IMAGE["image_id"], NOW))
-            summary = fanout.summary(tx)
-        self.assertEqual(list(summary), ["receipts"])
-        self.assertEqual(list(summary["receipts"]), list(expected["receipts"]))
-        records = summary["receipts"][asked["id"]]
-        self.assertEqual(records["claude-a"], expected["receipts"][asked["id"]]["claude-a"])
-        self.assertEqual(set(records["planner-b"]), set(records["claude-a"]))
-        for record in records.values():
-            self.assertIn(record["word"], WORDS)
 
 
 if __name__ == "__main__":

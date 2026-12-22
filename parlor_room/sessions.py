@@ -17,6 +17,9 @@ from .transcript import TRANSCRIPT_FORMATS, TranscriptAdapter
 from .windows_codex import PipeCodexAdapter
 
 
+# A state that was read longer ago than this says nothing about now.
+WORKING_SECONDS = 10
+
 PRIVATE_NETS = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fd00::/8")))
 
 
@@ -64,6 +67,8 @@ class Session:
         self.cached = b""
         self.refreshed = 0
         self.last_activity = 0
+        # The `working` word of the last read and the time of that read, always replaced as one pair.
+        self.last_working = (False, 0)
 
     def description(self):
         return {"id": self.id, "label": self.label, "provider": self.provider,
@@ -91,10 +96,22 @@ class Session:
             return None, None
         return uid, {"pid": process["pid"], "start_ticks": process["start_ticks"]}
 
+    @staticmethod
+    def is_working(snapshot):
+        return snapshot.get("phase") == "busy" or bool(snapshot.get("controls", {}).get("active"))
+
+    def working_now(self):
+        """The `working` word of `summary()` as the server read it last; false when that read is too old.
+
+        It takes no lock and asks no provider: a slow read holds `lock`, and the room's snapshot must not wait.
+        """
+        working, at = self.last_working
+        return working and time.monotonic() - at <= WORKING_SECONDS
+
     def summary(self):
         snapshot = json.loads(self.snapshot())
         return {"status": snapshot["status"],
-                "working": snapshot.get("phase") == "busy" or bool(snapshot.get("controls", {}).get("active")),
+                "working": self.is_working(snapshot),
                 "pending": len(snapshot["pending"]),
                 "lastActivity": snapshot["last_activity"]}
 
@@ -125,6 +142,8 @@ class Session:
                 result["last_activity"] = self.last_activity or None
                 self.cached = json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode()
                 self.refreshed = time.monotonic()
+                # Not `refreshed`: a send sets that to 0, and the word of the last read is still true then.
+                self.last_working = (self.is_working(result), self.refreshed)
             return self.cached
 
     def send(self, message, generation):

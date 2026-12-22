@@ -1,18 +1,10 @@
-"""One delivery row per member per message, the member feed, `ack` and the receipt summary.
+"""One delivery row per member per message, the member feed and `ack`.
 
-The rules are those of the room design: section 6.1 (the rows and `ack`), section 4.2 (a feed item and the read
-cursor) and section 6.4 (the chip words). The helpers are methods, because every function of a room module is part
-of its interface.
+The rules are those of the room design: section 6.1 (the rows and `ack`) and section 4.2 (a feed item and the read
+cursor). The helpers are methods, because every function of a room module is part of its interface.
 
-The receipts join tables of other modules, for which section 4.7 has no call. This file only reads them, and a table
-that its module does not create yet counts as empty. It needs these columns:
-
-- `reply_triggers`: `trigger_id`, `member_id`, `trigger_seq`, `source`, `state`, `reason`, `working_at`, `outcome`
-  (what a decline said);
-- `wake_state`: `trigger_id`, `state`, `reason`, `earliest` (a time);
-- `image_reads`: `image_id`, `member_id`.
-
-The reply to a trigger is found by the `trigger_id` of the stored message, so no trigger column has to name it.
+The feed reads `reply_triggers` (`trigger_id`, `member_id`, `trigger_seq`, `source`, `state`), for which section 4.7
+has no call. This file only reads it, and it counts as empty while its module does not create it.
 """
 
 import json
@@ -131,72 +123,6 @@ class Page:
         return taken
 
 
-class Receipt:
-    """The chip word of one message and one member (design, section 6.4)."""
-
-    DECLINED = ("declined", "failed", "timeout", "stopped")
-    # The words that the page knows after "Waiting". An unknown screen is shown as busy (section 4.4); any other
-    # reason of a wake has no word, and the record then holds only the time.
-    REASONS = {"busy": "busy", "unknown": "busy", "reply_limit": "reply_limit", "floor": "floor",
-               "window": "window", "off": "off"}
-
-    def __init__(self, tx, since_seq):
-        self.triggers = {(row["trigger_seq"], row["member_id"]): row for row in Tables.rows(
-            tx, "reply_triggers", "SELECT trigger_id, member_id, trigger_seq, state, reason, working_at, outcome"
-            " FROM reply_triggers WHERE trigger_seq >= ?", (since_seq,))}
-        self.wakes = {row["trigger_id"]: row for row in Tables.rows(
-            tx, "wake_state", "SELECT trigger_id, state, reason, earliest FROM wake_state")}
-        # A reply and an acknowledgement always have a higher number than the message they answer.
-        self.replies = {row["trigger_id"]: row for row in tx.execute(
-            "SELECT trigger_id, seq, outcome FROM messages"
-            " WHERE seq >= ? AND kind = 'message' AND trigger_id IS NOT NULL", (since_seq,))}
-        self.lines = {(row["for_seq"], row["sender_id"]): row["seq"] for row in tx.execute(
-            "SELECT for_seq, sender_id, seq FROM messages WHERE seq >= ? AND kind = 'working'", (since_seq,))}
-
-    def word(self, row):
-        """The first row of the table that fits, as the fields that differ from null. What the member did stands
-        before what the room tried."""
-        trigger = self.triggers.get((row["seq"], row["member_id"]))
-        state, wake = None, None
-        if trigger is not None:
-            state, wake = trigger["state"], self.wakes.get(trigger["trigger_id"])
-        woken = None if wake is None else wake["state"]
-        if row["state"] == "suppressed":
-            return {"word": "muted"}
-        if state == "consumed":
-            reply = self.replies.get(trigger["trigger_id"])
-            return {"word": "replied"} if reply is None else {
-                "word": "replied", "reply_seq": reply["seq"], "outcome": reply["outcome"]}
-        if state == "cancelled" and trigger["reason"] in self.DECLINED:
-            return {"word": trigger["reason"], "outcome": trigger["outcome"]}
-        if state in ("open", "expired") and trigger["working_at"] is not None:
-            # "No final reply" has no word of its own in section 4.7. It is a `no_response` with a `reply_seq`,
-            # the acknowledgement; a plain "No response" never has one.
-            return {"word": "working" if state == "open" else "no_response",
-                    "reply_seq": self.lines.get((row["seq"], row["member_id"]))}
-        if row["state"] == "acked":
-            return {"word": "read"}
-        if row["state"] == "fetched":
-            return {"word": "delivered"}
-        if woken == "stopped" or state == "expired":
-            return {"word": "no_response"}
-        if woken == "uncertain":
-            return {"word": "not_confirmed"}
-        if woken in ("sent", "repeated"):
-            return {"word": "woken"}
-        if row["offline"]:
-            return {"word": "offline"}
-        if woken == "outside":
-            return {"word": "left_to_mailbox"}
-        if woken == "deferred":
-            return {"word": "waiting", "reason": self.REASONS.get(wake["reason"]), "earliest": wake["earliest"]}
-        return {"word": "waiting"}
-
-    def record(self, row, image):
-        return {"word": None, "reason": None, "earliest": None, "reply_seq": None, "outcome": None,
-                **self.word(row), "image": image}
-
-
 def ensure_schema(tx):
     """Create this module's tables."""
     for statement in SCHEMA:
@@ -280,38 +206,6 @@ def ack(tx, member_id, through_seq):
     return Cursor.state(tx, member_id)
 
 
-def receipts(tx, since_seq):
-    """The chip records from message `since_seq` on, that one included: `msg_id` -> member ID -> record.
-
-    Every operator message has one record for each member that has a row. An agent's message has one only for a
-    member that it handed off to: that is where "Left to the mailbox" shows.
-    """
-    rows = tx.execute(
-        "SELECT d.seq, d.member_id, d.state, d.offline, m.msg_id, m.sender_role FROM deliveries AS d"
-        " JOIN messages AS m ON m.seq = d.seq WHERE d.seq >= ? AND m.kind = 'message' ORDER BY d.seq, d.rowid",
-        (since_seq,)).fetchall()
-    receipt = Receipt(tx, since_seq)
-    seqs = sorted({row["seq"] for row in rows})
-    described = images.describe(tx, seqs) if seqs else {}
-    taken = {(row["image_id"], row["member_id"]) for row in Tables.rows(
-        tx, "image_reads", "SELECT image_id, member_id FROM image_reads")} if described else set()
-    found = {}
-    for row in rows:
-        if row["sender_role"] != "operator" and (row["seq"], row["member_id"]) not in receipt.triggers:
-            continue
-        image = Tables.stored_image(described.get(row["seq"]))
-        if image is not None:
-            image = "fetched" if (image["image_id"], row["member_id"]) in taken else "not_fetched"
-        found.setdefault(row["msg_id"], {})[row["member_id"]] = receipt.record(row, image)
-    return found
-
-
 def prune(tx, below_seq):
     """Delete the rows of the messages below `below_seq`; `store.prune` calls this. The marks stay."""
     tx.execute("DELETE FROM deliveries WHERE seq < ?", (below_seq,))
-
-
-def summary(tx):
-    """The key `receipts` of the stream snapshot, for the messages that the snapshot holds."""
-    messages = store.latest(tx, store.SNAPSHOT_MESSAGES)
-    return {"receipts": receipts(tx, messages[0]["seq"]) if messages else {}}

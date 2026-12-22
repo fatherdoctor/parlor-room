@@ -7,15 +7,15 @@ from pathlib import Path
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 SNAPSHOT_KEYS = {
-    "room_generation", "room", "messages", "earlier", "receipts", "allowance", "automation",
+    "room_generation", "room", "messages", "earlier", "allowance", "automation",
     "policy", "mute", "members", "images",
+}
+MEMBER_KEYS = {
+    "id", "handle", "label", "kind", "site", "provider", "model", "profile", "state", "paused", "muted", "wake",
+    "shared_account", "running", "session",
 }
 READ_KEYS = {
     "room", "room_generation", "you", "acked_through", "unread", "policy", "items", "triggers", "more",
-}
-WORDS = {
-    "muted", "replied", "declined", "failed", "timeout", "stopped", "working", "read", "delivered",
-    "no_response", "not_confirmed", "woken", "offline", "left_to_mailbox", "waiting",
 }
 MESSAGE_KEYS = ("id", "kind", "role", "text")
 
@@ -23,11 +23,6 @@ MESSAGE_KEYS = ("id", "kind", "role", "text")
 def load(name):
     with open(FIXTURES / name, encoding="utf-8") as handle:
         return json.load(handle)
-
-
-def bad_words(snapshot):
-    return [r["word"] for per in snapshot["receipts"].values() for r in per.values()
-            if r["word"] not in WORDS]
 
 
 def bad_messages(snapshot):
@@ -41,14 +36,11 @@ class SnapshotFixture(unittest.TestCase):
     def test_exact_keys(self):
         self.assertEqual(set(self.snap), SNAPSHOT_KEYS)
 
-    def test_fifteen_words(self):
-        self.assertEqual(len(WORDS), 15)
-        self.assertEqual(bad_words(self.snap), [])
-        self.assertTrue(self.snap["receipts"])
-
-    def test_unknown_word_is_caught(self):
-        self.snap["receipts"]["x"] = {"m": {"word": "bogus"}}
-        self.assertEqual(bad_words(self.snap), ["bogus"])
+    def test_a_member_names_its_own_chat_and_a_runner_has_none(self):
+        for member in self.snap["members"]:
+            self.assertEqual(set(member), MEMBER_KEYS)
+        self.assertEqual({m["kind"]: m["session"] for m in self.snap["members"]},
+                         {"live": "claude-a", "runner": None})
 
     def test_messages_have_row_keys(self):
         self.assertEqual(len(self.snap["messages"]), 4)
@@ -63,10 +55,6 @@ class SnapshotFixture(unittest.TestCase):
     def test_messages_in_seq_order(self):
         seqs = [m["seq"] for m in self.snap["messages"]]
         self.assertEqual(seqs, sorted(seqs))
-
-    def test_receipt_keys_name_messages(self):
-        ids = {m["id"] for m in self.snap["messages"]}
-        self.assertLessEqual(set(self.snap["receipts"]), ids)
 
 
 class ReadFixture(unittest.TestCase):
