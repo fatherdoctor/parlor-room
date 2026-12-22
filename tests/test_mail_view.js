@@ -11,8 +11,8 @@ const { serveApp, web } = require("./web_source.js");
 const origin = "http://localhost";
 const policy = /"Content-Security-Policy", "([^"]+)"/.exec(
   fs.readFileSync(path.join(__dirname, "../parlor_room/server.py"), "utf8"))[1];
-const sessions = [{ id: "rivet", label: "Rivet", provider: "claude", kind: "session" },
-  { id: "moss", label: "Moss", provider: "claude", kind: "session" }];
+const sessions = [{ id: "rivet", label: "Rivet", provider: "claude", kind: "session", send: true },
+  { id: "moss", label: "Moss", provider: "claude", kind: "session", send: true }];
 const pairs = [{ id: "desk", label: "Desk", counts: { new: 3, completed: 12 }, refreshed_at: 1797724800 },
   { id: "shed", label: "Shed", counts: { new: 1, completed: null }, refreshed_at: 1797724800 }];
 const person = (account, mail = pairs.map(({ id, label }) => ({ id, label }))) =>
