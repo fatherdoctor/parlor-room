@@ -28,7 +28,7 @@ function snapshotOf(room, extra = {}) {
 
 // `refuse(path, body, count)` gives the answer of a request that the fake does not do.
 async function withPage(run, { width = 1280, rooms = [], agents = [rivet, moss], chats = [chat], refuse = () => null,
-  added = () => ({}) } = {}) {
+  added = () => ({}), takes = true } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await browser.newPage({ viewport: { width, height: 740 } });
@@ -45,7 +45,7 @@ async function withPage(run, { width = 1280, rooms = [], agents = [rivet, moss],
         close() {}
       };
     });
-    const server = { rooms: structuredClone(rooms), chats, agents, posts: [], reads: 0, asked: 0 };
+    const server = { rooms: structuredClone(rooms), chats, agents, posts: [], reads: 0, asked: 0, gone: new Set() };
     const find = id => server.rooms.find(room => room.id === id);
     const does = {
       "/api/rooms": ({ label, agents: ids }) => {
@@ -56,6 +56,7 @@ async function withPage(run, { width = 1280, rooms = [], agents = [rivet, moss],
       "/api/rooms/rename": ({ room, label }) => ({ json: Object.assign(find(room), { label, revision: find(room).revision + 1 }) }),
       "/api/rooms/delete": ({ room }) => {
         server.rooms = server.rooms.filter(({ id }) => id !== room);
+        server.gone.add(room);
         return { status: 204 };
       },
       "/api/room/add": ({ room, member }) => {
@@ -73,6 +74,9 @@ async function withPage(run, { width = 1280, rooms = [], agents = [rivet, moss],
         server.reads += 1;
         return route.fulfill({ json: { site: { name: "Example site" }, sessions: [...server.chats, ...server.rooms.map(entryOf)] } });
       }
+      if (pathname === "/api/room/summary" && server.gone.has(new URL(route.request().url()).searchParams.get("room"))) {
+        return route.fulfill({ status: 410, json: { error: "room_deleted" } });
+      }
       if (pathname === "/api/room/summary") {
         return route.fulfill({ json: { room_generation: fixture.room_generation, last_seq: 0, member_count: 1 } });
       }
@@ -83,7 +87,7 @@ async function withPage(run, { width = 1280, rooms = [], agents = [rivet, moss],
       }
       if (pathname === "/api/rooms") {
         server.asked += 1;
-        return route.fulfill(refuse("GET", null, server) ?? { json: { rooms: server.rooms, sessions: server.agents } });
+        return route.fulfill(refuse("GET", null, server) ?? { json: { rooms: server.rooms, sessions: server.agents, takes_agents: takes } });
       }
       return serveApp(route, pathname);
     });
@@ -447,6 +451,8 @@ test("Delete room asks once; the box is off each time, and Cancel sends nothing"
       await page.waitForFunction(() => window.testStream.url.startsWith("/api/events"));
       assert.deepEqual(server.posts, [["/api/rooms/delete", { room: garden.id, revision: 3, remove_messages: erase }]]);
       assert.equal(await page.locator(".room").count(), 0, "the page opened another entry");
+      await page.waitForTimeout(100);
+      assert.equal(await page.locator("dialog[open]").count(), 0, "the own deletion is no news");
     }, { rooms: [garden] });
   }
 });
@@ -461,4 +467,52 @@ test("a room that another device made comes, and one that it deleted goes", asyn
     await list.locator(`[data-session="${garden.id}"]`).waitFor({ state: "detached" });
     await page.waitForFunction(() => window.testStream.url.startsWith("/api/events"));
   }, { rooms: [garden] });
+});
+
+test("until a new room takes agents nothing offers one, and the rooms that are there keep their menu", async () => {
+  await withPage(async ({ page, list, button, dots }) => {
+    await list.getByText("Rooms", { exact: true }).waitFor();
+    assert.equal(await button.count(), 0);
+    await dots.click();
+    assert.deepEqual(await page.locator("dialog[open] [role=menuitem]").allTextContents(), ["Rename", "Agents", "Delete room"]);
+  }, { rooms: [garden], takes: false });
+  await withPage(async ({ page, list }) => {
+    await page.waitForTimeout(200);
+    assert.equal(await list.locator("h2, .new-room").count(), 0);
+  }, { takes: false });
+});
+
+for (const width of WIDTHS) {
+  test(`at ${width} px the open room that another device deletes says so, and the page goes to the list`, async () => {
+    await withPage(async ({ page, server, emit, dialog }) => {
+      await emit(snapshotOf(garden));
+      server.rooms = [];
+      server.gone.add(garden.id);
+      // The server ends the stream, and the page looks at once.
+      await page.evaluate(() => window.testStream.dispatchEvent(new Event("error")));
+      await dialog.getByText('Another device deleted "Garden".').waitFor();
+      await dialog.getByRole("button", { name: "Go to the list" }).click();
+      await dialog.waitFor({ state: "detached" });
+      await page.locator(`${width === 360 ? "#mobile-session-list" : "#session-list"} [data-session="demo"]`).waitFor();
+      assert.equal(await page.locator("#session-drawer[open]").count(), width === 360 ? 1 : 0);
+    }, { width, rooms: [garden] });
+  });
+}
+
+test("a deletion with files that wait is a deletion, with one line in the list", async () => {
+  const line = "The room is closed, but its files could not be moved.";
+  for (const answer of [{ json: { files_pending: true, line } }, { status: 503, json: { error: "files_pending", line } }]) {
+    await withPage(async ({ page, list, dialog, choose }) => {
+      await choose("Delete room");
+      await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+      await page.waitForFunction(() => window.testStream.url.startsWith("/api/events"));
+      await list.getByText(line).waitFor();
+      assert.equal(await page.locator("dialog[open]").count(), 0);
+    }, { rooms: [garden], refuse: (what, body, server) => {
+      if (what !== "/api/rooms/delete") return null;
+      server.rooms = [];
+      server.gone.add(garden.id);
+      return answer;
+    } });
+  }
 });

@@ -12,11 +12,15 @@ export const FAILED = "This did not work. Try again.";
 // --- What the server says about its rooms ---
 
 // `state` is "loading", "ready", "off" (503: `line` says why) or "none" (404: an older server). `read` is true once
-// `sessions`, the agents that can be ticked, came from the server. `open` is true while the dialog is open.
-const slice = createSlice("ui.rooms", { state: "loading", line: "", read: false, sessions: [], open: false });
+// `sessions`, the agents that can be ticked, came from the server. `takes` is true when an agent can read in a room that is
+// made here: until the server says so (`takes_agents`), nothing offers a new room. `open` is true while the dialog is open.
+// `deleted` is the name of the open room that another device deleted, and `pending` a line about the files of a deleted one.
+const slice = createSlice("ui.rooms", { state: "loading", line: "", read: false, takes: false, sessions: [], open: false,
+  deleted: null, pending: "" });
 export const roomsState = state => state["ui.rooms"];
-export const canMakeRooms = () => ["ready", "off"].includes(roomsState(getState()).state);
-const change = part => slice.update(rooms => ({ ...rooms, ...part }));
+const offered = ({ state, takes }) => state === "off" || (state === "ready" && takes);
+export const canMakeRooms = () => offered(roomsState(getState()));
+export const change = part => slice.update(rooms => ({ ...rooms, ...part }));
 
 // A refusal of these routes names more than `request` of core/api.js keeps: the line, the limit, the agent. So this module
 // asks by itself. The error has `status` and the whole `answer`.
@@ -44,6 +48,7 @@ export function refusal(error, nameOf) {
   const word = text(answer.error) ?? "";
   if (text(answer.line)) return answer.line;
   if (word === "limit") return "This is over a limit: 8 rooms on a site, 8 agents in a room, 8 rooms for one agent.";
+  if (status === 410 || word === "unknown_room") return "This room was deleted.";
   if (word === "not_linked") return `${nameOf?.(answer.agent) ?? "An agent"} is not linked now.`;
   if (word === "handle_taken") return `${nameOf?.(answer.agent) ?? "An agent"} has the same @ name as another agent here.`;
   if (/taken/.test(word)) return "Another room has this name. Choose another one.";
@@ -62,7 +67,7 @@ export async function loadRooms() {
     const answer = await ask("/api/rooms");
     const sessions = (Array.isArray(answer?.sessions) ? answer.sessions : [])
       .filter(session => typeof session?.id === "string" && session.kind !== "runner");
-    if (turn === newest) change({ state: "ready", line: "", read: true, sessions });
+    if (turn === newest) change({ state: "ready", line: "", read: true, takes: answer?.takes_agents === true, sessions });
     return answer;
   } catch (error) {
     if (turn !== newest) return null;
@@ -71,8 +76,7 @@ export async function loadRooms() {
       const line = refusal(error);
       change({ state: "off", line: line === FAILED ? "Rooms cannot be made now." : line, read: false, sessions: [] });
     }
-    // The dialog asks again, so one lost answer at the start takes no button away.
-    else if (roomsState(getState()).state === "loading") change({ state: "ready" });
+    // Without an answer the page says nothing about rooms. index.js asks again at the start, and each dialog does too.
     return null;
   }
 }
@@ -80,9 +84,14 @@ export async function loadRooms() {
 // --- The chat list after a change ---
 
 let refreshList = async () => {};
-export function connectList(refresh) {
+let showList = () => {};
+export function connectList(refresh, show) {
   refreshList = refresh;
+  showList = show;
 }
+
+// The rooms that this device deletes: their end is no news here.
+export const deletedHere = new Set();
 
 // Asks for the list until `done(sessions)`. The page skips a refresh while another one runs, and that one can have an older
 // answer on its way.
@@ -99,17 +108,17 @@ export async function refreshUntil(done) {
 
 // What stands in the heading "Rooms" of the chat list. room-feed/row.js makes the heading and puts it in its place.
 export function RoomsHeading() {
-  const { state, line } = useStore(roomsState);
+  const { state, line, takes, pending } = useStore(roomsState);
   const off = state === "off";
   return html`
     <span>Rooms</span>
-    ${(off || state === "ready") && html`<button type="button" class="new-room" title="New room" aria-label="New room"
+    ${offered({ state, takes }) && html`<button type="button" class="new-room" title="New room" aria-label="New room"
       aria-haspopup="dialog" disabled=${off} onClick=${event => {
         // Not every browser gives a pressed button the focus, and the dialog gives it back at the end.
         event.currentTarget.focus();
         change({ open: true });
       }}><span class="words">New room</span><span class="plus" aria-hidden="true">+</span></button>`}
-    ${off && html`<span class="rooms-line">${line}</span>`}
+    ${(off ? line : pending) && html`<span class="rooms-line">${off ? line : pending}</span>`}
   `;
 }
 
@@ -223,6 +232,22 @@ function NewRoomDialog() {
   `;
 }
 
+// Another device deleted the room that was open here. The page shows another entry already.
+function DeletedDialog({ name }) {
+  const dialog = useRef(null);
+  return html`
+    <${RoomsDialog} dialog=${dialog} title="This room was deleted" onClose=${() => {
+      change({ deleted: null });
+      showList();
+    }}>
+      <p>Another device deleted "${name}".</p>
+      <div class="actions"><button type="button" class="primary" onClick=${() => dialog.current.close()}>Go to the list</button></div>
+    </${RoomsDialog}>
+  `;
+}
+
 export function NewRoom() {
-  return useStore(state => roomsState(state).open) ? html`<${NewRoomDialog} />` : null;
+  const { open, deleted } = useStore(roomsState);
+  if (deleted !== null) return html`<${DeletedDialog} name=${deleted} />`;
+  return open ? html`<${NewRoomDialog} />` : null;
 }

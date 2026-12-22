@@ -2,9 +2,9 @@
 // room-feed/index.js draws these parts in the head and in the view of the room. `act` says which one is open: "menu",
 // "rename", "agents", "delete" or null.
 import { useStore } from "../core/store.js";
-import { memberName, useMembers } from "../room-feed/members.js";
+import { memberName, text, useMembers } from "../room-feed/members.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { AgentList, FAILED, RoomsDialog, ask, loadRooms, refreshUntil, refusal, roomsState } from "./new-room.js";
+import { AgentList, FAILED, RoomsDialog, ask, change, deletedHere, loadRooms, refreshUntil, refusal, roomsState } from "./new-room.js";
 
 // The room as the server has it now. Its `revision` goes with each change.
 async function readRoom(roomId) {
@@ -226,6 +226,7 @@ function DeleteRoom({ roomId, label, onClose }) {
     if (sent.current) return;
     sent.current = true;
     setNote("");
+    deletedHere.add(roomId);
     try {
       let room = await known.current;
       if (!room) {
@@ -233,11 +234,15 @@ function DeleteRoom({ roomId, label, onClose }) {
         room = await known.current;
       }
       if (!room) throw new Error("The room was not read");
-      await ask("/api/rooms/delete", { room: roomId, revision: room.revision, remove_messages: erase });
+      const answer = await ask("/api/rooms/delete", { room: roomId, revision: room.revision, remove_messages: erase });
+      // The files can wait for a next try of the server. The room is gone all the same.
+      if (answer?.files_pending === true) change({ pending: text(answer.line) ?? "A room is deleted. Its files follow later." });
     } catch (error) {
       // 404: another device was faster, and the room is gone as the person wants.
-      if (error.status !== 404) {
+      if (error.answer?.error === "files_pending") change({ pending: refusal(error) });
+      else if (error.status !== 404) {
         sent.current = false;
+        deletedHere.delete(roomId);
         if (isStale(error)) known.current = readRoom(roomId);
         return setNote(isStale(error) ? "Another device changed this room. Press Delete again to delete it." : refusal(error));
       }
