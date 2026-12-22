@@ -4,6 +4,7 @@
 import { request } from "./core/api.js";
 import { setNotice } from "./core/legacy-dom.js";
 import { initConnection } from "./core/stream.js";
+import { startLooks } from "./looks.js";
 import { setSessionStatus } from "./messages/ui-messages.js";
 import { modules } from "./modules.js";
 import { accessRequired, loadSessions } from "./sessions/ui-sessions.js";
@@ -29,6 +30,7 @@ async function start() {
 }
 
 for (const module of modules) module.init();
+void startLooks();
 initConnection();
 mountView();
 void start();
