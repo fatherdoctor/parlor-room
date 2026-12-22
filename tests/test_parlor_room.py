@@ -1222,18 +1222,25 @@ class WebTests(unittest.TestCase):
                 connection.close()
 
         ports = (self.server.server_port, second.server_port)
-        with patch("parlor_room.server.PER_CLIENT_CONNECTIONS", 2):
-            idle = [self.connect() for _ in range(2)]
-            deadline = time.monotonic() + 2
-            while self.server.client_slots.counts.get("127.0.0.1") != 2 and time.monotonic() < deadline:
-                time.sleep(0.01)
+        cookie = self.check(200, "POST", "/api/enroll", data={"key": self.access.rotate()}).split(";", 1)[0]
+        # The slot of the enrollment comes back a moment after its answer.
+        self.wait_for_free_slots()
+        with (patch("parlor_room.server.PER_CLIENT_CONNECTIONS", 2),
+              patch("parlor_room.server.STREAM_POLL_SECONDS", 0.1)):
+            # Open streams hold the slots: idle connections would be closed for the new one (tests/test_idle_connections.py).
+            streams = [self.request("GET", "/api/events?session=demo", cookie=cookie) for _ in range(2)]
+            for connection, response in streams:
+                self.addCleanup(connection.close)
+                self.assertEqual(response.readline(), b"retry: 500\n")
             for port in ports:
                 with self.subTest(listener=ports.index(port)):
                     with self.assertRaises(ConnectionError):
                         status(port, "127.0.0.1")
                     self.assertEqual(status(port, "127.0.0.2"), 200)
-            for client in idle:
-                client.close()
+            for connection, response in streams:
+                # close() alone leaves the socket open while the response still holds its file.
+                response.close()
+                connection.close()
             self.wait_for_free_slots()
             self.assertEqual(status(ports[0], "127.0.0.1"), 200)
 
