@@ -217,10 +217,10 @@ without the change, and gets a review by two different models. All tests use inv
    `parlor_room/room/service.py`, `parlor_room/room/settings_api.py`, `parlor_room/sessions_api.py`,
    `parlor_room/routes.py`, `parlor_room/site_config.py`, `tests/test_room_catalog.py`, `tests/test_rooms_api.py`,
    `tests/test_room_service_catalog.py`.
-   Sections 4, 7, 8, 9 and 10: the catalog, `tx.room` from it, a room that starts and ends while the server runs, the
-   routes, the two notices, the import of the configured room.
-   Tests: each limit and refusal; a stale revision; signed out and a foreign Origin; a room made, used and deleted with
-   no restart; a stop in the middle of each; `open_asks`; a room of one agent; `remove_messages`; a v0.2 configuration opens.
+   Sections 4, 7, 8, 9 and 10: the catalog, `tx.room` from it, rooms that start and end while the server runs, the
+   routes, the two notices, the import of the configured room. Tests: each limit and refusal; a stale revision; signed
+   out and a foreign Origin; a room made, used and deleted with no restart; a stop in the middle of each; `open_asks`;
+   a room of one agent; `remove_messages`; a v0.2 configuration opens.
 
 2. **deep: One link and one socket for an agent** (sections 2, 3, 5 and 6).
    Files: `parlor_room/room/agents.py` (new), `parlor_room/registry.py`, `parlor_room/server.py` (the flags of
@@ -229,13 +229,13 @@ without the change, and gets a review by two different models. All tests use inv
    `tests/test_room_cli_rooms.py`, `tests/test_room_wake_rooms.py`.
    Tests: two agents of one account with one member file, each as itself, from real processes; a caller outside a
    session, and one under two registrations, refused; `idle` with and without `member`; no word about a room the agent
-   is not in; the oldest ask first and `waiting`; two rooms and one agent give one wake; a second link keeps the token; `--no-wake`.
+   is not in; the oldest ask first and `waiting`; two rooms, one agent, one wake; a second link keeps the token; `--no-wake`.
 
 3. **build: The page** (section 11, over a fake of the routes).
    Files: `parlor_room/web/rooms/` (new: `index.js`, `new-room.js`, `room-menu.js`, `rooms.css`),
    `parlor_room/web/modules.js`, `parlor_room/web/index.html`, `tests/test_rooms_page.js`.
    Tests: a gray and a warning row; a refusal keeps the text; the sentence after an add; rename; the question before
-   a deletion and its box; `409 stale`; a room that another device made appears; an empty room; 360 px wide; keyboard only.
+   a deletion and its box; `409 stale`; a room that another device made; an empty room; 360 px wide; keyboard only.
 
 **Then one check of the whole,** in the pull request that merges last: `tests/test_rooms_live.py` runs the real server
 and the real member command (two rooms from the page, one agent in both, an ask in each, one wake, two answers in the
@@ -245,7 +245,5 @@ right rooms, the agent taken out, a room deleted, a start again), and the pages 
 (4), `members.py` (6), `store.py` (7, 25), `cli.py` (25) and `sessions_api.py` (13): whichever merges second takes
 the other's lines, and task 4 adds the four routes of section 7 to its table.
 
-## 14. Decided by the owner
-
-Deleted messages stay aside, with the box "Remove the messages too", off. Linking turns the wake on, and the switch
-stays a file of the agent's owner. Runners stay in the configuration; a room with one ticked agent works.
+**Decided by the owner:** deleted messages stay aside, with the box "Remove the messages too", off; linking turns the
+wake on, and the switch stays the agent owner's file; runners stay in the configuration; a room of one agent works.
