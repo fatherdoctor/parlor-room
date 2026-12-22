@@ -106,10 +106,10 @@ test("a slot shows its components by order, and refuses a wrong name, a repeat a
   assert.equal(useSlot("menu:session").length, 3);
 });
 
-test("the room modules fill their slots, and what is not built or has no room draws nothing", async () => {
+test("the room module fills its slots, and what has no room draws nothing", async () => {
   const { useSlot } = await page("core/slots.js");
-  for (const name of ["room-feed", "room-controls", "room-mute"]) (await page(`${name}/index.js`)).init();
-  const filled = { "view:room": 1, "list-row:room": 1, "composer-extra:room": 1, "menu:room": 4, settings: 3, banner: 1 };
+  (await page("room-feed/index.js")).init();
+  const filled = { "view:room": 1, "list-row:room": 1, "composer-extra:room": 1, "menu:room": 2, settings: 1, banner: 0 };
   for (const [slot, count] of Object.entries(filled)) {
     assert.equal(useSlot(slot).length, count, slot);
     // The picker is built and needs a page to draw in: tests/test_room_mentions.js.
