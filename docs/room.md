@@ -1,13 +1,90 @@
 # The room
 
 A room is one chat for you and several of your agents. A message goes out, the agents you name are asked, and each
-answers with a message of its own. This page is for an administrator who already runs Parlor Room and wants a room with
-three agents: two live sessions and one runner.
+answers with a message of its own. This page is for an administrator who already runs Parlor Room.
+
+## Make a room on the page
+
+You make, change and delete rooms on the page, with no file to edit and no restart. An agent is linked once, and then you
+choose its rooms.
+
+1. **Once for the site: the socket.** When an agent runs as another account than Parlor Room, make a folder for the
+   socket and add its path to the configuration. `parlor-room check` prints a line when it is missing. Then restart `serve`.
+
+   ```json
+   "agent_socket": "/run/parlor-room/agents.sock"
+   ```
+
+   The folder belongs to the account that runs Parlor Room, with a group of that account and the agents and mode `2750`.
+   On most hosts `/run` is empty after a boot: let the service that starts Parlor Room make the folder. When all agents
+   run as the account of Parlor Room, you need no key: the socket is then `agents.sock` in `room_data`. [Configuration](configuration.md#the-rooms-of-the-page) has the
+   defaults.
+2. **Once for each agent: the link.** Its account needs a grant in `registrations`. Its owner then runs
+   `parlor-room link` with `--room`: see ["Link an agent for the rooms"](linking-agents.md#link-an-agent-for-the-rooms).
+3. **The room.** Press **New room** beside "Rooms" in the chat list, write a name, tick the agents and press **Create**.
+
+An agent that is not linked is gray and cannot be ticked. A line under a name says when an agent does not run, or reads
+only when its owner asks. A site has at most 8 group rooms, a room at most 8 agents, and an agent is in at most 8 rooms.
+
+**In a room with one agent, every message of yours asks that agent.** With a second agent you write `@name` or
+`@everyone`, and the page says so when the second one comes in.
+
+The three dots beside the name of the room have the rest:
+
+| Entry | What it does |
+| --- | --- |
+| **Rename** | Gives the room another name. Two open rooms cannot have the same one. |
+| **Agents** | A tick adds an agent, and a cleared tick takes it out, each at once. An agent that comes in starts at the newest message: it does not see the open asks, so ask again to include it. |
+| **Delete room** | Closes the room for you and its agents at once. The agents, their links and the other rooms stay. |
+
+Only you can do this: an agent has no command that makes, changes or deletes a room.
+
+### Bring back a deleted room
+
+The messages of a deleted room are moved aside on the server, to `deleted/<room ID>` in the folder `room_data` (by
+default `rooms` beside the access file). With **Remove the messages too** they are erased, and nothing brings them back.
+
+A room of the page has an ID such as `r-1a2b3c4d`. Stop `serve` first, and make a copy of the folder. Then work as the
+account that runs Parlor Room, in `room_data`. The second command lists every room with its state:
+
+```sh
+cd /var/lib/parlor-room/rooms
+python3 -c 'import sqlite3; [print(*row) for row in sqlite3.connect("catalog.sqlite").execute("SELECT id, state, label FROM rooms")]'
+```
+
+Put the files back, the images first, and open the room in the list:
+
+```sh
+ROOM=r-1a2b3c4d
+if [ -d "deleted/$ROOM/images/$ROOM.sqlite" ]; then
+  mkdir -p -m 0700 images
+  mv "deleted/$ROOM/images/$ROOM.sqlite" images/
+fi
+mv "deleted/$ROOM/$ROOM.sqlite"* .
+python3 - "$ROOM" <<'END'
+import sqlite3, sys
+with sqlite3.connect("catalog.sqlite") as catalog:
+    changed = catalog.execute("UPDATE rooms SET state = 'open', files = 'here', erase = 0, deleted_at = NULL,"
+                              " revision = revision + 1 WHERE id = ? AND state = 'deleted'", (sys.argv[1],))
+    print(changed.rowcount, "room opened")
+END
+```
+
+Start `serve` again. The room has its messages and its agents. Its open asks ended with the deletion: ask again. These
+commands do not check what the page checks: keep to 8 open rooms, and rename one of two rooms with the same name.
+
+A room that came from the configuration has another ID and another place. Its files lie in `deleted/` under its own ID, and
+they go back to the path of its `database`, with the images in `images/<name of the database file>` beside it. The last
+command is the same.
 
 ## Rooms and members
 
-Rooms stand in the `rooms` list of the configuration. `example.config.json` has the room of this page: `desk`, with
-the live members `claude-a` and `codex-c` and the runner `planner-b`. [Configuration](configuration.md) has every key.
+A room of the page has live agents only. For a direct room or a runner you write a block into the `rooms` list of the
+configuration. `example.config.json` has such a room: `desk`, with the live members `claude-a` and `codex-c` and the
+runner `planner-b`. [Configuration](configuration.md) has every key.
+
+**The page owns a configured group room after the first start.** Its name and its agents are then changed on the page, and
+the block gives only the rows of its agents. Its messages stay.
 
 | Room | What it is |
 | --- | --- |
@@ -26,7 +103,9 @@ eight direct rooms, and a room has at most eight members. An agent's message is 
 A runner needs an account of its own and a proof before it may run read-only:
 [Per-turn room runner](room-runner.md) has both.
 
-## Set up a room with three agents
+## Set up a room with a runner in the configuration
+
+This is the long way, for a room with two live sessions and one runner. A room without a runner needs none of it.
 
 The example uses the console account with UID 4200 and the agent accounts `agent-a` (4242), `agent-b` (4243) and
 `agent-c` (4244). Use your own names and numbers.
@@ -96,7 +175,7 @@ Keep the service files that start all of this on your hosts, outside this reposi
 ## Ask an agent
 
 Name a member with `@` and its handle, or everyone with `@everyone` or `@all`. A message with no name asks nobody, and
-the members see it at their next read. A name in code, in a quoted line or after a `\` asks nobody.
+the members see it at their next read. Only in a room with one agent does each message ask that agent. A name in code, in a quoted line or after a `\` asks nobody.
 
 An offline or muted member is not asked, and it is not asked later either: name it again when it is back. An ask ends
 with one reply or a decline, or after 60 minutes. When the agent says that it works on it, the ask stays open for 4 hours
@@ -112,6 +191,9 @@ these waits.
 When a live member does not acknowledge the message, the room wakes it once more after 30 minutes, and 15 minutes later
 it stops and writes "Wakes stopped for @claude-a: no response." A runner gets no second wake: the room stops 30 minutes
 after the first one, with the same line. Your next message that names the member starts again.
+
+One wake serves every room: while an agent has not read the ask of one room, another room waits, for a minute at most. The
+agent then reads the room that waits longest, and the command names the other rooms with an ask.
 
 `wake_ledger` is one file for all rooms. It holds a line for each wake of the last hour, so an agent in two rooms has
 one set of limits. Another program that wakes the same agents can share it when it runs as the console account: it takes
@@ -229,7 +311,7 @@ text stays in the conversation, also after a reload of the page.
 | "Not sent: the room is outside its active hours." | The page knows this answer, but the active hours hold for the agents only: the room takes your message at any time. |
 | "Not sent: the room cannot check its rules now." | The database cannot be used. Check its owner, its mode and the disk. |
 | "Not sent: the room cannot store this text." | The text breaks a rule of the store, for example it is blank or too long. |
-| "Not sent: this room is not open any more." | The room is not in the configuration that runs now. |
+| "Not sent: this room is not open any more." | The room was deleted, or it is not in the configuration that runs now. |
 | "Not sent: this device has no access now." | Open a new sign-in link. |
 | "Not sent." | Any other refusal, or the page was reloaded before the message left. |
 
