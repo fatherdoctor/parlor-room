@@ -39,6 +39,8 @@ export function MemberMenu({ roomId, member, at, offers, openChat, onClose }) {
   const [asking, setAsking] = useState(null);
   const [note, setNote] = useState("");
   const sent = useRef(false);
+  // The press that asked the question: its place and its time.
+  const asked = useRef(null);
   const name = memberName(member);
 
   useLayoutEffect(() => { dialog.current.showModal(); }, []);
@@ -64,18 +66,27 @@ export function MemberMenu({ roomId, member, at, offers, openChat, onClose }) {
   }
 
   // A second press by habit lands where the first one was. So Remove stands on the other half of the menu, and the second
-  // press of a double click does nothing.
+  // press does nothing. The question is lower than the entries, so that press can also land on Cancel or beside the menu.
   function ask(event) {
     const { left, width } = dialog.current.getBoundingClientRect();
+    asked.current = { x: event.clientX, y: event.clientY, time: event.timeStamp };
     setAsking(event.clientX > left + width / 2 ? "start" : "end");
     setNote("");
   }
-  const cancel = html`<button type="button" key="cancel" class="secondary cancel" onClick=${() => {
+  // Not every browser counts two touches as a double click, so the same place within a second counts too. A key has no
+  // count and no place: it always does its work.
+  function byHabit(event) {
+    if (!asking || !event.detail) return false;
+    const { x, y, time } = asked.current;
+    return event.detail > 1 || (event.timeStamp - time < 1000 && Math.hypot(event.clientX - x, event.clientY - y) < 16);
+  }
+  const cancel = html`<button type="button" key="cancel" class="secondary cancel" onClick=${event => {
+    if (byHabit(event)) return;
     setAsking(null);
     setNote("");
   }}>Cancel</button>`;
   const remove = html`<button type="button" key="remove" class="primary"
-    onClick=${event => event.detail <= 1 && run("remove")}>Remove</button>`;
+    onClick=${event => !byHabit(event) && run("remove")}>Remove</button>`;
   const item = (words, onClick) => html`<button type="button" class="quiet" role="menuitem" onClick=${onClick}>${words}</button>`;
   const entries = [
     openChat && item("Open session", openChat),
@@ -87,7 +98,7 @@ export function MemberMenu({ roomId, member, at, offers, openChat, onClose }) {
   // A press beside the menu lands on the dialog itself.
   return html`
     <dialog class="member-menu" ref=${dialog} aria-label=${name} onClose=${onClose} onKeyDown=${press}
-      onClick=${event => event.target === dialog.current && dialog.current.close()}>
+      onClick=${event => event.target === dialog.current && !byHabit(event) && dialog.current.close()}>
       <div class="menu-body">
         <div class="member" data-color=${member.color}>
           <${Face} member=${member} state />
