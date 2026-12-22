@@ -309,6 +309,17 @@ async function checkFaces() {
     for (const agent of agents.slice(0, index)) assert.equal(left.get(agent.id), words.get(agent.id), agent.id);
     assert.equal(new Set(left.values()).size, agents.length - 1);
   }
+  // A color follows the same rule: its own one stays, the strong ones come first, and a later member changes nobody.
+  const colors = looks.colorWords([{ id: "operator", role: "operator" }, ...agents]);
+  assert.equal(colors.has("operator"), false);
+  assert.equal(new Set(colors.values()).size, 8, "nobody shares a color");
+  assert.deepEqual(agents.slice(-2).map(({ id }) => colors.get(id)), ["brown", "slate"]);
+  for (let count = 1; count < agents.length; count += 1) {
+    for (const [id, word] of looks.colorWords(agents.slice(0, count))) assert.equal(word, colors.get(id), id);
+  }
+  const chosen = looks.colorWords([{ id: "a", color: "slate" }, { id: "b", color: "slate" }, { id: "c", color: "nothing" }]);
+  assert.deepEqual([chosen.get("a"), chosen.get("b")], ["slate", "slate"]);
+  assert(NAMES.includes(`look-${chosen.get("c")}`));
   // Every face is used before one comes twice.
   const small = { faces: [first, second] };
   const crowd = [...looks.faceWords(agents.slice(0, 5), small).values()];

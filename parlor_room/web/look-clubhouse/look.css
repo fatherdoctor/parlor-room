@@ -173,7 +173,8 @@
   text-transform: uppercase;
 }
 [data-look="clubhouse"] .room-title h1 {
-  font-size: 1.375rem;
+  /* At a very large text size the name still has to fit between two buttons. */
+  font-size: min(1.375rem, 8.5vw);
   font-weight: 900;
   letter-spacing: -.035em;
   line-height: 1.15;
@@ -188,7 +189,12 @@
 }
 [data-look="clubhouse"] .room-strip p { color: var(--muted); font-size: .8125rem; }
 [data-look="clubhouse"] .open-members .face { --face: 22px; }
-[data-look="clubhouse"] .room-side { border-inline-start: 1px solid var(--line); background: var(--panel); }
+[data-look="clubhouse"] .open-members .more { color: var(--muted); font-size: .8125rem; font-weight: 700; }
+/* The line under the head goes on over the members. */
+[data-look="clubhouse"] .room-side {
+  border-inline-start: 1px solid var(--line);
+  background: linear-gradient(var(--line) 0 0) 0 calc(var(--bar-height) - 1px) / 100% 1px no-repeat var(--panel);
+}
 [data-look="clubhouse"] .room-side h2 { font-size: 1rem; font-weight: 800; }
 
 /* A message starts at its face: the small corner of the bubble points there. */
@@ -220,8 +226,8 @@
   padding: 0;
   border: 0;
   background: none;
-  font-size: .9rem;
-  line-height: 1.42;
+  font-size: .875rem;
+  line-height: 1.4;
 }
 [data-look="clubhouse"] .mention {
   padding: .1em .3em;
@@ -236,7 +242,9 @@
 [data-look="clubhouse"] .message[data-kind="notice"] .copy {
   color: var(--muted);
 }
-[data-look="clubhouse"] .message[data-kind="notice"] .body { border: 0; background: none; }
+[data-look="clubhouse"] .message[data-kind="working"] .copy { font-size: .8125rem; }
+[data-look="clubhouse"] .message[data-kind="working"] .sign { inline-size: 1rem; block-size: 1rem; }
+[data-look="clubhouse"] .message[data-kind="notice"] .body { padding: 2px 12px; border: 0; background: none; }
 [data-look="clubhouse"] .message[data-kind="notice"] .copy { font-size: .8125rem; text-align: center; }
 [data-look="clubhouse"] .message[data-new] .body { border-inline-start: 4px solid var(--signal); }
 [data-look="clubhouse"] .new-line { color: var(--signal); font-size: .8125rem; font-weight: 700; }
@@ -248,8 +256,10 @@
   border-radius: 4px;
   background: var(--page);
 }
+[data-look="clubhouse"] .message[data-kind] .copy pre code { padding: 10px 12px; background: none; }
 [data-look="clubhouse"] .message[data-kind] .copy :not(pre) > code { background: var(--page); }
-[data-look="clubhouse"] .message[data-kind] .copy :is(th, td) { border: 0; border-block-end: 1px solid var(--line); }
+[data-look="clubhouse"] .message[data-kind] .copy table { font-size: .8125rem; }
+[data-look="clubhouse"] .message[data-kind] .copy :is(th, td) { padding: 6px 10px 6px 0; vertical-align: top; border: 0; border-block-end: 1px solid var(--line); }
 [data-look="clubhouse"] .message[data-kind] .copy th { background: none; color: var(--muted); }
 [data-look="clubhouse"] .message[data-kind] .copy a { color: inherit; font-weight: 700; }
 [data-look="clubhouse"] .message[data-folded] .copy { mask: linear-gradient(#000 80%, transparent); }
@@ -268,12 +278,12 @@
   font-size: .8125rem;
 }
 [data-look="clubhouse"] .word { font-weight: 700; }
-[data-look="clubhouse"] .word[data-word="working"] { color: var(--ok); }
+[data-look="clubhouse"] :is(.word[data-word="working"], [data-state="working"] > .word) { color: var(--ok); }
 [data-look="clubhouse"] .sign {
   display: inline-grid;
   place-items: center;
-  inline-size: 18px;
-  block-size: 18px;
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
   border-radius: 5px;
   background: var(--muted);
   color: var(--panel);
@@ -332,8 +342,10 @@
   border-color: transparent;
   background: var(--send);
   color: var(--on-send);
+  font-size: .875rem;
   font-weight: 800;
 }
+[data-look="clubhouse"] .room .at-button { font-size: 1.25rem; font-weight: 700; }
 [data-look="clubhouse"] .send-line { color: var(--muted); font-size: .8125rem; }
 [data-look="clubhouse"] .picker {
   border: 1px solid var(--edge);
@@ -415,5 +427,9 @@
 @media (min-width: 50rem) {
   [data-look="clubhouse"] { --face: 48px; }
   [data-look="clubhouse"] .message[data-kind] { column-gap: 12px; }
+  [data-look="clubhouse"] .message[data-kind="message"] .copy { font-size: .9375rem; }
+  [data-look="clubhouse"] .message[data-kind="message"] { max-inline-size: 710px; }
+  [data-look="clubhouse"] .message[data-kind="message"][data-role="operator"] { max-inline-size: 600px; }
+  [data-look="clubhouse"] .room-title .site { font-size: .875rem; }
   [data-look="clubhouse"] .room-title h1 { font-size: 1.625rem; }
 }

@@ -14,7 +14,8 @@ export function TurnTitle() {
   return null;
 }
 
-// StopTurn({ turn, roomId }), in `.activity-bar`: the button `.stop`.
+// StopTurn({ turn, member, roomId }), at the end of `.activity-bar`: the button `.stop`. While a whole-room turn runs it
+// says "Stop turn"; with no turn (`turn` is null) it says "Stop" and stops `member`, the one that works.
 export function StopTurn() {
   return null;
 }
