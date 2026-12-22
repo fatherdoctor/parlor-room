@@ -117,6 +117,17 @@ class LimitTests(HandoffCase):
         self.assertEqual([row["member_id"] for row in opened], ["runner-7"])
         self.assertEqual(len(self.notices()), 1)
 
+    def test_the_same_handoff_is_found_again_at_the_limit_and_another_one_is_refused(self):
+        self.handoffs = 1
+        handed = self.hand_one(self.ask(), "claude-a", "codex-c")
+        seq = self.trigger(handed)["trigger_seq"]
+        self.assertEqual(self.call(triggers.open, "codex-c", seq, "claude-a", "handoff"), handed)
+        self.assertIsNone(self.call(triggers.open, "runner-7", seq, "claude-a", "handoff"))
+        # One that ended stays ended.
+        self.call(triggers.cancel, {"trigger": handed}, "paused")
+        self.assertIsNone(self.call(triggers.open, "codex-c", seq, "claude-a", "handoff"))
+        self.assertEqual(self.handed(), 1)
+
     def test_two_operator_messages_count_apart(self):
         self.handoffs = 1
         one, two = self.ask(), self.ask()

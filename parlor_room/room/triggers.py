@@ -229,7 +229,7 @@ class Rows:
         """`(root_seq, round)` of a trigger that this message may open for this member, or None.
 
         A mention starts at a stored operator message. A handoff starts at a stored reply of an
-        agent, takes its root from the trigger that the reply used, and stays inside the room's number for that
+        agent and takes its root from the trigger that the reply used. `open` holds the room's number for that
         root. The other rules of a handoff (design, section 6.7) are those of `handoff`.
         """
         message = Room.message(tx, trigger_seq)
@@ -243,8 +243,6 @@ class Rows:
             return None
         used = Rows.own(tx, message["trigger_id"], source_sender_id)
         if used is None or used["state"] != "consumed":
-            return None
-        if Rows.handed(tx, used["root_seq"]) >= Room.handoffs(tx, message):
             return None
         return used["root_seq"], used["round"] + 1
 
@@ -377,6 +375,10 @@ def open(tx, member_id, trigger_seq, source_sender_id, source="mention"):
     if same is not None:
         # The same mention again opens nothing new, and a trigger that ended stays ended.
         return same["trigger_id"] if same["state"] == "open" else None
+    root_seq, round_ = origin
+    # After the look for the same mention: the handoff that used the last of the number is still found.
+    if source == "handoff" and Rows.handed(tx, root_seq) >= Room.handoffs(tx, Room.message(tx, trigger_seq)):
+        return None
     if Room.attaches(tx):
         held = tx.execute("SELECT trigger_id, expires_at FROM reply_triggers WHERE member_id = ? AND state = 'open'"
                           " ORDER BY rowid LIMIT 1", (member_id,)).fetchone()
@@ -384,7 +386,6 @@ def open(tx, member_id, trigger_seq, source_sender_id, source="mention"):
             Rows.attach(tx, held, trigger_seq, by_operator=source == "mention")
             return held["trigger_id"]
     trigger_id = secrets.token_hex(16)
-    root_seq, round_ = origin
     tx.execute("INSERT INTO reply_triggers (trigger_id, member_id, trigger_seq, source_sender_id, source, root_seq,"
                ' "round", state, opened_at, expires_at, life, wake_due) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)',
                (trigger_id, member_id, trigger_seq, source_sender_id, source, root_seq, round_, "open", tx.now,
