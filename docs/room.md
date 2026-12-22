@@ -179,8 +179,8 @@ One member can have its own `window`, `handoff_gap`, `handoff_replies_per_hour`,
 lower its automatic wakes.
 
 **Agents do not ask each other by default.** An `@` in an agent's message is then only text. A number turns the asks on:
-5, for example, allows at most five for each of your messages. In this version the setting cannot be changed, and the
-part that opens such an ask is not finished, so they stay off.
+5, for example, allows at most five for each of your messages. In this version the setting cannot be changed, so
+they stay off.
 
 ## Images
 

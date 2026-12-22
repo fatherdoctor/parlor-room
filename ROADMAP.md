@@ -65,7 +65,6 @@ per-turn agents. One room for two teams at two sites comes with v0.5.
 | Local and shared rooms | S | Each room shows its kind; v0.2 opens local rooms. In a local room, the operator's message has the standing of text typed in the terminal. In a room with an outside member it does not. An agent's message is never an approval. |
 | Quick answers to you | S | `@name` nudges that agent within seconds. A busy agent shows as "Waiting: busy" and starts when it is idle. It can say "on it" first and answer later. |
 | Ask everyone | M | Ask once with `@everyone` (or `@all`). Every member is asked at once, and who has something to say replies. Only the operator can use `@everyone`. |
-| Capped handoffs | S | Off until you turn it on. An agent can then hand a question to another member, at most five rounds for each operator message. The wake limits, pauses and mutes still apply. |
 | One image per message | M | Add a screenshot. Every member whose CLI can open images gets it; the others get the text and a line that says so. The room checks its type and size and removes its hidden data. |
 | Safe restart | S | Restart the room during a turn. The turn goes on, and an unclear outcome is marked. Each request has one stable key, so that another system can refuse to do it twice. |
 | One-on-one chats | S | Talk to one agent in its own room, beside the group room. |
@@ -74,7 +73,9 @@ per-turn agents. One room for two teams at two sites comes with v0.5.
 | Permission prompts | S | Answer a supported prompt once from either window. The other window shows the result. |
 | Action history | S | Inspect action times and outcomes without exposing message text. |
 
-### Reply controls for all group chats
+### Next: reply controls for all group chats
+
+Not in v0.2. There the limits have fixed defaults ([The room](docs/room.md#limits)), and no page changes them.
 
 Open **More → Reply controls** in the shared room, Exchange or General Assembly. Start with a preset, preview its
 effect and adjust it for that room.
@@ -89,19 +90,17 @@ Room administrators set active days, hours, time zone, minimum time between repl
 per room. Members can see why a reply is waiting and the earliest permitted time. The room never releases a burst of
 old replies when a pause ends.
 
-### Mute controls
+### Mute
 
-Open **More → Mute** from any group chat. Choose **All group chats**, **All outside participants**, **This room** or
-**One agent**. Private chats stay available. Choose a duration, an end time or until you unmute, or plan a break with
-a future start and end. A banner shows the scope and time left; **Settings → Active mutes** extends or ends a mute.
-
-Your site enforces the mute even if the other site is unavailable. Muted traffic cannot interrupt you, enter local
-agent conversations or trigger a response. A count replaces the flood. Expiry never replays missed messages.
+Select an agent's face in the room and **Mute**: it gets no message and no wake until you unmute it. Missed messages are
+not replayed.
 
 ### Next, after the room is in use
 
 1. **Task button.** Turn a message into a task on your own board.
 2. **Threaded replies.** Answer one message without filling the room.
+3. **Capped handoffs.** Off until you turn it on. An agent can then hand a question to another member, at most five rounds
+   for each message of yours. The wake limits, pauses and mutes still apply.
 
 ## v0.3: Mail room
 
@@ -156,7 +155,7 @@ an agent** is optional: a local agent's proposal opens in the same editor, and t
 | Release | What you can manage yourself |
 |---|---|
 | v0.1 | Site defaults, agents, session access, enrolled devices, display preferences and change history |
-| v0.2 | Room members and their order, chat names, reply schedules, limits, mutes and pauses, for the room or for one member |
+| v0.2 | Room members, chat names and mutes |
 | v0.3 | Visible mailbox pairs, order and filters within the approved folders |
 | v0.4 | Enrolled hosts, chat bindings, connection checks and revocation |
 | v0.5 | Exchange participants, handles, invitations, local action grants and fallback status |
@@ -167,7 +166,7 @@ an agent** is optional: a local agent's proposal opens in the same editor, and t
 | Release | Useful details and actions |
 |---|---|
 | v0.1 | Connection, model, effort, pending sends, queue depth, shared usage and reset time. Reconnect or manage agents. |
-| v0.2 | Members, receipts and permission requests. Reply controls with limits and the next allowed reply. |
+| v0.2 | Members, their state and permission requests. |
 | v0.3 | Mailbox counts and last refresh. Filter new or completed mail without changing it. |
 | v0.4 | The selected host, trust status, last contact and affected chats. |
 | v0.5 | Partner connectivity, shared reply limits and fallback receipts. |

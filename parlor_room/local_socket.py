@@ -3,8 +3,10 @@
 import os
 import socket
 import socketserver
+import stat
 import struct
 import threading
+from pathlib import Path
 
 
 def peer_uid(channel):
@@ -19,6 +21,25 @@ def peer_identity(channel):
     credentials = struct.Struct("3i")
     pid, uid, _ = credentials.unpack(channel.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, credentials.size))
     return pid, uid
+
+
+def clear_socket(path):
+    """Remove a socket that a program left behind when it was killed. A socket that answers stays, and so does
+    anything that is no socket of this account: the bind then says that the path is in use."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
+        return
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1)
+        try:
+            probe.connect(str(path))
+        except ConnectionRefusedError:
+            Path(path).unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 _UMASK = threading.Lock()

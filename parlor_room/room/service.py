@@ -4,40 +4,19 @@
 the start, with a reason: a page that shows a room which no agent can reach would look healthy and be dead.
 """
 
-import os
-import socket
-import stat
 import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
 from ..audit import audit
+from ..local_socket import clear_socket
 from . import members, wake
 
 BUILT = True
 
 START_SECONDS = 10
 AGAIN_SECONDS = 5  # the wait before a member socket that ended by an error is opened again
-
-
-def clear_socket(path):
-    """Remove a member socket that a server left behind when it was killed. A socket that answers stays, and so does
-    anything that is no socket of this account: the bind then says that the path is in use."""
-    try:
-        info = os.lstat(path)
-    except FileNotFoundError:
-        return
-    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
-        return
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-        probe.settimeout(1)
-        try:
-            probe.connect(str(path))
-        except ConnectionRefusedError:
-            Path(path).unlink(missing_ok=True)
-        except OSError:
-            pass
 
 
 class Door:

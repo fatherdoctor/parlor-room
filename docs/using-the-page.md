@@ -2,11 +2,9 @@
 
 What the browser page does once a session is listed.
 
-## Queue while a terminal session is busy
+## Send while an agent works
 
-Claude and Gemini sessions take browser input only at an idle prompt. While such a session works, Send puts the message in Parlor's queue for that session. The queue shows each message as queued, with Edit and Remove. A page reload shows the queue again. The queue lives in the room's memory, so a restart of Parlor Room empties it.
-
-When the send gate reports the idle prompt again, the room delivers the oldest message once through the same gate and receipt as a normal send. It never delivers during a turn, and never twice. A new message waits behind the queued ones. If the gate refuses a message, or the conversation changed, the message stays at the head as "Not delivered" and later messages wait. Edit it to try again, or remove it. The room keeps delivering while no page is open. Codex keeps its native queue.
+Send types the message into the agent's session at once, also during a turn: the agent's own program decides when it reads it. Parlor Room keeps no queue. The message shows as delivered when the session's own record holds it. For Claude and Gemini the gate types also when the terminal shows an open question or a draft, so look at the session first when it waits for an answer. Codex takes the message into its native queue.
 
 ## When Send is blocked
 

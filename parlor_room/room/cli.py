@@ -77,6 +77,7 @@ ANSWER_KEYS = {"read": ("room", "items", "triggers", "more"), "ack": ("acked_thr
                "image": ("seq", "image_id", "type", "bytes", "sha256"), "idle": ("ok",)}
 MEMBER_KEYS = ("id", "room", "kind", "socket", "console_uid", "token_file")
 OPTIONAL_MEMBER_KEYS = ("image_dir", "voice_file")
+ENTRY_KINDS = ("message", "working", "notice")
 
 
 class Refused(Exception):
@@ -560,6 +561,9 @@ def _item(item, local):
     if not isinstance(item, dict) or not isinstance(item.get("body"), str):
         raise NoAnswer("The room's answer holds a malformed item")
     seq = _number(item.get("seq"))
+    if item.get("kind", "message") not in ENTRY_KINDS:
+        # From a newer room. It counts as read and is never an ask; its text is not shown.
+        return f"[{seq}] (an entry of a kind that this version does not know)"
     first = f"[{seq}] {_mark(item, local)} | {_utc(item.get('time'))}"
     lines = [first]
     trigger = item.get("trigger")

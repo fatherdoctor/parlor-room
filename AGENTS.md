@@ -44,9 +44,9 @@ Run every command from the repository root.
 
 | Path | What is there |
 |---|---|
-| `parlor_room/` | the server: `server.py` (HTTP, routes, the command line), `assets.py` (the page-file table, scanned from `web/` at start), one module per concern (`access.py`, `registry.py`, `config_store.py`, `site_config.py`, `held_queue.py`, `audit.py`, ...) |
+| `parlor_room/` | the server: `server.py` (HTTP, routes, the command line), `assets.py` (the page-file table, scanned from `web/` at start), one module per concern (`access.py`, `registry.py`, `config_store.py`, `site_config.py`, `audit.py`, ...) |
 | `parlor_room/*_adapter.py`, `*_terminal.py`, `codex_read_bridge.py`, `terminal_owner.py` | the provider adapters and the owner-side pieces |
-| `parlor_room/web/` | the page: `index.html` (the stylesheet links and the v0.1 markup), `app.js` (a small entry module), `modules.js` (the list of modules), `core/` (store, requests, stream, slots, and the v0.1 helpers in `legacy-dom.js`), `lib/`, `vendor/`, and one folder per feature with its `index.js` and stylesheets: `shell/` (color tokens at the top of `shell/app.css`), `sessions/`, `messages/`, `composer/`, `approvals/`, `menu/`, `settings/`, and the stubs `room-feed/`, `room-controls/`, `room-mute/`. The other scripts and stylesheets directly in `web/` only forward a v0.1 address to the moved file; `theme.js` there holds the browser bar colors |
+| `parlor_room/web/` | the page: `index.html` (the stylesheet links and the v0.1 markup), `app.js` (a small entry module), `modules.js` (the list of modules), `core/` (store, requests, stream, slots, and the v0.1 helpers in `legacy-dom.js`), `lib/`, `vendor/`, and one folder per feature with its `index.js` and stylesheets: `shell/` (color tokens at the top of `shell/app.css`), `sessions/`, `messages/`, `composer/`, `approvals/`, `menu/`, `settings/`, `room-feed/` (the room), and the stubs `room-controls/` and `room-mute/`. The other scripts and stylesheets directly in `web/` only forward a v0.1 address to the moved file; `theme.js` there holds the browser bar colors |
 | `probes/` | test-only gates for scratch sessions; never wired into the server |
 | `tests/` | `test_*.py` (unittest) and `test_*.js` (plain Node scripts); `tests/web_source.js` is how tests find page files |
 | `scripts/release_check.sh` | the release check |

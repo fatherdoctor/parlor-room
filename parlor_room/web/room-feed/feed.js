@@ -269,8 +269,9 @@ function Message({ item, feed, members, snapshot, roomId, onMember }) {
   `;
 }
 
-// An acknowledgement ("On it.") stays in the data. The busy sign at the face says as much.
-export const isShown = item => item.kind !== "working";
+// An acknowledgement ("On it.") stays in the data: the busy sign at the face says as much. So does an entry of a
+// kind that this page does not know.
+export const isShown = item => item.kind === "message" || item.kind === "notice";
 
 // --- The list ---
 

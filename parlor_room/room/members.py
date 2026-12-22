@@ -337,7 +337,8 @@ class Roster:
 
     @classmethod
     def describe(cls, tx):
-        """The key `members` of the stream snapshot. `muted` is false until `mutes.py` is built. `profile` always has
+        """The key `members` of the stream snapshot. `muted` is always false here: the page reads the
+        mutes from the key `mute`. `profile` always has
         its three keys, and the page offers Rename for a member whose `profile` has the key `face`."""
         room = getattr(tx, "room", None)
         listed = roster(tx)
