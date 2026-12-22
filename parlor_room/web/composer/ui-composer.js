@@ -163,12 +163,9 @@ export function renderFooter() {
     setNotice(state.feedback.text, state.feedback.error);
   } else if (state.delivery === "pending") {
     setNotice("Sent. Receipt pending.");
-  } else if (state.delivery === "unconfirmed") {
+  } else if (state.delivery === "unconfirmed" && state.receipt?.delivery !== "delivered") {
+    // The page can find the text in the transcript when the server no longer looks for it.
     setNotice("Delivery could not be confirmed. Check the terminal before sending again.", true);
-  } else if (state.delivery === "confirmed") {
-    // "Delivered." stays until the next send, so it must not hide a question that is open now.
-    const question = state.connection === "connected" && state.status === "A question is open in the terminal.";
-    setNotice(question ? `Delivered. ${state.status}` : "Delivered.");
   } else if (state.connection === "connected" && !active.approvals && hasPermissionPrompt(state)) {
     setNotice("Answer permission prompts in the terminal.");
   } else {
@@ -260,7 +257,13 @@ async function sendMessage() {
       text: [409, 423].includes(error.status) ? "The session changed. Check the terminal before sending again." :
         error.status === 422 ? error.message : "Delivery could not be confirmed. Check the terminal before sending again.",
       error: true,
+      // The line goes when this text arrives late (reconcileSentMessages).
+      sentText: text,
     };
+    if (typeof recordSentMessage === "function" && recordSentMessage(state, text, generation, baseline, "unconfirmed")
+      && active?.id === session.id && typeof renderEvents === "function") {
+      renderEvents(state);
+    }
   } finally {
     state.sending = false;
     if (active?.id === session.id) renderFooter();

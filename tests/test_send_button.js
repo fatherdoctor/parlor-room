@@ -252,10 +252,10 @@ async function test() {
   assert.equal(question.requests.length, 1);
   question.state.delivery = "confirmed";
   question.env.renderFooter();
-  assert.equal(question.notice.textContent, "Delivered. A question is open in the terminal.");
+  assert.equal(question.notice.textContent, "Answer permission prompts in the terminal.");
   question.state.status = "Connected";
   question.env.renderFooter();
-  assert.equal(question.notice.textContent, "Delivered.");
+  assert.equal(question.notice.textContent, "");
 
   // A send to an agent that has ended: the text is in the field again, with the reason under the conversation.
   const ended = makeHarness({}, {}, "Keep me");
