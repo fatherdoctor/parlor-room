@@ -12,6 +12,14 @@ def peer_uid(channel):
     return uid
 
 
+def peer_identity(channel):
+    """The process and the account of the caller, as the kernel names them: `(pid, uid)`, from one `SO_PEERCRED`
+    call. The PID is the one of the process that connected; it says nothing after that process ends."""
+    credentials = struct.Struct("3i")
+    pid, uid, _ = credentials.unpack(channel.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, credentials.size))
+    return pid, uid
+
+
 def unix_server(path, handler):
     """Bind a Unix stream server socket with mode 0o660 and no wider-mode window.
 
