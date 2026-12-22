@@ -7,4 +7,6 @@ def commands():
     Each module has `add_arguments(commands)`, which adds one or more parsers, and `run(args)`, which returns the exit
     status. Import a module inside this function: `first_setup` uses this package too.
     """
-    return ()
+    from .. import show
+
+    return (show,)

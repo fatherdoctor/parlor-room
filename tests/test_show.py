@@ -1,6 +1,7 @@
 """`parlor-room show` as a real process, with a stand-in for the gate of the session. The process of this test plays the
 agent. All pictures and sessions are invented."""
 
+import io
 import json
 import os
 import re
@@ -14,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from parlor_room import pictures, show
+from parlor_room import pictures
 from parlor_room.main import main
 from parlor_room.pictures import Owner
 from parlor_room.terminal_owner import process_identity
@@ -125,10 +126,11 @@ class ShowTests(unittest.TestCase):
         self.assertEqual(list(self.own.glob("*.*")), [], "nothing is kept")
 
     def test_it_has_the_form_of_a_command_of_the_program(self):
-        with (patch("parlor_room.onboard.commands", return_value=(show,)), patch("sys.stderr"),
-              self.assertRaises(SystemExit) as ended):
+        # Not patched: the program itself must know the command. An unknown one ends with 2 as well, so the words count.
+        with patch("sys.stderr", new_callable=io.StringIO) as said, self.assertRaises(SystemExit) as ended:
             main(["show", str(self.folder / "none")])
         self.assertEqual(ended.exception.code, 2)
+        self.assertTrue(said.getvalue().startswith("parlor-room show: "), said.getvalue())
 
 
 if __name__ == "__main__":
