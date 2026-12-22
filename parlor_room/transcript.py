@@ -16,7 +16,7 @@ from uuid import UUID
 
 from .local_socket import peer_uid
 from .snapshot import SHORTENED, Snapshot, session_context, shown_answer, transcript_detail
-from .messages import MessageError, display_text, line_form, needs_paste, typed_text, validate_message
+from .messages import MessageError, display_text, needs_paste, typed_text, validate_message
 
 
 MAX_TAIL = 256 * 1024
@@ -501,19 +501,21 @@ def recorded_time(value):
         return None
 
 
+def line_feeds(found):
+    """A recorded text with each line break as a line feed: tmux pastes a line feed as a carriage return."""
+    return found.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def same_text(found, message, provider):
     """A row of Claude Code is read without the marks of a paste, so a message that holds such marks itself is too.
 
-    A text of one line is the recorded text, character for character. A text with a line break or a tab went in as
-    a paste, and a program can record a paste with other blanks: the end of a line cut, a tab as spaces, CR for a
-    line feed. For such a message the lines count (`line_form`), in their order and with the blank ones between
-    them, so another text is never taken for it."""
-    if found is None:
+    The recorded text is the message, character for character; only the form of a line break does not count. A text
+    with other blanks (another indent, a line end that is cut, spaces for a tab) can be another message of the
+    person, so it confirms nothing and the send stays `unconfirmed`."""
+    if not isinstance(found, str):
         return False
     sent = (message, claude_typed(message)) if provider == "claude" else (message,)
-    if found in sent:
-        return True
-    return needs_paste(message) and line_form(found) in map(line_form, sent)
+    return found in sent or line_feeds(found) in sent
 
 
 def matches_receipt(row, provider, message, sent_at):
@@ -586,11 +588,7 @@ class SentMessage:
         texts = {self.message, claude_typed(self.message)} if provider == "claude" else {self.message}
         if not isinstance(content, str):
             return False
-        if any(f"\n{text}\n" in f"\n{content}\n" for text in texts):
-            return True
-        # As in `same_text`: the lines of a pasted text count.
-        return needs_paste(self.message) and any(
-            f"\n{line_form(text)}\n" in f"\n{line_form(content)}\n" for text in texts)
+        return any(f"\n{text}\n" in f"\n{line_feeds(content)}\n" for text in texts)
 
     def replaced_by(self, younger, provider):
         """True when the person sent the text again after it was taken back. The new rows are about the younger message."""

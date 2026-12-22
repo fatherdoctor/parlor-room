@@ -1,6 +1,5 @@
 """Shared limits for operator input and untrusted provider text."""
 
-import re
 import unicodedata
 
 MAX_MESSAGE = 8_000
@@ -31,14 +30,6 @@ def typed_text(message):
 def needs_paste(message):
     """True for a text that a terminal program must get as one bracketed paste."""
     return any(char in message for char in PASTE_ONLY)
-
-
-def line_form(text):
-    """What stays the same when a program records a text of several lines: the lines in their order, also the blank
-    ones in the middle. A run of blanks is one space, and the blanks at the end of a line and the line breaks
-    around the text do not count. A program can write a tab as spaces and can cut the end of a line."""
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    return "\n".join(re.sub(r"[ \t]+", " ", line).rstrip(" ") for line in lines).strip("\n")
 
 
 def validate_message(message, *, multiline):

@@ -316,9 +316,11 @@ class ClaudeGateTests(unittest.TestCase):
         marks = '<pasted_content id="{0}">\n{1}\n</pasted_content id="{0}">'
         for name, sent, recorded, matches in (
                 ("as it was typed", text, lambda typed: typed, True),
+                # Other blanks can be another message, so these are not sure.
                 ("the ends of the lines cut", text,
-                 lambda typed: "\n".join(line.rstrip(" ") for line in typed.split("\n")), True),
-                ("a tab as spaces", text, lambda typed: typed.replace("\t", "    "), True),
+                 lambda typed: "\n".join(line.rstrip(" ") for line in typed.split("\n")), False),
+                ("a tab as spaces", text, lambda typed: typed.replace("\t", "    "), False),
+                ("another indent", "one\n    two", lambda typed: "one\n  two", False),
                 ("a carriage return for each line feed", text, lambda typed: typed.replace("\n", "\r"), True),
                 ("a long text that the box showed as pasted text", long, lambda typed: marks.format("a1", typed), True),
                 ("a line is missing", text, lambda typed: typed.replace("\nfour", ""), False),

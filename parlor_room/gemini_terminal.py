@@ -22,7 +22,7 @@ from .pictures import owner_sweeps
 from .snapshot import session_context
 from .terminal_gate import AgentEnded, DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate, read_registration
-from .terminal_readiness import folded, plain_rows, queued_messages
+from .terminal_readiness import plain_rows, queued_messages
 from .transcript import MAX_TAIL, gemini_user_text
 
 
@@ -164,18 +164,16 @@ class GeminiGate(RegisteredGate):
     # The queue. The record gets a message only at the turn that takes it, so the screen is the only sign before that.
 
     def shown_in_queue(self, message):
-        """How many rows of the queue show the whole message. A text of one line is compared as it is. The queue
-        has one row for a message, so a text of several lines counts only on a row that holds all of its words in
-        their order (`folded`); a row that is cut, or that shows only the first line, is not this message. Then
-        the answer of the send is `unconfirmed`, and the record confirms the message later."""
+        """How many rows of the queue show the whole message. The queue has one row for a message, so it folds a
+        text of several lines, and that row is also the row of another message with the same words on one line. It
+        proves nothing: the answer of such a send is `unconfirmed`, and the record confirms the message later."""
+        if needs_paste(message):
+            return 0
         try:
             rows = plain_rows(self.call("capture-pane", "-e", "-p", "-t", self.pane))
         except (OSError, subprocess.SubprocessError):
             return 0
-        shown = queued_messages(rows)
-        if not needs_paste(message):
-            return shown.count(message)
-        return [folded(text) for text in shown].count(folded(message))
+        return queued_messages(rows).count(message)
 
     def paste(self, message, state, deadline):
         # An equal text from before is not this message.

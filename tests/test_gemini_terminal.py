@@ -359,8 +359,10 @@ class GeminiGateTests(unittest.TestCase):
         text = "one  \n\n\ttwo three\nfour"
         for name, recorded, matches in (
                 ("as it was typed", lambda typed: typed, True),
-                ("the ends of the lines cut", lambda typed: "\n".join(line.rstrip(" ") for line in typed.split("\n")), True),
-                ("a tab as spaces", lambda typed: typed.replace("\t", "    "), True),
+                ("a carriage return for each line feed", lambda typed: typed.replace("\n", "\r"), True),
+                # Other blanks can be another message, so these are not sure.
+                ("the ends of the lines cut", lambda typed: "\n".join(line.rstrip(" ") for line in typed.split("\n")), False),
+                ("a tab as spaces", lambda typed: typed.replace("\t", "    "), False),
                 ("a line is missing", lambda typed: typed.replace("\nfour", ""), False),
                 ("only the first line", lambda typed: typed.split("\n")[0], False)):
             with self.subTest(name):
@@ -374,29 +376,29 @@ class GeminiGateTests(unittest.TestCase):
                         self.send(text)
                 self.assertEqual(self.terminal.pasted, [text])
 
-    def test_several_lines_in_the_queue_count_only_on_a_row_that_holds_all_of_them(self):
+    def test_several_lines_in_the_queue_wait_for_the_record(self):
+        # A folded row can also be the message `other`, so the queue never confirms; the record does, later.
         text = "Say the word blue.  \n\nThen say green."
-        row = "Say the word blue. Then say green."
-        for name, waiting, width, queue_row, sure in (
-                ("the whole text on one row", lambda: [], 100, None, True),
-                ("an equal row from before, and the new one", lambda: [row], 100, None, True),
-                ("a row that is cut", lambda: [], 4, None, False),
-                ("a row with only the first line", lambda: [], 100, lambda typed: typed.split("\n")[0], False),
-                ("an equal row from before, and no new one", lambda: Stubborn([row]), 100, None, False)):
+        other = "Say the word blue. Then say green."
+        for name, width, queue_row in (
+                ("the whole text on one row", 100, lambda typed: other),
+                ("a row that is cut", 40, lambda typed: other),
+                ("a row with only the first line", 100, lambda typed: typed.split("\n")[0])):
             with self.subTest(name):
                 self.fresh()
-                self.terminal.waiting, self.terminal.width = waiting(), width
-                if queue_row is not None:
-                    self.terminal.queue_row = queue_row
-                if sure:
-                    self.assertTrue(self.send(text))
-                else:
-                    with patch("parlor_room.terminal_gate.time.sleep"), \
-                            patch("parlor_room.terminal_gate.time.monotonic",
-                                  side_effect=(at / 10 for at in range(10_000))), \
-                            self.assertRaises(DeliveryUnconfirmed):
-                        self.send(text)
-                self.assertEqual((self.gate.queued, self.terminal.pasted, self.rows()), (sure, [text], []))
+                self.gate.send_seconds = 0.4
+                adapter = TranscriptAdapter(self.transcript, "synthetic", provider="gemini", input_uid=os.geteuid())
+                adapter.exchange = lambda request, **kwargs: (
+                    self.gate.status() if request["type"] == "status" else
+                    {"accepted": self.gate.send(request, os.geteuid())})
+                generation = adapter.snapshot()["generation"]
+                self.terminal.waiting, self.terminal.width, self.terminal.queue_row = [], width, queue_row
+                self.assertEqual(adapter.send(text, generation), "pending")
+                self.assertEqual((self.gate.queued, self.terminal.pasted, self.rows()), (False, [text], []))
+                self.terminal.record(other)
+                self.assertEqual(adapter.snapshot()["delivery"], "pending")
+                self.terminal.record(text)
+                self.assertEqual(adapter.snapshot()["delivery"], "confirmed")
 
     def test_only_the_box_of_the_queue_is_read(self):
         rule = "─" * 40

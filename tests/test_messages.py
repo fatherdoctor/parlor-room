@@ -3,7 +3,7 @@
 import unittest
 
 from parlor_room.messages import (
-    COMMAND_PREFIXES, MAX_MESSAGE, MAX_TEXT, MessageError, approval_field, display_text, line_form, needs_paste,
+    COMMAND_PREFIXES, MAX_MESSAGE, MAX_TEXT, MessageError, approval_field, display_text, needs_paste,
     typed_text, validate_message,
 )
 
@@ -117,17 +117,6 @@ class ValidateMessageTests(unittest.TestCase):
                 self.assertEqual(typed_text(message), typed)
         self.assertEqual([needs_paste(text) for text in ("one", "one\ntwo", "one\ttwo", "one two")],
                          [False, True, True, False])
-
-    def test_the_lines_of_a_recorded_paste(self):
-        sent = "one  \n\n\ttwo three\nfour"
-        for recorded in (sent, "one\n\n    two three\nfour", "one\r\r two three\rfour",
-                         "one\r\n\r\n two three\r\nfour\n"):
-            with self.subTest(recorded=ascii(recorded)):
-                self.assertEqual(line_form(recorded), line_form(sent))
-        for other in ("one\n two three\nfour", "one\n\n two three", "one\n\n two\nthree\nfour", "one\n\n twothree\nfour",
-                      "four\n\n two three\none"):
-            with self.subTest(other=ascii(other)):
-                self.assertNotEqual(line_form(other), line_form(sent))
 
 
 if __name__ == "__main__":

@@ -486,9 +486,10 @@ class Gate:
         writes those marks only for a program that asked for them: with no marks, each line break would be an
         Enter. So the same tmux command that pastes such a text also checks that the program has bracketed paste
         on, and with any other answer nothing is typed. The marks themselves come from tmux alone: no text holds
-        Escape (`validate_message`). `paste-buffer` has no `-r`, so each line feed arrives as a carriage return, as
-        in a paste of a person through a terminal and through tmux; that is the form that Claude Code and
-        Antigravity CLI read as a line of the pasted text. Enter stays a key of its own, after the end mark."""
+        Escape (`validate_message`). `paste-buffer` has no `-r`, so each line feed arrives as a carriage return, the
+        form that a terminal gives a paste of a person. That the real programs read it as a line of the text is not
+        proven here; if one does not, its record differs and the send is `unconfirmed`. Enter stays a key of its
+        own, after the end mark."""
         lines = needs_paste(message)
         marker = state[0]
         pane_format = INPUT_FORMAT if self.registered else PANE_FORMAT
