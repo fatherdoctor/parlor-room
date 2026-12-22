@@ -144,7 +144,7 @@ def pairs(request):
             })
             continue
         incomplete = bool(counts.get("incomplete", False))
-        failed = counts.get("failed", False)
+        failed = bool(counts.get("failed"))
         refreshed = counts.get("refreshed")
         if refreshed is not None and not failed:
             _remember_refreshed(reader, pair_id, refreshed)
@@ -194,6 +194,8 @@ def listing(request):
                 or entry.refreshed != getattr(reader, "refreshed", None)):
             return REFRESH
         inner_cursor = entry.inner
+    # Read before the page: a refresh during the read must end the cursor of the rows from before it.
+    refreshed = getattr(reader, "refreshed", None)
     try:
         result = reader.page(pair_id, status, search, inner_cursor)
     except KeyError:
@@ -212,15 +214,17 @@ def listing(request):
             pair=pair_id,
             status=status,
             search=search,
-            refreshed=getattr(reader, "refreshed", None),
+            refreshed=refreshed,
             inner=next_inner,
         ))
     rows = [{key: row[key] for key in ROW_KEYS} for row in result.get("items", ())]
+    # Only the two folder words go out, so nothing else that a reader names can carry a path.
+    failed = result.get("failed") or ()
     return Response(200, {
         "rows": rows,
         "cursor": next_cursor,
         "incomplete": bool(result.get("incomplete", False)),
-        "failed": list(result.get("failed", ())),
+        "failed": [name for name in ("new", "completed") if name in failed],
         "left_out": result.get("left_out", 0),
     })
 

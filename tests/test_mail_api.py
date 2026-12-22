@@ -273,6 +273,35 @@ class MailApiCase(unittest.TestCase):
         self.assertEqual(self.call("/api/mail/item?pair=box-2&item=b1", who="kite")[0], 503)
         self.assertEqual(self.call("/api/mail/list?pair=box-1&status=all", who="kite")[0], 200)
 
+    def test_one_failed_folder_inside_a_pair_keeps_the_rows_of_the_other(self):
+        self.call("/api/mail")
+        folder = f"{self.temp.name}/completed"
+        rows = self.reader.page("box-1", "new", "", None)["items"]
+        page = {"items": rows, "cursor": None, "incomplete": False, "failed": ["completed", folder]}
+        counts = {"new": 55, "completed": None, "refreshed": None, "incomplete": False, "failed": [folder]}
+        with (patch.object(self.reader, "page", return_value=page),
+              patch.object(self.reader, "counts", return_value=counts)):
+            status, raw = self.raw_call("GET", "/api/mail/list?pair=box-1", who="moss")
+            _, raw_pairs = self.raw_call("GET", "/api/mail", who="moss")
+        answer = json.loads(raw)
+        self.assertEqual((status, answer["rows"], answer["failed"]), (200, rows, ["completed"]))
+        pair = json.loads(raw_pairs)["pairs"][0]
+        self.assertEqual((pair["counts"], pair["failed"], pair["refreshed_at"]),
+                         ({"new": 55, "completed": None}, True, REFRESHED))
+        self.assertNotIn(self.temp.name.encode(), raw + raw_pairs)
+
+    def test_a_refresh_during_the_read_of_a_page_ends_its_cursor(self):
+        read = self.reader.page
+
+        def refresh_during_read(*args):
+            result = read(*args)
+            self.reader.refreshed += 60
+            return result
+
+        with patch.object(self.reader, "page", side_effect=refresh_during_read):
+            cursor = self.call("/api/mail/list?pair=box-1")[1]["cursor"]
+        self.assertEqual(self.call(f"/api/mail/list?pair=box-1&cursor={cursor}"), (409, {"error": "refresh"}))
+
     def test_open_item_audits_pair_id_and_answers_hide_paths(self):
         self.reader.pairs["box-1"][0]["title"] = "Private Title"
         self.reader.pairs["box-1"][0]["body"] = "Body text"
