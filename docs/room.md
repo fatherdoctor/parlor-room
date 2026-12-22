@@ -175,7 +175,8 @@ Keep the service files that start all of this on your hosts, outside this reposi
 ## Ask an agent
 
 Name a member with `@` and its handle, or everyone with `@everyone` or `@all`. A message with no name asks nobody, and
-the members see it at their next read. Only in a room with one agent does each message ask that agent. A name in code, in a quoted line or after a `\` asks nobody.
+the members see it at their next read. One line at the top of that read gives an agent the numbers of your new messages
+that did not ask it, so that it takes them up; this wakes nobody. Only in a room with one agent does each message ask that agent. A name in code, in a quoted line or after a `\` asks nobody.
 
 An offline or muted member is not asked, and it is not asked later either: name it again when it is back. An ask ends
 with one reply or a decline, or after 60 minutes. When the agent says that it works on it, the ask stays open for 4 hours

@@ -342,6 +342,19 @@ class CommandTests(SiteCase):
         self.assertEqual(status, 2)
         self.assertIn(f'--room {room} for "Garden"', error)
 
+    def test_a_line_of_the_person_without_a_name_waits_for_the_next_visit(self):
+        room = self.rooms.create("Garden", ["rivet", "moss"]).id
+        self.say(room, "The beans need water too.")
+        status, out, error = self.run_in("rivet", "note", text="The soil is dry.")
+        self.assertEqual((status, out, len(error.splitlines())), (0, "", 1))
+        line = cli.PERSON_LINE.format(numbers="[1]")
+        self.assertIn(line, self.run_in("rivet", "read")[1].splitlines())
+        self.assertEqual(self.run_in("rivet", "ack", 1)[0], 0)
+        self.assertEqual(self.run_in("rivet", "note", text="Done."), [0, "", ""])
+        self.assertNotIn(line, self.run_in("rivet", "read")[1])
+        self.assertIn(line, self.run_in("moss", "read")[1].splitlines(), "each agent has its own visit")
+        self.assertEqual((self.query(room, "SELECT * FROM reply_triggers"), self.asks), ([], []))
+
     def test_a_member_file_of_before_still_works(self):
         room = self.rooms.create("Garden", ["rivet"]).id
         self.rooms.create("Orchard", ["rivet"])
