@@ -6,6 +6,18 @@ the one fixed line and adds it to the thread's native queue. A wake has its own 
 and its own adapter flag (`allow_wake`); neither turns on `allow_send` or a queue control, and the send switch
 does not turn on a wake. The owner's limits by cause are those of `room/wake_stamp.py`, in the same stamp file
 form as the wake endpoint of a terminal session.
+
+**A turn that runs** (room design "rooms from the page", section 6). The form is that of the terminal endpoint: a
+plain wake of the operator that finds a running turn is answered `busy` with `"turn": true`, and nothing is written.
+The room may then ask a second time, in the same attempt, with the key `"turn": true`; the bridge steers the running
+turn with the fixed line (`turn/steer` with that turn's ID). A refusal of Codex falls back to one `thread/queue/add`
+as before; no answer is `unconfirmed`, and no second line follows. The cause `auto`, and `operator` without a member
+file that pins a local room, go to the queue as before, with or without the key.
+
+A room from before sends no key and does not read the answer's key: it would see `busy` for as long as the turn
+runs. So the bridge offers the turn once. A plain wake of the operator that comes within `OFFER_SECONDS` after an
+offer that nobody took goes to the queue as before: such a room loses one look (5 seconds) and nothing else. A
+bridge from before never gets the key, because it never offers.
 """
 
 import argparse
@@ -49,6 +61,11 @@ CLOCK = time.time
 # written again here because an adapter imports no room file but `wake_stamp`; a test holds the two equal.
 WAKE_LINE = 'Run "parlor-room member read" now and answer in the room.'
 WAKE_KEYS = {"type", "id", "cause"}
+# The one key more that a wake request can hold, and only with the value true: the line may go into a running turn.
+TURN_FIELD = "turn"
+# For this long after an offer of the turn that nobody took, the next plain wake of the operator goes to the queue.
+# A room from before looks again 5 to 30 seconds after `busy`.
+OFFER_SECONDS = 60
 WAKE_CAUSES = ("operator", "auto")
 # Every word of a wake answer. `unconfirmed` alone means that the line may be in the queue.
 WAKE_REASONS = ("off", "busy", "unavailable", "floor", "unconfirmed")
@@ -170,16 +187,23 @@ class HealthCodexAdapter(CodexAdapter):
                 self._disconnect()
                 return False
 
-    def wake(self, fixed_line, take_stamp, give_back_stamp):
+    def wake(self, fixed_line, take_stamp, give_back_stamp, turn=None):
         """Add the one wake line to the thread's native queue; `(word, retry_after)`.
 
         The word is `accepted` or a reason of the wake contract. `take_stamp()` gives a `wake_stamp.Taken` and
-        is called once, after the thread state is known and before `thread/queue/add`; `give_back_stamp(line)`
+        is called once, after the thread state is known and before the line is written; `give_back_stamp(line)`
         is called only when the app-server itself refused the line. This method takes no other text and does
         not look at `allow_send`.
+
+        `turn` says what to do when a turn runs. None: the queue, as always. "offer": write nothing and answer
+        the word `offer`. "steer": give the running turn the line with its ID; when Codex refuses that, the
+        queue gets the line once; when no answer comes, the word is `unconfirmed` and nothing more is written.
+        Without a running turn all three add the line to the queue.
         """
         if fixed_line != WAKE_LINE:
             raise ValueError("A wake adds the fixed line only")
+        if turn not in (None, "offer", "steer"):
+            raise ValueError("A wake knows the turn words offer and steer")
         if self.allow_wake is not True:
             return "off", None
         with self._lock:
@@ -193,6 +217,19 @@ class HealthCodexAdapter(CodexAdapter):
                 return "unavailable", None
             if status not in ("active", "idle"):
                 return "unavailable", None
+            turn_id = None
+            if turn is not None and status == "active":
+                try:
+                    turn_id = self._current_turn()
+                except CodexRejected:
+                    turn_id = None  # Only the read was refused: the queue takes the line as before.
+                except RuntimeError:
+                    return "unavailable", None  # The connection was lost at a read: nothing was written.
+                except Exception:
+                    self._disconnect()
+                    return "unavailable", None
+            if turn == "offer" and turn_id:
+                return "offer", None
             try:
                 taken = take_stamp()
             except Exception:  # The stamp could not be taken, so no line goes out.
@@ -202,6 +239,14 @@ class HealthCodexAdapter(CodexAdapter):
                     return "floor", getattr(taken, "retry_after", None)
                 return "unavailable", None
             # From here the stamp line is written and synced: a crash or a restart gives no free wake.
+            if turn == "steer" and turn_id:
+                word = self._steer(turn_id, WAKE_LINE)
+                if word == "taken":
+                    return "accepted", None
+                if word != "refused":
+                    # The turn may have the line: never a second one.
+                    return "unconfirmed", None
+                # Codex certainly has nothing: the turn ended, or it is a review or a compaction.
             try:
                 self._call("thread/queue/add", {
                     "threadId": self.thread_id,
@@ -246,6 +291,7 @@ class CodexWake:
         self.stamp_file = stamp_file
         self.member_file = member_file
         self.limits = wake_stamp.Limits(operator_per_hour=operator_wakes_per_hour)
+        self.offered = None  # the time of an offer of the turn that nobody took yet; in memory only
 
     @classmethod
     def from_config(cls, config, send_enable_file=None):
@@ -285,8 +331,12 @@ class CodexWake:
             return False
         return isinstance(member, dict) and member.get("kind") == "local"
 
-    def attempt(self, adapter, cause):
-        """One wake attempt; `(word, retry_after)`. The switch comes first, so a wake that is off reads nothing."""
+    def attempt(self, adapter, cause, turn=False):
+        """One wake attempt; `(word, retry_after)`. The switch comes first, so a wake that is off reads nothing.
+
+        `turn` is the key of the request. The word `offer` means: a turn runs, nothing was written, and a second
+        request with the key would steer it. Only a cause `operator` that the owner honors offers or steers.
+        """
         if not input_enabled(self.enable_file) or getattr(adapter, "allow_wake", None) is not True:
             return "off", None
         if wake_stamp is None or wake_stamp.BUILT is not True:
@@ -299,12 +349,29 @@ class CodexWake:
         def give_back_stamp(line):
             wake_stamp.give_back(self.stamp_file, line)
 
-        return adapter.wake(WAKE_LINE, take_stamp, give_back_stamp)
+        if cause != "operator":
+            # An agent's message, a handoff and a repeat never reach a running turn.
+            return adapter.wake(WAKE_LINE, take_stamp, give_back_stamp)
+        offered, self.offered = self.offered, None
+        if turn is True:
+            way = "steer"
+        elif offered is not None and 0 <= CLOCK() - offered < OFFER_SECONDS:
+            # The last offer got no second request: the room is one from before, or it did not want the turn.
+            way = None
+        else:
+            way = "offer"
+        word, retry_after = adapter.wake(WAKE_LINE, take_stamp, give_back_stamp, way)
+        if word == "offer":
+            self.offered = CLOCK()
+        return word, retry_after
 
 
 def wake_request(request):
-    """True for exactly `{"type": "wake", "id": "<32 hex>", "cause": "operator" or "auto"}`."""
-    if not isinstance(request, dict) or set(request) != WAKE_KEYS:
+    """True for exactly `{"type": "wake", "id": "<32 hex>", "cause": "operator" or "auto"}`, and for the same
+    request with the one key more `"turn": true`."""
+    if not isinstance(request, dict) or set(request) - {TURN_FIELD} != WAKE_KEYS:
+        return False
+    if TURN_FIELD in request and request[TURN_FIELD] is not True:
         return False
     kind, request_id, cause = request["type"], request["id"], request["cause"]
     return (isinstance(kind, str) and kind == "wake"
@@ -481,19 +548,26 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
             audit("gate_request", "invalid")
             return {"id": None, "accepted": False}
         settings = getattr(self.server, "wake", None)
+        offer = False
         try:
             if isinstance(settings, CodexWake):
-                reason, retry_after = settings.attempt(self.server.adapter, request["cause"])
+                reason, retry_after = settings.attempt(self.server.adapter, request["cause"],
+                                                       request.get(TURN_FIELD) is True)
             else:
                 reason, retry_after = "off", None
         except Exception:  # Whatever failed, the queue may hold the line: never a clean "no".
             reason, retry_after = "unconfirmed", None
+        if reason == "offer":
+            # A turn runs and nothing was written. A room from before reads the plain `busy`.
+            reason, offer = "busy", True
         if reason != "accepted" and reason not in WAKE_REASONS:
             reason = "unconfirmed"
         audit("gate_wake", reason)
         if reason == "accepted":
             return {"id": request["id"], "accepted": True}
         reply = {"id": request["id"], "accepted": False, "reason": reason}
+        if offer:
+            reply[TURN_FIELD] = True
         if reason == "floor":
             if type(retry_after) not in (int, float) or not math.isfinite(retry_after) or retry_after < 0:
                 retry_after = FLOOR_SECONDS

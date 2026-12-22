@@ -5,6 +5,8 @@ import re
 
 # Horizontal divider lines drawn by terminal composers at any pane width.
 RULE_ROW = re.compile(r"^\s*[─━═\-—]{3,}\s*$")
+# A divider with a title in it, as an anchor row of a profile matches it.
+TITLED_RULE_ROW = re.compile(r"^\s*[─━═\-—]{3,}(?P<title>.*?)[─━═\-—]{3,}\s*$")
 # Active background-task row ("● [time] command") that does not block an idle composer.
 ACTIVITY_ROW = re.compile(r"^\s*●\s+\[(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\]\s+\S")
 SPINNER_CHARS = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷◐◓◑◒"
@@ -51,34 +53,98 @@ def _dim_after(numbers, dim):
     return dim
 
 
-def plain_rows(captured):
+def _gray_after(numbers, gray):
+    """Whether the text color is the gray of a hint (SGR 90) after one SGR sequence with these numbers."""
+    codes = [code.lstrip("0") for code in numbers.split(";")]
+    at = 0
+    while at < len(codes):
+        code = codes[at]
+        if code == "90":
+            gray = True
+        elif code in ("", "39") or (code.isdecimal() and (30 <= int(code) <= 37 or 91 <= int(code) <= 97)):
+            gray = False
+        elif code in ("38", "48", "58"):
+            kind = codes[at + 1] if at + 1 < len(codes) else ""
+            if code == "38":
+                gray = False
+            at += {"5": 2, "2": 4}.get(kind, len(codes))
+        elif not code.isdecimal():
+            # A form with colons or another sign: the color is not known, and text that is not surely gray counts
+            # as typed.
+            gray = False
+        at += 1
+    return gray
+
+
+class Rows(list):
+    """The rows of `plain_rows`. `hints` holds, for a prompt row whose whole text behind the sign is gray or dim,
+    the column where that text starts. Only a reader that knows the cursor can say whether it is a hint."""
+
+    def __init__(self, rows=(), hints=None):
+        super().__init__(rows)
+        self.hints = dict(hints or {})
+
+
+def without_hint(rows, cursor_x, cursor_y):
+    """The rows without the gray hint of an empty composer.
+
+    The text behind the prompt sign goes when all of it is gray (SGR 90) or dim and the cursor stands right after
+    the sign. Gray text with the cursor elsewhere stays: it reads as a draft. Rows from another source than
+    `plain_rows` come back as they are.
+    """
+    hints = getattr(rows, "hints", None)
+    if not isinstance(hints, dict) or type(cursor_x) is not int or type(cursor_y) is not int:
+        return rows
+    start = hints.get(cursor_y)
+    if type(start) is not int or not 0 <= cursor_y < len(rows) or not 1 <= cursor_x <= start:
+        return rows
+    cleared = list(rows)
+    cleared[cursor_y] = rows[cursor_y][:start].rstrip(" ")
+    return cleared
+
+
+def plain_rows(captured, cursor=None):
     """The rows of `capture-pane -e -p` as `capture-pane -p` gives them, without the dim text behind a prompt.
 
     An empty composer can show a dim suggestion, which is no draft. Dim text on any other row stays. A row with
     a sequence that is cut off stays as it is, so the classifiers cannot read it.
+
+    A fresh composer can also show a hint in gray (SGR 90). It is a hint only while the cursor stands right after
+    the prompt sign, so the rows keep it and note where it starts (`Rows.hints`); `without_hint` and the
+    classifiers take it away when they know the cursor. With `cursor` as `(cursor_x, cursor_y)` it is taken away
+    here.
     """
-    rows = []
-    dim = False  # tmux writes only changes, so an attribute goes on into the next row.
+    rows = Rows()
+    dim = gray = False  # tmux writes only changes, so an attribute goes on into the next row.
     for raw in captured.decode("utf-8", errors="replace").splitlines():
         pieces, end = [], 0
         for found in SEQUENCE.finditer(raw):
-            pieces.append((raw[end:found.start()], dim))
+            pieces.append((raw[end:found.start()], dim, gray))
             end = found.end()
             if found["sgr"] is not None:
                 dim = _dim_after(found["sgr"], dim)
-        pieces.append((raw[end:], dim))
-        text = "".join(piece for piece, _ in pieces)
+                gray = _gray_after(found["sgr"], gray)
+        pieces.append((raw[end:], dim, gray))
+        text = "".join(piece for piece, _, _ in pieces)
         if "\x1b" in text:
             rows.append(raw)
-            dim = False  # Not known: text that is not surely dim counts as typed.
+            dim = gray = False  # Not known: text that is not surely dim counts as typed.
             continue
         if text.startswith(PROMPT_PREFIXES):
             # The blank after the sign belongs to the prompt.
             start = 2 if text[1:2] in (" ", "\u00a0") else 1
-            drawn = [(char, faint) for piece, faint in pieces for char in piece]
-            text = text[:start] + "".join(char for char, faint in drawn[start:] if not faint)
+            drawn = [(char, faint, hint) for piece, faint, hint in pieces for char in piece]
+            behind = [(char, hint) for char, faint, hint in drawn[start:] if not faint]
+            text = text[:start] + "".join(char for char, _ in behind)
+            # Spaces at the end have no color to read.
+            shown = "".join(char for char, _ in behind).rstrip(" ")
+            if shown and all(hint for _, hint in behind[:len(shown)]):
+                rows.hints[len(rows)] = start
         # `capture-pane -p` cuts spaces at the end; with -e a sequence can stand behind them.
         rows.append(text.rstrip(" "))
+    if cursor is not None:
+        cleared = without_hint(rows, *cursor)
+        return cleared if isinstance(cleared, Rows) else Rows(cleared)
     return rows
 
 
@@ -94,9 +160,16 @@ def is_rule_line(line):
     return isinstance(line, str) and bool(RULE_ROW.match(line))
 
 
+def _titled_rule(line):
+    """True for a divider that holds a title: rule characters at both ends, three or more each, and text between
+    them. The title of a session changes, so a profile cannot name it."""
+    found = TITLED_RULE_ROW.match(line) if isinstance(line, str) else None
+    return found is not None and bool(found["title"].strip())
+
+
 def _anchor_matches(actual, expected):
     if is_rule_line(expected):
-        return is_rule_line(actual)
+        return is_rule_line(actual) or _titled_rule(actual)
     return actual.rstrip() == expected.rstrip()
 
 
@@ -154,6 +227,7 @@ def classify_terminal(rows, cursor_x, cursor_y, *, modal_markers=(), empty_rows=
             or type(cursor_y) is not int or cursor_y < 0):
         return "unknown"
 
+    rows = without_hint(rows, cursor_x, cursor_y)
     band_start = max(0, cursor_y - 3) if cursor_y < len(rows) else 0
     controls = rows[band_start:]
     if not all(row == "" or _line(row) for row in controls):
@@ -209,6 +283,7 @@ def on_empty_prompt(rows, cursor_x, cursor_y, *, empty_rows=None, prompt_cursor_
     if (not isinstance(rows, (list, tuple)) or type(cursor_x) is not int or cursor_x < 0
             or type(cursor_y) is not int or not 0 <= cursor_y < len(rows) - 1):
         return False
+    rows = without_hint(rows, cursor_x, cursor_y)
     line = rows[cursor_y]
     if not _line(line) or not is_rule_line(rows[cursor_y + 1]):
         return False
@@ -219,6 +294,47 @@ def on_empty_prompt(rows, cursor_x, cursor_y, *, empty_rows=None, prompt_cursor_
         return False
     return ((line in empty_rows or stripped in {row.rstrip() for row in empty_rows})
             and (prompt_cursor_x is None or cursor_x == prompt_cursor_x))
+
+
+# The words of two screens of Claude Code that still draw an empty box: a menu that lost its keys to a text in
+# the box, and a question of the agent (docs/designs/send-during-a-turn.md, the result of try T3).
+OPEN_DIALOG_WORDS = ("send or clear your message to answer", "claude has a question for you")
+
+
+def has_dialog_word(rows, modal_markers=()):
+    """True when a row holds a known dialog word: the default ones, those of T3, or one of `modal_markers`."""
+    busy = {phrase.casefold() for phrase in BUSY_PHRASES}
+    words = [marker.casefold() for marker in (*DEFAULT_MODAL_MARKERS, *OPEN_DIALOG_WORDS, *modal_markers)
+             if isinstance(marker, str) and marker.strip() and marker.strip().casefold() not in busy]
+    return any(word in row.casefold() for row in rows if isinstance(row, str) for word in words)
+
+
+def open_for_wake(rows, cursor_x, cursor_y, *, modal_markers=(), empty_rows=None, prompt_cursor_x=None, band=-3):
+    """True when a session at work shows an empty composer that takes one typed line.
+
+    `classify_terminal` says `busy` for this screen, and also for a permission menu, a plan, a question, a list
+    and a pager. So `busy` proves nothing here. This is true only with all of it: the cursor on the prompt row;
+    that row exactly an empty prompt; a rule line under it; every row of the band readable; no dialog word in the
+    band; a turn marker drawn; no row of the band that says "compacting". The band starts `band` rows above the
+    cursor (3, as in `classify_terminal`) and ends with the screen.
+
+    It cannot prove that no menu without a known word is open. The caller pastes without Enter and reads the
+    composer again before any Enter.
+    """
+    if (not isinstance(rows, (list, tuple)) or type(cursor_x) is not int or type(cursor_y) is not int
+            or type(band) is not int or band > 0):
+        return False
+    if not on_empty_prompt(rows, cursor_x, cursor_y, empty_rows=empty_rows, prompt_cursor_x=prompt_cursor_x):
+        return False
+    rows = without_hint(rows, cursor_x, cursor_y)
+    controls = rows[max(0, cursor_y + band):]
+    if not all(row == "" or _line(row) for row in controls):
+        return False
+    if has_dialog_word(controls, modal_markers):
+        return False
+    if any("compacting" in row.casefold() for row in controls):
+        return False
+    return screen_busy(rows, cursor_y=cursor_y)
 
 
 def classify(rows, cursor_x, cursor_y, profile, phase="idle", queues_while_busy=False):
@@ -249,6 +365,7 @@ def classify(rows, cursor_x, cursor_y, profile, phase="idle", queues_while_busy=
             or any(type(offset) is not int for offset in band)):
         return "unknown"
 
+    rows = without_hint(rows, cursor_x, cursor_y)
     first, last = cursor_y + band[0], cursor_y + band[1]
     top, bottom = cursor_y - len(above), cursor_y + len(below)
     if not 0 <= first <= top < cursor_y < bottom <= last < len(rows):

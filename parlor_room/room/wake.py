@@ -62,6 +62,10 @@ DEFAULT_LOOK = 300
 
 # A trigger with this source was opened by an operator message.
 OPERATOR_SOURCE = "mention"
+# After this many `unknown` answers in a row for an idle session, the page says that its screen is not recognized.
+UNKNOWN_LOOKS = 3
+# The operator messages that are remembered as sent for a running turn. The oldest go first.
+TURNED_KEPT = 4096
 
 SCHEMA = (
     # `triggers.py` and `fanout.py` use the first four columns. `at` is the time of the state. `attempt_id` is the
@@ -236,6 +240,27 @@ class Plan:
             if trigger["source"] == OPERATOR_SOURCE and (row is None or not row["woken"]):
                 return "operator"
         return "auto"
+
+    @staticmethod
+    def turn_pairs(gates, tx, ctx):
+        """The operator messages of this attempt that may go into a running turn, each as `(room ID, trigger ID,
+        seq of the message)`. Only a wake that the operator's message caused for a live session has any: the
+        trigger is a mention and no handoff, its row is `sending` for this attempt and no repeat, and no wake was
+        sent for it yet."""
+        if ctx.cause != "operator" or ctx.kind != "live":
+            return ()
+        rows = {row["trigger_id"]: row for row in tx.execute(
+            "SELECT * FROM wake_state WHERE attempt_id = ? AND state = 'sending'", (ctx.attempt_id,))}
+        asked = Tables.asked(tx)
+        pairs = []
+        for trigger in gates.triggers.pending(tx):
+            row = rows.get(trigger["trigger_id"])
+            if (row is None or trigger["member_id"] != ctx.member_id or trigger["source"] != OPERATOR_SOURCE
+                    or row["woken"] or row["repeating"] or row["borrowed"]):
+                continue
+            seq = max(trigger["trigger_seq"], asked.get(trigger["trigger_id"]) or 0)
+            pairs.append((ctx.room_id, trigger["trigger_id"], seq))
+        return tuple(pairs)
 
 
 class Pass:
@@ -481,6 +506,8 @@ class Controller:
     locks = {}  # member ID -> the lock of its attempts
     opened = {}  # live member ID -> its newest wake: (room ID, the newest message that it was for, the time)
     answers = {}  # member ID -> the word of the last answer of its endpoint; None after an accepted wake
+    unknown = {}  # member ID -> its `unknown` answers in a row while its session did not work
+    turned = {}  # (room ID, trigger ID, the `seq` of the operator's message) that was once sent for a running turn
     guard = threading.Lock()
 
     def __init__(self, room_id):
@@ -543,7 +570,7 @@ class Controller:
         start pass again."""
         with cls.guard:
             rooms, cls.rooms, cls.locks = list(cls.rooms.values()), {}, {}
-            cls.opened, cls.answers = {}, {}
+            cls.opened, cls.answers, cls.unknown, cls.turned = {}, {}, {}, {}
         for room in rooms:
             room.stopping = True
             room.signalled.set()
@@ -551,12 +578,38 @@ class Controller:
                 room.thread.join(timeout=10)
 
     @classmethod
-    def answered(cls, ctx, answer, now):
-        """Keep what the endpoint of a member said. A wake that may have been typed is open, whatever room it was for."""
+    def answered(cls, ctx, answer, now, working=False):
+        """Keep what the endpoint of a member said. A wake that may have been typed is open, whatever room it was for.
+
+        `unknown` is counted while the session does not work (`working` false): its idle screen is not recognized. An
+        `unknown` in a turn and every other answer start the count again."""
         with cls.guard:
             cls.answers[ctx.member_id] = None if answer.result == "accepted" else answer.reason
+            if answer.result == "refused" and answer.reason == "unknown" and not working:
+                cls.unknown[ctx.member_id] = cls.unknown.get(ctx.member_id, 0) + 1
+            else:
+                cls.unknown.pop(ctx.member_id, None)
             if answer.result != "refused" and ctx.kind == "live" and ctx.messages:
                 cls.opened[ctx.member_id] = (ctx.room_id, max(message["seq"] for message in ctx.messages), now)
+
+    @classmethod
+    def unrecognized(cls, member_id):
+        """The endpoint of this agent said `unknown` three times in a row while its session did not work."""
+        with cls.guard:
+            return cls.unknown.get(member_id, 0) >= UNKNOWN_LOOKS
+
+    @classmethod
+    def turn_once(cls, pairs):
+        """True when one of these operator messages was not yet sent for a running turn; all of them count as sent
+        from now. So one message goes into a turn once at most, whatever the answer is and however often the
+        operator presses Nudge. The pairs are kept in memory."""
+        with cls.guard:
+            fresh = [pair for pair in pairs if pair not in cls.turned]
+            for pair in fresh:
+                cls.turned[pair] = True
+            while len(cls.turned) > TURNED_KEPT:
+                cls.turned.pop(next(iter(cls.turned)))
+            return bool(fresh)
 
     @classmethod
     def open_elsewhere(cls, gates, ctx):
@@ -700,7 +753,13 @@ def record(tx, ctx, decision):
 
 def ask(ctx):
     """Write the one wake request and wait for its answer. A "no" before a byte left is `refused`; an answer of
-    `unconfirmed`, and no answer, are `uncertain`."""
+    `unconfirmed`, and no answer, are `uncertain`.
+
+    One case has a second request in the same attempt: the endpoint answered `busy` and said that it can put the
+    line into the running turn, and the attempt is for a message of the operator that was not yet sent so
+    (`Plan.turn_pairs`, `Controller.turn_once`). That request holds the key `turn`. An endpoint that did not offer
+    it never gets the key, so an endpoint from before sees the request of before. The attempt was charged once.
+    """
     gates = pipeline.real_gates()
     try:
         with gates.store.transaction(ctx.room_id) as tx:
@@ -708,6 +767,11 @@ def ask(ctx):
                                  (ctx.attempt_id,)).fetchone()[0]
             member = next((item for item in gates.members.roster(tx) if item.member_id == ctx.member_id), None)
             owner_uid = gates.members.owner_uid(tx, ctx.member_id)
+            try:
+                pairs = Plan.turn_pairs(gates, tx, ctx) if sending else ()
+            except Exception:
+                # What cannot be read is not asked for: the wake stays the plain one.
+                pairs = ()
     except Exception:
         # The room could not read its own rows. No socket was opened, so this is a clean "no".
         return WakeAnswer("refused", "unavailable")
@@ -722,6 +786,12 @@ def ask(ctx):
     except ValueError:
         # The request had another form, and no socket was opened.
         return WakeAnswer("refused", "unavailable")
+    if isinstance(answer, endpoint.Offered) and pairs and Controller.turn_once(pairs):
+        # Nothing was typed so far. The pairs are marked before the request: whatever comes back, no second one.
+        try:
+            answer = endpoint.ask(member.wake_socket, owner_uid, "wake", ctx.attempt_id, cause, turn=True)
+        except ValueError:
+            return WakeAnswer("refused", "unavailable")
     if answer.result == "accepted":
         return WakeAnswer("accepted")
     if answer.result == "refused" and answer.reason != "unconfirmed":
@@ -732,7 +802,16 @@ def ask(ctx):
 def settle(tx, ctx, answer):
     """Write the outcome of an attempt on its rows: `sent` (or `repeated`), `deferred` after a clean "no", else
     `uncertain`. A row that a cancel reached in between stays `cancelled`."""
-    Controller.answered(ctx, answer, tx.now)
+    working = False
+    if answer.result == "refused" and answer.reason == "unknown":
+        # Only this answer needs the state of the session: `unknown` in a turn says nothing of the idle screen.
+        try:
+            working = any(row["id"] == ctx.member_id and row["running"]
+                          for row in pipeline.real_gates().members.summary(tx) or ())
+        except Exception:
+            # What cannot be read is not counted: the page must not say "not recognized" on a guess.
+            working = True
+    Controller.answered(ctx, answer, tx.now, working)
     rows = tx.execute("SELECT * FROM wake_state WHERE attempt_id = ? AND state = 'sending'",
                       (ctx.attempt_id,)).fetchall()
     if answer.result == "accepted":

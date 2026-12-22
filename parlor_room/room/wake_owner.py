@@ -6,6 +6,14 @@ It answers one request, `{"type": "wake", "id": "<32 hex>", "cause": "operator" 
 request holds no text: the one line a wake types is `wake_paste.WAKE_LINE`. The endpoint has its own handler, so
 it never passes a `send` with its text to a gate, and the gate subclasses refuse `send` whoever calls it.
 
+**A session at work** (room design "rooms from the page", section 6). The answer `busy` of a Claude session holds
+`"turn": true` when the cause is the operator's, the owner's member file pins a local room, and the screen shows a
+composer that is open while the turn runs. The room may then ask a second time, in the same attempt, with the key
+`"turn": true` in the request; no other request has a fourth key. The endpoint takes the key only with the cause
+`operator` and only when `honors_operator()` is true; else the request is a plain wake, which types into an idle
+session only. A Gemini or Antigravity session never offers the turn and never takes the key. A room from before
+ignores the key of the answer, and an endpoint from before is never sent the key of the request.
+
 This file keeps the request, the peer check, the wake switch, the pinned transcript, `wake()` under `input_lock`
 and the answers. The limits are `wake_stamp`, the idle check and the 5-step paste are `wake_paste`, and the watch
 that sends the `idle` note is `wake_watch`; each is used through its calls of design section 4.7.
@@ -62,6 +70,9 @@ class Held:
 class WakeGate:
     """What the two provider subclasses share. It stands before the provider gate in each of them."""
 
+    # Whether the fixed line may go into a running turn. Only a provider whose screens were tried says yes.
+    turn_wakes = False
+
     def __init__(self, config, wake):
         super().__init__(config)
         try:
@@ -75,6 +86,8 @@ class WakeGate:
         self.member = wake.member
         self.limits = wake.limits
         self.holder = None
+        self.offer = False  # the last attempt found a composer that is open in a turn, and may say so
+        self.turn_open = False  # what `wake_paste.paste` noted of its last look
         self.watch = None
         self.watch_fd = None
         self.transcript_identity = self.pin()
@@ -93,6 +106,10 @@ class WakeGate:
     def paste(self, take_stamp, give_back_stamp):
         """The 5-step paste of the fixed line. It replaces `Gate.paste`, which takes any text."""
         return wake_paste.paste(self, take_stamp, give_back_stamp)
+
+    def paste_turn(self, take_stamp, give_back_stamp):
+        """The same 5 steps for a session at work. It types the same fixed line and takes no text either."""
+        return wake_paste.paste_turn(self, take_stamp, give_back_stamp)
 
     # The parts
 
@@ -161,10 +178,15 @@ class WakeGate:
             return False
         return isinstance(member, dict) and member.get("kind") == "local"
 
-    def wake(self, cause):
-        """One wake attempt. The answer without its `id`; one `gate_wake` record with the word and no text."""
+    def wake(self, cause, turn=False):
+        """One wake attempt. The answer without its `id`; one `gate_wake` record with the word and no text.
+
+        `turn` is the key of the request: the line may go into a running turn. The answer `busy` of a plain
+        attempt holds `"turn": true` when such a second request could be taken now.
+        """
+        self.offer = False
         try:
-            reason, retry_after = self.attempt(cause)
+            reason, retry_after = self.attempt(cause, turn)
         except Exception:  # Whatever failed, the terminal may hold the line: never a clean "no".
             reason, retry_after = "unconfirmed", None
         audit("gate_wake", reason)
@@ -176,9 +198,11 @@ class WakeGate:
         reply = {"accepted": False, "reason": reason}
         if reason == "floor":
             reply["retry_after"] = retry_after
+        if reason == "busy" and self.offer is True:
+            reply["turn"] = True
         return reply
 
-    def attempt(self, cause):
+    def attempt(self, cause, turn=False):
         if self.unfinished():
             return "unavailable", None
         if not self.enabled():
@@ -193,11 +217,11 @@ class WakeGate:
         with held:
             self.holder = threading.get_ident()
             try:
-                return self.attempt_locked(cause)
+                return self.attempt_locked(cause, turn)
             finally:
                 self.holder = None
 
-    def attempt_locked(self, cause):
+    def attempt_locked(self, cause, turn=False):
         if not self.owner_current() and not self.rediscover():
             return "unavailable", None
         fd = self.open_pinned()
@@ -205,6 +229,10 @@ class WakeGate:
             return "unavailable", None
         os.close(fd)
         cause = "operator" if cause == "operator" and self.honors_operator() else "auto"
+        # The running turn is for the operator's own message alone. With any other cause the key of the request
+        # counts for nothing, and the wake is the plain one: it types into an idle session only.
+        may_turn = cause == "operator" and self.turn_wakes is True
+        in_turn = turn is True and may_turn
         taken = []
 
         def take_stamp():
@@ -224,11 +252,15 @@ class WakeGate:
                 # The place stays used: one wake fewer, never one more.
                 audit("wake_stamp", "give_back_failed")
 
+        self.turn_open = False
         try:
-            pasted = self.paste(take_stamp, give_back_stamp)
+            pasted = (self.paste_turn if in_turn else self.paste)(take_stamp, give_back_stamp)
         except Exception:  # The paste may have typed before it failed.
             return "unconfirmed", None
-        return self.answer(pasted, taken[-1] if taken else None)
+        reason, wait = self.answer(pasted, taken[-1] if taken else None)
+        # Only a plain attempt offers the turn, and only when its own look found the open composer.
+        self.offer = reason == "busy" and may_turn and not in_turn and not taken and self.turn_open is True
+        return reason, wait
 
     @staticmethod
     def answer(pasted, taken):
@@ -326,15 +358,21 @@ class WakeGate:
 class ClaudeWakeGate(WakeGate, ClaudeGate):
     """The wake endpoint of one registered Claude session."""
 
+    # Tried with Claude Code 2.1.355: docs/designs/send-during-a-turn.md, the result of try T3.
+    turn_wakes = True
+
 
 class GeminiWakeGate(WakeGate, GeminiGate):
-    """The wake endpoint of one registered Gemini or Antigravity session."""
+    """The wake endpoint of one registered Gemini or Antigravity session. It wakes an idle session only: for
+    Antigravity the paste went into the box during a turn, but Enter and the receipt were not tried."""
 
 
 class WakeHandler(socketserver.BaseRequestHandler):
     """One request, one answer. Only the exact wake request reaches the gate."""
 
     KEYS = {"type", "id", "cause"}
+    # The one key more that a request can hold, and only with the value true.
+    TURN = "turn"
 
     def handle(self):
         self.request.settimeout(0.5)
@@ -350,6 +388,8 @@ class WakeHandler(socketserver.BaseRequestHandler):
         if request is None:
             audit("gate_request", "invalid")
             reply = {"id": None, "accepted": False}
+        elif self.TURN in request:
+            reply = {"id": request["id"], **gate.wake(request["cause"], turn=True)}
         else:
             reply = {"id": request["id"], **gate.wake(request["cause"])}
         try:
@@ -367,7 +407,9 @@ class WakeHandler(socketserver.BaseRequestHandler):
             request = json.loads(line)
         except (OSError, ValueError, RecursionError):
             return None
-        if not isinstance(request, dict) or set(request) != self.KEYS:
+        if not isinstance(request, dict) or set(request) - {self.TURN} != self.KEYS:
+            return None
+        if self.TURN in request and request[self.TURN] is not True:
             return None
         kind, request_id, cause = request["type"], request["id"], request["cause"]
         if not isinstance(kind, str) or kind != "wake":
