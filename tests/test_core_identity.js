@@ -128,8 +128,21 @@ test("no other request leaves before the answer of /api/me", async () => {
       let answer;
       server.wait["/api/me"] = new Promise(resolve => { answer = resolve; });
       const tab = await open(url);
-      if (url) await tab.page.getByRole("button", { name: "Sign in" }).click();
+      // The person looks at another tab and comes back, then closes and opens the list of chats.
+      const comeBack = () => tab.page.evaluate(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        for (let press = 0; press < 2; press += 1) document.getElementById("open-sessions").click();
+      });
+      if (url) {
+        const button = tab.page.getByRole("button", { name: "Sign in" });
+        await button.waitFor();
+        await comeBack();
+        await pause(200);
+        assert.deepEqual(tab.asked, []);
+        await button.click();
+      }
       await until(() => tab.count("/api/me"), "the first question");
+      await comeBack();
       await pause(200);
       assert.deepEqual(tab.asked, [...before, "/api/me"]);
       answer();

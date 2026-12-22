@@ -8,8 +8,11 @@ import { initConnection } from "./core/stream.js";
 import { startLooks } from "./looks.js";
 import { setSessionStatus } from "./messages/ui-messages.js";
 import { modules } from "./modules.js";
-import { accessRequired, loadSessions } from "./sessions/ui-sessions.js";
+import { accessRequired, loadSessions, refreshSessionSummaries } from "./sessions/ui-sessions.js";
 import { mountView } from "./shell/index.js";
+
+// True once `loadMe` let the page start.
+let personAnswered = false;
 
 // A link works once, and a program that looks at links for a person must not use it up. So only the press goes on. The server
 // tells nobody the name of its site before the sign-in, so the question has the name of the page.
@@ -49,6 +52,7 @@ async function start() {
     // Who is there comes first. Nothing of a conversation is asked for before the answer.
     await loadMe();
     watchMe(() => accessRequired(undefined, []));
+    personAnswered = true;
     const answer = await request("/api/sessions");
     if (!identityEnded()) loadSessions(answer);
   } catch (error) {
@@ -67,6 +71,10 @@ answerUpcalls({
   accessRequired(text, drafts) {
     if (drafts?.length === 0) signedOut();
     return accessRequired(text, drafts);
+  },
+  // A page that comes into view and the button "Chats" ask for the list, also while nobody is known yet.
+  async refreshSessionSummaries() {
+    if (personAnswered && !identityEnded()) await refreshSessionSummaries();
   },
 });
 
