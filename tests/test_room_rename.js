@@ -13,9 +13,10 @@ const desk = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind
 const [reviewer, planner] = fixture.members;
 const NONE = { name: null, look: null, face: null };
 const members = [{ ...reviewer, profile: { name: "Reviewer", look: "teal", face: null } }, { ...planner, profile: NONE }];
-const withMembers = list => ({ ...fixture, removed: [], members: list });
+// As a server sends them that can change the word after the "@".
+const withHandles = members.map(member => ({ ...member, handles: [member.handle] }));
 
-async function withRoom(run, { list = members, answer = () => ({ json: { profile: NONE } }),
+async function withRoom(run, { list = members, removed = [], answer = () => ({ json: { profile: NONE } }),
   viewport = { width: 1280, height: 720 } } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
@@ -46,7 +47,7 @@ async function withRoom(run, { list = members, answer = () => ({ json: { profile
     await page.goto(`${origin}/#s=desk`);
     await page.waitForFunction(() => window.testStream && document.documentElement.dataset.look);
     const emit = data => page.evaluate(value => window.testStream.dispatchEvent(
-      new MessageEvent("snapshot", { data: JSON.stringify(value) })), withMembers(data));
+      new MessageEvent("snapshot", { data: JSON.stringify(value) })), { ...fixture, removed, members: data });
     await emit(list);
     await page.locator('.feed [data-seq="415"]').waitFor({ state: "attached" });
     const dialog = page.locator("dialog.rename[open]");
@@ -58,7 +59,9 @@ async function withRoom(run, { list = members, answer = () => ({ json: { profile
     };
     await run({
       page, emit, sends, dialog, open, face: index => page.locator(".face-row button").nth(index),
-      field: dialog.getByLabel("Name", { exact: true }), button: name => dialog.getByRole("button", { name, exact: true }),
+      field: dialog.getByLabel("Name", { exact: true }), offer: dialog.getByRole("button", { name: /^Use @/ }),
+      // Found by what a screen reader hears, with the "@".
+      at: dialog.getByRole("textbox", { name: "@ name", exact: true }), button: name => dialog.getByRole("button", { name, exact: true }),
       hasFocus: locator => locator.evaluate(node => node === document.activeElement),
     });
     assert.deepEqual(errors, []);
@@ -106,8 +109,65 @@ test("Rename sends the three values once, and the room shows them with the next 
   }, { answer: async () => { await waiting; return { json: { profile: NONE } }; } });
 });
 
+test("the @ name is there only with the key handles, and is sent only when it was changed", async () => {
+  await withRoom(async ({ page, sends, dialog, open, face, field, at, button }) => {
+    await open(face(0));
+    assert.equal(await at.count(), 0);
+    assert.equal(await dialog.getByText("@claude-a stays.").count(), 1);
+    await button("Cancel").click();
+    await dialog.waitFor({ state: "detached" });
+
+    const cases = [
+      ["untouched", () => field.fill("Critic"), "planner-b", { name: "Critic" }],
+      ["a pasted @ and capitals", () => at.fill("@JuniPer"), "juniper", { handle: "juniper" }],
+      ["capitals before other letters", async () => {
+        await at.press("Home");
+        await page.keyboard.type("My");
+      }, "myplanner-b", { handle: "myplanner-b" }],
+      ["empty", () => at.fill(""), "", { handle: null }],
+    ];
+    for (const [index, [words, edit, shown, changed]] of cases.entries()) {
+      await open(face(1));
+      assert.equal(await at.inputValue(), "planner-b", words);
+      assert.equal(await dialog.getByText("stays.").count(), 0, words);
+      await edit();
+      assert.equal(await at.inputValue(), shown, words);
+      await button("Save").click();
+      await dialog.waitFor({ state: "detached" });
+      assert.deepEqual(sends[index][1], { room: "desk", member: "planner-b", ...NONE, ...changed }, words);
+    }
+  }, { list: [members[0], withHandles[1]] });
+});
+
+test("a typed name offers its short form, and a tap only fills the field", async () => {
+  const cases = [
+    ["Juniper the Gardener", "juniper"], ["Critic", "critic"], ["J the Gardener", "j-the-gardener"],
+    ["Fern the Gardener", "fern-the-gardener"], ["Fern", null], ["Moss", null], ["Café owner", "cafe"], ["?! …", null],
+    ["Planner-B", null], ["Room keeper", null], [`${"x".repeat(21)} y`, null],
+    // An old handle of another member is free.
+    ["Claude-A", "claude-a"],
+  ];
+  await withRoom(async ({ page, sends, open, face, field, at, offer }) => {
+    await open(face(1));
+    assert.equal(await offer.count(), 0, "nothing was typed");
+    for (const [name, expected] of cases) {
+      await field.fill(name);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.deepEqual(await offer.allTextContents(), expected ? [`Use @${expected}`] : [], name);
+      assert.equal(await at.inputValue(), "planner-b", "the page does not fill the field by itself");
+    }
+    await field.fill("Juniper the Gardener");
+    await offer.click();
+    await offer.waitFor({ state: "detached" });
+    assert.equal(await at.inputValue(), "juniper");
+    assert.deepEqual(sends, []);
+  }, { list: [{ ...withHandles[0], handle: "fern", handles: ["fern", "claude-a"] }, withHandles[1]],
+    removed: [{ id: "agy-c", handle: "moss", label: "Critic", provider: "gemini" }] });
+});
+
 test("a refusal shows at its field, keeps the edit and frees Save again", async () => {
-  const cases = [[422, "invalid_name", "name"], [409, "name_taken", "name"], [422, "invalid_look", "look"],
+  const cases = [[422, "invalid_name", "name"], [409, "name_taken", "name"], [422, "invalid_handle", "handle"],
+    [409, "handle_taken", "handle"], [422, "invalid_look", "look"],
     [422, "invalid_face", "face"], [503, "policy_unavailable", null]];
   await withRoom(async ({ page, sends, dialog, open, face, field, button }) => {
     await open(face(0));
@@ -128,7 +188,7 @@ test("a refusal shows at its field, keeps the edit and frees Save again", async 
     }
     await button("Save").click();
     await dialog.waitFor({ state: "detached" });
-  }, { answer: count => cases[count - 1] ? { status: cases[count - 1][0], json: { error: cases[count - 1][1] } }
+  }, { list: withHandles, answer: count => cases[count - 1] ? { status: cases[count - 1][0], json: { error: cases[count - 1][1] } }
     : { json: { profile: NONE } } });
 });
 
@@ -163,14 +223,40 @@ test("the dialog works by keyboard, and Escape and Cancel send nothing and give 
   });
 });
 
+test("the offer and the @ name work by keyboard", async () => {
+  await withRoom(async ({ page, sends, dialog, open, face, at, offer, button, hasFocus }) => {
+    await open(face(0));
+    await page.keyboard.press("Control+A");
+    await page.keyboard.type("Juniper the Gardener");
+    await offer.waitFor();
+    await page.keyboard.press("Tab");
+    assert.equal(await hasFocus(offer), true);
+    await page.keyboard.press("Enter");
+    await offer.waitFor({ state: "detached" });
+    assert.equal(await hasFocus(at), true);
+    assert.deepEqual(sends, []);
+    await page.keyboard.press("End");
+    await page.keyboard.type("-2");
+    await page.keyboard.press("Tab");
+    assert.equal(await hasFocus(button("Default").first()), true);
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Enter");
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(sends.map(([, body]) => body), [{ room: "desk", member: "claude-a", name: "Juniper the Gardener",
+      look: "teal", face: null, handle: "juniper-2" }]);
+  }, { list: withHandles });
+});
+
 test("with eight members on a phone every control is a full target on the page, and only their seven faces are taken", async () => {
   const eight = Array.from({ length: 8 }, (_, index) => ({ ...planner, id: `agent-${index}`, handle: `agent-${index}`,
-    label: `Agent ${index}`, profile: NONE }));
-  await withRoom(async ({ page, dialog, open }) => {
+    handles: [`agent-${index}`], label: `Agent ${index}`, profile: NONE }));
+  for (const [width, height] of [[320, 568], [360, 740]]) await withRoom(async ({ page, dialog, open, field, offer }) => {
     await page.locator(".open-members").click();
     await open(page.locator(".room-dialog .member button.name").last());
+    await field.fill("Greenhouse-Gardener of the room");
+    await offer.waitFor();
     const box = await dialog.boundingBox();
-    assert.ok(box.x >= 0 && box.x + box.width <= 320 && box.y >= 0 && box.y + box.height <= 568, JSON.stringify(box));
+    assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= height, JSON.stringify(box));
     assert.equal(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), true, "nothing scrolls sideways");
     assert.deepEqual(await dialog.locator(".colors button").allTextContents(),
       ["Default", "Teal", "Blue", "Violet", "Rose", "Amber", "Green", "Slate", "Brown"]);
@@ -179,7 +265,7 @@ test("with eight members on a phone every control is a full target on the page, 
       assert.ok(width >= 44 && height >= 44, `${await control.evaluate(node => node.outerHTML)}: ${width} x ${height}`);
     }
     assert.equal(await dialog.locator(".face-choices button:disabled").count(), 7);
-  }, { list: eight, viewport: { width: 320, height: 568 } });
+  }, { list: eight, viewport: { width, height } });
 });
 
 test("the dialog of a member that leaves closes for good, and a server that cannot rename gets no entry", async () => {

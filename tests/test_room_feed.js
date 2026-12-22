@@ -209,6 +209,39 @@ test("a short message is marked, and text, names and mentions stay text", async 
   });
 });
 
+// The first member was @claude-a before, and the second one @planner-b.
+const renamed = [{ ...fixture.members[0], handle: "juniper", handles: ["juniper", "claude-a"] },
+  { ...fixture.members[1], handle: "scout", handles: ["scout", "planner-b"] }];
+
+test("an old handle is marked as it was written, and only for a member that the message names", async () => {
+  const cases = [
+    ["@Claude-A, then @juniper", ["claude-a"], ["@Claude-A", "@juniper"]],
+    ["@scout, not @claude-a or @juniper", ["planner-b"], ["@scout"]],
+    ["@claude-a and @planner-b", ["claude-a", "planner-b"], ["@claude-a", "@planner-b"]],
+    ["@claude-a", [], []],
+  ];
+  await withRoom(async ({ page, emit }) => {
+    const marked = seq => page.locator(`.feed [data-seq="${seq}"] .mention`).allTextContents();
+    await emit(snapshotOf(cases.map(([words, mentions], index) => message(index + 1, { text: words, mentions })),
+      { members: renamed }));
+    await waitForSeq(page, cases.length);
+    for (const [index, [words, , expected]] of cases.entries()) assert.deepEqual(await marked(index + 1), expected, words);
+
+    // Another member took the word: the message to that member marks it.
+    await emit(snapshotOf([message(9, { text: "@claude-a", mentions: ["planner-b"] })], { members: [
+      { ...renamed[0], handles: ["juniper"] }, { ...renamed[1], handle: "claude-a", handles: ["claude-a", "scout"] }] }));
+    await waitForSeq(page, 9);
+    assert.deepEqual(await marked(9), ["@claude-a"]);
+  });
+});
+
+test("the list of the @ picker has no old handle", async () => {
+  const { choicesFor, mentionAt } = await load("mention-picker.js");
+  const found = words => choicesFor(mentionAt(words, words.length), snapshotOf([], { members: renamed })).map(row => row.handle);
+  assert.deepEqual(found("@"), ["everyone", "juniper", "scout"]);
+  assert.deepEqual(found("@claude-a"), []);
+});
+
 test("each message is shown once across a reconnect", async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(snapshotOf(span(1, 5)));
