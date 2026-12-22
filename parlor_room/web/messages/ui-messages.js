@@ -2,6 +2,7 @@
 // (row.js, rows.js); what their buttons do is in ui-actions.js.
 import { request } from "../core/api.js";
 import { conversationHistory, element, events, followSessions, setNotice, textElement, upcalls } from "../core/legacy-dom.js";
+import { activityWords, isAgentStep } from "./activity.js";
 import { eventRows } from "./rows.js";
 import { outboxRows } from "./ui-outbox.js";
 import { elapsedLabel, hasPeerResultChanges, isToolStep } from "./transcript-view.js";
@@ -50,6 +51,38 @@ function turnSteps(items) {
   return count;
 }
 
+function newestStep(items) {
+  const turnStart = items.findLastIndex(item => item.role === "user" && item.kind !== "peer");
+  return items.slice(turnStart + 1).findLast(isAgentStep);
+}
+
+// The row of the conversation that holds the step the working row names.
+function newestGroup() {
+  const { step } = element("working-activity").dataset;
+  return events.querySelector(`[data-activity-id="${CSS.escape(step ?? "")}"]`)?.closest("details");
+}
+
+function followNewestGroup() {
+  element("working-activity").setAttribute("aria-expanded", String(Boolean(newestGroup()?.open)));
+}
+
+function toggleNewestGroup() {
+  const group = newestGroup();
+  if (!group) return;
+  group.open = !group.open;
+  if (group.open) {
+    conversationHistory.scrollTop += group.getBoundingClientRect().top - conversationHistory.getBoundingClientRect().top;
+  }
+  followNewestGroup();
+}
+
+function initWorkingRow() {
+  // A page without the row, as in tests/test_page_names.js, still starts its modules.
+  element("working-activity")?.addEventListener("click", toggleNewestGroup);
+  // The reader can open the group itself too. `toggle` does not bubble.
+  events.addEventListener("toggle", followNewestGroup, true);
+}
+
 export function sessionStatus(state, label) {
   if (state.connection === "connecting") return ["connecting", "Connecting…"];
   if (state.connection === "disconnected") return ["offline", "Connection lost. Reconnecting…"];
@@ -68,13 +101,15 @@ export function sessionStatus(state, label) {
 
 export function renderSessionStatus(state, label) {
   const [kind, text] = sessionStatus(state, label);
-  setSessionStatus(kind, text, state.turnStartedAt, kind === "working" ? turnSteps(state.events ?? []) : 0,
+  setSessionStatus(kind, text, state.turnStartedAt, kind === "working" ? state.events ?? [] : [],
     kind === "working" ? `${label} is working` : text);
 }
 
 // The header dot carries the state at a glance. The row under the last message says it in
-// words, and shows only while the agent works or the connection is not live.
-export function setSessionStatus(kind, text, startedAt = null, steps = 0, title = text) {
+// words, and shows only while the agent works or the connection is not live. `items` are the events of a session that
+// works. Once they hold a step, a button names it, and the status text stays for a screen reader alone: it does not
+// change with each step, so it is read once.
+export function setSessionStatus(kind, text, startedAt = null, items = [], title = text) {
   const row = element("session-status");
   const statusText = element("session-status-text");
   const dot = element("status-dot");
@@ -84,6 +119,18 @@ export function setSessionStatus(kind, text, startedAt = null, steps = 0, title 
   if (dot.dataset.state !== kind) dot.dataset.state = kind;
   if (dot.title !== title) dot.title = title;
   element("working-dots").hidden = kind !== "working";
+  const step = newestStep(items);
+  const button = element("working-activity");
+  button.hidden = !step;
+  statusText.className = step ? "visually-hidden" : "";
+  if (step) {
+    const label = element("working-words");
+    const words = activityWords(items);
+    if (label.textContent !== words) label.textContent = words;
+    button.dataset.step = String(step.id);
+    followNewestGroup();
+  }
+  const steps = turnSteps(items);
   const stepText = steps === 1 ? "· 1 step" : `· ${steps} steps`;
   const stepLabel = element("working-steps");
   stepLabel.hidden = steps === 0;
@@ -225,6 +272,8 @@ async function loadEarlier(state) {
 }
 
 export function initReplyActions() {
+  // The page tests run this function without the working row.
+  if (typeof initWorkingRow === "function") initWorkingRow();
   const phone = window.matchMedia?.("(max-width: 44rem)") ?? { matches: false };
   let drag;
   let suppressTap = false;

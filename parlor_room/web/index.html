@@ -65,7 +65,11 @@
             <span></span><span></span><span></span>
           </span>
           <span id="session-status-text" role="status">Connecting…</span>
-          <span id="working-steps" class="working-detail" hidden></span>
+          <button type="button" id="working-activity" class="working-activity" aria-expanded="false" hidden>
+            <span id="working-words" class="working-words"></span>
+            <span id="working-steps" class="working-detail" hidden></span>
+            <span class="working-detail" aria-hidden="true">›</span>
+          </button>
           <span id="working-time" class="working-detail" hidden></span>
         </p>
       </section>

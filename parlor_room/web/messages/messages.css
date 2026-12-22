@@ -2,7 +2,8 @@
 /* The working row sits under the last message, in the conversation, as in the apps. */
 .status-row {
   display: flex;
-  flex-wrap: wrap;
+  /* Holds the status text that only a screen reader gets, so that it scrolls with the row. */
+  position: relative;
   align-items: center;
   gap: .4rem;
   width: min(100%, 50rem);
@@ -14,6 +15,30 @@
 .status-row:is([data-state="working"], [data-state="approval"]) #session-status-text { color: var(--amber); font-weight: 600; }
 .status-row[data-state="offline"] #session-status-text { color: var(--error); }
 .working-detail { flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* The present step, as a button that opens the steps. It is as high as its line; the finger gets more than the line. */
+.working-activity {
+  display: flex;
+  position: relative;
+  align-items: center;
+  gap: .4rem;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: .25rem;
+  background-color: transparent;
+  color: inherit;
+  font-weight: inherit;
+}
+.working-activity:focus-visible { outline-offset: 2px; }
+.working-activity::after { content: ""; position: absolute; inset: min(0px, (100% - 44px) / 2) 0; }
+/* On a narrow row the words are cut first, then the number of steps, and never the time. */
+.working-words, #working-steps { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.working-words { flex: 0 1000 auto; color: var(--amber); font-weight: 600; }
+#working-steps { flex: 0 1 auto; }
+@media (max-width: 44rem) {
+  /* The row lies close to its neighbors here, so the place for the finger has to be a part of it. */
+  .working-activity { min-height: 44px; }
+}
 .working-dots {
   display: inline-flex;
   flex: none;

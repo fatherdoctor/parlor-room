@@ -3,13 +3,14 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const { declarations } = require("./web_source.js");
+const { declarations, moduleScript } = require("./web_source.js");
 const code = "let workingClock = null; let workingSince = null;\n" + declarations(["sessionStatus",
-  "showWorkingTime", "turnSteps", "renderSessionStatus", "setSessionStatus", "renderTurnControls",
+  "showWorkingTime", "turnSteps", "newestStep", "newestGroup", "followNewestGroup", "renderSessionStatus", "setSessionStatus", "renderTurnControls",
   "judgeStop", "STALE_DRAFT", "sendBlockReason", "visibleBlockReason", "renderActivity"]);
 const statusElements = {
   "session-status": { dataset: {} }, "session-status-text": {}, "working-dots": {}, "working-time": { hidden: true },
-  "working-steps": {}, "status-dot": { dataset: {} },
+  "working-steps": {}, "status-dot": { dataset: {} }, "working-words": {},
+  "working-activity": { dataset: {}, setAttribute() {} },
 };
 let now = 1_000_000;
 let tick;
@@ -18,6 +19,7 @@ const env = {
   setInterval(callback) { tick = callback; return 1; },
   clearInterval() { tick = null; },
   element: id => statusElements[id],
+  events: { querySelector: () => null }, CSS: { escape: String },
   sendButton: {}, stopButton: {},
   activityStatus: {}, notice: { hidden: true }, active: { id: "codex" }, message: { value: "" },
   textElement: (tag, text) => ({
@@ -28,7 +30,8 @@ const env = {
 };
 vm.createContext(env);
 const view = fs.readFileSync(path.join(__dirname, "../parlor_room/web/messages/transcript-view.js"), "utf8");
-vm.runInContext(declarations(["isToolStep", "elapsedLabel"], view), env);
+vm.runInContext(declarations(["isToolStep", "isToolResult", "elapsedLabel"], view), env);
+vm.runInContext(moduleScript("messages/activity.js"), env);
 vm.runInContext(code, env);
 const state = { connection: "connected", generation: "g", status: "Connected" };
 state.controls = { active: true, queued: ["Message"], stop: "stop-token" };
@@ -42,6 +45,7 @@ assert.equal(statusElements["status-dot"].title, "Codex is working");
 assert.equal(statusElements["working-dots"].hidden, false);
 assert.equal(statusElements["working-time"].hidden, true);
 assert.equal(statusElements["working-steps"].hidden, true);
+assert.equal(statusElements["working-activity"].hidden, true, "no step yet, so nothing to press");
 assert.equal(env.stopButton.hidden, false);
 env.message.value = "Next idea";
 env.renderTurnControls(state);
@@ -58,7 +62,12 @@ state.events = [
 env.renderSessionStatus(state, "Codex");
 assert.equal(statusElements["working-steps"].hidden, false);
 assert.equal(statusElements["working-steps"].textContent, "· 2 steps");
-assert.doesNotMatch(statusElements["working-steps"].textContent, /secret/);
+assert.equal(statusElements["working-activity"].hidden, false);
+assert.equal(statusElements["session-status-text"].textContent, "Working", "a screen reader hears no step");
+state.events.push({ id: 6, kind: "tool", role: "system", text: "ls /secret-looking/path" });
+env.renderSessionStatus(state, "Codex");
+assert.ok(statusElements["working-words"].textContent);
+assert.doesNotMatch(Object.values(statusElements).map(node => node.textContent).join(" "), /secret/);
 console.log("The working row counts this turn's steps without showing their text.");
 state.turnStartedAt = 939;
 env.renderSessionStatus(state, "Codex");
@@ -72,6 +81,7 @@ env.renderSessionStatus(state, "Codex");
 assert.match(statusElements["session-status-text"].textContent, /No recent updates/);
 assert.equal(statusElements["working-dots"].hidden, true);
 assert.equal(statusElements["working-time"].hidden, true);
+assert.equal(statusElements["working-activity"].hidden, true);
 assert.equal(tick, null);
 state.connection = "connected";
 now += 3000;
