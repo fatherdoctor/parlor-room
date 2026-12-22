@@ -139,6 +139,30 @@ class ReadOnlyTests(unittest.TestCase):
                 self.assertIsNone(answer(adapter, request))
         self.assertEqual(adapter.mock_calls, [])
 
+    def test_the_bridge_refuses_a_byte_order_mark_and_a_carriage_return(self):
+        adapter = Mock()
+        adapter.earlier_page.return_value = {"events": [], "earlier": None}
+        mark = b"\xef\xbb\xbf"
+        for request in (mark + b"snapshot\n", b"snapshot\r\n", mark + HISTORY, HISTORY[:-1] + b"\r\n", b"\r" + HISTORY,
+                        HISTORY.replace(b",", b",\r", 1)):
+            with self.subTest(request[:60]):
+                self.assertIsNone(answer(adapter, request))
+        self.assertEqual(adapter.mock_calls, [])
+
+    def test_the_room_refuses_a_byte_order_mark_and_a_carriage_return(self):
+        good = json.dumps({"events": [], "status": "Connected", "generation": GENERATION}).encode() + b"\n"
+        self.enterContext(patch.object(windows_codex, "check_name", side_effect=lambda name: name))
+        for reply in (b"\xef\xbb\xbf" + good, good[:-1] + b"\r\n", b"\r" + good):
+            channel = Mock()
+            channel.readline.return_value = reply
+            with (self.subTest(reply[:20]),
+                  patch.object(windows_pipe, "connect", return_value=contextlib.nullcontext(channel))):
+                with self.assertRaisesRegex(RuntimeError, "invalid response"):
+                    PipeCodexAdapter(PIPE_SESSION["read_pipe"]).exchange(b"snapshot\n", 1024)
+        channel.readline.return_value = good
+        with patch.object(windows_pipe, "connect", return_value=contextlib.nullcontext(channel)):
+            self.assertEqual(PipeCodexAdapter(PIPE_SESSION["read_pipe"]).exchange(b"snapshot\n", 1024)["events"], [])
+
     def test_the_configuration_cannot_ask_for_more_than_reading(self):
         config = {"app_socket": UNUSED, "thread": THREAD, "read_pipe": r"\\.\pipe\sample"}
         self.assertEqual(windows_codex.check_config(dict(config)), config)
