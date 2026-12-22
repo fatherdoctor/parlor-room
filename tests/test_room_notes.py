@@ -17,6 +17,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from parlor_room.room import cli, members, pipeline, store, triggers
@@ -269,6 +270,40 @@ class ReadTests(NotesCase):
         # A room can send anything: control characters and a second line go.
         self.assertEqual(cli._notes({"notes": [{"from": "a\nb", "to": None, "time": 0, "body": "x\n\x1b[2J y"}]})[1:],
                          ["  | a?b | 1970-01-01 00:00 UTC | x [2J y"])
+
+
+class ReadAfterTests(NotesCase):
+    """`read --after N` of `planner-b`, as the command prints it, with the answers of the room."""
+
+    def command(self, after):
+        def call(member, verb, /, **fields):
+            listener = members.Listener(self.settings.room)
+            given = {key: value for key, value in fields.items() if key in ("after", "limit") and value is not None}
+            answer = listener.read(pipeline.real_gates(), Principal("planner-b", "agent"), given)[0]
+            return {**answer, "pinned_kind": "local"}
+
+        out = io.StringIO()
+        args = SimpleNamespace(member=None, after=after, limit=20, room=None)
+        with patch.object(cli, "load_member", return_value=SimpleNamespace(voice_file=None)), \
+                patch.object(cli, "call", call), contextlib.redirect_stdout(out):
+            cli._run_read(args)
+        return out.getvalue()
+
+    def test_what_is_new_after_a_number(self):
+        self.note("Old news.")
+        cases = (("nothing", False, False), ("only notes", False, True), ("only an item", True, False),
+                 ("both", True, True))
+        for name, item, note in cases:
+            with self.subTest(name):
+                after = self.say("Good morning.")
+                if item:
+                    self.say(f"The item of {name}.")
+                if note:
+                    self.note(f"The note of {name}.")
+                text = self.command(after)
+                self.assertEqual((f"The item of {name}." in text, f"The note of {name}." in text), (item, note))
+                self.assertEqual("No new items." in text, not item and not note)
+                self.assertNotIn("Old news.", text)
 
 
 class PersonNewTests(NotesCase):

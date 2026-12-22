@@ -297,7 +297,8 @@ with the @ name that Moss has now; the stored text does not have it. That name a
 decides, never its text. A note never counts as a new message; a small dot at the room says that there are new ones.
 
 A small hook beside the agent writes it, with `parlor-room member note` ([Linking agents](linking-agents.md#notes)). An agent
-sees the notes at its next read, under its messages and marked as asking nothing.
+sees the notes at its next read, under its messages and marked as asking nothing. `parlor-room member read --after N`
+shows those after the number N, on its last page.
 
 | What | Limit |
 | --- | --- |
