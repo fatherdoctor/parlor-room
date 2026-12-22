@@ -2,7 +2,8 @@
 // time the list is refreshed. The unread count belongs to this device: the last `seq` it showed against the newest one.
 import { request } from "../core/api.js";
 import { getState, useStore } from "../core/store.js";
-import { html, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
+import { RoomsHeading, canMakeRooms } from "../rooms/new-room.js";
+import { html, render, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 import { isDirect, roomLabel } from "./direct.js";
 import { markSeen, newestSeq, roomUi, seenSeq, setRoomUi } from "./feed.js";
 import { peopleWords, roster } from "./members.js";
@@ -18,26 +19,44 @@ const KINDS = {
 // The words of a kind, or null: the page says nothing about a kind that it does not know.
 export const roomKind = kind => Object.hasOwn(KINDS, kind ?? "") ? KINDS[kind] : null;
 
+// False where every message is for the one agent: in a direct room, and in a group while the server says so. A server that
+// says nothing about a group needs the "@".
+export const needsMention = (entry, snapshot) => !isDirect(entry, snapshot) && snapshot?.room?.needs_mention !== false;
+
 // --- The heading of the rooms in the chat list ---
 
 const isGroup = entry => entry.kind === "room" && !isDirect(entry);
 
-// The list owns its rows and has no place for a heading, so the rooms' rows put it beside them. The chats above need
-// none: the page calls the whole list "Chats". Only the heading ever moves here: a row that moves would lose the focus.
-// Preact leaves elements alone that it did not make. A list without a room stays as it is.
-function placeHeading(list) {
-  const { sessions = [] } = getState();
-  const first = sessions.find(isGroup);
-  const row = first && [...list.children].find(node => node.dataset.session === first.id);
+// The list owns its rows and has no place for a heading, so it is put beside them here. The chats above need none: the
+// page calls the whole list "Chats". Preact leaves elements alone that it did not make. The heading holds the button "New
+// room", so where the server can make rooms it also stands below a list without one. What has the focus never moves, or it
+// would lose it: the heading goes to its place, but with the focus in it the rows go around it.
+export function placeHeading(list) {
+  const groups = new Set((getState().sessions ?? []).filter(isGroup).map(({ id }) => id));
+  const rows = [...list.children].filter(node => node.dataset.session !== undefined);
+  const rooms = rows.filter(node => groups.has(node.dataset.session));
   let heading = [...list.children].find(node => node.dataset.group === "rooms");
-  if (!row) return heading?.remove();
+  if (!rooms.length && !canMakeRooms()) {
+    if (!heading) return;
+    render(null, heading);
+    heading.remove();
+    return;
+  }
+  if (heading?.contains(document.activeElement)) {
+    const place = [...list.children];
+    const isAbove = node => place.indexOf(node) < place.indexOf(heading);
+    heading.before(...rows.filter(node => !rooms.includes(node) && !isAbove(node)));
+    heading.after(...rooms.filter(isAbove));
+    return;
+  }
+  const next = rooms[0] ?? null;
   if (!heading) {
     heading = document.createElement("h2");
     heading.className = "list-heading";
     heading.dataset.group = "rooms";
-    heading.textContent = "Rooms";
-  }
-  if (heading.nextElementSibling !== row) list.insertBefore(heading, row);
+    render(html`<${RoomsHeading} />`, heading);
+  } else if (heading.nextElementSibling === next) return;
+  list.insertBefore(heading, next);
 }
 
 // --- The summaries of the rooms that are not open ---

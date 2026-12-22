@@ -105,6 +105,7 @@ test("the rooms have a heading, and a direct room stands above it with the chats
     await waitForList(page, ["planner-chat", "h2 Rooms", "desk"]);
     await refresh([desk]);
     await waitForList(page, ["h2 Rooms", "desk"]);
+    // This server has no route for rooms, so without a room there is no heading and no button.
     await refresh([chat]);
     await waitForList(page, ["demo"]);
 

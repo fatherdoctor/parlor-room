@@ -1,5 +1,5 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
-// The menu of a face, and adding an agent again. The test plays the four routes, and no request leaves it. At the end: the
+// The menu of a face, and adding an agent again on an older server (tests/test_rooms_page.js has the rest). The test plays the four routes, and no request leaves it. At the end: the
 // faces in the head after a touch, and the edges of a one-to-one chat and the drawer on a phone.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -103,9 +103,6 @@ test("an entry stands in the menu only when the server offers it; with none the 
       await page.keyboard.press("Escape");
       await menu.waitFor({ state: "detached" });
       assert.equal(await page.locator(".face-row button").nth(1).evaluate(node => node === document.activeElement), true);
-      await page.locator("#open-menu").click();
-      assert.equal(await page.getByRole("menuitem", { name: "Add an agent" }).count(), 0);
-      await page.keyboard.press("Escape");
     }
     await page.locator(".face-row button").first().click();
     assert.deepEqual(await items(), ["Open session"], "it needs only the chat");
@@ -248,23 +245,23 @@ test("the menu of a member that leaves closes for good, and the focus goes to th
   });
 });
 
-test("Add an agent stands in the menu of the room only while somebody was removed", async () => {
+test("on a server without the routes of the rooms, Agents in the room's menu still brings a removed agent back", async () => {
   await withRoom(async ({ page, emit, acts }) => {
-    const entry = page.getByRole("menuitem", { name: "Add an agent" });
-    await page.locator("#open-menu").click();
-    assert.equal(await entry.count(), 0);
-    await page.keyboard.press("Escape");
     await emit({ ...quiet, removed: [{ id: "agy-c", handle: "agy-c", label: "Critic", provider: "gemini" }] });
     await page.locator("#open-menu").click();
-    await entry.click();
+    assert.equal(await page.getByRole("menuitem", { name: "Add an agent" }).count(), 0, "the page's own menu has no such entry");
+    await page.keyboard.press("Escape");
+    const dots = page.getByRole("button", { name: "Room menu" });
+    await dots.click();
+    assert.deepEqual(await page.locator("dialog[open] [role=menuitem]").allTextContents(), ["Agents"]);
+    await page.getByRole("menuitem", { name: "Agents" }).click();
     const dialog = page.locator("dialog.room-dialog[open]");
-    await dialog.getByText("@agy-c · Gemini agent").waitFor();
-    await dialog.getByRole("button", { name: "Add Critic" }).dblclick();
-    await dialog.getByText("Critic is in the room again.").waitFor();
+    await dialog.getByRole("checkbox", { name: /Critic/ }).click();
+    await dialog.getByText(/^Critic joined\./).waitFor();
     assert.deepEqual(acts, [["add", { room: "desk", member: "agy-c" }]]);
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
-    assert.equal(await page.evaluate(() => document.activeElement.id), "open-menu");
+    assert.equal(await dots.evaluate(node => node === document.activeElement), true);
   });
 });
 

@@ -1,0 +1,447 @@
+// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
+// Rooms made on the page: New room, and the menu of a room. A fake plays the routes of sections 7 and 8 of
+// docs/designs/rooms-from-the-page.md, so no request leaves the test. Every name is invented.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { test } = require("node:test");
+const { chromium } = require("playwright");
+const { serveApp } = require("./web_source.js");
+
+const origin = "http://localhost";
+const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
+const chat = { id: "demo", label: "Demo chat", provider: "claude", kind: "session" };
+const WIDTHS = [1280, 360];
+
+const agent = (id, label, state = "ready", line = null) => ({ id, label, handle: id, provider: "claude", state, line });
+const rivet = agent("rivet", "Rivet");
+const moss = agent("moss", "Moss");
+const garden = { id: "r-1a2b3c4d", label: "Garden", revision: 3, agents: ["rivet"] };
+const entryOf = ({ id, label }) => ({ id, label, kind: "room", form: "group", room_kind: "local" });
+
+function snapshotOf(room, extra = {}) {
+  const members = room.agents.map(id => ({ id, handle: id, label: id[0].toUpperCase() + id.slice(1), kind: "live",
+    provider: "claude", profile: null, state: "active" }));
+  return { ...fixture, messages: [], earlier: null, images: {}, mute: { members: [] }, removed: [], members, ...extra,
+    room: { ...fixture.room, id: room.id, label: room.label, needs_mention: members.length !== 1, ...extra.room } };
+}
+
+// `refuse(path, body, count)` gives the answer of a request that the fake does not do.
+async function withPage(run, { width = 1280, rooms = [], agents = [rivet, moss], chats = [chat], refuse = () => null,
+  added = () => ({}) } = {}) {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const page = await browser.newPage({ viewport: { width, height: 740 } });
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.addInitScript(() => {
+      window.EventSource = class extends EventTarget {
+        constructor(url) {
+          super();
+          this.url = url;
+          window.testStream = this;
+        }
+
+        close() {}
+      };
+    });
+    const server = { rooms: structuredClone(rooms), chats, agents, posts: [], reads: 0, asked: 0 };
+    const find = id => server.rooms.find(room => room.id === id);
+    const does = {
+      "/api/rooms": ({ label, agents: ids }) => {
+        const room = { id: "r-00000001", label, revision: 1, agents: ids };
+        server.rooms.push(room);
+        return { status: 201, json: room };
+      },
+      "/api/rooms/rename": ({ room, label }) => ({ json: Object.assign(find(room), { label, revision: find(room).revision + 1 }) }),
+      "/api/rooms/delete": ({ room }) => {
+        server.rooms = server.rooms.filter(({ id }) => id !== room);
+        return { status: 204 };
+      },
+      "/api/room/add": ({ room, member }) => {
+        find(room).agents.push(member);
+        return { json: { in_room: true, open_asks: 0, needs_mention: false, ...added(member) } };
+      },
+      "/api/room/remove": ({ room, member }) => {
+        find(room).agents = find(room).agents.filter(id => id !== member);
+        return { json: { in_room: false } };
+      },
+    };
+    await page.route(`${origin}/**`, route => {
+      const { pathname } = new URL(route.request().url());
+      if (pathname === "/api/sessions") {
+        server.reads += 1;
+        return route.fulfill({ json: { site: { name: "Example site" }, sessions: [...server.chats, ...server.rooms.map(entryOf)] } });
+      }
+      if (pathname === "/api/room/summary") {
+        return route.fulfill({ json: { room_generation: fixture.room_generation, last_seq: 0, member_count: 1 } });
+      }
+      if (route.request().method() === "POST" && does[pathname]) {
+        const body = route.request().postDataJSON();
+        server.posts.push([pathname, body]);
+        return route.fulfill(refuse(pathname, body, server) ?? does[pathname](body));
+      }
+      if (pathname === "/api/rooms") {
+        server.asked += 1;
+        return route.fulfill(refuse("GET", null, server) ?? { json: { rooms: server.rooms, sessions: server.agents } });
+      }
+      return serveApp(route, pathname);
+    });
+    await page.goto(`${origin}/#s=${rooms[0]?.id ?? "demo"}`);
+    await page.waitForFunction(() => document.documentElement.dataset.look);
+    if (chats.length || rooms.length) await page.waitForFunction(() => window.testStream);
+    const emit = data => page.evaluate(value => window.testStream.dispatchEvent(
+      new MessageEvent("snapshot", { data: JSON.stringify(value) })), data);
+    const list = page.locator(width === 360 ? "#mobile-session-list" : "#session-list");
+    const tools = {
+      page, server, emit, list, dialog: page.locator("dialog.rooms-dialog[open]"),
+      button: list.getByRole("button", { name: "New room" }), dots: page.getByRole("button", { name: "Room menu" }),
+      // The page skips a refresh while another one runs, so this asks until the list was read.
+      refresh: async () => {
+        for (const before = server.reads; server.reads === before;) {
+          await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+          await page.waitForTimeout(50);
+        }
+      },
+      showList: async () => { if (width === 360) await page.locator("#open-sessions").click(); },
+      choose: async name => {
+        await tools.dots.click();
+        await page.getByRole("menuitem", { name, exact: true }).click();
+      },
+      hasFocus: node => node.evaluate(item => item === document.activeElement),
+    };
+    if (rooms.length) {
+      await emit(snapshotOf(rooms[0]));
+      await page.locator(".room-title h1", { hasText: rooms[0].label }).waitFor();
+    }
+    await run(tools);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+}
+
+async function until(check, words) {
+  for (const end = Date.now() + 5000; !await check(); await new Promise(resolve => setTimeout(resolve, 30))) {
+    assert.ok(Date.now() < end, words);
+  }
+}
+
+// --- The heading ---
+
+for (const width of WIDTHS) {
+  test(`at ${width} px the heading and its button stand with no room, inside the list`, async () => {
+    await withPage(async ({ page, list, button, showList }) => {
+      await showList();
+      await button.waitFor();
+      assert.equal(await list.getByRole("heading", { name: /^Rooms/ }).count(), 1);
+      const [box, around] = [await button.boundingBox(), await list.boundingBox()];
+      assert.ok(box.width >= 44 && box.height >= 44, JSON.stringify(box));
+      assert.ok(Math.abs(box.x + box.width - around.x - around.width) <= 1, "at the right end");
+      assert.equal(await button.locator(".words").isVisible(), width === 1280, "a phone has only the plus");
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }, { width });
+  });
+}
+
+test("the button of a site without any session stays when the list is drawn", async () => {
+  await withPage(async ({ server, button, refresh, list, hasFocus }) => {
+    await button.focus();
+    const first = await button.elementHandle();
+    await refresh();
+    server.chats = [chat];
+    await refresh();
+    await list.locator('[data-session="demo"]').waitFor();
+    assert.equal(await button.evaluate((node, before) => node === before, first), true);
+    assert.equal(await hasFocus(button), true);
+  }, { chats: [] });
+});
+
+test("a chat and a room that come leave the button its focus, and the order is right", async () => {
+  await withPage(async ({ page, server, button, refresh, hasFocus }) => {
+    await button.focus();
+    server.chats = [chat, { ...chat, id: "late", label: "Late chat" }];
+    server.rooms = [garden];
+    await refresh();
+    await page.waitForFunction(() => [...document.querySelector("#session-list").children]
+      .map(node => node.dataset.session ?? node.dataset.group).join() === "demo,late,rooms,r-1a2b3c4d");
+    assert.equal(await hasFocus(button), true);
+  });
+});
+
+test("what the answer of GET /api/rooms does to the button", async () => {
+  const line = "Set agent_socket in the configuration once.";
+  const cases = [
+    [{ status: 404, json: { error: "not_found" } }, null],
+    [{ status: 503, json: { error: "rooms_off", line } }, line],
+    [{ status: 503, json: { error: line } }, line],
+  ];
+  for (const [answer, words] of cases) {
+    await withPage(async ({ page, list, button }) => {
+      await list.locator('[data-session="demo"]').waitFor();
+      if (words) {
+        await list.getByText(words).waitFor();
+        assert.equal(await button.isDisabled(), true);
+      } else {
+        await page.waitForTimeout(200);
+        assert.equal(await list.locator("h2, .new-room").count(), 0);
+      }
+    }, { refuse: what => what === "GET" ? answer : null });
+  }
+});
+
+// --- New room ---
+
+for (const width of WIDTHS) {
+  test(`at ${width} px a name and one tick make a room, and the page opens it`, async () => {
+    const agents = [rivet, agent("kite", "Kite", "no_wake", "Reads only when its owner asks."),
+      agent("scout", "Scout", "not_running", "Its session is not running."),
+      agent("juniper", "Juniper", "not_linked", "Not linked. Its owner runs `parlor-room link … --room` once."),
+      { ...agent("pebble", "Pebble"), kind: "runner" }];
+    await withPage(async ({ page, server, dialog, button, showList }) => {
+      await showList();
+      await button.click();
+      const create = dialog.getByRole("button", { name: "Create" });
+      const row = id => dialog.locator(`[data-agent="${id}"]`);
+      assert.deepEqual(await dialog.locator("[data-agent]").evaluateAll(rows => rows.map(node =>
+        [node.dataset.agent, node.querySelectorAll("input").length])), [["rivet", 1], ["kite", 1], ["scout", 1], ["juniper", 0]]);
+      for (const { id, line } of agents.slice(1, 4)) assert.ok((await row(id).textContent()).includes(line), id);
+      const color = id => row(id).locator(".agent-line").evaluate(node => getComputedStyle(node).color);
+      assert.equal(await color("kite"), await color("scout"));
+      assert.notEqual(await color("kite"), await color("juniper"));
+
+      const box = await dialog.boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= 740, JSON.stringify(box));
+      if (width === 360) assert.ok(box.y + box.height >= 739 && box.width === 360, "a sheet from below");
+
+      assert.equal(await create.isDisabled(), true);
+      await dialog.getByLabel("Name", { exact: true }).fill(" Garden ");
+      assert.equal(await create.isDisabled(), true, "a name alone");
+      await row("kite").getByRole("checkbox").click();
+      await create.click();
+      await page.waitForFunction(() => window.testStream.url === "/api/room/events?room=r-00000001");
+      assert.deepEqual(server.posts, [["/api/rooms", { label: "Garden", agents: ["kite"] }]]);
+      assert.equal(new URL(page.url()).hash, "#s=r-00000001");
+      assert.equal(await page.locator("dialog[open]").count(), 0);
+    }, { width, agents });
+  });
+}
+
+test("with no linked agent the list is one line with a link to the docs", async () => {
+  for (const agents of [[], [agent("juniper", "Juniper", "not_linked", "Not linked.")]]) {
+    await withPage(async ({ dialog, button }) => {
+      await button.click();
+      await dialog.getByText("No agent is linked yet").waitFor();
+      assert.match(await dialog.getByRole("link").getAttribute("href"), /^https:\/\/.+\/docs\/linking-agents\.md$/);
+      assert.equal(await dialog.getByRole("checkbox").count(), 0);
+    }, { agents });
+  }
+});
+
+test("a refusal is one sentence, and the dialog keeps the name and the ticks", async () => {
+  const answers = [[{ error: "limit" }, /limit/], [{ error: "not_linked", agent: "rivet" }, /^Rivet is not linked/]];
+  for (const [json, words] of answers) {
+    await withPage(async ({ dialog, button, server }) => {
+      await button.click();
+      await dialog.getByLabel("Name", { exact: true }).fill("Garden");
+      await dialog.getByRole("checkbox", { name: /Rivet/ }).click();
+      await dialog.getByRole("button", { name: "Create" }).click();
+      await dialog.getByRole("alert").filter({ hasText: words }).waitFor();
+      assert.equal(await dialog.getByLabel("Name", { exact: true }).inputValue(), "Garden");
+      assert.equal(await dialog.getByRole("checkbox", { name: /Rivet/ }).isChecked(), true);
+      assert.equal(server.posts.length, 1);
+    }, { refuse: what => what === "/api/rooms" ? { status: 409, json } : null });
+  }
+});
+
+test("by keyboard only: open, tick, create, close", async () => {
+  await withPage(async ({ page, dialog, button, server, hasFocus }) => {
+    await button.focus();
+    await page.keyboard.press("Enter");
+    await dialog.waitFor();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    assert.equal(await hasFocus(button), true);
+    await page.keyboard.press("Enter");
+    await dialog.waitFor();
+    await page.keyboard.type("Garden");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Space");
+    // The box of Moss, Cancel, Create.
+    for (let step = 0; step < 3; step++) await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(server.posts, [["/api/rooms", { label: "Garden", agents: ["rivet"] }]]);
+    assert.equal(await hasFocus(button), true);
+  });
+});
+
+test("a label with markup is text", async () => {
+  const label = "<img src=x onerror=alert(1)>";
+  await withPage(async ({ page, dialog, choose }) => {
+    await choose("Agents");
+    await dialog.getByText(label).waitFor();
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await choose("Delete room");
+    await dialog.getByRole("heading", { name: label }).waitFor();
+    assert.equal(await page.locator("img").count(), 0);
+  }, { rooms: [{ ...garden, label }], agents: [rivet, { ...moss, label }] });
+});
+
+// --- Agents ---
+
+for (const width of WIDTHS) {
+  test(`at ${width} px a second agent comes in and goes: the sentences, and the "@" button`, async () => {
+    await withPage(async ({ page, server, dialog, emit, dots, choose, hasFocus }) => {
+      const at = page.getByRole("button", { name: "Mention a member" });
+      const show = () => emit(snapshotOf(server.rooms[0]));
+      await page.getByText("Every message is for Rivet: no @ is needed.").waitFor();
+      assert.equal(await at.count(), 0);
+      await page.locator(".room .composer textarea").fill("@");
+      assert.equal(await page.locator(".picker").count(), 0);
+
+      await choose("Agents");
+      const box = dialog.getByRole("checkbox", { name: /Moss/ });
+      assert.deepEqual([await dialog.getByRole("checkbox", { name: /Rivet/ }).isChecked(), await box.isChecked()], [true, false]);
+      await box.click();
+      const note = dialog.locator('[data-agent="moss"] [role=status]');
+      await note.filter({ hasText: /^Moss joined\..* the 2 asks that are open\..*Two agents are here now\. Write @name or @everyone to ask\.$/ }).waitFor();
+      await show();
+      await at.waitFor({ state: "attached" });
+      assert.match(await note.textContent(), /^Moss joined/, "it stands until the dialog closes");
+      await box.click();
+      await until(() => server.posts.length === 2, "the second request");
+      await show();
+      await at.waitFor({ state: "detached" });
+      assert.deepEqual(server.posts.map(([route, body]) => [route, body]), [["/api/room/add", { room: garden.id, member: "moss" }],
+        ["/api/room/remove", { room: garden.id, member: "moss" }]]);
+      await page.keyboard.press("Escape");
+      await until(() => hasFocus(dots), "the dots have the focus again");
+
+      // From another device.
+      await emit(snapshotOf({ ...garden, agents: ["rivet", "moss"] }));
+      await at.waitFor();
+      const { needs_mention: _, ...older } = snapshotOf(garden).room;
+      await emit({ ...snapshotOf(garden), room: older });
+      await page.getByText("Name a member with @").waitFor();
+      assert.equal(await at.count(), 1, "a server that says nothing needs the @");
+    }, { width, rooms: [garden], added: () => ({ open_asks: 2, needs_mention: true }) });
+  });
+}
+
+test("a tick that is refused goes back, with the reason", async () => {
+  await withPage(async ({ dialog, choose }) => {
+    await choose("Agents");
+    const box = dialog.getByRole("checkbox", { name: /Moss/ });
+    await box.click();
+    await dialog.locator('[data-agent="moss"] [role=status]', { hasText: /limit/ }).waitFor();
+    assert.equal(await box.isChecked(), false);
+  }, { rooms: [garden], refuse: what => what === "/api/room/add" ? { status: 409, json: { error: "limit" } } : null });
+});
+
+test("a runner stands with its tick and cannot be changed", async () => {
+  await withPage(async ({ dialog, emit, choose }) => {
+    const snapshot = snapshotOf({ ...garden, agents: ["rivet", "pebble"] });
+    snapshot.members[1].kind = "runner";
+    await emit(snapshot);
+    await choose("Agents");
+    const box = dialog.getByRole("checkbox", { name: /Pebble/ });
+    assert.deepEqual([await box.isChecked(), await box.isDisabled()], [true, true]);
+  }, { rooms: [garden] });
+});
+
+test("a room with no agent offers Agents, with and without messages", async () => {
+  await withPage(async ({ page, emit, dialog, dots, hasFocus }) => {
+    for (const messages of [[], fixture.messages]) {
+      await emit(snapshotOf({ ...garden, agents: [] }, { messages }));
+      await page.getByText("No agent is in this room").waitFor();
+      await until(async () => await page.locator(".feed .message").count() > 0 === messages.length > 0, "the messages stay");
+    }
+    await page.locator(".no-agents").getByRole("button", { name: "Agents" }).click();
+    await dialog.waitFor();
+    await emit(snapshotOf(garden));
+    await page.locator(".no-agents").waitFor({ state: "detached" });
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    await until(() => hasFocus(dots), "the button is gone, so the dots have the focus");
+  }, { rooms: [garden] });
+});
+
+// --- Rename and Delete ---
+
+for (const width of WIDTHS) {
+  test(`at ${width} px Rename edits the name in place: Escape leaves it, Enter saves it`, async () => {
+    await withPage(async ({ page, server, dots, choose, hasFocus }) => {
+      const field = page.getByRole("textbox", { name: "Name of the room" });
+      const title = page.locator(".room-title h1");
+      await choose("Rename");
+      await field.fill("Orchard");
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.keyboard.press("Escape");
+      await field.waitFor({ state: "detached" });
+      assert.equal(await title.textContent(), "Garden");
+      assert.deepEqual([server.posts.length, await hasFocus(dots)], [0, true]);
+
+      await choose("Rename");
+      await field.fill("Orchard");
+      await page.keyboard.press("Enter");
+      await field.waitFor({ state: "detached" });
+      assert.deepEqual(server.posts, [["/api/rooms/rename", { room: garden.id, revision: 3, label: "Orchard" }]]);
+      assert.equal(await hasFocus(dots), true);
+    }, { width, rooms: [garden] });
+  });
+}
+
+test("a rename after one of another device shows the new name and one sentence", async () => {
+  await withPage(async ({ page, server, choose }) => {
+    const before = server.asked;
+    await choose("Rename");
+    const field = page.getByRole("textbox", { name: "Name of the room" });
+    await field.fill("Orchard");
+    await until(() => server.asked > before, "the form reads the revision");
+    Object.assign(server.rooms[0], { label: "Meadow", revision: 4 });
+    await page.keyboard.press("Enter");
+    await page.getByRole("alert").filter({ hasText: "Meadow" }).waitFor();
+    assert.equal(await field.inputValue(), "Meadow");
+    await field.fill("Orchard");
+    await page.keyboard.press("Enter");
+    await field.waitFor({ state: "detached" });
+    assert.deepEqual(server.posts.map(([, { revision }]) => revision), [3, 4]);
+  }, { rooms: [garden], refuse: (what, body, server) => what === "/api/rooms/rename" && body.revision !== server.rooms[0].revision
+    ? { status: 409, json: { error: "stale" } } : null });
+});
+
+test("Delete room asks once; the box is off each time, and Cancel sends nothing", async () => {
+  for (const erase of [false, true]) {
+    await withPage(async ({ page, server, dialog, dots, choose, hasFocus }) => {
+      const box = dialog.getByRole("checkbox", { name: "Remove the messages too" });
+      await choose("Delete room");
+      await dialog.getByText("moved aside on the server, not erased").waitFor();
+      await box.click();
+      await dialog.getByText("erased for good").waitFor();
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await dialog.waitFor({ state: "detached" });
+      assert.deepEqual([server.posts.length, await hasFocus(dots)], [0, true]);
+
+      await choose("Delete room");
+      assert.equal(await box.isChecked(), false);
+      if (erase) await box.click();
+      await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+      await page.waitForFunction(() => window.testStream.url.startsWith("/api/events"));
+      assert.deepEqual(server.posts, [["/api/rooms/delete", { room: garden.id, revision: 3, remove_messages: erase }]]);
+      assert.equal(await page.locator(".room").count(), 0, "the page opened another entry");
+    }, { rooms: [garden] });
+  }
+});
+
+test("a room that another device made comes, and one that it deleted goes", async () => {
+  await withPage(async ({ page, server, list, refresh }) => {
+    server.rooms.push({ ...garden, id: "r-00000002", label: "Orchard" });
+    await refresh();
+    await list.locator('[data-session="r-00000002"]').waitFor();
+    server.rooms = server.rooms.slice(1);
+    await refresh();
+    await list.locator(`[data-session="${garden.id}"]`).waitFor({ state: "detached" });
+    await page.waitForFunction(() => window.testStream.url.startsWith("/api/events"));
+  }, { rooms: [garden] });
+});

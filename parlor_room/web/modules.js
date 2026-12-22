@@ -11,7 +11,8 @@ import * as sessions from "./sessions/index.js";
 import * as roomFeed from "./room-feed/index.js";
 import * as roomControls from "./room-controls/index.js";
 import * as roomMute from "./room-mute/index.js";
+import * as rooms from "./rooms/index.js";
 
 export const modules = Object.freeze([
-  settings, menu, messages, approvals, shell, composer, sessions, roomFeed, roomControls, roomMute,
+  settings, menu, messages, approvals, shell, composer, sessions, roomFeed, roomControls, roomMute, rooms,
 ]);

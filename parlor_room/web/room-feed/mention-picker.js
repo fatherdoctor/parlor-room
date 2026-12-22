@@ -4,8 +4,8 @@ import { writeDraft } from "../composer/box.js";
 import { useStore } from "../core/store.js";
 import { currentLook, groupFace } from "../looks.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { isDirect } from "./direct.js";
 import { Face, memberName, providerWords, roster, stateWords, useMembers } from "./members.js";
+import { needsMention } from "./row.js";
 
 const WHOLE_ROOM = ["everyone", "all"];
 const HANDLE = /^[a-z0-9-]{2,24}$/i;
@@ -30,7 +30,7 @@ const starts = (value, query) => typeof value === "string"
 // The rows for a mention. Everyone comes first after a bare "@", and else after the members whose name
 // starts with the letters. A row is { handle, member }, and Everyone has no member.
 export function choicesFor(mention, snapshot) {
-  if (!mention || isDirect(null, snapshot)) return [];
+  if (!mention || !needsMention(null, snapshot)) return [];
   const members = roster(snapshot).filter(member => member.state !== "offline" && HANDLE.test(member.handle ?? "")
     && !WHOLE_ROOM.includes(member.handle.toLowerCase()));
   if (!members.length) return [];
