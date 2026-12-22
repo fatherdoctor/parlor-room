@@ -144,7 +144,7 @@
 .activity summary .row-meta { flex: none; margin: 0; white-space: nowrap; }
 .activity summary .row-meta:is(.activity-done, .activity-now) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .activity summary :is(.activity-time, .activity-clock) { margin-inline-start: .3em; }
-.activity:not([data-live]) :is(.activity-now, .activity-clock), .activity[data-live] :is(.activity-done, .activity-time) { display: none; }
+.activity:not([data-live]) :is(.activity-now, .activity-clock, .heard-now), .activity[data-live] :is(.activity-done, .activity-time, .heard-done) { display: none; }
 /* The mark of the message above lies on the right end of the line. */
 .message:has(> .receipt) + .activity summary { padding-inline-end: calc(.75rem + 26px); }
 /* The finger gets the line, the space around it and the empty edges of both bubbles, but not a press on "Tap again". */

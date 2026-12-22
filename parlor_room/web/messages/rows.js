@@ -23,16 +23,22 @@ function ActivityItem({ item }) {
 // The one line for all steps between two bubbles. It has both of its texts from the start: while the agent works, the
 // page shows the second one (showWork in ui-messages.js), so the line turns into the finished one in its place.
 function ActivityRow({ items, folded, seconds, open }) {
-  const parts = stepParts(items, folded), tool = runningTool(items);
-  const now = [...(tool ? [tool] : []), parts[0].replace(/^(Ran|Sent|Got) /, word => word.toLowerCase()), ...parts.slice(1)];
+  const tool = runningTool(items);
+  const doneWords = parts => parts.join(" · ");
+  const nowWords = ([first, ...rest]) => [...(tool ? [tool] : []), first.replace(/^(Ran|Sent|Got) /, word => word.toLowerCase()), ...rest].join(" · ");
+  const parts = stepParts(items, folded), whole = stepParts(items, folded, true);
+  // A line that is shortened for the eye has its whole words for a screen reader.
+  const short = doneWords(parts) !== doneWords(whole) ? "true" : undefined;
   return html`
     <details class=${`activity${items.some(stepFailed) ? " failed" : ""}`} open=${open}>
       <summary>
         <span class="activity-caret" aria-hidden="true"></span>
         ${rowTime(items[0])}
-        <span class="row-meta activity-done">${parts.join(" · ")}</span>
+        <span class="row-meta activity-done" aria-hidden=${short}>${doneWords(parts)}</span>
+        ${short && html`<span class="visually-hidden heard-done">${doneWords(whole)}</span>`}
         ${seconds > 0 && html`<span class="row-meta activity-time">· ${seconds < 600 ? elapsedLabel(seconds) : elapsedLabel(seconds).replace(/ \d+s$/, "")}</span>`}
-        <span class="row-meta activity-now" title=${activityWords(items)}><b>Working</b> · ${now.join(" · ")}</span>
+        <span class="row-meta activity-now" aria-hidden=${short} title=${activityWords(items)}><b>Working</b> · ${nowWords(parts)}</span>
+        ${short && html`<span class="visually-hidden heard-now">Working · ${nowWords(whole)}</span>`}
         <span class="row-meta activity-clock"></span>
       </summary>
       <div class="activity-body">
