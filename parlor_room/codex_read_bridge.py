@@ -369,8 +369,10 @@ class CodexBridgeAdapter:
         return page
 
     def send(self, message, generation):
+        """The word of `CodexAdapter.send`. An older bridge does not say that a message waits, so its word is "turn"."""
         validate_message(message, multiline=self.multiline)
-        self.submit({"type": "send", "text": message, "generation": generation})
+        data = self.submit({"type": "send", "text": message, "generation": generation})
+        return "queue" if data.get("queued") is True else "turn"
 
     def control(self, action, token, generation, message=None):
         request = {"type": action, "token": token, "generation": generation}
@@ -385,6 +387,7 @@ class CodexBridgeAdapter:
             raise RuntimeError("Codex delivery is unconfirmed")
         if data.get("accepted") is not True:
             raise ValueError("Codex did not accept this message")
+        return data
 
     def decide(self, approval_id, decision):
         raise ValueError("Answer in the terminal")
@@ -506,7 +509,8 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
         try:
             if action == "send" and set(request) == {"type", "text", "generation"}:
                 validate_message(request["text"], multiline=True)
-                self.server.adapter.send(request["text"], generation)
+                if self.server.adapter.send(request["text"], generation) == "queue":
+                    return {"accepted": True, "queued": True}
             elif action in ("stop", "run", "delete", "edit", "steer"):
                 keys = {"type", "token", "generation"}
                 token = request.get("token")

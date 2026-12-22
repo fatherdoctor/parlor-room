@@ -704,12 +704,7 @@ class CodexAdapter:
             if action in ("stop", "steer") and status == "active":
                 target = self._current_turn()
                 method = "turn/interrupt"
-                if action == "steer":
-                    method = "turn/steer"
-                    params.update(expectedTurnId=target,
-                                  input=[{"type": "text", "text": message, "text_elements": []}])
-                else:
-                    params["turnId"] = target
+                params["turnId"] = target
             elif action == "run" and status == "idle":
                 queue, _ = self._queue(1)
                 target = queue[0]["id"] if queue else None
@@ -720,12 +715,37 @@ class CodexAdapter:
             if target != expected[0] or generation != self._generation:
                 raise ValueError("The Codex control is no longer current")
             self._targets.pop(action, None)
-            try:
-                result = self._call(method, params)
-                if action == "steer" and result.get("turnId") != target:
+            if action == "steer":
+                word = self._steer(target, message)
+                if word == "refused":
+                    raise ValueError("Codex declined this control")
+                if word != "taken":
                     raise RuntimeError("Could not confirm delivery to the current turn")
+                return
+            try:
+                self._call(method, params)
             except CodexRejected as exc:
                 raise ValueError("Codex declined this control") from exc
+
+    def _steer(self, turn_id, text):
+        """Give the running turn `turn_id` a text: "taken", "refused" or "no answer".
+
+        "refused" alone means that Codex certainly has nothing. After "no answer" the text may have arrived, so the
+        caller must not send it again. The caller holds the lock and has checked its own switch, the thread and the
+        text; this method does not look at `allow_send`.
+        """
+        try:
+            result = self._call("turn/steer", {
+                "threadId": self.thread_id,
+                "expectedTurnId": turn_id,
+                "clientUserMessageId": str(uuid.uuid4()),
+                "input": [{"type": "text", "text": text, "text_elements": []}],
+            })
+        except CodexRejected:
+            return "refused"
+        except RuntimeError:
+            return "no answer"
+        return "taken" if result.get("turnId") == turn_id else "no answer"
 
     def snapshot(self) -> Snapshot:
         earlier = None
@@ -791,16 +811,38 @@ class CodexAdapter:
             return result
 
     def send(self, text, generation):
+        """Send one message: "turn" when a turn reads it now, "queue" when it waits for the next turn.
+
+        The queue gets the text only when Codex certainly did not take it for the running turn. A RuntimeError that is
+        not CodexRejected can mean that the message arrived.
+        """
         validate_message(text, multiline=self.multiline)
         with self._lock:
-            if (not self.allow_send or not generation or generation != self._generation
-                    or self._status() not in {"active", "idle"} or generation != self._generation):
+            if not self.allow_send or not generation or generation != self._generation:
                 raise RuntimeError("Codex input is unavailable")
+            status = self._status()
+            if status not in {"active", "idle"} or generation != self._generation:
+                raise RuntimeError("Codex input is unavailable")
+            if status == "active":
+                try:
+                    turn_id = self._current_turn()
+                except CodexRejected:
+                    turn_id = None  # Only the read was refused; no message has left yet.
+                if generation != self._generation:
+                    raise RuntimeError("Codex input is unavailable")
+                if turn_id:
+                    word = self._steer(turn_id, text)
+                    if word == "taken":
+                        return "turn"
+                    if word != "refused":
+                        raise RuntimeError("Could not confirm delivery to the current turn")
             self._call("thread/queue/add", {
                 "threadId": self.thread_id,
                 "clientUserMessageId": str(uuid.uuid4()),
                 "input": [{"type": "text", "text": text, "text_elements": []}],
             })
+            # In an idle thread the queue starts a turn at once, so nothing waits there.
+            return "turn" if status == "idle" else "queue"
 
     def decide(self, approval_id, decision):
         if not isinstance(approval_id, str) or decision not in ("accept", "decline"):
