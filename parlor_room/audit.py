@@ -6,9 +6,14 @@ import threading
 from datetime import datetime, timezone
 
 
+# The IDs are opaque. Never add a field for a key, a digest, a link, a cookie, a label, a peer address or text, and
+# never put one of these in a field that is here.
 _ALLOWED_FIELDS = frozenset({
     "room_id", "member_id", "correlation_id", "code", "duration_ms", "count",
+    "actor_id", "subject_id", "device_id", "pair_id", "old_role", "new_role",
 })
+_ROLE_FIELDS = frozenset({"old_role", "new_role"})
+_ROLES = ("owner", "operator", "viewer", None)
 # Tests can reject caller mistakes without making service actions fail.
 _STRICT_FIELDS = False
 # The number of failed writes since the last "lost" record. Request threads share it.
@@ -19,9 +24,10 @@ _lost_lock = threading.Lock()
 def audit(action, result, **fields):
     """Write one record. A failed write is counted and never raises: the action is already done."""
     global _lost
-    if _STRICT_FIELDS and fields.keys() - _ALLOWED_FIELDS:
-        raise ValueError("Unexpected audit fields: " +
-                         ", ".join(sorted(fields.keys() - _ALLOWED_FIELDS)))
+    refused = sorted(key for key, value in fields.items() if not _accepted(key, value))
+    if _STRICT_FIELDS and refused:
+        # Names only: a refused value can be a secret.
+        raise ValueError("Unexpected audit fields: " + ", ".join(refused))
 
     line = _line(action, result, fields)
     with _lost_lock:
@@ -37,8 +43,12 @@ def audit(action, result, **fields):
             _lost += 1
 
 
+def _accepted(key, value):
+    return key in _ALLOWED_FIELDS and (key not in _ROLE_FIELDS or value in _ROLES)
+
+
 def _line(action, result, fields):
     record = {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
               "action": action, "result": result}
-    record.update((key, value) for key, value in fields.items() if key in _ALLOWED_FIELDS)
+    record.update((key, value) for key, value in fields.items() if _accepted(key, value))
     return json.dumps(record, separators=(",", ":"))
