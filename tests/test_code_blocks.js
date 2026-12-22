@@ -93,6 +93,26 @@ function click(target) {
   const owner = target.listeners.click ? target : events;
   owner.listeners.click.call(owner, { type: 'click', target, currentTarget: owner });
 }
+// On a phone the bar takes no space until a tap puts show-actions on the message (or the focus is in it). The tap itself
+// is in test_transcript_browser.js.
+function checkPhoneBar(css) {
+  const phone = [];
+  const wide = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@media \(max-width: 44rem\) \{((?:[^{}]*\{[^{}]*\})*)\s*\}/g,
+    (_, body) => { phone.push(body); return ''; });
+  const rulesFor = (text, name) => [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .map(([, selector, body]) => ({ selector: selector.trim(), body: body.trim() })).filter(rule => rule.selector.includes(name));
+  const hides = /display:\s*none|visibility:\s*hidden/;
+  const hiding = rulesFor(phone.join('\n'), '.code-bar').filter(rule => hides.test(rule.body));
+  assert.deepEqual(hiding, [{
+    selector: '.events .message:not(.show-actions):not(:focus-within) .code-bar', body: 'display: none;',
+  }], 'before the tap the bar takes no space, and after it nothing hides the bar');
+  const target = rulesFor(phone.join('\n'), '.code-copy').map(rule => rule.body).join('\n');
+  assert.match(target, /min-height:\s*44px/);
+  assert.match(target, /min-width:\s*44px/);
+  // On a desktop the bar is always there.
+  assert.deepEqual(rulesFor(wide, '.code-bar').filter(rule => hides.test(rule.body)), []);
+  assert(rulesFor(wide, '.code-bar').some(rule => /display:\s*flex/.test(rule.body)));
+}
 async function check() {
   let copied;
   env.navigator.clipboard = { writeText: async text => { copied = text; } };
@@ -125,6 +145,7 @@ async function check() {
   assert.match(css, /\.code-bar\s*\{[^}]*justify-content:\s*flex-start/);
   assert.match(css, /\.code-copy\s*\{[^}]*min-height:\s*44px/);
   assert.doesNotMatch(css, /\.reply-actions\b/);
+  checkPhoneBar(css);
   console.log('Code bars, exact block copy, clipboard fallbacks, redraw, removed reply actions, and tables: PASS');
 }
 check().catch(error => { console.error(error); process.exitCode = 1; });

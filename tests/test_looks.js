@@ -9,7 +9,10 @@ const { assets, web } = require("./web_source.js");
 const { FakeNode, blocked, fakeDocument, memoryStorage, settle } = require("./test_device_prefs.js");
 
 const read = name => fs.readFileSync(path.join(web, name), "utf8");
-const folders = fs.readdirSync(web).filter(name => name.startsWith("look-")).map(name => name.slice(5)).sort();
+const folders = fs.readdirSync(web, { withFileTypes: true })
+  .filter(entry => entry.isDirectory() && entry.name.startsWith("look-")).map(entry => entry.name.slice(5)).sort();
+// The link of the default look in the head of the page.
+const HEAD_LINK = /<link rel="stylesheet" id="default-look" href="(\/look-([a-z]+)\/look\.css)">/;
 const tokensOf = body => Object.fromEntries([...body.matchAll(/--([a-z-]+):\s*([^;]+);/g)].map(([, name, value]) =>
   [name, value.trim()]));
 
@@ -143,13 +146,14 @@ function copyOfPage() {
 const plain = copyOfPage();
 const modulePath = name => path.join(plain, name);
 
-// One browser tab with looks.js started. `extra` is { name: text of look.js, or null for a folder with no look.js };
-// each name is added to the list. A style file loads when it exists.
+// One browser tab: look-start.js runs as in the head of the page, then looks.js starts. `extra` is { name: text of
+// look.js, or null for a folder with no look.js }; each name is added to both lists, as a look that draws only the dark
+// scheme. A style file loads when it exists. `scheme` is the setting of the device.
 async function openTab(storage, { extra = {}, scheme = "dark", without = [] } = {}) {
   const folder = copyOfPage();
   for (const [name, text] of Object.entries(extra)) {
     fs.mkdirSync(path.join(folder, `look-${name}`));
-    fs.writeFileSync(path.join(folder, `look-${name}/look.css`), "");
+    fs.writeFileSync(path.join(folder, `look-${name}/look.css`), `[data-look="${name}"] { }`);
     if (text !== null) fs.writeFileSync(path.join(folder, `look-${name}/look.js`), text);
   }
   for (const file of without) fs.rmSync(path.join(folder, file));
@@ -161,18 +165,47 @@ async function openTab(storage, { extra = {}, scheme = "dark", without = [] } = 
 
   const doc = fakeDocument([["dialog", "settings-dialog"]]);
   const root = doc.documentElement;
-  root.dataset.scheme = scheme;
   doc.head = new FakeNode("head");
-  doc.head.append = link => {
-    link.remove = () => doc.head.removeChild(link);
+  root.appendChild(doc.head);
+  const place = link => {
+    link.remove = () => { if (link.parentNode) doc.head.removeChild(link); };
     doc.head.appendChild(link);
-    const loaded = fs.existsSync(path.join(folder, link.href));
-    if (loaded) {
-      const { rules } = parse(fs.readFileSync(path.join(folder, link.href), "utf8"));
-      link.sheet = { cssRules: rules.map(({ selectors }) => ({ selectorText: selectors.join(", ") })) };
-    }
-    setTimeout(() => (loaded ? link.onload() : link.onerror()), link.href.includes("slow") ? 30 : 1);
   };
+  const readSheet = link => {
+    if (!fs.existsSync(path.join(folder, link.href))) return false;
+    const { rules } = parse(fs.readFileSync(path.join(folder, link.href), "utf8"));
+    link.sheet = { cssRules: rules.map(({ selectors }) => ({ selectorText: selectors.join(", ") })) };
+    return true;
+  };
+  doc.head.append = link => {
+    place(link);
+    setTimeout(() => {
+      const type = readSheet(link) ? "load" : "error";
+      link[`on${type}`]?.();
+      link.fire(type);
+    }, link.href.includes("slow") ? 30 : 1);
+  };
+  const findMeta = doc.querySelector;
+  doc.querySelector = selector => {
+    const href = /^link\[rel="stylesheet"\]\[href="([^"]+)"\]$/.exec(selector)?.[1];
+    return href ? doc.head.childNodes.find(link => link.href === href) ?? null : findMeta(selector);
+  };
+
+  // The browser is done with the style file of the head, loaded or not, before it runs the script after it.
+  const inHead = Object.assign(new FakeNode("link"), { id: "default-look", rel: "stylesheet",
+    href: HEAD_LINK.exec(read("index.html"))[1] });
+  place(inHead);
+  readSheet(inHead);
+  const startSource = read("look-start.js");
+  const startList = startSource.replace("const LOOKS = {", `const LOOKS = {${
+    Object.keys(extra).map(name => ` ${name}: ["dark"],`).join("")}`);
+  assert(!Object.keys(extra).length || startList !== startSource, "the list of look-start.js was not found");
+  new Function("document", "localStorage", "matchMedia", startList)(doc, storage, query => {
+    assert.equal(query, "(prefers-color-scheme: dark)");
+    return { matches: scheme === "dark" };
+  });
+  const first = { look: root.dataset.look, scheme: root.dataset.scheme,
+    added: doc.head.childNodes.filter(link => link !== inHead) };
   const watchers = [];
   Object.assign(globalThis, {
     document: doc, window: {}, localStorage: storage,
@@ -197,7 +230,12 @@ async function openTab(storage, { extra = {}, scheme = "dark", without = [] } = 
   const warnings = [];
   console.warn = error => warnings.push(String(error));
   try {
-    await looks.startLooks();
+    const before = root.dataset.look;
+    const started = looks.startLooks();
+    // The settings of the site can write the scheme again while the look is on its way. The look stays on.
+    for (const callback of watchers) callback();
+    assert.equal(root.dataset.look, before, "the start of looks.js takes no look away");
+    await started;
     // The choices come from one import for each look.
     for (let turn = 0; turn < 50 && Object.keys(extra).length && !getState()["ui.look"].choices.length; turn += 1) {
       await settle();
@@ -210,7 +248,8 @@ async function openTab(storage, { extra = {}, scheme = "dark", without = [] } = 
   render(html`<${Setting} />`, host);
   await settle();
   return {
-    looks, host, warnings, doc,
+    looks, host, warnings, doc, first,
+    links: () => doc.head.childNodes.map(link => link.href),
     look: () => root.dataset.look,
     current: () => looks.currentLook(getState()),
     bar: () => doc.meta.getAttribute("content"),
@@ -222,6 +261,76 @@ async function openTab(storage, { extra = {}, scheme = "dark", without = [] } = 
 }
 
 const EMPTY = 'export default { name: "empty", label: "Empty", schemes: ["dark"], faces: [] };\n';
+
+// The head of the page and the lists of look-start.js, which cannot import those of the modules.
+async function checkHead({ DEFAULT_LOOK, LOOK_KEY }) {
+  const head = read("index.html").match(/<head>([\s\S]*?)<\/head>/)[1];
+  assert.equal(HEAD_LINK.exec(head)?.[2], DEFAULT_LOOK, "the head names the style file of the default look");
+  // A plain script: with async, defer or type="module" the browser could paint before it.
+  const places = [head.search(HEAD_LINK), head.indexOf('<script src="/look-start.js"></script>'),
+    head.indexOf('<script type="module" src="/app.js"></script>')];
+  assert(places.every(place => place >= 0), "the style file and both scripts are in the head");
+  assert.deepEqual([...places].sort((a, b) => a - b), places, "the style file, then look-start.js, then app.js");
+  for (const [tag] of read("index.html").matchAll(/<script\b[^>]*>/g)) assert.match(tag, / src="\//, "no inline script");
+
+  const source = read("look-start.js");
+  assert.doesNotMatch(source, /#[0-9a-f]{3,8}\b|\b(rgb|hsl)a?\(/i, "no color outside the folder of a look");
+  assert.equal(/const DEFAULT_LOOK = "([a-z]+)";/.exec(source)[1], DEFAULT_LOOK);
+  const list = new Function(`return (${/const LOOKS = (\{[^;]*\});/.exec(source)[1]});`)();
+  assert.deepEqual(Object.keys(list).sort(), folders, "the list of look-start.js is the look folders");
+  for (const name of folders) {
+    const { default: look } = await import(pathToFileURL(modulePath(`look-${name}/look.js`)).href);
+    assert.deepEqual([...list[name]].sort(), [...look.schemes].sort(), `look-start.js: the schemes of ${name}`);
+  }
+  const { DEVICE_PREFS } = await import(pathToFileURL(modulePath("lib/device-prefs.js")).href);
+  assert.deepEqual([...source.matchAll(/saved\("([^"]+)"\)/g)].map(([, key]) => key), [DEVICE_PREFS.theme.key, LOOK_KEY]);
+}
+
+// What look-start.js does before any module runs, and how looks.js takes over.
+async function checkStart({ DEFAULT_LOOK, LOOK_KEY }) {
+  const file = name => `/look-${name}/look.css`;
+  const extra = { empty: EMPTY };
+  for (const [storage, why] of [[memoryStorage(), "no choice"], [memoryStorage([[LOOK_KEY, "gone"]]), "an unknown name"],
+    [memoryStorage([[LOOK_KEY, "constructor"]]), "a name that every object has"],
+    [blocked, "blocked storage"], [null, "no storage"]]) {
+    const { first, look, links } = await openTab(storage, { extra });
+    assert.equal(first.look, DEFAULT_LOOK, why);
+    assert.equal(look(), DEFAULT_LOOK, why);
+    assert.deepEqual(links(), [file(DEFAULT_LOOK)], `${why}: the style file is there once`);
+  }
+
+  // Another saved choice: its style file holds the first paint, and looks.js does not add it again.
+  const storage = memoryStorage([[LOOK_KEY, "empty"]]);
+  const chosen = await openTab(storage, { extra });
+  assert.equal(chosen.first.look, "empty");
+  assert.deepEqual(chosen.first.added.map(link => [link.rel, link.href, link.getAttribute("blocking")]),
+    [["stylesheet", file("empty"), "render"]]);
+  assert.equal(chosen.look(), "empty");
+  assert.deepEqual(chosen.links(), [file(DEFAULT_LOOK), file("empty")]);
+  // One that is still on its way when looks.js starts.
+  const slow = await openTab(memoryStorage([[LOOK_KEY, "slow"]]), { extra: { slow: EMPTY } });
+  assert.equal(slow.look(), "slow");
+  assert.deepEqual(slow.links(), [file(DEFAULT_LOOK), file("slow")]);
+  // Its file is missing: the default takes its place.
+  const missing = await openTab(storage, { extra, without: ["look-empty/look.css"] });
+  assert.equal(missing.look(), DEFAULT_LOOK);
+  assert.deepEqual(missing.links(), [file(DEFAULT_LOOK)]);
+  // It does not draw the light scheme: the page has its own style from the start.
+  const light = await openTab(storage, { extra, scheme: "light" });
+  assert.deepEqual([light.first.look, light.look()], [undefined, undefined]);
+
+  // The scheme is there too, by the rule of lib/theme.js, because a style file has other colors for light.
+  for (const [theme, device, expected] of [["light", "dark", "light"], ["dark", "light", "dark"], ["system", "light", "light"],
+    ["neon", "dark", "dark"]]) {
+    const { first } = await openTab(memoryStorage([["parlor-room-theme", theme]]), { scheme: device });
+    assert.deepEqual([first.scheme, first.look], [expected, DEFAULT_LOOK], `${theme} on a ${device} device`);
+  }
+
+  // The style file of the default is missing: no attribute, at the start and later.
+  const bare = await openTab(memoryStorage(), { without: [`look-${DEFAULT_LOOK}/look.css`] });
+  assert.deepEqual([bare.first.look, bare.look()], [undefined, undefined]);
+  assert.equal(bare.warnings.length, 1);
+}
 
 async function checkChoice() {
   // One look: the page gets it, and Settings has nothing to offer.
@@ -346,16 +455,19 @@ async function checkFaces() {
 
 (async () => {
   try {
-    const { LOOKS, DEFAULT_LOOK } = await import(pathToFileURL(modulePath("looks.js")).href);
+    const { LOOKS, DEFAULT_LOOK, LOOK_KEY } = await import(pathToFileURL(modulePath("looks.js")).href);
     assert.deepEqual([...LOOKS].sort(), folders, "the list of looks.js is the look folders");
     assert(LOOKS.includes(DEFAULT_LOOK));
     for (const name of folders) await checkFolder(name);
 
-    // Only looks.js knows a look by its name.
+    // Only looks.js, look-start.js and the one link in the head know a look by its name.
     for (const { name: file } of assets) {
       if (file === "looks.js" || file.startsWith("look-") || file.startsWith("vendor/") || file.endsWith(".png")) continue;
-      for (const name of folders) assert(!read(file).toLowerCase().includes(name), `${file} names the look ${name}`);
+      const text = file === "index.html" ? read(file).replace(HEAD_LINK, "") : read(file);
+      for (const name of folders) assert(!text.toLowerCase().includes(name), `${file} names the look ${name}`);
     }
+    await checkHead({ DEFAULT_LOOK, LOOK_KEY });
+    await checkStart({ DEFAULT_LOOK, LOOK_KEY });
     await checkChoice();
     await checkFaces();
     console.log("Each look stays in its folder and is readable; the page works with it, with another and with none.");

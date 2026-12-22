@@ -1,13 +1,14 @@
 // The looks of the page. A look is one folder, look-NAME/, with a style file and a list of what it offers; docs/looks.md
 // says how to make one. This file lists the folders, loads the chosen look and gives each member of a room a face
 // word and a color word. It holds no color value, and the default is the only look it treats differently from the others.
+// look-start.js sets the look for the first paint, before any module runs; this file then takes over.
 import { provide } from "./core/slots.js";
 import { createSlice, getState, useStore } from "./core/store.js";
 import { browserStorage } from "./lib/device-prefs.js";
 import { html } from "./vendor/preact-htm.js";
 
 export const DEFAULT_LOOK = "clubhouse";
-// Every look folder. A new look adds its name here.
+// Every look folder. A new look adds its name here and in look-start.js.
 export const LOOKS = Object.freeze([DEFAULT_LOOK]);
 export const LOOK_KEY = "parlor-room-look";
 
@@ -18,6 +19,8 @@ const lookState = state => state["ui.look"];
 export const currentLook = state => lookState(state).current;
 
 const styles = new Map();
+// False until the first look is loaded or given up. Until then data-look is the work of look-start.js.
+let settled = false;
 
 const known = name => (LOOKS.includes(name) ? name : DEFAULT_LOOK);
 
@@ -37,21 +40,33 @@ async function describe(name) {
   return Object.freeze({ ...look, name });
 }
 
-// Adds the style file once and gives its link. A failed one is taken out again, so that a later choice can try it anew.
+// Gives the link of the style file and adds it when the head does not have it yet. A failed one is taken out again, so
+// that a later choice can try it anew.
 function loadStyle(name) {
   if (!styles.has(name)) {
-    const link = document.createElement("link");
-    link.rel = "stylesheet";
-    link.href = `/look-${name}/look.css`;
+    const href = `/look-${name}/look.css`;
+    const present = document.querySelector(`link[rel="stylesheet"][href="${href}"]`);
+    if (present?.sheet?.cssRules.length) {
+      styles.set(name, Promise.resolve(present));
+      return styles.get(name);
+    }
+    // A link without rules that is not on its way has failed, and it sends no more events.
+    const waiting = present && "loading" in present.dataset;
+    if (present && !waiting) present.remove();
+    const link = waiting ? present : document.createElement("link");
     styles.set(name, new Promise((resolve, reject) => {
-      link.onload = () => resolve(link);
-      link.onerror = () => {
+      link.addEventListener("load", () => resolve(link));
+      link.addEventListener("error", () => {
         styles.delete(name);
         link.remove();
         reject(new Error(`look-${name}/look.css did not load.`));
-      };
+      });
     }));
-    document.head.append(link);
+    if (!waiting) {
+      link.rel = "stylesheet";
+      link.href = href;
+      document.head.append(link);
+    }
   }
   return styles.get(name);
 }
@@ -62,12 +77,14 @@ function groupWord(link) {
   return drawn ? "group" : undefined;
 }
 
-// The attribute goes on only when the style file is there and draws the scheme in use, so no page is half styled.
+// The attribute stays only when the style file is there and draws the scheme in use, so no page is half styled.
 function applyLook() {
   const root = document.documentElement;
-  const look = currentLook(getState());
-  if (look?.schemes.includes(root.dataset.scheme)) root.dataset.look = look.name;
-  else delete root.dataset.look;
+  if (settled) {
+    const look = currentLook(getState());
+    if (look?.schemes.includes(root.dataset.scheme)) root.dataset.look = look.name;
+    else delete root.dataset.look;
+  }
   // The browser's bar has the color of the page's header.
   const bar = getComputedStyle(root).getPropertyValue("--panel").trim();
   if (bar) document.querySelector('meta[name="theme-color"]')?.setAttribute("content", bar);
@@ -86,6 +103,7 @@ async function showLook(name) {
   }
   if (lookState(getState()).wanted !== name) return undefined; // A later choice is on its way.
   if (!look && name !== DEFAULT_LOOK) return showLook(DEFAULT_LOOK);
+  settled = true;
   slice.update(state => ({ ...state, current: look }));
   return applyLook();
 }
@@ -184,5 +202,6 @@ export function startLooks() {
   provide("settings", { id: "look", order: 10, component: LookSetting });
   new MutationObserver(applyLook).observe(document.documentElement, { attributeFilter: ["data-scheme"] });
   if (LOOKS.length > 1) void readChoices();
+  applyLook(); // The bar gets the color of the look that is there already.
   return showLook(savedLook());
 }
