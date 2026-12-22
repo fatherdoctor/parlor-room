@@ -65,6 +65,19 @@ test("a used link says so in plain words", async t => {
   });
 });
 
+test("a refused address and a missing answer have words of their own", async t => {
+  await withPhone(t, [], async (page, link) => {
+    let status = 403;
+    await page.route("**/api/enroll", route => route.fulfill({ status, json: { error: "refused" } }));
+    for (const words of ["does not accept this address", "did not answer"]) {
+      await page.goto("about:blank");
+      await page.goto(link, { waitUntil: "domcontentloaded" });
+      await page.locator("#events").getByText(words).waitFor({ timeout: 10000 });
+      status = 503;
+    }
+  });
+});
+
 test("a silent retry after a stream error recovers without a reload", async t => {
   await withPhone(t, ["--interrupt"], async (page, link) => {
     let streams = 0;

@@ -52,10 +52,14 @@ class FirstInstallTests(unittest.TestCase):
     def tmux(self, *words):
         return subprocess.run([TMUX, *words], env=self.env, capture_output=True, text=True).stdout
 
-    def helper(self, *words, status=0):
-        done = subprocess.run([sys.executable, str(HELPER), *words], env=self.env, capture_output=True, text=True, timeout=60)
+    def helper(self, *words, status=0, answer=""):
+        done = subprocess.run([sys.executable, str(HELPER), *words], env=self.env, input=answer, capture_output=True,
+                              text=True, timeout=60)
         self.assertEqual(done.returncode, status, done.stdout + done.stderr)
         return done.stdout + done.stderr
+
+    def sessions(self):
+        return sorted(self.tmux("list-sessions", "-F", "#{session_name}").split())
 
     def link(self, *words):
         """What `link` prints in a terminal, as "link for DEVICE. ADDRESS"."""
@@ -136,11 +140,62 @@ class FirstInstallTests(unittest.TestCase):
         self.assertIn(f"old http address stops working. On this computer, use this one: https://127.0.0.1:{self.port}", said)
         self.assertIn(f"link for your phone. https://127.0.0.2:{self.port}/", self.link("phone"))
         self.assertIn(f"link for a browser on this computer. https://127.0.0.1:{self.port}/", self.link())
+        # Again for the same address: the phone goes on trusting the file that it has.
+        trusted = (self.base / "https/parlor-ca.crt").read_bytes()
         self.assertNotIn("old http address", self.helper("phone", "127.0.0.2"))
+        self.assertIn("Nothing was changed", self.helper("phone", "127.0.0.3", status=1))
+        self.assertEqual((self.base / "https/parlor-ca.crt").read_bytes(), trusted)
+        self.assertIn("must then trust a new file", self.helper("phone", "127.0.0.3", answer="yes\n"))
+        self.assertNotEqual((self.base / "https/parlor-ca.crt").read_bytes(), trusted)
+        self.helper("phone", "127.0.0.2", answer="yes\n")
         trust = ssl.create_default_context(cafile=str(self.base / "https/parlor-ca.crt"))
         with urllib.request.urlopen(f"https://127.0.0.2:{self.port}/", context=trust, timeout=10) as answer:
             self.assertEqual(answer.status, 200)
         self.assertFalse((self.base / "https/ca.key").exists())
+
+    def test_a_tmux_session_of_the_person_is_left_alone(self):
+        self.helper("page", "--port", str(self.port))
+        self.tmux("new-session", "-d", "-s", "ben", "sleep 600")
+        self.tmux("new-session", "-d", "-s", "parlor-anna-send", "sleep 600")
+        for words in (("start", "ben", str(self.home / "ben")), ("connect", "ben")):
+            self.assertIn("session ben of your own", self.helper(*words, status=1))
+        self.helper("start", "anna", str(self.home / "anna"))
+        self.until(lambda: "Ready" in self.tmux("capture-pane", "-p", "-t", "anna"))
+        self.tmux("send-keys", "-t", "anna", "hello", "Enter")
+        time.sleep(0.5)
+        self.assertIn("parlor-anna-send of your own", self.helper("connect", "anna", status=1))
+        self.helper("remove", answer="yes\n")
+        self.assertEqual(self.sessions(), ["anna", "ben", "parlor-anna-send"])
+
+    def test_remove_asks_and_takes_away_only_what_was_made(self):
+        self.assertIn("nothing was removed", self.helper("remove", status=1))
+        self.helper("page", "--port", str(self.port))
+        self.agent("anna")
+        grant = json.loads((self.base / "config.json").read_text())["registrations"][0]
+        self.assertEqual(grant["roots"], [str(self.home / ".claude/projects"), str(self.base / "sockets")])
+        self.assertEqual(sorted(path.name for path in (self.base / "sockets").iterdir()), ["anna-send", "anna-wake"])
+        (self.base / "mine.txt").write_text("a file of the person")
+        self.tmux("set-option", "-s", "@other", "stays")
+        self.assertIn("Nothing was removed", self.helper("remove", answer="no\n", status=1))
+        self.assertEqual(self.sessions(), ["anna", "parlor-anna-send", "parlor-anna-wake", "parlor-page"])
+        self.assertIn("tmux kill-session -t anna", self.helper("remove", answer="yes\n"))
+        self.assertEqual(self.sessions(), ["anna"])
+        self.assertEqual([path.name for path in self.base.iterdir()], ["mine.txt"])
+        self.assertEqual(self.tmux("show-options", "-s", "-q", "-v", "@parlor_room_owner"), "")
+        self.assertEqual(self.tmux("show-options", "-s", "-q", "-v", "@other").strip(), "stays")
+        self.assertTrue(list((self.home / ".claude/projects").glob("*/*.jsonl")))
+        # A tag that was there before belongs to something else.
+        (self.base / "mine.txt").unlink()
+        self.tmux("set-option", "-s", "@parlor_room_owner", "a" * 32)
+        self.helper("page", "--port", str(self.port))
+        for words in (("start", "anna", str(self.home / "anna")), ("connect", "anna")):
+            self.assertIn("tmux kill-session -t anna", self.helper(*words, status=1))
+        self.tmux("new-session", "-d", "-s", "keep", "sleep 600")
+        self.tmux("kill-session", "-t", "anna")
+        self.agent("anna")
+        self.helper("remove", answer="yes\n")
+        self.assertEqual(self.tmux("show-options", "-s", "-q", "-v", "@parlor_room_owner").strip(), "a" * 32)
+        self.assertFalse(self.base.exists())
 
 
 if __name__ == "__main__":
