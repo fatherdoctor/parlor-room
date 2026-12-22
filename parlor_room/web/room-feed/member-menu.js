@@ -3,6 +3,7 @@
 import { request } from "../core/api.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Face, memberName, providerWords, stateWords } from "./members.js";
+import { loadRenameStyle } from "./rename.js";
 
 const NUDGED = {
   sent: "Nudged.", busy: "Busy. It gets the message when it is done.", nothing: "It has read everything.",
@@ -32,8 +33,9 @@ function place(node, at) {
 }
 
 // `at` is the box of the face or name that was pressed, and `offers` has the words of the entries that work here.
-// `openChat` is null for a member without a chat in the list. With no entry left, the menu only says who the member is.
-export function MemberMenu({ roomId, member, at, offers, openChat, onClose }) {
+// `openChat` is null for a member without a chat in the list, and `rename` is null when the server cannot rename. With no
+// entry left, the menu only says who the member is.
+export function MemberMenu({ roomId, member, at, offers, openChat, rename, onClose }) {
   const dialog = useRef(null);
   // While the question stands, the side of its Remove: "start" or "end".
   const [asking, setAsking] = useState(null);
@@ -43,7 +45,10 @@ export function MemberMenu({ roomId, member, at, offers, openChat, onClose }) {
   const asked = useRef(null);
   const name = memberName(member);
 
-  useLayoutEffect(() => { dialog.current.showModal(); }, []);
+  useLayoutEffect(() => {
+    dialog.current.showModal();
+    if (rename) loadRenameStyle();
+  }, []);
   useLayoutEffect(() => { place(dialog.current, at); });
   useLayoutEffect(() => { (dialog.current.querySelector(".cancel") ?? dialog.current.querySelector("button"))?.focus(); }, [asking]);
 
@@ -93,6 +98,11 @@ export function MemberMenu({ roomId, member, at, offers, openChat, onClose }) {
     offers.includes("nudge") && item("Nudge", () => run("nudge")),
     offers.includes("mute") && item(member.muted ? "Unmute" : "Mute",
       () => run("mute", { muted: !member.muted }, member.muted ? "Unmuted." : "Muted.")),
+    rename && item("Rename", () => {
+      // The face has the focus again before the next dialog opens, so that dialog gives it back there.
+      dialog.current.close();
+      rename();
+    }),
     offers.includes("remove") && item("Remove from room", ask),
   ].filter(Boolean);
   // A press beside the menu lands on the dialog itself.

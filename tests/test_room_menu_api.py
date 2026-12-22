@@ -1,4 +1,4 @@
-"""The four routes of the menu at an agent's face, over a real server and the real room modules.
+"""The five routes of the menu at an agent's face, over a real server and the real room modules.
 
 Only the endpoint of a member and the thread of the wake controller are stand-ins: a test makes each pass itself
 (`tick`), on a simulated clock. All rooms, members and messages are invented, and every file lies in a temporary
@@ -12,6 +12,7 @@ import json
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -25,7 +26,11 @@ from parlor_room.sessions import Settings
 from room_fakes import NOW, OPERATOR
 
 ORIGIN = "http://parlor-room.test"
-WORDS = ("mute", "nudge", "remove", "add")
+WORDS = ("mute", "nudge", "remove", "add", "profile")
+CRITIC = {"name": "Critic", "look": "rose", "face": "owl"}
+NO_PROFILE = {"name": None, "look": None, "face": None}
+# What a request holds besides the room and the member.
+FIELDS = {"mute": {"muted": True}, "profile": CRITIC}
 LIVE_SOCKET, RUNNER_SOCKET = "/nonexistent/claude-a.sock", "/nonexistent/runner.sock"
 LIVE = {"session": "claude-a", "handle": "claude-a", "token_sha256": "ab" * 32, "wake_socket": LIVE_SOCKET}
 RUNNER = {"runner": {"id": "planner-b", "label": "Planner", "provider": "codex", "uid": 4243},
@@ -74,8 +79,11 @@ class MenuCase(unittest.TestCase):
     # The operator's side.
 
     def call(self, word, origin=ORIGIN, token=None, **fields):
-        """One press in the menu; `mute` mutes unless the test says otherwise."""
-        body = {"room": "desk", "member": "claude-a", **({"muted": True} if word == "mute" else {}), **fields}
+        """One press in the menu, with the values of `FIELDS` unless the test says otherwise."""
+        return self.request(word, {"room": "desk", "member": "claude-a", **FIELDS.get(word, {}), **fields},
+                            origin, token)
+
+    def request(self, word, body, origin=ORIGIN, token=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
         try:
             connection.request("POST", f"/api/room/{word}", json.dumps(body), {
@@ -120,6 +128,7 @@ class MenuCase(unittest.TestCase):
     def state(self):
         """All that a press can change."""
         return (self.rows("SELECT * FROM mutes"), self.rows("SELECT * FROM room_removed"),
+                self.rows("SELECT * FROM room_profile"),
                 self.rows("SELECT trigger_id, state FROM reply_triggers"),
                 self.rows("SELECT trigger_id, state FROM wake_state"),
                 self.rows("SELECT * FROM delivery_marks"), list(self.signals))
@@ -172,7 +181,9 @@ class PressTests(MenuCase):
     def test_the_same_press_twice_gives_the_same_answer_and_one_record_each(self):
         for word, fields, answer in (("mute", {"muted": True}, {"muted": True}),
                                      ("mute", {"muted": False}, {"muted": False}),
-                                     ("remove", {}, {"in_room": False}), ("add", {}, {"in_room": True})):
+                                     ("remove", {}, {"in_room": False}), ("add", {}, {"in_room": True}),
+                                     ("profile", {}, {"profile": CRITIC}),
+                                     ("profile", NO_PROFILE, {"profile": NO_PROFILE})):
             with self.subTest(word=word, fields=fields):
                 self.log.truncate(0)
                 self.log.seek(0)
@@ -203,6 +214,61 @@ class PressTests(MenuCase):
         self.assertEqual(self.call("nudge"), (200, {"state": "nothing"}))
         self.call("mute")
         self.assertEqual(self.call("nudge"), (409, {"error": "muted", "retry_after": None}))
+
+
+class ProfileTests(MenuCase):
+    def profiles(self, room_id="desk"):
+        return [member["profile"] for member in self.snapshot(room_id)["members"]]
+
+    def test_each_refusal_names_its_field_and_changes_nothing(self):
+        cases = {
+            (422, "invalid_name"): [{"name": name} for name in (
+                "", " ", "x" * 41, " Critic", "Cri\ntic", "Cri\u202etic", "Critic\u200f", 7, ["Critic"], "You",
+                "OPERATOR", "Everyone", "aLL", "@all", "@")],
+            (409, "name_taken"): [{"name": name} for name in ("planner-b", "Planner-B", "@planner-b", "PLANNER")],
+            (422, "invalid_look"): [{"look": look} for look in ("pink", "Teal", "", 7, ["teal"])],
+            (422, "invalid_face"): [{"face": face} for face in ("Owl", "o", "x" * 17, "owl\n", "../owl", 7, ["owl"])]}
+        before = self.state()
+        for (code, error), bodies in cases.items():
+            for fields in bodies:
+                with self.subTest(fields=fields):
+                    self.assertEqual(self.call("profile", **fields), (code, {"error": error, "retry_after": None}))
+                    self.assertEqual(self.state(), before)
+        # A field that is not there is no null: a request without it would drop what the person chose.
+        for field, error in (("name", "invalid_name"), ("look", "invalid_look"), ("face", "invalid_face")):
+            with self.subTest(missing=field):
+                body = {"room": "desk", "member": "claude-a", **CRITIC}
+                del body[field]
+                self.assertEqual(self.request("profile", body)[1]["error"], error)
+                self.assertEqual(self.state(), before)
+
+    def test_two_members_that_ask_for_one_name_at_once(self):
+        with ThreadPoolExecutor(2) as pool:
+            answers = list(pool.map(lambda member: self.call("profile", member=member, face=None),
+                                    ("claude-a", "planner-b")))
+        self.assertEqual(sorted(status for status, _ in answers), [200, 409])
+        self.assertEqual(sorted(profile["name"] or "" for profile in self.profiles()), ["", "Critic"])
+
+    def test_a_new_name_stays_over_a_restart_and_the_handle_stays(self):
+        # Markup is text: the server keeps it as it is, and the page draws no HTML of it.
+        for name in ("<b>Critic</b>", "Critic"):
+            self.assertEqual(self.call("profile", name=name)[0], 200)
+            self.assertEqual(self.profiles(), [{**CRITIC, "name": name}, NO_PROFILE])
+        self.restart()
+        self.assertEqual(self.profiles(), [CRITIC, NO_PROFILE])
+        self.assertEqual(self.snapshot()["members"][0]["handle"], "claude-a")
+        # No message, no ask and no wake came of it, and a mention still works by the handle only.
+        self.assertEqual((self.snapshot()["messages"], self.signals), ([], []))
+        self.say("@critic hello")
+        self.assertEqual(self.rows("SELECT member_id FROM reply_triggers"), [])
+        self.say("@claude-a hello")
+        self.assertEqual(self.rows("SELECT member_id FROM reply_triggers"), [("claude-a",)])
+        self.assertEqual(self.call("profile", **NO_PROFILE), (200, {"profile": NO_PROFILE}))
+        self.assertEqual(self.profiles(), [NO_PROFILE] * 2)
+
+    def test_a_name_belongs_to_one_room_and_a_one_to_one_chat_takes_it_too(self):
+        self.assertEqual(self.call("profile", room="solo"), (200, {"profile": CRITIC}))
+        self.assertEqual((self.profiles("solo"), self.profiles()), ([CRITIC], [NO_PROFILE] * 2))
 
 
 class RemovalTests(MenuCase):
