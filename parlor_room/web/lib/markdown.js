@@ -45,14 +45,44 @@ function inlineToken(text) {
   return null;
 }
 
-function markdownInline(parent, text, depth = 0) {
+// The address at the start of `text`, or null. What closes the sentence around it is no part of it: a mark at its end, and a
+// ")" that the address itself did not open.
+function bareAddress(text) {
+  const found = text.match(/^https?:\/\/(?:\[[0-9a-f:.]+\]|[\p{L}\p{N}])[^\s<>"`\\^{|}[\]\u0000-\u001f\u007f]*/iu)?.[0] ?? '';
+  let end = found.length;
+  let unopened = found.split(')').length - found.split('(').length;
+  for (; end > 0; end--) {
+    if (found[end - 1] === ')' && unopened > 0) unopened--;
+    else if (!/[.,;:!?'‘’“”«»…]/.test(found[end - 1])) break;
+  }
+  return linkHost(found.slice(0, end)) ? found.slice(0, end) : null;
+}
+
+function addressToken(text) {
+  const address = bareAddress(text);
+  if (!address) return null;
+  const node = markdownNode('a', address);
+  node.className = 'address';
+  node.href = address;
+  node.target = '_blank';
+  node.rel = 'noreferrer noopener';
+  // With a user name before it, the host is not what the eye reads first.
+  if (/^[^/]*\/\/[^/?#]*@/.test(address)) node.title = linkHost(address);
+  return { size: address.length, node };
+}
+
+// `linked` is true inside a link, where an address is only text.
+function markdownInline(parent, text, depth = 0, linked = false) {
   if (depth >= 12) { parent.append(text); return; }
   let plain = '';
   for (let index = 0; index < text.length;) {
-    const token = /[\\`\[*_]/.test(text[index]) ? inlineToken(text.slice(index)) : null;
+    let token = null;
+    if (/[\\`\[*_]/.test(text[index])) token = inlineToken(text.slice(index));
+    // An address starts where a word can start.
+    else if (!linked && /h/i.test(text[index]) && !/[\p{L}\p{N}_]/u.test(text[index - 1] ?? ' ')) token = addressToken(text.slice(index));
     if (!token) { plain += text[index++]; continue; }
     if (plain) { parent.append(plain); plain = ''; }
-    if (token.inner !== undefined) markdownInline(token.node, token.inner, depth + 1);
+    if (token.inner !== undefined) markdownInline(token.node, token.inner, depth + 1, linked || token.node.href !== undefined);
     parent.append(token.node ?? token.text);
     index += token.size;
   }

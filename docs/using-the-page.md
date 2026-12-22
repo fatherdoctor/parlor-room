@@ -54,8 +54,8 @@ On a borrowed computer, open the **⋮** menu, select **Settings**, and under **
 
 ## Messages
 
-Messages from all providers show Markdown headings, lists, emphasis, code, links, and tables.
-Model HTML stays plain text. Links accept HTTP and HTTPS only.
+Messages from all providers show Markdown headings, lists, emphasis, code, links, and tables. An address that starts with
+`https://` or `http://` is a link too. Model HTML stays plain text. Links accept HTTP and HTTPS only.
 Copy preserves the original message text.
 
 A chat with one agent has the bubbles of a room, without a face and a name. The time stands at the end of the last line when

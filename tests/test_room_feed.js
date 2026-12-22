@@ -522,6 +522,27 @@ for (const width of [360, 412]) {
   });
 }
 
+test("an address too wide for a phone is one shortened line, whole for a reader and for a copy", async () => {
+  await withRoom(async ({ page, emit }) => {
+    const long = `https://example.org/${"tides/".repeat(30)}harbor`;
+    await emit(snapshotOf([message(1, { text: `Look here: ${long}.` }), message(2, { text: "Short: https://example.org/a." })]));
+    await waitForSeq(page, 2);
+    const [wide, short] = await page.locator(".feed a.address").evaluateAll(list => list.map(node => {
+      const { height, right } = node.getBoundingClientRect();
+      const body = node.closest(".body").getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      return { text: node.textContent, copied: String(getSelection()), cut: node.scrollWidth > node.clientWidth, height, inside: right <= body.right };
+    }));
+    assert.deepEqual([wide.text, wide.copied, wide.cut, wide.inside], [long, long, true, true]);
+    assert.deepEqual([short.text, short.cut, short.inside], ["https://example.org/a", false, true]);
+    assert.ok(Math.abs(wide.height - short.height) < 1, "one line");
+    assert.equal(await page.locator(".feed").evaluate(node => node.scrollWidth <= node.clientWidth), true);
+  }, { viewport: { width: 360, height: 740 }, touch: true });
+});
+
 test("a member has one face and one color in every place, and no two members share them", async () => {
   await withRoom(async ({ page, emit }) => {
     const members = [{ ...agents(1)[0], profile: { name: "First", face: "owl", look: "rose" } }, ...agents(5).slice(1)];
