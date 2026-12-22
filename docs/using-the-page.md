@@ -6,7 +6,7 @@ What the browser page does once a session is listed.
 
 Send types the message into the agent's session at once, also during a turn: the agent's own program decides when it reads it. Parlor Room keeps no queue. The message shows as delivered when the session's own record holds it. For Claude and Gemini the gate types also when the terminal shows an open question or a draft, so look at the session first when it waits for an answer.
 
-Codex also reads the message in the turn that runs, with the model and the permissions of that turn. When Codex cannot take it there, for example during a review or a compaction, the message waits in Codex's own queue for the next turn. The page then says "Queued: Codex reads it after this step." The line goes when the message shows in the conversation or when you send the next one. The page does not show that queue and cannot change it.
+Codex also reads the message in the turn that runs, with the model and the permissions of that turn. When Codex cannot take it there, for example during a review or a compaction, the message waits in Codex's own queue for the next turn. The message then has the line "Queued: Codex reads it after this step" until the conversation shows it. The page does not show that queue and cannot change it.
 
 ## When Send is blocked
 
