@@ -1,12 +1,19 @@
-"""The one process of a runner call: its launcher, the time limit and the end of the process tree.
+"""Linux launcher for one runner call and its descendants."""
 
-A stub until step R2: it starts no process and signals none.
-"""
+import ctypes
+from dataclasses import asdict, dataclass
+import json
+import math
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
 
-from dataclasses import dataclass
 
-
-BUILT = False
+BUILT = True
+_calls = {}
 
 
 @dataclass(frozen=True)
@@ -29,29 +36,193 @@ class Ended:
     reason: str  # "exit", "timeout", "stopped" or "lost"
 
 
+def _write(path, record, *, exclusive=False):
+    # Only the launcher reads the initial request, after close. Reserve it atomically
+    # so a concurrent start cannot replace the arguments before the launcher reads them.
+    tmp = path if exclusive else path.with_suffix(path.suffix + ".new")
+    with os.fdopen(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as out:
+        out.write(json.dumps(record) + "\n")
+        out.flush()
+        os.fsync(out.fileno())
+    if not exclusive:
+        tmp.replace(path)
+    fd = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _stat(pid):
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()
+        return int(fields[1]), int(fields[19]), fields[0]
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def _alive(item):
+    info = _stat(item.pid)
+    return info and info[1] == item.ticks and info[2] != b"Z"
+
+
+def _send(item, sig):
+    # Hold the kernel's reference across the identity check and the signal.
+    if type(item.pid) is not int or item.pid <= 1 or type(item.ticks) is not int:
+        return False
+    try:
+        fd = os.pidfd_open(item.pid)
+        try:
+            if _alive(item):
+                signal.pidfd_send_signal(fd, sig)
+                return True
+        finally:
+            os.close(fd)
+    except (ProcessLookupError, PermissionError, OverflowError):
+        pass
+    return False
+
+
 def start(call, folder, time_limit):
-    """Start the launcher, which writes `call.pid` and starts the CLI; a `Running`. The stub starts nothing."""
-    raise RuntimeError("not built")
+    """Return only once the launcher has successfully executed the program."""
+    folder = Path(folder).resolve()
+    if not math.isfinite(time_limit) or time_limit <= 0:
+        raise ValueError("invalid time limit")
+    env = {k: os.environ[k] for k in ("HOME", "PATH", "CODEX_HOME") if k in os.environ}
+    env["LANG"] = "C.UTF-8"
+    path = folder / "call.json"
+    if any((folder / name).exists() for name in ("call.pid", "call.exit")):
+        raise FileExistsError("call already recorded")
+    data = dict(asdict(call), env=env)
+    _write(path, dict(call=data, folder=str(folder), time_limit=time_limit, parent=os.getpid()),
+           exclusive=True)
+    launcher = subprocess.Popen([sys.executable, "-m", "parlor_room.room.runner_proc", str(path)],
+                                start_new_session=True, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    with launcher.stdout:
+        line = launcher.stdout.readline()
+    if not line:
+        launcher.wait()
+        raise OSError("launcher could not start program")
+    running = Running(launcher.pid, int(line))
+    _calls[running] = launcher, folder
+    return running
 
 
 def wait(running, poll=0.5):
-    """Wait for the end of the call; an `Ended`. The stub runs no call."""
-    raise RuntimeError("not built")
+    entry = _calls.pop(running, None)
+    if entry:
+        launcher, folder = entry
+        while launcher.poll() is None:
+            time.sleep(poll)
+        try:
+            return Ended(**json.loads((folder / "call.exit").read_text()))
+        except (OSError, ValueError, TypeError):
+            pass
+    return Ended(None, "lost")
 
 
 def stop(running):
-    """End the call and its tree. The stub signals no process."""
-    raise RuntimeError("not built")
+    return _send(running, signal.SIGTERM)
 
 
 def end_recorded(folder):
-    """End the launcher that `call.pid` names, when it is still that process. The stub signals no process."""
-    raise RuntimeError("not built")
+    try:
+        record = json.loads((Path(folder) / "call.pid").read_text())
+        running = Running(record["pid"], record["ticks"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return stop(running)
+
+
+def _tree():
+    children = {}
+    for path in Path("/proc").iterdir():
+        if path.name.isdecimal():
+            pid = int(path.name)
+            info = _stat(pid)
+            if info:
+                children.setdefault(info[0], []).append(Running(pid, info[1]))
+    pending = [os.getpid()]
+    found = set()
+    while pending:
+        for item in children.pop(pending.pop(), []):
+            found.add(item)
+            pending.append(item.pid)
+    return found
+
+
+def _finish(child):
+    # The launcher is the group leader. A group KILL would prevent writing call.exit.
+    before = _tree()
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    os.killpg(os.getpgrp(), signal.SIGTERM)
+    for item in before:
+        _send(item, signal.SIGTERM)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if child.poll() is not None and not any(_alive(p) for p in before | _tree()):
+            break
+        time.sleep(.05)
+    while True:
+        targets = before | _tree()
+        for item in targets:
+            _send(item, signal.SIGKILL)
+        child.wait()
+        try:
+            while os.waitpid(-1, os.WNOHANG)[0]:
+                pass
+        except ChildProcessError:
+            return child.returncode
+        time.sleep(.02)
 
 
 def main(argv=None):
-    """The launcher. The stub stops with a reason before it starts anything."""
-    raise SystemExit("parlor-room: the runner launcher is not built yet in this version")
+    path, = sys.argv[1:] if argv is None else argv
+    if os.getsid(0) != os.getpid():
+        raise RuntimeError("launcher requires its own session")
+    data = json.loads(Path(path).read_text())
+    folder = Path(data["folder"])
+    call = Call(**data["call"])
+    # PR_SET_CHILD_SUBREAPER keeps detached grandchildren in our tree after reparenting.
+    if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:
+        raise OSError("could not watch descendants")
+    stopped = False
+
+    def request_stop(*_):
+        nonlocal stopped
+        stopped = True
+
+    signal.signal(signal.SIGTERM, request_stop)
+    record = dict(pid=os.getpid(), ticks=_stat(os.getpid())[1])
+    _write(folder / "call.pid", record)
+    if stopped or os.getppid() != data["parent"]:
+        return
+    deadline = time.monotonic() + data["time_limit"]
+    with (folder / "call.out").open("xb") as out, (folder / "call.err").open("xb") as err, \
+            open(call.stdin_path or os.devnull, "rb") as prompt:
+        child = subprocess.Popen(call.argv, stdin=prompt, stdout=out, stderr=err,
+                                 cwd=call.cwd, env=call.env)
+    try:
+        record.update(child_pid=child.pid, child_ticks=_stat(child.pid)[1])
+        _write(folder / "call.pid", record)
+        try:
+            print(record["ticks"], flush=True)
+        except BrokenPipeError:
+            stopped = True
+        reason = "exit"
+        while child.poll() is None:
+            if stopped or os.getppid() != data["parent"]:
+                reason = "stopped"
+                break
+            if time.monotonic() >= deadline:
+                reason = "timeout"
+                break
+            time.sleep(.05)
+    finally:
+        if child.poll() is None or _tree():
+            _finish(child)
+    _write(folder / "call.exit", dict(code=child.returncode, reason=reason))
 
 
 if __name__ == "__main__":
