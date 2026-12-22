@@ -132,12 +132,13 @@ function startSessionId() {
   return sessions.some(session => session.id === stored) ? stored : sessions[0].id;
 }
 
-function newSessionState() {
+function newSessionState(id) {
   return {
+    id,
     events: [], pending: [], serialized: "[]", draft: "", connection: "connecting",
-    status: "", deciding: new Set(), resolved: new Set(), sending: false, canSend: false, feedback: null,
+    status: "", deciding: new Set(), resolved: new Set(), canSend: false, feedback: null,
     generation: null, lastGeneration: null, draftGeneration: null, recoveredDrafts: [],
-    sentMessages: [], matchedEventIds: new Set(), matchedUserIndices: new Set(),
+    outbox: [], matchedEventIds: new Set(),
   };
 }
 
@@ -173,7 +174,7 @@ function mergeSessionList(rows) {
   sessions = validSessions(rows).map(row => {
     const session = known.get(row.id);
     if (session) return Object.assign(session, row);
-    states.set(row.id, newSessionState());
+    states.set(row.id, newSessionState(row.id));
     return row;
   });
   const listed = new Set(sessions.map(session => session.id));
@@ -234,7 +235,7 @@ export function loadSessions(response) {
   quickLinks = site?.links ?? [];
   renderQuickLinks();
   sessions = validSessions(response.sessions);
-  for (const session of sessions) states.set(session.id, newSessionState());
+  for (const session of sessions) states.set(session.id, newSessionState(session.id));
   if (typeof publishSessions === "function") publishSessions();
   if (sessions.length) {
     selectSession(startSessionId());

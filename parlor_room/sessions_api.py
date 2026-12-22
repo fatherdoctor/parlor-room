@@ -65,18 +65,17 @@ def history(request):
 
 
 def send(request):
-    queued = False
-
     def act(session):
-        nonlocal queued
         message, generation = request.body.get("text"), request.body.get("generation")
         if not isinstance(generation, str) or len(generation) != 32:
             raise ValueError("The draft needs a current session")
-        queued = session.send(message, generation) == "queue"
+        # "confirmed" when the agent has the message, "pending" while its record does not show it yet. Codex keeps a message
+        # from its answer on, also one that waits in its queue for the next turn.
+        word = session.send(message, generation)
+        delivery = "confirmed" if word in ("turn", "queue") else word
+        return {**({"delivery": delivery} if delivery else {}), **({"queued": True} if word == "queue" else {})}
 
-    answer = on_session(request, act)
-    # `on_session` drops what the action returns. `queued` is true only after a send that was taken.
-    return Response(200, {"ok": True, "queued": True}) if queued else answer
+    return on_session(request, act)
 
 
 def control(request):

@@ -123,6 +123,11 @@ class OwnerGateTests(unittest.TestCase):
             self.gate.send(candidate, os.getuid())
         self.assertEqual(len(self.transcript.read_text().splitlines()), 1)
 
+    def test_a_failure_after_the_paste_is_never_a_refusal(self):
+        with patch.object(self.gate, "received", side_effect=OSError("the record went away")):
+            with self.assertRaises(DeliveryUnconfirmed):
+                self.gate.send(self.request("fixture"), os.getuid())
+
     def test_gate_refuses_terminal_controls_and_command_prefixes(self):
         messages = ("\x1b[201~probe", "two\nlines", "two\tparts",
                     " /example", " !example", " #example", " @example")

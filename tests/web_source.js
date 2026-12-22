@@ -61,4 +61,7 @@ function css() {
   return stylesheets.map(name => fs.readFileSync(path.join(web, name), "utf8")).join("\n");
 }
 
-module.exports = { web, assets, serveApp, scripts, appModules, appSource, declarations, stylesheets, css };
+// One whole module as a script, for a test that runs all of it on objects of its own.
+const moduleScript = name => fs.readFileSync(path.join(web, name), "utf8").replace(/^import [^;]*;$/gm, "").replace(/^export /gm, "");
+
+module.exports = { web, assets, serveApp, scripts, appModules, appSource, moduleScript, declarations, stylesheets, css };

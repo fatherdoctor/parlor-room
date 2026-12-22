@@ -22,18 +22,18 @@ async function open(browser, width, colorScheme) {
       close() {}
     };
   });
-  let status = 204;
+  let lost = false;
   await page.route(`${origin}/**`, route => {
     const file = new URL(route.request().url()).pathname;
     if (file === "/api/sessions") return route.fulfill({ json: { sessions: [session] } });
-    if (file === "/api/send") return route.fulfill({ status });
+    if (file === "/api/send") return lost ? route.abort() : route.fulfill({ json: { ok: true, delivery: "pending" } });
     return serveApp(route, file);
   });
   await page.goto(origin);
   await page.waitForFunction(() => window.testStream && document.documentElement.dataset.look);
   const emit = events => page.evaluate(data => window.testStream.dispatchEvent(new MessageEvent("snapshot",
     { data: JSON.stringify(data) })), { status: "Connected", send: true, generation: "demo", pending: [], events });
-  return { page, emit, fail() { status = 503; } };
+  return { page, emit, fail() { lost = true; } };
 }
 
 // The last message of the person with this text.
@@ -43,7 +43,7 @@ const measure = (page, text) => page.locator(".message.user").filter({ hasText: 
   const lines = document.createRange();
   lines.selectNodeContents(copy);
   const sign = row.querySelector(".receipt .sign");
-  return { row: box(row), bubble: box(copy), sign: box(sign), word: box(row.querySelector(".receipt .word:not(.visually-hidden)")),
+  return { row: box(row), bubble: box(copy), sign: box(sign), word: box(row.querySelector(".receipt .again")),
     lines: [...lines.getClientRects()].map(({ right, bottom }) => ({ right, bottom })),
     next: row.nextElementSibling && row.nextElementSibling.getBoundingClientRect().top - row.getBoundingClientRect().bottom,
     page: document.documentElement.scrollWidth };
@@ -91,9 +91,9 @@ for (const width of [360, 412, 1280]) {
         fail();
         await page.locator("#message").fill("Lost");
         await page.locator("#send").click();
-        await page.locator('.receipt[data-word="Not confirmed"]').waitFor();
+        await page.locator('.receipt[data-word="Not sure"]').waitFor();
         const lost = await measure(page, "Lost");
-        checkSign(lost, "not confirmed");
+        checkSign(lost, "not sure");
         assert.ok(lost.word.top >= lost.bubble.bottom - 1 && lost.word.height > 0, "the words stand below the bubble");
         assert.ok(lost.page <= width, "the page does not scroll sideways");
       } finally {

@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const { css, declarations } = require("./web_source.js");
+const { css, declarations, moduleScript } = require("./web_source.js");
 const html = fs.readFileSync(path.join(__dirname, "../parlor_room/web/index.html"), "utf8");
 
 function makeButton() {
@@ -24,7 +24,7 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
   };
   const state = {
     events: [], pending: [], draft, connection: "connected", status: "Connected",
-    sending: false, canSend: true, feedback: null, generation: "gen-1",
+    canSend: true, feedback: null, generation: "gen-1",
     lastGeneration: "gen-1", draftGeneration: "gen-1", delivery: null,
     controls: null, recoveredDrafts: [],
     ...stateOverrides,
@@ -53,6 +53,7 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
     renderApprovals() {},
     renderTurnControls() {},
     renderContextChips() {},
+    renderEvents() {}, conversationHistory: {}, setTimeout: () => 0, clearTimeout() {},
     async request(url, body) { requests.push([url, body]); },
     // Stands in for ComposerBox, which tests/test_composer_phone_width.js checks in a browser: it puts what the box
     // would show on the plain objects above.
@@ -74,8 +75,8 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
     declarations([
       "STALE_DRAFT", "STALE_DRAFT_KEPT", "setNotice", "sendBlockReason", "hasPermissionPrompt",
       "logBlockReason", "visibleBlockReason", "syncComposer", "renderActivity", "renderFooter", "keepStaleDraft",
-      "sendMessage",
-    ]),
+      "answered", "SEND_ANSWER_MS", "sendMessage", "showOwnMessage", "emptyOutbox", "put",
+    ]) + moduleScript("messages/ui-outbox.js"),
     env,
   );
   return { env, active, state, message, notice, sendButton, requests };
@@ -130,7 +131,7 @@ async function test() {
     assert.equal(h.notice.textContent, expected, `${name}: notice text on click`);
   }
 
-  // 3. Other disabled reasons (read-only, connection states, stale draft, empty draft, sending, no session).
+  // 3. Other disabled reasons (read-only, connection states, stale draft, empty draft, no session).
   const otherCases = [
     ["read_only", { send: false }, { status: "View only. Send from the terminal." }, "Hi",
       "View only. Send from the terminal."],
@@ -139,7 +140,6 @@ async function test() {
     ["disconnected", {}, { connection: "disconnected" }, "Hi", "Connection lost. Reconnecting…"],
     ["empty_draft", {}, {}, "", "Type a message to send."],
     ["empty_busy_draft", {}, { controls: { active: true } }, "", "Type a message to send."],
-    ["sending", {}, { sending: "send" }, "Hi", "Sending…"],
     ["no_session", null, {}, "Hi", "Select a session."],
   ];
 
@@ -255,15 +255,15 @@ async function test() {
   question.env.renderFooter();
   assert.equal(question.notice.textContent, "");
 
-  // A send to an agent that has ended: the text is in the field again, with the reason under the conversation.
+  // A send to an agent that has ended: the text stands in its row with the reason, and nothing else says it too.
   const ended = makeHarness({}, {}, "Keep me");
-  ended.env.request = async () => {
-    throw Object.assign(new Error("The agent has ended. Your message stays here."), { status: 422 });
-  };
-  await ended.env.sendMessage();
-  assert.equal(ended.message.value, "Keep me");
-  assert.equal(ended.state.draft, "Keep me");
-  assert.equal(ended.notice.textContent, "The agent has ended. Your message stays here.");
+  ended.env.request = async () => { throw Object.assign(new Error("The agent has ended."), { status: 422 }); };
+  ended.env.sendMessage();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ended.message.value, "");
+  assert.equal(JSON.stringify(ended.state.outbox.map(({ text, line }) => [text, line])),
+    JSON.stringify([["Keep me", "Not sent. The agent has ended. Tap to try again"]]));
+  assert.equal(ended.notice.hidden, true);
 
   const pendingWithoutWebApprovals = makeHarness(
     { approvals: false },

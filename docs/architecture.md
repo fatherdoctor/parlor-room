@@ -460,7 +460,7 @@ after the folder.
 | **shell** | `shell/` | `layout.css`, `app.css`, the drawer part of `ui-sessions.js` | the header, the menu button, the drawer, the scrim, the main area that shows the active view |
 | **sessions** | `sessions/` | the list part of `ui-sessions.js`, `sessions.css` | the chat list and its rows |
 | **messages** | `messages/` | `ui-messages.js` (rows, earlier, copy, play), `transcript-view.js`, `messages.css`, `markdown.css` | a message row, times, row actions, delivery ticks |
-| **composer** | `composer/` | `ui-composer.js`, `composer.css`, `queue.css` | the text box, Voice, Send (it reads "Send now" on a desktop during a turn), Stop |
+| **composer** | `composer/` | `ui-composer.js`, `composer.css`, `queue.css` | the text box, and Send or Stop in one place |
 | **approvals** | `approvals/` | the approval part of `ui-messages.js` | permission cards and the decision |
 | **menu** | `menu/` | the menu part of `ui-sessions.js`, `session-details.js` | the three-dot menu and its sections |
 | **settings** | `settings/` | `ui-settings.js`, `settings.js`, `first-setup.js`, `settings.css` | Settings, This device, first setup |

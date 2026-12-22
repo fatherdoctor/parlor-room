@@ -42,7 +42,7 @@ What a send does depends on the registered thread:
 
 - **A turn runs.** The message goes into that turn (`turn/steer`), and Codex reads it there. It runs with the model and the permissions of that turn; a send cannot choose the turn, the model or the permissions.
 - **The thread is idle.** The message goes through the thread's native queue, which starts a turn at once.
-- **Codex refuses the message for the turn**, because the turn has just ended or because a review or a compaction runs. The message then goes into the native queue for the next turn, and the page says "Queued: Codex reads it after this step."
+- **Codex refuses the message for the turn**, because the turn has just ended or because a review or a compaction runs. The message then goes into the native queue for the next turn, and the message has the line "Queued: Codex reads it after this step".
 - **No clear answer comes.** The message may have arrived. The page says that delivery could not be confirmed, and the bridge neither sends the message again nor puts it into the queue.
 
 The page does not show the queue and cannot edit or remove a message in it. An older bridge puts every message into the queue and does not say that it waits; restart the bridge after an update.

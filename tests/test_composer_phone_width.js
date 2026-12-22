@@ -108,13 +108,13 @@ const states = [
   ["session, idle, draft", { kind: "session", draft: "A draft" }, ["Send"]],
   ["session, busy, empty", { kind: "session", controls: { stop } }, ["Stop"]],
   ["session, busy, draft", { kind: "session", draft: "A draft", controls: { stop } }, ["Send"]],
-  ["session, sending", { kind: "session", controls: { stop, reason: "Sending…", placeholder: "Sending…" } }, ["Stop"]],
+  ["session, blocked", { kind: "session", controls: { stop, reason: "Connecting…" } }, ["Stop"]],
   ["session, read only", { kind: "session", controls: { disabled: true } }, ["Send"]],
   ["session, long draft", { kind: "session", draft: "Line\n".repeat(20), controls: { stop } }, ["Send"]],
   ["room, idle, empty", { kind: "room" }, ["Send"]],
   ["room, idle, draft", { kind: "room", draft: "A draft" }, ["Send"]],
   ["room, busy", { kind: "room", draft: "A draft", controls: { stop } }, ["Send"]],
-  ["room, sending", { kind: "room", draft: "A draft", controls: { reason: "Sending…" } }, ["Send"]],
+  ["room, blocked", { kind: "room", draft: "A draft", controls: { reason: "Connecting…" } }, ["Send"]],
   ["room, with a menu", { kind: "room", draft: "A draft", menu: true }, ["Add", "Send"]],
 ];
 
@@ -131,7 +131,7 @@ test("the text keeps its width and the controls stay in one row below it, in eve
   });
 });
 
-test("the page's own session box keeps the phone layout while idle, busy and sending", async () => {
+test("the page's own session box keeps the phone layout while idle, busy and after a send", async () => {
   await withPage([session], async (page, sends) => {
     await page.waitForFunction(() => window.testStream);
     const emit = extra => page.evaluate(data => window.testEmit(data), { ...ready, ...extra });
@@ -147,12 +147,14 @@ test("the page's own session box keeps the phone layout while idle, busy and sen
     await input.fill("A message");
     assert.deepEqual(await checkLayout(page, form, "busy with a draft"), ["Send"]);
     await input.press("Enter");
-    await page.waitForFunction(() => document.querySelector("#message").placeholder === "Sending…");
-    assert.deepEqual(await checkLayout(page, form, "sending"), ["Stop"]);
-    assert.equal(await page.locator("#send").getAttribute("aria-disabled"), "true");
+    await page.locator('.message.user .receipt[data-word="Sent"]').waitFor({ state: "attached" });
+    assert.deepEqual(await checkLayout(page, form, "after the press"), ["Stop"]);
+    assert.equal(await input.inputValue(), "");
+    assert.equal((await input.boundingBox()).y, row, "nothing moves");
+    assert.equal(await page.getByText("Sending", { exact: false }).count(), 0);
     while (!sends.length) await new Promise(resolve => setTimeout(resolve, 10));
-    await sends[0].fulfill({ status: 204 });
-    await page.waitForFunction(() => document.querySelector("#message").placeholder !== "Sending…");
+    await sends[0].fulfill({ json: { ok: true, delivery: "confirmed" } });
+    await page.locator('.message.user .receipt[data-word="Received"]').waitFor({ state: "attached" });
     assert.equal(await page.locator("form.composer").count(), 1, "the box takes over the form of index.html");
   });
 });

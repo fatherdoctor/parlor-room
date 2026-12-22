@@ -31,6 +31,9 @@ STREAM_SECONDS = 25
 STREAM_POLL_SECONDS = 1
 # The whole request must arrive in this time: the socket timeout alone restarts with every byte.
 REQUEST_READ_SECONDS = 10
+# The first byte of every TLS connection. Anything else on an https address is a browser that still asks with http.
+TLS_HANDSHAKE = b"\x16"
+PLAIN_HTTP_READS = 4
 # The body of a bytes route has its own time, which starts when its headers have passed every check.
 UPLOAD_READ_SECONDS = 60
 UPLOAD_PIECE = 64 * 1024
@@ -185,10 +188,16 @@ class Server(ThreadingHTTPServer):
         self.reading.connection = (address[0], accepted)
         try:
             if self.settings.certificate:
+                started = time.monotonic()
+                self.start_deadline(request, REQUEST_READ_SECONDS)
                 try:
+                    if request.recv(1, socket.MSG_PEEK) not in (b"", TLS_HANDSHAKE):
+                        self.answer_plain_http(request)
+                        self.close_request(request)
+                        return
                     # Wrapping detaches the plain socket, so the deadline needs the wrapped one before the handshake.
                     request = self.tls.wrap_socket(request, server_side=True, do_handshake_on_connect=False)
-                    self.start_deadline(request, REQUEST_READ_SECONDS)
+                    self.start_deadline(request, max(0, REQUEST_READ_SECONDS - (time.monotonic() - started)))
                     if not self.client_slots.wrapped(address[0], accepted, request):
                         # Closed for a new connection while the detached plain socket was the one on record.
                         close_quietly(request)
@@ -203,6 +212,28 @@ class Server(ThreadingHTTPServer):
             self.cancel_deadline()
             self.connections.release()
             self.client_slots.release(address[0], accepted)
+
+    @staticmethod
+    def plain_http_answer(host, hosts):
+        """One sentence for a browser that still asks with http. It names an address only when the configuration has it,
+        and nothing of the request, which is never parsed."""
+        words = (f"This address moved to https://{host}" if host in hosts else
+                 "This address uses https now. Open it again with https:// in place of http://")
+        body = f"{words}\n".encode()
+        return (b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n"
+                b"X-Content-Type-Options: nosniff\r\nConnection: close\r\nContent-Length: "
+                + str(len(body)).encode() + b"\r\n\r\n" + body)
+
+    def answer_plain_http(self, request):
+        address, port = request.getsockname()[:2]
+        name = f"[{address}]" if self.address_family == socket.AF_INET6 else address
+        request.sendall(self.plain_http_answer(f"{name}:{port}", self.settings.hosts))
+        # Unread bytes at the close would reset the connection, and the browser would drop the sentence.
+        request.shutdown(socket.SHUT_WR)
+        request.settimeout(1)
+        for _ in range(PLAIN_HTTP_READS):
+            if not request.recv(4096):
+                break
 
     def start_deadline(self, request, seconds):
         """Close the connection this thread serves after `seconds`, in place of its earlier deadline."""

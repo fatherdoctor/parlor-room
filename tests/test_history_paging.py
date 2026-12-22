@@ -3,15 +3,19 @@
 The transcripts are random but seeded, and all text is invented. A failure names its seed.
 """
 
+import base64
 import json
 import random
 import tempfile
+import tracemalloc
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 from uuid import UUID
 
-from parlor_room.transcript import MAX_EVENTS, MAX_TAIL, TranscriptAdapter
+from parlor_room.transcript import (
+    MAX_EVENTS, MAX_PICTURE_SCAN, MAX_RECORD, MAX_TAIL, ReadBefore, TranscriptAdapter)
 
 
 MAX_PAGES = 100
@@ -177,6 +181,138 @@ class HistoryPagingTests(unittest.TestCase):
                          for index, body in enumerate(expected)]
                 self.path.write_bytes(b"".join(encode(row) + b"\n" for row in rows))
                 self.check(expected)
+
+
+class PictureTests(unittest.TestCase):
+    """Claude records each picture as base64 text. It takes no place from the conversation."""
+
+    def picture(self, size):
+        data = base64.b64encode(random.Random(1).randbytes(size * 3 // 4)).decode()
+        return {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}
+
+    def said(self, body, *pictures):
+        row = claude_row([body], 1, "user")
+        row["message"]["content"].extend(pictures)
+        return row
+
+    def result(self, *pictures):
+        row = claude_row([], 1, "user")
+        row["message"]["content"] = [{"type": "tool_result", "tool_use_id": "call", "content": list(pictures)}]
+        return row
+
+    def adapter(self, rows, tail=b""):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "session.jsonl"
+        path.write_bytes(b"".join(encode(row) + b"\n" for row in rows) + tail)
+        return TranscriptAdapter(path)
+
+    def everything(self, adapter):
+        """All texts from the oldest to the newest, read as the page does while a person scrolls up."""
+        page = adapter.snapshot()
+        view, texts, pages = page["generation"], [event["text"] for event in page["events"]], 1
+        while page["earlier"] is not None:
+            page = adapter.earlier_page(view, page["earlier"])
+            texts = [event["text"] for event in page["events"]] + texts
+            pages += 1
+            self.assertLess(pages, MAX_PAGES)
+        return texts
+
+    def test_a_picture_takes_no_text_away(self):
+        cases = {"small": [2000], "a block": [MAX_TAIL], "two blocks": [2 * MAX_TAIL], "many": [MAX_TAIL // 2] * 30,
+                 "huge": [MAX_RECORD - 4096]}
+        for name, sizes in cases.items():
+            for place in ("start", "middle", "end"):
+                pictures = [self.result(self.picture(size)) for size in sizes]
+                before = [] if place == "start" else ["before"]
+                after = [] if place == "end" else ["after"]
+                rows = [claude_row([body], 1) for body in before] + pictures + [claude_row([body], 1) for body in after]
+                with self.subTest(name, place=place):
+                    self.assertEqual(self.everything(self.adapter(rows)),
+                                     before + ["Image not shown"] * len(pictures) + after)
+
+    def test_a_prompt_with_pictures_shows_its_text_and_one_quiet_line(self):
+        picture = self.picture(MAX_TAIL)
+        for body, shown in (("[Image #7] Which shelf?", ["Which shelf?"]), ("[Image #1] [Image #2]\nBoth", ["Both"]),
+                            ("[Image #3]", []), ("Look at [Image #4] here", ["Look at [Image #4] here"])):
+            with self.subTest(body):
+                events = self.adapter([self.said(body, picture, picture)]).snapshot()["events"]
+                self.assertEqual([event["text"] for event in events], [*shown, "Image not shown"])
+                self.assertEqual(events[-1]["kind"], "notice")
+        self.assertEqual(self.everything(self.adapter([self.said("[Image #7] only words")])), ["[Image #7] only words"])
+
+    def test_the_text_of_the_same_record_stays_whole_at_each_block_border(self):
+        words = 'He said "\\ yes\n' + "é" * 40
+        for shift in range(0, 300, 7):
+            row = {**self.said(words, self.picture(MAX_TAIL - 400)), "padding": "x" * shift}
+            row["message"]["content"].append({"type": "text", "text": words})
+            with self.subTest(shift):
+                self.assertEqual(self.everything(self.adapter([row, claude_row(["after"], 1)])),
+                                 [words, words, "Image not shown", "after"])
+
+    def test_a_record_that_is_cut_or_too_large_is_left_out_alone(self):
+        whole = encode(self.said("late", self.picture(3 * MAX_TAIL)))
+        adapter = self.adapter([claude_row(["before"], 1)], whole[:-200])
+        self.assertEqual(self.everything(adapter), ["before"])
+        with adapter.path.open("ab") as target:
+            target.write(whole[-200:] + b"\n")
+        self.assertEqual(self.everything(adapter), ["before", "late", "Image not shown"])
+        rows = [claude_row(["before"], 1), self.said("too large", self.picture(MAX_RECORD)), claude_row(["after"], 1)]
+        self.assertEqual(self.everything(self.adapter(rows)), ["before", "after"])
+
+    def test_a_refresh_reads_only_what_is_new_while_the_file_grows(self):
+        rows = [claude_row([f"message {number} " + "word " * 900], 1) for number in range(400)]
+        rows[380:380] = [self.result(self.picture(2 * MAX_TAIL))] * 3
+        adapter = self.adapter(rows)
+        adapter.snapshot()
+        whole = encode(self.said("[Image #1] new", self.picture(MAX_TAIL)))
+        steps = [encode(claude_row(["next"], 1)) + b"\n", whole[:9000], whole[9000:] + b"\n",
+                 b"".join(encode(claude_row([f"more {number}"], 1)) + b"\n" for number in range(3)), b""]
+        for number, added in enumerate(steps):
+            with adapter.path.open("ab") as target:
+                target.write(added)
+            with self.subTest(number), patch("parlor_room.transcript.json.loads", side_effect=json.loads) as loads:
+                events = adapter.snapshot()["events"]
+                # The new records, and at most two old ones where the 1 MiB of a view ends.
+                self.assertLessEqual(loads.call_count, added.count(b"\n") + 2)
+                self.assertEqual(events, TranscriptAdapter(adapter.path).snapshot()["events"])
+        self.assertEqual(events[-5]["text"], "new")
+
+    def test_a_file_that_did_not_only_grow_is_read_again(self):
+        old = [claude_row([f"old {number}"], 1) for number in range(50)]
+        for count in (10, 50, 90):
+            adapter = self.adapter(old)
+            adapter.snapshot()
+            rows = [claude_row([f"new {number}"], 1) for number in range(count)]
+            adapter.path.write_bytes(b"".join(encode(row) + b"\n" for row in rows))
+            with self.subTest(count):
+                self.assertEqual(self.everything(adapter), [f"new {number}" for number in range(count)])
+
+    def test_sixty_megabytes_stay_bounded_and_are_read_once(self):
+        rows = []
+        picture = self.picture(1024 * 1024)
+        for number in range(60):
+            rows += [claude_row([f"message {number}"], 1), self.result(picture)]
+        adapter = self.adapter(rows)
+        read = ReadBefore.read
+        fresh = []
+
+        def counted(blocks, source, start, end):
+            fresh.append(0 if (start, end) in blocks.blocks else end - start)
+            return read(blocks, source, start, end)
+
+        with patch.object(ReadBefore, "read", counted):
+            tracemalloc.start()
+            self.addCleanup(tracemalloc.stop)
+            first = adapter.snapshot()["events"]
+            self.assertLessEqual(sum(fresh), MAX_PICTURE_SCAN + 2 * 1024 * 1024)
+            self.assertLess(tracemalloc.get_traced_memory()[1], 24 * 1024 * 1024)
+            fresh.clear()
+            self.assertEqual(adapter.snapshot()["events"], first)
+            self.assertLess(sum(fresh), 2 * 1024 * 1024)
+        self.assertGreater(len(first), MAX_EVENTS)
+        self.assertEqual([text for text in self.everything(adapter) if text != "Image not shown"],
+                         [f"message {number}" for number in range(60)])
 
 
 if __name__ == "__main__":

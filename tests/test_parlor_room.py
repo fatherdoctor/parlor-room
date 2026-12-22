@@ -1208,6 +1208,25 @@ class WebTests(unittest.TestCase):
         self.assertLess(elapsed, 2)
         self.wait_for_free_slots()
 
+    def test_http_on_the_https_port_gets_one_sentence_and_no_page(self):
+        self.settings.certificate = "unused: nothing here speaks TLS"
+        self.server.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        address = "%s:%d" % self.server.server_address[:2]
+        for hosts, words in ((frozenset({address}), f"moved to https://{address}\n"),
+                             (frozenset({"parlor-room.test"}), "with https:// in place of http://\n")):
+            with patch.object(self.settings, "hosts", hosts), self.connect() as client:
+                client.sendall(b"GET /secret-path HTTP/1.1\r\nHost: other.test\r\n\r\n")
+                answer = b"".join(iter(lambda: client.recv(4096), b"")).decode()
+            self.assertTrue(answer.startswith("HTTP/1.1 400 "), answer)
+            self.assertTrue(answer.endswith(words), answer)
+            for unwanted in ("secret-path", "other.test", "parlor-room.test"):
+                self.assertNotIn(unwanted, answer)
+        with patch("parlor_room.server.REQUEST_READ_SECONDS", 1):
+            silent = self.connect()
+            silent.settimeout(3)
+            self.assertEqual(silent.recv(1), b"")
+        self.wait_for_free_slots()
+
     def test_deadline_closes_a_stalled_body_without_acting_on_it(self):
         key = self.access.issue()
         # The part that arrives is valid JSON by itself, so only the length shows that it is cut.

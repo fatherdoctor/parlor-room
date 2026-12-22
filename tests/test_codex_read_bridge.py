@@ -173,7 +173,8 @@ class CodexBridgeTests(unittest.TestCase):
         session = Session({"id": "demo", "provider": "codex", "label": "Demo", "send": True,
                            "read_socket": self.path, "owner_uid": os.geteuid()})
         settings = SimpleNamespace(sessions={"demo": session}, access=SimpleNamespace(locked=nullcontext))
-        for outcomes, answer in (({}, {"ok": True}), ({"turn/steer": "refused"}, {"ok": True, "queued": True}),
+        for outcomes, answer in (({}, {"ok": True, "delivery": "confirmed"}),
+                                 ({"turn/steer": "refused"}, {"ok": True, "delivery": "confirmed", "queued": True}),
                                  ({"turn/steer": "lost"}, None)):
             with self.subTest(outcomes=outcomes):
                 provider.outcomes = outcomes
