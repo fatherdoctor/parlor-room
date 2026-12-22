@@ -231,13 +231,14 @@ def member_post(gates, ctx):
             raise Refusal(403, "muted")
         gates.policy.gate_window(tx, ctx)
         # 7. The trigger is used first; a budget refusal then rolls that use back.
-        gates.triggers.consume(tx, ctx.trigger_id, member_id, ctx.client_msg_id)
+        #    It names the ask that the reply answers; no field of a request does.
+        for_seq = gates.triggers.consume(tx, ctx.trigger_id, member_id, ctx.client_msg_id)
         gates.policy.gate_budget(tx, ctx)
         # 8. fanout.stage opens a trigger only when the sender is an operator, and this sender is an agent.
         stored = gates.store.append(tx, Message(member_id, ctx.sender.role, ctx.client_msg_id, ctx.body,
                                                 trigger_id=ctx.trigger_id, outcome=ctx.outcome,
-                                                outcome_key=ctx.outcome_key, ref_kind=ctx.ref_kind,
-                                                ref_id=ctx.ref_id))
+                                                outcome_key=ctx.outcome_key, for_seq=for_seq,
+                                                ref_kind=ctx.ref_kind, ref_id=ctx.ref_id))
         deliveries = gates.fanout.stage(tx, stored, ctx.sender)
         # An answer that is not a number above 0 hands nothing off.
         rounds = gates.policy.allows_handoff(tx, ctx)
@@ -323,7 +324,8 @@ def member_note(gates, ctx):
 
 def member_decline(gates, ctx):
     """Socket verb `decline`: end one trigger without a reply; return the state word of `triggers.decline`. One
-    transaction. It stores no message, so no budget gate runs."""
+    transaction. It stores no message of the member, so no budget gate runs; for a call that broke off,
+    `triggers.decline` writes a notice of the room."""
     if ctx.sender.role != "agent":
         raise Refusal(403, "member_auth_refused")
     member_id = ctx.sender.member_id
@@ -331,7 +333,7 @@ def member_decline(gates, ctx):
         if gates.members.active(tx, member_id) is not True:
             raise Refusal(403, "member_not_active")
         state = gates.triggers.decline(tx, ctx.trigger_id, member_id, ctx.reason, ctx.outcome, ctx.outcome_key)
-    # The wake work of this trigger is over. No message was stored, so there is no `seq`.
+    # The wake work of this trigger is over. No message of the member was stored, so there is no `seq`.
     signal_wake(gates, ctx.room_id, None)
     return state
 
