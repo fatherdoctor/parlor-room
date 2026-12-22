@@ -10,7 +10,6 @@ const { test } = require("node:test");
 const { chromium } = require("playwright");
 
 const root = path.join(__dirname, "..");
-const desk = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" };
 const NOTES = 60; // the messages that the room holds at the start
 
 async function withRoom(run) {
