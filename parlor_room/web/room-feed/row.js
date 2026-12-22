@@ -63,9 +63,13 @@ export function placeHeading(list) {
 // --- The summaries of the rooms that are not open ---
 
 const reading = new Set();
+const waiting = new Set();
 
 async function readSummary(roomId) {
-  if (reading.has(roomId)) return;
+  if (reading.has(roomId)) {
+    waiting.add(roomId);
+    return;
+  }
   reading.add(roomId);
   let summary = null;
   // The server counts what is new after the last line that this device showed: the page does not know which are notes.
@@ -79,6 +83,7 @@ async function readSummary(roomId) {
   }
   if (!(getState().sessions ?? []).some(entry => entry.id === roomId)) return;
   if (!Number.isSafeInteger(summary?.last_seq)) {
+    waiting.delete(roomId);
     return setRoomUi("summaries", roomId, { ...roomUi().summaries[roomId], failed: true });
   }
   // A device that never showed this room starts to count now: its whole history is not news.
@@ -86,6 +91,7 @@ async function readSummary(roomId) {
     markSeen(roomId, summary.room_generation, Math.max(summary.last_seq, summary.last_note ?? 0));
   }
   setRoomUi("summaries", roomId, { ...summary, after: after?.seq ?? null });
+  if (waiting.delete(roomId)) void readSummary(roomId);
 }
 
 // How many messages are new, and whether notes are. The count of the server holds for the line it was asked about; for
