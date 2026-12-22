@@ -24,7 +24,7 @@ HELPER = ROOT / "scripts/parlor-agent"
 CLAUDE = f"""#!{sys.executable}
 import os, sys
 kind, chat = sys.argv[-2:]
-folder = os.path.expanduser("~/.claude/projects/work")
+folder = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "projects/work")
 os.makedirs(folder, exist_ok=True)
 path = os.path.join(folder, chat + ".jsonl")
 assert (kind == "--resume") == os.path.exists(path)
@@ -123,6 +123,18 @@ class FirstInstallTests(unittest.TestCase):
         self.until(lambda: len(self.http("/api/sessions")["sessions"]) == 3)
         self.ask_the_team()
         self.until(lambda: self.answers() == ["anna", "anna", "ben", "ben"])
+
+    def test_an_agent_is_found_where_claude_config_dir_says(self):
+        self.tmux("new-session", "-d", "-s", "older", "sleep 600")  # A tmux server that does not know the variable.
+        self.env["CLAUDE_CONFIG_DIR"] = str(self.home / "elsewhere")
+        self.helper("page", "--port", str(self.port))
+        self.helper("start", "anna", str(self.home / "anna"))
+        self.until(lambda: "Ready" in self.tmux("capture-pane", "-p", "-t", "anna"))
+        self.tmux("send-keys", "-t", "anna", "hello", "Enter")
+        self.until(lambda: list((self.home / "elsewhere/projects").glob("*/*.jsonl")))
+        self.assertIn("is connected", self.helper("connect", "anna"))
+        self.sign_in()
+        self.until(lambda: [entry["id"] for entry in self.http("/api/sessions")["sessions"]] == ["anna"])
 
     def test_a_step_out_of_order_names_the_missing_one(self):
         for words, command in ((("link",), "page"), (("start", "anna", "x"), "page"), (("phone",), "page")):

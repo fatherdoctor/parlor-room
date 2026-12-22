@@ -46,7 +46,9 @@ SOCKETS = BASE / "sockets"  # apart from the tokens, because the grant of the pa
 MADE = BASE / "made-by-parlor-agent"
 TAG = BASE / "tmux-tag"
 FOLDERS = (BASE / "agents", BASE / "data", BASE / "access", LINKS, RUN, KEYS, SOCKETS)
-CHATS = HOME / ".claude/projects"
+# Claude Code keeps its conversations in another folder when this variable names one.
+CLAUDE_HOME = os.environ.get("CLAUDE_CONFIG_DIR")
+CHATS = Path(CLAUDE_HOME or HOME / ".claude").absolute() / "projects"
 TMUX = "/usr/bin/tmux"  # the path that the endpoints use
 ME = "./scripts/parlor-agent"
 UID = os.getuid()
@@ -230,6 +232,7 @@ def start(name, work):
         new_session(name, "-x", "120", "-y", "40", "-c", str(work),
              # `env`, not `tmux -e`: tmux puts the caller's own PATH over the one of -e.
              shlex.join(["env", f"PARLOR_ROOM_MEMBER={own / 'member.json'}", f"PATH={REPO}:{os.environ['PATH']}",
+                         *([f"CLAUDE_CONFIG_DIR={CLAUDE_HOME}"] if CLAUDE_HOME else []),
                          "claude", "--allowedTools", "Bash(parlor-room member *)",
                          "--resume" if known else "--session-id", chat]))
     if os.environ.get("TMUX"):
