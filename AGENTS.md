@@ -53,6 +53,7 @@ Run every command from the repository root.
 | `guard/`, `hooks/pre-push` | the push guard: `push_guard.py` and `selftest.py` copied unchanged (`ORIGINS.md`), `repo_guard.py` with this repository's rules (word list, id and address shapes, session links, license and list files, pushes to `main`), the example lists; the hook runs `repo_guard.py` |
 | `ORIGINS.md` | where each copied file came from, with its commit |
 | `docs/` | reference for people: setup, configuration, linking agents, the page, the security model |
+| `docs/releasing.md` | the steps of a release, with the review of the whole code and its levels |
 | `example.config.json` | a loopback starter configuration |
 
 ## Rules
