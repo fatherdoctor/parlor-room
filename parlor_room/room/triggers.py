@@ -54,6 +54,7 @@ SCHEMA = (
         life REAL NOT NULL,
         working_at REAL,
         wake_due INTEGER NOT NULL,
+        asked_seq INTEGER,
         client_msg_id TEXT,
         reply_seq INTEGER,
         outcome TEXT,
@@ -235,8 +236,8 @@ class Rows:
         return used["root_seq"], used["round"] + 1
 
     @staticmethod
-    def attach(tx, held, by_operator):
-        """A later mention joins an open trigger: one trigger for the window, and one combined reply."""
+    def attach(tx, held, trigger_seq, by_operator):
+        """The later mention `trigger_seq` joins an open trigger: one trigger for the window, one combined reply."""
         fresh = tx.now + CHAT_LIFE
         # An acknowledged trigger keeps its later end.
         if fresh > held["expires_at"]:
@@ -244,8 +245,10 @@ class Rows:
                        (fresh, CHAT_LIFE, held["trigger_id"]))
         if by_operator:
             # The operator asked again: the trigger is due for a wake, also after an acknowledgement, a stop or
-            # an unclear wake. A handoff that attaches changes no wake state.
-            tx.execute("UPDATE reply_triggers SET wake_due = 1 WHERE trigger_id = ?", (held["trigger_id"],))
+            # an unclear wake. A handoff that attaches changes no wake state. `source` stays, because the number of
+            # handoffs is counted by it; `asked_seq` tells `pending` that the operator asked.
+            tx.execute("UPDATE reply_triggers SET wake_due = 1, asked_seq = ? WHERE trigger_id = ?",
+                       (trigger_seq, held["trigger_id"]))
             Wake.reset(tx, held["trigger_id"])
 
     @staticmethod
@@ -306,7 +309,7 @@ def open(tx, member_id, trigger_seq, source_sender_id, source="mention"):
         held = tx.execute("SELECT trigger_id, expires_at FROM reply_triggers WHERE member_id = ? AND state = 'open'"
                           " ORDER BY rowid LIMIT 1", (member_id,)).fetchone()
         if held is not None:
-            Rows.attach(tx, held, by_operator=source == "mention")
+            Rows.attach(tx, held, trigger_seq, by_operator=source == "mention")
             return held["trigger_id"]
     trigger_id = secrets.token_hex(16)
     root_seq, round_ = origin
@@ -391,10 +394,12 @@ def cancel(tx, where, reason):
 def pending(tx):
     """The open triggers that the wake controller may look at, as dicts with `trigger_id`, `member_id`,
     `trigger_seq`, `source` and `root_seq`. An acknowledged trigger is not among them until the operator mentions
-    the member again."""
+    the member again. The controller takes the cause of a wake from `source`, so a handoff trigger that an operator
+    mention joined is a "mention" here."""
     Rows.settle(tx)
     return [dict(row) for row in tx.execute(
-        "SELECT trigger_id, member_id, trigger_seq, source, root_seq FROM reply_triggers"
+        "SELECT trigger_id, member_id, trigger_seq, CASE WHEN source = 'handoff' AND asked_seq IS NOT NULL"
+        " THEN 'mention' ELSE source END AS source, root_seq FROM reply_triggers"
         " WHERE state = 'open' AND wake_due = 1 ORDER BY rowid")]
 
 

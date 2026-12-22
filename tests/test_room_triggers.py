@@ -548,6 +548,25 @@ class ScheduledTests(TriggerCase):
         self.assertNotIn(held, self.pending_ids())
         self.assertEqual(self.rows("SELECT trigger_id FROM reply_triggers WHERE source = 'handoff'"), [])
 
+    def test_an_operator_mention_that_joins_a_handoff_is_due_as_the_operators_ask(self):
+        self.handoffs = 1
+        asked = self.ask()
+        root = self.trigger(asked)["root_seq"]
+        reply = self.reply(asked, body="@codex-c please check this")
+        held = self.call(triggers.open, "codex-c", reply.seq, "claude-a", "handoff")
+        due = {"trigger_id": held, "member_id": "codex-c", "trigger_seq": reply.seq, "source": "handoff",
+               "root_seq": root}
+        self.assertEqual(self.call(triggers.pending), [due])
+        self.set_wake(held, "outside")
+        self.say("@codex-c what do you think?")
+        # The controller takes the cause from `source`: as a handoff this wake would be automatic, or not sent.
+        self.assertEqual(self.call(triggers.pending), [{**due, "source": "mention"}])
+        self.assertEqual(self.wake_states(), {})
+        # The trigger still counts as the one handoff of its root.
+        self.assertEqual(self.trigger(held)["source"], "handoff")
+        reply = self.reply(held, "codex-c", body="@claude-a and you?")
+        self.assertIsNone(self.call(triggers.open, "claude-a", reply.seq, "codex-c", "handoff"))
+
 
 class CancelTests(TriggerCase):
     def test_each_reason_of_the_room_cancels_and_is_kept(self):
