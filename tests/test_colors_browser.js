@@ -150,6 +150,8 @@ async function main() {
     await becomes(phone, "#6ea8ec", "charcoal");
     assert.deepEqual(await extra(), ["#0b0b0b", "charcoal", "#0b0b0b"]);
     await saved(4);
+    // The copy comes with the answer of the save, a moment after the server got it.
+    await phone.waitForFunction(() => JSON.parse(localStorage.getItem("parlor-room-colors"))?.choice === "charcoal");
     answers = false;
     await phone.reload();
     assert.deepEqual((await extra()).slice(0, 2), ["#0b0b0b", "charcoal"], "the copy of this browser");
