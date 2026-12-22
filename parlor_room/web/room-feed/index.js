@@ -56,7 +56,6 @@ function failedPost(error) {
     return { state: "unconfirmed", note: UNCONFIRMED };
   }
   const reason = {
-    turn_running: "The room is still busy with your last message to everyone.",
     outside_active_window: "The room is outside its active hours.",
     policy_unavailable: "The room cannot check its rules now.",
     invalid_message: "The room cannot store this text.",
@@ -233,9 +232,10 @@ function MessageBar({ roomId, snapshot, direct, field }) {
 function RoomKind({ kind, onOpen }) {
   const words = roomKind(kind);
   if (!words) return null;
-  const shown = [words.title, words.short].filter(Boolean).join(" · ");
-  return html`<button type="button" class="room-kind quiet" aria-haspopup="dialog" aria-label=${`${shown}: what this means`}
-    onClick=${onOpen}><strong>${words.title}</strong>${words.short && ` · ${words.short}`}</button>`;
+  // A phone has room for the brief form only. room-feed.css shows one of the two, on the page and to a screen reader.
+  return html`<button type="button" class="room-kind quiet" aria-haspopup="dialog" title="What this means"
+    onClick=${onOpen}><strong>${words.title}</strong>${words.short && html` · <span class="short">${words.short}</span><span
+      class="brief">${words.brief}</span>`}</button>`;
 }
 
 function RoomDetails({ room, members }) {
@@ -288,8 +288,30 @@ function RoomDialog({ title, onClose, children }) {
 // row is one button that opens the list of the members.
 const FACES = 4;
 
+// The busy members first, each part in the order of the room. While a finger or the focus is on the button the order
+// stays, so that no face moves away under it.
+function useBusyFirst(members) {
+  const [, redraw] = useState(0);
+  const order = useRef([]);
+  const held = useRef(new Set());
+  if (!held.current.size) {
+    const isBusy = member => member.running === true;
+    order.current = [...members.filter(isBusy), ...members.filter(member => !isBusy(member))].map(member => member.id);
+  }
+  const place = ({ id }) => order.current.includes(id) ? order.current.indexOf(id) : members.length;
+  const hold = reason => () => { held.current.add(reason); };
+  const release = reason => () => {
+    if (held.current.delete(reason) && !held.current.size) redraw(count => count + 1);
+  };
+  return [[...members].sort((a, b) => place(a) - place(b)), {
+    onPointerEnter: hold("pointer"), onPointerDown: hold("pointer"), onPointerLeave: release("pointer"),
+    onPointerCancel: release("pointer"), onFocus: hold("focus"), onBlur: release("focus"),
+  }];
+}
+
 function HeadFaces({ members, onMember, onList }) {
-  const shown = members.length > FACES ? members.slice(0, FACES - 1) : members;
+  const [ordered, holds] = useBusyFirst(members);
+  const shown = members.length > FACES ? ordered.slice(0, FACES - 1) : ordered;
   const busy = members.filter(member => member.running === true).map(memberName);
   return html`
     <div class="face-row" role="group" aria-label="Members">${members.map(member => html`
@@ -298,7 +320,7 @@ function HeadFaces({ members, onMember, onList }) {
         <${Face} member=${member} state />
       </button>`)}
     </div>
-    <button type="button" class="open-members" aria-haspopup="dialog" title="Members" onClick=${onList}
+    <button type="button" class="open-members" aria-haspopup="dialog" title="Members" onClick=${onList} ...${holds}
       aria-label=${`Members: ${peopleWords(members.length)}${busy.length ? `. Busy: ${busy.join(", ")}` : ""}`}>
       ${shown.map(member => html`<${Face} key=${member.id} member=${member} state />`)}
       ${members.length > shown.length && html`<span class="more">+${members.length - shown.length}</span>`}
@@ -311,11 +333,15 @@ function HeadFaces({ members, onMember, onList }) {
 
 const removedOf = snapshot => (Array.isArray(snapshot?.removed) ? snapshot.removed : [])
   .filter(agent => typeof agent?.id === "string");
+// What the server can do with a member now: any of "nudge", "mute", "remove" and "add". An entry without its word would
+// be dead, so it is not drawn.
+const offersOf = snapshot => Array.isArray(snapshot?.offers) ? snapshot.offers : [];
 
 // The entry of the three-dot menu. The menu draws it each time it opens, so it holds no hook.
 function AddEntry() {
   const entry = activeRoom(getState());
-  if (!entry || !removedOf(getState().rooms?.[entry.id]).length) return null;
+  const snapshot = getState().rooms?.[entry?.id];
+  if (!offersOf(snapshot).includes("add") || !removedOf(snapshot).length) return null;
   return html`<button type="button" role="menuitem" aria-haspopup="dialog" onClick=${() => {
     // The entry goes with the menu, so the dialog gives the focus back to the menu's own button.
     document.getElementById("open-menu").focus();
@@ -325,7 +351,15 @@ function AddEntry() {
 
 function AddAgent({ roomId, agents }) {
   const [note, setNote] = useState("");
-  const add = async agent => setNote((await changeMember("add", roomId, agent.id)).note ?? `${memberName(agent)} is in the room again.`);
+  // One press adds an agent once. Only a failure frees its button again.
+  const sent = useRef(new Set());
+  async function add(agent) {
+    if (sent.current.has(agent.id)) return;
+    sent.current.add(agent.id);
+    const { note: refused } = await changeMember("add", roomId, agent.id);
+    if (refused) sent.current.delete(agent.id);
+    setNote(refused ?? `${memberName(agent)} is in the room again.`);
+  }
   return html`
     <div role="list">${agents.map(agent => html`
       <div class="member" role="listitem" key=${agent.id}>
@@ -356,8 +390,21 @@ function Room({ entry }) {
   const field = () => root.current?.querySelector(".composer textarea") ?? null;
   function openMenu(member, button) {
     button.focus();
+    pressed.current = member.id;
     setMenu({ id: member.id, at: button.getBoundingClientRect() });
   }
+  // The member can leave, by its own menu or by another device. Its menu closes for good, and when the focus went with its
+  // button, the faces in the head get it, or the dialog that is open.
+  const pressed = useRef(null);
+  useLayoutEffect(() => {
+    if (pressed.current === null || members.some(({ id }) => id === pressed.current)) return;
+    pressed.current = null;
+    setMenu(null);
+    if (document.activeElement !== document.body) return;
+    const places = [...root.current.querySelectorAll("dialog[open] button"),
+      ...root.current.querySelectorAll(".face-row button, .open-members")];
+    places.find(node => node.offsetParent !== null || node.closest("dialog"))?.focus();
+  });
   const chosen = members.find(member => member.id === menu?.id);
   const chat = chosen?.session && getState().sessions.some(({ id }) => id === chosen.session) ? chosen.session : null;
 
@@ -387,7 +434,8 @@ function Room({ entry }) {
         <${MemberList} members=${members} onMember=${openMenu} /></${RoomDialog}>`}
       ${adding && html`<${RoomDialog} key="add" title="Add an agent" onClose=${() => setRoomUi("adding", roomId, undefined)}>
         <${AddAgent} roomId=${roomId} agents=${removedOf(snapshot)} /></${RoomDialog}>`}
-      ${chosen && html`<${MemberMenu} key=${`menu ${chosen.id}`} roomId=${roomId} member=${chosen} at=${menu.at} direct=${direct}
+      ${chosen && html`<${MemberMenu} key=${`menu ${chosen.id}`} roomId=${roomId} member=${chosen} at=${menu.at}
+        offers=${offersOf(snapshot).filter(word => word !== "remove" || !direct)}
         openChat=${chat && (() => { location.hash = `s=${encodeURIComponent(chat)}`; })} onClose=${() => setMenu(null)} />`}
     </main>
     <aside class="room-side" aria-label="Members">

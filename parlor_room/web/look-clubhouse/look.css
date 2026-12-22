@@ -174,7 +174,7 @@
 /* The line under the head goes on over the members. */
 [data-look="clubhouse"] .room-side {
   border-inline-start: 1px solid var(--line);
-  background: linear-gradient(var(--line) 0 0) 0 calc(var(--bar-height) - 1px) / 100% 1px no-repeat var(--panel);
+  background: linear-gradient(var(--line) 0 0) 0 calc(var(--bar-height) + var(--room-top) - 1px) / 100% 1px no-repeat var(--panel);
 }
 [data-look="clubhouse"] .room-side h2 { font-size: 1rem; font-weight: 800; }
 
@@ -261,6 +261,14 @@
   border-radius: 6px;
   background: radial-gradient(circle, var(--on-accent) 1.2px, transparent 1.7px) 50% 50% / 5px 5px repeat-x, var(--ok);
   animation: clubhouse-breathe 1.6s ease-in-out infinite;
+}
+/* On a small face the sign is smaller and further out, so that the face stays whole. */
+[data-look="clubhouse"] .open-members .face[data-busy]::after {
+  inset: auto -6px -5px auto;
+  inline-size: 13px;
+  block-size: 8px;
+  border-width: 1px;
+  background: radial-gradient(circle, var(--on-accent) .8px, transparent 1.2px) 50% 50% / 3px 3px repeat-x, var(--ok);
 }
 
 /* The message box */
@@ -382,6 +390,10 @@
 @keyframes clubhouse-breathe { 50% { opacity: .7; } }
 @media (prefers-reduced-motion: reduce) {
   [data-look="clubhouse"] .face[data-busy]::after { animation: none; }
+}
+/* In full screen the line at the top of a room would run into the round corners of the phone. */
+@media (display-mode: standalone) and (pointer: coarse), (display-mode: fullscreen) and (pointer: coarse) {
+  [data-look="clubhouse"] .workspace:has(.room) { border-block-start-width: 0; }
 }
 @media (min-width: 50rem) {
   [data-look="clubhouse"] { --face: 48px; }

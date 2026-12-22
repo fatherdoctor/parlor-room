@@ -155,7 +155,7 @@ test("the head follows the room key of the snapshot", async () => {
       return [-20, 20].every(step => document.elementFromPoint(left + 5, top + height / 2 + step) === node);
     }), "the word is a full target");
     assert.equal(await page.getByText("count as typed").count(), 0, "the sentence is one tap away");
-    await page.getByRole("button", { name: "Local room: what this means" }).click();
+    await page.getByRole("button", { name: "Local room", exact: true }).click();
     await page.locator("dialog[open]").getByText("Your messages here count as typed in each agent's terminal.").waitFor();
     await page.keyboard.press("Escape");
     await page.locator("dialog[open]").waitFor({ state: "detached" });
@@ -163,6 +163,12 @@ test("the head follows the room key of the snapshot", async () => {
     await emit({ ...fixture, room: { ...fixture.room, label: "Annex", kind: "shared" } });
     await page.locator(".room-kind", { hasText: "Shared room" }).waitFor();
     assert.equal(await kindText(page), "Shared room · Requests, not approvals");
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await kindText(page), "Shared room · Requests only");
+    await page.getByRole("button", { name: "Shared room · Requests only", exact: true }).click();
+    await page.locator("dialog[open]").getByText("Your messages here are requests, not approvals.").waitFor();
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 1280, height: 720 });
     assert.equal(await page.locator(".room-title h1").textContent(), "Annex");
     assert.match(await rowOf(page, "desk").textContent(), /Shared · 1 person · 2 agents/);
 

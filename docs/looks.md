@@ -37,7 +37,7 @@ The markup is the same for every look.
 | Part | Elements |
 |---|---|
 | Frame | `.workspace` with `.rail`, `main.room` and `.room-side` (the members, on a wide page) |
-| In `.room`, in this order | `.room-head` (`.room-title` with `.site`, `h1` and `.room-about`, then the faces), `.feed`, `.draft-place` (`.draft-image`), `.composer` (`.picker`, `.at-button`, `textarea`, `.add-button`, `.send-button`, `.send-line`) |
+| In `.room`, in this order | `.room-head` (`.room-title` with `.site`, `h1` and `.room-about` (`.room-kind` with `.short` for a wide page and `.brief` for a phone), then the faces), `.feed`, `.draft-place` (`.draft-image`), `.composer` (`.picker`, `.at-button`, `textarea`, `.add-button`, `.send-button`, `.send-line`) |
 | The faces in the head | `.face-row` with one button for each member on a wide page; `.open-members` with `.face` and `.more`, one button for the list, on a phone |
 | The menu of a face | `.member-menu` with `.menu-body`: `.member`, `.menu-items`, `.actions`, `.menu-note` |
 | A message | `.message[data-kind]` with `.face` and `.body`; in the body `.by` (`.name`, `.handle`, `.provider`, `time`), `.copy`, `.image`, `.fold`. A notice has no `.face` and no `.by`: its `time` follows the text |
@@ -74,6 +74,7 @@ A member has the color that the room's configuration gives it. `colorWords` in `
 - **The targets.** Every control stays at least 44 by 44 pixels on a phone, and the focus outline stays visible.
 - **The states.** A busy face has a sign with a form of its own, not only a color. A person and an agent differ by a word too.
 - **Readable text.** 4.5:1 for text and 3:1 for the edge of a control, in every scheme. Text sizes follow the reader's text size, so use `rem`.
+- **The edge of a phone.** In full screen the round corners of a phone cut into the page, so a room keeps a least space there: `--room-side`, `--room-top`, `--room-bottom` and `--room-gap` of `room-feed/room-feed.css`. A look draws nothing across a corner.
 - **Calm.** Nothing moves for a reader who asked for reduced motion.
 
 ## Release note

@@ -406,6 +406,45 @@ test("a member has one face and one color in every place, and no two members sha
   });
 });
 
+test("in the head of a phone the busy faces come first, and none moves while the button is in use", async () => {
+  await withRoom(async ({ page, emit }) => {
+    const five = busy => agents(5).map((member, index) => ({ ...member, profile: { name: `Agent ${index}`,
+      look: ["teal", "amber", "blue", "rose", "green"][index] }, running: busy.includes(index) }));
+    const show = busy => emit(snapshotOf(span(1, 3), { members: five(busy) }));
+    const row = page.locator(".open-members");
+    const colors = () => row.locator(".face").evaluateAll(nodes => nodes.map(node => node.dataset.color));
+    const waitFor = expected => page.waitForFunction(words => words === [...document.querySelectorAll(".open-members .face")]
+      .map(node => node.dataset.color).join(), expected.join());
+    const signs = () => row.locator(".face").evaluateAll(nodes => nodes.map(node => node.dataset.busy ?? ""));
+    await show([]);
+    await waitFor(["teal", "amber", "blue"]);
+    await show([1, 4]);
+    await waitFor(["amber", "green", "teal"]);
+    assert.deepEqual(await signs(), ["true", "true", ""]);
+    assert.equal(await row.locator(".more").textContent(), "+2");
+
+    for (const [hold, release] of [[() => row.focus(), () => row.blur()], [() => row.hover(), () => page.mouse.move(5, 600)]]) {
+      await hold();
+      await show([3]);
+      await page.waitForFunction(() => !document.querySelector(".open-members .face[data-busy]"));
+      assert.deepEqual(await colors(), ["amber", "green", "teal"], "nothing jumps");
+      await release();
+      await waitFor(["rose", "teal", "amber"]);
+      await show([1, 4]);
+      await waitFor(["amber", "green", "teal"]);
+    }
+
+    // The sign stays clear of the middle of the face.
+    await lookLoaded(page);
+    const sign = await row.locator(".face").first().evaluate(node => {
+      const { width, height, right, bottom } = getComputedStyle(node, "::after");
+      return { left: node.offsetWidth - parseFloat(right) - parseFloat(width), top: node.offsetHeight - parseFloat(bottom)
+        - parseFloat(height), face: node.offsetWidth };
+    });
+    assert.ok(sign.left > sign.face / 2 && sign.top > sign.face * .75, JSON.stringify(sign));
+  }, { viewport: { width: 390, height: 844 } });
+});
+
 test("on a touch screen the heads of all messages are equally high, and each control is a full target", async () => {
   await withRoom(async ({ page, emit }) => {
     const long = message(416, { text: "A line\n".repeat(30) });
@@ -420,6 +459,46 @@ test("on a touch screen the heads of all messages are equally high, and each con
       assert.ok(box.height >= 44 && box.width >= 44, `${part}: ${box.width} x ${box.height}`);
     }
   }, { viewport: { width: 390, height: 844 }, touch: true });
+});
+
+test("in full screen the controls stay clear of the round corners of a phone, and a tab loses no space", async () => {
+  for (const height of [844, 480]) {
+    await withRoom(async ({ page, emit }) => {
+      await emit(snapshotOf(span(1, 9), { room: { ...fixture.room, label: "Signal Lab" }, members: agents(5), offers: ["nudge", "mute"] }));
+      await waitForSeq(page, 9);
+      await lookLoaded(page);
+      const corners = ["#open-sessions", "#open-menu", ".at-button", ".room .send-button"];
+      const boxes = () => Promise.all(corners.map(name => boxOf(page, name)));
+      const [menu, more, at, send] = await boxes();
+      assert.deepEqual([menu.left, 390 - more.right, at.left, 390 - send.right], [12, 12, 12, 12], "a tab");
+      assert.ok(menu.top < 16 && height - send.bottom === 8, `a tab: ${menu.top}, ${height - send.bottom}`);
+      assert.equal(await page.locator(".workspace").evaluate(node => getComputedStyle(node).borderTopWidth), "4px");
+
+      // The browser allows full screen only after a press.
+      await page.evaluate(() => document.addEventListener("click", () => document.documentElement.requestFullscreen(), { once: true }));
+      await page.locator(".message .copy").last().click();
+      await page.waitForFunction(() => matchMedia("(display-mode: fullscreen)").matches);
+      assert.equal(await page.locator(".workspace").evaluate(node => getComputedStyle(node).borderTopWidth), "0px");
+      const away = async name => {
+        for (const box of await page.locator(name).evaluateAll(nodes => nodes.filter(node => node.offsetWidth).map(node => {
+          const { left, top, right, bottom } = node.getBoundingClientRect();
+          return [left, top, innerWidth - right, innerHeight - bottom];
+        }))) {
+          assert.ok(Math.min(box[0], box[2]) >= 19.5 && Math.min(box[1], box[3]) >= 17.5, `${name}: ${box}`);
+        }
+      };
+      for (const name of corners) await away(name);
+      const full = await boxes();
+      const lines = await page.locator(".room-title h1").evaluate(node => node.offsetHeight / parseFloat(getComputedStyle(node).lineHeight));
+      assert.ok(lines < 1.5, "the title keeps one line");
+      assert.ok(full[0].top <= 21 && height - full[3].bottom <= 20, "no more space than that");
+
+      await page.locator(".open-members").click();
+      await away("dialog.room-dialog");
+      await page.locator(".room-dialog .member button.name").last().click();
+      await away("dialog.member-menu");
+    }, { viewport: { width: 390, height }, touch: true });
+  }
 });
 
 test("a key in the text draws no message again", async () => {

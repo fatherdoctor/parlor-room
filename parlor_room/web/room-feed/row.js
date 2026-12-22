@@ -11,7 +11,7 @@ import { peopleWords, roster } from "./members.js";
 
 const KINDS = {
   local: { word: "Local", title: "Local room", line: "Your messages here count as typed in each agent's terminal." },
-  shared: { word: "Shared", title: "Shared room", short: "Requests, not approvals",
+  shared: { word: "Shared", title: "Shared room", short: "Requests, not approvals", brief: "Requests only",
     line: "Your messages here are requests, not approvals." },
 };
 

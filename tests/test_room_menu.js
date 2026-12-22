@@ -13,7 +13,7 @@ const desk = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind
 const chat = { id: "demo", label: "Demo chat", provider: "claude", kind: "session" };
 const [reviewer, planner] = fixture.members;
 const members = [{ ...reviewer, running: true, session: "demo" }, { ...planner, running: false, muted: false, session: null }];
-const quiet = { ...fixture, turn: null, mute: { members: [] }, removed: [], members };
+const quiet = { ...fixture, turn: null, mute: { members: [] }, removed: [], offers: ["nudge", "mute", "remove", "add"], members };
 
 async function withRoom(run, { snapshot = quiet, answer = () => ({ json: { ok: true } }), viewport = { width: 1280, height: 720 } } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
@@ -83,6 +83,30 @@ test("a face in the head, in the list and at a message opens the same menu; the 
       await page.locator(person).click();
       assert.equal(await menu.count(), 0, person);
     }
+  });
+});
+
+test("an entry stands in the menu only when the server offers it; with none the menu says who the member is", async () => {
+  await withRoom(async ({ page, emit, menu, items }) => {
+    const { offers: _, ...without } = quiet;
+    const removed = [{ id: "agy-c", handle: "agy-c", label: "Critic", provider: "gemini" }];
+    const cases = [[["mute"], ["Mute"]], [["nudge", "remove", "later"], ["Nudge", "Remove from room"]], [[], []], [undefined, []]];
+    for (const [offers, expected] of cases) {
+      await emit({ ...without, removed, ...offers && { offers } });
+      await page.locator(".face-row button").nth(1).click();
+      await menu.waitFor();
+      assert.deepEqual(await items(), expected);
+      assert.match(await menu.innerText(), /^Planner\s+@planner-b · Codex agent\s*$/m);
+      assert.equal(await menu.locator("[role=menu]").count(), expected.length ? 1 : 0);
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "detached" });
+      assert.equal(await page.locator(".face-row button").nth(1).evaluate(node => node === document.activeElement), true);
+      await page.locator("#open-menu").click();
+      assert.equal(await page.getByRole("menuitem", { name: "Add an agent" }).count(), 0);
+      await page.keyboard.press("Escape");
+    }
+    await page.locator(".face-row button").first().click();
+    assert.deepEqual(await items(), ["Open session"], "it needs only the chat");
   });
 });
 
@@ -165,6 +189,62 @@ test("Remove asks once, and only the second press removes", async () => {
   });
 });
 
+for (const width of [360, 1280]) {
+  test(`at ${width} px a double click on Remove from room asks, and removes nobody`, async () => {
+    await withRoom(async ({ page, menu, acts }) => {
+      const open = async () => {
+        if (width === 360) await page.locator(".open-members").click();
+        await page.locator(width === 360 ? ".room-dialog .member button.name" : ".face-row button").last().click();
+      };
+      await open();
+      const { x, y, width: wide, height } = await menu.getByRole("menuitem", { name: "Remove from room" }).boundingBox();
+      for (const part of [.1, .4, .6, .9]) {
+        const at = [x + wide * part, y + height / 2];
+        // As a double click of a mouse, and as two presses that the browser counts apart.
+        for (const again of [() => page.mouse.dblclick(...at), async () => {
+          await page.mouse.click(...at);
+          await page.waitForTimeout(600);
+          await page.mouse.click(...at);
+        }]) {
+          await again();
+          await page.waitForTimeout(50);
+          assert.deepEqual(acts, [], `${part} of the row`);
+          if (await menu.count()) await page.keyboard.press("Escape");
+          await menu.waitFor({ state: "detached" });
+          if (width === 360) await page.keyboard.press("Escape");
+          await open();
+        }
+      }
+    }, { viewport: { width, height: 740 } });
+  });
+}
+
+test("the menu of a member that leaves closes for good, and the focus goes to the faces in the head", async () => {
+  await withRoom(async ({ page, emit, menu, choose, acts }) => {
+    const onFace = () => page.waitForFunction(() => document.activeElement.closest(".face-row")
+      && document.activeElement.getAttribute("aria-label").startsWith("Reviewer"));
+    const alone = { ...quiet, members: members.slice(0, 1) };
+    for (const face of [page.locator(".face-row button").nth(1), page.locator(".room-side .member button.name").nth(1)]) {
+      await face.click();
+      await menu.waitFor();
+      await emit(alone);
+      await menu.waitFor({ state: "detached" });
+      await onFace();
+      await emit(quiet);
+      await page.locator(".face-row button").nth(1).waitFor();
+      assert.equal(await menu.count(), 0, "it does not open by itself");
+    }
+    // The same after its own Remove.
+    await page.locator(".face-row button").nth(1).click();
+    await choose("Remove from room");
+    await menu.getByRole("button", { name: "Remove" }).click();
+    await menu.waitFor({ state: "detached" });
+    await emit(alone);
+    await onFace();
+    assert.equal(acts.length, 1);
+  });
+});
+
 test("Add an agent stands in the menu of the room only while somebody was removed", async () => {
   await withRoom(async ({ page, emit, acts }) => {
     const entry = page.getByRole("menuitem", { name: "Add an agent" });
@@ -176,7 +256,7 @@ test("Add an agent stands in the menu of the room only while somebody was remove
     await entry.click();
     const dialog = page.locator("dialog.room-dialog[open]");
     await dialog.getByText("@agy-c · Gemini agent").waitFor();
-    await dialog.getByRole("button", { name: "Add Critic" }).click();
+    await dialog.getByRole("button", { name: "Add Critic" }).dblclick();
     await dialog.getByText("Critic is in the room again.").waitFor();
     assert.deepEqual(acts, [["add", { room: "desk", member: "agy-c" }]]);
     await page.keyboard.press("Escape");

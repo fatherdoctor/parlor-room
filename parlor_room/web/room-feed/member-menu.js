@@ -20,26 +20,30 @@ export async function changeMember(action, roomId, memberId, extra) {
   }
 }
 
-// Below the face, or above it near the end of the page, and never beyond an edge.
+// Below the face, or above it near the end of the page. The margin of the menu keeps it away from every edge.
 function place(node, at) {
+  const edge = parseFloat(getComputedStyle(node).marginLeft);
   const { width, height } = node.getBoundingClientRect();
   const { clientWidth, clientHeight } = document.documentElement;
   const below = at.bottom + 4;
-  node.style.left = `${Math.max(8, Math.min(at.left, clientWidth - width - 8))}px`;
-  node.style.top = `${Math.max(8, below + height > clientHeight - 8 ? at.top - height - 4 : below)}px`;
+  const top = below + height > clientHeight - edge ? at.top - height - 4 : below;
+  node.style.left = `${Math.max(0, Math.min(at.left, clientWidth - width - edge) - edge)}px`;
+  node.style.top = `${Math.max(0, Math.min(top, clientHeight - height - edge) - edge)}px`;
 }
 
-// `at` is the box of the face or name that was pressed. `openChat` is null for a member without a chat in the list.
-export function MemberMenu({ roomId, member, at, direct, openChat, onClose }) {
+// `at` is the box of the face or name that was pressed, and `offers` has the words of the entries that work here.
+// `openChat` is null for a member without a chat in the list. With no entry left, the menu only says who the member is.
+export function MemberMenu({ roomId, member, at, offers, openChat, onClose }) {
   const dialog = useRef(null);
-  const [asking, setAsking] = useState(false);
+  // While the question stands, the side of its Remove: "start" or "end".
+  const [asking, setAsking] = useState(null);
   const [note, setNote] = useState("");
   const sent = useRef(false);
   const name = memberName(member);
 
   useLayoutEffect(() => { dialog.current.showModal(); }, []);
   useLayoutEffect(() => { place(dialog.current, at); });
-  useLayoutEffect(() => { dialog.current.querySelector("button").focus(); }, [asking]);
+  useLayoutEffect(() => { (dialog.current.querySelector(".cancel") ?? dialog.current.querySelector("button"))?.focus(); }, [asking]);
 
   async function run(action, extra, words) {
     if (sent.current) return;
@@ -56,10 +60,30 @@ export function MemberMenu({ roomId, member, at, direct, openChat, onClose }) {
     if (!step || asking) return;
     event.preventDefault();
     const items = [...dialog.current.querySelectorAll("[role=menuitem]")];
-    items.at((items.indexOf(document.activeElement) + step) % items.length).focus();
+    items.at((items.indexOf(document.activeElement) + step) % items.length)?.focus();
   }
 
+  // A second press by habit lands where the first one was. So Remove stands on the other half of the menu, and the second
+  // press of a double click does nothing.
+  function ask(event) {
+    const { left, width } = dialog.current.getBoundingClientRect();
+    setAsking(event.clientX > left + width / 2 ? "start" : "end");
+    setNote("");
+  }
+  const cancel = html`<button type="button" key="cancel" class="secondary cancel" onClick=${() => {
+    setAsking(null);
+    setNote("");
+  }}>Cancel</button>`;
+  const remove = html`<button type="button" key="remove" class="primary"
+    onClick=${event => event.detail <= 1 && run("remove")}>Remove</button>`;
   const item = (words, onClick) => html`<button type="button" class="quiet" role="menuitem" onClick=${onClick}>${words}</button>`;
+  const entries = [
+    openChat && item("Open session", openChat),
+    offers.includes("nudge") && item("Nudge", () => run("nudge")),
+    offers.includes("mute") && item(member.muted ? "Unmute" : "Mute",
+      () => run("mute", { muted: !member.muted }, member.muted ? "Unmuted." : "Muted.")),
+    offers.includes("remove") && item("Remove from room", ask),
+  ].filter(Boolean);
   // A press beside the menu lands on the dialog itself.
   return html`
     <dialog class="member-menu" ref=${dialog} aria-label=${name} onClose=${onClose} onKeyDown=${press}
@@ -73,15 +97,8 @@ export function MemberMenu({ roomId, member, at, direct, openChat, onClose }) {
         ${asking ? html`
           <p>Remove ${name} from this room? Its session goes on.</p>
           <div class="actions">
-            <button type="button" class="secondary" onClick=${() => { setAsking(false); setNote(""); }}>Cancel</button>
-            <button type="button" class="primary" onClick=${() => run("remove")}>Remove</button>
-          </div>` : html`
-          <div class="menu-items" role="menu" aria-label=${name}>
-            ${openChat && item("Open session", openChat)}
-            ${item("Nudge", () => run("nudge"))}
-            ${item(member.muted ? "Unmute" : "Mute", () => run("mute", { muted: !member.muted }, member.muted ? "Unmuted." : "Muted."))}
-            ${!direct && item("Remove from room", () => { setAsking(true); setNote(""); })}
-          </div>`}
+            ${asking === "start" ? [remove, cancel] : [cancel, remove]}
+          </div>` : entries.length > 0 && html`<div class="menu-items" role="menu" aria-label=${name}>${entries}</div>`}
         <p class="menu-note" role="status">${note}</p>
       </div>
     </dialog>
