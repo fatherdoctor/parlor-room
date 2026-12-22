@@ -290,9 +290,11 @@ function RoomDialog({ title, onClose, children }) {
 // The faces in the head. On a wide page each one is a button. A phone has no room for a full target for each, so there the
 // row is one button that opens the list of the members.
 const FACES = 4;
+const POINTER_HOLD_MS = 2000;
 
 // The busy members first, each part in the order of the room. While a finger or the focus is on the button the order
-// stays, so that no face moves away under it.
+// stays, so that no face moves away under it. After a touch the event that the pointer left can be missing, so the hold of
+// a pointer also ends some time after its last event.
 function useBusyFirst(members) {
   const [, redraw] = useState(0);
   const order = useRef([]);
@@ -306,9 +308,20 @@ function useBusyFirst(members) {
   const release = reason => () => {
     if (held.current.delete(reason) && !held.current.size) redraw(count => count + 1);
   };
+  const timer = useRef(null);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const pointerGone = () => {
+    clearTimeout(timer.current);
+    release("pointer")();
+  };
+  const pointerHere = () => {
+    clearTimeout(timer.current);
+    held.current.add("pointer");
+    timer.current = setTimeout(pointerGone, POINTER_HOLD_MS);
+  };
   return [[...members].sort((a, b) => place(a) - place(b)), {
-    onPointerEnter: hold("pointer"), onPointerDown: hold("pointer"), onPointerLeave: release("pointer"),
-    onPointerCancel: release("pointer"), onFocus: hold("focus"), onBlur: release("focus"),
+    onPointerEnter: pointerHere, onPointerDown: pointerHere, onPointerMove: pointerHere, onPointerUp: pointerHere,
+    onPointerLeave: pointerGone, onPointerCancel: pointerGone, onFocus: hold("focus"), onBlur: release("focus"),
   }];
 }
 

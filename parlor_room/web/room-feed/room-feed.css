@@ -3,13 +3,14 @@
 @import url("picker.css");
 @import url("image.css");
 
-/* The space at the two sides of a room, for its head and for the buttons of the page on it. */
+/* The space at the two sides of a room, for its head and for the buttons of the page on it. The part for the round corners
+   of a phone comes from shell/layout.css, the same as for a one-to-one chat. */
 .conversation {
-  --room-side: .75rem;
-  --room-top: 0px;
+  --room-side: max(.75rem, var(--corner-side));
+  --room-top: var(--corner-top);
   --room-bottom: calc(.5rem + env(safe-area-inset-bottom, 0px));
   /* The space between the edge of the page and a menu or a dialog. */
-  --room-gap: 8px;
+  --room-gap: max(8px, var(--corner-x));
 }
 
 /* The room has a head of its own. The bar of the page gives it only the Chats and More buttons, which lie on the two
@@ -237,19 +238,9 @@
   .room > .feed { gap: .9rem; }
 }
 
-/* In full screen on a phone the round corners cut into the page. Many phones report no safe area for them, so the room has
-   a least space of its own: 20 pixels from each side and the top to a button, and 18 below the last row. The page keeps the
-   safe areas of the top and the sides free (shell/app.css), so only the rest is added here. */
+/* In full screen on a phone the space for the corners is enough below the last row, with nothing added to it. */
 @media (display-mode: standalone) and (pointer: coarse), (display-mode: fullscreen) and (pointer: coarse) {
-  .conversation {
-    --room-top: max(0px, 20px - (var(--bar-height) - max(2.75rem, 44px)) / 2 - env(safe-area-inset-top, 0px));
-    --room-bottom: max(18px, env(safe-area-inset-bottom, 0px));
-    --room-gap: 20px;
-  }
-}
-@media (max-width: 49.99rem) and (display-mode: standalone) and (pointer: coarse),
-  (max-width: 49.99rem) and (display-mode: fullscreen) and (pointer: coarse) {
-  .conversation { --room-side: max(.75rem, 20px - env(safe-area-inset-left, 0px)); }
+  .conversation { --room-bottom: var(--corner-bottom); }
 }
 
 /* The room's row in the chat list, and the headings of the list. */
