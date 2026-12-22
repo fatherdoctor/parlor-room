@@ -320,6 +320,28 @@ class Pass:
         return any(row is not None and row["state"] == "stopped" and row["reason"] is None
                    for mine in self.waiting().values() for _, row in mine)
 
+    def asleep(self):
+        """The members with an ask that no wake reached, and that only their owner can make wakeable again.
+
+        The last answer of an endpoint is the one that `agents.state` shows as `no_wake`. An ask without a row is new:
+        its first wake can still arrive, so it says nothing of a member that has a wake socket."""
+        from . import agents
+        found = []
+        for member_id, mine in self.waiting().items():
+            record = self.roster.get(member_id)
+            if record is None:
+                continue
+            states = {None if row is None else row["state"] for _, row in mine}
+            if not record.wake_socket:
+                sleeps = bool(states & {None, "deferred", "sending"})
+            else:
+                # `sending` counts, or the word would go for a moment at each new look.
+                sleeps = (bool(states & {"deferred", "sending"})
+                          and Controller.answers.get(member_id) in agents.NO_WAKE)
+            if sleeps:
+                found.append(member_id)
+        return found
+
     def notice(self, record):
         """The one notice of a stop, for the operator and for the feeds."""
         stored = self.gates.store.append(self.tx, Message(
@@ -846,8 +868,12 @@ def prune(tx, below_seq):
 def summary(tx):
     """The keys `allowance` and `automation` of the stream snapshot: the automatic wakes left under the room
     cap, for each member the whole seconds until its next wake of each cause and, after a refusal of its endpoint, the
-    word in `refused`, and whether the room stopped
-    waking a member that did not answer."""
+    word in `refused`, and whether the room stopped waking a member that did not answer.
+
+    `asleep` has the IDs of the members that only their owner can make wakeable again (`Pass.asleep`), and `reachable`
+    says whether the socket through which the agents of this room come is served. Both are facts of now: nothing is
+    stored for them and no endpoint is asked."""
+    from . import members as sockets
     gates = pipeline.real_gates()
     roster = gates.members.roster(tx)
     left = pipeline.ROOM_WAKE_LIMIT + len(roster) - Tables.room_wakes(tx, pipeline.ROOM_WAKE_WINDOW)
@@ -865,5 +891,8 @@ def summary(tx):
         if words:
             waits["refused"] = words[-1]
         members[member.member_id] = waits
+    # A direct room has a socket of its own; every other room shares the one of the site (`service.Door`).
+    socket_key = tx.room.id if tx.room.form == "direct" else sockets.Listener.SITE
     return {"allowance": {"room_auto_left": max(0, left), "members": members},
-            "automation": {"state": "stopped" if stopped else "on", "reason": "no_response" if stopped else None}}
+            "automation": {"state": "stopped" if stopped else "on", "reason": "no_response" if stopped else None,
+                           "asleep": room.asleep(), "reachable": socket_key in sockets.Listener.serving}}
