@@ -14,7 +14,8 @@ from .access import digest
 
 
 # Names, not modules: an API module imports the types below, so it is loaded only when the table is built.
-MODULES = ("sessions_api", "approvals_api", "settings_api")
+MODULES = ("sessions_api", "approvals_api", "settings_api", "room.api", "room.settings_api", "room.api_images",
+           "room.api_turn")
 # The one route without a cookie. It stays in server.py, and no module may name it.
 ENROLL = "/api/enroll"
 
@@ -24,6 +25,18 @@ class Route:
     handler: Callable
     # The action word of the audit record of a write; None for a read.
     action: str | None = None
+    # "json", or "bytes" for a POST whose raw body has its own size limit and list of types.
+    body: str = "json"
+    max_bytes: int | None = None
+    types: tuple = ()  # lower case, without parameters
+
+    def __post_init__(self):
+        if self.body not in ("json", "bytes"):
+            raise ValueError("A route body is json or bytes")
+        # A tuple, because `in` on a single string would also match a part of a type.
+        if self.body == "bytes" and not (self.max_bytes and self.max_bytes > 0 and self.types
+                                         and isinstance(self.types, tuple)):
+            raise ValueError("A bytes route needs max_bytes and a tuple of types")
 
 
 class Device:
@@ -43,8 +56,10 @@ class Device:
 class Request:
     settings: object
     query: dict  # as parse_qs returns it: each name has a list of values
-    body: dict | None  # the parsed JSON object of a POST; None for a GET
+    body: dict | None  # the parsed JSON object of a POST; None for a GET and for a bytes route
     device: Device
+    raw: bytes | None = None  # the whole body of a bytes route
+    content_type: str | None = None  # its declared type, one of the route's `types`; the content is not checked
 
 
 @dataclass(frozen=True)
@@ -52,6 +67,17 @@ class Response:
     code: int
     data: dict
     audit: dict | None = None  # extra audit fields, from the allowed names only
+
+
+@dataclass(frozen=True)
+class Blob:
+    """An answer in bytes. server.py writes its type, its length and `headers`, and adds no protection of its own:
+    the handler names every header that its content needs."""
+
+    code: int
+    data: bytes
+    content_type: str
+    headers: tuple = ()  # (name, value) pairs
 
 
 @dataclass(frozen=True)
