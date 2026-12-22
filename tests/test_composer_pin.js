@@ -76,7 +76,7 @@ test("phone composer stays pinned during touch scrolling and keyboard resize", a
     assert.equal((await header.boundingBox()).y, top.y + 20);
     const panned = await composer.boundingBox();
     assert.equal(panned.y + panned.height, 520);
-    await visibleArea(270, 70, 2);
+    await visibleArea(250, 70, 2);
     assert.deepEqual(await composer.boundingBox(), panned);
     assert.equal((await header.boundingBox()).y, top.y + 20);
     await visibleArea(844, 0);
@@ -133,7 +133,9 @@ test("pasted text replaces an inline completion and sends its trailing backslash
     const sent = page.waitForResponse(response => new URL(response.url()).pathname === "/api/send");
     await input.press("Enter");
     assert.equal((await sent).status(), 204);
-    assert.deepEqual(attempts, [{ session: session.id, text: expected, generation: snapshot.generation }]);
+    const [{ id, ...attempt }] = attempts;
+    assert.match(id, /^[a-f0-9]{32}$/);
+    assert.deepEqual([attempt, attempts.length], [{ session: session.id, text: expected, generation: snapshot.generation }, 1]);
   } finally {
     await browser.close();
   }

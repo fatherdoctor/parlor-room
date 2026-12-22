@@ -475,7 +475,7 @@ class SummaryTests(ApiCase):
 
     def test_the_row_of_an_empty_room(self):
         self.assertEqual(self.summary(), {"room_generation": self.snapshot()["room_generation"], "last_seq": 0,
-                                          "member_count": 2, "paused": False, "muted": False})
+                                          "last_note": 0, "member_count": 2, "paused": False, "muted": False})
 
     def test_a_removed_member_is_not_counted(self):
         self.gates.members.records = self.settings.room.members[:1]

@@ -4,8 +4,13 @@
 .rename .name-form > * { min-width: 0; }
 .rename p { margin: 0; }
 .rename h2 { margin: 0; overflow-wrap: anywhere; }
+/* The name stands first and in one line, so that the keyboard of a phone leaves it in sight. */
+.rename .name-line { display: flex; align-items: center; gap: .5rem; font-weight: 700; }
+.rename .name-line button { flex: none; padding-inline: .25rem; color: var(--accent); }
+.rename .name-line [aria-pressed="true"] { color: var(--muted); }
 .rename input {
-  inline-size: 100%;
+  flex: 1 1 0;
+  min-inline-size: 0;
   min-block-size: max(2.75rem, 44px);
   padding: .45rem .75rem;
   border: 1px solid var(--muted);
@@ -27,7 +32,6 @@
 .rename .at-name input { padding-inline-start: 2rem; }
 .rename .offer { max-inline-size: 100%; margin-block-end: .5rem; font-size: .8125rem; overflow-wrap: anywhere; }
 .rename input[aria-invalid="true"] { border-color: var(--error); }
-.rename .hint { margin-block: .25rem; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
 /* The line is there before its text, so that a refusal does not move the button under a second press. */
 .rename .field-note { min-block-size: 1lh; color: var(--error); font-size: .8125rem; overflow-wrap: anywhere; }
 /* The old names. The buttons keep the end of the line, so "Keep it", the last one, has the place of "Free it now". */
@@ -37,6 +41,7 @@
 .rename .old-name > div { display: flex; margin-inline-start: auto; }
 .rename .old-name button { font-size: .8125rem; }
 .rename .old-name > .field-note { flex: 1 0 100%; }
+.rename [data-part="name"] .field-note { min-block-size: 0; }
 
 .rename .dialog-head { justify-content: start; margin-block-end: .25rem; }
 .rename .part-head { display: flex; align-items: center; justify-content: space-between; min-block-size: 2.75rem; font-weight: 700; }

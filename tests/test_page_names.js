@@ -109,7 +109,7 @@ test("with the owner of today the new modules hold their places and add nothing 
   const doc = fakeDocument([
     ["nav", "session-list"], ["nav", "mobile-session-list"], ["dialog", "session-drawer"], ["aside", "session-rail"],
     ["button", "open-sessions"], ["div", "events"], ["button", "clear-recovered-drafts"],
-    ["dialog", "text-size-dialog"], ["dialog", "theme-dialog"], ["div", "menu-anchor"],
+    ["dialog", "text-size-dialog"], ["dialog", "theme-dialog"], ["div", "menu-anchor"], ["span", "usage"],
   ]);
   const { querySelector } = doc;
   doc.querySelector = selector => selector === ".menu-anchor" ? doc.getElementById("menu-anchor") : querySelector(selector);

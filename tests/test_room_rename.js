@@ -12,7 +12,9 @@ const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_s
 const desk = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" };
 const [reviewer, planner] = fixture.members;
 const NONE = { name: null, look: null, face: null };
-const members = [{ ...reviewer, profile: { name: "Reviewer", look: "teal", face: null } }, { ...planner, profile: NONE }];
+// As a server sends them that cannot change it.
+const members = [{ ...reviewer, profile: { name: "Reviewer", look: "teal", face: null } }, { ...planner, profile: NONE }]
+  .map(({ handles, ...member }) => member);
 // As a server sends them that can change the word after the "@".
 const withHandles = members.map(member => ({ ...member, handles: [member.handle] }));
 // Noon, so that it is this day in the time zone of the test.
@@ -315,6 +317,8 @@ test("the offer and the @ name work by keyboard", async () => {
     await page.keyboard.press("Control+A");
     await page.keyboard.type("Juniper the Gardener");
     await offer.waitFor();
+    // "Standard" stands at the end of the line of the name.
+    await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");
     assert.equal(await hasFocus(offer), true);
     await page.keyboard.press("Enter");
@@ -324,7 +328,7 @@ test("the offer and the @ name work by keyboard", async () => {
     await page.keyboard.press("End");
     await page.keyboard.type("-2");
     await page.keyboard.press("Tab");
-    assert.equal(await hasFocus(button("Cancel")), true);
+    assert.equal(await hasFocus(dialog.locator('[data-part="face"]').getByRole("button", { name: "Standard" })), true);
     await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Enter");
     await dialog.waitFor({ state: "detached" });
@@ -347,7 +351,7 @@ test("with eight members on a phone every control is a full target on the page, 
     assert.deepEqual(await dialog.locator(".colors button").evaluateAll(nodes => nodes.map(node => node.title)),
       ["Teal", "Blue", "Violet", "Rose", "Amber", "Green", "Slate", "Brown"]);
     const order = await dialog.locator("[data-part]").evaluateAll(nodes => nodes.map(node => node.dataset.part));
-    assert.deepEqual(order, ["face", "look", "name", "handle"], "the faces come first");
+    assert.deepEqual(order, ["name", "handle", "face", "look"], "the fields come first, away from the keyboard");
     assert.ok(await dialog.locator(".face-choices button").count() >= 24);
     for (const control of await dialog.locator("button, input").all()) {
       const { width, height } = await control.boundingBox();

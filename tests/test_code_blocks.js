@@ -65,7 +65,7 @@ const env = vm.createContext({
 // The vendored module as a script: its exports become globals of the context, as the imports are in the page.
 vm.runInContext(`(() => {${fs.readFileSync(path.join(web, 'vendor/preact-htm.js'), 'utf8').replace(/export\s*\{([^}]*)\};?\s*$/,
   (_, names) => `Object.assign(globalThis, {${names.replace(/(\w+) as (\w+)/g, '$2: $1')}});`)}})();`, env);
-for (const name of ['lib/markdown.js', 'messages/transcript-view.js', 'messages/receipt.js', 'messages/row.js', 'messages/rows.js']) {
+for (const name of ['lib/markdown.js', 'messages/transcript-view.js', 'messages/receipt.js', 'messages/bubble.js', 'messages/row.js', 'messages/rows.js']) {
   vm.runInContext(fs.readFileSync(path.join(web, name), 'utf8').replace(/^import .*;$/gm, '').replaceAll('export ', ''), env);
   if (name === 'lib/markdown.js') vm.runInContext('const showToolSteps = false;', env);
 }

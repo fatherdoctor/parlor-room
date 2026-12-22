@@ -2,7 +2,7 @@
 // device shows the same one; this browser keeps a copy of it and of the shades for the first paint (look-start.js).
 import { request } from "../core/api.js";
 import { createSlice, getState, useStore } from "../core/store.js";
-import { COLOR_SETS, STANDARD, TINTED, knownChoice, shadesOf } from "../lib/colors.js";
+import { CHOSEN, COLOR_SETS, STANDARD, knownChoice, shadesOf } from "../lib/colors.js";
 import { browserStorage } from "../lib/device-prefs.js";
 import { html, useState } from "../vendor/preact-htm.js";
 
@@ -11,7 +11,6 @@ export const COLORS_KEY = "parlor-room-colors";
 const SAVE_FAILED = "Could not save the color. Try again.";
 const PICKER_MS = 60000;
 const SCHEMES = ["dark", "light"];
-const TOKENS = [...TINTED, "main"];
 
 // `shown` is what the page has now, `note` a message about the last save.
 const slice = createSlice("ui.colors", { shown: STANDARD, note: "" });
@@ -34,7 +33,7 @@ function lookTokens(scheme) {
   Object.assign(probe.dataset, { look, scheme });
   document.body.append(probe);
   const style = getComputedStyle(probe);
-  const tokens = Object.fromEntries(TOKENS.map(name => [name, style.getPropertyValue(`--${name}`).trim()]));
+  const tokens = Object.fromEntries(CHOSEN.map(name => [name, style.getPropertyValue(`--${name}`).trim()]));
   probe.remove();
   // A style file that is still on its way has no answer yet.
   if (tokens.main) known.set(key, tokens);
@@ -46,13 +45,17 @@ const shadesIn = (choice, scheme) => (choice === STANDARD ? {} : shadesOf(choice
 // Puts the colors of the shown choice on the page. Called again when the scheme or the look changes.
 function paint() {
   const root = document.documentElement;
-  const shades = shadesIn(colorState(getState()).shown, root.dataset.scheme);
-  for (const name of TOKENS) {
+  const { shown } = colorState(getState());
+  const shades = shadesIn(shown, root.dataset.scheme);
+  // A look can draw more for a ready set than its colors.
+  if (Object.hasOwn(COLOR_SETS, shown)) root.dataset.colors = shown;
+  else delete root.dataset.colors;
+  for (const name of CHOSEN) {
     if (shades[name]) root.style.setProperty(`--${name}`, shades[name]);
     else root.style.removeProperty(`--${name}`);
   }
   // The browser's bar has the color of the page's header, as in looks.js.
-  const bar = getComputedStyle(root).getPropertyValue("--panel").trim();
+  const bar = shades.header ?? getComputedStyle(root).getPropertyValue("--panel").trim();
   if (bar) document.querySelector('meta[name="theme-color"]')?.setAttribute("content", bar);
 }
 

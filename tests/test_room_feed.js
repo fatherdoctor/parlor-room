@@ -171,8 +171,7 @@ test("the view has its fixed parts with a room of two", async () => {
     assert.equal(await reply.getAttribute("data-role"), "agent");
     assert.equal(await reply.getAttribute("data-color"), "teal");
     assert.equal(await reply.locator("button.name").textContent(), "Reviewer");
-    assert.equal(await reply.locator(".handle").textContent(), "@claude-a");
-    assert.equal(await reply.locator(".provider").textContent(), "Claude agent");
+    assert.equal(await reply.locator(".handle, .provider").count(), 0, "a chat name is enough");
     const face = reply.locator(".face");
     assert.match(await face.evaluate(node => node.outerHTML),
       /^<span class="face" data-face="[a-z]+" data-color="teal" aria-hidden="true"><\/span>$/);

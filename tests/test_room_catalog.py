@@ -221,6 +221,12 @@ class ImportTests(RoomsCase):
     def block(self, name, rows, **fields):
         return super().block(name, rows, **{**fields, **({"form": "direct"} if name == "solo" else {})})
 
+    def test_a_room_without_notes_keeps_that_in_the_catalog(self):
+        block = self.block
+        with patch.object(self, "block", lambda name, rows: block(name, rows, notes=False)):
+            self.open()
+        self.assertEqual({room.id: room.notes for room in catalog.open_rooms(self.settings)}, {"desk": False, "solo": False})
+
     def v02(self):
         """The room as an older server left it."""
         self.say("desk", "From before.")

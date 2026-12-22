@@ -44,7 +44,7 @@
 /* The icon of an agent stands before its name and its state. A long press belongs to the page, not to a text selection. */
 .session-button:has(> .face) { --face: 2.25rem; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: .65rem; }
 .session-button > .face { grid-row: 1 / span 2; align-self: center; }
-.session-button:has(> .face) :is(.session-list-time, .unread) { grid-column: 3; }
+.session-button:has(> .face) :is(.session-list-time, .unread, .new-notes) { grid-column: 3; }
 .session-button:has(> .face) .session-list-status { grid-column: 2 / -1; }
 .session-button { -webkit-touch-callout: none; user-select: none; }
 
@@ -78,15 +78,13 @@
 }
 
 .topbar {
-  /* The icon, and not the space for the finger around it, stands on the line of the text below. */
-  --icon-inset: .7rem;
   display: flex;
   align-items: center;
   gap: .25rem;
   /* The space for the round corners of a phone comes from shell/layout.css. */
   min-height: calc(var(--bar-height) + var(--corner-top));
-  padding: calc(.2rem + var(--corner-top)) max(clamp(.8rem, 4vw, 2rem) - var(--icon-inset), var(--corner-side) - var(--icon-inset)) .2rem;
-  background: var(--panel);
+  padding: calc(.2rem + var(--corner-top)) var(--head-side) .2rem;
+  background: var(--header, var(--panel));
 }
 
 h1, h2, p { margin: 0; }
@@ -175,6 +173,8 @@ h2 { font-size: 1.02rem; }
   border-radius: 50%;
   background: var(--muted);
 }
+/* The state of a one-on-one chat, at its name. */
+.topbar > .status-dot { inline-size: .55rem; block-size: .55rem; margin-inline-end: .2rem; }
 .status-dot[data-state="ready"] { background: var(--ok); }
 .status-dot:is([data-state="working"], [data-state="approval"]) { background: var(--amber); }
 .status-dot[data-state="offline"] { background: var(--error); }

@@ -25,7 +25,7 @@ from .audit import audit
 from .codex_adapter import CodexAdapter, CodexRejected
 from .local_socket import clear_socket, peer_uid, unix_server
 from .messages import MAX_JSON, validate_message
-from .snapshot import Snapshot
+from .snapshot import SHORTENED, Snapshot
 
 try:
     # The only room file an adapter uses; it imports the standard library only.
@@ -41,7 +41,7 @@ HEALTH_REQUEST = b"health\n"
 MAX_SNAPSHOT = 8 * 1024 * 1024
 SIZE_NOTICE = {"id": "history-size-limit", "kind": "notice", "role": "system",
                "text": "Older turns trimmed (size limit)"}
-CUT_MARK = "\n[Text cut: size limit]"
+CUT_MARK = f"\n{SHORTENED}"
 
 CLOCK = time.time
 
@@ -368,7 +368,7 @@ class CodexBridgeAdapter:
             raise ValueError("History unavailable")
         return page
 
-    def send(self, message, generation):
+    def send(self, message, generation, message_id=None):
         """The word of `CodexAdapter.send`. An older bridge does not say that a message waits, so its word is "turn"."""
         validate_message(message, multiline=self.multiline)
         data = self.submit({"type": "send", "text": message, "generation": generation})

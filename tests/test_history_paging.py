@@ -22,7 +22,7 @@ MAX_PAGES = 100
 # All ages stay hours away from the 2-hour and 7-day limits, so a slow run gives the same result.
 AGES = (48, 5, 1)
 NOT_JSON = (b"not json", b"", b'{"cut": ', b"\xff broken")
-GEMINI_LABELS = {"DONE": "Tool step completed", "ERROR": "Tool step failed", "RUNNING": "Tool step in progress"}
+GEMINI_LABELS = {"DONE": "Tool result", "ERROR": "Tool failed", "CANCELED": "Tool canceled"}
 
 
 def timestamp(hours):

@@ -5,7 +5,7 @@
 // The standard is what the look draws itself. Any other choice gives a new --main and turns the quiet colors of the look
 // (its grounds, lines and plain text) to the hue of that color. Each of them keeps its own luminance, and contrast
 // depends on nothing else, so all that was readable stays readable: the names of the members and the status dots, which
-// keep their colors, too.
+// keep their colors, too. A set can also bring its own `shades`; then nothing is worked out.
 
 export const STANDARD = "blue";
 // One main color for the dark scheme and one for the light scheme. The names are COLOR_SETS of settings_api.py. The values
@@ -17,11 +17,28 @@ export const COLOR_SETS = Object.freeze({
   violet: { label: "Violet", dark: "#d3b8ff", light: "#7a2aa8" },
   gray: { label: "Gray", dark: "#cdd3de", light: "#4a5163" },
   lime: { label: "Lime", dark: "#d3fc76", light: "#456400" },
+  // Plain grays, and a deep blue for the person's own messages. `header`, `theirs` and `busy` are tokens that only a set
+  // like this one gives; without them the page takes --panel, --raised and --amber.
+  charcoal: { label: "Charcoal", dark: "#6ea8ec", light: "#1d5fa8", shades: {
+    dark: { header: "#0b0b0b", page: "#191919", text: "#f0f0f0", panel: "#1f1f1f", raised: "#2f2f2f", theirs: "#1f1f1f",
+      line: "#3b3b3b", muted: "#a0a0a0", "hover-muted": "#f0f0f0", bubble: "#1f1f1f", mark: "#26384b", "mark-line": "#3b3b3b",
+      current: "#2a2a2a", "current-line": "#3b3b3b", "person-line": "#3b3b3b", edge: "#7a7a7a", "on-mark": "#d3e4f7",
+      mine: "#1b2d41", "on-mine": "#f0f0f0", send: "#efefef", "send-line": "#efefef", "on-send": "#191919", busy: "#c96f4f",
+      amber: "#fcb316", approval: "#2b251a", "approval-line": "#7a5f2a" },
+    light: { header: "#e6e6e6", page: "#f5f5f5", text: "#1a1a1a", panel: "#ffffff", raised: "#e9e9e9", theirs: "#ffffff",
+      line: "#d4d4d4", muted: "#5c5c5c", "hover-muted": "#1a1a1a", bubble: "#ffffff", mark: "#d5e4f5", "mark-line": "#d4d4d4",
+      current: "#e4e4e4", "current-line": "#d4d4d4", "person-line": "#d4d4d4", edge: "#7a7a7a", "on-mark": "#12335a",
+      mine: "#d5e4f5", "on-mine": "#12263b", send: "#1f1f1f", "send-line": "#1f1f1f", "on-send": "#ffffff", busy: "#9e421b",
+      amber: "#7d4b00", approval: "#fcf2e3", "approval-line": "#a87a35" },
+  } },
 });
 
 // The tokens that take the hue, and the ones that the main color stands on as text.
 export const TINTED = Object.freeze(["page", "text", "panel", "raised", "line", "muted", "hover-muted", "bubble", "mark",
   "mark-line", "current", "current-line", "person-line", "edge", "on-mark", "mine"]);
+// Every token that a choice can change.
+export const CHOSEN = Object.freeze([...new Set([...TINTED, "main",
+  ...Object.values(COLOR_SETS).flatMap(({ shades = {} }) => Object.values(shades).flatMap(Object.keys))])]);
 export const GROUNDS = Object.freeze(["page", "panel", "raised", "bubble", "mark", "current"]);
 export const MINIMUM = 4.5;
 // A main color with this much color (OKLCH chroma) or more gives the grounds all the color they have in the look; a
@@ -105,6 +122,8 @@ export function shadesOf(choice, scheme, tokens) {
   const known = knownChoice(choice);
   if (known === STANDARD || !HEX.test(tokens.main ?? "")) return {};
   const wanted = COLOR_SETS[known]?.[scheme] ?? known;
+  const own = COLOR_SETS[known]?.shades;
+  if (own) return { ...own[scheme], main: wanted };
   const shades = {};
   for (const name of TINTED) if (HEX.test(tokens[name] ?? "")) shades[name] = tinted(tokens[name], wanted);
   const grounds = GROUNDS.map(name => shades[name]).filter(Boolean);

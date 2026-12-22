@@ -71,6 +71,9 @@ function tableStart(lines, index) {
   return cells.length === tableCells(lines[index]).length && cells.every(cell => /^:?-{3,}:?$/.test(cell));
 }
 
+// A time or a number stays with its unit ("11:58 AM", "1.8 m"), so a narrow table scrolls and does not break there.
+const keepUnits = cell => cell.includes('`') ? cell : cell.replace(/(\d) (?=[a-z°µ%€$£][a-z.²³/]{0,3}(?![\w]))/gi, '$1\u00a0');
+
 function markdownTable(lines, index) {
   const table = markdownNode('table');
   const header = markdownNode('thead');
@@ -78,7 +81,7 @@ function markdownTable(lines, index) {
   const labels = tableCells(lines[index]);
   const appendRow = (parent, cells, tag) => {
     const row = markdownNode('tr');
-    for (let column = 0; column < labels.length; column++) row.append(inlineBlock(tag, cells[column] ?? ''));
+    for (let column = 0; column < labels.length; column++) row.append(inlineBlock(tag, keepUnits(cells[column] ?? '')));
     parent.append(row);
   };
   appendRow(header, labels, 'th');

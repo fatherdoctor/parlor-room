@@ -1,6 +1,5 @@
-// What the working line says about the present step. The words come from the closed table below and a number, never
-// from a step: a command, a path, a query or the name of an unknown tool can hold a password, and the line stands on
-// the screen all the time.
+// What the working line says about the present step while the pointer is on it. The words come from the closed table below
+// and a number, never from a step: a command, a path, a query or the name of an unknown tool can hold a password.
 import { isToolResult, isToolStep } from "./transcript-view.js";
 
 const counted = (verb, noun) => count => count === 1 ? `${verb} a ${noun}` : `${verb} ${count} ${noun}s`;
