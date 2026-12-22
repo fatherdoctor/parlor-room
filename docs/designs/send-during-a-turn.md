@@ -1,5 +1,10 @@
 # Send during a turn
 
+> **Decision: this design is not built as written.** A send is not refused because of a question, a draft or an
+> unknown screen, and there is no queue to fall back to. The rule is in [Architecture](../architecture.md),
+> section 3.6. What stays of use here: the table of screens (section 1) and the tries (section 2). The rest of the
+> page records the proposal.
+
 Design for issue #22. No code changes with this document. The build is a later card (section 6).
 
 Each claim has its ground: **[code]** read in this repository, **[doc]** read in the provider's documents on 2026-12-21 (list at the end), **[3rd]** read on a page that is not the provider's, **[NOT KNOWN → Tn]** needs try `Tn` of section 2 in a real session. "Gemini" means both programs of the `gemini` provider: `gemini` (Gemini CLI) and `agy` (Antigravity CLI) [code: `terminal_owner.py` `PROVIDER_COMMANDS`].

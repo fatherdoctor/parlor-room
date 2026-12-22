@@ -36,9 +36,7 @@ owner), and to the transcript. A registration file is written with mode `0640`.
 
 For read-only service access, run `python3 -m parlor_room.codex_read_bridge OWNER_CONFIG` as the Codex owner. The owner config gives the absolute `app_socket`, registered `thread`, absolute `read_socket`, and console `caller_uid`. Give the console account access to the read socket through a group restricted to the owner and console. Keep the raw app-server socket private.
 
-Set `read_socket` and `owner_uid` in the corresponding console session. The endpoint accepts snapshot requests for one configured thread. For operator messages, configure an absolute `send_enable_file` in the owner config and set `send` in the console session. The owner must keep a regular, owner-only file at that path with mode `0600` and the contents `enabled` plus a newline. Remove the file to stop new sends. Native queuing handles sends in the same registered thread. The composer says "Queue a message" during a turn and shows pending messages. Stop interrupts the displayed active turn. If Codex leaves messages queued after an interruption, Run queued starts the next one. Use Edit for a pending plain text message, or Remove to take a pending message out of the queue. An action for a message that already started expires. The endpoint has no approval route.
-
-During an active Codex turn, **Send now** adds your draft to that turn. If the turn ends before delivery, the draft stays in the composer.
+Set `read_socket` and `owner_uid` in the corresponding console session. The endpoint accepts snapshot requests for one configured thread. For operator messages, configure an absolute `send_enable_file` in the owner config and set `send` in the console session. The owner must keep a regular, owner-only file at that path with mode `0600` and the contents `enabled` plus a newline. Remove the file to stop new sends. A send adds the message to the native queue of the registered thread, also during a turn, and Codex runs it ([Architecture](architecture.md), section 3.6). On a desktop, the Send button reads "Send now" during a turn. The page shows no queue and has no control for one. Stop interrupts the displayed active turn. The endpoint has no approval route.
 
 ### On Windows (read-only)
 
@@ -52,9 +50,25 @@ Set the same `read_pipe` in the console session. The room must run under the sam
 
 ## Registered terminal owner
 
+### How a message is typed
+
+The rule is in [Architecture](architecture.md), section 3.6.
+
+- Send types the message into the agent's own session at once and presses Enter, like text that you type there.
+- The state of the agent is no reason to wait or refuse. The message is typed during a turn, over a draft and at an
+  open question. The agent's program decides when it reads it. Parlor Room keeps no queue and sends nothing later.
+- The gate checks where the text goes, not what the screen shows: your switch is on; the pane, the process and the
+  program are the registered ones; the conversation is the one that the page showed; one input runs at a time.
+- A refusal is a clear answer. The text stays in the message box, and the page says why. An unconfirmed message is
+  never typed again automatically.
+- A wake of a room is the one exception. It waits for an idle, empty prompt.
+- Codex has no typed terminal. Its owner's endpoint adds the message to the thread's native queue, and Codex runs it.
+
+### Register the session
+
 Run `python3 -m parlor_room.terminal_owner /path/to/registration.json` as the session owner after the owner reviews the exact prompt profiles. The owner registers one pane, one provider process, one transcript, and one console UID. Use a regular registration file with mode `0600`. Keep the Unix endpoint in an owner-controlled folder that the console group can traverse. The console uses the existing `input_socket` and `input_uid` settings.
 
-Use the automatic probe settings, plus `owner_process` with the provider PID and Linux start ticks, and `automatic.pane_start_ticks` with the pane process start ticks. Use `owner_tag` in the registration and the distinct `@parlor_room_owner` option on the registered tmux server. A replaced process or socket makes the endpoint unavailable. The owner enable file defaults to absent. Register no live session until the owner verifies its own prompt, queue behavior, and transcript receipt.
+Use the automatic probe settings, plus `owner_process` with the provider PID and Linux start ticks, and `automatic.pane_start_ticks` with the pane process start ticks. Use `owner_tag` in the registration and the distinct `@parlor_room_owner` option on the registered tmux server. A replaced process or socket makes the endpoint unavailable. The owner enable file defaults to absent. Register no live session until the owner verifies its own transcript receipt. The prompt and the queue behavior matter for a wake and for the state that the page shows, not for a send.
 
 The automatic probe settings are described under "Isolated input probe" in [Security model](security-model.md).
 
