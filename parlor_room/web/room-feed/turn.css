@@ -1,1 +1,16 @@
-/* The strip of a whole-room turn. */
+/* The strip of a whole-room turn: the layout that every look needs. */
+.room .turn { margin: .5rem 0 0; padding: 0; list-style: none; }
+.room .turn > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .15rem .5rem;
+  min-width: 0;
+  padding-block: .35rem;
+  overflow-wrap: anywhere;
+}
+.room .turn .handle { color: var(--muted); }
+.room .turn-end { margin-block-start: .35rem; }
+.room .turn-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-block-start: .35rem; }
+.room .turn-note { min-width: 0; overflow-wrap: anywhere; }
+.room .turn-title { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
