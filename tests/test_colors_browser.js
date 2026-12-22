@@ -14,6 +14,7 @@ async function main() {
   const saves = [];
   let refuse = false;
   let answers = true;
+  let held = null; // While a list, it keeps the answers of the chat list that were asked for.
   const device = async colorScheme => {
     const context = await browser.newContext({ viewport: { width: 412, height: 892 }, colorScheme });
     const page = await context.newPage();
@@ -23,6 +24,7 @@ async function main() {
     await page.route(`${origin}/**`, route => {
       const { pathname } = new URL(route.request().url());
       if (pathname === "/api/sessions") {
+        if (held) return void held.push({ page, route, color });
         return answers ? route.fulfill({ json: { site: { name: "Example site", color }, sessions: [room] } }) : undefined;
       }
       if (pathname === "/api/settings/color") {
@@ -112,12 +114,26 @@ async function main() {
     await becomes(phone, "#ffff00", "the stored color");
     refuse = false;
 
+    // An answer of the chat list that was asked for before the press comes after the save. It must not bring the color back.
+    held = [];
+    for (let turn = 0; turn < 300 && !held.some(item => item.page === phone); turn += 1) await phone.waitForTimeout(50);
+    const late = held.filter(item => item.page === phone);
+    assert.ok(late.length > 0, "the page asks for the chat list");
     await phone.getByRole("button", { name: "Back to the standard" }).click();
     await becomes(phone, "#93c5fd", "the standard again");
     assert.equal(await page(), "#171326");
     await saved(3);
     assert.equal(saves[2], null);
-    assert.equal(await phone.evaluate(() => localStorage.getItem("parlor-room-colors")), null);
+    // The copy goes when the answer of the save is there, a moment after the server got it.
+    const noCopy = () => phone.waitForFunction(() => localStorage.getItem("parlor-room-colors") === null);
+    await noCopy();
+    const waiting = held;
+    held = null;
+    for (const { route, color: old } of waiting) await route.fulfill({ json: { site: { name: "Example site", color: old }, sessions: [room] } });
+    assert.equal(late[0].color, "#ffff00");
+    await phone.waitForTimeout(300);
+    assert.equal(await main(phone), "#93c5fd", "a late answer changes nothing");
+    await noCopy();
 
     // A bad value of the server is the standard.
     color = "url(x)";

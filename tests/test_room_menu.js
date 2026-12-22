@@ -388,7 +388,8 @@ async function edges(page, selector) {
   return list;
 }
 
-const HEAD = ".topbar button";
+// The icon has to stay clear, not the space for the finger around it.
+const HEAD = ".topbar button > span";
 const ROW = "#composer, #composer button";
 const DRAWER = ".drawer-panel :is(button, a)";
 const near = (value, expected, words) => assert.ok(Math.abs(value - expected) <= .6, `${words}: ${value}, not ${expected}`);
@@ -397,12 +398,12 @@ test("in full screen a chat and the drawer stay clear of the round corners of a 
   await withRoom(async room => {
     const { page } = room;
     await openChat(room);
-    const [menu] = await edges(page, "#open-sessions");
-    const [more] = await edges(page, "#open-menu");
+    const [menu] = await edges(page, "#open-sessions > span");
+    const [more] = await edges(page, "#open-menu > span");
     const [box] = await edges(page, "#composer");
-    near(menu.left, 15.6, "Chats in a tab");
-    near(more.right, 15.6, "More in a tab");
-    assert.ok(menu.top < 16, `the head in a tab: ${menu.top}`);
+    near(menu.left, 16.4, "Chats in a tab");
+    near(more.right, 24.4, "More in a tab");
+    assert.ok(menu.top < 28, `the head in a tab: ${menu.top}`);
     for (const [side, expected] of [["left", 16], ["right", 16], ["bottom", 0]]) near(box[side], expected, `the box in a tab, ${side}`);
     await page.locator("#open-sessions").click();
     near(Math.min(...(await edges(page, DRAWER)).map(({ left }) => left)), 12, "the drawer in a tab");

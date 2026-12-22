@@ -105,7 +105,7 @@ for (const width of [360, 412]) {
       await page.getByRole("menuitem", { name: "Members" }).click();
       await check(page, "the members", ["Close"]);
       await page.locator(".room-dialog .member[data-color] button.name").last().click();
-      await check(page, "the menu of a member", ["Mute"]);
+      await check(page, "the menu of a member", ["Unmute", "Remove from room"]);
       await page.getByRole("menuitem", { name: "Remove from room" }).click();
       await check(page, "the question", ["Cancel", "Remove"]);
     } finally {

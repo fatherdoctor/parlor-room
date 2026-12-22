@@ -8,7 +8,7 @@ const { serveApp } = require("./web_source.js");
 const origin = "http://localhost";
 const session = { id: "demo", label: "Demo chat", provider: "claude", kind: "session", send: true };
 const texts = ["Yes", `${"A long line for a narrow page. ".repeat(12)}End`];
-const said = (id, role, text) => ({ id, kind: "message", role, text, timestamp: 1797724800 });
+const saidAt = timestamp => (id, role, text) => ({ id, kind: "message", role, text, timestamp });
 
 async function open(browser, width, colorScheme) {
   const page = await browser.newPage({ viewport: { width, height: 800 }, isMobile: width < 700, hasTouch: width < 700, colorScheme });
@@ -63,6 +63,8 @@ for (const width of [360, 412, 1280]) {
       const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
       try {
         const { page, emit, fail } = await open(browser, width, scheme);
+        // A sent message has no time yet. On a wide page a time has a column of its own, which changes the lines of the text.
+        const said = saidAt(width < 700 ? 1797724800 : null);
         const events = [];
         for (const [index, text] of texts.entries()) {
           events.push(said(`old-${index}`, "user", text), said(`answer-${index}`, "assistant", "Good."));

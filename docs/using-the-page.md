@@ -4,7 +4,7 @@ What the browser page does once a session is listed.
 
 ## Send while an agent works
 
-Send types the message into the agent's session at once, also during a turn: the agent's own program decides when it reads it. Parlor Room keeps no queue. The message shows as delivered when the session's own record holds it. The round mark on the lower right edge of the message shows this: an open circle for sent, a filled one for received, and a warning sign with the words "Not confirmed". For Claude and Gemini the gate types also when the terminal shows an open question or a draft, so look at the session first when it waits for an answer. Codex takes the message into its native queue.
+Send types the message into the agent's session at once, also during a turn: the agent's own program decides when it reads it. Parlor Room keeps no queue. The message shows as delivered when the session's own record holds it. For Claude and Gemini the gate types also when the terminal shows an open question or a draft, so look at the session first when it waits for an answer. Codex takes the message into its native queue.
 
 ## When Send is blocked
 
@@ -52,7 +52,7 @@ Timestamps appear above messages in the transcript column. A Codex reply shows h
 Codex records both the start and end. The last Claude reply in a turn shows its recorded duration when the
 transcript includes it. A tilde marks a time taken from the turn's start when the message's own time is unknown.
 
-In a chat with one agent, a small mark beside the time of each message you send shows an open circle for sent, a filled
+In a chat with one agent, a small mark on the lower right corner of each message you send shows an open circle for sent, a filled
 circle for received, or a warning sign with the words "Not confirmed". Only messages sent since the page was loaded have
 a mark, and a message that arrives late changes from "Not confirmed" to received.
 

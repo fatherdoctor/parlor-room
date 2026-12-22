@@ -338,6 +338,7 @@
   [data-look="clubhouse"] .member-menu { border-width: 1px 0 0; border-radius: 18px 18px 0 0; }
 }
 [data-look="clubhouse"] .room .menu-items button {
+  border-radius: 0;
   border-block-start: 1px solid var(--line);
   color: var(--text);
 }
