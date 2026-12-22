@@ -5,16 +5,22 @@ live member is a small terminal program inside a wrapper script in a tmux server
 running. When the wake types its line, that program runs the real member command as its child. The provider's command of
 the runner is a stand-in too. Every file and socket lies in a temporary folder.
 
+When the test is killed, its programs end with it. Its tmux server and its folder stay until the next house starts.
+
 `python3 tests/test_room_live.py --serve` keeps this house open for tests/test_room_browser.js.
 """
 
+import ctypes
 import hashlib
 import http.client
 import json
 import os
 import secrets
 import shlex
+import shutil
+import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -26,11 +32,17 @@ if not hasattr(socket, "SO_PEERCRED"):
     raise unittest.SkipTest("the room needs a system that names the owner of a socket")
 
 from parlor_room.access import COOKIE, Access
-from parlor_room.terminal_owner import process_identity
+from parlor_room.terminal_owner import pane_descendants, process_identity, read_registration
 
 ROOT = Path(__file__).resolve().parents[1]
 TMUX = "/usr/bin/tmux"
 WAIT = 20
+PREFIX = "room-live-"
+PR_SET_PDEATHSIG = 1
+# Looked up here, because a process between fork and exec must do as little as possible.
+PRCTL = ctypes.CDLL(None).prctl if sys.platform == "linux" else None
+if PRCTL:
+    PRCTL.argtypes = (ctypes.c_int, ctypes.c_ulong)
 
 # The live agent: a composer that a real pane draws. Enter writes the operator's record and starts a turn. A wake line
 # makes it read the room and answer each ask, with the real command. It is at work while the file `work` exists.
@@ -71,7 +83,10 @@ while True:
         draw(busy)
     if not select.select([0], [], [], 0.05)[0]:
         continue
-    for char in os.read(0, 4096).decode("utf-8", "replace"):
+    typed = os.read(0, 4096)
+    if not typed:  # The terminal is gone.
+        break
+    for char in typed.decode("utf-8", "replace"):
         if char == "\r":
             turn(draft)
             draft = ""
@@ -81,11 +96,49 @@ while True:
 '''
 
 
+def tmux(folder, *arguments, check=True):
+    return subprocess.run([TMUX, "-S", str(folder / "tmux.sock"), "-f", "/dev/null", *arguments], check=check,
+                          capture_output=True, text=True, timeout=5).stdout.strip()
+
+
+def running(pid, start_ticks):
+    identity = process_identity(pid, os.getuid())
+    return identity is not None and identity[1] == start_ticks
+
+
+def recorded_process(folder):
+    """The process ID and start ticks of the test that made this folder, or None if that is not known."""
+    try:
+        info = folder.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            return None
+        record = read_registration(folder / "house.json")
+        return int(record["pid"]), int(record["start_ticks"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def remove_left_houses():
+    """End the tmux server and delete the folder of each house whose test was killed."""
+    for folder in Path(tempfile.gettempdir()).glob(f"{PREFIX}*"):
+        process = recorded_process(folder)
+        if process is None or running(*process):
+            continue
+        try:
+            tmux(folder, "kill-server", check=False)
+        except subprocess.TimeoutExpired:
+            continue  # The folder has the only way to this server, so it stays for the next house.
+        # Another test can delete the same folder at the same time.
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 class House:
     """The programs and files of one house. `close` ends them all."""
 
     def __init__(self, folder):
         self.folder, self.uid, self.processes = folder, os.getuid(), []
+        self.write("house.json", {"pid": os.getpid(), "start_ticks": process_identity(os.getpid(), self.uid)[1]})
+        remove_left_houses()
         self.work = folder / "work"
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
@@ -112,13 +165,22 @@ class House:
         return found
 
     def program(self, name, *arguments):
+        """Start a program that ends with this test. Call it from the main thread: the signal comes when the thread
+        that started the program ends."""
+        parent = os.getpid()
+
+        def end_with_parent():
+            # The parent can have ended before the call; then no signal comes.
+            if PRCTL(PR_SET_PDEATHSIG, signal.SIGKILL) != 0 or os.getppid() != parent:
+                os._exit(1)
+
         with open(self.folder / f"{name}.log", "wb") as log:
             self.processes.append((name, subprocess.Popen(
-                [sys.executable, "-B", "-m", *arguments], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=log)))
+                [sys.executable, "-B", "-m", *arguments], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                preexec_fn=end_with_parent if PRCTL else None)))
 
     def tmux(self, *arguments, check=True):
-        return subprocess.run([TMUX, "-S", str(self.folder / "tmux.sock"), "-f", "/dev/null", *arguments], check=check,
-                              capture_output=True, text=True, timeout=5).stdout.strip()
+        return tmux(self.folder, *arguments, check=check)
 
     def member(self, name):
         """The member's token and file; returns its keys of the room's list."""
@@ -245,7 +307,7 @@ class House:
 @unittest.skipUnless(os.path.exists(TMUX) and os.geteuid(), "requires non-root tmux")
 class HouseTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(prefix="room-live-")
+        folder = tempfile.TemporaryDirectory(prefix=PREFIX)
         self.addCleanup(folder.cleanup)
         self.house = House(Path(folder.name))
         self.addCleanup(self.house.close)
@@ -282,9 +344,62 @@ class HouseTests(unittest.TestCase):
         self.assertEqual(len(house.typed()), 1)
 
 
+@unittest.skipUnless(sys.platform == "linux" and os.path.exists(TMUX) and os.geteuid(),
+                     "requires Linux and non-root tmux")
+class KilledTests(unittest.TestCase):
+    def folder(self):
+        folder = tempfile.TemporaryDirectory(prefix=PREFIX, ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        return Path(folder.name)
+
+    def until_ended(self, processes, what):
+        deadline = time.monotonic() + WAIT
+        while left := [pid for pid, start_ticks in processes if running(pid, start_ticks)]:
+            self.assertLess(time.monotonic(), deadline, f"{what} still run: {left}")
+            time.sleep(0.05)
+
+    def test_a_killed_house_leaves_nothing_after_the_next_start(self):
+        uid = os.getuid()
+        # If this test fails before the kill, the end of standard input closes the house.
+        with subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()), "--serve"], cwd=ROOT,
+                              env={**os.environ, "PYTHONPATH": str(ROOT)}, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as served:
+            self.assertTrue(served.stdout.readline(), "the house did not open")
+            old = next(folder for folder in Path(tempfile.gettempdir()).glob(f"{PREFIX}*")
+                       if (recorded_process(folder) or (None,))[0] == served.pid)
+            programs = [entry[:2] for entry in pane_descendants(served.pid, uid)[1:]]
+            self.assertGreaterEqual(len(programs), 3)
+            # The server, the wrapper script and the agent.
+            terminal = [entry[:2] for entry in pane_descendants(int(tmux(old, "display-message", "-p", "#{pid}")), uid)]
+            self.assertGreaterEqual(len(terminal), 3)
+            served.kill()
+        self.until_ended(programs, "programs of the killed house")
+
+        own_ticks = process_identity(os.getpid(), uid)[1]
+        cases = []
+        for what, start_ticks, stays in (("of a living process", own_ticks, True),
+                                         ("of an earlier process with the same ID", own_ticks + 1, False),
+                                         ("without house.json", None, True)):
+            folder = self.folder()
+            if start_ticks is not None:
+                record = folder / "house.json"
+                record.touch(0o600)
+                record.write_text(json.dumps({"pid": os.getpid(), "start_ticks": start_ticks}), encoding="utf-8")
+            cases.append((what, folder, stays))
+
+        house = House(self.folder())
+        self.addCleanup(house.close)
+        house.open()
+        self.assertFalse(old.exists())
+        self.until_ended(terminal, "processes in the terminal of the killed house")
+        for what, folder, stays in cases:
+            with self.subTest(f"a folder {what}"):
+                self.assertEqual(folder.exists(), stays)
+
+
 def serve_for_the_browser():
     """Print the page's address and its cookie, and keep the house open until standard input ends."""
-    with tempfile.TemporaryDirectory(prefix="room-live-") as folder:
+    with tempfile.TemporaryDirectory(prefix=PREFIX) as folder:
         house = House(Path(folder))
         try:
             house.open()
