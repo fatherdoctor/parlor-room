@@ -72,8 +72,8 @@ lies in a folder that only its owner can change (`registry.py:245-252`). All sev
 
 - **Two processes fit.** None is accepted and nothing is typed. No "the newest wins". The row says after 90 seconds: "Two sessions have its name. Its owner ends one of them."
 - **Another program took the name.** Proof 5 fails. The row says "Reconnecting…", then "Its session does not run." An agent of the same program with another conversation fails proof 6 for Claude.
-- **Another conversation in the same named session (Claude).** When the record of the new process names another file inside the transcript root, the helper follows it as it follows `/clear` today (`claude_terminal.py:120-177`, `registry.py:389-405`): the same agent, a new conversation, a new generation. The owner started it under that name.
-- **Antigravity does not say which file it writes** (`onboard/find.py:41`, `:348`) [NOT KNOWN → R2], and Claude's record is not documented. Without proof 6 the relink rests on 1 to 5 and 7, and one more rule: the first input after the relink must get its receipt in the registered transcript (`terminal_gate.py:615-636`). Without it the helper takes the relink back, types nothing more, and the row says: "A message was typed, and its conversation did not show it. Its owner looks at the session and runs `parlor-room join`." So at most one line reaches a stranger of the same account, name and program.
+- **Another conversation in the same named session (Claude).** After `/clear` in the registered process (the same PID and start ticks) the helper follows the new file, as `follow` allows today (`claude_terminal.py:120-177`, `registry.py:389-405`). A **new** process with another conversation fails proof 6, also in the same folder: nothing is written or typed, and after 90 seconds the row says: "Another conversation runs under its name. Its owner runs `parlor-room join`." So a session that is started again without its conversation waits for its owner.
+- **Antigravity does not say which file it writes** (`onboard/find.py:41`, `:348`) [NOT KNOWN → R2], and Claude's record is not documented. Without proof 6 the relink rests on 1 to 5 and 7, and one more rule: the first input after the relink must get its receipt in the registered transcript (`terminal_gate.py:615-636`). Without it the helper takes the relink back, types nothing more, and the row says: "A message was typed, and its conversation did not show it. Its owner looks at the session and runs `parlor-room join`." The helper writes `member.json` only at that receipt: until then the new process has no member file and reads no room as this agent. So at most one line reaches a stranger of the same account, name and program.
 - **The tmux server restarted, so the tag is gone.** The helper sets the tag again only when `join` itself made it for this socket (`tag.json` with `made`, `onboard/join.py:555-570`), and proofs 1, 2, 3, 5 and 7 hold, and proof 6 holds by a record. A tag that the owner set by hand, and an Antigravity session, wait for the owner: "tmux was started again. Its owner runs `parlor-room join`." Another tag refuses, as today. This is safe to the same degree as the first `join`: the tag keeps mistakes out, not the account, which can read and set it. The account is the border (`docs/linking-agents.md:94-101`).
 - **No proof reads the screen.** A helper that compared a line of the screen letter by letter answered "unknown" for good after that line changed. After a restart the screen can differ. The helper forgets its last look at a relink, as `follow` does (`claude_terminal.py:175`). A screen that is not recognized is a finding of section 7, never a "no" here.
 
@@ -89,7 +89,7 @@ process ends with an error, and the unit starts it whole. So a gate cannot end a
 
 | The computer has | How the helper is kept |
 |---|---|
-| A systemd user manager | `join` writes `~/.config/systemd/user/parlor-room-attend@.service` once and enables one instance for each agent, in place of the transient unit of `start_service`. `Restart=always`, `RestartSec=5`, at most 5 starts in 300 seconds, `WantedBy=default.target`. It starts at boot when the account lingers; `join` looks, and prints the one line `loginctl enable-linger` when it does not |
+| A systemd user manager | `join` writes `~/.config/systemd/user/parlor-room-attend-<tag>@.service` once and enables one instance for each agent, in place of the transient unit of `start_service`. `<tag>` is the folder tag of today's unit name (`onboard/join.py:355`), and the unit holds the environment of its copy (`:315-322`), so a second copy never takes a helper of the first. `Restart=always`, `RestartSec=5`, at most 5 starts in 300 seconds, `WantedBy=default.target`. It starts at boot when the account lingers; `join` looks, and prints the one line `loginctl enable-linger` when it does not |
 | systemd, and no user manager for this account (a service account) | `parlor-room unit ID --system` prints the same unit with `User=` for the administrator, who installs it. This is the stopgap of today, made lasting. Parlor never asks for administrator rights itself |
 | Linux with no such service manager | The helper starts in the background, as `start_helper` does, with a small parent that starts it again by the same numbers. It is gone after a reboot: `join` prints a `@reboot` line for `crontab`. `join` says: "Nothing keeps this helper. It ends with what started this command." The note is in `helper.json`, and `doctor` repeats it |
 | macOS, Windows | They do not get it. The owner's side reads `/proc` (`terminal_owner.py:34-45`), and the rooms need Linux (`docs/linking-agents.md:38`) |
@@ -127,8 +127,8 @@ a gate for `status` (`terminal_gate.py:657-659`), a wake endpoint for the new `s
 
 **The new `status` of the wake endpoint.** Today it answers only a wake (`room/wake_owner.py:483-504`). The request
 `{"type": "status", "id"}` gets `{"id", "up", "available", "reason"}` from `owner_current`, the switch and the pinned
-transcript. It takes no stamp and no lock, and it types nothing. An endpoint from before closes without an answer; the
-page then knows only that something listens.
+transcript. It takes no stamp and no lock, and it types nothing. An endpoint from before answers `{"id": null, "accepted": false}`
+(`room/wake_owner.py:471-473`); the page then knows only that something listens.
 
 **Who gets the finding.** The row and the member's line in a room; one audit record `link_health` for each change of the
 word, with the fields that the log allows (`docs/security-model.md:77`); the helper's log; and `doctor`.
@@ -144,7 +144,7 @@ Yes: `parlor-room join` once, and `attend` from then on. Any Linux installation 
 | The helper holds | The gate and the wake endpoint | The same | The bridge (`onboard/join.py:528-534`) |
 | Found by | Proofs 1 to 7 | Proofs 1 to 5 and 7, and the first receipt | The account at the app-server socket, the socket path, the thread ID. No pane, no tag, no pinned process |
 | The conversation | The program's record of the process | Not provable from outside [R2] | The thread itself |
-| A new conversation | Followed, as `/clear` | The owner runs `join` | Another thread is another agent |
+| A new conversation | `/clear` in the same process: followed. In a new process: the owner runs `join` | The owner runs `join` | Another thread is another agent |
 | After the tmux server restarted | By itself, with a record and a tag of `join` | The owner runs `join` | Not concerned |
 | "Did not come back", special | — | — | "Codex runs, and this conversation is not open in it. Open it in its terminal." The bridge never loads it (`codex_adapter.py:772-774`) |
 | The member file | The helper writes the new process | The same | The same, when one process and one thread have the folder (`onboard/find.py:244-260`) [NOT KNOWN → R4] |
@@ -238,6 +238,6 @@ in the code and from the designs of the 0.3 line, not from a comparison with 0.2
 | `room/wake_owner.py`, `room/endpoint.py`, `codex_read_bridge.py`, `room/agents.py` | Yes | The wake into a running turn, and [rooms from the page](rooms-from-the-page.md) |
 | `terminal_owner.py`, `gemini_terminal.py`, the two files of `web/` | Not shown by the tree | The diff decides |
 
-**So: version 0.3, as its next beta.** Each file of the cards is new in 0.3 or open in it, so no file of 0.2 is opened for
-this. 0.3 has `join` already, which starts a helper that does not exist yet: to release it without cards 1 to 4 releases
+**So: version 0.3, as its next beta,** if the diff confirms it. The files marked "Yes" are open in 0.3 already. For the
+four of the last row a diff with 0.2.8 says before card 1 whether this opens a file of 0.2. 0.3 has `join` already, which starts a helper that does not exist yet: to release it without cards 1 to 4 releases
 a link that ends at each restart. If the beta cannot wait, cards 2, 5 and 7 go first: they only look and tell.
