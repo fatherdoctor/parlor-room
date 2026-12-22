@@ -18,6 +18,7 @@ from .audit import audit
 from .local_socket import clear_socket, peer_uid, unix_server
 from .messages import MAX_JSON
 from .pictures import owner_sweeps
+from .snapshot import session_context
 from .terminal_gate import AgentEnded, DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate, read_registration
 from .terminal_readiness import plain_rows, queued_messages
@@ -26,6 +27,32 @@ from .transcript import MAX_TAIL, gemini_user_text
 
 # Controls whose target the Gemini terminal cannot identify stably.
 UNSUPPORTED = ("stop", "edit", "delete", "run", "steer")
+
+EFFORTS = ("low", "medium", "high", "xhigh")
+MAX_FOOTER_PART = 40
+# `exchange` in transcript.py reads no more bytes of an answer, its line end included.
+MAX_REPLY = 1024
+# A row that starts so names keys, as a menu does. In a narrow pane the hint at the left also runs into the mode.
+KEY_HINT = re.compile(r"[?↑↓←→]|\b(?:esc|enter|tab|ctrl|alt|shift|space|press)\b", re.IGNORECASE)
+
+
+def footer_context(row):
+    """The mode, the model and the effort at the right end of Antigravity's last row, or {} for any other row.
+
+    The row is drawn as "? for shortcuts      auto · Gemini Neon · high", and more parts can follow. An older
+    version leaves the effort out.
+    """
+    parts = re.split(r"\s{2,}", row.strip())[-1].split(" · ")
+    if (len(parts) < 2 or any(not part or len(part) > MAX_FOOTER_PART or "·" in part or "…" in part or "..." in part
+                              for part in parts)
+            or any(KEY_HINT.search(part) for part in parts[:2])):
+        return {}
+    effort = parts[2] if len(parts) > 2 else None
+    if effort not in EFFORTS:
+        if len(parts) == 3 and any(word.startswith(effort) for word in EFFORTS):
+            return {}  # The pane cut the effort.
+        effort = None
+    return session_context({"permission_mode": parts[0], "model": parts[1], "effort": effort})
 
 
 def turn_id_for_row(row):
@@ -55,6 +82,7 @@ class GeminiGate(RegisteredGate):
         super().__init__(config)
         self.queued = False
         self.queued_before = 0
+        self.last_row = ""  # The last row with text of the screen that `status` read.
         stop = self.automatic.get("stop")
         if stop is not None:
             prefixes = stop.get("interrupt_prefixes") if isinstance(stop, dict) else None
@@ -156,7 +184,12 @@ class GeminiGate(RegisteredGate):
         result.update(dict.fromkeys(UNSUPPORTED, False))
         return result
 
+    def classify_screen(self, lines, cursor_x, cursor_y):
+        self.last_row = next((row for row in reversed(lines) if row.strip()), "")
+        return super().classify_screen(lines, cursor_x, cursor_y)
+
     def status(self):
+        self.last_row = ""
         result = super().status()
         if result["reason"] == "unknown":
             result["detail"] = "The registered pane or its Gemini screen could not be verified."
@@ -170,6 +203,13 @@ class GeminiGate(RegisteredGate):
             if source is not None:
                 with source:
                     result["turn"] = self.current_turn(source)
+        # The last row of a dialog or of a screen that nobody knows is not the footer.
+        context = footer_context(self.last_row) if result["reason"] in ("ready", "busy", "draft") else {}
+        if context:
+            shown = {**result, "context": context}
+            # The handler adds the id of the request, 32 characters, and the line end.
+            if len(json.dumps({"id": "0" * 32, **shown})) + 1 < MAX_REPLY:
+                return shown
         return result
 
 

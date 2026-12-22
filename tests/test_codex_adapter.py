@@ -27,6 +27,7 @@ class ScriptedWebSocket:
         self.next_read_events = []
         self.status = "active"
         self.return_thread = THREAD
+        self.settings = {}  # more keys of the thread in `thread/read`, such as its model
         self.history = []
         self.turns = []
         self.queue = []
@@ -47,7 +48,7 @@ class ScriptedWebSocket:
         elif method == "thread/read":
             self.responses.extend(self.next_read_events)
             self.next_read_events.clear()
-            response = {"thread": {"id": self.return_thread, "status": {"type": self.status}}}
+            response = {"thread": {"id": self.return_thread, "status": {"type": self.status}, **self.settings}}
         elif method in {"thread/items/list", "thread/turns/list"}:
             source = self.history if method == "thread/items/list" else self.turns
             start = int(message["params"].get("cursor", 0))
@@ -105,6 +106,25 @@ class CodexAdapterTests(unittest.TestCase):
 
     def methods(self):
         return [message.get("method") for message in self.socket.writes]
+
+    def test_context_is_the_present_model_and_effort_of_the_thread(self):
+        self.socket.status = "idle"
+        for settings, expected in (
+                ({"model": "model-a", "reasoningEffort": "high", "gitInfo": {"branch": "old"}},
+                 {"model": "model-a", "effort": "high"}),
+                ({"model": "model-b", "reasoningEffort": None}, {"model": "model-b"}),
+                ({}, None)):
+            with self.subTest(settings=settings):
+                self.socket.settings = settings
+                self.socket.writes.clear()
+                snapshot = self.adapter.snapshot()
+                self.assertEqual(snapshot.get("context"), expected)
+                self.assertEqual((snapshot["status"], snapshot["send"]), ("Connected", True))
+                self.assertEqual(self.methods().count("thread/read"), 1)
+        self.socket.settings = {"model": "model-a"}
+        self.assertIn("context", self.adapter.snapshot())
+        self.socket.return_thread = "different"
+        self.assertNotIn("context", self.adapter.snapshot(), "the values of a lost connection")
 
     def test_history_pages_to_two_hours_or_the_existing_floor(self):
         now = int(time.time())

@@ -171,6 +171,11 @@ version of Claude Code that does not record one of them shows no chip for it, an
 branch checked out. The permission modes read **Asks first**, **Accepts edits**, **Plan**, **Auto** and **Bypasses
 permissions**.
 
+A Codex session gives its present model, and its effort once one was set; Codex does not tell Parlor Room its
+permission mode, and it knows only the branch from the start of the thread, so neither is shown. An Antigravity CLI
+session gives its mode, model and, in newer versions, effort as the last row of its terminal shows them, but no branch,
+and a row that is cut or covered by a menu gives none of them.
+
 On a phone the same values stand in the message box, to the left of the arrow, as one short line such as
 "Opus 5.6 · high · main". The line leaves out the mode **Asks first**, and a long line is cut before the arrow. Tap it
 to open **Connection details**, which lists every value in full.
