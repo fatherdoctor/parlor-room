@@ -117,7 +117,8 @@ class WakeCase(unittest.TestCase):
         self.addCleanup(self.native.close)
         self.native.bind(str(self.root / "native.sock"))
         self.transcript = self.root / "view.jsonl"
-        self.transcript.write_text("")
+        # A conversation from before the registration, as its first row says.
+        self.transcript.write_text('{"type": "system", "sessionId": "view", "timestamp": "2020-01-01T00:00:00Z"}\n')
         self.send_switch = self.write("send.enabled", "enabled\n")
         self.wake_switch = self.write("wake.enabled", "enabled\n")
         self.member_file = self.write("desk.json", json.dumps(self.member()))

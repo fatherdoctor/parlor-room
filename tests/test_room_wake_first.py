@@ -41,7 +41,11 @@ def refused(reason):
 
 
 def endpoint(kind, root, config):
-    wake = SimpleNamespace(stamp_file=str(root / "wake.stamp"), member_file=None, member=None, limits=Limits())
+    registration = root / "registration.json"
+    if not registration.exists():
+        registration.write_text("{}")
+    wake = SimpleNamespace(registration=str(registration), stamp_file=str(root / "wake.stamp"), member_file=None,
+                           member=None, limits=Limits())
     return kind(config, wake)
 
 
@@ -59,8 +63,9 @@ class FirstWakeTests(unittest.TestCase):
         self.addCleanup(self.case.doCleanups)
         self.root, self.pane, self.transcript = self.case.root, self.case.pane, self.case.transcript
         self.pane.record = lambda text, timestamp=None: self.record(text)
-        if not written:
-            self.transcript.unlink()
+        self.transcript.unlink()
+        if written:
+            self.record("Hello, Pebble", timestamp="2020-01-01T00:00:00Z")
         self.gate = self.make_gate()
 
     def record(self, text, **changes):
@@ -209,10 +214,10 @@ class FirstWakeTests(unittest.TestCase):
         def swapped_after_the_row(stack):
             real = self.gate.pin_first
 
-            def pin_first(fd):
+            def pin_first(fd, number):
                 (self.root / "other.jsonl").write_text("")
                 os.replace(self.root / "other.jsonl", self.transcript)
-                return real(fd)
+                return real(fd, number)
 
             stack.enter_context(patch.object(self.gate, "pin_first", pin_first))
             at_enter(lambda: self.record(typed()))
@@ -294,6 +299,99 @@ class FirstWakeTests(unittest.TestCase):
             self.assertEqual(self.gate.wake("auto"), refused("unavailable"))
         self.assertEqual(self.gate.wake("auto"), refused("unavailable"))
         self.assert_nothing_typed()
+
+    def start_again(self):
+        """The endpoint ends and starts again: it knows only what is on disk. What it said, and its answer."""
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            self.gate = self.make_gate()
+            answer = self.gate.wake("auto")
+        return answer, "save it again" in said.getvalue()
+
+    def register_again(self):
+        saved = self.root / "saved.json"
+        saved.write_text("{}")
+        os.replace(saved, self.root / "registration.json")
+
+    def test_a_restart_makes_no_unproven_file_a_proven_one(self):
+        # A stranger's file comes while the first wake is open, or while the endpoint is down.
+        for with_a_wake in (True, False):
+            with self.subTest(with_a_wake=with_a_wake), contextlib.ExitStack() as stack:
+                self.fresh()
+                if with_a_wake:
+                    self.short(stack)
+                    self.pane.records = False
+                    self.pane.before(panes.is_enter, lambda: self.record(WAKE_LINE))
+                    self.assertEqual(self.gate.wake("auto"), refused("unconfirmed"))
+                    self.pane.status_line = "Ready"
+                else:
+                    self.record(WAKE_LINE)
+                typed = list(self.pane.pasted)
+                for _ in range(2):
+                    self.assertEqual(self.start_again(), (refused("unavailable"), True))
+                    self.assertIsNone(self.gate.transcript_identity)
+                # No other process is taken for it either.
+                with patch("parlor_room.terminal_owner.RegisteredGate.rediscover", return_value=True) as found:
+                    self.assertFalse(self.gate.rediscover())
+                found.assert_not_called()
+                self.assertEqual(self.pane.pasted, typed)
+                # The person looks and saves the registration again.
+                self.register_again()
+                (self.root / "wake.stamp").unlink(missing_ok=True)
+                self.pane.records = True
+                self.assertEqual(self.start_again(), (ACCEPTED, False))
+                self.assertEqual(self.pane.pasted, [*typed, WAKE_LINE])
+
+    def test_a_restart_knows_the_file_that_a_wake_proved_and_no_other(self):
+        self.assertEqual(self.gate.wake("auto"), ACCEPTED)
+        note = self.root / "wake.stamp.first"
+        kept = json.loads(note.read_text())
+        self.assertEqual((kept["state"], kept["session"], kept["transcript"], WAKE_LINE + kept["number"]),
+                         ("proven", "view", str(self.transcript), self.pane.pasted[0]))
+        self.assertEqual(note.stat().st_mode & 0o777, 0o600)
+        (self.root / "wake.stamp").unlink()
+        self.pane.status_line = "Ready"
+        self.assertEqual(self.start_again(), (ACCEPTED, False))
+        # Another file at the path, also with the same rows, is not that file.
+        (self.root / "copy.jsonl").write_bytes(self.transcript.read_bytes())
+        os.replace(self.root / "copy.jsonl", self.transcript)
+        self.assertEqual(self.start_again(), (refused("unavailable"), True))
+        # A proven file that is gone does not make the session a new one.
+        self.transcript.unlink()
+        self.assertEqual(self.start_again()[0], refused("unavailable"))
+        self.assertEqual(len(self.pane.pasted), 2)
+
+    def test_a_proof_that_cannot_be_kept_is_none(self):
+        with patch.object(self.gate.first, "write", side_effect=OSError):
+            self.assertEqual(self.gate.wake("auto"), refused("unconfirmed"))
+        self.assertIsNone(self.gate.transcript_identity)
+        self.assertEqual(self.start_again(), (refused("unavailable"), True))
+
+    def test_an_endpoint_that_was_never_there_before_the_file_looks_at_its_first_row(self):
+        now = datetime.now(timezone.utc)
+        for name, rows, taken in (
+                ("from before the registration", [{"timestamp": "2020-01-01T00:00:00Z"}], True),
+                ("a row without a time first", [{"timestamp": None}, {"timestamp": "2020-01-01T00:00:00Z"}], True),
+                ("from after it", [{"timestamp": (now + timedelta(seconds=60)).isoformat()}], False),
+                ("of another session", [{"timestamp": "2020-01-01T00:00:00Z", "sessionId": "another"}], False),
+                ("with no session", [{"timestamp": "2020-01-01T00:00:00Z", "sessionId": None}], False),
+                ("with no time", [{"timestamp": None}], False), ("empty", [], False)):
+            with self.subTest(name):
+                self.fresh()
+                (self.root / "wake.stamp.first").unlink()
+                self.transcript.touch()
+                for row in rows:
+                    self.record("Hello, Scout", **row)
+                self.assertEqual(self.start_again(), (ACCEPTED, False) if taken else (refused("unavailable"), True))
+
+    def test_a_note_that_cannot_be_trusted_stops_the_start(self):
+        note = self.root / "wake.stamp.first"
+        for text, mode in (("{", 0o600), ("[]", 0o600), ('{"state": "good"}', 0o600), (note.read_text(), 0o644)):
+            with self.subTest(text=text, mode=mode):
+                note.write_text(text)
+                note.chmod(mode)
+                with self.assertRaises(ValueError):
+                    self.make_gate()
 
     def test_where_an_endpoint_starts_with_no_file(self):
         (self.root / "real").mkdir()

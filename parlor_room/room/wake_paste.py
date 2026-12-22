@@ -136,7 +136,8 @@ class FirstFile:
         recorded = recorded_time(row.get("timestamp"))
         if recorded is None or not sent_at <= recorded <= time.time() + RECEIPT_CLOCK_MARGIN:
             return False
-        return row.get("sessionId") == Path(self.gate.transcript).stem and self.gate.pin_first(self.file.fileno())
+        return (row.get("sessionId") == Path(self.gate.transcript).stem
+                and self.gate.pin_first(self.file.fileno(), line.removeprefix(WAKE_LINE)))
 
 
 class Stop(Exception):

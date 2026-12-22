@@ -27,6 +27,7 @@ import os
 import re
 import socketserver
 import stat
+import sys
 import threading
 import time
 from pathlib import Path
@@ -39,7 +40,7 @@ from ..messages import MAX_JSON, MessageError, validate_message
 from ..site_config import session_id
 from ..terminal_owner import read_registration
 from ..transcript import new_place
-from . import cli, wake_paste, wake_stamp, wake_watch
+from . import cli, wake_first, wake_paste, wake_stamp, wake_watch
 from .wake_paste import WAKE_LINE
 
 
@@ -96,8 +97,13 @@ class WakeGate:
         self.turn_open = False  # what `wake_paste.paste` noted of its last look
         self.watch = None
         self.watch_fd = None
+        self.first = None  # the note of the first wake; only a Claude session has one
+        self.told = False
         self.transcript_identity = self.pin()
-        if self.transcript_identity is None and not self.no_file_yet():
+        if self.provider == "claude":
+            self.first = wake_first.FirstNote(wake.registration, self.stamp_file, self.transcript)
+            self.transcript_identity = self.proven_at_start()
+        elif self.transcript_identity is None:
             raise ValueError("The registered transcript must be a regular file of the owner")
 
     # No arbitrary text
@@ -158,10 +164,34 @@ class WakeGate:
             return None
         return fd
 
+    def proven_at_start(self):
+        """The pin at the start of a Claude endpoint. A registration that had no file yet gets none for a file that no
+        wake of the endpoint made (`wake_first`): every wake is then `unavailable`, and the log says what to do."""
+        fd, identity = self.transcript_file()
+        if fd is None:
+            self.transcript_identity = None
+            if not self.no_file_yet():
+                raise ValueError("The registered transcript must be a regular file of the owner")
+            note = self.first.read()
+            if note is not None and note["state"] == "proven":
+                return NO_FILE  # It was there and is gone, so this is no new conversation.
+            self.first.write("open")
+            return None
+        try:
+            return self.first.pin(fd, identity, self.transcript.stem)
+        finally:
+            os.close(fd)
+
+    def tell_unproven(self):
+        """Say once in the log why the wakes are refused and what the person can do."""
+        if not self.told:
+            self.told = True
+            print(f"parlor-room: {wake_first.UNPROVEN}", file=sys.stderr, flush=True)
+
     def no_file_yet(self):
         """True for a Claude session that has said nothing yet: Claude Code makes the file with the first message.
 
-        `transcript_identity` is None only while no file was ever seen, so a file that is gone is not a new one. With
+        `transcript_identity` is None only while no file was proven, so a pinned file that is gone is not a new one. With
         no file, whose terminal it is rests on the process alone: `owner_current` finds the registered process,
         with its start time, in front of the registered pane, and `ClaudeGate.rediscover` takes no other one.
         """
@@ -180,30 +210,39 @@ class WakeGate:
             return None
         return fd
 
-    def pin_first(self, fd):
-        """Pin the first file, in which the row of this attempt was found. False when another file is at the path by
-        now, or when the registered process is no longer in front of the pane."""
+    def pin_first(self, fd, number):
+        """Pin the first file, in which the row of this attempt was found, and keep the proof on disk. False when
+        another file is at the path by now, when the registered process is no longer in front of the pane, or when the
+        proof cannot be written."""
         info = os.fstat(fd)
         identity = self.pin()
         if (self.transcript_identity is not None or identity != (info.st_dev, info.st_ino)
                 or not self.owner_current()):
             return False
+        self.first.about["transcript"] = str(self.transcript)  # `follow` may have moved the gate.
+        self.first.write("proven", number=number, session=self.transcript.stem, file=list(identity))
         self.transcript_identity = identity
         return True
 
     def transcript_ready(self):
         """True while the transcript is the pinned file, or while the first message has yet to make it. A first file
-        that no wake of this endpoint made is not proven: it waits for `follow`, or for a new start of the endpoint."""
+        that no wake of this endpoint made is not proven: it waits for `follow` or for a new registration."""
         fd = self.open_pinned()
         if fd is None:
+            if self.transcript_identity is None and os.path.lexists(self.transcript):
+                self.tell_unproven()
             return self.no_file_yet()
         os.close(fd)
         return True
 
     def rediscover(self):
+        if self.transcript_identity is None:
+            # No file is proven, so nothing says that another process goes on with this conversation.
+            return False
         found = super().rediscover()
-        if found:
-            # Beside the first file and `follow`, the only place where the pin changes after the start.
+        if found and not (self.first is not None and self.first.read() is not None):
+            # A file with a note stays the one of the note, whatever process goes on with it. Beside the first file and
+            # `follow`, this is the only place where the pin changes after the start.
             self.transcript_identity = self.pin() or NO_FILE
         return found
 
@@ -553,6 +592,8 @@ def main(argv=None):
         raise SystemExit(f"parlor-room: the wake endpoint does not start: {error}") from error
     if not gate.owner_current() and not gate.rediscover():
         raise SystemExit("The registered owner session moved")
+    if gate.transcript_identity is None and not gate.no_file_yet():
+        gate.tell_unproven()
     gate.serve()
 
 

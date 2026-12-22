@@ -173,8 +173,10 @@ An unclear outcome is recorded and that request is not sent again.
 **A session that has said nothing yet.** A Claude session has no transcript before its first message. The wake line can
 be that message, and then a random number follows it: `(wake 0123456789)`. The endpoint pins the new file only when a
 row in it holds the line with this number, a time after the paste and the session ID that names the file. A file that
-came in another way is not trusted: the wake is refused until the session's helper names the file or the endpoint
-starts again.
+came in another way is not trusted, also after a restart: a note beside the stamp file (`<stamp_file>.first`) keeps that
+the registration had no file, and later the proof with the number, the session ID and the file. Without a note, the
+first row of the file must be older than the registration and name the session. An unproven file refuses every wake,
+until the session's helper names the file or the person saves the registration again.
 
 **The cause.** A wake is `operator` when the operator asked, else `auto`. The owner's side believes `operator` only
 when the member file pins `local`; otherwise it counts the wake as `auto`.

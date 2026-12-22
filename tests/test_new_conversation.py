@@ -405,8 +405,11 @@ class AfterClearTests(NewConversationCase):
                     self.assertEqual(gate.generation, generation)
 
     def test_a_wake_endpoint_follows_to_the_new_file_and_to_no_other(self):
-        self.transcript.write_text("")
-        wake = SimpleNamespace(stamp_file=str(self.root / "wake.stamp"), member_file=None, member=None, limits=None)
+        self.transcript.write_text('{"type": "system", "sessionId": "view", "timestamp": "2020-01-01T00:00:00Z"}\n')
+        registration = self.root / "registration.json"
+        registration.write_text("{}")
+        wake = SimpleNamespace(registration=str(registration), stamp_file=str(self.root / "wake.stamp"),
+                               member_file=None, member=None, limits=None)
         gate = wake_owner.ClaudeWakeGate(self.case.config(), wake)
         gate.call = self.terminal.call
         # The paste has its own tests; here it only says that the wake came so far.
