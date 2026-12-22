@@ -368,6 +368,8 @@ class ShellPaneTests(unittest.TestCase):
         tag = secrets.token_hex(16)
         self.tmux("set-option", "-s", "@parlor_room_owner", tag)
         self.pane = self.tmux("list-panes", "-t", "desk", "-F", "#{pane_id}")
+        # Keys that come before the prompt are shown before it, and the agent's first line then stands behind the prompt.
+        self.until(lambda: self.tmux("capture-pane", "-p", "-t", self.pane), "a prompt")
         line = f"{command} {source} {self.transcript}"
         if wrapped:
             wrapper = self.root / "wrapper.sh"
