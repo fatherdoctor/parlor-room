@@ -6,7 +6,7 @@ never starts a second agent.
 Each version is a milestone. Sizes describe relative effort: a small (S) feature has a narrow scope, a medium (M)
 feature spans several modules. A version starts after the prior release works in use. Each version starts with its
 design in [docs/architecture.md](docs/architecture.md): the modules it adds or changes, their interfaces and the files
-each owns. User interface work checks [docs/sources](docs/sources/index.md) first for open-source code to reuse.
+each owns. User interface work checks [docs/sources](docs/sources/index.md) first for open-source code to reuse. Before a release comes the review of the whole code, see [docs/releasing.md](docs/releasing.md).
 
 ## v0.1: Multiple sessions in one console
 
