@@ -26,6 +26,9 @@ class Node {
   appendChild(item) { this.append(item); return item; }
   replaceChildren(...items) { this.children = []; this.append(...items); }
   querySelectorAll() { return []; }
+  removeAttribute(key) {
+    delete this[key];
+  }
   setAttribute(key, value) {
     if (key === "class") this.className = value;
     else if (key.startsWith("data-")) this.dataset[key.slice(5).replace(/-(.)/g, (_, letter) => letter.toUpperCase())] = value;
