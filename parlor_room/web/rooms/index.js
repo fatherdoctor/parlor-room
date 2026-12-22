@@ -1,12 +1,15 @@
 // Rooms made on the page. This file connects new-room.js to the chat list: the heading "Rooms" with its button, and the
-// refresh of the list after a change. room-menu.js is drawn by the view of the room.
+// refresh of the list after a change. It puts the entries of room-menu.js into the menu "More"; the view of the room draws
+// what they open.
 import { lists, upcalls } from "../core/legacy-dom.js";
+import { provide } from "../core/slots.js";
 import { getState, subscribe } from "../core/store.js";
 import { forgetSeen } from "../room-feed/feed.js";
 import { forgetPosts } from "../room-feed/outbox.js";
 import { placeHeading } from "../room-feed/row.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { NewRoom, ask, canMakeRooms, change, connectList, deletedHere, loadRooms, roomsState } from "./new-room.js";
+import { RoomEntries } from "./room-menu.js";
 
 const AGAIN_MS = 10000;
 
@@ -78,6 +81,7 @@ async function start() {
 }
 
 export function init() {
+  provide("menu:room", { id: "rooms", order: 1, needs: "administer", component: RoomEntries });
   // On a wide page the list is always there, and its button is not.
   connectList(refreshSessionSummaries, () => {
     const button = document.getElementById("open-sessions");

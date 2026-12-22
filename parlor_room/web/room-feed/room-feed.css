@@ -160,12 +160,23 @@
 }
 @media (min-width: 44.0625rem) {
   .room > .composer { grid-template-columns: minmax(0, 1fr) repeat(3, auto); }
-  .room > .composer:has(.asks) { grid-template-columns: minmax(0, 1fr) repeat(4, auto); }
   .room .asks { inline-size: clamp(6rem, 12vw, 10rem); }
   .room > .composer > .composer-actions { display: contents; }
   .room > .composer > textarea { grid-column: 1; }
   .room .send-line { grid-row: 1; grid-column: 1 / -1; padding-inline: .7rem; }
   .room .send-button { grid-column: -2; }
+  /* In a group: the text, whom it asks, "@", "+" and Send. Each has a column only while it is there, so no gap is left.
+     `dense` keeps them in one row, because the order of the columns is not the order of the markup. */
+  .room[data-form="group"] > .composer { grid-template-columns: minmax(0, 1fr) repeat(2, auto); grid-auto-flow: row dense; }
+  .room[data-form="group"] > .composer:has(.at-button) { grid-template-columns: minmax(0, 1fr) repeat(3, auto); }
+  .room[data-form="group"] > .composer:has(.asks) { grid-template-columns: minmax(0, 1fr) repeat(4, auto); }
+  .room[data-form="group"] .asks { grid-column: 2; }
+  .room[data-form="group"] .at-button { grid-column: -4; }
+  .room[data-form="group"] .add-button { grid-column: -3; }
+}
+/* From 640 px on, while the buttons still stand below the text, the words of the row stand before the three buttons. */
+@media (min-width: 40rem) and (max-width: 44rem) {
+  .room[data-form="group"] :is(.asks, .send-line) { order: -1; }
 }
 @media (max-width: 44rem) {
   .room > .composer:focus-within { margin-block-end: var(--room-typing); }

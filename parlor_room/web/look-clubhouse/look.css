@@ -358,8 +358,6 @@
   border-block-start: 1px solid var(--line);
   color: var(--text);
 }
-/* The menu of a room has nothing above its first entry. */
-[data-look="clubhouse"] .room .menu-items:first-child > button:first-child { border-block-start: 0; }
 [data-look="clubhouse"] .menu-note { font-size: .8125rem; }
 [data-look="clubhouse"] .draft-image {
   color: var(--muted);

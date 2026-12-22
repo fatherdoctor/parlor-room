@@ -264,13 +264,11 @@ test("the menu of a member that leaves closes for good, and the focus goes to th
 test("on a server without the routes of the rooms, Agents in the room's menu still brings a removed agent back", async () => {
   await withRoom(async ({ page, emit, acts }) => {
     await emit({ ...quiet, removed: [{ id: "agy-c", handle: "agy-c", label: "Critic", provider: "gemini" }] });
-    await page.locator("#open-menu").click();
-    assert.equal(await page.getByRole("menuitem", { name: "Add an agent" }).count(), 0, "the page's own menu has no such entry");
-    await page.keyboard.press("Escape");
-    const dots = page.getByRole("button", { name: "Room menu" });
+    const dots = page.locator("#open-menu");
     await dots.click();
-    assert.deepEqual(await page.locator("dialog[open] [role=menuitem]").allTextContents(), ["Agents"]);
-    await page.getByRole("menuitem", { name: "Agents" }).click();
+    const entries = page.getByRole("group", { name: "Room" }).getByRole("menuitem");
+    assert.deepEqual(await entries.allTextContents(), ["Agents"]);
+    await entries.click();
     const dialog = page.locator("dialog.room-dialog[open]");
     await dialog.getByRole("checkbox", { name: /Critic/ }).click();
     await dialog.getByText(/^Critic joined\./).waitFor();

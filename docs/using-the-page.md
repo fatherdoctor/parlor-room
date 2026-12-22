@@ -97,7 +97,9 @@ the heading **Rooms**. A room stands there with its kind, its people and agents,
 of new messages. The count belongs to this browser: the page remembers the last message it showed here. A browser that
 never showed the room starts to count from the moment it first sees it.
 
-The head of a room has its name. The three-dot menu says **Local room** or **Shared room**; select the word to read
+The head of a room has its name and one menu, **⋮** at the right end. In a room under the heading **Rooms** the menu starts with
+the entries of the room, for a person who may change it: **Rename**, **Agents**, which adds and removes agents, and
+**Delete room**. A line divides them from the entries of the page. The menu also says **Local room** or **Shared room**; select the word to read
 what your messages count for there. A shared room also always shows the short form in its head: "Requests, not
 approvals", or "Requests only" on a phone.
 
@@ -120,7 +122,7 @@ from the lower edge, and a tap beside it closes it. It shows only what this Parl
 - **Name and icon** changes the face, the color and the name of the agent in this room, on every device. An empty name and
   **Standard** give back what the configuration says. A face that another agent has now cannot be chosen. The handle
   stays, so mentions and old messages stay right, and the agent gets no message about it.
-- **Remove from room** asks once. The agent's session goes on. **Add an agent** in the **⋮** menu brings it back.
+- **Remove from room** asks once. The agent's session goes on. **Agents** in the **⋮** menu brings it back.
 
 Your own messages are filled with the main color of the page, with your face at the right. Select your face or name, or
 **Your name and icon** in **Settings**, to choose your own face, color and name. All your devices show the choice. The
@@ -150,7 +152,7 @@ end. **Earlier messages** loads the page before the oldest message shown. After 
 messages that no longer meet the newest ones. It then shows only the newest, and **Earlier messages** fills the gap.
 
 The **@** button puts an "@" into the text and opens the list of members, with **Everyone**. The **+** button adds an
-image. A direct room has no **@**: every message is for its one agent.
+image. On a wide page both stand directly before Send. A direct room has no **@**: every message is for its one agent.
 
 Enter or Send posts the message; Shift+Enter starts a new line. The message stands in the
 conversation at once, with the same mark as in a chat with one agent; [the room](room.md#the-mark-on-your-message) lists
