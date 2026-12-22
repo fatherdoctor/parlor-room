@@ -1,4 +1,6 @@
-"""One-use enrollment and a single revocable operator credential."""
+"""One-use enrollment and a single revocable operator credential.
+
+`principal(token)` names who a valid cookie stands for. Today that is always the one owner."""
 
 import fcntl
 import hashlib
@@ -11,6 +13,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -18,10 +21,26 @@ COOKIE = "parlor_room_operator"
 ENROLLMENT_SECONDS = 10 * 60
 SESSION_SECONDS = 30 * 24 * 60 * 60
 MAX_DEVICES = 4
+# The account of every cookie while the file holds no accounts: the sender of the room's human posts today
+# (`OPERATOR_ID` in site_config.py, which a test compares with this).
+FIRST_ACCOUNT = "operator"
+# A device is named by the start of its session digest. The name is public and cannot authenticate a request.
+DEVICE_ID_LENGTH = 12
 
 
 def digest(token):
     return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+@dataclass(frozen=True)
+class Principal:
+    """The person behind a valid cookie, as the access file has it at this moment."""
+
+    device_id: str
+    account_id: str
+    role: str  # "owner", "operator" or "viewer"
+    revision: int
+    mail: tuple  # the IDs of the granted mailbox pairs
 
 
 class Access:
@@ -195,8 +214,17 @@ class Access:
                 self._cache = (key, self.read())
             return self._cache[1]
 
-    def allows(self, token):
+    def principal(self, token):
+        """Who a cookie stands for, or None when it is not valid now. The one place that decides it: `allows` asks here.
+
+        This file holds no accounts, so every valid cookie is the one owner."""
         # The same rule as private(), with the record's part on the stat that _read_cached makes anyway.
         if not self._folder_private():
-            return False
-        return any(self.matches(record, "session", token) for record in self.valid_sessions(self._read_cached()))
+            return None
+        if not any(self.matches(record, "session", token) for record in self.valid_sessions(self._read_cached())):
+            return None
+        return Principal(device_id=digest(token)[:DEVICE_ID_LENGTH], account_id=FIRST_ACCOUNT, role="owner",
+                         revision=0, mail=())
+
+    def allows(self, token):
+        return self.principal(token) is not None
