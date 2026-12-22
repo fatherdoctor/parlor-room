@@ -57,6 +57,12 @@ if [[ "$tag" == none ]]; then
     tag=$(git -C "$source_dir" tag --points-at HEAD | paste -sd ',' -)
     tag=${tag:-none}
 fi
+# The version of the package and the tag name one release: v0.3.0-beta.1 is version 0.3.0-beta.1.
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$source_dir/pyproject.toml" | head -n 1)
+if [[ "$revision" =~ ^v[0-9]+\.[0-9]+\.[0-9] && "$revision" != "v$version" ]]; then
+    echo "The tag is $revision, and pyproject.toml has the version $version" >&2
+    exit 1
+fi
 python3 -m venv "$work/venv"
 python="$work/venv/bin/python"
 if git -C "$source_dir" ls-files --error-unmatch -- guard/terms.txt >/dev/null 2>&1; then

@@ -19,6 +19,7 @@ from .onboard.words import say
 from .registry import confirm, join, link, unlink
 from .room import cli as member_cli
 from .server import UPLOADS_AT_ONCE, ClientSlots, HistoryLimits, Server
+from .version import version
 
 
 def is_loopback(host):
@@ -42,6 +43,7 @@ def add_new_commands(commands):
 def main(argv=None):
     # The docstring of this module is the first text of --help.
     parser = argparse.ArgumentParser(prog="parlor-room", description=__doc__)
+    parser.add_argument("--version", action="version", version=f"Parlor Room {version()}")
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve", help="serve the configured private room")
     serve.add_argument("config", type=Path, nargs="?", help=CONFIG_HELP)
