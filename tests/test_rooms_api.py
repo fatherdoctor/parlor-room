@@ -224,7 +224,7 @@ class LifeTests(RoutesCase):
         room = self.made()
         with patch.object(catalog.Files, "aside", side_effect=OSError("no space")):
             status, answer = self.call("/api/rooms/delete", {"room": room["id"], "revision": 1, "remove_messages": True})
-        self.assertEqual((status, answer["error"]), (503, "files_pending"))
+        self.assertEqual((status, answer["files_pending"], self.records()[-1]["result"]), (200, True, "accepted"))
         self.assertIn("could not be erased", answer["line"])
         self.assertEqual(self.call(f"/api/room/summary?room={room['id']}")[0], 410)
         self.assertNotIn("messages_removed", self.log.getvalue())

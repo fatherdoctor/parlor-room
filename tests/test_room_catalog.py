@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import sqlite3
 import stat
 import tempfile
@@ -247,6 +248,25 @@ class ImportTests(RoomsCase):
         self.assertEqual(catalog.open_rooms(self.settings)[1].label, "Hall")
         self.assertEqual(self.rooms.present(self.rooms.rows["desk"]), ["rivet", "planner", "scout"])
 
+    def test_the_start_says_what_the_block_does_not_do_any_more(self):
+        self.open()
+        self.assertNotIn("The page keeps", self.log.getvalue())
+        self.open()
+        self.assertNotIn("The page keeps", self.log.getvalue(), "nothing differs")
+        block = self.block("desk", [row_of("rivet"), row_of("moss"), RUNNER, row_of("scout")], label="Hall")
+        with patch.object(self, "configuration", return_value={**self.configuration(), "rooms": [block]}):
+            self.open()
+            lines = [line for line in self.log.getvalue().splitlines() if "The page keeps" in line]
+            self.assertEqual(lines, ["parlor-room: The page keeps the room desk. The label and the members of its block in the "
+                                     "configuration are not used: change the room on the page."])
+            self.assertEqual((catalog.open_rooms(self.settings)[0].label, self.rooms.present(self.rooms.rows["desk"])),
+                             ("Desk", ["rivet", "moss", "planner"]))
+            self.rooms.delete("desk", 1, False)
+            self.rooms.finish("desk")
+            self.log.truncate(0)
+            self.open()
+            self.assertNotIn("The page keeps", self.log.getvalue())
+
     def test_deleted_on_the_page_it_stays_deleted(self):
         self.v02()
         self.open().delete("desk", 1, False)
@@ -357,7 +377,7 @@ class DeleteTests(RoomsCase):
         self.rooms.delete(self.garden, 1, False)
         self.refused(410, "room_deleted", self.texts, self.garden)
         with patch.object(catalog, "CLOSE_SECONDS", 0.05):
-            self.refused(503, "files_pending", self.rooms.finish, self.garden)
+            self.assertIn("could not be moved yet", self.rooms.finish(self.garden))
         self.assertTrue((self.data / f"{self.garden}.sqlite").is_file())
         leave.set()
         self.rooms.finish(self.garden)
@@ -373,12 +393,12 @@ class DeleteTests(RoomsCase):
         # The folder of the deleted rooms is a link to somewhere else.
         deleted.symlink_to(outside)
         self.rooms.delete(self.garden, 1, True)
-        self.refused(503, "files_pending", self.rooms.finish, self.garden)
+        self.assertIn("could not be erased yet", self.rooms.finish(self.garden))
         deleted.unlink()
         # So is the folder of this one room.
         deleted.mkdir(mode=0o700)
         (deleted / self.garden).symlink_to(outside)
-        self.refused(503, "files_pending", self.rooms.finish, self.garden)
+        self.assertIn("could not be erased yet", self.rooms.finish(self.garden))
         self.assertEqual((outside / "keep.txt").read_text(), "keep")
         self.assertTrue((self.data / f"{self.garden}.sqlite").is_file())
 
@@ -387,9 +407,76 @@ class DeleteTests(RoomsCase):
         other.unlink()
         os.link(self.data / f"{self.orchard}.sqlite", other)
         self.rooms.delete("desk", 1, True)
-        self.refused(503, "files_pending", self.rooms.finish, "desk")
+        self.assertIn("could not be erased yet", self.rooms.finish("desk"))
         self.assertTrue(other.is_file())
         self.assertEqual(self.texts(self.orchard), [f"In {self.orchard}."])
+
+    def test_a_kept_copy_is_never_written_over(self):
+        self.rooms.delete("desk", 1, False)
+        with patch.object(catalog.Catalog, "change", side_effect=OSError("no space")):
+            self.assertIn("could not be moved yet", self.rooms.finish("desk"))
+        kept = self.data / "deleted" / "desk" / "desk.sqlite3"
+        before = kept.read_bytes()
+        # An older server made the file of the configured room again.
+        database = store.Database(self.settings.rooms[0])
+        with database.transaction():
+            pass
+        self.open()
+        self.assertEqual((kept.read_bytes(), self.rooms.rows["desk"].files), (before, "here"))
+        self.assertTrue((self.folder / "old" / "desk.sqlite3").is_file())
+        (self.data / "one").write_bytes(b"one")
+        (self.data / "two").write_bytes(b"two")
+        with self.assertRaisesRegex(ValueError, "there already"):
+            catalog.Files.move(self.data / "one", self.data / "two")
+        self.assertEqual((self.data / "two").read_bytes(), b"two")
+
+    def test_a_strange_entry_beside_the_images_stays_and_the_deletion_ends(self):
+        outside = self.folder / "outside"
+        outside.write_text("keep")
+        folder = self.data / "images" / f"{self.garden}.sqlite"
+        (folder / "notes").mkdir()
+        (folder / "link.png").symlink_to(outside)
+        self.remove(self.garden, True)
+        self.assertEqual(self.rooms.rows[self.garden].files, "gone")
+        self.assertEqual((sorted(os.listdir(folder)), outside.read_text()), (["link.png", "notes"], "keep"))
+        self.assertFalse((self.data / "deleted" / self.garden).exists())
+        record = json.loads(self.log.getvalue().splitlines()[-1])
+        self.assertEqual((record["action"], record["result"], record["count"]), ("room_files", "kept", 2))
+
+        # The whole folder can be a link too. Nothing behind it is read.
+        shutil.rmtree(self.data / "images" / f"{self.orchard}.sqlite")
+        (self.data / "images" / f"{self.orchard}.sqlite").symlink_to(self.folder / "old")
+        self.remove(self.orchard, True)
+        self.assertEqual(self.rooms.rows[self.orchard].files, "gone")
+        self.assertTrue((self.folder / "old" / "desk.sqlite3").is_file())
+
+    def test_no_other_change_waits_for_the_files_of_a_deletion(self):
+        inside, leave = threading.Event(), threading.Event()
+        real = catalog.Files.aside
+
+        def slow(database, folder):
+            inside.set()
+            leave.wait(10)
+            return real(database, folder)
+
+        with patch.object(catalog.Files, "aside", slow):
+            self.rooms.delete(self.garden, 1, True)
+            finishing = threading.Thread(target=self.rooms.finish, args=(self.garden,))
+            finishing.start()
+            inside.wait(10)
+            done = threading.Event()
+
+            def change():
+                self.rooms.create("Meadow", ["moss"])
+                self.change("add", self.orchard, "kite")
+                done.set()
+
+            threading.Thread(target=change, daemon=True).start()
+            in_time = done.wait(5)
+            leave.set()
+            finishing.join()
+        self.assertTrue(in_time, "the change waited for the files")
+        self.assertEqual(self.rooms.rows[self.garden].files, "gone")
 
     def test_an_id_and_a_path_of_the_catalog_lead_nowhere_else(self):
         for room_id in ("../../outside", "a/b", "..", ".", "/etc", "r-1\u00e9", "x" * 64 + "/"):
@@ -516,6 +603,14 @@ class StopTests(RoomsCase):
             self.stop_at(catalog.os, "replace", lambda: (self.rooms.delete(room.id, 1, False), self.rooms.finish(room.id)))
             self.assertTrue((self.data / f"{room.id}.sqlite").is_file())
             self.open()
+            # A stop after the copy has its name: the next start only takes the source away.
+            other = self.rooms.create("Orchard", ["rivet"])
+            self.stop_at(catalog.os, "unlink", lambda: (self.rooms.delete(other.id, 1, False), self.rooms.finish(other.id)))
+            self.assertTrue((self.data / f"{other.id}.sqlite").is_file())
+            self.open()
+            self.assertEqual(self.rooms.rows[other.id].files, "gone")
+            self.assertEqual([path for path in self.files() if other.id in path],
+                             [f"rooms/deleted/{other.id}/{other.id}.sqlite"])
         self.assertIs(os.rename, rename)
         self.assertEqual([path for path in self.files() if room.id in path], [f"rooms/deleted/{room.id}/{room.id}.sqlite"])
 

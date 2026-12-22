@@ -85,9 +85,10 @@ def opened(room_id):
 
 
 def closed(room_id):
-    """A room was deleted: its transactions are refused already. End its wakes, then put its files away."""
+    """A room was deleted: its transactions are refused already. End its wakes, then put its files away. Return the line of
+    `Catalog.finish`."""
     end_wakes(room_id)
-    catalog.Catalog.current.finish(room_id)
+    return catalog.Catalog.current.finish(room_id)
 
 
 @contextmanager
