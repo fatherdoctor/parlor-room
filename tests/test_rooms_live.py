@@ -76,6 +76,7 @@ class RoomsLiveTests(unittest.TestCase):
         # The owner's files are made in this home, and no member file of the real account is read.
         self.env = {**os.environ, "HOME": str(self.home)}
         self.env.pop("PARLOR_ROOM_MEMBER", None)
+        self.env.pop("PARLOR_ROOM_HOME", None)
         self.socket = self.folder / "agents.sock"
         self.data = self.folder / "rooms"  # `room_data` by default: beside the access file
         with socket.socket() as free:

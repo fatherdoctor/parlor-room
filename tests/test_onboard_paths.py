@@ -41,13 +41,58 @@ class PathTests(unittest.TestCase):
             ]
             for name, variables, base, sockets in cases:
                 with self.subTest(name), patch.dict(os.environ, {"HOME": folder, **variables}):
-                    for variable in {"XDG_CONFIG_HOME", "XDG_RUNTIME_DIR"} - set(variables):
+                    for variable in {"XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "PARLOR_ROOM_HOME"} - set(variables):
                         os.environ.pop(variable, None)
                     self.assertEqual(paths.site_file(), base / "site.json")
                     self.assertEqual(paths.socket_folder(), sockets)
                     for place in (paths.access_folder(), paths.room_data(), paths.link_folder()):
                         self.assertTrue(place.is_relative_to(base), place)
+                    # The files of an agent's owner do not follow the XDG variables: running copies have them here.
+                    self.assertEqual(paths.owner_folder(), usual)
+                    self.assertEqual(paths.image_folder(), home / ".cache" / "parlor-room" / "images")
+            home = home.resolve()
+            second = {"HOME": folder, "XDG_CONFIG_HOME": f"{home}/c", "XDG_RUNTIME_DIR": f"{home}/r", "PARLOR_ROOM_HOME": "~/second"}
+            with patch.dict(os.environ, second):
+                for place in (paths.site_file(), paths.access_folder(), paths.room_data(), paths.link_folder(), paths.socket_folder(),
+                              paths.owner_folder() / "member.json", paths.image_folder()):
+                    self.assertTrue(place.is_relative_to(home / "second"), place)
+                os.environ["PARLOR_ROOM_HOME"] = "second"
+                self.assertRaisesRegex(ValueError, "must be a whole path", paths.owner_folder)
             self.assertEqual(list(home.iterdir()), [], "nothing is created")
+
+
+@unittest.skipUnless(os.name == "posix" and os.geteuid(), "the owner and the mode of a folder, seen by a normal account")
+class SecondCopyTests(unittest.TestCase):
+    def test_which_folders_a_second_copy_may_have(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            usual, second = home / ".config" / "parlor-room", home / "second"
+            for path in (usual, second, home / "open", home / "group"):
+                path.mkdir(mode=0o700, parents=True)
+            (home / "open").chmod(0o777)
+            (home / "group").chmod(0o770)
+            (home / "file").touch()
+            (home / "to-usual").symlink_to(usual)
+            (home / "to-second").symlink_to(second)
+            (home / "to-open").symlink_to(home / "open")
+            (home / "loop").symlink_to(home / "loop")
+            for value, expected in (
+                    ("", None), (str(second), second), ("~/second", second), (f"{home}/new/deep", home / "new" / "deep"),
+                    (f"{home}/to-second", second), (f"{second}/../second/", second),
+                    # Each of these is the everyday folder by another name.
+                    (str(usual), None), (f"{home}/to-usual", None), (f"{second}/../.config/parlor-room", None),
+                    ("second", "whole path"), (f"{home}/file", "not a folder"), (f"{home}/loop", "cannot be used"),
+                    (f"{home}/open", "other accounts may write"), (f"{home}/group", "chmod go-w"),
+                    (f"{home}/to-open", "other accounts may write"), ("/", "another account")):
+                with self.subTest(value), patch.dict(os.environ, {"HOME": str(home), "PARLOR_ROOM_HOME": value}):
+                    os.environ.pop("XDG_CONFIG_HOME", None)
+                    if isinstance(expected, str):
+                        self.assertRaisesRegex(ValueError, expected, paths.own_folder)
+                        self.assertRaisesRegex(ValueError, expected, paths.site_file)
+                    else:
+                        self.assertEqual(paths.own_folder(), expected)
+                        self.assertEqual(paths.owner_folder(), expected or usual)
+            self.assertFalse((home / "new").exists(), "nothing is created")
 
 
 class OriginTests(unittest.TestCase):

@@ -86,6 +86,7 @@ Each browser gets in with its own one-time link. Resetting access cancels every 
 ## Documentation
 
 - [Your first install](docs/first-install.md): every command from the clone to a team chat, with what you see after each.
+- [A second copy, to build on](docs/two-copies.md): your own version beside the everyday one, on one computer.
 - [Setup and recovery](docs/setup-and-recovery.md): starting the room, browser access, fixing a configuration
   that won't load, and what to check before you serve beyond loopback.
 - [Configuration](docs/configuration.md): site settings, session rows and upgrades.

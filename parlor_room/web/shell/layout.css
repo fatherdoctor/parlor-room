@@ -6,6 +6,8 @@
    shell/app.css keeps the safe areas of the top and the sides free, so --corner-side and --corner-top hold only what is
    missing beside them. The bottom belongs to each view, so --corner-bottom is the whole space. */
 :root {
+  /* The place that the browser keeps for a scrollbar: fitScrollbars in settings/ui-settings.js measures it. */
+  --scrollbar: 0px;
   --corner-x: 0px;
   /* An installed page starts below the status bar, so only full screen has corners above the bar of the page. */
   --corner-above: 0px;
@@ -35,6 +37,7 @@
   :root { --corner-typing: .3rem; }
 }
 
+.scrollbar-probe { position: fixed; visibility: hidden; inline-size: 100px; overflow: auto; scrollbar-gutter: stable; }
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -104,8 +107,8 @@
 .chip-value { overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
 
 /* Desktop: the rail heading sits on the line of the chat title, the composer box grows with the text, and the
-   chips show under it. The transcript, the status row and the footer share one 50rem column; the history keeps
-   its scrollbar gutter on both edges, so a classic scrollbar no longer pushes the transcript off that column. */
+   chips show under it. The transcript, the status row and the footer share one 50rem column; a classic
+   scrollbar has its place on both sides of the history and of a room (--scrollbar), so it pushes nothing off that column. */
 @media (min-width: 44.0625rem) {
   .workspace:has(> .rail[hidden]) { grid-template-columns: minmax(0, 1fr); }
   /* A phone on its side is this wide too. */
@@ -114,7 +117,6 @@
     padding-block: var(--corner-top) max(.9rem, var(--corner-bottom));
     padding-inline-start: max(.9rem, var(--corner-side));
   }
-  .history { scrollbar-gutter: stable both-edges; }
   .wordmark { min-height: var(--bar-height); padding-block: 0; margin-block-end: .5rem; }
   .composer textarea { field-sizing: content; max-height: min(40vh, 18rem); }
   .composer-context { display: flex; }

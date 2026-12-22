@@ -183,10 +183,8 @@ def claude_text_event(role, body):
         body = claude_typed(body)
     if role == "user" and claude_notice_text(body):
         return [DisplayRow("notice", "system", text(body))]
-    if role != "user":
+    if role != "user" or claude_operator_text(body):
         return [DisplayRow("message", role, shown_answer(body, MAX_TEXT))]
-    if claude_operator_text(body):
-        return [DisplayRow("message", role, text(body))]
     return []
 
 
@@ -199,7 +197,7 @@ def display(row):
     taken_in = claude_queued_text(row)
     if taken_in is not None:
         # The person wrote it while a turn ran, and the turn took it in.
-        return [DisplayRow("message", "user", text(taken_in))]
+        return [DisplayRow("message", "user", shown_answer(taken_in, MAX_TEXT))]
     queued = claude_queued(row)
     if queued and queued[0] == "peer" and not (row.get("isSidechain") or row.get("isCompactSummary")):
         body = transcript_detail(queued[1])
@@ -400,8 +398,12 @@ def gemini_argument(value):
 
 def gemini_result(row):
     status, code = row.get("status"), row.get("exit_code")
-    body = transcript_detail(row.get("content"))
-    body = body[found.end():] if (found := GEMINI_TIMES.match(body)) else body
+    # A failed step can have its text in "error" alone.
+    for field in ("content", "error"):
+        body = transcript_detail(row.get(field))
+        body = body[found.end():] if (found := GEMINI_TIMES.match(body)) else body
+        if body.strip():
+            break
     if gemini_pictures(row) and (not body.strip() or body.startswith("Showing binary file")):
         body = PICTURE_NOTICE
     if status == "RUNNING":
@@ -415,7 +417,7 @@ def gemini_result(row):
     failed = status == "ERROR" or status == "DONE" and type(code) is int and code != 0
     if failed:
         label = "Tool failed" if type(code) is not int or code == 0 else f"Tool failed, exit code {code}"
-    if body.strip() and gemini_shortened(row, "content"):
+    if body.strip() and gemini_shortened(row, field):
         body = f"{body.rstrip()}\n{SHORTENED}"
     return [DisplayRow("tool", "system", body if body.strip() else label, label if body.strip() else "",
                        call_id=f"step-{row['step_index']}", failed=failed, tool_result=True)]
@@ -426,7 +428,7 @@ def display_gemini(row):
         return []
     source, kind = row.get("source"), row.get("type")
     user = gemini_user_text(row)
-    user = text(user) if user is not None else gemini_cut_prompt(row)
+    user = shown_answer(user, MAX_TEXT) if user is not None else gemini_cut_prompt(row)
     if user is not None:
         pictures = [DisplayRow("notice", "system", PICTURE_NOTICE)] if gemini_pictures(row) else []
         return [DisplayRow("message", "user", user), *pictures]
@@ -434,7 +436,9 @@ def display_gemini(row):
         content = row["content"] if isinstance(row.get("content"), str) else ""
         body = shown_answer(content, MAX_TEXT, cut=gemini_shortened(row, "content"))
         # An empty message keeps its place in the list, so the number of a tool does not depend on it. It is not shown.
-        return [DisplayRow("message", "assistant", body), *gemini_calls(row)]
+        # The person stopped the reply: the same notice that Claude Code writes into its own transcript.
+        stopped = [DisplayRow("notice", "system", CLAUDE_INTERRUPTS[0])] if row.get("status") == "CANCELED" else []
+        return [DisplayRow("message", "assistant", body), *gemini_calls(row), *stopped]
     if source == "MODEL" and kind in GEMINI_TOOLS:
         return gemini_result(row)
     return []
@@ -739,6 +743,7 @@ class TranscriptAdapter:
         # The messages of the page (SentMessage), oldest first, and where the next look at the file starts.
         self.followed = []
         self.follow_from = 0
+        self.follow_file = None  # The file that `follow_from` is a place in.
         self.owner_generation = None
         self.registered_input = False
         self.format = TRANSCRIPT_FORMATS[provider]
@@ -808,6 +813,7 @@ class TranscriptAdapter:
             self.finish_receipt("unconfirmed")
         # A late look would read the new file for a text that went to the old conversation.
         self.late = None
+        self.follow_file = None
         self.end_queue()
         for sent in self.followed:
             sent.over = True
@@ -916,10 +922,12 @@ class TranscriptAdapter:
                 # The first file of a conversation that was shown as empty goes on in the same view, so a draft
                 # of the page stays valid.
                 came = self.generation == NEW and self.view is not None
-                if self.generation is not None and not came:
-                    # Another file is another conversation.
-                    self.end_queue()
-                    self.follow_from = size
+                if source is not None:
+                    if self.follow_file not in (None, generation):
+                        # Another file is another conversation, also when the session had moved in between.
+                        self.end_queue()
+                        self.follow_from = size
+                    self.follow_file = generation
                 self.generation = generation
                 if not came:
                     self.view = secrets.token_hex(16)

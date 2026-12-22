@@ -56,7 +56,8 @@ On a borrowed computer, open the **⋮** menu, select **Settings**, and under **
 
 Messages from all providers show Markdown headings, lists, emphasis, code, links, and tables. An address that starts with
 `https://` or `http://` is a link too. Model HTML stays plain text. Links accept HTTP and HTTPS only.
-Copy preserves the original message text.
+Copy preserves the original message text. With a mouse, Copy and Play come with the pointer or the Tab key; on a touch screen that
+is wide enough they always stand beside the bubble.
 
 A chat with one agent has the bubbles of a room, without a face and a name. The time stands at the end of the last line when
 there is room for it. Else a tap on the message shows it, or a swipe shows all of them. Before the time of a reply stands how
@@ -83,7 +84,9 @@ line to the reply after it. A notice that stands alone is shown with its text. W
 recorded text, including output with no individual timestamp. The conversation scrolls vertically, and long lines scroll within the code block.
 
 The transcript view uses the message and output fields available from each provider. Claude tool calls show
-their recorded inputs and text output. An image-only tool result shows an “Image not shown” label. Older
+their recorded inputs and text output. An image-only tool result shows an “Image not shown” label. When you stop a
+Claude or Gemini reply, the notice "[Request interrupted by user]" stands after the text so far. A long message of an
+agent, or your own to Claude or Gemini, is cut on the page and then ends with "[shortened]"; the agent has all of it. Older
 history still follows the session's normal history limits. Rapid requests for earlier messages are limited; the
 page then says "Could not load earlier messages. Try again."
 
@@ -156,8 +159,8 @@ removed before the send.
 
 ## Session details
 
-On a wide page, read-only chips under the composer show the project, connection, branch, model, effort, and
-permission mode. The page shows the connection itself. The other chips come from a `context` object in the
+On a wide page, read-only chips under the composer show the project, branch, model, effort, and
+permission mode. The dot at the name shows the connection. The chips come from a `context` object in the
 session snapshot, or in the session description. Each value must be a string of 120 characters or fewer. The
 page leaves out a missing or other value.
 

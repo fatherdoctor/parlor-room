@@ -388,8 +388,12 @@ class Gate:
                 # From here on the text is typed, so no failure may read as a refusal: the page would offer to send it again.
                 try:
                     if source is None:
-                        with self.first_file(deadline) as made:
-                            seen = self.received(made, message, sent_at, deadline)
+                        made = self.first_file(message, deadline)
+                        if made is None:
+                            seen = True  # It waits in the queue on the screen, as `received` would say.
+                        else:
+                            with made:
+                                seen = self.received(made, message, sent_at, deadline)
                     else:
                         seen = self.received(source, message, sent_at, deadline)
                 except (OSError, RuntimeError, ValueError) as exc:
@@ -398,10 +402,12 @@ class Gate:
                     raise DeliveryUnconfirmed
                 return True
 
-    def first_file(self, deadline):
+    def first_file(self, message, deadline):
         """Wait for the file that the pasted message makes, and give it open at its first byte. It is a regular
         file of this account at the registered path, and no part of that path is a link. Anything else, and no file
-        inside the time limit, is an error: the text is typed, so the caller answers `unconfirmed`."""
+        inside the time limit, is an error: the text is typed, so the caller answers `unconfirmed`. None when the
+        provider shows the message in its queue: it makes the file later."""
+        look_at = 0
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
         while True:
             try:
@@ -410,6 +416,10 @@ class Gate:
             except FileNotFoundError:
                 if time.monotonic() >= deadline:
                     raise
+                if time.monotonic() >= look_at:
+                    look_at = time.monotonic() + 0.25
+                    if self.waits_in_queue(message):
+                        return None
                 time.sleep(0.03)
         info = os.fstat(source.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or not info.st_nlink

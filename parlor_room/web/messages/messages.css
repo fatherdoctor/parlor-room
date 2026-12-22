@@ -4,9 +4,9 @@
 .status-row:not(.visually-hidden) {
   display: flex;
   align-items: baseline;
-  width: min(100%, 50rem);
+  width: min(100%, 50rem - 2 * var(--scrollbar));
   margin: calc(4px - var(--events-end)) auto 0;
-  padding: 0 var(--room-side) var(--events-end);
+  padding: 0 max(0px, var(--room-side) - var(--scrollbar)) var(--events-end);
   color: var(--muted);
   font-size: .75rem;
   line-height: 1.4;
@@ -31,7 +31,7 @@
   }
 }
 /* A tap opens the bar of a code block below the finger. The browser must not move the text for it. */
-.history { --events-end: 2rem; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.history { --events-end: 2rem; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-gutter: stable both-edges; }
 
 /* The space for the round corners of a phone comes from shell/layout.css. The messages keep the line of the message box. */
 .events, .conversation-footer {
@@ -40,6 +40,8 @@
   /* The same edge as in a room (room-feed/room-feed.css). */
   padding-inline: var(--room-side);
 }
+/* The gutter of the scrollbar is a part of the space at the sides. */
+.events { width: min(100%, 50rem - 2 * var(--scrollbar)); padding-inline: max(0px, var(--room-side) - var(--scrollbar)); }
 
 .events {
   --transcript-gutter: 14px;
@@ -173,25 +175,50 @@
 }
 .message-actions button:is(:hover, :focus-visible), .message-actions button[data-done] { color: var(--accent); }
 .row-time { user-select: none; }
+/* The time of a line of steps is as quiet as the time of a bubble (.stamp). It stands behind the line, for the pointer, for
+   the keyboard and while the line is open. On a phone it waits for a swipe (below). */
+.activity summary .row-time { visibility: hidden; order: 1; margin-inline-start: .6rem; color: var(--muted); font-size: .6875rem; font-variant-numeric: tabular-nums; }
+.activity[open] > summary .row-time, .activity summary:is(:hover, :focus-visible) .row-time { visibility: visible; }
 @media (min-width: 44.0625rem) {
   .message { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: .5rem; align-items: start; }
   .message > .body { grid-area: 1 / 1; }
   .message > .receipt { grid-area: 2 / 1; }
   /* The two buttons are as high as a bubble of one line, so that they push no message away. */
   .message-actions { grid-area: 1 / 2; margin-block: -3px; }
-  .activity .row-time { margin-right: .5rem; }
+}
+/* With a mouse, Copy and Play come with the pointer or the focus and lie on the upper edge, so a bubble is as wide as the box
+   below. The screen decides nothing here: a tablet of the same width has no pointer, and keeps them beside the bubble. */
+@media (min-width: 44.0625rem) and (hover: hover) and (pointer: fine) {
+  .message { grid-template-columns: minmax(0, 1fr); }
+  .message-actions {
+    position: absolute;
+    z-index: 2;
+    inset-block-start: -1rem;
+    inset-inline-end: .5rem;
+    grid-area: auto;
+    margin: 0;
+    border: 1px solid var(--line);
+    border-radius: .5rem;
+    background: var(--panel);
+    /* Not hidden: the Tab key has to reach them. */
+    opacity: 0;
+    pointer-events: none;
+  }
+  .message:is(:hover, :focus-within) > .message-actions, .message-actions:has([data-done]) { opacity: 1; pointer-events: auto; }
+  /* A pointer needs less than a finger, and the first line of the text stays free. */
+  .message-actions button { min-height: 1.6rem; padding-block: 0; }
 }
 @media (max-width: 44rem) {
   .events { touch-action: pan-y pinch-zoom; overflow-x: clip; }
   .events pre { overflow: auto; }
-  .events .activity .row-time {
+  .events .activity > summary .row-time {
     position: absolute;
     left: calc(100% + .5rem);
     top: 0;
     visibility: hidden;
   }
   .events[data-times] .activity summary { transform: translateX(-4.5rem); }
-  .events[data-times] .activity .row-time { visibility: visible; }
+  .events[data-times] .activity > summary .row-time { visibility: visible; }
   .message-actions {
     position: absolute;
     right: 0;

@@ -146,8 +146,8 @@ test("a nudge has its answer as one line in the menu", async () => {
   const answers = [{ json: { state: "sent" } }, { json: { state: "busy" } }, { json: { state: "nothing" } },
     { json: { state: "later" } }, { status: 409, json: { error: "muted" } }, { status: 404, json: { error: "not_found" } },
     { status: 503, json: { error: "policy_unavailable" } }];
-  const words = ["Nudged.", "Busy. It gets the message when it is done.", "It has read everything.",
-    "Nudged a moment ago. Try again soon.", "Muted: it gets no nudge.", "Not available yet.", "This did not work. Try again."];
+  const words = ["Asked to look.", "Busy. It gets the message when it is done.", "It has read everything.",
+    "Asked a moment ago. Try again soon.", "Muted: it gets no nudge.", "Not available yet.", "This did not work. Try again."];
   let next = 0;
   await withRoom(async ({ page, menu, choose, acts }) => {
     await page.locator(".face-row button").nth(1).click();
@@ -159,6 +159,22 @@ test("a nudge has its answer as one line in the menu", async () => {
     assert.equal(acts.length, words.length);
     assert.equal(await menu.count(), 1);
   }, { answer: () => answers[next++] });
+});
+
+test("a refusal of the endpoint after the nudge shows in the open menu", async () => {
+  const refused = word => ({ ...quiet, allowance: { ...quiet.allowance, members: { "planner-b": { refused: word } } } });
+  await withRoom(async ({ page, emit, choose, says }) => {
+    await page.locator(".face-row button").nth(1).click();
+    await choose("Nudge");
+    await says("Asked to look.");
+    await emit(refused("unavailable"));
+    await says("It cannot be woken now. Look at its session.");
+    await emit(refused("off"));
+    await says("Its wakes are switched off.");
+    // The next look reached it.
+    await emit(quiet);
+    await says("Asked to look.");
+  }, { answer: () => ({ json: { state: "sent" } }) });
 });
 
 test("Mute makes the face gray, with the word, and Unmute takes it back", async () => {

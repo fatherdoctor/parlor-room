@@ -1,21 +1,14 @@
-// What the page shows about one session: the read-only chips under the desktop composer, the short line in the message
+// What the provider says about one session: the read-only chips under the desktop composer, the short line in the message
 // box of a phone, and the rows of the Connection details dialog. All read this one model, so they never disagree. A
 // provider detail appears only when the provider gives it, so Claude, Codex and Gemini sessions share one layout and
 // differ only in which chips appear.
 const FIELDS = [
   ["project", "Project"],
-  ["connection", "Connection"],
   ["branch", "Branch"],
   ["model", "Model"],
   ["effort", "Effort"],
   ["permission_mode", "Permissions"],
 ];
-const CONNECTION = Object.freeze({
-  connected: "Connected",
-  connecting: "Connecting",
-  stalled: "Waiting for updates",
-  disconnected: "Offline",
-});
 // The permission modes of Claude Code. The page shows any other word as it is.
 const MODES = Object.freeze({
   default: "Asks first",
@@ -37,15 +30,10 @@ function given(source) {
   return source && typeof source === "object" && !Array.isArray(source) ? source : {};
 }
 
-function connectionLabel(session, state) {
-  const label = Object.hasOwn(CONNECTION, state?.connection) ? CONNECTION[state.connection] : CONNECTION.connecting;
-  return session.send ? label : `${label}, read only`;
-}
-
-// The latest snapshot's context wins over the session's configured one. The page alone knows the connection.
+// The latest snapshot's context wins over the session's configured one. The status dot shows the connection.
 export function contextChips(session, state) {
   if (!session) return [];
-  const context = { ...given(session.context), ...given(state?.context), connection: connectionLabel(session, state) };
+  const context = { ...given(session.context), ...given(state?.context) };
   const mode = context.permission_mode;
   if (typeof mode === "string" && Object.hasOwn(MODES, mode)) context.permission_mode = MODES[mode];
   return FIELDS.map(([key, label]) => ({ key, label, value: shownValue(context[key]) })).filter(chip => chip.value);
@@ -58,7 +46,7 @@ export function detailRows(session, state, status) {
     ["Status", status],
     ["Messages", session.send ? "From this page" : "From the terminal only"],
     ["Approvals", session.approvals ? "On this page" : "In the terminal"],
-    ...contextChips(session, state).filter(chip => chip.key !== "connection").map(chip => [chip.label, chip.value]),
+    ...contextChips(session, state).map(chip => [chip.label, chip.value]),
   ];
 }
 

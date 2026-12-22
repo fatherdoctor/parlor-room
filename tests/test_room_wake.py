@@ -901,6 +901,22 @@ class OutsideTests(WakeCase):
 
 
 class HousekeepingTests(WakeCase):
+    def test_the_summary_has_the_word_of_an_endpoint_that_cannot_wake(self):
+        asked = self.ask()
+        self.tick()
+
+        def words(state, reason):
+            with store.transaction("desk") as tx:
+                tx.execute("UPDATE wake_state SET state = ?, reason = ? WHERE trigger_id = ?", (state, reason, asked))
+            return {member: record["refused"] for member, record in self.summary()["allowance"]["members"].items()
+                    if "refused" in record}
+
+        for reason in ("unavailable", "off", "unknown"):
+            self.assertEqual(words("deferred", reason), {"claude-a": reason})
+        for reason in ("busy", "floor", "member_paused"):
+            self.assertEqual(words("deferred", reason), {})
+        self.assertEqual(words("sent", None), {})
+
     def test_the_summary_has_the_shape_of_the_keys_allowance_and_automation(self):
         self.hand_to()
         self.tick()

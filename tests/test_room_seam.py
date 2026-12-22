@@ -149,7 +149,7 @@ class SeamTests(unittest.TestCase):
         done = subprocess.run(
             [sys.executable, "-B", "-m", "parlor_room", "member", "--member", self.member_files[member_id], *argv],
             input=stdin, capture_output=True, encoding="utf-8", timeout=60, cwd=ROOT,
-            env={**os.environ, "PYTHONPATH": str(ROOT), "HOME": str(self.folder)})
+            env={**os.environ, "PYTHONPATH": str(ROOT), "HOME": str(self.folder), "PARLOR_ROOM_HOME": ""})
         return done.returncode, done.stdout, done.stderr
 
     def answer(self, member_id):

@@ -97,6 +97,8 @@ class Pane:
         self.record_time = None
         self.step = 0
         self.hooks = []
+        self.checks = []       # each shell check of the process that tmux ran
+        self.in_front = True   # what that check finds; the real one has its tests in a real tmux
         self.log = []
         self.problems = []
 
@@ -171,6 +173,8 @@ class Pane:
         self.arriving = None
 
     def run(self, commands):
+        if commands.startswith("if-shell "):
+            return self.run_nested(shlex.split(commands))
         answer = b""
         for part in commands.split(" ; "):
             words = part.split()
@@ -193,6 +197,15 @@ class Pane:
             else:
                 self.problem(f"unexpected terminal input: {part}")
         return answer
+
+    def run_nested(self, words):
+        """The two inner commands of `Wake.press`: the shell check of the process, then the condition again."""
+        if words[:4] == ["if-shell", "-F", "-t", self.pane_id] and len(words) == 7:
+            return self.run(words[5] if self.holds(words[4]) else words[6])
+        if len(words) != 4:
+            self.problem(f"unexpected nested command {words}")
+        self.checks.append(words[1])
+        return self.run(words[2] if self.in_front else words[3])
 
     def call(self, command, *args, data=None, timeout=0.6):
         self.log.append((command, args))
@@ -292,6 +305,17 @@ class PaneCase(unittest.TestCase):
     def short(self, seconds=0.5):
         """A short deadline, for a test whose wake must run into it."""
         self.enterContext(patch.object(wake_paste, "DEADLINE", seconds))
+
+    def assert_proven(self, args, typed):
+        """The key goes only behind the shell check of the registered process and a second look at the condition."""
+        outer, script, inner, stale = shlex.split(args[4])
+        self.assertEqual((outer, stale), ("if-shell", "display-message -p stale"))
+        gate = self.gate
+        for number in (f"/proc/{gate.owner_pid}/stat", f"= {gate.owner_ticks} ]", f"/proc/{gate.pane_pid}/stat",
+                       f"= {gate.pane_ticks} ]"):
+            self.assertIn(number, script)
+        self.assertEqual(shlex.split(inner)[:5], ["if-shell", "-F", "-t", "%1", args[3]])
+        self.assertRegex(shlex.split(inner)[5], f"^{typed}$")
 
     def commands(self):
         return [command for command, _ in self.pane.log]
@@ -523,10 +547,20 @@ class PasteTests(PaneCase):
             self.assertIn(PANE_FORMAT, args[3])
             self.assertIn(f"#{{{OPTION}}},{self.pane.tag}", args[3])
             self.assertEqual(args[5], "display-message -p stale")
-        self.assertRegex(first[4], r"^paste-buffer -p -b \S+ -t %1 ; display-message -p pasted$")
-        self.assertEqual(second[4], "send-keys -t %1 Enter ; display-message -p entered")
+        self.assert_proven(first, r"paste-buffer -p -b \S+ -t %1 ; display-message -p pasted")
+        self.assert_proven(second, "send-keys -t %1 Enter ; display-message -p entered")
         # Step 5 compares the pane of step 4, whose cursor stands after the line.
         self.assertNotEqual(first[3], second[3])
+
+    def test_a_process_that_changes_after_the_last_look_gets_no_text_and_no_enter(self):
+        self.pane.before(is_paste, lambda: setattr(self.pane, "in_front", False))
+        self.assertEqual(self.wake(), Pasted("refused", "stale"))
+        self.assert_nothing_typed(stamps=1)
+        self.assertEqual(self.stamp.given_back, [STAMP_LINE])
+        self.start()
+        self.pane.before(is_enter, lambda: setattr(self.pane, "in_front", False))
+        self.assertEqual(self.wake(), Pasted("unconfirmed", "enter"))
+        self.assertEqual((self.pane.pasted, self.pane.entered), ([WAKE_LINE], []))
 
     def test_the_buffer_holds_the_fixed_line_and_nothing_else(self):
         self.wake()
@@ -967,8 +1001,8 @@ class TurnPasteTests(PaneCase):
             self.assertNotIn("history_size", args[3])
             self.assertIn(f"#{{{OPTION}}},{self.pane.tag}", args[3])
             self.assertEqual(args[5], "display-message -p stale")
-        self.assertRegex(first[4], r"^paste-buffer -p -b \S+ -t %1 ; display-message -p pasted$")
-        self.assertEqual(second[4], "send-keys -t %1 Enter ; display-message -p entered")
+        self.assert_proven(first, r"paste-buffer -p -b \S+ -t %1 ; display-message -p pasted")
+        self.assert_proven(second, "send-keys -t %1 Enter ; display-message -p entered")
         self.assertNotEqual(first[3], second[3])
 
     def test_a_screen_that_is_not_open_gets_no_text_and_a_clean_refusal(self):

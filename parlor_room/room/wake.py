@@ -64,6 +64,8 @@ DEFAULT_LOOK = 300
 OPERATOR_SOURCE = "mention"
 # After this many `unknown` answers in a row for an idle session, the page says that its screen is not recognized.
 UNKNOWN_LOOKS = 3
+# The answers of an endpoint after which the page says that the member cannot be woken.
+CANNOT_WAKE = ("off", "unavailable", "unknown")
 # The operator messages that are remembered as sent for a running turn. The oldest go first.
 TURNED_KEPT = 4096
 
@@ -865,8 +867,8 @@ def prune(tx, below_seq):
 
 def summary(tx):
     """The keys `allowance` and `automation` of the stream snapshot: the automatic wakes left under the room
-    cap, for each member the whole seconds until its next wake of each cause, and whether the room stopped
-    waking a member that did not answer.
+    cap, for each member the whole seconds until its next wake of each cause and, after a refusal of its endpoint, the
+    word in `refused`, and whether the room stopped waking a member that did not answer.
 
     `asleep` has the IDs of the members that only their owner can make wakeable again (`Pass.asleep`), and `reachable`
     says whether the socket through which the agents of this room come is served. Both are facts of now: nothing is
@@ -875,15 +877,20 @@ def summary(tx):
     gates = pipeline.real_gates()
     roster = gates.members.roster(tx)
     left = pipeline.ROOM_WAKE_LIMIT + len(roster) - Tables.room_wakes(tx, pipeline.ROOM_WAKE_WINDOW)
+    room = Pass(gates, tx)
+    stopped, waiting = room.stopped(), room.waiting()
     members = {}
     for member in roster:
         waits = {}
         for key, cause in (("operator_in", "operator"), ("auto_in", "auto")):
             wait = gates.wake_ledger.next_allowed(member.member_id, cause, Plan.kind(member), tx.now)
             waits[key] = math.ceil(Look.delay(wait, 0)) if wait else 0
+        # What the endpoint of the member said at the last look, when it cannot wake: the page shows it in the menu.
+        words = [row["reason"] for _, row in waiting.get(member.member_id, ())
+                 if row is not None and row["state"] == "deferred" and row["reason"] in CANNOT_WAKE]
+        if words:
+            waits["refused"] = words[-1]
         members[member.member_id] = waits
-    room = Pass(gates, tx)
-    stopped = room.stopped()
     # A direct room has a socket of its own; every other room shares the one of the site (`service.Door`).
     socket_key = tx.room.id if tx.room.form == "direct" else sockets.Listener.SITE
     return {"allowance": {"room_auto_left": max(0, left), "members": members},

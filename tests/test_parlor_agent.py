@@ -17,6 +17,7 @@ if not hasattr(socket, "SO_PEERCRED"):
     raise unittest.SkipTest("the room needs a system that names the owner of a socket")
 
 from parlor_room.access import COOKIE, Access
+from parlor_room.onboard.person import agent_above
 from test_room_live import AGENT, ROOT, TMUX
 
 HELPER = ROOT / "scripts/parlor-agent"
@@ -54,8 +55,8 @@ class FirstInstallTests(unittest.TestCase):
     def tmux(self, *words):
         return subprocess.run([TMUX, *words], env=self.env, capture_output=True, text=True).stdout
 
-    def helper(self, *words, status=0, answer=""):
-        done = subprocess.run([sys.executable, str(HELPER), *words], env=self.env, input=answer, capture_output=True,
+    def helper(self, *words, status=0, answer="", script=HELPER):
+        done = subprocess.run([sys.executable, str(script), *words], env=self.env, input=answer, capture_output=True,
                               text=True, timeout=60)
         self.assertEqual(done.returncode, status, done.stdout + done.stderr)
         return done.stdout + done.stderr
@@ -137,6 +138,91 @@ class FirstInstallTests(unittest.TestCase):
         self.sign_in()
         self.until(lambda: [entry["id"] for entry in self.http("/api/sessions")["sessions"]] == ["anna"])
 
+    def second_clone(self):
+        """Another clone: links to this one's files, and a script of its own, whose place names the clone."""
+        clone = self.home / "parlor-next"
+        (clone / "scripts").mkdir(parents=True)
+        for name in ("parlor_room", "parlor-room", "pyproject.toml"):
+            (clone / name).symlink_to(ROOT / name)
+        (clone / "scripts/parlor-agent").write_bytes(HELPER.read_bytes())
+        return clone / "scripts/parlor-agent"
+
+    def state(self):
+        files = {path.relative_to(self.base): (path.read_bytes(), path.stat().st_mtime_ns)
+                 for path in self.base.rglob("*") if path.is_file() and path.suffix != ".log"}
+        return self.tmux("list-panes", "-a", "-F", "#{session_name} #{pane_pid}"), files
+
+    def test_another_clone_is_refused_and_told_the_one_line(self):
+        self.helper("page", "--port", str(self.port))
+        self.agent("anna")
+        other, before = self.second_clone(), self.state()
+        words = (("page",), ("link",), ("start", "anna", "x"), ("start", "ben", "x"), ("connect", "anna"),
+                 ("team", "Team", "anna"), ("phone", "127.0.0.2"), ("remove",))
+        for each in words:
+            said = self.helper(*each, status=1, script=other, answer="yes\n")
+            self.assertIn(f"belongs to another copy of Parlor Room: {ROOT}", said)
+            self.assertIn(f"export PARLOR_ROOM_HOME={self.home}/.config/parlor-next", said)
+        self.assertEqual(self.state(), before)
+        # A page of an older version names no clone. While it runs, its process does.
+        (self.base / "clone").unlink()
+        self.assertIn(f"belongs to another copy of Parlor Room: {ROOT}", self.helper("page", status=1, script=other))
+        self.helper("page")
+        self.assertEqual((self.base / "clone").read_text().strip(), str(ROOT))
+        # After a reboot nothing runs that could tell.
+        self.tmux("kill-server")
+        (self.base / "clone").unlink()
+        self.assertIn("Nothing was changed", self.helper("page", status=1, script=other, answer="no\n"))
+        self.assertIn("The page runs", self.helper("page", answer="yes\n"))
+
+    def test_another_name_of_the_everyday_folder_is_the_everyday_folder(self):
+        self.helper("page", "--port", str(self.port))
+        self.agent("anna")
+        (self.home / "alias").symlink_to(self.base)
+        everyday, before = self.env, self.sessions()
+        self.env = {**everyday, "PARLOR_ROOM_HOME": str(self.home / "alias")}
+        self.helper("page")
+        self.assertEqual(self.sessions(), before)
+        self.assertIn("tmux kill-session -t anna", self.helper("remove", answer="yes\n"))
+        self.assertFalse(self.base.exists())
+        self.env = {**everyday, "PARLOR_ROOM_HOME": str(self.home / ("x" * 80))}
+        self.assertIn("too long for a socket", self.helper("page", status=1))
+
+    def test_a_copy_that_was_moved_is_asked_about_once(self):
+        self.helper("page", "--port", str(self.port))
+        gone = self.home / "old-place"
+        (self.base / "clone").write_text(f"{gone}\n")
+        other = self.second_clone()
+        for words in (("page",), ("start", "anna", "x"), ("remove",)):
+            said = self.helper(*words, status=1, script=other, answer="no\n")
+            self.assertIn(f"was at {gone}. Did you move that copy to {self.home}/parlor-next?", said)
+            self.assertIn(f"export PARLOR_ROOM_HOME={self.home}/.config/parlor-next", said)
+            self.assertEqual((self.base / "clone").read_text().strip(), str(gone))
+        self.assertIn("The page runs", self.helper("page", answer="yes\n"))
+        self.assertNotIn("Did you move", self.helper("page"))
+
+    def test_a_second_copy_lives_beside_the_first_with_one_setting(self):
+        self.helper("page", "--port", str(self.port))
+        self.agent("anna")
+        other, before, first = self.second_clone(), self.state(), self.env
+        second = self.home / ".config/parlor-next"
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        # Also from inside a tmux of the first copy, where an agent that builds would stand.
+        inside = self.tmux("display-message", "-p", "#{socket_path},#{pid},0").strip()
+        self.env = {**first, "PARLOR_ROOM_HOME": str(second), "TMUX": inside}
+        self.addCleanup(subprocess.run, [TMUX, "-S", str(second / "tmux.sock"), "kill-server"], capture_output=True)
+        self.helper("page", "--port", str(port), script=other)
+        self.assertEqual(json.loads((second / "config.json").read_text())["hosts"], [f"localhost:{port}", f"127.0.0.1:{port}"])
+        self.assertIn(f"tmux -S {second}/tmux.sock attach -t anna", self.helper("start", "anna", str(self.home / "a2"), script=other))
+        self.assertEqual(self.state(), before)
+        self.assertIn("The agents of this copy end", self.helper("remove", script=other, answer="yes\n"))
+        self.assertFalse(second.exists())
+        self.assertEqual(self.state(), before)
+        self.env = first
+        self.sign_in()
+        self.until(lambda: [entry["id"] for entry in self.http("/api/sessions")["sessions"]] == ["anna"])
+
     def test_a_step_out_of_order_names_the_missing_one(self):
         for words, command in ((("link",), "page"), (("start", "anna", "x"), "page"), (("phone",), "page")):
             self.assertIn(f"./scripts/parlor-agent {command}", self.helper(*words, status=1))
@@ -147,6 +233,7 @@ class FirstInstallTests(unittest.TestCase):
         self.assertIn("./scripts/parlor-agent connect ben", self.helper("team", "Team", "ben", status=1))
         self.assertIn("connect NAME", self.helper("team", status=1))
 
+    @unittest.skipIf(agent_above(os.getppid()), "an agent runs the tests, and only a person gets a sign-in link")
     def test_the_phone_gets_a_certificate_that_it_can_check(self):
         import ssl
         self.helper("page", "--port", str(self.port))

@@ -404,7 +404,7 @@ function Room({ entry }) {
         act=${act} setAct=${setAct} />`}
       ${chosen && html`<${MemberMenu} key=${`menu ${chosen.id}`} roomId=${roomId} member=${withSleepLine(chosen)} at=${menu.at}
         listName=${listed?.label}
-        offers=${offers}
+        offers=${offers} refused=${snapshot.allowance?.members?.[chosen.id]?.refused}
         rename=${canRename ? () => { setMenu(null); setRenaming(chosen.id); } : null}
         openChat=${chat && (() => { location.hash = `s=${encodeURIComponent(chat)}`; })} onClose=${() => setMenu(null)} />`}
       ${renamed && html`<${RenameDialog} key=${`rename ${renamed.id}`} subject=${renamed} members=${members} removed=${snapshot.removed}

@@ -6,8 +6,13 @@ import { Face, memberName, providerWords, stateWords } from "./members.js";
 import { loadRenameStyle } from "./rename.js";
 
 const NUDGED = {
-  sent: "Nudged.", busy: "Busy. It gets the message when it is done.", nothing: "It has read everything.",
-  later: "Nudged a moment ago. Try again soon.",
+  sent: "Asked to look.", busy: "Busy. It gets the message when it is done.", nothing: "It has read everything.",
+  later: "Asked a moment ago. Try again soon.",
+};
+// What the endpoint of the agent said afterwards: the answer of a nudge comes before anybody asked it.
+const REFUSED = {
+  off: "Its wakes are switched off.", unavailable: "It cannot be woken now. Look at its session.",
+  unknown: "It cannot be woken now. Look at its session.",
 };
 const FAILED = "This did not work. Try again.";
 
@@ -38,7 +43,8 @@ function place(node, at) {
 // `at` is the box of the face or name that was pressed, and `offers` has the words of the entries that work here.
 // `openChat` is null for a member without a chat in the list, `listName` is the name of the same agent in the chat list, and
 // `rename` is null when the server cannot rename. With no entry left, the menu only says who the member is.
-export function MemberMenu({ roomId, member, at, offers, openChat, listName, rename, onClose }) {
+// `refused` is the word of its endpoint when it could not wake the member.
+export function MemberMenu({ roomId, member, at, offers, refused: word, openChat, listName, rename, onClose }) {
   const dialog = useRef(null);
   // While the question stands, the side of its Remove: "start" or "end".
   const [asking, setAsking] = useState(null);
@@ -124,7 +130,7 @@ export function MemberMenu({ roomId, member, at, offers, openChat, listName, ren
           <div class="actions">
             ${asking === "start" ? [remove, cancel] : [cancel, remove]}
           </div>` : entries.length > 0 && html`<div class="menu-items" role="menu" aria-label=${name}>${entries}</div>`}
-        <p class="menu-note" role="status">${note}</p>
+        <p class="menu-note" role="status">${note === NUDGED.sent && REFUSED[word] || note}</p>
       </div>
     </dialog>
   `;

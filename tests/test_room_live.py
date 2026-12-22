@@ -51,7 +51,7 @@ if PRCTL:
 # makes it read the room and answer each ask, with the real command. It is at work while the file `work` exists, and the
 # text of that file stands on its screen.
 AGENT = r'''
-import json, os, re, select, subprocess, sys, tty
+import datetime, json, os, re, select, subprocess, sys, tty
 
 transcript, work, *member = sys.argv[1:]
 draft = ""
@@ -64,8 +64,10 @@ def draw(busy):
 
 
 def record(role, text):
+    row = {"sessionId": os.path.basename(transcript).removesuffix(".jsonl"),
+           "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()}
     with open(transcript, "a", encoding="utf-8") as out:
-        out.write(json.dumps({"type": role, "message": {"role": role, "content": text}}) + "\n")
+        out.write(json.dumps({**row, "type": role, "message": {"role": role, "content": text}}) + "\n")
 
 
 def working():
@@ -160,7 +162,8 @@ class House:
         self.origin = f"http://127.0.0.1:{self.port}"
         self.write("wake.enabled", "enabled\n")
         self.write("agent.py", AGENT)
-        self.transcript = self.write("live.jsonl", "")
+        self.transcript = self.write(
+            "live.jsonl", '{"type": "system", "sessionId": "live", "timestamp": "2020-01-01T00:00:00Z"}\n')
 
     def write(self, name, text, mode=0o600):
         path = self.folder / name
