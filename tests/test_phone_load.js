@@ -27,6 +27,11 @@ async function withPhone(t, args, run) {
   }
 }
 
+async function openAndSignIn(page, link) {
+  await page.goto(link, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Sign in" }).click();
+}
+
 test("phone loads a real session and reconnects with its cookie", async t => {
   await withPhone(t, [], async (page, link) => {
     const errors = [];
@@ -39,6 +44,10 @@ test("phone loads a real session and reconnects with its cookie", async t => {
         await page.goto(link, { waitUntil: "domcontentloaded" }).catch(() => {
           throw new Error("Could not open the fixture page");
         });
+        const button = page.getByRole("button", { name: "Sign in" });
+        await button.waitFor();
+        assert.equal(await page.locator("#events").getByText("Fixture message").count(), 0);
+        await button.click();
       } else {
         await page.reload({ waitUntil: "domcontentloaded" });
       }
@@ -57,11 +66,11 @@ test("phone loads a real session and reconnects with its cookie", async t => {
 
 test("a used link says so in plain words", async t => {
   await withPhone(t, [], async (page, link) => {
-    await page.goto(link, { waitUntil: "domcontentloaded" });
+    await openAndSignIn(page, link);
     await page.locator("#events").getByText("Fixture message").waitFor({ timeout: 10000 });
     await page.goto("about:blank");
-    await page.goto(link, { waitUntil: "domcontentloaded" });
-    await page.locator("#events").getByText("run ./scripts/parlor-agent link on the computer").waitFor({ timeout: 10000 });
+    await openAndSignIn(page, link);
+    await page.locator("#events").getByText("run parlor-room key in a terminal").waitFor({ timeout: 10000 });
   });
 });
 
@@ -71,7 +80,7 @@ test("a refused address and a missing answer have words of their own", async t =
     await page.route("**/api/enroll", route => route.fulfill({ status, json: { error: "refused" } }));
     for (const words of ["does not accept this address", "did not answer"]) {
       await page.goto("about:blank");
-      await page.goto(link, { waitUntil: "domcontentloaded" });
+      await openAndSignIn(page, link);
       await page.locator("#events").getByText(words).waitFor({ timeout: 10000 });
       status = 503;
     }
@@ -84,7 +93,7 @@ test("a silent retry after a stream error recovers without a reload", async t =>
     page.on("request", req => {
       if (new URL(req.url()).pathname === "/api/events") streams++;
     });
-    await page.goto(link, { waitUntil: "domcontentloaded" }).catch(() => {
+    await openAndSignIn(page, link).catch(() => {
       throw new Error("Could not open the fixture page");
     });
     await page.locator("#events").getByText("Fixture message").waitFor({ timeout: 15000 });
