@@ -54,6 +54,26 @@ class TurnControls(TypedDict):
     steer: NotRequired[str | None]
 
 
+class SessionContext(TypedDict, total=False):
+    model: str
+    effort: str
+    permission_mode: str
+    branch: str
+
+
+# The page leaves out a longer value (web/menu/session-details.js).
+MAX_CONTEXT_VALUE = 120
+
+
+def session_context(values) -> SessionContext:
+    """The values that the page can show: the known keys with one short line of printable text, and nothing else."""
+    if not isinstance(values, dict):
+        return {}
+    return {key: value for key in SessionContext.__annotations__
+            if isinstance(value := values.get(key), str) and value.strip()
+            and len(value) <= MAX_CONTEXT_VALUE and value.isprintable()}
+
+
 class Snapshot(TypedDict):
     events: list[Event]
     pending: list[Approval]
@@ -67,6 +87,8 @@ class Snapshot(TypedDict):
     phase: NotRequired[str | None]
     # True when Parlor will hold a message until the session is idle.
     hold: NotRequired[bool]
+    # What the provider says about the session now, from `session_context`; absent when it says nothing.
+    context: NotRequired[SessionContext]
 
 
 class Adapter(Protocol):
