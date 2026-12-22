@@ -63,8 +63,11 @@ after step 4. Until you connect an agent, the browser shows "No agents yet" and 
 
 `~/anna` is the folder where the agent works. It can also be a project folder of yours.
 
-**You see** Claude Code. If it asks whether you trust the folder, say yes. Write `hello` and wait for the answer. Then
-leave the agent, but let it run: press **Ctrl-b**, let go, and press **d**.
+**You see** Claude Code. If it asks whether you trust the folder, say yes. It can ask a second question: "Make auto mode
+your default permission mode?" That is your own choice, and Parlor Room works with both answers. Claude Code waits until
+you answer, for each agent that asks.
+
+Write `hello` and wait for the answer. Then leave the agent, but let it run: press **Ctrl-b**, let go, and press **d**.
 
 **If not:** when the command says that `anna` has stopped, run `claude` by itself to see why. When you have a tmux session
 `anna` of your own, choose another name for the agent.
@@ -191,6 +194,19 @@ names in the list of chats open the agents' own chats.
    chat he is Benny again.
 
 **If not:** **Add an agent** is in that menu only while the team chat is open and an agent is out of it.
+
+## Get a newer version
+
+Your settings, your sign-ins, your agents and the team chat are not in the clone, so they stay. The agents keep running.
+Run these in the folder of step 1, and the last line once for each agent:
+
+```sh
+git pull
+./scripts/parlor-agent page
+./scripts/parlor-agent connect anna
+```
+
+**You see**, after `page`, the new number. Then reload the page in each browser.
 
 ## After a restart of the box
 
