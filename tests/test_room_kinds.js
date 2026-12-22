@@ -105,6 +105,7 @@ test("the rooms have a heading, and a direct room stands above it with the chats
     await waitForList(page, ["planner-chat", "h2 Rooms", "desk"]);
     await refresh([desk]);
     await waitForList(page, ["h2 Rooms", "desk"]);
+    // This server has no route for rooms, so without a room there is no heading and no button.
     await refresh([chat]);
     await waitForList(page, ["demo"]);
 
@@ -135,10 +136,10 @@ test("a new draw of the list moves no row and keeps the focus", async () => {
 });
 
 test("the kind is a word in the text of the row, and an unknown kind is not called local", async () => {
-  const odd = { ...direct, id: "odd", label: "Odd", room_kind: "constructor" };
+  const odd = { ...desk, id: "odd", label: "Odd", room_kind: "constructor" };
   await withPage([chat, desk, direct, odd], async ({ page }) => {
     await rowOf(page, "desk").getByText("Local · 1 person · 2 agents", { exact: true }).waitFor();
-    await rowOf(page, "planner-chat").getByText("Local · 1 person · 1 agent", { exact: true }).waitFor();
+    assert.doesNotMatch(await rowOf(page, "planner-chat").textContent(), /Local|person/, "a direct room is a chat with one agent");
     await page.getByRole("button", { name: /^Desk Local · 1 person · 2 agents/ }).first().waitFor();
     await rowOf(page, "odd").getByText("1 person · 2 agents", { exact: true }).waitFor();
     assert.doesNotMatch(await rowOf(page, "odd").textContent(), /Local|Shared/);
@@ -189,7 +190,7 @@ test("on a phone the head keeps its title and its line inside the page", async (
     await page.locator(".room .message").first().waitFor();
     const sizes = await page.locator(".room-head").evaluate(head => {
       const box = selector => head.querySelector(selector).getBoundingClientRect();
-      return { title: box(".room-title"), faces: box(".open-members"),
+      return { title: box(".room-title"), faces: box(".face-row"),
         page: document.documentElement.scrollWidth };
     });
     assert.ok(sizes.page <= 360, "the page does not scroll sideways");
@@ -206,7 +207,7 @@ test("a direct room has its member's label, its kind, and needs no handle", asyn
     await page.getByText("Every message is for Planner: no @ is needed.").waitFor();
     assert.equal(await page.getByRole("button", { name: "Mention a member" }).count(), 0, "there is nobody to pick");
     assert.equal(await page.locator(".room-title h1").textContent(), "Planner");
-    assert.match(await rowOf(page, direct.id).textContent(), /^Planner Local · 1 person · 1 agent/);
+    assert.match(await rowOf(page, direct.id).textContent(), /^\s*Planner\s*Connected/);
     await openKind(page, "Local chat");
     await page.keyboard.press("Escape");
     await emit({ ...directSnapshot, room: { ...directSnapshot.room, kind: "shared" } });

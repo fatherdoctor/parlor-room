@@ -778,13 +778,19 @@ class WatchTests(WakeCase):
 
     def test_the_idle_note_goes_on_the_member_socket_with_the_owners_member_file(self):
         sent = []
-        member = object()
-        with patch.object(wake_owner.cli, "load_member", lambda path: sent.append(path) or member, create=True), \
-                patch.object(wake_owner.cli, "call",
-                             lambda found, verb, **fields: sent.append((found, verb, fields)), create=True):
-            self.gate.signal_idle()
-        self.assertEqual(sent, [str(self.member_file), (member, "idle", {})])
-        self.assertEqual(self.audits, [("wake_idle", "sent", {})])
+        # The agent is the one of the wake file, else the one of the member file. A file that several agents share has none.
+        for of_wake, of_file, fields in ((None, "claude-a", {"member": "claude-a"}), ("moss", "claude-a", {"member": "moss"}),
+                                         ("moss", None, {"member": "moss"}), (None, None, {})):
+            with self.subTest(wake=of_wake, file=of_file):
+                member = SimpleNamespace(id=of_file)
+                sent.clear()
+                self.audits.clear()
+                self.gate.member = of_wake
+                with patch.object(wake_owner.cli, "load_member", lambda path, shared: sent.append((path, shared)) or member), \
+                        patch.object(wake_owner.cli, "call", lambda found, verb, **fields: sent.append((found, verb, fields))):
+                    self.gate.signal_idle()
+                self.assertEqual(sent, [(str(self.member_file), True), (member, "idle", fields)])
+                self.assertEqual(self.audits, [("wake_idle", "sent", {})])
 
     def test_an_idle_note_that_fails_is_recorded_and_not_repeated(self):
         calls = []
@@ -793,7 +799,7 @@ class WatchTests(WakeCase):
             calls.append(verb)
             raise RuntimeError("invented")
 
-        with patch.object(wake_owner.cli, "load_member", lambda path: object(), create=True), \
+        with patch.object(wake_owner.cli, "load_member", lambda path, shared: SimpleNamespace(id=None)), \
                 patch.object(wake_owner.cli, "call", refuse, create=True):
             self.gate.signal_idle()
         self.assertEqual(calls, ["idle"])
@@ -881,6 +887,7 @@ class ConfigTests(WakeCase):
                "a registration that is no text": self.wake_config(registration=7),
                "one path twice": self.wake_config(stamp_file=str(self.wake_switch)),
                "the member file as the switch": self.wake_config(member_file=str(self.wake_switch)),
+               "a member that is no ID": self.wake_config(member=""), "a member that is no text": self.wake_config(member=7),
                "root as the caller": self.wake_config(caller_uid=0),
                "a caller that is no number": self.wake_config(caller_uid=str(os.geteuid())),
                "a true caller": self.wake_config(caller_uid=True),

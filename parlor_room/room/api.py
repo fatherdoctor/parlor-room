@@ -12,7 +12,7 @@ from functools import wraps
 
 from ..routes import Response, Route, Stream
 from ..site_config import OPERATOR_ID
-from . import pipeline
+from . import catalog, pipeline
 from .pipeline import PostContext, Principal, Refusal
 
 
@@ -35,7 +35,7 @@ IMAGE_KEYS = ("image_id", "type", "bytes", "width", "height", "removed")
 
 def refusal_response(refusal):
     """The HTTP answer of a refusal. The page reads `error` and `retry_after`; the audit record gets the word."""
-    return Response(refusal.code, {"error": refusal.error, "retry_after": refusal.retry_after},
+    return Response(refusal.code, {"error": refusal.error, "retry_after": refusal.retry_after, **getattr(refusal, "more", {})},
                     audit={"code": refusal.error})
 
 
@@ -51,9 +51,11 @@ def refusing(handler):
 
 
 def configured_room(request, room_id):
-    for room in request.settings.rooms:
+    for room in catalog.open_rooms(request.settings):
         if room.id == room_id:
             return room
+    if catalog.is_deleted(request.settings, room_id):
+        raise Refusal(410, "room_deleted")
     raise Refusal(404, "unknown_room")
 
 
@@ -74,9 +76,10 @@ def offers(room):
 
 def snapshot(gates, room_id):
     """One stream snapshot in bytes."""
+    from . import fanout
     with gates.store.transaction(room_id) as tx:
         wakes = gates.wake.summary(tx) or {}
-        data = {**gates.store.summary(tx), "room": describe_room(tx.room),
+        data = {**gates.store.summary(tx), "room": {**describe_room(tx.room), "needs_mention": not fanout.Audience.one(tx)},
                 "allowance": wakes.get("allowance") or {}, "automation": wakes.get("automation") or {},
                 "removed": gates.members.removed(tx), "offers": offers(tx.room)}
         for key, module, empty in SUMMARY_KEYS:

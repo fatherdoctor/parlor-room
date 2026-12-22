@@ -36,7 +36,16 @@ owner), and to the transcript. A registration file is written with mode `0640`.
 
 For read-only service access, run `python3 -m parlor_room.codex_read_bridge OWNER_CONFIG` as the Codex owner. The owner config gives the absolute `app_socket`, registered `thread`, absolute `read_socket`, and console `caller_uid`. Give the console account access to the read socket through a group restricted to the owner and console. Keep the raw app-server socket private.
 
-Set `read_socket` and `owner_uid` in the corresponding console session. The endpoint accepts snapshot requests for one configured thread. For operator messages, configure an absolute `send_enable_file` in the owner config and set `send` in the console session. The owner must keep a regular, owner-only file at that path with mode `0600` and the contents `enabled` plus a newline. Remove the file to stop new sends. A send adds the message to the native queue of the registered thread, also during a turn, and Codex runs it ([Architecture](architecture.md), section 3.6). On a desktop, the Send button reads "Send now" during a turn. The page shows no queue and has no control for one. Stop interrupts the displayed active turn. The endpoint has no approval route.
+Set `read_socket` and `owner_uid` in the corresponding console session. The endpoint accepts snapshot requests for one configured thread. For operator messages, configure an absolute `send_enable_file` in the owner config and set `send` in the console session. The owner must keep a regular, owner-only file at that path with mode `0600` and the contents `enabled` plus a newline. Remove the file to stop new sends. Stop interrupts the displayed active turn. The endpoint has no approval route.
+
+What a send does depends on the registered thread:
+
+- **A turn runs.** The message goes into that turn (`turn/steer`), and Codex reads it there. It runs with the model and the permissions of that turn; a send cannot choose the turn, the model or the permissions.
+- **The thread is idle.** The message goes through the thread's native queue, which starts a turn at once.
+- **Codex refuses the message for the turn**, because the turn has just ended or because a review or a compaction runs. The message then goes into the native queue for the next turn, and the message has the line "Queued: Codex reads it after this step".
+- **No clear answer comes.** The message may have arrived. The page says that delivery could not be confirmed, and the bridge neither sends the message again nor puts it into the queue.
+
+The page does not show the queue and cannot edit or remove a message in it. An older bridge puts every message into the queue and does not say that it waits; restart the bridge after an update.
 
 ### On Windows (read-only)
 
@@ -62,7 +71,8 @@ The rule is in [Architecture](architecture.md), section 3.6.
 - A refusal is a clear answer. The text stays in the message box, and the page says why. An unconfirmed message is
   never typed again automatically.
 - A wake of a room is the one exception. It waits for an idle, empty prompt.
-- Codex has no typed terminal. Its owner's endpoint adds the message to the thread's native queue, and Codex runs it.
+- Codex has no typed terminal. Its owner's endpoint gives the message to the turn that runs, or to the thread's native
+  queue: see "Codex owner read endpoint" above.
 
 ### Register the session
 

@@ -1,20 +1,24 @@
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 
-const { declarations } = require("./web_source.js");
-const code = declarations(["stopPlayback", "accessRequired", "closeStream", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
-  "logBlockReason", "syncComposer", "showDraftRecovery", "keepStaleDraft", "sendMessage"]);
+const { declarations, moduleScript } = require("./web_source.js");
+const SEND = ["answered", "SEND_ANSWER_MS", "keepStaleDraft", "sendMessage", "showOwnMessage", "emptyOutbox", "put", "sendAgain"];
+const outbox = moduleScript("messages/ui-outbox.js");
+// Everything that waits for an answer has run.
+// An array of the page's own context, as one of this file.
+const plain = value => JSON.parse(JSON.stringify(value));
+const settled = () => new Promise(resolve => setImmediate(resolve));
+const code = outbox + declarations(["stopPlayback", "accessRequired", "closeStream", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
+  "logBlockReason", "syncComposer", "showDraftRecovery", ...SEND]);
 
 // Stands in for ComposerBox, which tests/test_composer_phone_width.js checks in a browser: it puts what the box
 // would show on the plain objects of `env`.
 function fakeBox(env) {
-  return ({ text, disabled, placeholder, reason, voice }) => {
-    const empty = !text.trim();
+  return ({ disabled, placeholder, reason }) => {
     Object.assign(env.message, { disabled, placeholder });
-    Object.assign(env.sendButton, { hidden: empty, title: reason || "Send" });
+    env.sendButton.title = reason || "Send";
     if (reason) env.sendButton.setAttribute("aria-disabled", "true");
     else env.sendButton.removeAttribute("aria-disabled");
-    Object.assign(env.element("voice"), { hidden: !empty || !voice, disabled: Boolean(voice?.disabled) });
   };
 }
 
@@ -22,7 +26,7 @@ function openComposer() {
   const active = { id: "codex", label: "Codex", send: true };
   const state = {
     draft: "First", draftGeneration: "session", generation: "session", connection: "connected",
-    canSend: true, sending: false, events: [], recoveredDrafts: [],
+    canSend: true, events: [], recoveredDrafts: [],
   };
   const message = {
     value: state.draft, focused: false,
@@ -31,6 +35,7 @@ function openComposer() {
     focus() { if (!this.disabled) this.focused = true; },
   };
   const requests = [];
+  const timers = [];
   const recovery = {};
   const list = { replaceChildren(...items) { this.items = items; } };
   const elements = { "draft-recovery": recovery, "recovered-drafts": list,
@@ -44,9 +49,9 @@ function openComposer() {
   const env = {
     active, states: new Map([[active.id, state]]), message, sendButton,
     source: null, sessions: [active], drawer: { close() {} },
-    stopButton: {},
     approvals: { replaceChildren() {} }, events: { replaceChildren() {} },
-    turnControls: {}, activityStatus: {}, setNotice() {}, setSessionStatus() {}, renderSessions() {},
+    setTimeout: (act, ms) => timers.push([act, ms]), clearTimeout() {},
+    renderEvents() {}, conversationHistory: {}, turnControls: {}, activityStatus: {}, setNotice() {}, setSessionStatus() {}, renderSessions() {},
     renderContextChips() {},
     element: id => elements[id] ?? {},
     textElement: (tag, text) => ({ tag, text }),
@@ -65,42 +70,27 @@ function openComposer() {
     message.value = state.draft = "Second";
     state.draftGeneration = "session";
   }
-  return { env, state, message, requests, list, recovery, typeNext };
+  return { env, state, message, requests, timers, list, recovery, typeNext };
 }
 
 async function test() {
-  for (const touch of [false, true]) {
-    for (const busy of [false, true]) {
-      for (const success of [false, true]) {
-        const { env, state, message, requests } = openComposer();
-        const cleared = [];
-        const buttons = { voice: {} };
-        env.element = id => buttons[id] ?? {};
-        env.navigator = { maxTouchPoints: touch ? 1 : 0 };
-        env.document = { documentElement: { style: { removeProperty: name => cleared.push(name) } } };
-        message.blur = () => { message.focused = false; };
-        message.selectionStart = 1;
-        message.selectionEnd = 4;
-        message.setSelectionRange = (start, end) => { message.restored = [start, end]; };
-        state.controls = { active: busy, stop: busy ? "stop" : null };
-        env.syncComposer();
-        assert.equal(buttons.voice.hidden, true);
-        assert.equal(env.sendButton.title, "Send");
-        const pending = env.sendMessage();
-        assert.equal(message.focused, true);
-        assert.equal(buttons.voice.disabled, true);
-        assert.equal(requests[0].url, "/api/send");
-        assert.equal(requests[0].data.text, "First");
-        if (success) requests[0].resolve();
-        else requests[0].reject({ status: 503 });
-        await pending;
-        assert.equal(message.focused, !(touch && success));
-        assert.equal(message.value, success ? "" : "First");
-        assert.equal(buttons.voice.hidden, !success);
-        assert.deepEqual(cleared, touch && success ? ["--visible-top", "--visible-height"] : []);
-        if (!success) assert.deepEqual(message.restored, [1, 4]);
-      }
-    }
+  for (const answer of [{ delivery: "confirmed" }, null, new Error("No answer")]) {
+    const { env, state, message, requests } = openComposer();
+    message.blur = () => assert.fail("the keyboard stays open for the next message");
+    env.sendMessage();
+    assert.equal(message.value, "", "the box is empty at once");
+    assert.equal(message.focused, true);
+    assert.equal(env.sendButton.title, "Type a message to send.");
+    assert.deepEqual(plain(state.outbox.map(copy => [copy.text, copy.delivery])), [["First", "sent"]], "and the message has a row");
+    assert.equal(requests[0].url, "/api/send");
+    assert.equal(requests[0].data.text, "First");
+    if (answer instanceof Error) requests[0].reject(answer);
+    else requests[0].resolve(answer);
+    await settled();
+    assert.equal(message.value, "", "no answer writes into the box");
+    assert.equal(message.focused, true);
+    assert.equal(state.outbox[0].delivery, answer instanceof Error ? "unsure" : answer ? "delivered" : "sent");
+    assert.equal(requests.length, 1, "nothing is sent again by itself");
   }
   const disconnected = openComposer();
   disconnected.message.focus();
@@ -129,77 +119,111 @@ async function test() {
   working.env.renderFooter();
   assert.equal(working.message.placeholder, "Message Codex");
 
+  // Two messages in a row: the second waits for the answer of the first, and both have a row.
   const page = openComposer();
-  const sending = page.env.sendMessage();
-  assert.equal(page.message.value, "");
-  assert.equal(page.env.sendButton.getAttribute("aria-disabled"), "true");
-  assert.equal(page.requests[0].data.text, "First");
+  page.env.sendMessage();
   page.typeNext();
-  await page.env.sendMessage();
-  assert.equal(page.requests.length, 1);
-  page.requests[0].resolve();
-  await sending;
-  assert.equal(page.message.value, "Second");
-  assert.equal(page.message.focused, true);
-  assert.equal(page.env.sendButton.getAttribute("aria-disabled"), null);
+  page.env.sendMessage();
+  assert.equal(page.message.value, "");
+  assert.deepEqual(plain(page.state.outbox.map(copy => copy.text)), ["First", "Second"]);
+  assert.deepEqual(page.requests.map(({ data }) => data.text), ["First"]);
+  page.message.value = page.state.draft = "Third, not sent yet";
+  page.requests[0].reject({ status: 503 });
+  await settled();
+  assert.deepEqual(page.requests.map(({ data }) => data.text), ["First", "Second"]);
+  page.requests[1].resolve({ delivery: "confirmed" });
+  await settled();
+  assert.equal(page.message.value, "Third, not sent yet");
+  assert.deepEqual(plain(page.state.outbox.map(copy => [copy.text, copy.delivery])), [["First", "unsure"], ["Second", "delivered"]]);
+  assert.equal(page.recovery.hidden, true);
 
-  const recoveryPage = openComposer();
-  const failed = recoveryPage.env.sendMessage();
-  recoveryPage.typeNext();
-  recoveryPage.requests[0].reject({ status: 503 });
-  await failed;
-  assert.equal(recoveryPage.message.value, "Second");
-  assert.equal(recoveryPage.recovery.hidden, false);
-  assert.equal(recoveryPage.list.items[0].text, "First");
+  // A refusal comes before anything is typed: one press sends the message again, as the newest one.
+  const refused = openComposer();
+  refused.env.sendMessage();
+  refused.requests[0].reject({ status: 409 });
+  await settled();
+  const [copy] = refused.state.outbox;
+  assert.deepEqual([copy.delivery, copy.line], ["unsent", "Not sent. Tap to try again"]);
+  refused.state.generation = "next";
+  refused.env.sendAgain(refused.state, copy);
+  assert.deepEqual(refused.requests.map(({ data }) => [data.text, data.generation]), [["First", "session"], ["First", "next"]]);
+  refused.requests[1].reject({ status: 422, message: "The agent has ended." });
+  await settled();
+  assert.deepEqual(plain(refused.state.outbox.map(({ delivery, line }) => [delivery, line])),
+    [["unsent", "Not sent. The agent has ended. Tap to try again"]]);
 
-  const emptyPage = openComposer();
-  const failedWithNoNextDraft = emptyPage.env.sendMessage();
-  emptyPage.requests[0].reject({ status: 503 });
-  await failedWithNoNextDraft;
-  assert.equal(emptyPage.message.value, "First");
-  assert.equal(emptyPage.message.focused, true);
-  assert.equal(emptyPage.recovery.hidden, true);
+  // Nobody knows: one press asks, and only the second one can type the message a second time.
+  const lost = openComposer();
+  lost.env.sendMessage();
+  lost.requests[0].reject({});
+  await settled();
+  const [unsure] = lost.state.outbox;
+  assert.deepEqual([unsure.delivery, unsure.line], ["unsure", "Not sure it arrived. Look before you send it again"]);
+  lost.env.sendAgain(lost.state, unsure);
+  assert.equal(unsure.line, "Tap again to send it once more");
+  assert.equal(lost.requests.length, 1);
+  unsure.asked -= 60000;
+  lost.env.sendAgain(lost.state, unsure);
+  assert.equal(lost.requests.length, 1, "a press a minute later asks again");
+  lost.state.connection = "disconnected";
+  lost.env.sendAgain(lost.state, unsure);
+  assert.equal(lost.requests.length, 1, "nothing goes out without a connection");
+  lost.state.connection = "connected";
+  lost.env.sendAgain(lost.state, unsure);
+  assert.equal(lost.requests.length, 2);
+  assert.equal(lost.state.outbox.length, 1);
+
+  // A connection that breaks without a word gives no answer at all. The messages behind it do not wait for ever.
+  const silent = openComposer();
+  silent.env.sendMessage();
+  silent.typeNext();
+  silent.env.sendMessage();
+  const [[giveUp, limit]] = silent.timers;
+  assert.equal(limit, 15000);
+  giveUp();
+  await settled();
+  assert.equal(silent.state.outbox[0].delivery, "unsure");
+  assert.deepEqual(silent.requests.map(({ data }) => data.text), ["First", "Second"]);
+
+  const offline = openComposer();
+  offline.env.navigator = { onLine: false };
+  offline.env.sendMessage();
+  await settled();
+  assert.equal(offline.requests.length, 0);
+  assert.equal(offline.state.outbox[0].delivery, "unsent", "a device without a network knows that nothing left");
 
   const expiredPage = openComposer();
-  const expired = expiredPage.env.sendMessage();
+  expiredPage.env.sendMessage();
   expiredPage.typeNext();
   expiredPage.requests[0].reject({ status: 401 });
-  await expired;
+  await settled();
   assert.equal(expiredPage.env.states.size, 0);
   assert.equal(expiredPage.message.disabled, true);
   assert.equal(expiredPage.recovery.hidden, false);
   assert.equal(expiredPage.recovery.open, true);
   assert.deepEqual(expiredPage.list.items.map(item => item.text), ["First", "Second"]);
 
-  const expiredOnlyPage = openComposer();
-  const expiredOnly = expiredOnlyPage.env.sendMessage();
-  expiredOnlyPage.requests[0].reject({ status: 401 });
-  await expiredOnly;
-  assert.equal(expiredOnlyPage.env.states.size, 0);
-  assert.deepEqual(expiredOnlyPage.list.items.map(item => item.text), ["First"]);
-
   await testSentCopies();
 }
 
 async function testSentCopies() {
-  const sentCode = declarations([
-    "isUserTranscriptEntry", "sentBaseline", "clearSentMessages", "reconcileSentMessages", "recordSentMessage",
+  const sentCode = outbox + declarations([
     "renderEvents", "sameTranscriptEvent", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
-    "logBlockReason", "syncComposer", "keepStaleDraft", "sendMessage",
+    "logBlockReason", "syncComposer", ...SEND,
   ]);
   const primary = { id: "codex", label: "Codex", send: true };
   const other = { id: "claude", label: "Claude", send: true };
   const state = {
     draft: "Repeat", draftGeneration: "gen-1", generation: "gen-1", connection: "connected",
-    canSend: true, sending: false, feedback: null, recoveredDrafts: [],
+    canSend: true, feedback: null, recoveredDrafts: [],
     controls: { active: true, stop: "stop-1" },
     events: [{ id: "u0", role: "user", kind: "message", text: "Repeat" }],
-    sentMessages: [], matchedEventIds: new Set(), matchedUserIndices: new Set(),
+    outbox: [], matchedEventIds: new Set(),
   };
   const otherState = {
     draft: "", draftGeneration: null, generation: "other-1", connection: "connected",
-    canSend: true, sending: false, feedback: null, recoveredDrafts: [],
-    events: [], sentMessages: [], matchedEventIds: new Set(), matchedUserIndices: new Set(),
+    canSend: true, feedback: null, recoveredDrafts: [],
+    events: [], outbox: [], matchedEventIds: new Set(),
   };
   const message = {
     value: state.draft, focused: true,
@@ -231,8 +255,9 @@ async function testSentCopies() {
     isToolStep: () => false,
     hasPeerResultChanges: () => false,
     eventRows: items => items.map(item => ({
-      id: item.id, role: item.role, text: item.text, sent: Boolean(item.sent),
+      id: item.id, role: item.role, text: item.text, delivery: item.delivery ?? null,
     })),
+    setTimeout: () => 0, clearTimeout() {},
     textElement: (tag, text, className = "") => ({ tag, textContent: text, className }),
     renderFooter() { env.syncComposer(); },
     setNotice() {},
@@ -245,156 +270,103 @@ async function testSentCopies() {
   env.renderEvents(state);
   conversationHistory.scrollTop = 40;
 
-  // 1. After Send succeeds, show the copy marked sent without matching earlier history,
-  // while preserving newer typing, scroll position, focus, and Stop.
-  const firstSend = env.sendMessage();
-  assert.equal(events.children.length, 1, "no copy appears before Send succeeds");
-  message.value = state.draft = "Next draft";
-  state.draftGeneration = "gen-1";
-  requests.shift().resolve();
-  await firstSend;
-  assert.deepEqual(events.children.map(row => [row.text, row.sent]), [["Repeat", false], ["Repeat", true]]);
-  assert.equal(state.events.length, 1, "transcript stays intact");
-  assert.equal(message.value, "Next draft");
-  assert.equal(message.focused, true);
-  assert.equal(conversationHistory.scrollTop, 40, "scrolled-up position is preserved");
-  assert.equal(state.controls.stop, "stop-1");
-
-  // 2. A second identical message stays distinct; near-bottom scroll advances to show it.
-  conversationHistory.scrollTop = 350;
-  message.value = state.draft = "Repeat";
-  state.draftGeneration = "gen-1";
-  const secondSend = env.sendMessage();
-  requests.shift().resolve();
-  await secondSend;
-  assert.deepEqual(events.children.map(row => [row.text, row.sent]), [
-    ["Repeat", false], ["Repeat", true], ["Repeat", true],
-  ]);
-  assert.equal(conversationHistory.scrollTop, 400);
-
-  // 3. Earlier history (state.older) and peer entries never clear sent copies.
-  state.older = [{ id: "old-1", role: "user", kind: "message", text: "Repeat" }];
-  state.events = [...state.events, { id: "peer-1", role: "user", kind: "peer", text: "Repeat" }];
-  assert.equal(env.reconcileSentMessages(state), false);
-  assert.equal(state.sentMessages.length, 2);
-
-  // 4. Identical copies clear one per new user transcript entry.
-  state.older = undefined;
-  state.events = [
-    { id: "u0", role: "user", kind: "message", text: "Repeat" },
-    { id: "u1", role: "user", kind: "message", text: "Repeat" },
-  ];
-  assert.equal(env.reconcileSentMessages(state), true);
-  assert.equal(state.sentMessages.length, 1);
-  assert.equal(env.reconcileSentMessages(state), false, "an already matched entry does not clear the second copy");
-  state.events = [...state.events, { id: "u2", role: "user", kind: "message", text: "Repeat" }];
-  assert.equal(env.reconcileSentMessages(state), true);
-  assert.equal(state.sentMessages.length, 0);
-  env.renderEvents(state);
-  assert.equal(events.children.some(row => row.sent), false);
-
-  // 5. Multiple copies clear together only on an exact newline-joined entry; do not split or guess.
-  for (const text of ["First", "Second"]) {
+  const rows = () => events.children.map(row => [row.text, row.delivery]);
+  const press = text => {
     message.value = state.draft = text;
     state.draftGeneration = "gen-1";
-    const pending = env.sendMessage();
-    requests.shift().resolve();
-    await pending;
+    env.sendMessage();
+  };
+  const send = async (text, answer = { delivery: "pending" }) => {
+    press(text);
+    requests.shift().resolve(answer);
+    await settled();
+  };
+  const arrives = (id, text, extra = {}) => {
+    state.events = [...state.events, { id, role: "user", kind: "message", text, ...extra }];
+    const changed = env.reconcileOutbox(state);
+    env.renderEvents(state);
+    return changed;
+  };
+
+  // 1. The row is there before the server answers, at the end of the conversation and in sight. An equal text of before
+  // is not it. The answer changes the mark alone.
+  press("Repeat");
+  assert.deepEqual(rows(), [["Repeat", null], ["Repeat", "sent"]]);
+  assert.equal(conversationHistory.scrollTop, 400);
+  conversationHistory.scrollTop = 40;
+  message.value = state.draft = "Next draft";
+  requests.shift().resolve({ delivery: "confirmed" });
+  await settled();
+  assert.deepEqual(rows(), [["Repeat", null], ["Repeat", "delivered"]]);
+  assert.equal(conversationHistory.scrollTop, 40, "a reader who scrolled up stays there");
+  assert.equal(message.value, "Next draft");
+  assert.equal(message.focused, true);
+  assert.equal(state.controls.stop, "stop-1");
+
+  // 2. Earlier history and entries of other sessions are not the message. Each new entry takes the place of one.
+  await send("Repeat");
+  state.older = [{ id: "old-1", role: "user", kind: "message", text: "Repeat" }];
+  assert.equal(arrives("peer-1", "Repeat", { kind: "peer" }), false);
+  assert.equal(state.outbox.length, 2);
+  assert.equal(arrives("u1", "Repeat"), true);
+  assert.equal(state.outbox.length, 1);
+  assert.equal(env.reconcileOutbox(state), false, "an entry that was matched takes no second message");
+  assert.equal(arrives("u2", "Repeat"), true);
+  assert.equal(state.outbox.length, 0);
+  assert.deepEqual(rows().filter(([, delivery]) => delivery), [["Repeat", "delivered"], ["Repeat", "delivered"]], "the mark stays");
+  state.older = undefined;
+
+  // 3. One entry can bring several messages, joined with a line break and nothing else.
+  await send("First");
+  await send("Second");
+  for (const [id, text] of [["bad-1", "First\n\nSecond"], ["bad-2", "First Second"], ["bad-3", "First\nSecond\nThird"]]) {
+    assert.equal(arrives(id, text), false, text);
   }
-  assert.equal(state.sentMessages.length, 2);
-  state.events = [
-    ...state.events,
-    { id: "bad-1", role: "user", kind: "message", text: "First\n\nSecond" },
-    { id: "bad-2", role: "user", kind: "message", text: "First Second" },
-    { id: "bad-3", role: "user", kind: "message", text: "First\nSecond\nThird" },
-  ];
-  assert.equal(env.reconcileSentMessages(state), false);
-  assert.equal(state.sentMessages.length, 2);
-  state.events = [...state.events, { id: "u3", role: "user", kind: "message", text: "First\nSecond" }];
-  assert.equal(env.reconcileSentMessages(state), true);
-  assert.equal(state.sentMessages.length, 0);
-  assert.equal(state.events.at(-1).text, "First\nSecond", "joined transcript entry stays intact");
+  assert.equal(arrives("u3", "First\nSecond"), true);
+  assert.equal(state.outbox.length, 0);
 
-  // 6. Matching text that arrived before /api/send returned produces no duplicate (single and newline-joined).
-  message.value = state.draft = "Race";
-  state.draftGeneration = "gen-1";
-  const raceSend = env.sendMessage();
-  state.events = [...state.events, { id: "u4", role: "user", kind: "message", text: "Race" }];
-  env.renderEvents(state);
-  requests.shift().resolve();
-  await raceSend;
-  assert.equal(state.sentMessages.length, 0);
-  assert.equal(events.children.filter(row => row.text === "Race").length, 1);
+  // 4. The transcript can be faster than the answer.
+  press("Race");
+  arrives("u4", "Race");
+  requests.shift().resolve({ delivery: "confirmed" });
+  await settled();
+  assert.equal(state.outbox.length, 0);
+  assert.equal(rows().filter(([text]) => text === "Race").length, 1, "never two rows");
 
-  message.value = state.draft = "Part 1";
-  state.draftGeneration = "gen-1";
-  const part1 = env.sendMessage();
-  requests.shift().resolve();
-  await part1;
-  message.value = state.draft = "Part 2";
-  state.draftGeneration = "gen-1";
-  const part2 = env.sendMessage();
-  state.events = [...state.events, { id: "u5", role: "user", kind: "message", text: "Part 1\nPart 2" }];
-  assert.equal(env.reconcileSentMessages(state), false, "does not guess before the second send returns");
-  requests.shift().resolve();
-  await part2;
-  assert.equal(state.sentMessages.length, 0);
-  assert.equal(events.children.filter(row => row.sent).length, 0);
+  // 5. A message that waits has not left, so an equal text from the terminal is not it.
+  press("One");
+  press("Yes");
+  assert.equal(arrives("typed", "Yes"), false);
+  requests.shift().resolve({ delivery: "confirmed" });
+  await settled();
+  assert.equal(env.reconcileOutbox(state), false);
+  requests.shift().resolve({ delivery: "pending" });
+  await settled();
+  arrives("u5", "One");
+  arrives("u6", "Yes ");
+  assert.equal(state.outbox.length, 0, "other spaces at the end are the same text");
 
-  // A row can leave the live window while the request is still in flight.
-  message.value = state.draft = "Early";
-  state.draftGeneration = "gen-1";
-  const early = env.sendMessage();
-  const live = { id: "early", role: "user", text: "Early" };
-  state.events.push(live);
-  env.reconcileSentMessages(state);
-  state.older = [state.events.pop()];
-  requests.shift().resolve();
-  await early;
-  assert.equal(state.sentMessages.length, 0, "the early live row still counts after it moves to history");
-
-  message.value = state.draft = "Later  reply ";
-  state.draftGeneration = "gen-1";
-  const later = env.sendMessage();
-  state.older.push({ id: "paged", role: "user", text: "Later  reply " });
-  requests.shift().resolve();
-  await later;
-  assert.equal(state.sentMessages.length, 1, "paged history is not a receipt");
-  state.events.push({ id: "later", role: "user", text: "Later reply" });
-  assert.equal(env.reconcileSentMessages(state), true, "a refresh can match normalized spacing");
-  assert.equal(state.sentMessages.length, 0);
-  assert.equal(state.events.at(-1).text, "Later reply");
-  assert.equal(env.reconcileSentMessages(state), false);
-
-  // 7. Failure retains the draft, sets the error feedback, and adds no sent copy.
-  message.value = state.draft = "Will fail";
-  state.draftGeneration = "gen-1";
-  const failSend = env.sendMessage();
-  requests.shift().reject({ status: 503 });
-  await failSend;
-  assert.equal(state.sentMessages.length, 0);
-  assert.equal(message.value, "Will fail");
-  assert.equal(state.draft, "Will fail");
-  assert.equal(state.feedback.error, true);
-  assert.ok(state.feedback.text.length > 0);
-
-  // 8. Copies stay isolated to their session and generation.
-  message.value = state.draft = "Only for codex";
-  state.draftGeneration = "gen-1";
-  const crossSend = env.sendMessage();
+  // 6. A message stays in its session, and in its conversation.
+  press("Only for codex");
   env.active = other;
   env.renderEvents(otherState, true);
-  requests.shift().resolve();
-  await crossSend;
-  assert.equal(otherState.sentMessages.length, 0);
+  requests.shift().resolve({ delivery: "pending" });
+  await settled();
+  assert.equal(otherState.outbox.length, 0);
   assert.equal(events.children.some(row => row.text === "Only for codex"), false);
-  assert.equal(state.sentMessages.length, 1);
-  assert.equal(env.recordSentMessage(state, "Stale", "old-gen"), false);
-  env.clearSentMessages(state);
-  assert.equal(state.sentMessages.length, 0);
+  assert.equal(state.outbox.length, 1);
+  env.holdOutbox(state);
+  assert.equal(state.outbox.length, 0);
+  env.reconcileOutbox(state);
+  assert.equal(state.outbox.length, 1, "the same conversation again");
+  env.holdOutbox(state);
+  state.events = [{ id: "new", role: "assistant", text: "Hello" }];
+  env.reconcileOutbox(state);
+  assert.equal(state.outbox.length, 0);
+  assert.deepEqual([...state.recoveredDrafts], ["Only for codex"], "another conversation: the text is not lost");
 }
 
-test().then(() => console.log("Send keeps focus and preserves new drafts when delivery succeeds or fails."))
+test().then(() => console.log("Send shows the message at once, keeps the focus and the order, and never sends twice by itself."))
   .catch(error => { console.error(error); process.exitCode = 1; });
 
 {

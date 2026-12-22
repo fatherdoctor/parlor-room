@@ -1,0 +1,173 @@
+// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
+// "Name and icon" of an agent in the chat list, on two devices that share one server: a long press and the three-dot menu
+// open it, the name wins over the label of the configuration, survives a reload, shows on the other device and goes back.
+// tests/test_settings_api.py has the server itself. Every name is invented, and no request leaves the test.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { chromium } = require("playwright");
+const { serveApp } = require("./web_source.js");
+
+const origin = "http://localhost";
+const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
+
+async function main() {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  // What the server has: the names of the list, and the icons of the room.
+  const given = {};
+  const icons = { rivet: { look: null, face: null }, moss: { look: "rose", face: "owl" } };
+  const roomNames = { rivet: "Rivet", moss: "Moss" };
+  const saves = [];
+  const list = () => [
+    { id: "rivet", label: "Codex", provider: "codex", kind: "session" },
+    { id: "moss", label: "Claude", provider: "claude", kind: "session" },
+    { id: "desk", label: "Signal Lab", kind: "room", form: "group", room_kind: "local",
+      members: Object.entries(icons).map(([id, icon]) => ({ id, session: id, ...icon })) },
+  ].map(row => given[row.id] ? { ...row, given: { name: given[row.id] } } : row);
+  const snapshot = () => ({ ...fixture, room: { ...fixture.room, label: "Signal Lab" }, offers: [], removed: [], messages: [],
+    members: Object.entries(icons).map(([id, icon]) => ({ ...fixture.members[0], id, handle: id, session: id,
+      label: id === "rivet" ? "Codex" : "Claude", profile: { name: roomNames[id], ...icon } })) });
+
+  const device = async (options = {}) => {
+    const context = await browser.newContext({ viewport: { width: 1000, height: 800 }, colorScheme: "dark", ...options });
+    const page = await context.newPage();
+    page.errors = [];
+    page.on("pageerror", error => page.errors.push(error.message));
+    await page.addInitScript(() => {
+      window.EventSource = class extends EventTarget {
+        constructor(url) { super(); this.url = url; window.testStream = this; }
+        close() {}
+      };
+    });
+    await page.route(`${origin}/**`, route => {
+      const { pathname } = new URL(route.request().url());
+      if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions: list() } });
+      if (pathname === "/api/room/summary") {
+        return route.fulfill({ json: { room_generation: fixture.room_generation, last_seq: 0, member_count: 2, paused: false, muted: false } });
+      }
+      if (pathname === "/api/settings/chat") {
+        const { chat, name, look, face } = route.request().postDataJSON();
+        saves.push({ chat, name, look, face });
+        if (name === "x".repeat(41)) return route.fulfill({ status: 422, json: { error: "invalid_name" } });
+        if (name) given[chat] = name;
+        else delete given[chat];
+        icons[chat] = { look, face };
+        return route.fulfill({ json: { chat, agent: chat, given: name ? { name } : {} } });
+      }
+      if (pathname.startsWith("/api/")) return route.fulfill({ status: 404, json: { error: "none" } });
+      return serveApp(route, pathname);
+    });
+    await page.goto(`${origin}/#s=moss`);
+    await page.locator(".session-button").first().waitFor({ state: "attached" });
+    return page;
+  };
+  const row = (page, id, place = "#session-list") => page.locator(`${place} [data-session="${id}"]`);
+  const nameOf = (page, id, place) => row(page, id, place).locator("strong").textContent();
+  const faceOf = (page, id, place) => row(page, id, place).locator(".face").getAttribute("data-face");
+  const dialog = page => page.locator("dialog.rename[open]");
+  const becomes = async (read, wanted, why, turns = 60) => {
+    for (let turn = 0; turn < turns && await read() !== wanted; turn += 1) await new Promise(done => setTimeout(done, 200));
+    assert.equal(await read(), wanted, why);
+  };
+  try {
+    const desktop = await device();
+    assert.equal(await nameOf(desktop, "moss"), "Claude");
+    assert.equal(await row(desktop, "moss").locator("small").count(), 0, "no second line");
+    assert.equal(await faceOf(desktop, "moss"), "owl", "the face of the room");
+    assert.equal(await row(desktop, "desk").locator(".face").count(), 0, "a room of several has no face");
+
+    // The three dots of the open chat.
+    await desktop.locator("#open-menu").click();
+    await desktop.getByRole("menuitem", { name: "Name and icon" }).click();
+    await dialog(desktop).waitFor();
+    await dialog(desktop).getByText("Standard: Claude.").waitFor();
+    // The face of another agent cannot be had.
+    const other = await faceOf(desktop, "rivet");
+    assert(await dialog(desktop).locator(`.face-choices button:has([data-face="${other}"])`).isDisabled());
+    await dialog(desktop).locator("#rename-name").fill("x".repeat(41));
+    await dialog(desktop).getByRole("button", { name: "Save" }).click();
+    await dialog(desktop).locator("#rename-note-name", { hasText: "1 to 40" }).waitFor();
+    await dialog(desktop).locator("#rename-name").fill("Night desk");
+    await dialog(desktop).getByRole("button", { name: "Save" }).click();
+    await dialog(desktop).waitFor({ state: "detached" });
+    assert.equal(await nameOf(desktop, "moss"), "Night desk", "at once");
+    assert.equal(await desktop.locator("#session-title").textContent(), "Night desk", "the head of the chat too");
+    assert.deepEqual(saves.at(-1), { chat: "moss", name: "Night desk", look: "rose", face: "owl" });
+
+    await desktop.reload();
+    await becomes(() => nameOf(desktop, "moss"), "Night desk", "a reload keeps it");
+
+    // The second device is a phone: a long press in the drawer opens the dialog and selects nothing.
+    const phone = await device({ viewport: { width: 412, height: 892 }, hasTouch: true, isMobile: true });
+    await phone.locator("#open-sessions").click();
+    const drawer = "#mobile-session-list";
+    assert.equal(await nameOf(phone, "moss", drawer), "Night desk");
+    const touch = await phone.context().newCDPSession(phone);
+    const box = await row(phone, "rivet", drawer).boundingBox();
+    const at = [{ x: box.x + 60, y: box.y + 20 }];
+    // A finger that moves scrolls and opens nothing.
+    await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at });
+    await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: at[0].x, y: at[0].y + 40 }] });
+    await phone.waitForTimeout(700);
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    assert.equal(await dialog(phone).count(), 0);
+    await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at });
+    await dialog(phone).waitFor();
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await phone.waitForTimeout(200);
+    assert.equal(new URL(phone.url()).hash, "#s=moss", "the row was not selected");
+    assert.equal(await dialog(phone).count(), 1, "the end of the press closes nothing");
+    await dialog(phone).locator('.face-choices button[title="Frog"]').click();
+    await dialog(phone).locator("#rename-name").fill("Day desk");
+    await dialog(phone).getByRole("button", { name: "Save" }).click();
+    await dialog(phone).waitFor({ state: "detached" });
+    assert.deepEqual([await nameOf(phone, "rivet", drawer), await faceOf(phone, "rivet", drawer)], ["Day desk", "frog"]);
+    // A short press still selects.
+    await row(phone, "rivet", drawer).tap();
+    await becomes(async () => new URL(phone.url()).hash, "#s=rivet", "a short press selects");
+
+    // The page that was open all the time follows without a reload.
+    await becomes(() => nameOf(desktop, "rivet"), "Day desk", "the other device", 75);
+    assert.equal(await faceOf(desktop, "rivet"), "frog");
+
+    // The room shows the same face, its own name, and the name of the list beside it in the menu.
+    await row(desktop, "desk").click();
+    await desktop.waitForFunction(() => window.testStream.url.includes("/api/room/events"));
+    await desktop.evaluate(data => window.testStream.dispatchEvent(new MessageEvent("snapshot", { data })), JSON.stringify(snapshot()));
+    const inRoom = desktop.locator(".face-row button").first();
+    await inRoom.waitFor();
+    assert.equal(await inRoom.locator(".face").getAttribute("data-face"), "frog");
+    await inRoom.click();
+    assert.match(await desktop.locator(".member-menu .name").first().textContent(), /^Rivet/);
+    assert.equal(await desktop.locator(".member-menu .list-name").textContent(), "Day desk");
+    await desktop.keyboard.press("Escape");
+
+    // The right button of a mouse, and "Standard" brings the label of the configuration back.
+    await row(desktop, "moss").click({ button: "right" });
+    await dialog(desktop).waitFor();
+    await dialog(desktop).locator('[data-part="name"]').getByRole("button", { name: "Standard" }).click();
+    await dialog(desktop).getByRole("button", { name: "Save" }).click();
+    await dialog(desktop).waitFor({ state: "detached" });
+    assert.equal(await nameOf(desktop, "moss"), "Claude");
+    assert.equal(saves.at(-1).name, null);
+    // A row of several agents has no dialog.
+    await row(desktop, "desk").click({ button: "right" });
+    assert.equal(await dialog(desktop).count(), 0);
+    if (process.env.SHOTS) {
+      await phone.locator("#open-sessions").click();
+      await phone.screenshot({ path: `${process.env.SHOTS}/names-list.png` });
+      await row(phone, "moss", drawer).dispatchEvent("contextmenu");
+      await dialog(phone).waitFor();
+      await phone.waitForTimeout(300);
+      await phone.screenshot({ path: `${process.env.SHOTS}/names-dialog.png` });
+    }
+    assert.deepEqual([...desktop.errors, ...phone.errors], []);
+  } finally {
+    await browser.close();
+  }
+}
+
+main().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

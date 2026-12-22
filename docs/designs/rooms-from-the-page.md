@@ -262,3 +262,51 @@ first room on an empty site, two rooms with one agent in both, one wake, two ans
 taken out, a room deleted, a start again), and the pages of `docs/` change. **Beside tasks 1 to 28:** nothing here
 waits for them. They meet these cards in `server.py` (2), `routes.py` (4), `members.py` (6), `store.py` (7, 25),
 `cli.py` (25) and `sessions_api.py` (13); whichever merges second takes the other's lines.
+
+## 14. Addition: the @ names
+
+An agent gets its @ name (its **handle**) when it is linked, and the owner of the site can change it later in the room,
+with no restart. A handle is only a word for people and agents. Everything is kept by the agent's ID: stored mentions,
+open asks, wakes, read marks, the token. So a change touches none of them.
+
+**At the link.** `link --room --handle NAME` asks for a handle; the rules of a configured one hold: 2 to 24 of `a-z`, `0-9` and `-`, not
+`everyone`, `all`, `operator`, `you`, `room` or `notice`, and not the handle of another agent. The command checks the form, the server the rest.
+Without the flag the command suggests one from the label, else from the ID: "Garden Helper" gives `garden-helper` (small letters, accents
+taken off, every other character a "-", at most 20). A label can come from the agent, so **a suggestion counts only after a yes of the
+person at the terminal**: `Use @garden-helper? [y/N, or another name]`. In a script there is nobody to ask: the agent is then linked with no
+handle, and its row on the page is gray: "It has no @ name yet. Its owner runs link once with --handle." The server keeps the accepted
+handle in the catalog (table `agent_handles`: `agent_id`, `handle`), so a later link needs no flag and asks nothing. This changes section 2: the
+registration may come without a handle.
+
+**In a room.** The dialog with the name, the color and the face of an agent gets a third field, "@ name". It counts in this
+room, as the chat name does. Rules: 2 to 20 of `a-z`, `0-9` and `-`, with a letter or digit at both ends; not `everyone`, `all`, `you`,
+`operator`, `room` or `notice`; not the handle or the chat name of another agent of the room, also of one that was taken out.
+Capital letters are made small. An old handle of another agent is refused while it is reserved. Handles of up to 24 characters from a configuration stay valid.
+When the owner types a chat name, the page offers its short form with one tap ("Use @juniper" for "Juniper the Gardener"): the first
+word, or the whole name when that word is too short or taken. It never changes the handle by itself.
+
+**An old handle stays reserved for its agent in this room for 30 days.** People go on to write it out of habit, and it must not reach another
+agent. The dialog of that agent says so in one line, "@helper still goes to Fern until January 21.", with the button "Free it now". After the
+30 days, or when it was freed, another agent of the room may take it. Until one does, it still works for Fern.
+
+**Kept in the room's database:** `room_handles` (`handle`, `member_id`, `since`, `current`, `reserved_until`). The first change writes the old handle
+too. The configured or linked handle counts while no row is `current`.
+
+| Question | Answer |
+|---|---|
+| `@old` in a new message | Goes to the agent that held it last. Nobody else can take it for 30 days, unless the owner frees it; after that, until another agent takes it |
+| An old message | Its mention is stored by ID. It shows as it was written, and stays marked: the page gets `handles` of each member, every one that it ever had, the present one first |
+| The "@" list | The present handles only |
+| An open ask, a wake on its way | Not touched |
+| What the agent sees | Its next `read` says `You are @new.` Other agents see the new handle in `from`, for old messages too |
+| An agent comes into a room where its handle is taken | Taken or reserved: it gets a number behind it in this room (`helper-2`), and the answer of `add` says it |
+| A pitch, a draft or a habit with `@old` | Works, by the first row |
+| Two changes at once | One transaction each; the second gets `409 handle_taken` |
+
+A member keeps its last eight old handles, and every reserved one. **The route** is `POST /api/room/profile` with an optional key `handle`: missing
+changes nothing, so an older page does no harm; null gives the default back. A second optional key `free` names one old handle
+of this member to free. The answers are `422 invalid_handle`, `409 handle_taken` and `409 handle_reserved` with the agent's name and the
+day. The snapshot gives each member `reserved`: its old handles with their last day. No agent and no verb of the member socket can change a handle.
+
+**Build cards:** one for the server's half (after card 2) and one for the page's half (at any time; without
+`handles` in the snapshot it shows no field).

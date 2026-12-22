@@ -9,6 +9,9 @@ record, and nothing else: no word about the request, no transaction, no charge.
 The one answer with more than its line is that of `image`: the bytes of the image follow it. They are sent by a
 transfer worker and not by the connection's own thread, so a slow reader never keeps another member from `read`.
 
+A direct room has a socket of its own (`Listener`). All other rooms share the one of the site (`SiteListener`): it finds the
+agent first and its room then, and `read` without a room gives the room that waits longest.
+
 The configuration (`tx.room.members`) says who can be in the room, and the table `room_removed` who was taken out.
 The roster is the first without the second. The socket still knows a removed member, and answers its verbs with
 `403 member_not_active`. `set_in_room` takes a member out and brings it back; `removed` lists who is out. Both are
@@ -27,6 +30,7 @@ and `triggers.py`. While one of them does not exist, no call is open.
 The helpers are methods, because every function of a room module is part of its interface.
 """
 
+import copy
 import hashlib
 import hmac
 import json
@@ -60,6 +64,8 @@ READ_SECONDS = 0.5
 WRITE_SECONDS = 5
 # Connections that one room serves at once. One more is closed at once.
 CONNECTIONS = 4
+# The same for the socket of the site, which serves the agents of every room.
+SITE_CONNECTIONS = 8
 # Image transfers that one room runs at once, beside those connections, and one at a time for each member. One more
 # is refused. A transfer ends after this time in all, so a reader that takes a byte now and then holds nothing.
 TRANSFERS = 2
@@ -208,6 +214,12 @@ class Profiles:
         return {chat_name_key(name) for name in names if name is not None}
 
     @classmethod
+    def has_name(cls, tx, name):
+        """Whether a reader can take this name for a member of the room, also for a removed one."""
+        stored = cls.stored(tx)
+        return any(chat_name_key(name) in cls.names(member, stored) for member in Roster.of(tx.room))
+
+    @classmethod
     def set(cls, tx, member_id, name, look, face):
         """Keep the three values, each checked by the caller, and return the profile as it is shown now. None gives
         the value of the configuration back. A name that a reader can take for another member, also for a removed
@@ -230,9 +242,26 @@ class Profiles:
             tx.execute("DELETE FROM room_profile WHERE member_id = ?", (member_id,))
         return cls.shown(member, {member_id: row})
 
+    @classmethod
+    def set_icon(cls, tx, member_id, look, face):
+        """The color and the face alone, as the chat list changes them: the name in the room stays."""
+        return cls.set(tx, member_id, cls.stored(tx).get(member_id, {}).get("name"), look, face)
 
-# `set_profile(tx, member_id, name, look, face)`, for the operator's route.
+    @classmethod
+    def icons(cls, tx):
+        """The members of the room with what the chat list needs to draw the same face as the room."""
+        stored = cls.stored(tx)
+        return [{"id": member.member_id, "session": member.session,
+                 **{key: value for key, value in cls.shown(member, stored).items() if key != "name"}}
+                for member in roster(tx)]
+
+
+# `set_profile(tx, member_id, name, look, face)` and `has_name(tx, name)`, for the operator's routes.
 set_profile = Profiles.set
+has_name = Profiles.has_name
+# `set_icon(tx, member_id, look, face)` and `icons(tx)`, for the chat list.
+set_icon = Profiles.set_icon
+icons = Profiles.icons
 
 
 class Roster:
@@ -367,11 +396,14 @@ class Connection:
     """One accepted connection: what the kernel says of the caller, and the two fields of its request that the
     identity needs. `token` and `verb` stay None until the request line was read."""
 
-    def __init__(self, channel, room):
+    def __init__(self, channel, room, known=None):
         self.channel = channel
-        self.room = room
+        self.room = room  # None on the socket of the site
+        # Who can call here: the members of the room, or on the socket of the site every linked agent.
+        self.known = Roster.of(room) if known is None else tuple(known)
         self.token = None
         self.verb = None
+        self.member = None  # the field `member` of an `idle` note, and of no other request
         self.transfer = None  # the `Transfer` that follows the answer line of `image`
         self.refused = False
         try:
@@ -384,7 +416,7 @@ class Connection:
         """The refusal of this caller. The audit record is written once, however often this is asked."""
         if not self.refused:
             self.refused = True
-            audit("member_auth", "peer_refused", room_id=self.room.id)
+            audit("member_auth", "peer_refused", **({} if self.room is None else {"room_id": self.room.id}))
         return Refusal(403, "member_auth_refused")
 
 
@@ -395,12 +427,12 @@ class Identity:
 
     @staticmethod
     def candidates(connection):
-        """Step 1: the members of the room that the caller's account owns, each with its owner process. It needs
-        nothing of the request, so it runs before a byte is read."""
+        """Step 1: the known members that the caller's account owns, each with its owner process. It needs nothing of the
+        request, so it runs before a byte is read."""
         if any(type(value) is not int or value <= 0 for value in (connection.pid, connection.uid)):
             return []
         found = []
-        for member in Roster.of(connection.room):
+        for member in connection.known:
             uid, process = Roster.owner(member)
             if uid is not None and uid == connection.uid:
                 found.append((member, process))
@@ -445,13 +477,20 @@ class Identity:
         # Step 2. Every candidate is compared, so the time says nothing about which one matched.
         digest = hashlib.sha256(token.encode("ascii")).hexdigest()
         matches = [pair for pair in candidates if cls.holds(pair[0], digest)]
+        if isinstance(connection.verb, str) and connection.verb == "idle":
+            # The note comes from the owner's wake endpoint, which is no child of the session. So it can name its agent, one
+            # of this account and token, and it can do no more than ask for a look.
+            if connection.member is not None:
+                matches = [pair for pair in matches if pair[0].member_id == connection.member]
+        else:
+            # Step 3 for every match: agents of one account share one token, and only the walk tells them apart. One with no
+            # pinned process has nothing to walk to, so it counts only when the token names nobody else.
+            alone = len(matches) == 1
+            matches = [(member, process) for member, process in matches
+                       if (alone if process is None else cls.descends(connection.pid, connection.uid, process))]
         if len(matches) != 1:
             raise connection.refuse()
-        member, process = matches[0]
-        # The `idle` note comes from the owner's wake endpoint, which is no child of the session.
-        walks = process is not None and not (isinstance(connection.verb, str) and connection.verb == "idle")
-        if walks and not cls.descends(connection.pid, connection.uid, process):
-            raise connection.refuse()
+        member = matches[0][0]
         return Principal(member.member_id, "agent", member.site, member.kind)
 
 
@@ -472,8 +511,10 @@ class Request:
         "post": (("trigger", "client_msg_id", "body"), ("outcome", "outcome_key", "ref")),
         "working": (("trigger",), ("client_msg_id", "body", "ref")),
         "decline": (("trigger", "reason"), ("outcome", "outcome_key")),
-        "idle": ((), ()),
+        "idle": ((), ("member",)),
     }
+    # The verbs that work without a room, on the socket of the site only.
+    ROOMLESS = ("read", "idle")
 
     @staticmethod
     def matches(pattern, value):
@@ -509,6 +550,9 @@ class Request:
         ref = fields["ref"]
         if not isinstance(ref, dict) or set(ref) != {"kind", "id"} or not isinstance(ref["kind"], str):
             return False
+        if room is None:
+            # The links are those of the room, which is not known yet. `SiteListener.for_room` asks again.
+            return cls.matches(cls.REF_ID, ref["id"])
         kinds = {link.kind for link in getattr(room, "links", None) or ()}
         return ref["kind"] in kinds and cls.matches(cls.REF_ID, ref["id"])
 
@@ -556,14 +600,21 @@ class Request:
 
     @classmethod
     def idle(cls, fields, room):
-        return True
+        return "member" not in fields or isinstance(fields["member"], str)
+
+    @classmethod
+    def names_room(cls, fields, room):
+        """The request is for this room. With `room` None, on the socket of the site: it names a room, or needs none."""
+        if room is not None:
+            return isinstance(fields.get("room"), str) and fields["room"] == room.id
+        return isinstance(fields["room"], str) if "room" in fields else fields["verb"] in cls.ROOMLESS
 
     @classmethod
     def check(cls, fields, room):
-        """The verb of a well-formed request for this room."""
+        """The verb of a well-formed request for this room; `room` None is the socket of the site."""
         verb = fields.get("verb")
         well_formed = (cls.identifier(fields) is not None and isinstance(verb, str) and verb in cls.FIELDS
-                       and isinstance(fields.get("room"), str) and fields["room"] == room.id)
+                       and cls.names_room(fields, room))
         if well_formed:
             needed, optional = cls.FIELDS[verb]
             given = set(fields) - cls.BASE
@@ -639,7 +690,7 @@ class Handler(socketserver.BaseRequestHandler):
 
     def handle(self):
         listener = self.server.listener
-        connection = Connection(self.request, listener.room)
+        connection = listener.connection(self.request)
         answer = listener.answer(connection)
         transfer = connection.transfer
         try:
@@ -659,15 +710,18 @@ class Handler(socketserver.BaseRequestHandler):
 class Listener:
     """The member socket of one room and what it keeps between two requests. Nothing of it outlasts a restart."""
 
-    serving = {}  # room ID -> Listener, while `serve` runs
+    serving = {}  # room ID -> Listener, while `serve` runs; the socket of the site has the key SITE
+    SITE = None
     guard = threading.Lock()
 
     def __init__(self, room):
         self.room = room
+        self.key = room.id
+        self.path = room.member_socket
         self.server = None
         self.slots = threading.BoundedSemaphore(CONNECTIONS)
         self.lock = threading.Lock()
-        self.declined = {}  # (member ID, trigger ID) -> the first answer of its decline
+        self.declined = {}  # (room ID, member ID, trigger ID) -> the first answer of its decline
         self.transfers = set()  # the members that an image is on its way to
 
     # The socket.
@@ -679,25 +733,28 @@ class Listener:
                 or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)):
             raise ValueError("The member socket needs a folder of this account that no other account can write")
 
+    def connection(self, channel):
+        return Connection(channel, self.room)
+
     def run(self):
-        path = Path(self.room.member_socket)
+        path = Path(self.path)
         self.check_folder(path.parent)
         # A path that is in use is an error of the bind, before anything here could remove another socket.
         with unix_server(path, Handler) as server:
             try:
                 with self.guard:
-                    if self.room.id in self.serving:
-                        raise RuntimeError("The member socket of this room is served already")
+                    if self.key in self.serving:
+                        raise RuntimeError("This member socket is served already")
                     server.listener = self
                     # Each connection gets a thread of its own, inside the limit.
                     server.process_request = self.process
                     self.server = server
-                    self.serving[self.room.id] = self
+                    self.serving[self.key] = self
                 try:
                     server.serve_forever(poll_interval=POLL_SECONDS)
                 finally:
                     with self.guard:
-                        self.serving.pop(self.room.id, None)
+                        self.serving.pop(self.key, None)
             finally:
                 path.unlink(missing_ok=True)
 
@@ -755,7 +812,7 @@ class Listener:
     # One request.
 
     def record(self, action, result, member_id=None, correlation_id=None):
-        fields = {"room_id": self.room.id}
+        fields = {} if self.room is None else {"room_id": self.room.id}
         if member_id is not None:
             fields["member_id"] = member_id
         if correlation_id is not None:
@@ -765,6 +822,7 @@ class Listener:
     def answer(self, connection):
         """The answer of one connection, as an object. Every audit record is written before it is returned."""
         request_id, member_id, action = None, None, "member_request"
+        room = self  # the listener for the one room of this request
         try:
             # Step 1 of the identity, before a byte of the request is read.
             if not Identity.candidates(connection):
@@ -772,6 +830,7 @@ class Listener:
             fields = self.read_line(connection.channel)
             if fields is not None:
                 connection.token, connection.verb = fields.get("token"), fields.get("verb")
+                connection.member = fields.get("member")
             caller = principal(connection)
             member_id = caller.member_id
             # Only now is the request read for what it asks.
@@ -779,21 +838,26 @@ class Listener:
             verb = Request.check(fields, self.room)
             action = f"member_{verb}"
             gates = pipeline.real_gates()
-            self.charge(gates, member_id)
-            result, correlation_id = getattr(self, verb)(gates, caller, fields)
+            room = self.for_room(gates, caller, verb, fields)
+            room.charge(gates, member_id)
+            result, correlation_id = getattr(room, verb)(gates, caller, fields)
             # The transfer of an image is for the handler and no field of the answer.
             connection.transfer = result.pop("transfer", None)
         except Refusal as refusal:
             if not connection.refused:
-                self.record(action, refusal.error, member_id, request_id)
+                room.record(action, refusal.error, member_id, request_id)
             return refusal_answer(request_id, refusal)
         except Exception:
             # A verb that cannot run says no. Nothing of the failure goes to the caller.
-            self.record(action, "error", member_id, request_id)
+            room.record(action, "error", member_id, request_id)
             return refusal_answer(request_id, Refusal(503, "policy_unavailable"))
         if verb in WRITES:
-            self.record(action, "accepted", member_id, correlation_id)
+            room.record(action, "accepted", member_id, correlation_id)
         return {"id": request_id, "ok": True, **result}
+
+    def for_room(self, gates, caller, verb, fields):
+        """The listener that does the work of one request: this one, which has one room."""
+        return self
 
     def charge(self, gates, member_id):
         """Count one request of this member, in a transaction of its own: a verb that is refused later is still
@@ -900,7 +964,7 @@ class Listener:
 
     def decline(self, gates, caller, fields):
         trigger = fields["trigger"]
-        key = (caller.member_id, trigger)
+        key = (self.room.id, caller.member_id, trigger)
         with self.lock:
             first = self.declined.get(key)
         if first is None:
@@ -920,6 +984,108 @@ class Listener:
         # Outside the transaction: the controller opens its own.
         gates.wake.nudge(self.room.id, caller.member_id)
         return {}, None
+
+
+class Waiting:
+    """What waits for one agent in one room, read in one transaction."""
+
+    def __init__(self, tx, member_id):
+        ask = tx.execute("SELECT COUNT(*), MIN(opened_at) FROM reply_triggers WHERE member_id = ? AND state = 'open'",
+                         (member_id,)).fetchone()
+        self.asks, self.asked_at = ask[0], ask[1]
+        self.unread_at = tx.execute(
+            "SELECT MIN(m.created_at) FROM deliveries AS d JOIN messages AS m ON m.seq = d.seq"
+            " WHERE d.member_id = ? AND d.state IN ('staged', 'fetched')", (member_id,)).fetchone()[0]
+
+
+class SiteListener(Listener):
+    """The one member socket of the site, for every room but the direct ones.
+
+    The caller is found first, among all linked agents, and then its room. A room that is unknown, deleted or without this
+    agent gives one and the same refusal: the rooms of the agent are read for each request, whatever it names, so neither
+    the answer, nor the audit record, nor the work tells that another room exists.
+    """
+
+    def __init__(self, path):
+        self.room = None
+        self.key = self.SITE
+        self.path = path
+        self.server = None
+        self.slots = threading.BoundedSemaphore(SITE_CONNECTIONS)
+        self.lock = threading.Lock()
+        self.declined = {}
+        self.transfers = set()
+        self.others = ()
+        self.taken = {}
+
+    def connection(self, channel):
+        from . import agents
+        linked = agents.linked()
+        # An agent whose handle is taken is known, so that it can be told. It gets no further.
+        self.taken = {member_id: member for member_id, member in agents.taken().items() if member_id not in linked}
+        return Connection(channel, None, (*linked.values(), *self.taken.values()))
+
+    @staticmethod
+    def rooms_of(gates, member_id):
+        """The open rooms that the agent is in now, as `(room, Waiting)`. One that cannot be read is not among them."""
+        from . import catalog
+        found = []
+        for room in catalog.open_rooms(Site.settings):
+            if room.form == "direct" or all(member.member_id != member_id for member in room.members):
+                continue
+            try:
+                with gates.store.transaction(room.id) as tx:
+                    gates.triggers.expire(tx)
+                    if any(member.member_id == member_id for member in gates.members.roster(tx)):
+                        found.append((tx.room, Waiting(tx, member_id)))
+            except Refusal:
+                continue
+        return found
+
+    @staticmethod
+    def longest(rooms):
+        """The room of the oldest open ask, else the one of the oldest unread message, else the first one."""
+        for time_of in (lambda waiting: waiting.asked_at, lambda waiting: waiting.unread_at):
+            known = [(time_of(waiting), place) for place, (_, waiting) in enumerate(rooms) if time_of(waiting) is not None]
+            if known:
+                return rooms[min(known)[1]][0]
+        return rooms[0][0]
+
+    def bound(self, room, others=()):
+        """This listener for one request in one room. The limits of connections and transfers, and the kept declines, stay
+        the shared ones."""
+        listener = copy.copy(self)
+        listener.room, listener.others = room, others
+        return listener
+
+    def for_room(self, gates, caller, verb, fields):
+        if caller.member_id in self.taken:
+            raise Refusal(409, "handle_taken")
+        rooms = self.rooms_of(gates, caller.member_id)
+        if "room" in fields:
+            chosen = next((room for room, _ in rooms if room.id == fields["room"]), None)
+        else:
+            chosen = self.longest(rooms) if rooms else None
+        if chosen is None:
+            raise Refusal(403, "member_not_active")
+        if getattr(Request, verb)(fields, chosen) is not True:
+            # What a field may hold can depend on the room: the kinds of its references.
+            raise Refusal(422, "invalid_message")
+        # An `idle` note that names no room goes to all of them.
+        others = [(room, waiting) for room, waiting in rooms if room.id != chosen.id]
+        return self.bound(chosen, others)
+
+    def read(self, gates, caller, fields):
+        answer, correlation_id = super().read(gates, caller, fields)
+        waiting = [{"id": room.id, "label": room.label, "count": waiting.asks} for room, waiting in self.others if waiting.asks]
+        return {**answer, "waiting": waiting}, correlation_id
+
+    def idle(self, gates, caller, fields):
+        answer = super().idle(gates, caller, fields)
+        if "room" not in fields:
+            for room, _ in self.others:
+                gates.wake.nudge(room.id, caller.member_id)
+        return answer
 
 
 def principal(connection):

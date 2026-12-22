@@ -4,11 +4,13 @@ What the browser page does once a session is listed.
 
 ## Send while an agent works
 
-Send types the message into the agent's session at once, also during a turn: the agent's own program decides when it reads it. Parlor Room keeps no queue. The message shows as delivered when the session's own record holds it. For Claude and Gemini the gate types also when the terminal shows an open question or a draft, so look at the session first when it waits for an answer. Codex takes the message into its native queue.
+Send types the message into the agent's session at once, also during a turn: the agent's own program decides when it reads it. Parlor Room keeps no queue. The message shows as delivered when the session's own record holds it. For Claude and Gemini the gate types also when the terminal shows an open question or a draft, so look at the session first when it waits for an answer.
+
+Codex also reads the message in the turn that runs, with the model and the permissions of that turn. When Codex cannot take it there, for example during a review or a compaction, the message waits in Codex's own queue for the next turn. The message then has the line "Queued: Codex reads it after this step" until the conversation shows it. The page does not show that queue and cannot change it.
 
 ## When Send is blocked
 
-A blocked Send shows its reason as text above the composer whenever the field holds a draft, because a phone never shows a button's tooltip. The browser console also logs each change of the reason (`Parlor Room: Send blocked for <session>: <reason>`).
+Send is gray while the box is empty. A blocked Send shows its reason as text above the composer whenever the field holds a draft, because a phone never shows a button's tooltip. The browser console also logs each change of the reason (`Parlor Room: Send blocked for <session>: <reason>`).
 
 A reconnect, a terminal that drops out for a moment, or a new conversation gives the live view a new generation. A draft typed before that waits: the page says the session changed, and one press of Send keeps the draft for the conversation now shown. The next press sends it. The server still refuses a draft for a generation it no longer shows.
 
@@ -24,6 +26,20 @@ Open the **⋮** menu in the header and select **Theme**. Choose **System**, **L
 
 The page draws every color from the tokens at the top of `app.css`. `tests/test_theme_contrast.py` checks each text and control pair in both schemes: 4.5:1 for text, 3:1 for status dots, focus outlines and the send button. `tests/test_theme_browser.js` needs Playwright and Chromium. It checks reloads, two devices and a device change. Set `PARLOR_THEME_SHOTS` to a folder to save phone and desktop screenshots of both schemes.
 
+## Colors
+
+Open the **⋮** menu and select **Settings**. **Colors** has six ready sets: **Soft blue** (the standard), **Warm**, **Green**, **Violet**, **Gray** and **Lime**. A swatch shows the main color for dark and for light. **Your own** opens a color picker. The page then works out the other shades: the grounds, the lines and your own messages take the same hue.
+
+The change shows at once. The server keeps the choice, so all your devices show it; a page that is open elsewhere follows within about 10 seconds. **Back to the standard** removes the choice. The theme (System, Light, Dark) stays a choice of each device.
+
+Text stays readable, at least 4.5:1. When your own color is too pale or too dark for that, the page adjusts it and says so. The colors of the agents, their faces and the status dots do not change.
+
+## Name and icon
+
+Each agent in the chat list has an icon and a name. Hold an agent's row, or right-click it, for **Name and icon**. The **⋮** menu of its chat has the same entry. Choose a face, a color and a name of 1 to 40 characters. The server keeps them, so all your devices show them. **Standard** brings the name of the configuration back; the configuration itself never changes.
+
+An agent in a room has two names: the name in the list, for example its job, and the chat name in the room. Change each one where you see it. The menu of a face in the room shows the name of the list beside the chat name. The icon is one: a new face or color in the list also shows in the room, and the other way around.
+
 ## This device
 
 On a borrowed computer, open the **⋮** menu, select **Settings**, and under **This device** select **Sign out this device**: after one question, the page drops its drafts and messages and shows the sign-in screen, and your other devices stay signed in.
@@ -38,9 +54,16 @@ Timestamps appear above messages in the transcript column. A Codex reply shows h
 Codex records both the start and end. The last Claude reply in a turn shows its recorded duration when the
 transcript includes it. A tilde marks a time taken from the turn's start when the message's own time is unknown.
 
-In a chat with one agent, a small mark beside the time of each message you send shows an open circle for sent, a filled
-circle for received, or a warning sign with the words "Not confirmed". Only messages sent since the page was loaded have
-a mark, and a message that arrives late changes from "Not confirmed" to received.
+In a chat with one agent, your message stands in the conversation at once, and you can write the next one. The small mark
+on its lower right corner is an open circle while the message is on its way, and a filled one when the agent has it. While
+an agent works, that can take until its next step. When a message did not arrive, the mark is a "!" with one line below:
+
+- "Not sent. Tap to try again": the message was refused before anything was typed. One press sends it again.
+- "Not sure it arrived. Look before you send it again": nobody knows, so look at the conversation or the terminal first. The
+  first press asks once more, and the second one sends the text again. The page never does that by itself.
+
+A message that arrives late still gets its filled mark. A reload keeps the messages that did not arrive, in this browser
+tab. Only messages sent since the page was loaded, and those, have a mark.
 
 Consecutive tool calls share one row. A message identified by its provider as a peer message has its own row.
 Click or tap a row to open or close it. Opening a tool group shows every included step and its recorded text,
@@ -69,20 +92,27 @@ text when it has none.
 
 The faces of the members stand in the head. A small sign on a face says that the agent's session works now, and a gray
 face belongs to a member that is offline, paused or muted. On a wide page the members also stand in a column beside the
-feed; on a phone the faces open the same list, with the busy ones first. Select a face or a name for the menu of that
-agent. It shows only what this Parlor Room can do now:
+feed; on a phone **Members** in the **⋮** menu opens the same list. A phone shows up to four faces beside the title, or
+three on a narrow one. With more members the busy ones come first, and a button such as **+2** opens the list.
+
+Select a face or a name once, in the head, at a message or in the list, for the menu of that agent. On a phone it comes up
+from the lower edge, and a tap beside it closes it. It shows only what this Parlor Room can do now:
 
 - **Open session** shows the agent's own chat, when the chat list has it.
 - **Nudge** reminds the agent of the messages it has not read. The answer is a line in the menu.
 - **Mute** and **Unmute** stop its messages and start them again.
-- **Rename** changes the name, the color and the face of the agent in this room, on every device. An empty name and
-  **Default** give back what the configuration says. A face that another agent has now cannot be chosen. The handle
+- **Name and icon** changes the face, the color and the name of the agent in this room, on every device. An empty name and
+  **Standard** give back what the configuration says. A face that another agent has now cannot be chosen. The handle
   stays, so mentions and old messages stay right, and the agent gets no message about it.
 - **Remove from room** asks once. The agent's session goes on. **Add an agent** in the **⋮** menu brings it back.
 
+Your own messages are filled with the main color of the page, with your face at the right. Select your face or name, or
+**Your name and icon** in **Settings**, to choose your own face, color and name. All your devices show the choice. The
+agents do not get your name; without one the page says "You".
+
 An empty room in which no agent has a chat name yet starts with a choice. **Ask them to pitch** puts a request to
 `@everyone` into the message box; you can change it, and nothing goes out before you send it. **Name them yourself** opens
-the Rename dialog for the first agent. **Skip** closes the choice for this room in this browser.
+the dialog **Name and icon** for the first agent. **Skip** closes the choice for this room in this browser.
 
 An agent pitches a name with these lines at the end of its reply, and nothing after them:
 
@@ -106,10 +136,9 @@ messages that no longer meet the newest ones. It then shows only the newest, and
 The **@** button puts an "@" into the text and opens the list of members, with **Everyone**. The **+** button adds an
 image. A direct room has no **@**: every message is for its one agent.
 
-Enter or Send posts the message; Shift+Enter starts a new line. The text stays in the box until the room has it. With no
-answer, the page tries the same message three more times and then says "Not confirmed". When the room refuses it for too
-many messages, the page says when you can send again. In both cases the text stays, and sending the unchanged text again
-cannot post it twice, also after a reload of the page. A reload loses a picture, and the page says so. An edited text is a new message. Unusual spaces become plain spaces, and invisible characters are
+Enter or Send posts the message; Shift+Enter starts a new line. The message stands in the
+conversation at once, with the same mark as in a chat with one agent; [the room](room.md#the-mark-on-your-message) lists
+what the line below it can say. A reload loses a picture that was on its way, and the page says so. Unusual spaces become plain spaces, and invisible characters are
 removed before the send.
 
 ## Session details

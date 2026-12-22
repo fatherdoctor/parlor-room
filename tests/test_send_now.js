@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const { declarations } = require("./web_source.js");
+const { declarations, moduleScript } = require("./web_source.js");
 const markup = fs.readFileSync(path.join(__dirname, "../parlor_room/web/index.html"), "utf8");
 assert.doesNotMatch(markup, /send-now|queue-editor|run-queue|queue-items/);
 
@@ -30,13 +30,15 @@ async function test() {
       sendButton.setAttribute("aria-label", "Send");
     },
     renderFooter() { env.syncComposer(); },
+    renderEvents() {}, conversationHistory: {}, setTimeout: () => 0, clearTimeout() {},
     async request(url, body) {
       attempts.push([url, JSON.parse(JSON.stringify(body))]);
+      return env.answer;
     },
   };
   vm.createContext(env);
-  vm.runInContext(declarations(["sessionStatus", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
-    "logBlockReason", "syncComposer", "keepStaleDraft", "sendMessage"]), env);
+  vm.runInContext(moduleScript("messages/ui-outbox.js") + declarations(["sessionStatus", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
+    "logBlockReason", "syncComposer", "keepStaleDraft", "answered", "SEND_ANSWER_MS", "sendMessage", "showOwnMessage", "emptyOutbox", "put"]), env);
 
   for (const busy of [true, false]) {
     state.controls = { active: busy, steer: "turn", queued: ["Old"] };
@@ -46,13 +48,31 @@ async function test() {
     assert.equal(sendButton.title, "Send");
     assert.equal(sendButton.getAttribute("aria-label"), "Send");
     assert.equal(env.message.placeholder, "Message Codex");
-    await env.sendMessage();
+    env.sendMessage();
+    await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(attempts.at(-1), ["/api/send", {
       session: "codex", text: "Draft", generation: "session",
     }]);
     assert.equal(env.message.value, "");
+    assert.equal(state.outbox.at(-1).line, "", "a message that a turn reads needs no line");
   }
   assert.equal(attempts.length, 2);
+
+  // A message that waits for the next turn has arrived. Its row says that it waits, until the transcript shows it, and a
+  // press on it sends nothing.
+  state.outbox = [];
+  env.answer = { ok: true, delivery: "confirmed", queued: true };
+  env.message.value = state.draft = "First";
+  state.draftGeneration = state.generation;
+  env.sendMessage();
+  await new Promise(resolve => setImmediate(resolve));
+  const [row] = env.outboxRows(state, () => assert.fail("sent again"));
+  assert.equal(row.delivery, "delivered");
+  assert.match(row.line, /^Queued/);
+  assert.equal(row.again, undefined);
+  state.events = [{ id: "row-1", role: "user", kind: "message", text: "First" }];
+  env.reconcileOutbox(state);
+  assert.equal(env.outboxRows(state).length, 0);
 }
 
 test().catch(error => { console.error(error); process.exitCode = 1; });

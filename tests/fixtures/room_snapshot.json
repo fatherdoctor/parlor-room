@@ -1,5 +1,5 @@
 {"room_generation": "5b1c0f3e2d4a49f8a7b6c5d4e3f2a1b0",
- "room": {"id": "desk", "label": "Desk", "kind": "local", "form": "group", "waker": "room",
+ "room": {"id": "desk", "label": "Desk", "kind": "local", "form": "group", "waker": "room", "needs_mention": true,
           "links": {"mail": {"label": "Mail thread", "url": "https://mail.example.org/threads/{id}"}}},
  "messages": [
   {"id": "aa000000000000000000000000000412", "seq": 412, "kind": "message", "role": "user",

@@ -7,11 +7,13 @@
    missing beside them. The bottom belongs to each view, so --corner-bottom is the whole space. */
 :root {
   --corner-x: 0px;
+  /* An installed page starts below the status bar, so only full screen has corners above the bar of the page. */
+  --corner-above: 0px;
   --corner-y: 0px;
   /* A phone on its side can have a safe area at one side only. The smaller one counts, for the corners of the other. */
   --corner-side: max(0px, var(--corner-x) - min(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)));
   /* A button already has some space above it in the bar. */
-  --corner-top: max(0px, var(--corner-x) - (var(--bar-height) - max(2.75rem, 44px)) / 2 - env(safe-area-inset-top, 0px));
+  --corner-top: max(0px, var(--corner-above) - (var(--bar-height) - var(--tap)) / 2 - env(safe-area-inset-top, 0px));
   --corner-bottom: max(var(--corner-y), env(safe-area-inset-bottom, 0px));
   /* In a tab the message box lies on the keyboard while somebody types. */
   --corner-typing: 0px;
@@ -23,6 +25,9 @@
     /* The field can keep the focus after the keyboard is gone, and then the box is in the corners again. */
     --corner-typing: var(--corner-bottom);
   }
+}
+@media (display-mode: fullscreen) and (pointer: coarse) {
+  :root { --corner-above: var(--corner-x); }
 }
 /* A page that is upright and still this low has the keyboard below it, so its bottom is not in the corners. */
 @media (display-mode: standalone) and (pointer: coarse) and (orientation: portrait) and (max-height: 34rem),

@@ -13,6 +13,8 @@ From an operator terminal, run `./parlor-room key /path/to/local-config.json htt
 
 The room checks the device cookie before it waits for a session lock or the access lock. It reads the access file again whenever the file changes on disk, so a reset takes effect on the next request.
 
+With a certificate, the port speaks HTTPS only. A browser that still asks with `http://` gets one plain sentence with the new address, and nothing of its request is read as a request.
+
 The room closes a connection whose request has not fully arrived within 10 seconds, and it accepts at most 12 connections at once from one client address, so a slow client cannot lock out the others.
 
 ## First setup and recovery

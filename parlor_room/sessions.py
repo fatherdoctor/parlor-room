@@ -228,11 +228,14 @@ class Session:
         return json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode()
 
     def send(self, message, generation):
+        """The adapter's word for the message: from Codex "turn" or "queue" (it waits for the next turn), from a terminal's
+        gate "confirmed" or "pending" (its record does not show it yet). None says nothing."""
         if not self.send_enabled:
             raise ValueError("Send from the terminal")
         with self.lock:
-            self.adapter.send(message, generation)
+            word = self.adapter.send(message, generation)
             self.refreshed = 0
+        return word
 
     def control(self, action, token, generation, message=None):
         if not self.send_enabled or action != "stop" or message is not None:

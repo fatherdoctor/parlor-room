@@ -24,6 +24,27 @@ An owner links a session through a grant folder ([Linking agents](linking-agents
 
 Sends and approvals default to off. Claude and Gemini accept browser input only through a verified owner-side gate on a dedicated Unix socket. Configure its owner UID as `input_uid`. The gate takes one input at a time. It checks the registered pane, program and process before it pastes the text, and again before it presses Enter. If the second check fails, it sends no Enter and does not try again; the pasted text can stay in the terminal. The text on the screen is not a reason to refuse: a message is typed at once during a turn, over a draft and at an open question. A wake is stricter and waits for an idle, empty prompt (see "Wakes"). One short gap stays: tmux compares only the program's name at Enter, so an agent in a script that ends just after the second process check can leave that Enter to the script's shell. The gate accepts one bounded JSON line with `type`, `id`, `transcript`, and `text`. It replies with the same `id` and `accepted: true` only when that one submission reached the intended live session. No automatic retry follows a missing receipt. For Claude, a line typed during a turn counts as received when Claude Code records it as mid-turn input (a `queued_command` attachment). The page shows "Sent. Receipt pending." until a receipt or a timeout. After a timeout, the room keeps looking for the text for two minutes: a late match shows "Delivered.", and the warning ends after the two minutes in any case. Browser approvals stay in the terminal for these two adapters.
 
+**Stop for Claude.** The page can stop the turn of a Claude session that it shows. The gate presses Escape once, and Escape names no turn, so this is what the gate proves before the key:
+
+- the request came through `POST /api/control` (Host, Origin and cookie) for a session whose send switch is on, and from the server's account at the gate's socket. The page holds a token for one pair of turn and owner generation; the turn's ID stays on the server. A caller chooses neither the key nor the turn. No verb of the member socket, no room route, no wake and no message causes a stop;
+- the owner's switch is on, `"stop": false` is not in `automatic`, and the pane, the program and the process are the registered ones;
+- one look at the screen shows a turn at work with the cursor on a prompt row that is exactly an empty prompt, with a rule line under it. A question, a permission menu, a pager, a draft, a vim badge and a compacting screen refuse, also when the screen's word is `busy`. The page offers Stop by this same test;
+- the transcript is the named file, and its latest turn is the named one;
+- one tmux command compares the four pane fields, the program in front and the owner tag, and presses the key. No other code sends Escape.
+
+One turn gets one Escape for the life of the gate. Any two Escapes, and the start of the gate and the first one, are 5 seconds apart, because Escape twice can open a list in Claude Code. The memory is taken before the key goes out, so a tmux error counts as pressed and nothing is pressed again. A gate that was started again has no memory: its new generation makes the old tokens invalid, and the same turn can get a second Escape only when it still works and the person presses again.
+
+Escape in the first seconds of a turn puts the person's message back into the terminal's box. The gate looks once more after half a second and presses Ctrl+U only when the box was empty before, now holds exactly the prompt of the stopped turn on one row, and shows no turn. The cursor of that look is part of the tmux command, so a key typed after the look leaves the box as it is. Any other text stays, and the page says so. Escape and this Ctrl+U are the only keys of a stop, and it types no text.
+
+The gate writes one `gate_stop` audit record for each request, with `pressed`, `refused` or `unconfirmed`, the turn's ID as `correlation_id` and the reason word as `code`, and nothing of the screen.
+
+Two rests stay, both in the milliseconds between the look and the key, because tmux cannot compare the turn or the screen:
+
+- a turn that ends there and a new one that starts: the new turn gets the Escape;
+- a menu that opens there: Escape says no to it. For a permission menu the turn ends without the action.
+
+A menu that leaves the empty prompt row and its rule line in place with the cursor there, and shows no word that the gate knows, is not seen either. Gemini and Antigravity sessions take no stop.
+
 Parlor Room connects to a Codex owner endpoint through the existing app-server protocol. It never resumes a thread to obtain a subscription. Enable Codex writes only after a controlled proof, with an owner-filtered endpoint that restricts methods and the thread ID. Enable browser approvals only after that connection proves that provider requests and resolutions reach the second client.
 
 ## Windows named pipe
@@ -249,3 +270,7 @@ Browser access, enrollment and the conditions for serving beyond loopback are in
 [Setup and recovery](setup-and-recovery.md) ("Browser access" and "Install gate").
 
 A signed-in browser can end its own session with `POST /api/logout`, which passes the same Host, Origin and cookie checks as every write, can never name another device, leaves a `sign_out` audit record, and ends the open streams of that session.
+
+A signed-in browser can also change how the page looks: its color with `POST /api/settings/color`, and the name and the icon of an agent in the chat list with `POST /api/settings/chat`. Both pass the same checks, take only values of a fixed form, leave a `set_color` or `set_chat` audit record without the name, and write one small file beside the access file; the icon of an agent in a room goes into that room. A name here is for display only: it changes no ID, no handle and no configuration.
+
+`POST /api/room/person` does the same for how the person is shown in the rooms: a chat name, one of eight color names and a face word. It refuses a name that a reader could take for a member, leaves a `room_person` audit record without the name, and no agent gets the values.

@@ -2,7 +2,14 @@
 
 Send pastes one literal line into the verified foreground session. The
 transcript confirms delivery, which may happen after the current reply.
-Browser Stop is unsupported because Escape cannot target a specific turn.
+
+Stop presses Escape once for the turn that the page showed. Escape names no
+turn, so the gate proves what it can: the screen shows a turn at work with the
+cursor on the empty prompt, the transcript's latest turn is the named one, and
+tmux compares the pane, the program and the owner tag in the command that
+presses the key. One turn gets one Escape, and two Escapes are 5 seconds apart.
+A turn that starts, or a menu that opens, in the milliseconds between the look
+and the key is not seen (docs/security-model.md, "Input gates").
 """
 
 import argparse
@@ -12,6 +19,7 @@ import re
 import socketserver
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 from .audit import audit
@@ -19,12 +27,18 @@ from .local_socket import clear_socket, peer_uid, unix_server
 from .messages import MAX_JSON
 from .terminal_gate import AgentEnded, DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate, read_registration
-from .transcript import MAX_TAIL, claude_hidden, claude_user_text
+from .transcript import CLAUDE_INTERRUPTS, MAX_TAIL, claude_hidden, claude_user_text
 
 
 TURN_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
 # Controls whose target the Claude terminal cannot identify.
-UNSUPPORTED = ("stop", "edit", "delete", "run", "steer")
+UNSUPPORTED = ("edit", "delete", "run", "steer")
+# Between any two Escapes, and after the start of the gate: Escape twice can open the history of Claude Code.
+STOP_PAUSE = 5
+# One stop, from the first look to the answer. The server waits 1.5 seconds.
+STOP_DEADLINE = 1.3
+# How many pressed turns the gate remembers. Only the latest turn of the transcript can be stopped at all.
+PRESSED_TURNS = 64
 
 
 def record_text(row):
@@ -72,15 +86,21 @@ class ClaudeGate(RegisteredGate):
             raise ValueError("Register one Claude session")
         super().__init__(config)
         stop = self.automatic.get("stop")
-        if stop is not None:
+        # The owner turns Stop off alone with `"stop": false`.
+        self.stop_enabled = stop is not False
+        if stop is None or stop is False:
+            # The records of Claude Code that the transcript reader knows.
+            self.interrupt_prefixes = CLAUDE_INTERRUPTS
+        else:
             prefixes = stop.get("interrupt_prefixes") if isinstance(stop, dict) else None
             if (not isinstance(prefixes, list) or not prefixes
                     or not all(isinstance(item, str) and item.startswith("[") and item.isprintable()
                                for item in prefixes)):
                 raise ValueError("Interrupt history needs reviewed record prefixes")
             self.interrupt_prefixes = tuple(prefixes)
-        else:
-            self.interrupt_prefixes = ()
+        # The memory of Stop. It ends with the gate, so the pause also runs from the start of the gate.
+        self.pressed_turns = []
+        self.last_escape = time.monotonic()
 
     # The transcript
 
@@ -119,19 +139,25 @@ class ClaudeGate(RegisteredGate):
         text = record_text(row)
         return text is not None and text.startswith(self.interrupt_prefixes) if self.interrupt_prefixes else False
 
-    def current_turn(self, source):
-        """The record id of the operator prompt that started the latest turn, or None."""
-        turn = None
+    def latest_turn(self, source):
+        """`(id, text)` of the operator prompt that started the latest turn. The ID is None without a turn or
+        without a valid ID; the text is None for a prompt that is not one plain text."""
+        turn = text = None
         for row in self.rows(source):
             if self.interrupt_prefixes and self.interrupted(row):
-                turn = None
+                turn = text = None
             elif turn_prompt(row):
                 uuid = row.get("uuid")
                 turn = uuid if isinstance(uuid, str) and TURN_ID.fullmatch(uuid) else None
-        return turn
+                text = claude_user_text(row)
+        return turn, text
+
+    def current_turn(self, source):
+        """The record id of the operator prompt that started the latest turn, or None."""
+        return self.latest_turn(source)[0]
 
     def controls(self):
-        result = {"send": True, "queue": False}
+        result = {"send": True, "queue": False, "stop": False}
         result.update(dict.fromkeys(UNSUPPORTED, False))
         return result
 
@@ -147,7 +173,105 @@ class ClaudeGate(RegisteredGate):
             if source is not None:
                 with source:
                     result["turn"] = self.current_turn(source)
+        # The look is the one that `super().status()` made. A turn with no ID, or one that already got its
+        # Escape, is not offered.
+        turn = result["turn"]
+        result["controls"]["stop"] = bool(
+            self.stop_enabled and result["reason"] == "busy" and turn is not None
+            and turn not in self.pressed_turns and self.stop_word() is None)
         return result
+
+    # Stop
+
+    def stop(self, request, uid):
+        """One stop request: the answer, and one `gate_stop` record with the turn's ID and the word, and nothing
+        of the screen. `{"accepted": True, "result": "pressed", "text_left": bool}` after one Escape, else
+        `{"accepted": False, "reason": word}`: `ended` (the turn is another one or none), `dialog`, `draft`,
+        `unknown`, `busy` (a send or a wake holds the lock), `again` (pressed for this turn, or too soon),
+        `off`, or `unconfirmed` (the key may have left; the turn counts as pressed)."""
+        turn = request.get("turn") if isinstance(request, dict) else None
+        formed = isinstance(turn, str) and TURN_ID.fullmatch(turn) is not None
+        attempt = {"armed": False}
+        text_left = False
+        try:
+            word = "unknown"
+            if formed and uid == self.caller_uid and request.get("type") == "stop":
+                word, text_left = self.try_stop(request, turn, attempt)
+        except Exception:  # Whatever failed: a clean "no" only while no key can have left.
+            word = "unconfirmed" if attempt["armed"] else "unknown"
+        result = word if word in ("pressed", "unconfirmed") else "refused"
+        fields = {"correlation_id": turn} if formed else {}
+        audit("gate_stop", result, code=word, **fields)
+        if word == "pressed":
+            return {"accepted": True, "result": "pressed", "text_left": text_left}
+        return {"accepted": False, "reason": word}
+
+    def gone_or(self, word):
+        """`ended` when another program is in front of the pane, else `word`."""
+        return "ended" if self.agent_ended() else word
+
+    def try_stop(self, request, turn, attempt):
+        """Section 4 of docs/designs/stop-a-turn.md, points 1 to 6 in order: `(word, text_left)`."""
+        if not self.stop_enabled:
+            return "off", False
+        if request.get("owner_generation") != self.generation:
+            return "unknown", False
+        deadline = time.monotonic() + STOP_DEADLINE
+        try:
+            held = self.lock()
+        except BlockingIOError:
+            return "busy", False
+        with held:
+            # 1 and 2: the switch, the pane, the process and the program, and one look at the screen. The four
+            # pane fields are compared inside `inspect`, the program here, before and after the capture.
+            name = self.program()
+            reason, state = self.inspect()
+            if request.get("owner_generation") != self.generation:
+                return "unknown", False
+            if reason == "off":
+                return "off", False
+            if state is None or self.look is None:
+                return self.gone_or("unknown"), False
+            if not self.program_accepted(name) or not self.owner_current():
+                return self.gone_or("ended"), False
+            if self.program() != name:
+                return self.gone_or("unknown"), False
+            word = self.stop_word()
+            if word is not None:
+                return word, False
+            # 3: the transcript is the named file, and its latest turn is the named turn.
+            try:
+                source = self.open_transcript(request)
+            except OSError:
+                source = None
+            if source is None:
+                return "ended", False
+            with source:
+                latest, text = self.latest_turn(source)
+            if latest != turn:
+                return "ended", False
+            # 5 before 4: the memory is taken before the key goes out, so no failure can press again.
+            now = time.monotonic()
+            if turn in self.pressed_turns or now - self.last_escape < STOP_PAUSE:
+                return "again", False
+            self.pressed_turns = [*self.pressed_turns[1 - PRESSED_TURNS:], turn]
+            self.last_escape = now
+            attempt["armed"] = True
+            # 4: one tmux command with the pane fields, the program and the owner tag, and one key.
+            pressed = self.press_stop((*state, name), deadline)
+            if pressed == "stale":
+                # tmux pressed nothing, so the turn is free again. The pause stays.
+                attempt["armed"] = False
+                self.pressed_turns.remove(turn)
+                return self.gone_or("unknown"), False
+            if pressed != "pressed":
+                return "unconfirmed", False
+            attempt["armed"] = False
+            # 6: a message that came back into the box.
+            try:
+                return "pressed", self.clear_returned(text)
+            except Exception:  # The key is out, and that is the answer.
+                return "pressed", False
 
 
 class ClaudeHandler(socketserver.BaseRequestHandler):
@@ -176,6 +300,10 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
                     accepted = gate.send(request, uid)
                     reply = {"accepted": accepted}
                     outcome = "confirmed" if accepted else "refused"
+                elif kind == "stop":
+                    # The gate writes the one `gate_stop` record itself, with the turn and the word.
+                    action = None
+                    reply = gate.stop(request, uid)
                 elif kind in UNSUPPORTED:
                     action = f"gate_{kind}"
                     reply = {"accepted": False, "reason": "unsupported"}

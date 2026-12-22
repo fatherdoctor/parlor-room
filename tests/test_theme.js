@@ -91,8 +91,9 @@ async function openPage(storage, prefersDark) {
   assert.equal(locked.scheme(), "light");
 
   // No script of a module folder names a color: each one uses a token of shell/app.css. The one pair a script needs,
-  // the browser bar, is in web/theme.js, where tests/test_theme_contrast.py compares it with the tokens.
-  const folderScripts = scripts.filter(name => name.includes("/"));
+  // the browser bar, is in web/theme.js, where tests/test_theme_contrast.py compares it with the tokens. The colors that a
+  // person can choose are data in lib/colors.js, and tests/test_colors.js checks each of them.
+  const folderScripts = scripts.filter(name => name.includes("/") && name !== "lib/colors.js");
   assert.ok(folderScripts.includes("messages/ui-messages.js") && folderScripts.includes("lib/theme.js"));
   for (const name of folderScripts) {
     const text = fs.readFileSync(path.join(web, name), "utf8");

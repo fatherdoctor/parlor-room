@@ -1,6 +1,7 @@
 // The members of a room and how every part of the view shows one: the name, the face, the color and the states.
 import { useStore } from "../core/store.js";
 import { colorWords, currentLook, faceWords } from "../looks.js";
+import { usePerson } from "../settings/person.js";
 import { html } from "../vendor/preact-htm.js";
 
 export const text = value => typeof value === "string" && value.trim() ? value : null;
@@ -19,9 +20,10 @@ export function memberName(member) {
 // both from here, so that they agree.
 export function useMembers(snapshot) {
   const look = useStore(currentLook);
+  const { profile: own } = usePerson();
   const members = roster(snapshot);
   const mutes = Array.isArray(snapshot?.mute?.members) ? snapshot.mute.members : [];
-  const faces = faceWords(members.map(({ id, role, profile }) => ({ id, role, face: word(profile?.face) })), look);
+  const faces = faceWords(members.map(({ id, role, profile }) => ({ id, role, face: word(profile?.face) })), look, own.face);
   const colors = colorWords(members.map(({ id, role, profile }) => ({ id, role, color: word(profile?.look) })));
   return members.map(member => ({
     ...member, face: faces.get(member.id), color: colors.get(member.id),
@@ -44,6 +46,12 @@ const isAway = member => member.state === "offline" || member.paused === true ||
 // The state of a member in words, for a screen reader. `running` says that the session of the member works now.
 export const stateWords = member => [member.state === "offline" && "offline", member.paused === true && "paused",
   member.muted === true && "muted", member.running === true && "busy"].filter(Boolean).map(word => `, ${word}`).join("");
+
+// The name is the button. The face beside it is a larger place to press it, and a face that shows a sign can lie above the
+// row, so it passes the press on itself.
+export function pressName(event) {
+  event.currentTarget.parentNode.querySelector("button.name").click();
+}
 
 // `state` draws the state of the member too: `data-busy` and `data-away` are for the look. The words stand beside the face.
 export function Face({ member, state = false, onClick }) {

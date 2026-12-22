@@ -51,7 +51,7 @@ function Menu() {
     if (event.target.closest("button")) setMenuOpen(false);
   };
   return html`
-    <button type="button" id="open-menu" class="icon-button" title="More" aria-haspopup="menu"
+    <button type="button" id="open-menu" class="icon-button" title="More" aria-label="More" aria-haspopup="menu"
             aria-expanded=${String(open)} aria-controls="app-menu"
             onClick=${() => setMenuOpen(!menuOpen(getState()))}><span class="menu-dots" aria-hidden="true"></span></button>
     <div id="app-menu" class="app-menu" role="menu" hidden=${!open} ref=${panel} onClick=${closeAfterChoice}>

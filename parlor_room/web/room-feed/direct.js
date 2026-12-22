@@ -9,6 +9,8 @@ export function isDirect(entry, snapshot) {
 
 // The title of a room. The page learns the member of a direct room from the snapshot.
 export function roomLabel(entry, snapshot) {
+  // The name that the person gave the row (sessions/names.js).
+  if (entry.given?.name) return entry.given.name;
   const label = isDirect(entry, snapshot) ? roster(snapshot)[0]?.label : null;
   return typeof label === "string" && label.trim() ? label : snapshot?.room?.label ?? entry.label;
 }

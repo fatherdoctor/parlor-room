@@ -1,11 +1,9 @@
-"""Open Parlor Room without starting a provider process."""
+"""The HTTP server: its limits, the checks of each request, and the dispatch to a route."""
 
-import argparse
 import http.cookies
 import ipaddress
 import json
 import math
-import os
 import re
 import socket
 import socketserver
@@ -14,21 +12,15 @@ import sys
 import threading
 import time
 from collections import deque
-from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
-from . import assets, logout_api, sessions
+from . import assets, logout_api
 from .access import COOKIE, SESSION_SECONDS, Access
 from .audit import audit
-from .config_store import ConfigError, read_served_config, validated
-from .first_setup import add_arguments as add_setup_arguments, run_check, run_setup
 from .logout_api import LOGOUT
 from .messages import MAX_JSON, MessageError
-from .registry import link, unlink
-from .room import cli as member_cli
 from .routes import ENROLL, Blob, Device, Request, Response, Stream, build_table, load_table
 from .sessions_api import named_session
 
@@ -39,6 +31,9 @@ STREAM_SECONDS = 25
 STREAM_POLL_SECONDS = 1
 # The whole request must arrive in this time: the socket timeout alone restarts with every byte.
 REQUEST_READ_SECONDS = 10
+# The first byte of every TLS connection. Anything else on an https address is a browser that still asks with http.
+TLS_HANDSHAKE = b"\x16"
+PLAIN_HTTP_READS = 4
 # The body of a bytes route has its own time, which starts when its headers have passed every check.
 UPLOAD_READ_SECONDS = 60
 UPLOAD_PIECE = 64 * 1024
@@ -193,10 +188,16 @@ class Server(ThreadingHTTPServer):
         self.reading.connection = (address[0], accepted)
         try:
             if self.settings.certificate:
+                started = time.monotonic()
+                self.start_deadline(request, REQUEST_READ_SECONDS)
                 try:
+                    if request.recv(1, socket.MSG_PEEK) not in (b"", TLS_HANDSHAKE):
+                        self.answer_plain_http(request)
+                        self.close_request(request)
+                        return
                     # Wrapping detaches the plain socket, so the deadline needs the wrapped one before the handshake.
                     request = self.tls.wrap_socket(request, server_side=True, do_handshake_on_connect=False)
-                    self.start_deadline(request, REQUEST_READ_SECONDS)
+                    self.start_deadline(request, max(0, REQUEST_READ_SECONDS - (time.monotonic() - started)))
                     if not self.client_slots.wrapped(address[0], accepted, request):
                         # Closed for a new connection while the detached plain socket was the one on record.
                         close_quietly(request)
@@ -211,6 +212,28 @@ class Server(ThreadingHTTPServer):
             self.cancel_deadline()
             self.connections.release()
             self.client_slots.release(address[0], accepted)
+
+    @staticmethod
+    def plain_http_answer(host, hosts):
+        """One sentence for a browser that still asks with http. It names an address only when the configuration has it,
+        and nothing of the request, which is never parsed."""
+        words = (f"This address moved to https://{host}" if host in hosts else
+                 "This address uses https now. Open it again with https:// in place of http://")
+        body = f"{words}\n".encode()
+        return (b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n"
+                b"X-Content-Type-Options: nosniff\r\nConnection: close\r\nContent-Length: "
+                + str(len(body)).encode() + b"\r\n\r\n" + body)
+
+    def answer_plain_http(self, request):
+        address, port = request.getsockname()[:2]
+        name = f"[{address}]" if self.address_family == socket.AF_INET6 else address
+        request.sendall(self.plain_http_answer(f"{name}:{port}", self.settings.hosts))
+        # Unread bytes at the close would reset the connection, and the browser would drop the sentence.
+        request.shutdown(socket.SHUT_WR)
+        request.settimeout(1)
+        for _ in range(PLAIN_HTTP_READS):
+            if not request.recv(4096):
+                break
 
     def start_deadline(self, request, seconds):
         """Close the connection this thread serves after `seconds`, in place of its earlier deadline."""
@@ -264,9 +287,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def json_response(self, code, data, token=None, fields=None, retry_after=None):
         """Send `data`. A `token` sets the cookie, "" clears it, and None leaves it alone."""
-        raw = json.dumps(data, ensure_ascii=True).encode()
+        # An answer 204 has no body and no length.
+        raw = b"" if code == 204 else json.dumps(data, ensure_ascii=True).encode()
         self.audit_response(code, fields)
-        self.headers_for(code, "application/json; charset=utf-8", len(raw))
+        self.headers_for(code, "application/json; charset=utf-8", None if code == 204 else len(raw))
         if retry_after is not None:
             self.send_header("Retry-After", str(retry_after))
         if token is not None:
@@ -461,7 +485,7 @@ class Handler(BaseHTTPRequestHandler):
         action = getattr(self, "post_audit", None)
         if action:
             self.post_audit = None
-            result = {200: "accepted", 401: "unauthorized", 403: "origin_refused",
+            result = {200: "accepted", 201: "accepted", 204: "accepted", 401: "unauthorized", 403: "origin_refused",
                       409: "refused", 413: "invalid_input", 415: "invalid_input", 422: "invalid_input", 503: "unconfirmed"}.get(code, "error")
             audit(action, result, **(fields or {}))
 
@@ -504,104 +528,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="parlor-room", description=__doc__)
-    commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("serve", help="serve the configured private room").add_argument("config", type=Path)
-    for command, help_text in (("key", "reset access and create a one-use link"),
-                               ("enroll-device", "create an additional one-use device link")):
-        enrollment = commands.add_parser(command, help=help_text)
-        enrollment.add_argument("config", type=Path)
-        enrollment.add_argument("origin")
-    linker = commands.add_parser("link", help="as an agent's owner, register its session in a grant folder")
-    linker.add_argument("folder", type=Path)
-    linker.add_argument("--provider", required=True)
-    linker.add_argument("--transcript")
-    linker.add_argument("--read-socket")
-    linker.add_argument("--input-socket")
-    linker.add_argument("--pid", type=int, help="the provider process, pinned by its start time")
-    linker.add_argument("--id", help="a unique session ID; the default is the next free <provider>-<folder tag>-<n>")
-    linker.add_argument("--label")
-    linker.add_argument("--send", action="store_true", help="ask for sends; the grant must allow them")
-    unlinker = commands.add_parser("unlink", help="as an agent's owner, remove its registration")
-    unlinker.add_argument("folder", type=Path)
-    unlinker.add_argument("id")
-    add_setup_arguments(commands)
-    member_cli.add_arguments(commands)
-    args = parser.parse_args(argv)
-    if args.command == "member":
-        # The member command runs as an agent's own account. It reads no console configuration; room/cli.py
-        # owns its options and its exit status.
-        status = member_cli.run(args)
-        if status:
-            parser.exit(status)
-        return
-    if args.command in ("link", "unlink"):
-        try:
-            if args.command == "unlink":
-                unlink(args.folder, args.id)
-                print(f"Removed {args.id}. Parlor Room drops it on its next read.")
-            else:
-                identifier = link(args.folder, args.provider, transcript=args.transcript,
-                                  read_socket=args.read_socket, input_socket=args.input_socket, pid=args.pid,
-                                  identifier=args.id, label=args.label, send=args.send)
-                print(f"Linked {identifier}. Parlor Room verifies it and adds it on its next read.")
-        except (OSError, ValueError) as error:
-            parser.error(str(error))
-        return
-    if args.command in ("setup", "check"):
-        try:
-            (run_setup if args.command == "setup" else run_check)(args, sessions.Settings)
-        except (OSError, ConfigError) as exc:
-            parser.exit(1, f"parlor-room: {exc}\n")
-        return
-    try:
-        settings = validated(read_served_config(args.config), sessions.Settings)
-    except ConfigError as exc:
-        parser.exit(1, f"parlor-room: Refused: {exc}. Run: parlor-room check {args.config}\n")
-    if args.command != "serve":
-        origin = args.origin
-        can_enroll = (sys.stdout.isatty() if settings.enrollment_uid is None
-                      else os.geteuid() == settings.enrollment_uid)
-        if not can_enroll or origin not in {f"{settings.scheme}://{host}" for host in settings.hosts}:
-            parser.error("Use the configured enrollment account and origin")
-        action = "reset_access" if args.command == "key" else "create_enrollment"
-        try:
-            key = settings.access.issue(reset=args.command == "key")
-        except (OSError, ValueError):
-            audit(action, "failed")
-            raise
-        audit(action, "accepted")
-        print(f"{origin}/#key={key}")
-        return
-    tls = None
-    if settings.certificate:
-        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        tls.load_cert_chain(settings.certificate, settings.private_key)
-    connections = threading.BoundedSemaphore(16)
-    streams = threading.BoundedSemaphore(8)
-    client_slots = ClientSlots()
-    history_limits = HistoryLimits()
-    uploads = threading.BoundedSemaphore(UPLOADS_AT_ONCE)
-    with ExitStack() as listeners:
-        if settings.rooms:
-            from .room import service
-            try:
-                listeners.enter_context(service.running(settings))
-            except (OSError, ValueError) as exc:
-                parser.exit(1, f"parlor-room: The room does not start: {exc}\n")
-        servers = [listeners.enter_context(Server(settings, address, connections, streams, client_slots,
-                                                  history_limits, uploads))
-                   for address in settings.binds]
-        for server in servers:
-            server.tls = tls
-        for server in servers[1:]:
-            threading.Thread(target=server.serve_forever, daemon=True).start()
-        try:
-            servers[0].serve_forever()
-        finally:
-            for server in servers[1:]:
-                server.shutdown()
-
-
-if __name__ == "__main__":
-    main()
+    """The address of the command before it moved to main.py. The import is here, because main.py imports this module."""
+    from .main import main as run
+    run(argv)

@@ -30,12 +30,21 @@ class ScriptedWebSocket:
         self.history = []
         self.turns = []
         self.queue = []
+        self.outcomes = {}  # method: "refused", "lost" or a result of its own
         self.closed = False
 
     def send(self, message):
         self.writes.append(message)
         method = message.get("method")
-        if method == "thread/read":
+        outcome = self.outcomes.get(method)
+        if outcome == "lost":
+            return
+        if outcome == "refused":
+            self.responses.append({"id": message["id"], "error": {"code": -32600, "message": "refused"}})
+            return
+        if outcome is not None:
+            response = outcome
+        elif method == "thread/read":
             self.responses.extend(self.next_read_events)
             self.next_read_events.clear()
             response = {"thread": {"id": self.return_thread, "status": {"type": self.status}}}
@@ -288,22 +297,54 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertEqual({row["id"]: (row["timestamp"], row["time_source"]) for row in events},
                          {key: (stamp, "received") for key, stamp in expected.items()})
 
-    def test_send_uses_only_native_queue_and_keeps_text(self):
+    def test_send_reaches_the_running_turn_and_uses_the_queue_only_after_a_clear_no(self):
+        text = " first line\nsecond line "
+        running = [{"id": "turn-1", "status": "inProgress"}]
+        ended = [{"id": "turn-1", "status": "completed"}]
+        steer, add = "turn/steer", "thread/queue/add"
+        for name, status, turns, outcomes, calls, answer in (
+                ("a turn runs", "active", running, {}, [steer], "turn"),
+                ("idle", "idle", ended, {}, [add], "turn"),
+                ("active, but no turn found", "active", ended, {}, [add], "queue"),
+                ("the turn cannot be read", "active", running, {"thread/turns/list": "refused"}, [add], "queue"),
+                ("the turn ended, a review or a compaction", "active", running, {steer: "refused"},
+                 [steer, add], "queue"),
+                ("no answer to the steer", "active", running, {steer: "lost"}, [steer], None),
+                ("another turn answers", "active", running, {steer: {"turnId": "turn-2"}}, [steer], None),
+                ("an answer without a turn", "active", running, {steer: {}}, [steer], None),
+                ("no answer to the queue", "idle", ended, {add: "lost"}, [add], None)):
+            with self.subTest(name):
+                self.adapter.close()
+                self.socket.status, self.socket.turns, self.socket.outcomes = status, turns, {}
+                generation = self.adapter.snapshot()["generation"]
+                self.socket.writes.clear()
+                self.socket.outcomes = outcomes
+                if answer is None:
+                    with self.assertRaises(RuntimeError):
+                        self.adapter.send(text, generation)
+                else:
+                    self.assertEqual(self.adapter.send(text, generation), answer)
+                sent = [row for row in self.socket.writes if row.get("method") in (steer, add)]
+                self.assertEqual([row["method"] for row in sent], calls)
+                self.assertLessEqual(set(self.methods()), {"thread/read", "thread/turns/list", steer, add})
+                for row in sent:
+                    params = dict(row["params"])
+                    self.assertTrue(params.pop("clientUserMessageId"))
+                    turn = {"expectedTurnId": "turn-1"} if row["method"] == steer else {}
+                    self.assertEqual(params, {"threadId": THREAD, **turn,
+                                              "input": [{"type": "text", "text": text, "text_elements": []}]})
+
+    def test_a_send_that_is_not_allowed_calls_neither_the_turn_nor_the_queue(self):
+        self.socket.turns = [{"id": "turn-1", "status": "inProgress"}]
         generation = self.adapter.snapshot()["generation"]
-        self.adapter.send(" first line\nsecond line ", generation)
-        request = self.socket.writes[-1]
-        self.assertEqual(request["method"], "thread/queue/add")
-        self.assertEqual(request["params"]["threadId"], THREAD)
-        self.assertEqual(request["params"]["input"][0]["text"], " first line\nsecond line ")
-        self.assertEqual(set(request["params"]), {"threadId", "input", "clientUserMessageId"})
-        self.socket.status = "idle"
-        self.adapter.send("idle input", generation)
-        self.assertEqual(self.socket.writes[-1]["params"]["threadId"], THREAD)
-        self.assertEqual(self.socket.writes[-1]["params"]["input"][0]["text"], "idle input")
-        self.socket.status = "notLoaded"
-        with self.assertRaises(RuntimeError):
-            self.adapter.send("must not resume", generation)
-        self.assertEqual(self.methods().count("thread/queue/add"), 2)
+        for name, allowed, status, used in (("old generation", True, "active", "0" * 32),
+                                            ("not loaded", True, "notLoaded", generation),
+                                            ("switch off", False, "active", generation)):
+            with self.subTest(name):
+                self.adapter.allow_send, self.socket.status = allowed, status
+                with self.assertRaises(RuntimeError):
+                    self.adapter.send("Sample", used)
+        self.assertFalse({"turn/steer", "thread/queue/add"} & set(self.methods()))
 
     def test_stop_is_bound_to_the_displayed_turn(self):
         self.adapter.allow_controls = True
@@ -337,7 +378,9 @@ class CodexAdapterTests(unittest.TestCase):
         self.adapter.control("steer", token, generation, " Draft\nwith two lines ")
         request = self.socket.writes[-1]
         self.assertEqual(request["method"], "turn/steer")
-        self.assertEqual(request["params"], {
+        params = dict(request["params"])
+        self.assertTrue(params.pop("clientUserMessageId"))
+        self.assertEqual(params, {
             "threadId": THREAD, "expectedTurnId": "next",
             "input": [{"type": "text", "text": " Draft\nwith two lines ", "text_elements": []}],
         })

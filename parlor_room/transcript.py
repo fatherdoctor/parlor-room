@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import secrets
 import socket
 import stat
@@ -19,6 +20,20 @@ from .messages import MessageError, display_text, validate_message
 
 MAX_TAIL = 256 * 1024
 MAX_HISTORY_SCAN = 4 * MAX_TAIL
+# Claude records a picture as base64 text. The reader takes that text out, so it counts for nothing above. These two
+# bound the reading itself: one record with its pictures, and all picture text of one snapshot or page.
+MAX_RECORD = 12 * 1024 * 1024
+MAX_PICTURE_SCAN = 48 * 1024 * 1024
+# The text of finished blocks that an adapter keeps in memory between two snapshots.
+MAX_HELD = 2 * MAX_HISTORY_SCAN
+# The last bytes of a transcript, compared at the next read: did it only grow?
+MARK = 256
+# A run is looked at from its start only, so a long text costs one pass.
+PICTURE_TEXT = re.compile(rb"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/=]{16384,}")
+# The signs that Claude puts before the text of a prompt with pictures.
+PICTURE_SIGNS = re.compile(r"\s*(?:\[Image #\d+\]\s*)+")
+PICTURE_NOTICE = "Image not shown"
+TURN_DURATION = object()
 MAX_EVENTS = 80
 MAX_TEXT = 6000
 RECEIPT_MARGIN = 5
@@ -28,7 +43,7 @@ RECEIPT_CLOCK_MARGIN = 2
 # recorded only at the next step, so it can land well after the receipt window. The warning ends with
 # the watch: a later send, or the terminal, is the place to check after that.
 LATE_RECEIPT_SECONDS = 120
-ENDED = "The agent has ended. Your message stays here."
+ENDED = "The agent has ended."
 
 
 def text(value):
@@ -51,13 +66,29 @@ def claude_peer(row):
     return row.get("type") == "user" and isinstance(origin, dict) and origin.get("kind") == "peer"
 
 
+# What Claude Code writes into the transcript when a person interrupts a turn.
+CLAUDE_INTERRUPTS = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")
+# The limit of one stop request at the gate, and what the page reads for each word of a refusal.
+STOP_SECONDS = 1.5
+STOP_ENDED = "The turn ended."
+STOP_TEXT_LEFT = "Stopped. There is text in the terminal's box."
+STOP_REFUSALS = {
+    "ended": STOP_ENDED,
+    "dialog": "Could not stop: a question or a menu is open in the terminal.",
+    "draft": "Could not stop: there is text in the terminal's box.",
+    "busy": "Could not stop: try again in a moment.",
+    "again": "Could not stop: Stop works once for a turn, and not within 5 seconds of another.",
+    "off": "Could not stop: browser input is off.",
+    "unknown": "Could not stop: the terminal could not be checked.",
+    "unconfirmed": "Could not stop: the terminal did not confirm the key.",
+}
+
+
 def claude_notice_text(value):
     if not isinstance(value, str):
         return False
     body = value.strip()
-    return body.startswith(("<bash-input>", "<bash-stdout>", "<bash-stderr>")) or body in (
-        "[Request interrupted by user]", "[Request interrupted by user for tool use]",
-    )
+    return body.startswith(("<bash-input>", "<bash-stdout>", "<bash-stderr>")) or body in CLAUDE_INTERRUPTS
 
 
 def claude_operator_text(value):
@@ -105,11 +136,14 @@ def display(row):
     if not isinstance(content, list):
         return []
     events = []
+    pictures = role == "user" and any(isinstance(block, dict) and block.get("type") == "image" for block in content)
     for block in content:
         if not isinstance(block, dict):
             continue
         kind = block.get("type", "text")
         body = block.get("text")
+        if pictures and isinstance(body, str) and (signs := PICTURE_SIGNS.match(body)):
+            body = body[signs.end():]
         if kind == "text" and isinstance(body, str) and not block.get("thought"):
             events.extend(claude_text_event(role, body))
         elif role == "assistant" and kind == "tool_use" and isinstance(block.get("name"), str):
@@ -138,9 +172,11 @@ def display(row):
             body = transcript_detail(content)
             if not body and isinstance(content, list) and any(
                     isinstance(part, dict) and part.get("type") == "image" for part in content):
-                body = "Image not shown"
+                body = PICTURE_NOTICE
             events.append(DisplayRow("tool", "system", body or label, label if body else "",
                                      call_id=call_id, failed=bool(block.get("is_error")), tool_result=True))
+    if pictures:
+        events.append(DisplayRow("notice", "system", PICTURE_NOTICE))
     return events
 
 
@@ -327,30 +363,83 @@ def process_start(pid):
 @dataclass
 class HistoryScan:
     remaining: int
+    pictures: int = MAX_PICTURE_SCAN
     earlier: int | str | None = None
 
 
-def complete_lines_backwards(source, end, scan):
-    """Yield complete JSONL records and byte offsets, newest first, in bounded reads."""
-    suffix = b""
-    skip_line = True  # Ignore an unfinished final record until its newline arrives.
-    while end and scan.remaining:
-        start = max(0, end - min(MAX_TAIL, scan.remaining))
+def without_pictures(chunk):
+    """The chunk without its long base64 runs. The first characters of a run stay: they can end a JSON escape."""
+    return PICTURE_TEXT.sub(lambda run: run[0][:16] if len(set(run[0][:4096])) > 32 else run[0], chunk)
+
+
+class ReadBefore:
+    """What the adapter knows of one transcript from earlier reads. A snapshot is taken every few seconds while a page
+    is open, and a transcript only grows, so a refresh reads and parses only what is new."""
+
+    def __init__(self):
+        self.key = None
+        self.size = 0
+        self.mark = b""
+        self.blocks = {}  # Full blocks by their place: the bytes without picture text, and the places of the newlines.
+        self.held = 0
+        self.records = {}  # The records of the last snapshot by their place: what `TranscriptAdapter.parsed` gave.
+
+    def use(self, source, key, size):
+        """Forget all when this is another file, or when it did not only grow."""
+        if key != self.key or size < self.size or self.end_of(source, self.size) != self.mark:
+            self.blocks, self.held, self.records = {}, 0, {}
+        self.key, self.size, self.mark = key, size, self.end_of(source, size)
+
+    @staticmethod
+    def end_of(source, size):
+        source.seek(max(0, size - MARK))
+        return source.read(min(size, MARK))
+
+    def read(self, source, start, end):
+        """The bytes from start to end without picture text and the offsets of the newlines, or None when the file
+        got shorter."""
+        kept = self.blocks.get((start, end))
+        if kept is not None:
+            return kept
         source.seek(start)
         chunk = source.read(end - start)
         if len(chunk) != end - start:
+            return None
+        short = without_pictures(chunk)
+        kept = short, [start + found.start() for found in re.finditer(rb"\n", chunk)]
+        if len(chunk) == MAX_TAIL:
+            self.blocks[start, end] = kept
+            self.held += len(short)
+            while self.held > MAX_HELD or len(self.blocks) > MAX_PICTURE_SCAN // MAX_TAIL:
+                self.held -= len(self.blocks.pop(min(self.blocks))[0])
+        return kept
+
+
+def complete_lines_backwards(source, end, scan, blocks=None):
+    """Yield complete JSONL records, newest first, in bounded reads: the offset of each, the offset of its newline,
+    and its bytes without picture text."""
+    blocks = blocks or ReadBefore()
+    suffix = b""
+    stop = end
+    skip_line = True  # Ignore an unfinished final record until its newline arrives.
+    while end and scan.remaining > 0 and scan.pictures > 0:
+        # Blocks start at fixed places, so the same block is found again after the file has grown.
+        start = max((end - 1) // MAX_TAIL * MAX_TAIL, end - scan.remaining)
+        block = blocks.read(source, start, end)
+        if block is None:
             return  # A truncate raced the read. The next snapshot opens the file again.
+        chunk, places = block
         scan.remaining -= len(chunk)
+        scan.pictures -= end - start - len(chunk)
         parts = chunk.split(b"\n")
-        for part in reversed(parts[1:]):
-            end -= len(part)
-            if not skip_line and len(part) + len(suffix) <= MAX_TAIL:
-                yield end, part + suffix
-            end -= 1
+        for part, place in zip(reversed(parts[1:]), reversed(places), strict=True):
+            if not skip_line and len(part) + len(suffix) <= MAX_TAIL and stop - place - 1 <= MAX_RECORD:
+                yield place + 1, stop, part + suffix
+            stop = place
             suffix = b""
             skip_line = False
         if not skip_line:
-            if len(parts[0]) + len(suffix) > MAX_TAIL:
+            if len(parts[0]) + len(suffix) > MAX_TAIL or stop - start > MAX_RECORD:
                 suffix = b""
                 skip_line = True
             else:
@@ -359,9 +448,9 @@ def complete_lines_backwards(source, end, scan):
     if end:
         # Re-read a bounded partial record on the next page. An oversized record
         # uses a raw offset so even a file without newlines makes progress.
-        scan.earlier = end + len(suffix) + 1 if not skip_line else f"scan:{end}"
+        scan.earlier = stop + 1 if not skip_line else f"scan:{end}"
     elif not skip_line and suffix:
-        yield 0, suffix
+        yield 0, stop, suffix
 
 
 def _process_start_owned(pid, uid):
@@ -409,6 +498,22 @@ class TranscriptAdapter:
         self.format = TRANSCRIPT_FORMATS[provider]
         self.generation = None
         self.view = None
+        self.before = ReadBefore()
+        # Stop: `(turn, owner generation, token)` of the last offer, and whether the last snapshot showed it.
+        self.stop_offer = None
+        self.stop_shown = False
+
+    def stop_token(self, gate, phase):
+        """The token of the turn that the gate offers to stop, or None. One token for one pair of turn and owner
+        generation; the turn's ID itself stays here."""
+        controls, turn = gate.get("controls"), gate.get("turn")
+        self.stop_shown = (phase == "busy" and isinstance(controls, dict) and controls.get("stop") is True
+                           and isinstance(turn, str) and bool(turn) and bool(self.owner_generation))
+        if not self.stop_shown:
+            return None
+        if self.stop_offer is None or self.stop_offer[:2] != (turn, self.owner_generation):
+            self.stop_offer = (turn, self.owner_generation, secrets.token_hex(16))
+        return self.stop_offer[2]
 
     def owner_current(self):
         owner = self.owner_process
@@ -432,6 +537,7 @@ class TranscriptAdapter:
     def moved(self) -> Snapshot:
         self.generation = None
         self.view = None
+        self.stop_shown = False
         if self.receipt:
             self.finish_receipt("unconfirmed")
         return Snapshot(events=[], pending=[], status="Session moved. Ask the administrator to reconnect it.",
@@ -476,6 +582,8 @@ class TranscriptAdapter:
             events, earlier = self.history(source, info, info.st_size)
         can_send = False
         phase = None
+        stop = None
+        self.stop_shown = False
         status = "View only. Send from the terminal."
         if self.input_socket:
             try:
@@ -489,6 +597,7 @@ class TranscriptAdapter:
                 self.registered_input = bool(owner) and isinstance(gate.get("owner_process"), dict)
                 can_send = gate.get("ready") is True
                 phase = gate.get("phase") if gate.get("phase") in ("idle", "busy") else None
+                stop = self.stop_token(gate, phase) if self.registered_input else None
                 self.check_receipt_deadline(phase)
                 if can_send:
                     if gate.get("reason") == "dialog":
@@ -520,9 +629,30 @@ class TranscriptAdapter:
                 self.check_receipt_deadline(None)
         if not self.owner_current():
             return self.moved()
-        return {"events": events, "pending": [], "status": status,
-                "send": can_send and (self.receipt is None or self.registered_input), "generation": self.view,
-                "delivery": self.delivery, "earlier": earlier, "phase": phase}
+        result = {"events": events, "pending": [], "status": status,
+                  "send": can_send and (self.receipt is None or self.registered_input), "generation": self.view,
+                  "delivery": self.delivery, "earlier": earlier, "phase": phase}
+        if self.stop_shown and stop:
+            # Only with a stop to offer; the other keys of `TurnControls` stay empty for a terminal.
+            result["controls"] = {"active": phase == "busy", "queued": [], "more": False, "stop": stop, "run": None}
+        return result
+
+    def parsed(self, line, offset):
+        """The time, the step and the display rows of one record; for the record of a turn's length the mark
+        TURN_DURATION and the seconds; None for a line that is no record."""
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(row, dict):
+            return None
+        recorded = recorded_time(row.get(self.format.timestamp_key))
+        if (self.provider == "claude" and row.get("type") == "system"
+                and row.get("subtype") == "turn_duration" and not claude_hidden(row)):
+            milliseconds = row.get("durationMs")
+            known = type(milliseconds) in (int, float) and 0 <= milliseconds <= 2**53 - 1
+            return recorded, TURN_DURATION, milliseconds / 1000 if known else None
+        return recorded, self.format.step(row, offset), self.format.display(row)
 
     def history(self, source, info, end, *, paging=False, before=None):
         cutoff = time.time() - 2 * 60 * 60
@@ -531,31 +661,33 @@ class TranscriptAdapter:
         seen = set()
         earlier = None
         duration = None
-        scan = HistoryScan(MAX_HISTORY_SCAN - int(paging))
-        for offset, line in complete_lines_backwards(source, end, scan):
-            try:
-                row = json.loads(line)
-            except (ValueError, RecursionError):
+        scan = HistoryScan(MAX_HISTORY_SCAN - 2 * MARK - int(paging))
+        known = self.before
+        known.use(source, (info.st_dev, info.st_ino), info.st_size)
+        parsed_before = known.records
+        if not paging:
+            known.records = {}
+        for offset, stop, line in complete_lines_backwards(source, end, scan, known):
+            place = offset, stop
+            record = parsed_before[place] if place in parsed_before else self.parsed(line, offset)
+            if not paging:
+                known.records[place] = record
+            if record is None:
                 continue
-            if not isinstance(row, dict):
-                continue
-            recorded = recorded_time(row.get(self.format.timestamp_key))
-            if (self.provider == "claude" and row.get("type") == "system"
-                    and row.get("subtype") == "turn_duration" and not claude_hidden(row)):
-                milliseconds = row.get("durationMs")
-                duration = milliseconds / 1000 if type(milliseconds) in (int, float) and 0 <= milliseconds <= 2**53 - 1 else None
+            recorded, step, entries = record
+            if step is TURN_DURATION:
+                duration = entries
                 continue
             if paging:
                 if recorded is None:
                     continue
                 if recorded < week:
                     break
-            step = self.format.step(row, offset)
             display = [
                 (index, entry)
-                for index, entry in enumerate(self.format.display(row))
+                for index, entry in enumerate(entries)
                 if entry.text and (step, index) not in seen
-                and (before is None or offset + len(line) + 1 != end or index < before)
+                and (before is None or stop + 1 != end or index < before)
             ]
             if not display:
                 continue
@@ -564,11 +696,11 @@ class TranscriptAdapter:
                     continue
                 if paging or recorded < cutoff:
                     if recorded >= week:
-                        earlier = offset + len(line) + 1
+                        earlier = stop + 1
                     break
             for index, entry in reversed(display):
                 if len(newest_first) >= MAX_EVENTS and (paging or (recorded is not None and recorded < cutoff)):
-                    cursor = f"row:{offset + len(line) + 1}:{index + 1}"
+                    cursor = f"row:{stop + 1}:{index + 1}"
                     newest_first.reverse()
                     return newest_first, cursor if recorded is not None and recorded >= week else None
                 seen.add((step, index))
@@ -693,12 +825,45 @@ class TranscriptAdapter:
             raise MessageError(ENDED)
         else:
             raise ValueError("The operator input gate did not accept the message")
+        return self.delivery
 
     def decide(self, approval_id, decision):
         raise ValueError("Answer in the terminal")
 
     def control(self, action, token, generation, message=None):
-        raise ValueError("Use the terminal controls")
+        """Stop the turn that the last snapshot offered: one request to the gate, never a second one.
+
+        It returns when the gate pressed the key. Every refusal is a `MessageError` whose sentence the page shows
+        as it is. An answer that did not come is a `RuntimeError`; the stream then shows what happened.
+        """
+        offer = self.stop_offer
+        if (action != "stop" or message is not None or not self.input_socket or not self.stop_shown
+                or offer is None or not self.owner_current()):
+            raise ValueError("Use the terminal controls")
+        turn, owner, current = offer
+        if (not isinstance(token, str) or not secrets.compare_digest(token.encode(), current.encode())
+                or not self.view or generation != self.view or owner != self.owner_generation
+                or not self.generation):
+            raise ValueError("The turn changed. Wait for the live view to refresh.")
+        try:
+            result = self.exchange({"type": "stop", "transcript": self.generation, "turn": turn,
+                                    "owner_generation": owner}, timeout=STOP_SECONDS)
+        except GateUnreachable as exc:
+            raise RuntimeError("Terminal unavailable") from exc
+        except (OSError, RuntimeError, ValueError) as exc:
+            # The key may have left. The offer ends here, so this press cannot go out again.
+            self.stop_shown = False
+            raise RuntimeError("Could not stop: no answer") from exc
+        if result.get("accepted") is True and result.get("result") == "pressed":
+            self.stop_shown = False
+            if result.get("text_left") is True:
+                raise MessageError(STOP_TEXT_LEFT)
+            return
+        reason = result.get("reason")
+        if reason in ("unconfirmed", "again", "ended"):
+            self.stop_shown = False
+        raise MessageError(STOP_REFUSALS.get(reason if isinstance(reason, str) else None,
+                                             "Could not stop: the terminal did not accept it."))
 
     def exchange(self, request, *, timeout):
         request_id = secrets.token_hex(16)

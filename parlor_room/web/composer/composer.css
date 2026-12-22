@@ -4,7 +4,7 @@
    tall as a button, so the buttons stay centered on the last line. The 44 px floor keeps the tap area at the
    small text size. */
 .composer {
-  --composer-control: max(2.75rem, 44px);
+  --composer-control: var(--tap);
   --composer-line: 1.5rem;
   --composer-max-lines: 5;
   touch-action: pan-y pinch-zoom;
@@ -37,14 +37,15 @@
 
 .composer .icon-button { inline-size: var(--composer-control); block-size: var(--composer-control); }
 
-.send-button { background: var(--send); border-color: var(--send-line); color: var(--on-send); }
-.send-button:disabled, .send-button[aria-disabled="true"] { background: var(--raised); border-color: var(--line); color: var(--muted); opacity: 1; cursor: not-allowed; }
+/* Stop has this class too, so in every look it has the size and the colors of Send. */
+.send-button { background-color: var(--send); color: var(--on-send); }
+.send-button:disabled, .send-button[aria-disabled="true"] { background-color: var(--raised); color: var(--muted); opacity: 1; cursor: not-allowed; }
 .stop-symbol {
   inline-size: .8rem;
   block-size: .8rem;
   flex: none;
-  border: 2px solid currentColor;
   border-radius: .15rem;
+  background: currentColor;
 }
 
 textarea {
@@ -75,25 +76,12 @@ textarea::placeholder { color: var(--muted); }
 .activity-status { color: var(--accent); font-size: .85rem; font-weight: 650; }
 .notice { padding: .2rem .2rem 0; color: var(--muted); font-size: .85rem; }
 
-.composer-actions .secondary {
-  min-height: var(--composer-control);
-  min-width: 44px;
-  padding-inline: .45rem;
-  font-size: .875rem;
-  border-radius: 1.5rem;
-}
 .composer textarea { min-width: 0; }
 /* What a room adds to the box, such as the mention picker, sits above the text. */
 .composer-extra { grid-column: 1 / -1; }
 .composer-extra:empty { display: none; }
-@media (min-width: 44.0625rem) {
-  .composer .send-button[data-turn="true"] { width: auto; padding-inline: .8rem; }
-  .send-button[data-turn="true"] .send-arrow { display: none; }
-  .send-button[data-turn="true"]::before { content: "Send now"; font-size: .875rem; }
-}
 /* Phone: the text takes the full width in every state, and all controls share one row below it. The row is the same
-   whether or not a turn runs, so the text does not move when one starts. With no control to show, the row goes. */
+   whether or not a turn runs, so the text does not move when one starts. */
 @media (max-width: 44rem) {
   .composer { grid-template-columns: minmax(0, 1fr); }
-  .composer-actions:not(:has(> :not([hidden]))) { display: none; }
 }

@@ -181,7 +181,8 @@ class PressTests(MenuCase):
     def test_the_same_press_twice_gives_the_same_answer_and_one_record_each(self):
         for word, fields, answer in (("mute", {"muted": True}, {"muted": True}),
                                      ("mute", {"muted": False}, {"muted": False}),
-                                     ("remove", {}, {"in_room": False}), ("add", {}, {"in_room": True}),
+                                     ("remove", {}, {"in_room": False, "needs_mention": False}),
+                                     ("add", {}, {"in_room": True, "open_asks": 0, "needs_mention": True}),
                                      ("profile", {}, {"profile": CRITIC}),
                                      ("profile", NO_PROFILE, {"profile": NO_PROFILE})):
             with self.subTest(word=word, fields=fields):
@@ -310,7 +311,7 @@ class RemovalTests(MenuCase):
 
     def test_a_member_that_never_left_keeps_its_unread_messages(self):
         seq = self.say("@claude-a please review the plan")
-        self.assertEqual(self.call("add"), (200, {"in_room": True}))
+        self.assertEqual(self.call("add"), (200, {"in_room": True, "open_asks": 0, "needs_mention": True}))
         self.assertEqual([item["seq"] for item in self.read()["triggers"]], [seq])
 
 

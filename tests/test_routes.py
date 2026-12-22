@@ -63,12 +63,15 @@ class TableTests(unittest.TestCase):
                           if not key[1].startswith("/api/room/")}, {
             ("GET", "/api/sessions"): None, ("GET", "/api/events"): None, ("GET", "/api/history"): None,
             ("POST", "/api/send"): "send", ("POST", "/api/control"): "turn_control",
-            ("POST", "/api/decision"): "decision"})
+            ("POST", "/api/decision"): "decision", ("POST", "/api/settings/color"): "set_color",
+            ("POST", "/api/settings/chat"): "set_chat",
+            ("GET", "/api/rooms"): None, ("POST", "/api/rooms"): "room_create",
+            ("POST", "/api/rooms/rename"): "room_rename", ("POST", "/api/rooms/delete"): "room_delete"})
 
     def test_the_table_is_built_from_the_room_modules_too(self):
         self.assertEqual(routes.MODULES, ("sessions_api", "approvals_api", "settings_api", "room.api",
-                                          "room.settings_api", "room.api_images"))
-        for name in ("api", "settings_api", "api_images"):
+                                          "room.settings_api", "room.api_images", "room.rooms_api"))
+        for name in ("api", "settings_api", "api_images", "rooms_api"):
             key = ("GET", "/api/room/sample")
             route = Route(handler=Mock())
             with (self.subTest(module=name),

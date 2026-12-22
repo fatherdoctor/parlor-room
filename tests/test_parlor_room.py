@@ -23,8 +23,9 @@ from parlor_room.gemini_terminal import GeminiHandler
 from parlor_room.terminal_gate import Handler
 
 from parlor_room.access import Access
+from parlor_room.main import main
 from parlor_room.server import Handler as WebHandler
-from parlor_room.server import Server, main
+from parlor_room.server import Server
 from parlor_room.sessions import Session, Settings
 from parlor_room.transcript import MAX_HISTORY_SCAN, Receipt, TranscriptAdapter, matches_receipt
 
@@ -1070,7 +1071,7 @@ class WebTests(unittest.TestCase):
                                      "sessions": []}))
         stdout = io.StringIO()
         with (contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()),
-              patch("parlor_room.server.Access.issue") as issue):
+              patch("parlor_room.access.Access.issue") as issue):
             with self.assertRaises(SystemExit):
                 main(["key", str(config), "http://parlor-room.test"])
         issue.assert_not_called()
@@ -1085,11 +1086,11 @@ class WebTests(unittest.TestCase):
         origin = "http://parlor-room.test"
         stdout = io.StringIO()
         with (contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()),
-              patch("parlor_room.server.Access.issue", return_value="synthetic-link") as issue):
-            with patch("parlor_room.server.os.geteuid", return_value=1000):
+              patch("parlor_room.access.Access.issue", return_value="synthetic-link") as issue):
+            with patch("parlor_room.main.os.geteuid", return_value=1000):
                 with self.assertRaises(SystemExit):
                     main([*args, origin])
-            with patch("parlor_room.server.os.geteuid", return_value=999):
+            with patch("parlor_room.main.os.geteuid", return_value=999):
                 with self.assertRaises(SystemExit):
                     main([*args, "http://unrelated.test"])
                 main([*args, origin])
@@ -1205,6 +1206,25 @@ class WebTests(unittest.TestCase):
         self.assertIsNotNone(elapsed)
         self.assertGreater(elapsed, 0.5)
         self.assertLess(elapsed, 2)
+        self.wait_for_free_slots()
+
+    def test_http_on_the_https_port_gets_one_sentence_and_no_page(self):
+        self.settings.certificate = "unused: nothing here speaks TLS"
+        self.server.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        address = "%s:%d" % self.server.server_address[:2]
+        for hosts, words in ((frozenset({address}), f"moved to https://{address}\n"),
+                             (frozenset({"parlor-room.test"}), "with https:// in place of http://\n")):
+            with patch.object(self.settings, "hosts", hosts), self.connect() as client:
+                client.sendall(b"GET /secret-path HTTP/1.1\r\nHost: other.test\r\n\r\n")
+                answer = b"".join(iter(lambda: client.recv(4096), b"")).decode()
+            self.assertTrue(answer.startswith("HTTP/1.1 400 "), answer)
+            self.assertTrue(answer.endswith(words), answer)
+            for unwanted in ("secret-path", "other.test", "parlor-room.test"):
+                self.assertNotIn(unwanted, answer)
+        with patch("parlor_room.server.REQUEST_READ_SECONDS", 1):
+            silent = self.connect()
+            silent.settimeout(3)
+            self.assertEqual(silent.recv(1), b"")
         self.wait_for_free_slots()
 
     def test_deadline_closes_a_stalled_body_without_acting_on_it(self):

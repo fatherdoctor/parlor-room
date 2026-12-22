@@ -28,7 +28,8 @@ const blocked = {
 class FakeNode {
   constructor(tag, data) {
     Object.assign(this, { localName: tag, nodeType: tag ? 1 : 3, data, id: "", value: "", open: false,
-      onclick: null, onchange: null, parentNode: null, childNodes: [], attributes: {}, dataset: {}, listeners: {} });
+      onclick: null, onchange: null, parentNode: null, childNodes: [], attributes: {}, dataset: {}, listeners: {},
+      style: { setProperty() {}, removeProperty() {} } });
   }
 
   get firstChild() { return this.childNodes[0] ?? null; }
@@ -131,6 +132,9 @@ async function openTab(storage, { dark = false, fill } = {}) {
     Object.assign(globalThis, { document: doc, window: { matchMedia: () => media }, localStorage: storage });
     return action(...args);
   };
+  // This tab has no stylesheet, so no color is chosen or read here; test_colors_browser.js has the colors.
+  globalThis.getComputedStyle ??= () => ({ getPropertyValue: () => "" });
+  globalThis.MutationObserver ??= class { observe() {} };
   globalThis.requestAnimationFrame ??= callback => setTimeout(callback, 0);
   globalThis.cancelAnimationFrame ??= clearTimeout;
 
@@ -219,7 +223,11 @@ async function checkSlot() {
   const dialog = tab.node("settings-dialog");
   assert.equal(dialog.getAttribute("aria-labelledby"), "settings-title");
   assert.equal(tab.node("settings-title").textContent, "Settings");
-  const sections = dialog.all(node => node.getAttribute("class") === "settings-section");
+  // The settings module has a section of its own, the colors.
+  const all = dialog.all(node => node.getAttribute("class") === "settings-section");
+  const sections = all.filter(section => !section.textContent.startsWith("Colors"));
+  assert.equal(all.indexOf(sections[0]), 0);
+  assert.equal(all.length, sections.length + 1);
   assert.deepEqual(sections.map(section => section.textContent), ["Reply pace", "Quiet hours", ""]);
   assert.equal(sections[0].firstChild.localName, "h3");
 

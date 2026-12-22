@@ -4,7 +4,9 @@
 import { useSlot } from "../core/slots.js";
 import { listClock, rowDate } from "../messages/transcript-view.js";
 import { sessionStatus } from "../messages/ui-messages.js";
+import { Face } from "../room-feed/members.js";
 import { html } from "../vendor/preact-htm.js";
+import { openNames, useAgents, useLongPress } from "./names.js";
 
 const chatStatusLabels = {
   ready: "Connected", working: "Working", approval: "Waiting for approval",
@@ -29,13 +31,12 @@ function rowTime(entry, state, current) {
 }
 
 // What a session's row shows. index.js puts it in the slot `list-row:session`.
-export function SessionRow({ entry, state, current }) {
+export function SessionRow({ entry, state, current, agent }) {
   const kind = rowStatus(entry, state, current);
   const date = rowTime(entry, state, current);
-  // A chat with the name of its provider needs no second line that repeats it.
-  const provider = entry.label.trim().toLowerCase() === entry.provider?.toLowerCase() ? null : entry.provider;
   return html`
-    <span><strong>${entry.label}</strong>${provider && html`<small>${provider}</small>`}</span>
+    ${agent && html`<${Face} member=${agent} />`}
+    <span><strong>${entry.label}</strong></span>
     <time class="session-list-time" hidden=${!date} dateTime=${date?.toISOString()}
           title=${date ? rowDate.format(date) : undefined}>${date && listClock.format(date)}</time>
     <span class="session-list-status">
@@ -47,21 +48,25 @@ export function SessionRow({ entry, state, current }) {
 
 // The list owns the button, so every kind of entry is selected in the same way. The components of the entry's
 // `list-row:*` slot draw all of its content, the label included. Each one gets `entry` (from /api/sessions), `state`
-// (the entry's value in the `chats` slice) and `current` (true for the selected entry).
-function ListRow({ entry, state, current, onSelect }) {
+// (the entry's value in the `chats` slice), `current` (true for the selected entry) and `agent` (the icon and the names of
+// the one agent that the entry stands for; a room of several has none).
+function ListRow({ entry, state, current, agent, onSelect }) {
   const parts = useSlot(entry.kind === "room" ? "list-row:room" : "list-row:session");
+  const { handlers, ended } = useLongPress(agent && (() => openNames(entry.id)));
   return html`
     <button type="button" class="session-button" data-session=${entry.id} aria-current=${String(current)}
-            onClick=${() => onSelect(entry.id)}>
-      ${parts.map(Part => html`<${Part} entry=${entry} state=${state} current=${current} />`)}
+            title=${agent ? "Hold for name and icon" : undefined} onClick=${() => ended() || onSelect(entry.id)} ...${handlers}>
+      ${parts.map(Part => html`<${Part} entry=${entry} state=${state} current=${current} agent=${agent} />`)}
     </button>
   `;
 }
 
 // The key keeps the button of an entry, and so the focus on it, when the list changes around it.
 export function ChatList({ entries, states, activeId, onSelect }) {
+  const { byEntry } = useAgents(entries);
   return entries.map(entry => html`
     <${ListRow} key=${entry.id} entry=${entry} state=${states.get(entry.id)} current=${entry.id === activeId}
+                agent=${byEntry.get(entry.id)}
                 onSelect=${onSelect} />
   `);
 }

@@ -13,9 +13,10 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from parlor_room import server as server_module
+from parlor_room.main import main
 from parlor_room.messages import MAX_JSON
 from parlor_room.routes import Blob, Response, Route
-from parlor_room.server import Server, main
+from parlor_room.server import Server
 from parlor_room.sessions import Settings
 
 ORIGIN = "http://parlor-room.test"
@@ -239,7 +240,7 @@ class BytesTests(unittest.TestCase):
         self.assertEqual(self.send(b"whole"), DONE)
 
     def test_all_listeners_share_the_upload_slots(self):
-        with tempfile.TemporaryDirectory() as folder, patch("parlor_room.server.Server") as listener:
+        with tempfile.TemporaryDirectory() as folder, patch("parlor_room.main.Server") as listener:
             config = Path(folder) / "config.json"
             config.write_text(json.dumps({"binds": ["127.0.0.1", "127.0.0.2"], "port": 0,
                                           "hosts": ["parlor-room.test"], "clients": ["127.0.0.1/32"],
