@@ -15,7 +15,8 @@ lease committed before the act and an unclear attempt that is never tried again.
 
 A pass looks at one room: it cancels the triggers that an active mute hides, runs `triggers.expire`, reads the
 open triggers and makes at most one attempt for each member. `consider` and `nudge` only signal
-the thread of the room, so no post waits for an endpoint. The thread also passes every 5 seconds. It starts with
+the thread of the room, so no post waits for an endpoint; a nudge of the operator (`Nudge`) reads the tables first,
+for its answer. The thread also passes every 5 seconds. It starts with
 the first signal, or with `Controller.start(room_id)` from the start code, and its first pass is the start pass.
 The helpers are methods, because every function of a room module is part of its interface.
 
@@ -31,7 +32,7 @@ import threading
 import time
 
 from . import endpoint, pipeline
-from .pipeline import Message, Principal, WakeAnswer, WakeContext
+from .pipeline import Decision, Message, Principal, Refusal, WakeAnswer, WakeContext
 
 
 BUILT = True
@@ -327,6 +328,13 @@ class Pass:
                 return row["attempt_id"]
         return None
 
+    def open_seconds(self, member_id, mine):
+        """How long the member's open wake stays open when nobody reads; 0 without an open wake."""
+        opened = self.open_wake(member_id, mine)
+        return max((OPEN_SECONDS - (self.now - Rows.at(row, self.now)) for _, row in mine
+                    if opened is not None and row is not None and row["attempt_id"] == opened
+                    and not row["borrowed"]), default=0)
+
     def due(self, member_id, row):
         """This trigger is a reason to look now. An `idle` note makes a waiting wake due, whatever its time."""
         if row is None or row["state"] != "deferred" or row["earliest"] is None:
@@ -373,6 +381,96 @@ class Pass:
         """At most one attempt for each member."""
         found = (self.plan(member_id, mine) for member_id, mine in self.waiting().items())
         return [ctx for ctx in found if ctx is not None]
+
+
+class Nudge:
+    """The operator's press on "Nudge": wake a member once more for the asks that it has not read.
+
+    A press works like a new mention of the operator: it takes the rows of a wake that ended away, so the
+    controller makes a fresh attempt through every gate. It opens no trigger, so messages that ask the member
+    nothing cause no wake. The answer says what the room knows at once; no endpoint is asked here.
+    """
+
+    # As in `triggers.Wake`, without `outside`: there the room wakes nobody for a handoff.
+    RESET = ("sent", "repeated", "stopped", "uncertain")
+
+    @classmethod
+    def press(cls, room_id, member_id):
+        gates = pipeline.real_gates()
+        with gates.store.transaction(room_id) as tx:
+            Rows.correct(tx)
+            answer, look = cls.decide(gates, tx, member_id)
+        if look:
+            Controller.signal(room_id, member_id)
+        return answer
+
+    @classmethod
+    def decide(cls, gates, tx, member_id):
+        """The answer, and whether the controller has to look now."""
+        room = Pass(gates, tx)
+        record = room.roster.get(member_id)
+        if record is None:
+            raise Refusal(404, "unknown_member")
+        hidden = gates.mutes.hides(tx, member_id, None)
+        if hidden is not False:
+            raise Refusal(409, "muted") if hidden is True else Refusal(503, "policy_unavailable")
+        mine = room.waiting().get(member_id, [])
+        asked = Tables.asked(tx)
+        cover = [(trigger, row) for trigger, row in mine
+                 if (row is None or row["state"] != "outside") and Tables.unread(
+                     tx, member_id, max(trigger["trigger_seq"], asked.get(trigger["trigger_id"]) or 0))]
+        cause = Plan.cause([(trigger, None if cls.ended(row) else row) for trigger, row in cover])
+        kind = Plan.kind(record)
+        allowed = cls.allowed(gates, tx, WakeContext(tx.room.id, member_id, secrets.token_hex(16), (), cause, kind))
+        if allowed.allowed is not True and allowed.reason in ("room_paused", "member_paused"):
+            raise Refusal(409, allowed.reason)
+        if not cover:
+            return {"state": "nothing"}, False
+        if allowed.allowed is not True and allowed.reason == "policy_unavailable":
+            raise Refusal(503, "policy_unavailable")
+        if not record.wake_socket or gates.members.active(tx, member_id) is not True:
+            raise Refusal(503, "unavailable")
+        wait = cls.wait(gates, tx, room, mine, allowed, member_id, cause, kind)
+        running = any(row["id"] == member_id and row["running"] for row in gates.members.summary(tx) or ())
+        busy = running or any(row is not None and row["state"] == "deferred" and Look.group(row["reason"]) == "busy"
+                              for _, row in cover)
+        # The open call of a runner is known by its row `sent`, so that row stays.
+        look = not wait and not (running and kind == "runner")
+        if look:
+            for trigger, row in cover:
+                if cls.ended(row):
+                    Rows.drop(tx, trigger["trigger_id"])
+        if busy:
+            return {"state": "busy"}, look
+        if wait:
+            return {"state": "later", "retry_after": math.ceil(wait)}, False
+        return {"state": "sent"}, True
+
+    @classmethod
+    def ended(cls, row):
+        return row is not None and row["state"] in cls.RESET
+
+    @staticmethod
+    def allowed(gates, tx, ctx):
+        """The answer of the policy, as in `pipeline.wake_decision`. Nothing is charged."""
+        decision = gates.policy.allows_wake(tx, ctx)
+        if isinstance(decision, Decision) and decision.allowed is True:
+            decision = gates.policy.reply_allowed(tx, ctx.member_id,
+                                                  "mention" if ctx.cause == "operator" else "handoff")
+        return decision if isinstance(decision, Decision) else Decision(False, "policy_unavailable")
+
+    @staticmethod
+    def wait(gates, tx, room, mine, allowed, member_id, cause, kind):
+        """Seconds until the gates let a wake of this member through; 0 when they do now."""
+        waits = [room.open_seconds(member_id, mine),
+                 gates.wake_ledger.next_allowed(member_id, cause, kind, tx.now)]
+        if allowed.allowed is not True:
+            waits.append(Look.delay(allowed.earliest, DEFAULT_LOOK))
+        if cause != "operator":
+            waits.append(gates.rate.retry_after(tx, f"room_wake:{tx.room.id}",
+                                                pipeline.ROOM_WAKE_LIMIT + len(room.roster),
+                                                pipeline.ROOM_WAKE_WINDOW))
+        return max(waits)
 
 
 class Controller:
@@ -509,9 +607,18 @@ def consider(room_id, seq):
     Controller.signal(room_id)
 
 
-def nudge(room_id, member_id):
+def nudge(room_id, member_id, by_operator=False):
     """An `idle` note arrived: look at that member's waiting wake now. A member with no waiting wake gets
-    nothing."""
+    nothing.
+
+    With `by_operator` the operator asks for one more wake (`Nudge`), and the answer says what happens, before any
+    endpoint is asked: `{"state": "sent"}` when the controller was asked for a wake, `{"state": "busy"}`,
+    `{"state": "nothing"}` when no ask is unread, or `{"state": "later", "retry_after": seconds}`. A mute or a pause
+    refuses with 409 and its word, and a member that cannot be woken with `503 unavailable`. An `idle` note never
+    sets it: a member must not cause a second wake for itself.
+    """
+    if by_operator:
+        return Nudge.press(room_id, member_id)
     Controller.note(room_id, member_id)
 
 

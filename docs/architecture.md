@@ -193,7 +193,7 @@ the request payload. On Windows, `windows_pipe.py` achieves the same kernel-enfo
 | `image_check.py` (2026-12-21) | the type of an image from its bytes, its pixels from its header, the clean copy (pure functions) | none | R1 |
 | `images.py` (2026-12-21) | the image files of a room, one image for each message, the total limit, which member took an image | `images`, `image_reads` | R1 |
 | `rate.py` | one rolling-window counter that other modules charge | `rate_buckets` | R1 |
-| `members.py` | the member socket, the identity of a caller (peer uid, session token, process ancestry), the verb table | none | R1 |
+| `members.py` | the member socket, the identity of a caller (peer uid, session token, process ancestry), the verb table, who was taken out of the room | `room_removed` | R1 |
 | `api.py` | `/api/room/events`, `/api/room/history`, `/api/room/send` and `/api/room/summary` for the operator (section 10, point 6) | none | R1 |
 | `fanout.py` | one delivery row per member per message, the member feed, `ack` | `deliveries` | R2 |
 | `triggers.py` | a reply trigger: open, attach, consume once, cancel, expire | `reply_triggers` | R2 |
@@ -209,7 +209,7 @@ the request payload. On Windows, `windows_pipe.py` achieves the same kernel-enfo
 | `wake.py` | the wake controller (the room's `waker`): the wake limit of each member by its kind, the room wake cap, one repeat after 30 minutes, then warn and stop, the fixed banner | `wake_state` | R3 |
 | `wake_ledger.py` | the wake ledger, a file that other wake sources on the same host can share | none (a file) | R3 |
 | `policy.py` | the preset, the active window, the reply caps, the handoff number, the values and the pause of one member, the policy revision | `room_policy` | R5 |
-| `settings_api.py` | `GET` and `POST /api/room/settings`: sections, preview, apply with a revision check | none | R5 |
+| `settings_api.py` | `POST /api/room/mute`, `/nudge`, `/remove` and `/add` for one member (section 10.6). Not built yet: `GET` and `POST /api/room/settings`: sections, preview, apply with a revision check | none | R5 |
 | `mutes.py` | mutes: scope, time, the suppressed count, the settings section for mutes | `mutes` | R7 |
 
 Each module creates its own tables with `ensure_schema(tx)` and keeps its own row in
@@ -232,7 +232,9 @@ own database file, so no call below needs a room argument beside `tx` (2026-12-2
 | `rate.release(tx, bucket, action_id)` | give back the charge of one action, after a wake attempt's clean "no" (section 10, point 14) | none |
 | `wake_ledger.charge(member_id, action_id, cause, kind, source, now) -> Decision` (second round) | apply the member's wake rules for this cause (`operator` or `auto`) and kind, and add the ledger line when they allow it | none |
 | `wake_ledger.void(action_id)` | give back one wake attempt after a clean "no": take out the ledger line of that attempt and no other (section 10, point 14; second round) | none |
-| `wake.nudge(room_id, member_id)` (second round) | an `idle` note arrived: look at that member's waiting wake now | none |
+| `wake.nudge(room_id, member_id, by_operator=False)` (second round) | an `idle` note arrived: look at that member's waiting wake now. With `by_operator`: one more wake for the asks that the member has not read, and the answer word (section 10.6) | with `by_operator`: `404 unknown_member`, `409 muted`, `409 room_paused`, `409 member_paused`, `503 unavailable` |
+| `members.set_in_room(tx, member_id, in_room) -> bool` | take a member out of the room or bring it back; true when that changed something | `404 unknown_member` |
+| `members.removed(tx) -> [dict]` | the members that were taken out | none |
 | `endpoint.ask(member, request) -> Answer` (second round) | one `wake` or `stop` request to the member's endpoint | none |
 | `triggers.working(tx, trigger_id, member_id) -> Stored or None` (second round) | record the one acknowledgement of an open trigger; it consumes nothing | `409 trigger_consumed` |
 | `policy.reply_allowed(tx, member_id, source) -> Decision` (second round) | would a reply to a trigger of this source pass the budget now, and if not, when; no charge | none |
@@ -339,6 +341,8 @@ half-built room with fakes. So no half-built room can run on a real host.
 | `policy` | `policy` | preset, revision, next allowed reply, the window |
 | `mute` | `mutes` | the active banner: scope, end time, suppressed count |
 | `members` | `members` | the roster with labels and handles, and from 2026-12-21 each member's `kind`, `site` and `profile`, `running` (it works now) and `session` (the ID of its own chat, or null) (section 10.5) |
+| `removed` | `members` | the members that were taken out: `id`, `handle`, `label`, `provider` (section 10.6) |
+| `offers` | `api` | the words of the menu at an agent's face whose routes work for this room (section 10.6) |
 | `room` (2026-12-21) | `members` | `id`, `label`, `kind`, `form` |
 | `images` (2026-12-21) | `images` | for each message with an image: its record, or that it was removed |
 
@@ -901,3 +905,23 @@ one or the design differ, this section holds.
    `summary`. The rows of `deliveries` stay: the member's `read`, `ack` and the wake need them.
 5. **The stream** looks once a second and sends a snapshot when it differs from the last one. So a member that becomes
    busy or free gives at most one snapshot a second.
+
+### 10.6 The menu at an agent's face
+
+`room/settings_api.py` has four routes: `POST /api/room/mute`, `/nudge`, `/remove` and `/add`. Each takes
+`{"room": ID, "member": ID}` with the checks of `/api/room/send`, and leaves one audit record with the room and the
+member. The same call twice gives the same answer and changes nothing. A member that the configuration does not hold is
+`404 unknown_member`.
+
+1. **Mute** takes `"muted": true` or `false` and answers `{"muted": ...}`.
+2. **Nudge** answers at once and asks no endpoint itself. `sent`: the wake controller was asked for a wake. `busy`: the
+   member works, or its endpoint said so at the last look; the wake follows when it is free. `nothing`: no ask is
+   unread. `later` with `retry_after`: the floor, a wake that is still open, or a closed window. A mute and a pause are
+   409 with their word. A press works like a new mention: the row of a wake that ended goes, and the controller makes
+   a fresh attempt through every gate. It opens no trigger, so a message that asked the member nothing causes no wake.
+3. **Remove and add** answer `{"in_room": ...}`. The configuration says who can be in the room, and the table
+   `room_removed` who was taken out. A removed member is not on the roster: it gets no delivery row, no trigger and no
+   wake, its open triggers are cancelled, and its requests are refused with `403 member_not_active`. Its session and its
+   messages stay. A member that comes back starts at the newest message.
+4. **`offers`** in the snapshot names the routes that work for the room. A one-to-one chat has only `nudge` and `mute`,
+   and the other two answer `409 not_offered` there.

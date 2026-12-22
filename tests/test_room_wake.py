@@ -18,7 +18,7 @@ from unittest.mock import patch
 from parlor_room.room import (endpoint, fanout, images, members, mentions, mutes, pipeline, policy, store,
                               triggers, wake, wake_ledger)
 from parlor_room.room.endpoint import Answer
-from parlor_room.room.pipeline import Decision, PostContext, Principal
+from parlor_room.room.pipeline import Decision, PostContext, Principal, Refusal
 from parlor_room.site_config import RoomConfig, RoomMember
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -621,6 +621,77 @@ class AnswerTests(WakeCase):
         self.answer = ACCEPTED
         self.tick(600)
         self.assertEqual(len(self.times("codex-c")), 1)
+
+
+class NudgeTests(WakeCase):
+    """The operator's press, `wake.nudge(..., by_operator=True)`."""
+
+    def press(self, member_id="claude-a"):
+        return wake.nudge("desk", member_id, by_operator=True)
+
+    def refused(self, member_id="claude-a"):
+        with self.assertRaises(Refusal) as caught:
+            self.press(member_id)
+        return caught.exception.code, caught.exception.error
+
+    def test_a_press_makes_one_fresh_attempt_after_a_wake_that_nobody_read(self):
+        for answer, state in ((ACCEPTED, "sent"), (UNCONFIRMED, "uncertain")):
+            with self.subTest(state=state):
+                self.asked.clear()
+                self.answer = answer
+                trigger_id = self.ask("@codex-c please look", "codex-c")
+                self.tick()
+                self.assertEqual(self.row(trigger_id)["state"], state)
+                self.now += wake.OPEN_SECONDS
+                self.answer = ACCEPTED
+                self.assertEqual([self.press("codex-c"), self.press("codex-c")], [{"state": "sent"}] * 2)
+                self.tick()
+                self.tick()
+                self.assertEqual((len(self.asked), self.causes()[-1]), (2, "operator"))
+                self.assertEqual(self.press("codex-c"), {"state": "later", "retry_after": wake.OPEN_SECONDS})
+                self.read("codex-c")
+                self.now += wake.OPEN_SECONDS
+
+    def test_a_draft_or_a_running_turn_is_busy_and_the_wake_still_comes(self):
+        self.answer = BUSY
+        trigger_id = self.ask()
+        self.tick()
+        self.assertEqual(self.press(), {"state": "busy"})
+        self.assertEqual(self.signals[-1], ("desk", "claude-a"))
+        self.answer = ACCEPTED
+        self.tick(nudged=("claude-a",))
+        self.assertEqual((len(self.asked), self.row(trigger_id)["state"]), (2, "sent"))
+        self.now += wake.OPEN_SECONDS
+        with patch.object(members, "summary", lambda tx: [{"id": "claude-a", "running": True}]):
+            self.assertEqual(self.press(), {"state": "busy"})
+
+    def test_the_floor_and_a_closed_window_answer_later(self):
+        self.ledger_add("claude-a", after=-4)
+        self.ask()
+        self.assertEqual(self.press(), {"state": "later", "retry_after": 6})
+        self.window_opens = self.now + 600
+        self.assertEqual(self.press(), {"state": "later", "retry_after": 600})
+        self.assertEqual(self.asked, [])
+
+    def test_without_an_unread_ask_there_is_nothing_to_wake_for(self):
+        self.assertEqual(self.press(), {"state": "nothing"})
+        self.say("Good morning.")
+        self.assertEqual(self.press(), {"state": "nothing"})
+        self.ask()
+        self.read()
+        self.signals.clear()
+        self.assertEqual((self.press(), self.signals), ({"state": "nothing"}, []))
+
+    def test_a_member_that_may_not_or_cannot_be_woken_is_refused(self):
+        self.say("@everyone please answer")
+        self.signals.clear()
+        self.hidden.add("claude-a")
+        self.paused.add("codex-c")
+        self.assertEqual({member_id: self.refused(member_id) for member_id in (
+            "claude-a", "codex-c", "gemini-d", "nobody-z")}, {
+            "claude-a": (409, "muted"), "codex-c": (409, "member_paused"), "gemini-d": (503, "unavailable"),
+            "nobody-z": (404, "unknown_member")})
+        self.assertEqual(self.signals, [])
 
 
 class ReminderTests(WakeCase):

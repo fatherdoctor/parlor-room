@@ -30,5 +30,7 @@
   {"id": "planner-b", "handle": "planner-b", "label": "Planner", "kind": "runner", "site": "local",
    "provider": "codex", "model": null, "profile": null, "state": "active", "paused": false, "muted": true,
    "wake": true, "shared_account": false, "running": true, "session": null}],
+ "removed": [{"id": "agy-c", "handle": "agy-c", "label": "Critic", "provider": "gemini"}],
+ "offers": ["nudge", "mute", "remove", "add"],
  "images": {"aa000000000000000000000000000412": {"image_id": "5f0c2a9e41b74d1e8a3b6c7d9e0f1a2b",
             "type": "image/png", "bytes": 48213, "width": 1280, "height": 720}}}
