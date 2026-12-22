@@ -1,11 +1,465 @@
-"""The owner-side wake endpoint, run by each member's owner as its own process.
+"""The owner-side wake endpoint, run by each member's owner as its own process (design section 4.4).
 
-A stub until step R2: it serves nothing and types nothing.
+    python3 -m parlor_room.room.wake_owner WAKE_CONFIG
+
+It answers one request, `{"type": "wake", "id": "<32 hex>", "cause": "operator" or "auto"}`, and nothing else. The
+request holds no text: the one line a wake types is `wake_paste.WAKE_LINE`. The endpoint has its own handler, so
+it never passes a `send` with its text to a gate, and the gate subclasses refuse `send` whoever calls it.
+
+This file keeps the request, the peer check, the wake switch, the pinned transcript, `wake()` under `input_lock`
+and the answers. The limits are `wake_stamp`, the idle check and the 5-step paste are `wake_paste`, and the watch
+that sends the `idle` note is `wake_watch`; each is used through its calls of design section 4.7.
 """
 
-BUILT = False
+import argparse
+import json
+import math
+import os
+import re
+import socketserver
+import stat
+import threading
+import time
+from pathlib import Path
+
+from ..audit import audit
+from ..claude_terminal import ClaudeGate
+from ..gemini_terminal import GeminiGate
+from ..local_socket import peer_uid, unix_server
+from ..messages import MAX_JSON, MessageError, validate_message
+from ..terminal_owner import read_registration
+from . import cli, wake_paste, wake_stamp, wake_watch
+from .wake_paste import WAKE_LINE
+
+
+BUILT = True
+
+CLOCK = time.time
+
+CAUSES = ("operator", "auto")
+# The refusals after which nothing was typed. `unconfirmed` is the one other word of an answer.
+CLEAN = ("off", "busy", "unknown", "unavailable", "floor")
+# The words of the screen check that mean "not now": design section 4.4, the idle check and step 3 of the paste.
+BUSY_WORDS = ("stale", "draft", "dialog")
+# The wait of a `floor` answer whose stamp named none: the shortest rule of the stamp file.
+FLOOR_SECONDS = 10
+
+
+class Held:
+    """What `lock()` gives the thread that already holds `input_lock` inside `wake()`. It releases nothing."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *error):
+        return False
+
+    def close(self):
+        pass
+
+
+class WakeGate:
+    """What the two provider subclasses share. It stands before the provider gate in each of them."""
+
+    def __init__(self, config, wake):
+        super().__init__(config)
+        try:
+            validate_message(WAKE_LINE, multiline=False)
+        except MessageError as error:
+            raise ValueError("The wake line must be one plain line") from error
+        if len(WAKE_LINE) > 60:
+            raise ValueError("The wake line must be at most 60 characters")
+        self.stamp_file = wake.stamp_file
+        self.member_file = wake.member_file
+        self.limits = wake.limits
+        self.holder = None
+        self.watch = None
+        self.watch_fd = None
+        self.transcript_identity = self.pin()
+        if self.transcript_identity is None:
+            raise ValueError("The registered transcript must be a regular file of the owner")
+
+    # No arbitrary text
+
+    def send(self, request, uid):
+        """A wake endpoint types the fixed line only. No request and no caller reaches the text path."""
+        return False
+
+    def inspect_for_wake(self):
+        return wake_paste.inspect_for_wake(self)
+
+    def paste(self, take_stamp, give_back_stamp):
+        """The 5-step paste of the fixed line. It replaces `Gate.paste`, which takes any text."""
+        return wake_paste.paste(self, take_stamp, give_back_stamp)
+
+    # The parts
+
+    @staticmethod
+    def unfinished():
+        """The parts of the owner's side that are still stubs."""
+        return tuple(part.__name__.rpartition(".")[2] for part in (wake_stamp, wake_watch, wake_paste)
+                     if part.BUILT is not True)
+
+    # The transcript
+
+    def transcript_file(self):
+        """An open descriptor of the registered transcript and its `(st_dev, st_ino)`, or `(None, None)`."""
+        try:
+            fd = os.open(self.transcript, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            return None, None
+        try:
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink > 0:
+                return fd, (info.st_dev, info.st_ino)
+        except OSError:
+            pass
+        os.close(fd)
+        return None, None
+
+    def pin(self):
+        fd, identity = self.transcript_file()
+        if fd is not None:
+            os.close(fd)
+        return identity
+
+    def open_pinned(self):
+        """A descriptor of the transcript while it is still the pinned file, else None."""
+        fd, identity = self.transcript_file()
+        if fd is None:
+            return None
+        if self.transcript_identity is None or identity != self.transcript_identity:
+            os.close(fd)
+            return None
+        return fd
+
+    def rediscover(self):
+        found = super().rediscover()
+        if found:
+            # The only place where the pin changes after the start.
+            self.transcript_identity = self.pin()
+        return found
+
+    # The lock
+
+    def lock(self):
+        if self.holder is not None and self.holder == threading.get_ident():
+            return Held()
+        return super().lock()
+
+    # The wake
+
+    def honors_operator(self):
+        """`operator` counts only when the owner's member file pins a local room."""
+        if self.member_file is None:
+            return False
+        try:
+            member = read_registration(self.member_file)
+        except (OSError, ValueError, RecursionError):
+            return False
+        return isinstance(member, dict) and member.get("kind") == "local"
+
+    def wake(self, cause):
+        """One wake attempt. The answer without its `id`; one `gate_wake` record with the word and no text."""
+        try:
+            reason, retry_after = self.attempt(cause)
+        except Exception:  # Whatever failed, the terminal may hold the line: never a clean "no".
+            reason, retry_after = "unconfirmed", None
+        audit("gate_wake", reason)
+        if reason == "accepted":
+            self.end_watch()
+            return {"accepted": True}
+        if reason == "busy":
+            self.begin_watch()
+        reply = {"accepted": False, "reason": reason}
+        if reason == "floor":
+            reply["retry_after"] = retry_after
+        return reply
+
+    def attempt(self, cause):
+        if self.unfinished():
+            return "unavailable", None
+        if not self.enabled():
+            return "off", None
+        try:
+            held = super().lock()
+        except BlockingIOError:
+            # A browser send or another wake holds `input_lock`: the loser is refused, not queued.
+            return "busy", None
+        except OSError:
+            return "unavailable", None
+        with held:
+            self.holder = threading.get_ident()
+            try:
+                return self.attempt_locked(cause)
+            finally:
+                self.holder = None
+
+    def attempt_locked(self, cause):
+        if not self.owner_current() and not self.rediscover():
+            return "unavailable", None
+        fd = self.open_pinned()
+        if fd is None:
+            return "unavailable", None
+        os.close(fd)
+        cause = "operator" if cause == "operator" and self.honors_operator() else "auto"
+        taken = []
+
+        def take_stamp():
+            try:
+                found = wake_stamp.take(self.stamp_file, cause, "live", self.limits, CLOCK())
+            except (OSError, RuntimeError, ValueError):
+                found = None
+            if not isinstance(found, wake_stamp.Taken):
+                found = wake_stamp.Taken(False, "unavailable")
+            taken.append(found)
+            return found
+
+        def give_back_stamp(line):
+            try:
+                wake_stamp.give_back(self.stamp_file, line)
+            except (OSError, RuntimeError, ValueError):
+                # The place stays used: one wake fewer, never one more.
+                audit("wake_stamp", "give_back_failed")
+
+        try:
+            pasted = self.paste(take_stamp, give_back_stamp)
+        except Exception:  # The paste may have typed before it failed.
+            return "unconfirmed", None
+        return self.answer(pasted, taken[-1] if taken else None)
+
+    @staticmethod
+    def answer(pasted, taken):
+        """The word of one paste result, and the wait of a `floor`."""
+        if not isinstance(pasted, wake_paste.Pasted):
+            return "unconfirmed", None
+        if pasted.result == "accepted":
+            return "accepted", None
+        if pasted.result != "refused":
+            return "unconfirmed", None
+        reason = pasted.reason
+        wait = None
+        if taken is not None and not taken.allowed:
+            # The stamp said no, so nothing was typed: its own word stands.
+            reason = taken.reason if taken.reason in ("floor", "unavailable") else "unavailable"
+            wait = taken.retry_after
+        elif reason in BUSY_WORDS:
+            reason = "busy"
+        elif reason not in CLEAN:
+            reason = "unknown"
+        if reason != "floor":
+            return reason, None
+        if type(wait) not in (int, float) or not math.isfinite(wait) or wait < 0:
+            wait = FLOOR_SECONDS
+        return "floor", wait
+
+    # The idle note
+
+    def begin_watch(self):
+        """After a `busy` answer: watch until the session is idle, then send one `idle` note."""
+        self.end_watch()
+        if self.member_file is None:
+            return
+        fd = self.open_pinned()
+        if fd is None:
+            return
+        try:
+            watch = wake_watch.Watch(fd, self.idle_now, self.signal_idle)
+            watch.start()
+        except (OSError, RuntimeError, ValueError):
+            os.close(fd)
+            audit("wake_watch", "failed")
+            return
+        self.watch, self.watch_fd = watch, fd
+
+    def end_watch(self):
+        watch, fd = self.watch, self.watch_fd
+        self.watch = self.watch_fd = None
+        if watch is not None:
+            try:
+                watch.stop()
+            except (OSError, RuntimeError, ValueError):
+                audit("wake_watch", "failed")
+        if fd is not None:
+            os.close(fd)
+
+    def idle_now(self):
+        """The watch's question. It types nothing, and it gives way to a send or a wake that holds the lock."""
+        try:
+            held = self.lock()
+        except OSError:
+            return False
+        with held:
+            try:
+                found = self.inspect_for_wake()
+            except Exception:  # A look that failed is "not idle"; the room's own looks are the fallback.
+                return False
+        return isinstance(found, tuple)
+
+    def signal_idle(self):
+        """One `idle` note on the member socket. It holds no text, and a note that fails is not repeated."""
+        try:
+            cli.call(cli.load_member(self.member_file), "idle")
+        except Exception:  # A refusal, no answer, or a member command that is not built.
+            audit("wake_idle", "failed")
+            return
+        audit("wake_idle", "sent")
+
+    # The socket
+
+    def serve(self):
+        with unix_server(self.endpoint, WakeHandler) as server:
+            server.gate = self
+            try:
+                server.serve_forever()
+            finally:
+                self.end_watch()
+                self.endpoint.unlink(missing_ok=True)
+
+
+class ClaudeWakeGate(WakeGate, ClaudeGate):
+    """The wake endpoint of one registered Claude session."""
+
+
+class GeminiWakeGate(WakeGate, GeminiGate):
+    """The wake endpoint of one registered Gemini or Antigravity session."""
+
+
+class WakeHandler(socketserver.BaseRequestHandler):
+    """One request, one answer. Only the exact wake request reaches the gate."""
+
+    KEYS = {"type", "id", "cause"}
+
+    def handle(self):
+        self.request.settimeout(0.5)
+        gate = self.server.gate
+        try:
+            uid = peer_uid(self.request)
+        except OSError:
+            uid = None
+        if uid is None or uid != gate.caller_uid:
+            audit("gate_request", "peer_refused")
+            return
+        request = self.read()
+        if request is None:
+            audit("gate_request", "invalid")
+            reply = {"id": None, "accepted": False}
+        else:
+            reply = {"id": request["id"], **gate.wake(request["cause"])}
+        try:
+            self.request.sendall(json.dumps(reply).encode() + b"\n")
+        except OSError:
+            pass
+
+    def read(self):
+        """The request when it is exactly a wake request, else None."""
+        try:
+            with self.request.makefile("rb") as stream:
+                line = stream.readline(MAX_JSON + 1)
+            if len(line) > MAX_JSON or not line.endswith(b"\n"):
+                return None
+            request = json.loads(line)
+        except (OSError, ValueError, RecursionError):
+            return None
+        if not isinstance(request, dict) or set(request) != self.KEYS:
+            return None
+        kind, request_id, cause = request["type"], request["id"], request["cause"]
+        if not isinstance(kind, str) or kind != "wake":
+            return None
+        if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id):
+            return None
+        if not isinstance(cause, str) or cause not in CAUSES:
+            return None
+        return request
+
+
+class WakeConfig:
+    """The endpoint's own file (`WAKE_CONFIG`, design section 4.7)."""
+
+    NEEDED = ("registration", "wake_socket", "caller_uid", "enable_file", "stamp_file")
+    OPTIONAL = {"member_file": None, "operator_wakes_per_hour": 120}
+    GATES = {"claude": ClaudeWakeGate, "gemini": GeminiWakeGate}
+
+    def __init__(self, raw):
+        if (not isinstance(raw, dict) or any(key not in raw for key in self.NEEDED)
+                or set(raw) - set(self.NEEDED) - set(self.OPTIONAL)):
+            raise ValueError("The wake file holds its own keys and no other")
+        values = {**self.OPTIONAL, **raw}
+        paths = [values[key] for key in ("registration", "wake_socket", "enable_file", "stamp_file")]
+        if values["member_file"] is not None:
+            paths.append(values["member_file"])
+        if any(not isinstance(path, str) or not Path(path).is_absolute() for path in paths):
+            raise ValueError("Each path of the wake file must be absolute")
+        if len(set(paths)) != len(paths):
+            raise ValueError("Each path of the wake file names its own file")
+        hourly = values["operator_wakes_per_hour"]
+        if type(values["caller_uid"]) is not int or values["caller_uid"] <= 0:
+            raise ValueError("The caller of the wake endpoint must be an unprivileged account")
+        if type(hourly) is not int or not 1 <= hourly <= 336:
+            raise ValueError("The operator wakes of an hour must be 1 to 336")
+        self.registration = values["registration"]
+        self.wake_socket = values["wake_socket"]
+        self.caller_uid = values["caller_uid"]
+        self.enable_file = values["enable_file"]
+        self.stamp_file = values["stamp_file"]
+        self.member_file = values["member_file"]
+        self.limits = wake_stamp.Limits(operator_per_hour=hourly)
+
+    @classmethod
+    def read(cls, path):
+        return cls(read_registration(path))
+
+    @staticmethod
+    def same(first, second):
+        if not isinstance(first, str) or not isinstance(second, str):
+            return False
+        if os.path.abspath(first) == os.path.abspath(second):
+            return True
+        try:
+            return os.path.samefile(first, second)
+        except OSError:
+            return False
+
+    def gate(self):
+        """The gate of the session's own registration, with the wake socket and the wake switch in place of the
+        send socket and the send switch. It keeps the session's `input_lock`."""
+        registration = read_registration(self.registration)
+        if not isinstance(registration, dict) or not isinstance(registration.get("automatic"), dict):
+            raise ValueError("The wake file must name the owner registration of one session")
+        kind = self.GATES.get(registration.get("provider"))
+        if kind is None:
+            raise ValueError("A wake endpoint serves one Claude or Gemini session")
+        if self.same(registration["automatic"].get("enable_file"), self.enable_file):
+            raise ValueError("The wake switch must be its own file, not the send switch of the session")
+        if self.same(registration.get("gate_socket"), self.wake_socket):
+            raise ValueError("The wake socket must be its own socket, not the send socket of the session")
+        folder = os.lstat(Path(self.stamp_file).parent)
+        if (not stat.S_ISDIR(folder.st_mode) or folder.st_uid != os.geteuid()
+                or stat.S_IMODE(folder.st_mode) & 0o077):
+            raise ValueError("The stamp file must lie in an owner-only folder")
+        config = {**registration, "gate_socket": self.wake_socket, "caller_uid": self.caller_uid,
+                  "automatic": {**registration["automatic"], "enable_file": self.enable_file}}
+        return kind(config, self)
 
 
 def main(argv=None):
-    """Start the endpoint. The stub stops with a reason before it opens a socket."""
-    raise SystemExit("parlor-room: the wake endpoint is not built yet in this version")
+    """Start the endpoint of one session from its `WAKE_CONFIG`."""
+    parser = argparse.ArgumentParser(prog="python3 -m parlor_room.room.wake_owner",
+                                     description="The owner-side wake endpoint of one room member.")
+    parser.add_argument("wake_config", metavar="WAKE_CONFIG", type=Path)
+    args = parser.parse_args(argv)
+    unfinished = WakeGate.unfinished()
+    if unfinished:
+        raise SystemExit("parlor-room: the wake endpoint is not built yet in this version (unfinished: "
+                         + ", ".join(unfinished) + ")")
+    try:
+        gate = WakeConfig.read(args.wake_config).gate()
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise SystemExit(f"parlor-room: the wake endpoint does not start: {error}") from error
+    if not gate.owner_current() and not gate.rediscover():
+        raise SystemExit("The registered owner session moved")
+    gate.serve()
+
+
+if __name__ == "__main__":
+    main()
