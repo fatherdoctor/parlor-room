@@ -112,7 +112,10 @@ def main(argv=None):
             parser.error(str(error))
         return
     if args.config is None:
-        args.config = site_file()
+        try:
+            args.config = site_file()
+        except ValueError as error:
+            parser.exit(1, f"parlor-room: {error}\n")
         # A lost file with a recovery copy is a case for `check`, which names --restore.
         restorable = args.command == "check" and last_good_path(args.config).exists()
         if args.command != "setup" and not args.config.exists() and not restorable:

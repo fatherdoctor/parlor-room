@@ -67,7 +67,8 @@ class MemberCase(unittest.TestCase):
         environment = patch.dict(os.environ, {"HOME": str(self.folder)})
         environment.start()
         self.addCleanup(environment.stop)
-        os.environ.pop("PARLOR_ROOM_MEMBER", None)
+        for name in ("PARLOR_ROOM_MEMBER", "PARLOR_ROOM_HOME"):
+            os.environ.pop(name, None)
         # The fake socket belongs to the account that runs the tests, whatever its UID is.
         peer = patch.object(cli, "peer_uid", return_value=CONSOLE_UID)
         self.peer = peer.start()

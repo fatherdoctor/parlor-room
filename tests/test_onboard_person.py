@@ -34,6 +34,7 @@ class LinkTests(unittest.TestCase):
             (self.home / name).chmod(0o700)
         self.env = {**os.environ, "HOME": str(self.home), "PYTHONPATH": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1"}
         self.env.pop("XDG_CONFIG_HOME", None)
+        self.env.pop("PARLOR_ROOM_HOME", None)
 
     def link(self, command, above, terminal, uid):
         """Run the command below `above`. Return its exit code, its output, its errors, and whether the access file

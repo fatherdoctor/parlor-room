@@ -21,6 +21,7 @@ from typing import NamedTuple
 from .. import sessions
 from ..config_store import ConfigError, read_served_config, validated
 from . import find
+from .paths import own_folder
 from .words import say, short
 
 
@@ -252,7 +253,8 @@ def run(args, *, links=None, agents=find.agents):
         return write_screen(args.screen, found)
     # A path that the person gave belongs in every command that we name.
     site = f" {shlex.quote(str(args.config))}" if args.config else ""
-    lines = site_lines(args.config or Path(DEFAULT_CONFIG).expanduser(), site)
+    own = own_folder()
+    lines = site_lines(args.config or (own / "config.json" if own else Path(DEFAULT_CONFIG).expanduser()), site)
     lines.append(command_line(found))
     for agent in found:
         lines += agent_lines(agent, links or Links())

@@ -24,6 +24,7 @@ only the everyday ones. Inside a tmux of yours, leave an agent with **Ctrl-b** t
 - Run `page` and `link` yourself: version 0.3 gives a sign-in link to a person at a terminal, never to an agent.
 - If you forget the line, version 0.3 refuses to touch the folder of another clone, and prints the line. **Version 0.2 does
   not refuse:** never run its `parlor-agent` from a second clone without the line.
+- If you moved your only copy, the first command asks whether that was you. Answer `yes` once.
 
 ## What the two still share
 
@@ -32,8 +33,8 @@ only the everyday ones. Inside a tmux of yours, leave an agent with **Ctrl-b** t
   otherwise each link signs you out of the other copy.
 - **Agents: one agent belongs to one copy.** A wake says only "read the room", and the agent then reads the room of the copy
   that started it. Start new agents for the second copy. They can have the same names.
-- **Commands by hand.** `./parlor-room` does not read the setting. Give it the path of the configuration, and do not use
-  `link --room` for the second copy: it uses the folder of the everyday one.
+- **Commands by hand.** `./parlor-room` follows the setting too, also `link --room` and `member`. The helper's configuration is
+  `~/.config/parlor-next/config.json`: name it, as in `./parlor-room check ~/.config/parlor-next/config.json`.
 
 ## Run the tests
 

@@ -15,8 +15,30 @@ def base_folder(variable):
     return Path(value) if os.path.isabs(value) else None
 
 
+def own_folder():
+    """The folder that PARLOR_ROOM_HOME gives to a second copy, or None. It then holds all that this copy keeps for the
+    account (docs/two-copies.md), so nothing of the everyday copy is read or written by a default."""
+    value = os.environ.get("PARLOR_ROOM_HOME")
+    if not value:
+        return None
+    folder = Path(value).expanduser()
+    if not folder.is_absolute():
+        raise ValueError(f"PARLOR_ROOM_HOME must be a whole path, and not {value}")
+    return folder
+
+
+def owner_folder():
+    """Where the owner of an agent has the member file, the token and the switches."""
+    return own_folder() or Path.home() / ".config" / NAME
+
+
+def image_folder():
+    own = own_folder()
+    return own / "images" if own else Path.home() / ".cache" / NAME / "images"
+
+
 def config_folder():
-    return (base_folder("XDG_CONFIG_HOME") or Path.home() / ".config") / NAME
+    return own_folder() or (base_folder("XDG_CONFIG_HOME") or Path.home() / ".config") / NAME
 
 
 def site_file():
@@ -37,5 +59,5 @@ def link_folder():
 
 
 def socket_folder():
-    runtime = base_folder("XDG_RUNTIME_DIR")
+    runtime = None if own_folder() else base_folder("XDG_RUNTIME_DIR")
     return runtime / NAME if runtime else config_folder() / "run"

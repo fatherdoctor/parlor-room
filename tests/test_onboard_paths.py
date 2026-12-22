@@ -41,12 +41,22 @@ class PathTests(unittest.TestCase):
             ]
             for name, variables, base, sockets in cases:
                 with self.subTest(name), patch.dict(os.environ, {"HOME": folder, **variables}):
-                    for variable in {"XDG_CONFIG_HOME", "XDG_RUNTIME_DIR"} - set(variables):
+                    for variable in {"XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "PARLOR_ROOM_HOME"} - set(variables):
                         os.environ.pop(variable, None)
                     self.assertEqual(paths.site_file(), base / "site.json")
                     self.assertEqual(paths.socket_folder(), sockets)
                     for place in (paths.access_folder(), paths.room_data(), paths.link_folder()):
                         self.assertTrue(place.is_relative_to(base), place)
+                    # The files of an agent's owner do not follow the XDG variables: running copies have them here.
+                    self.assertEqual(paths.owner_folder(), usual)
+                    self.assertEqual(paths.image_folder(), home / ".cache" / "parlor-room" / "images")
+            second = {"HOME": folder, "XDG_CONFIG_HOME": f"{home}/c", "XDG_RUNTIME_DIR": f"{home}/r", "PARLOR_ROOM_HOME": "~/second"}
+            with patch.dict(os.environ, second):
+                for place in (paths.site_file(), paths.access_folder(), paths.room_data(), paths.link_folder(), paths.socket_folder(),
+                              paths.owner_folder() / "member.json", paths.image_folder()):
+                    self.assertTrue(place.is_relative_to(home / "second"), place)
+                os.environ["PARLOR_ROOM_HOME"] = "second"
+                self.assertRaisesRegex(ValueError, "must be a whole path", paths.owner_folder)
             self.assertEqual(list(home.iterdir()), [], "nothing is created")
 
 

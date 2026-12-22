@@ -174,6 +174,19 @@ class FirstInstallTests(unittest.TestCase):
         self.assertIn("Nothing was changed", self.helper("page", status=1, script=other, answer="no\n"))
         self.assertIn("The page runs", self.helper("page", answer="yes\n"))
 
+    def test_a_copy_that_was_moved_is_asked_about_once(self):
+        self.helper("page", "--port", str(self.port))
+        gone = self.home / "old-place"
+        (self.base / "clone").write_text(f"{gone}\n")
+        other = self.second_clone()
+        for words in (("page",), ("start", "anna", "x"), ("remove",)):
+            said = self.helper(*words, status=1, script=other, answer="no\n")
+            self.assertIn(f"was at {gone}. Did you move that copy to {self.home}/parlor-next?", said)
+            self.assertIn(f"export PARLOR_ROOM_HOME={self.home}/.config/parlor-next", said)
+            self.assertEqual((self.base / "clone").read_text().strip(), str(gone))
+        self.assertIn("The page runs", self.helper("page", answer="yes\n"))
+        self.assertNotIn("Did you move", self.helper("page"))
+
     def test_a_second_copy_lives_beside_the_first_with_one_setting(self):
         self.helper("page", "--port", str(self.port))
         self.agent("anna")
