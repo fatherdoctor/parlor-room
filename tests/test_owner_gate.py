@@ -217,7 +217,7 @@ class OwnerGateTests(unittest.TestCase):
     def test_preview_adapter_accepts_scratch_gate_receipt(self):
         with socketserver.UnixStreamServer(str(self.gate.endpoint), Handler) as server:
             server.gate = self.gate
-            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
             worker.start()
             try:
                 adapter = TranscriptAdapter(self.transcript, str(self.gate.endpoint), input_uid=os.getuid())
@@ -297,7 +297,7 @@ class OwnerGateTests(unittest.TestCase):
                 time.sleep(0.02)
             with socketserver.UnixStreamServer(str(self.gate.endpoint), Handler) as server:
                 server.gate = self.gate
-                worker = threading.Thread(target=server.serve_forever, daemon=True)
+                worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
                 worker.start()
                 try:
                     adapter = TranscriptAdapter(self.transcript, str(self.gate.endpoint), input_uid=os.getuid())

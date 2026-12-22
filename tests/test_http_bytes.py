@@ -56,7 +56,7 @@ class BytesTests(unittest.TestCase):
             ("GET", "/api/sample"): Route(self.blob),
             ("POST", NOTE): Route(self.note, "sample_note"),
         }
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(self.server.shutdown)
 
     def start(self, *headers, path=UPLOAD, length="5", kind="image/png", cookie=True, origin=ORIGIN,

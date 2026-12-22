@@ -66,7 +66,7 @@ def serve(root):
         server.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         server.tls.load_cert_chain(cert, key)
         print(f"https://{host}/#key={settings.access.rotate()}", flush=True)
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         worker.start()
         try:
             sys.stdin.read()
