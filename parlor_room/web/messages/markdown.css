@@ -12,6 +12,8 @@
 .markdown :is(ul, ol) { padding-inline-start: 1.5em; }
 .markdown li + li { margin-block-start: .3em; }
 .markdown a { color: var(--accent); text-decoration: underline; }
+/* An address in the text is whole for a reader and for a copy. The eye gets as much of it as one line has room for. */
+.markdown a.address { display: inline-block; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .markdown code { font: .9em ui-monospace, monospace; background: var(--raised); padding: .1em .25em; border-radius: .25rem; }
 .markdown pre { max-width: 100%; overflow: hidden; background: var(--raised); border: 1px solid var(--line); border-radius: .25rem; }
 .markdown pre code { display: block; overflow-x: auto; white-space: pre; overflow-wrap: normal; padding: .8em; }

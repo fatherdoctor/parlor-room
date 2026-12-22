@@ -6,7 +6,7 @@ import { forgetSeen } from "../room-feed/feed.js";
 import { forgetPosts } from "../room-feed/outbox.js";
 import { placeHeading } from "../room-feed/row.js";
 import { html, render } from "../vendor/preact-htm.js";
-import { NewRoom, ask, change, connectList, deletedHere, loadRooms, roomsState } from "./new-room.js";
+import { NewRoom, ask, canMakeRooms, change, connectList, deletedHere, loadRooms, roomsState } from "./new-room.js";
 
 const AGAIN_MS = 10000;
 
@@ -67,7 +67,7 @@ async function start() {
   place();
   // With no room in the list no row puts the heading below a chat that is new.
   for (const list of lists) new MutationObserver(() => placeHeading(list)).observe(list, { childList: true });
-  const heading = state => { const { state: word, takes, pending } = roomsState(state); return `${word} ${takes} ${pending}`; };
+  const heading = state => { const { state: word, pending } = roomsState(state); return `${word} ${canMakeRooms(state)} ${pending}`; };
   let shown = heading(getState());
   subscribe(state => {
     if (heading(state) === shown) return;

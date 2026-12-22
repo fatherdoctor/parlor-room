@@ -7,6 +7,7 @@ import ssl
 import threading
 from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from . import onboard, sessions
@@ -133,13 +134,21 @@ def main(argv=None):
         # OSError too: an address typed alone lands in the place of the configuration.
         parser.exit(1, f"parlor-room: Refused: {exc}. Run: parlor-room check {args.config}\n")
     if args.command == "notes":
-        from .room import pipeline, store
-        for room in settings.rooms:
+        # The server can run beside this, so nothing here opens a room as the server does.
+        from .room import catalog, store
+        try:
+            rooms = catalog.Catalog.listed(settings)
+        except store.DATABASE_ERRORS:
+            parser.exit(1, "parlor-room: The list of the rooms cannot be read by this account\n")
+        for label, database, notes in rooms:
             try:
-                with store.transaction(room.id) as tx:
-                    print(f"{room.label}: {store.Notes.report(tx)}{'' if room.notes else ' (notes are off)'}")
-            except pipeline.Refusal:
-                parser.exit(1, f"parlor-room: The database of {room.label} cannot be read by this account\n")
+                with store.Database(SimpleNamespace(id="", database=database)).look() as tx:
+                    numbers = store.Notes.report(tx)
+            except FileNotFoundError:
+                numbers = "nothing is counted yet"
+            except store.DATABASE_ERRORS:
+                parser.exit(1, f"parlor-room: The database of {label} cannot be read by this account\n")
+            print(f"{label}: {numbers}{'' if notes else ' (notes are off)'}")
         return
     if args.command != "serve":
         action = "reset_access" if args.command == "key" else "create_enrollment"

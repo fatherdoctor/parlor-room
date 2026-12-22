@@ -2,11 +2,12 @@
 // drawer. They get everything as props, because a chat's state is still changed in place (see ui-sessions.js) and a
 // store hook would miss such a change.
 import { useSlot } from "../core/slots.js";
+import { useStore } from "../core/store.js";
 import { rowClock, rowDate } from "../messages/transcript-view.js";
 import { sessionStatus } from "../messages/ui-messages.js";
 import { Face } from "../room-feed/members.js";
 import { html } from "../vendor/preact-htm.js";
-import { openNames, useAgents, useLongPress } from "./names.js";
+import { canName, openNames, useAgents, useLongPress } from "./names.js";
 
 const chatStatusLabels = {
   ready: "Connected", working: "Working", approval: "Waiting for approval",
@@ -52,10 +53,11 @@ export function SessionRow({ entry, state, current, agent }) {
 // the one agent that the entry stands for; a room of several has none).
 function ListRow({ entry, state, current, agent, onSelect }) {
   const parts = useSlot(entry.kind === "room" ? "list-row:room" : "list-row:session");
-  const { handlers, ended } = useLongPress(agent && (() => openNames(entry.id)));
+  const names = useStore(canName) && agent;
+  const { handlers, ended } = useLongPress(names && (() => openNames(entry.id)));
   return html`
     <button type="button" class="session-button" data-session=${entry.id} aria-current=${String(current)}
-            title=${agent ? "Hold for name and icon" : undefined} onClick=${() => ended() || onSelect(entry.id)} ...${handlers}>
+            title=${names ? "Hold for name and icon" : undefined} onClick=${() => ended() || onSelect(entry.id)} ...${handlers}>
       ${parts.map(Part => html`<${Part} entry=${entry} state=${state} current=${current} agent=${agent} />`)}
     </button>
   `;
