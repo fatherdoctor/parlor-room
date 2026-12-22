@@ -367,8 +367,8 @@ for (const [width, height] of [[1280, 720], [390, 844], [320, 640]]) {
       assert.ok(Math.abs(middle(notice) - middle(feed)) < 8, "the notice is centered");
 
       const panel = await boxOf(page, ".room .composer");
-      const edge = await page.locator(".room > .feed").evaluate(node => 2 * parseFloat(getComputedStyle(node).paddingLeft));
-      assert.ok(Math.abs(panel.width + edge - feed.width) <= 1, "the box has the width of the messages");
+      const bubble = await boxOf(page, '.message[data-kind="message"] > .body');
+      assert.ok(Math.abs(panel.left - bubble.left) <= 1 && Math.abs(panel.right - bubble.right) <= 1, "the box has the edges of the messages");
       const parts = await Promise.all([".composer textarea", ".at-button", ".add-button", ".send-button"].map(part => boxOf(page, `.room ${part}`)));
       const [text, at, , send] = parts;
       for (const part of parts) assert.ok(part.height >= 44 && part.width >= 44, JSON.stringify(parts));

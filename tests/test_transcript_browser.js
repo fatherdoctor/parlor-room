@@ -64,8 +64,8 @@ test("desktop actions align with the first line, and one click reveals every too
     const body = await reply.locator(".body").boundingBox();
     for (const selector of [".message-copy", ".message-play"]) {
       const rect = await reply.locator(selector).boundingBox();
-      assert.ok(rect.x >= body.x + body.width);
-      assert.ok(Math.abs(rect.y - body.y) < 10);
+      assert.ok(rect.x > body.x + body.width / 2 && rect.x + rect.width <= body.x + body.width);
+      assert.ok(Math.abs(rect.y - body.y) < 18);
     }
     assert.equal(await page.locator(".events").evaluate(node => getComputedStyle(node).rowGap), "11.2px", "the distance of a room");
     await tool.locator("summary").click();
@@ -331,11 +331,14 @@ test("the buttons of a message work outside the session's list, and a redraw kee
       const { html, render } = await import("/vendor/preact-htm.js");
       const host = document.createElement("div");
       host.id = "row-fixture";
+      // The space that a list has above its first row: the buttons lie on the upper edge of a bubble.
+      host.style.paddingTop = "2rem";
       document.getElementById("history").prepend(host);
       window.drawRow = () => render(html`<${MessageRow} item=${{ ...item }} />`, host);
       window.drawRow();
     }, item);
     const row = page.locator("#row-fixture .message");
+    await row.locator(".copy").hover();
     await row.locator(".message-copy").click();
     await row.locator(".message-copy[data-done]").waitFor();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), text);
@@ -373,6 +376,7 @@ test("removing the last session cancels private playback", async () => {
       } });
       window.SpeechSynthesisUtterance = class {};
     });
+    await page.locator(".message .copy").hover();
     await page.locator(".message-play").click();
     assert.equal(await page.evaluate(() => window.reading), true);
     await page.route(url => url.pathname === "/api/sessions", route => route.fulfill({ json: { sessions: [] } }));
