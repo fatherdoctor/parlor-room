@@ -1,10 +1,9 @@
-/* The Rename dialog (rename.js): its layout. The look brings the colors of the members, the faces and the corners.
+/* The dialog "Name and icon" (rename.js): its layout. The look brings the colors of the members, the faces and the corners.
    rename.js links this file when a menu of a face opens. */
 .rename .name-form { display: grid; gap: .25rem; }
 .rename .name-form > * { min-width: 0; }
 .rename p { margin: 0; }
 .rename h2 { margin: 0; overflow-wrap: anywhere; }
-.rename label { display: block; margin-block-end: .25rem; }
 .rename input {
   inline-size: 100%;
   min-block-size: max(2.75rem, 44px);
@@ -19,16 +18,23 @@
 /* The line is there before its text, so that a refusal does not move the button under a second press. */
 .rename .field-note { min-block-size: 1lh; color: var(--error); font-size: .8125rem; overflow-wrap: anywhere; }
 
-.rename .colors { display: grid; grid-template-columns: repeat(auto-fill, minmax(5.5rem, 1fr)); gap: .5rem; }
-.rename .colors button { min-inline-size: 0; padding-inline: .25rem; }
-.rename .face-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(3.75rem, 60px), 1fr)); gap: .5rem; }
-.rename .face-choices button { display: grid; place-items: center; min-inline-size: 0; padding: .25rem; }
-/* "Default" is a word and needs more width than a face. */
-.rename .face-choices button:first-child { grid-column: 1 / -1; }
-.rename .face-choices [aria-pressed="true"] { border: 3px solid var(--accent); background: var(--current); color: var(--text); }
-.rename .colors [aria-pressed="true"] { background: var(--current); color: var(--text); }
+.rename .dialog-head { justify-content: start; margin-block-end: .25rem; }
+.rename .part-head { display: flex; align-items: center; justify-content: space-between; min-block-size: 2.75rem; font-weight: 700; }
+.rename .part-head button { color: var(--accent); }
+.rename .part-head [aria-pressed="true"] { color: var(--muted); }
+.rename .face-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(48px, 1fr)); gap: 2px; }
+.rename .face-choices button { display: grid; place-items: center; min-inline-size: 0; min-block-size: 50px; padding: 2px; }
+.rename .face-choices button:disabled { opacity: .3; }
+.rename .colors { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 0; }
+.rename .colors button { display: grid; place-items: center; min-inline-size: 0; padding: 0; }
+/* A choice shows the frame of the chosen one, so its border is narrow. */
+.rename :is(.face-choices, .colors) button { border-width: 2px; }
+.rename .colors button::before { content: ""; inline-size: 26px; block-size: 26px; background: var(--muted); }
+.rename :is(.face-choices, .colors) [aria-pressed="true"] { border: 2px solid var(--accent); background: var(--current); }
+@media (max-width: 26rem) { .rename .colors { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 /* A pressed color has an outline of its own in a look, so the focus is wider and stands off. */
 .rename.room-dialog input:focus-visible,
 .rename.room-dialog .name-form button[type]:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 
-.rename .actions { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+/* On a small page the form scrolls under its two buttons. */
+.rename .actions { position: sticky; inset-block-end: -1rem; display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; margin: 0 -1rem -1rem; padding: .5rem 1rem 1rem; background: var(--panel); }

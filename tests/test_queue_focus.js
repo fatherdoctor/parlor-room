@@ -8,13 +8,11 @@ const code = declarations(["stopPlayback", "accessRequired", "closeStream", "STA
 // Stands in for ComposerBox, which tests/test_composer_phone_width.js checks in a browser: it puts what the box
 // would show on the plain objects of `env`.
 function fakeBox(env) {
-  return ({ text, disabled, placeholder, reason, voice }) => {
-    const empty = !text.trim();
+  return ({ disabled, placeholder, reason }) => {
     Object.assign(env.message, { disabled, placeholder });
-    Object.assign(env.sendButton, { hidden: empty, title: reason || "Send" });
+    Object.assign(env.sendButton, { hidden: disabled, title: reason || "Send" });
     if (reason) env.sendButton.setAttribute("aria-disabled", "true");
     else env.sendButton.removeAttribute("aria-disabled");
-    Object.assign(env.element("voice"), { hidden: !empty || !voice, disabled: Boolean(voice?.disabled) });
   };
 }
 
@@ -74,8 +72,7 @@ async function test() {
       for (const success of [false, true]) {
         const { env, state, message, requests } = openComposer();
         const cleared = [];
-        const buttons = { voice: {} };
-        env.element = id => buttons[id] ?? {};
+        env.element = () => ({});
         env.navigator = { maxTouchPoints: touch ? 1 : 0 };
         env.document = { documentElement: { style: { removeProperty: name => cleared.push(name) } } };
         message.blur = () => { message.focused = false; };
@@ -84,11 +81,10 @@ async function test() {
         message.setSelectionRange = (start, end) => { message.restored = [start, end]; };
         state.controls = { active: busy, stop: busy ? "stop" : null };
         env.syncComposer();
-        assert.equal(buttons.voice.hidden, true);
         assert.equal(env.sendButton.title, "Send");
         const pending = env.sendMessage();
         assert.equal(message.focused, true);
-        assert.equal(buttons.voice.disabled, true);
+        assert.equal(env.sendButton.title, "Sending…");
         assert.equal(requests[0].url, "/api/send");
         assert.equal(requests[0].data.text, "First");
         if (success) requests[0].resolve();
@@ -96,7 +92,8 @@ async function test() {
         await pending;
         assert.equal(message.focused, !(touch && success));
         assert.equal(message.value, success ? "" : "First");
-        assert.equal(buttons.voice.hidden, !success);
+        assert.equal(env.sendButton.hidden, false);
+        assert.equal(env.sendButton.getAttribute("aria-disabled"), success ? "true" : null);
         assert.deepEqual(cleared, touch && success ? ["--visible-top", "--visible-height"] : []);
         if (!success) assert.deepEqual(message.restored, [1, 4]);
       }

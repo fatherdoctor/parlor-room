@@ -212,7 +212,7 @@ test("sent messages appear immediately marked sent, reconcile cleanly, and keep 
     await firstSend.route.fulfill({ status: 204 });
     const sentRow = page.locator(".message.user.sent");
     await sentRow.waitFor();
-    assert.equal(await sentRow.locator(".row-meta").textContent(), "Sent");
+    assert.equal(await sentRow.locator(".receipt").textContent(), "Sent");
     assert.equal(await sentRow.locator(".copy").textContent(), "Hello");
     assert.equal(await page.locator("#message").inputValue(), "Newer typing");
     assert.equal(await page.evaluate(() => document.activeElement === document.getElementById("message")), true);

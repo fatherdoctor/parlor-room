@@ -223,9 +223,9 @@ export function recordSentMessage(state, text, generation, baseline, delivery = 
 function saveMessageSelection(selection, next) {
   const endpoint = node => {
     if (node.nodeType !== Node.TEXT_NODE) return null;
-    const copy = node.parentElement.closest(".message > .copy");
+    const copy = node.parentElement.closest(":is(.message, .marked) > .copy");
     if (!copy || node.parentElement.closest(".code-bar")) return null;
-    const { messageId, rawText } = copy.parentElement.dataset;
+    const { messageId, rawText } = copy.closest(".message").dataset;
     if (!messageId) return null;
     const row = next.find(item => item.dataset.messageId === messageId && item.dataset.rawText === rawText);
     if (!row) return null;

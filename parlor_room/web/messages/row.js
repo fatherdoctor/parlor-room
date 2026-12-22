@@ -59,8 +59,8 @@ function PlayButton() {
 
 const RECEIPT_WORDS = { sent: "Sent", delivered: "Received", unconfirmed: "Not confirmed" };
 
-// The mark beside the time. messages.css draws the sign, so the text holds only the word. Only "Not confirmed" is
-// also shown as a word, because the user has to act on it.
+// The mark on the lower edge of the bubble. messages.css draws the sign, so the text holds only the word. Only "Not
+// confirmed" is also shown as a word, below the bubble, because the user has to act on it.
 function Receipt({ delivery }) {
   const word = RECEIPT_WORDS[delivery];
   return html`<span class="receipt" data-word=${word}><span class="sign" aria-hidden="true"></span><span
@@ -77,6 +77,8 @@ export function MessageRow({ item, sender, chip }) {
   const sent = delivery === "sent";
   const marked = delivery !== null && Object.hasOwn(RECEIPT_WORDS, delivery);
   const stamp = rowTime(item);
+  const body = role === "system" ? html`<p class="copy system-copy">${text}</p>`
+    : html`<${Markdown} text=${text} codeBars=${role === "assistant"} />`;
   const duration = role === "assistant" && Number.isFinite(item.duration_seconds)
     && item.duration_seconds >= 0 && item.duration_seconds <= Number.MAX_SAFE_INTEGER
     ? `Worked for ${elapsedLabel(Math.floor(item.duration_seconds))}` : null;
@@ -84,15 +86,13 @@ export function MessageRow({ item, sender, chip }) {
     <article class=${`message ${role}${sent ? " sent" : ""}`} data-sent=${sent ? "true" : undefined}
       data-message-id=${item.id != null ? String(item.id) : undefined} data-raw-text=${text}>
       ${sender != null && html`<div class="message-sender">${sender}</div>`}
-      ${(stamp || duration || marked) && html`
+      ${(stamp || duration) && html`
         <p class="row-meta">
           ${stamp}
           ${duration && html`<span>${duration}</span>`}
-          ${marked && html`<${Receipt} delivery=${delivery} />`}
         </p>
       `}
-      ${role === "system" ? html`<p class="copy system-copy">${text}</p>`
-        : html`<${Markdown} text=${text} codeBars=${role === "assistant"} />`}
+      ${marked ? html`<div class="marked">${body}<${Receipt} delivery=${delivery} /></div>` : body}
       ${role !== "system" && text !== "" && html`
         <div class="message-actions" onMouseDown=${keepFocus}>
           <button type="button" class="message-copy" onClick=${onPress(button => copyReply(button, text))}>Copy</button>

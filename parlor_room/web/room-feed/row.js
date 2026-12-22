@@ -5,7 +5,7 @@ import { getState, useStore } from "../core/store.js";
 import { html, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 import { isDirect, roomLabel } from "./direct.js";
 import { markSeen, newestSeq, roomUi, seenSeq, setRoomUi } from "./feed.js";
-import { peopleWords, roster } from "./members.js";
+import { Face, peopleWords, roster } from "./members.js";
 
 // --- The kind of a room ---
 
@@ -91,7 +91,7 @@ function rowStatus(current, room, summary) {
   return CONNECTIONS.connected;
 }
 
-function Row({ entry, current }) {
+function Row({ entry, current, agent }) {
   const room = useStore(state => state.rooms?.[entry.id]);
   const feed = useStore(state => roomUi(state).feeds[entry.id]);
   const summary = useStore(state => roomUi(state).summaries[entry.id]);
@@ -115,8 +115,9 @@ function Row({ entry, current }) {
   }, []);
 
   return html`
-    <span ref=${root}><strong>${roomLabel(entry, room)}</strong> <small>${members
-      ? [known?.word, members].filter(Boolean).join(" · ") : known?.title ?? "Room"}</small></span>
+    ${agent && html`<${Face} member=${agent} />`}
+    <span ref=${root}><strong>${roomLabel(entry, room)}</strong>${!isDirect(entry, room) && html` <small>${members
+      ? [known?.word, members].filter(Boolean).join(" · ") : known?.title ?? "Room"}</small>`}</span>
     ${unread > 0 && html`<span class="unread" data-new="true">${unread > 99 ? "99+" : unread} new</span>`}
     <span class="session-list-status" data-paused=${kind === "paused" ? "true" : undefined}
       data-muted=${kind === "muted" ? "true" : undefined}>
@@ -125,6 +126,6 @@ function Row({ entry, current }) {
   `;
 }
 
-export function RoomRow({ entry, current }) {
-  return entry ? html`<${Row} entry=${entry} current=${current === true} />` : null;
+export function RoomRow({ entry, current, agent }) {
+  return entry ? html`<${Row} entry=${entry} current=${current === true} agent=${agent} />` : null;
 }
