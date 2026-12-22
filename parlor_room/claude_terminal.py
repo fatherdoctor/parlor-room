@@ -17,7 +17,7 @@ from pathlib import Path
 from .audit import audit
 from .local_socket import peer_uid, unix_server
 from .messages import MAX_JSON
-from .terminal_gate import DeliveryUnconfirmed
+from .terminal_gate import AgentEnded, DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate, read_registration
 from .transcript import MAX_TAIL, claude_hidden, claude_user_text
 
@@ -183,6 +183,9 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
         except DeliveryUnconfirmed:
             reply = {"accepted": False, "reason": "unconfirmed"}
             outcome = "unconfirmed"
+        except AgentEnded:
+            reply = {"accepted": False, "reason": "ended"}
+            outcome = "refused"
         except (OSError, RuntimeError, ValueError, KeyError, RecursionError, subprocess.SubprocessError):
             outcome = "error"
         if action:

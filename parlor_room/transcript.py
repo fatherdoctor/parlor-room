@@ -14,7 +14,7 @@ from uuid import UUID
 
 from .local_socket import peer_uid
 from .snapshot import Snapshot, transcript_detail
-from .messages import display_text, validate_message
+from .messages import MessageError, display_text, validate_message
 
 
 MAX_TAIL = 256 * 1024
@@ -28,6 +28,7 @@ RECEIPT_CLOCK_MARGIN = 2
 # recorded only at the next step, so it can land well after the receipt window. The warning ends with
 # the watch: a later send, or the terminal, is the place to check after that.
 LATE_RECEIPT_SECONDS = 120
+ENDED = "The agent has ended. Your message stays here."
 
 
 def text(value):
@@ -490,7 +491,11 @@ class TranscriptAdapter:
                 phase = gate.get("phase") if gate.get("phase") in ("idle", "busy") else None
                 self.check_receipt_deadline(phase)
                 if can_send:
-                    status = "Working" if phase == "busy" else "Connected"
+                    if gate.get("reason") == "dialog":
+                        # It blocks nothing: a message still sends, and the question stays open.
+                        status = "A question is open in the terminal."
+                    else:
+                        status = "Working" if phase == "busy" else "Connected"
                 else:
                     status = {
                         "terminal_attached": "Terminal attached. Send from there or detach it.",
@@ -658,8 +663,10 @@ class TranscriptAdapter:
 
     def send(self, message, generation):
         validate_message(message, multiline=self.multiline)
-        if not self.input_socket or not self.owner_current():
+        if not self.input_socket:
             raise ValueError("This session accepts input in the terminal")
+        if not self.owner_current():
+            raise MessageError(ENDED)
         if self.receipt and not self.registered_input:
             raise ValueError("Wait for the receipt of the previous message.")
         info = self.path.stat(follow_symlinks=False)
@@ -681,6 +688,9 @@ class TranscriptAdapter:
             self.delivery = "pending"
             self.late = None
             self.warn_until = None
+        elif result.get("reason") == "ended":
+            # The page shows the words of a MessageError and puts the text back into the field.
+            raise MessageError(ENDED)
         else:
             raise ValueError("The operator input gate did not accept the message")
 
