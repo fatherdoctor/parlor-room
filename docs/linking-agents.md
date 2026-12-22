@@ -93,8 +93,8 @@ tmux display-message -p -t "$PANE" 'pane #{pane_pid}  runs #{pane_current_comman
 - `owner_tag` is the value of `TAG`. The option lives in the tmux server: set it again after that server restarts.
 - `owner_process` is the agent's program and `pane_pid` is the first process of the pane. They are the same when the
   pane starts the agent directly, and differ when it starts a shell.
-- The program must show as `claude` in `#{pane_current_command}`, or as `agy` or `gemini` for Antigravity. For a program
-  with another name, add `"owner_commands": ["its-name"]`.
+- The program is `claude`, or `agy` or `gemini` for Antigravity. When its command has another name, add
+  `"owner_commands": ["its-name"]`, so that the endpoint finds it again after a restart of the pane.
 - The start ticks of a process are its field 22 in `/proc/PID/stat`:
   `python3 -c 'import sys; print(open(f"/proc/{sys.argv[1]}/stat").read().rsplit(")", 1)[1].split()[19])' PID`
 - The tmux socket's folder belongs to you, and no other account may write in it. `/tmp/tmux-UID`, where tmux puts its

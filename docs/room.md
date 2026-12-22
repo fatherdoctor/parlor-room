@@ -74,10 +74,17 @@ session is not linked yet is offline.
 
 **The busy sign of a Claude Code or Antigravity member needs the send gate as well.** Without it the room wakes the
 member, but its face never shows that it works. The owner runs the endpoint of
-["Registered terminal owner"](linking-agents.md#registered-terminal-owner). In the grant, the administrator sets
-`send` to true and adds the folder of the agent's sockets to `roots`. The owner then links with two more options:
-`--send --input-socket /srv/parlor-links/agent-a/send.sock`. This also opens the browser's send field for that session,
-as soon as the owner creates the enable file of the gate.
+["Registered terminal owner"](linking-agents.md#registered-terminal-owner) and creates the enable file of that gate,
+which is another file than the one for wakes. In the grant, the administrator sets `send` to true and names both the
+transcripts and the sockets:
+
+```json
+"roots": ["/home/agent-a/.claude/projects", "/srv/parlor-links/agent-a"], "send": true
+```
+
+The gate must run first, because its socket must exist. Then the owner links with two more options:
+`--send --input-socket /srv/parlor-links/agent-a/send.sock`. This also opens the browser's send field for that session.
+The server reads the state while a page of Parlor Room is open, every 10 seconds.
 
 ### 5. Try it
 
