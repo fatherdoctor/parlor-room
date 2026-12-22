@@ -20,6 +20,24 @@ is a clean refusal; everything after it is `unconfirmed`, and no key is sent to 
 
 The caller holds `input_lock` for `inspect_for_wake`. `paste` takes it itself through `gate.lock()`, which gives
 the endpoint's own held lock back when the endpoint already has it.
+
+**The second way: a session at work** (`paste_turn`; room design "rooms from the page", section 6). The operator's
+message may reach an agent in a turn, so the same fixed line may go into a composer that is open while the turn
+runs (`terminal_readiness.open_for_wake`). The steps are the same five. What differs:
+
+- The two looks compare the composer's rows, the cursor, the width, the first 4 pane fields and the program. The
+  rest of a busy screen moves, and so does the history.
+- The two tmux conditions compare what tmux can: those 4 fields, `cursor_x`, `cursor_y`, the program and the tag.
+  A key typed after a look moves the cursor, and then nothing is pasted and no Enter follows.
+- Enter follows only when the row holds the prompt and the line and nothing else, a rule line is still under it,
+  and no dialog word is drawn. `open_for_wake` cannot prove that no menu without a known word is open, so the
+  paste alone must be harmless (try T3 of docs/designs/send-during-a-turn.md), and Enter needs this read.
+- The receipt is the row that Claude Code writes at once when it queues a line (`queue-operation`, `enqueue`), or
+  the operator record when the turn ended in between.
+- A first look that finds no turn takes the idle way, once and inside the same deadline. A turn that ends later
+  leaves the composer as it is: when the row then holds the line alone, it is a normal prompt and gets Enter.
+
+This way also sends no key but Enter, and nothing that clears the composer.
 """
 
 import hashlib
@@ -32,9 +50,11 @@ import time
 from dataclasses import dataclass
 
 from ..audit import audit
-from ..terminal_gate import FIELDS, MAX_TRANSCRIPT_DELTA, PANE_FORMAT, PROGRAM_FORMAT, PROGRAM_NAME
-from ..terminal_readiness import classify, plain_rows, screen_busy
-from ..transcript import matches_receipt
+from ..terminal_gate import (CURSOR_FORMAT, FIELDS, MAX_TRANSCRIPT_DELTA, PANE_FORMAT, PROGRAM_FORMAT,
+                             PROGRAM_NAME)
+from ..terminal_readiness import (OPEN_DIALOG_WORDS, classify, has_dialog_word, is_rule_line, open_for_wake,
+                                  plain_rows, screen_busy)
+from ..transcript import RECEIPT_CLOCK_MARGIN, matches_receipt, recorded_time
 
 
 BUILT = True
@@ -79,8 +99,40 @@ class Look:
     program: str  # the name of the program in front of the pane
 
 
+@dataclass(frozen=True)
+class TurnLook:
+    """One pane at work whose composer is open: what the paste into a turn compares later."""
+
+    marker: str  # the 6 fields of CURSOR_FORMAT: the first 4 pane fields, `cursor_x` and `cursor_y`
+    rows_hash: str  # the composer's rows: the prompt row, the rule line under it, and a rule line above it
+    pane: dict
+    prefix: str
+    program: str
+    width: int
+
+    def same(self, other):
+        return ((self.marker, self.rows_hash, self.program, self.width)
+                == (other.marker, other.rows_hash, other.program, other.width))
+
+
+def queued_line(row, sent_at):
+    """True for the row that Claude Code writes at once when it queues the wake line in a turn:
+    `{"type": "queue-operation", "operation": "enqueue", "content": <the text>}`. The operator record comes only
+    when the running tool ends, which can be minutes later."""
+    if not isinstance(row, dict) or row.get("type") != "queue-operation" or row.get("operation") != "enqueue":
+        return False
+    content = row.get("content")
+    if (isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict)
+            and content[0].get("type") == "text"):
+        content = content[0].get("text")
+    if not isinstance(content, str) or content != WAKE_LINE:
+        return False
+    recorded = recorded_time(row.get("timestamp"))
+    return recorded is None or sent_at - RECEIPT_CLOCK_MARGIN <= recorded <= time.time() + RECEIPT_CLOCK_MARGIN
+
+
 class Wake:
-    """The helpers of the two calls below, over one gate."""
+    """The helpers of the calls below, over one gate."""
 
     FORMAT = PANE_FORMAT + ":#{pane_width}:" + PROGRAM_FORMAT
     TMUX_ERRORS = (OSError, subprocess.SubprocessError, ValueError)
@@ -89,6 +141,7 @@ class Wake:
         self.gate = gate
         self.deadline = None
         self.typed = False
+        self.open = False  # the last idle look said `busy` and found a composer that is open in a turn
 
     # tmux
 
@@ -114,11 +167,11 @@ class Wake:
         return (":".join(values[:-1]), dict(zip(FIELDS, numbers[:-1], strict=True)), numbers[-1],
                 program if PROGRAM_NAME.fullmatch(program) else "")
 
-    def condition(self, marker, program):
-        """True in tmux while all 11 pane fields are those of `marker`, `program` is in front of the pane and the
-        server still has the owner tag."""
+    def condition(self, marker, program, pane_format=PANE_FORMAT):
+        """True in tmux while the pane fields of `pane_format` (all 11 for the idle way) are those of `marker`,
+        `program` is in front of the pane and the server still has the owner tag."""
         gate = self.gate
-        return (f"#{{&&:#{{==:{PANE_FORMAT}:{PROGRAM_FORMAT},{marker}:{program}}},"
+        return (f"#{{&&:#{{==:{pane_format}:{PROGRAM_FORMAT},{marker}:{program}}},"
                 f"#{{==:#{{{gate.tag_option}}},{gate.probe_tag}}}}}")
 
     def ended_or(self, word):
@@ -131,8 +184,9 @@ class Wake:
 
     # The idle check
 
-    def look(self):
-        """A `Look` at an idle pane, or one reason word: `off`, `busy`, `unknown`, `unavailable` or `ended`."""
+    def pane_first(self):
+        """The pane before a capture, as `read_pane` gives it, or the reason word that ends the look: `off`,
+        `unknown`, `unavailable` or `ended`."""
         gate = self.gate
         if not isinstance(getattr(gate, "automatic", None), dict):
             return "unknown"
@@ -149,13 +203,23 @@ class Wake:
             return "unavailable"
         if before is None:
             return "unknown"
-        marker, pane, width, program = before
+        _, pane, _, program = before
         if pane["pane_dead"] or pane["pane_pid"] != self.pane_pid():
             return "unavailable"
         if not gate.program_accepted(program):
             return "ended"
         if pane["pane_in_mode"] or pane["pane_input_off"]:
             return "unknown"
+        return before
+
+    def look(self):
+        """A `Look` at an idle pane, or one reason word: `off`, `busy`, `unknown`, `unavailable` or `ended`."""
+        gate = self.gate
+        self.open = False
+        before = self.pane_first()
+        if isinstance(before, str):
+            return before
+        marker, pane, width, program = before
         try:
             screen = self.call("capture-pane", "-e", "-p", "-t", gate.pane)
             after = self.read_pane()
@@ -165,10 +229,13 @@ class Wake:
         # show here.
         if after != before or not gate.owner_current():
             return self.ended_or("unknown")
-        lines = plain_rows(screen)
         cursor_x, cursor_y = pane["cursor_x"], pane["cursor_y"]
+        # Without the gray hint of a fresh composer: it is no draft while the cursor stands right after the sign.
+        lines = plain_rows(screen, (cursor_x, cursor_y))
         reason = self.screen_word(lines, cursor_x, cursor_y)
         if reason != "ready":
+            # The same capture also says whether the line could go into the turn. Nothing is typed here.
+            self.open = reason == "busy" and self.open_screen(lines, cursor_x, cursor_y, width)
             return reason
         # The prompt and the line must lie on one row, with the cursor after the last character.
         if cursor_y >= len(lines) or cursor_x + len(WAKE_LINE) >= width:
@@ -190,6 +257,69 @@ class Wake:
         if "draft" in found or "busy" in found:
             return "busy"
         return "unknown"
+
+    # The look at a session at work
+
+    def band(self):
+        """How far above the prompt a dialog word is looked for: 3 rows as in `classify_terminal`, or more when a
+        reviewed profile says so."""
+        start = -3
+        for composer in self.anchored():
+            band = composer.get("band")
+            if isinstance(band, (list, tuple)) and band and type(band[0]) is int:
+                start = min(start, band[0])
+        return start
+
+    def open_screen(self, lines, cursor_x, cursor_y, width):
+        """True when the screen of a turn is open for the line: the word of the gate is `busy`, `open_for_wake`
+        holds with the gate's own dialog words and empty rows, and the line fits on the row of the prompt."""
+        gate = self.gate
+        try:
+            if gate.classify_screen(lines, cursor_x, cursor_y) != "busy":
+                return False
+            markers, empty_rows, prompt_cursor_x = gate.screen_hints()
+            return (open_for_wake(lines, cursor_x, cursor_y, modal_markers=markers, empty_rows=empty_rows,
+                                  prompt_cursor_x=prompt_cursor_x, band=self.band())
+                    and cursor_x + len(WAKE_LINE) < width)
+        except (AttributeError, TypeError, ValueError):
+            return False
+
+    @staticmethod
+    def steady(read):
+        """What must not move during a capture of a busy pane: the first 4 pane fields, the cursor, the width and
+        the program. The history and the clients are left out: output moves them."""
+        _, pane, width, program = read
+        return (*(pane[name] for name in FIELDS[:4]), pane["cursor_x"], pane["cursor_y"], width, program)
+
+    def look_turn(self):
+        """A `TurnLook` at a pane whose composer is open while a turn runs, or one reason word: `idle` (no turn
+        runs, and the screen is that of an empty prompt), `off`, `busy`, `unknown`, `unavailable` or `ended`."""
+        gate = self.gate
+        before = self.pane_first()
+        if isinstance(before, str):
+            return before
+        _, pane, width, program = before
+        try:
+            screen = self.call("capture-pane", "-e", "-p", "-t", gate.pane)
+            after = self.read_pane()
+        except self.TMUX_ERRORS:
+            return "unknown"
+        if after is None or self.steady(after) != self.steady(before) or not gate.owner_current():
+            return self.ended_or("unknown")
+        cursor_x, cursor_y = pane["cursor_x"], pane["cursor_y"]
+        lines = plain_rows(screen, (cursor_x, cursor_y))
+        word = self.screen_word(lines, cursor_x, cursor_y)
+        if word == "ready":
+            return "idle"
+        if word != "busy" or not self.open_screen(lines, cursor_x, cursor_y, width):
+            return word
+        composer = lines[cursor_y:cursor_y + 2]
+        if cursor_y and is_rule_line(lines[cursor_y - 1]):
+            composer = [lines[cursor_y - 1], *composer]
+        plain = "".join(line + "\n" for line in composer).encode()
+        marker = ":".join(str(value) for value in self.steady(before)[:6])
+        prefix = lines[cursor_y][:cursor_x].ljust(cursor_x)
+        return TurnLook(marker, hashlib.sha256(plain).hexdigest(), pane, prefix, program, width)
 
     def anchored(self):
         """The composers of the idle profiles that name the rows above and below the prompt."""
@@ -225,8 +355,9 @@ class Wake:
         os.close(fd)
         return None
 
-    def received(self, source, sent_at):
-        """True when the transcript gained the line as an operator record of this attempt, inside the deadline."""
+    def received(self, source, sent_at, queued=False):
+        """True when the transcript gained the line as an operator record of this attempt, inside the deadline.
+        With `queued`, the row of a line that waits in the queue of a turn counts too."""
         total = 0
         while MONOTONIC() < self.deadline and total < MAX_TRANSCRIPT_DELTA:
             offset = source.tell()
@@ -242,12 +373,17 @@ class Wake:
                 continue
             if matches_receipt(row, self.gate.provider, WAKE_LINE, sent_at):
                 return True
+            if queued and self.gate.provider == "claude" and queued_line(row, sent_at):
+                return True
         return False
 
     # The paste
 
-    def paste(self, take_stamp, give_back_stamp):
+    def paste(self, take_stamp, give_back_stamp, turn=False):
+        """The steps of one way under `input_lock`; a `Pasted`. After the idle way, `gate.turn_open` says whether
+        the refusal `busy` came from a screen whose composer is open in a turn."""
         self.deadline = MONOTONIC() + DEADLINE
+        self.gate.turn_open = False
         try:
             held = self.gate.lock()
         except BlockingIOError:
@@ -257,9 +393,21 @@ class Wake:
             return Pasted("refused", "unavailable")
         with held:
             try:
+                if turn:
+                    try:
+                        return self.steps_turn(take_stamp, give_back_stamp)
+                    except Stop as stop:
+                        if stop.word != "idle" or self.typed:
+                            raise
+                    # No turn runs, and nothing was typed: the idle way, once, inside the same deadline.
                 return self.steps(take_stamp, give_back_stamp)
             except Stop as stop:
-                return Pasted("unconfirmed", stop.word) if self.typed else Pasted("refused", stop.word)
+                if self.typed:
+                    return Pasted("unconfirmed", stop.word)
+                if not turn and stop.word == "busy" and self.open:
+                    # A note beside the answer and no part of it: the record `Pasted` keeps its two fields.
+                    self.gate.turn_open = True
+                return Pasted("refused", stop.word)
             except Exception:  # Whatever failed: a clean "no" only while nothing was typed.
                 return Pasted("unconfirmed", "error") if self.typed else Pasted("refused", "unknown")
 
@@ -283,32 +431,9 @@ class Wake:
                 if ((second.marker, second.screen_hash, second.program)
                         != (first.marker, first.screen_hash, first.program)):
                     raise Stop("busy")
-                self.left()
                 # Step 3: the stamp, then the paste without Enter.
-                try:
-                    taken = take_stamp()
-                except Exception as error:
-                    raise Stop("unavailable") from error
-                if getattr(taken, "allowed", None) is not True:
-                    raise Stop(getattr(taken, "reason", None) or "unavailable")
-                try:
-                    timeout = self.left()
-                    source.seek(0, os.SEEK_END)
-                except (TimeoutError, OSError) as error:
-                    self.give_back(give_back_stamp, taken)
-                    raise Stop("unknown") from error
-                sent_at = CLOCK()
-                self.typed = True  # From here every failure is `unconfirmed`.
-                answer = gate.call("if-shell", "-F", "-t", gate.pane, self.condition(first.marker, first.program),
-                                   f"paste-buffer -p -b {buffer} -t {gate.pane} ; display-message -p pasted",
-                                   "display-message -p stale", timeout=timeout).strip()
-                if answer == b"stale":
-                    # tmux ran the other branch: nothing was typed, so the place is free again.
-                    self.typed = False
-                    self.give_back(give_back_stamp, taken)
-                    raise Stop(self.ended_or("stale"))
-                if answer != b"pasted":
-                    raise Stop("paste")
+                sent_at = self.stamp_and_paste(source, buffer, self.condition(first.marker, first.program),
+                                               take_stamp, give_back_stamp)
                 # Step 4: read the composer.
                 marker = self.composer(first)
                 # Step 5: Enter alone.
@@ -321,10 +446,86 @@ class Wake:
                     raise Stop("receipt")
                 return Pasted("accepted")
             finally:
-                try:
-                    gate.call("delete-buffer", "-b", buffer, timeout=0.2)
-                except (OSError, subprocess.SubprocessError):
-                    audit("gate_buffer_cleanup", "failed")
+                self.delete_buffer(buffer)
+
+    def steps_turn(self, take_stamp, give_back_stamp):
+        """The five steps for a session at work. `Stop("idle")` comes from the first look only and means that no
+        turn runs."""
+        gate = self.gate
+        # Step 1: the state.
+        first = self.look_turn()
+        if not isinstance(first, TurnLook):
+            raise Stop(first)
+        source = self.open_transcript()
+        if source is None:
+            raise Stop("unavailable")
+        with source:
+            buffer = f"parlor-room-wake-{os.getpid()}"
+            self.call("load-buffer", "-b", buffer, "-", data=WAKE_LINE.encode())
+            try:
+                # Step 2: look again. The turn can have ended, a menu can have opened, a key can have come.
+                second = self.look_turn()
+                if not isinstance(second, TurnLook):
+                    # A turn that ended between the looks: nothing is typed, and the next plain wake finds the
+                    # idle session.
+                    raise Stop("busy" if second == "idle" else second)
+                if not second.same(first):
+                    raise Stop("busy")
+                # Step 3: the stamp, then the paste without Enter. tmux compares the cursor of the looks.
+                sent_at = self.stamp_and_paste(
+                    source, buffer, self.condition(first.marker, first.program, CURSOR_FORMAT),
+                    take_stamp, give_back_stamp)
+                # Step 4: read the composer.
+                marker = self.composer_turn(first)
+                # Step 5: Enter alone, with the cursor of step 4 in the condition.
+                answer = self.call("if-shell", "-F", "-t", gate.pane,
+                                   self.condition(marker, first.program, CURSOR_FORMAT),
+                                   f"send-keys -t {gate.pane} Enter ; display-message -p entered",
+                                   "display-message -p stale").strip()
+                if answer != b"entered":
+                    raise Stop("enter")
+                if not self.received(source, sent_at, queued=True):
+                    raise Stop("receipt")
+                return Pasted("accepted")
+            finally:
+                self.delete_buffer(buffer)
+
+    def stamp_and_paste(self, source, buffer, condition, take_stamp, give_back_stamp):
+        """Step 3 of both ways: take the stamp, then paste without Enter under `condition`. Returns the time of
+        the paste. `stale` gives the stamp line back, and from the paste on `typed` is true."""
+        gate = self.gate
+        self.left()
+        try:
+            taken = take_stamp()
+        except Exception as error:
+            raise Stop("unavailable") from error
+        if getattr(taken, "allowed", None) is not True:
+            raise Stop(getattr(taken, "reason", None) or "unavailable")
+        try:
+            timeout = self.left()
+            source.seek(0, os.SEEK_END)
+        except (TimeoutError, OSError) as error:
+            self.give_back(give_back_stamp, taken)
+            raise Stop("unknown") from error
+        sent_at = CLOCK()
+        self.typed = True  # From here every failure is `unconfirmed`.
+        answer = gate.call("if-shell", "-F", "-t", gate.pane, condition,
+                           f"paste-buffer -p -b {buffer} -t {gate.pane} ; display-message -p pasted",
+                           "display-message -p stale", timeout=timeout).strip()
+        if answer == b"stale":
+            # tmux ran the other branch: nothing was typed, so the place is free again.
+            self.typed = False
+            self.give_back(give_back_stamp, taken)
+            raise Stop(self.ended_or("stale"))
+        if answer != b"pasted":
+            raise Stop("paste")
+        return sent_at
+
+    def delete_buffer(self, buffer):
+        try:
+            self.gate.call("delete-buffer", "-b", buffer, timeout=0.2)
+        except (OSError, subprocess.SubprocessError):
+            audit("gate_buffer_cleanup", "failed")
 
     @staticmethod
     def give_back(give_back_stamp, taken):
@@ -378,6 +579,52 @@ class Wake:
                 raise Stop("composer")
             time.sleep(POLL)
 
+    def composer_turn(self, first):
+        """Step 4 for a session at work. The 6 fields of the pane whose composer row holds the prompt and the
+        line and nothing else, with the cursor at the end and a rule line still under the row.
+
+        The turn may go on or may have ended: both leave a composer that takes Enter. It raises `Stop` on a
+        dialog word, on "compacting", on a changed pane and at the deadline, and then no Enter follows. The word
+        "compacting" and the two screens of try T3 that keep a box are looked for on the whole screen, as in
+        `open_for_wake`.
+        """
+        gate = self.gate
+        wanted = first.prefix + WAKE_LINE
+        cursor_x = first.pane["cursor_x"] + len(WAKE_LINE)
+        row = first.pane["cursor_y"]
+        markers = gate.screen_hints()[0]
+        band = self.band()
+        while True:
+            before = self.read_pane()
+            screen = self.call("capture-pane", "-e", "-p", "-t", gate.pane)
+            after = self.read_pane()
+            if before is None or after is None:
+                raise Stop("pane")
+            _, pane, width, program = before
+            if (program != first.program or width != first.width or pane["pane_dead"] or pane["pane_in_mode"]
+                    or pane["pane_input_off"] or pane["pane_pid"] != first.pane["pane_pid"]
+                    or not gate.owner_current()):
+                raise Stop("pane")
+            if self.steady(before) == self.steady(after):
+                lines = plain_rows(screen)
+                controls = lines[max(0, row + band):]
+                words = [gate.classify_screen(lines, pane["cursor_x"], pane["cursor_y"])]
+                words += [classify(lines, pane["cursor_x"], pane["cursor_y"], composer)
+                          for composer in self.anchored()]
+                drawn = [line.casefold() for line in lines if isinstance(line, str)]
+                if ("dialog" in words or has_dialog_word(controls, markers)
+                        or any(word in line for line in drawn for word in OPEN_DIALOG_WORDS)):
+                    raise Stop("dialog")
+                if any("compacting" in line for line in drawn):
+                    raise Stop("busy")
+                if (pane["cursor_y"] == row and pane["cursor_x"] == cursor_x and row + 1 < len(lines)
+                        and lines[row].rstrip() == wanted and is_rule_line(lines[row + 1])
+                        and self.readable(lines, row)):
+                    return ":".join(str(value) for value in self.steady(before)[:6])
+            if self.deadline - MONOTONIC() <= POLL:
+                raise Stop("composer")
+            time.sleep(POLL)
+
 
 def inspect_for_wake(gate):
     """`(marker, screen_hash)` of an idle pane, or a reason word. It types nothing; the caller holds
@@ -388,5 +635,15 @@ def inspect_for_wake(gate):
 
 def paste(gate, take_stamp, give_back_stamp):
     """Paste the wake line in five steps; a `Pasted`. `take_stamp()` gives a `Taken` and is called once, after
-    both idle checks and before the paste; `give_back_stamp(line)` is called only when tmux answered `stale`."""
+    both idle checks and before the paste; `give_back_stamp(line)` is called only when tmux answered `stale`.
+
+    It sets `gate.turn_open`: true when the answer is the refusal `busy` and the look found a composer that is
+    open while a turn runs. Nothing is typed there; `paste_turn` is the call for it."""
     return Wake(gate).paste(take_stamp, give_back_stamp)
+
+
+def paste_turn(gate, take_stamp, give_back_stamp):
+    """Paste the wake line into a session at work, in the same five steps; a `Pasted`. Only the endpoint calls
+    it, and only for a request of the operator that asks for it. A pane that is idle by then gets the idle
+    paste. A screen that is not open is a clean refusal, and after the paste every failure is `unconfirmed`."""
+    return Wake(gate).paste(take_stamp, give_back_stamp, turn=True)

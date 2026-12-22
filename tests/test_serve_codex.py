@@ -50,6 +50,8 @@ class AppServer(socketserver.ThreadingUnixStreamServer):
     def __init__(self, path, member_file, status):
         self.member_file, self.status = member_file, status  # "idle", "active" or "notLoaded"
         self.added = []  # the parameters of each `thread/queue/add`
+        self.steered = []  # the parameters of each `turn/steer`
+        self.steer = "taken"  # what a `turn/steer` gets: "taken", "refused" or "lost" (it arrives, no answer comes)
         self.waiting = []  # the lines that no turn has taken yet
         self.queue_lock = threading.Lock()
         self.finished = 0  # the turns that ended
@@ -78,6 +80,14 @@ class AppServer(socketserver.ThreadingUnixStreamServer):
             return {"data": self.items, "nextCursor": None}
         if method == "thread/turns/list":
             return {"data": self.turns[:params["limit"]], "nextCursor": None}
+        if method == "turn/steer":
+            with self.queue_lock:
+                self.steered.append(params)
+            if self.steer == "taken":
+                # The turn that runs reads the line now and goes on.
+                threading.Thread(target=self.work, args=([params["input"][0]["text"]],), daemon=True).start()
+                return {"turnId": params["expectedTurnId"]}
+            return {}
         if method == "thread/queue/add":
             with self.queue_lock:
                 self.added.append(params)
@@ -166,7 +176,11 @@ class AppConnection(socketserver.StreamRequestHandler):
         method = message["method"]
         result = self.server.result(method, message["params"])
         answer = {"id": message["id"], "result": result}
-        if result is None:
+        if method == "turn/steer" and self.server.steer == "lost":
+            raise OSError("The connection ends before the answer")
+        if method == "turn/steer" and self.server.steer == "refused":
+            answer = {"id": message["id"], "error": {"code": -32600, "message": "no active turn to steer"}}
+        elif result is None:
             self.server.problems.append(f"Unexpected app-server call: {method}")
             answer = {"id": message["id"], "error": {"code": -32601, "message": "Method not found"}}
         data = json.dumps(answer).encode()
@@ -282,24 +296,80 @@ class ServeCodexTests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.folder / "desk.sqlite3", timeout=5)) as database:
             return database.execute("SELECT state, reason FROM wake_state").fetchall()
 
-    def assert_answered_after_one_wake(self):
+    def assert_answered_after_one_wake(self, steered=0, added=1):
         self.until(lambda: self.app.finished, "the agent did not end its turn")
         self.assertEqual(self.bodies(), [ASK, ANSWER])
-        self.assertEqual(len(self.app.added), 1)
+        self.assertEqual((len(self.app.steered), len(self.app.added)), (steered, added))
 
-    def test_a_loaded_thread_gets_the_fixed_line_once_and_the_agent_answers(self):
-        for status in ("idle", "active"):
-            with self.subTest(thread=status):
-                self.open_house(status)
-                self.ask()
-                self.until(lambda: self.app.added, "no line came into the queue")
-                self.app.end_turn()
-                self.assert_answered_after_one_wake()
-                params = self.app.added[0]
-                self.assertEqual(params["input"], [{"type": "text", "text": WAKE_LINE, "text_elements": []}])
-                # "read" is a word of the fixed line too.
-                for word in (MEMBER, "please"):
-                    self.assertNotIn(word, json.dumps(params))
+    def assert_only_the_fixed_line(self, params):
+        self.assertEqual(params["input"], [{"type": "text", "text": WAKE_LINE, "text_elements": []}])
+        # "read" is a word of the fixed line too.
+        for word in (MEMBER, "please"):
+            self.assertNotIn(word, json.dumps(params))
+
+    def assert_no_more_lines(self):
+        """The turn ends, and no other line comes in the time of the room's next look (5 seconds after `busy`)."""
+        before = len(self.app.steered), len(self.app.added)
+        self.app.end_turn()
+        time.sleep(7)
+        self.assertEqual((len(self.app.steered), len(self.app.added)), before)
+
+    def wake(self, **keys):
+        """Send one wake request to the bridge as a room does, and return the answer."""
+        request = {"type": "wake", "id": secrets.token_hex(16), **keys}
+        with socket.socket(socket.AF_UNIX) as room:
+            room.settimeout(WAIT)
+            room.connect(str(self.read_socket))
+            room.sendall(json.dumps(request).encode() + b"\n")
+            answer = json.loads(room.makefile("rb").readline())
+        self.assertEqual(answer.pop("id"), request["id"])
+        return answer
+
+    def test_an_idle_thread_gets_the_fixed_line_once_and_the_agent_answers(self):
+        self.open_house()
+        self.ask()
+        self.assert_answered_after_one_wake()
+        self.assert_only_the_fixed_line(self.app.added[0])
+
+    def test_the_operators_message_reaches_the_turn_that_runs_once(self):
+        self.open_house("active")
+        self.ask()
+        # The agent answers while its turn still runs: nothing waited for the end of the turn or for the queue.
+        self.assert_answered_after_one_wake(steered=1, added=0)
+        self.assertEqual(self.app.status, "active")
+        params = self.app.steered[0]
+        self.assertEqual((params["threadId"], params["expectedTurnId"]), (THREAD, "turn-2"))
+        self.assert_only_the_fixed_line(params)
+        self.assert_no_more_lines()
+        self.assertEqual(self.bodies(), [ASK, ANSWER])
+
+    def test_a_turn_that_refuses_the_line_gets_it_from_the_queue_once(self):
+        self.open_house("active")
+        self.app.steer = "refused"
+        self.ask()
+        self.until(lambda: self.app.added, "the refused line did not come into the queue")
+        self.assertEqual((len(self.app.steered), self.app.finished), (1, 0))
+        self.app.end_turn()
+        self.assert_answered_after_one_wake(steered=1, added=1)
+        self.assert_only_the_fixed_line(self.app.added[0])
+        self.assert_no_more_lines()
+
+    def test_a_line_whose_answer_is_lost_is_never_sent_again(self):
+        self.open_house("active")
+        self.app.steer = "lost"
+        self.ask()
+        self.until(lambda: [state for state, _ in self.wakes()] == ["uncertain"], "the room does not know the doubt")
+        self.assertEqual((len(self.app.steered), self.app.added), (1, []))
+        self.assert_no_more_lines()
+        self.assertEqual(self.bodies(), [ASK], "the message stays in the room")
+
+    def test_only_the_operators_wake_reaches_a_turn(self):
+        for keys in ({"cause": "auto"}, {"cause": "auto", "turn": True}):
+            with self.subTest(keys):
+                self.open_house("active")
+                self.assertEqual(self.wake(**keys), {"accepted": True})
+                self.assertEqual((self.app.steered, len(self.app.added), self.app.finished), ([], 1, 0))
+                self.assert_only_the_fixed_line(self.app.added[0])
 
     def test_a_wake_that_the_bridge_refuses_adds_no_line_and_the_message_stays(self):
         for case, status, reason in (("the enable file is gone", "idle", "off"),

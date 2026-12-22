@@ -1,0 +1,13 @@
+Sources of the mail view: parlor_room/web/mail/view.js, index.js and mail.css
+
+No code of another project is in this part. One source was used for its behavior, as its page in this repository
+describes it (docs/sources/projects/thelounge.md, "Stale results"). No line of it was copied or adapted.
+
+- The Lounge (MIT), commit 70db8bcb6faf, client/js/socket-events/search.ts, lines 4 to 28: an answer of a search is
+  used only when it belongs to the search that is still waited for.
+  https://github.com/thelounge/thelounge/blob/70db8bcb6faf/client/js/socket-events/search.ts#L4-L28
+
+The source compares the fields of the query. The mail view gives each request a number and compares that, so an answer
+to an earlier request with the same words is dropped too.
+
+A later change that takes code from the source adds its copyright lines and its license here.

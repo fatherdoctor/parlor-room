@@ -143,6 +143,14 @@ class TriggerCase(unittest.TestCase):
     def pending_ids(self):
         return [item["trigger_id"] for item in self.call(triggers.pending)]
 
+    def msg_id(self, seq):
+        return self.call(store.get, seq)["msg_id"]
+
+    def link(self, seq):
+        """The ID of the ask that this message names on the page, or None."""
+        event, = [event for event in self.call(store.summary)["messages"] if event["seq"] == seq]
+        return event.get("in_reply_to")
+
     def messages(self):
         return self.rows("SELECT COUNT(*) AS number FROM messages")[0]["number"]
 
@@ -344,6 +352,17 @@ class UseTests(TriggerCase):
                      client_msg_id="c2" * 16)
         self.assertEqual((self.messages(), self.state(trigger_id)), (2, "consumed"))
 
+    def test_a_reply_names_the_message_that_asked(self):
+        self.handoffs = 1
+        first = self.ask()
+        asked = self.trigger(first)["trigger_seq"]
+        reply = self.reply(first, body="@codex-c please check this")
+        handed, = self.rows("SELECT trigger_id FROM reply_triggers WHERE trigger_seq = ?", (reply.seq,))
+        answer = self.reply(handed["trigger_id"], "codex-c", body="Checked.")
+        # The operator's post answers nothing, and the reply by a handoff names the agent's message.
+        self.assertEqual([self.link(seq) for seq in (asked, reply.seq, answer.seq)],
+                         [None, self.msg_id(asked), reply.msg_id])
+
     def test_a_budget_refusal_leaves_the_trigger_open(self):
         trigger_id = self.ask()
         self.budget_wait = 30
@@ -483,8 +502,10 @@ class ScheduledTests(TriggerCase):
         self.assertEqual(self.trigger_ids(), [first, other])
         # One combined reply, also after the first 60 minutes.
         self.now = NOW + 90 * MINUTE
-        self.reply(first)
+        reply = self.reply(first)
         self.assertEqual(self.state(first), "consumed")
+        # The reply names the message that opened the ask, not the one that joined it.
+        self.assertEqual(self.link(reply.seq), self.msg_id(asked))
 
     def test_a_new_mention_resets_a_stopped_or_unclear_wake(self):
         trigger_id = self.ask()
@@ -709,6 +730,68 @@ class CancelTests(TriggerCase):
                 self.assertEqual(triggers.cancel(tx, {"all": True}, "paused"), [(trigger_id, "claude-a")])
                 raise Refusal(503, "policy_unavailable")
         self.assertEqual((self.state(trigger_id), self.wake_states()), ("open", {trigger_id: "deferred"}))
+
+
+class BrokeOffTests(TriggerCase):
+    """The notice of an ask whose call broke off."""
+
+    def notices(self):
+        return self.rows("SELECT * FROM messages WHERE kind = 'notice' ORDER BY seq")
+
+    @staticmethod
+    def restart():
+        store.configure([database.room for database in store.Database.configured.values()])
+
+    def ask_planner(self):
+        return self.ask("@planner-b please plan this", "runner-7")
+
+    def test_each_reason_and_whether_a_notice_comes(self):
+        for reason, count in (("failed", 1), ("timeout", 1), ("stopped", 1), ("declined", 0)):
+            with self.subTest(reason=reason):
+                before = len(self.notices())
+                trigger_id = self.ask_planner()
+                opened = self.trigger_ids()
+                self.decline(trigger_id, "runner-7", reason=reason)
+                found = self.notices()[before:]
+                self.assertEqual(len(found), count)
+                for notice in found:
+                    self.assertEqual((notice["sender_id"], notice["for_seq"], notice["mentions"]),
+                                     ("room", self.trigger(trigger_id)["trigger_seq"], "[]"))
+                    # The handle, which is not the ID of this member.
+                    self.assertTrue(notice["body"].startswith("@planner-b "))
+                    self.assertEqual(len(self.rows("SELECT 1 FROM deliveries WHERE seq = ?", (notice["seq"],))),
+                                     len(ROSTER))
+                # A repeat, and a repeat after a restart.
+                self.decline(trigger_id, "runner-7", reason=reason)
+                self.restart()
+                self.decline(trigger_id, "runner-7", reason=reason)
+                self.assertEqual(self.notices()[before:], found)
+                self.assertEqual((self.trigger_ids(), self.pending_ids()), (opened, []))
+        # Each reason has words of its own.
+        self.assertEqual(len({notice["body"] for notice in self.notices()}), 3)
+
+    def test_an_ask_that_ended_another_way_gets_none(self):
+        used, stopped, late = self.ask_planner(), self.ask_planner(), self.ask_planner()
+        self.reply(used, "runner-7")
+        self.call(triggers.cancel, {"trigger": stopped}, "stopped")
+        self.now = NOW + 60 * MINUTE
+        for trigger_id in (used, stopped, late):
+            self.refused(409, "trigger_consumed", self.decline, trigger_id, "runner-7", reason="failed")
+        self.call(triggers.expire)
+        self.assertEqual((self.state(late), self.notices()), ("expired", []))
+
+    def test_a_member_that_is_gone_is_named_by_its_id(self):
+        trigger_id = self.ask_planner()
+        with patch.object(members, "roster", lambda tx: ()):
+            self.call(triggers.decline, trigger_id, "runner-7", "failed")
+        notice, = self.notices()
+        self.assertIn("runner-7", notice["body"])
+
+    def test_the_notice_and_the_decline_are_one_transaction(self):
+        trigger_id = self.ask_planner()
+        with patch.object(self.gates.fanout, "stage", side_effect=Refusal(503, "policy_unavailable")):
+            self.refused(503, "policy_unavailable", self.decline, trigger_id, "runner-7", reason="failed")
+        self.assertEqual((self.state(trigger_id), self.notices()), ("open", []))
 
 
 class ClockTests(TriggerCase):

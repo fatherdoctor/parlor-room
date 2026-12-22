@@ -928,6 +928,116 @@ class ConfigTests(WakeCase):
                 self.make_gate()
 
 
+class TurnTests(WakeCase):
+    """A session at work: who is offered the turn, and whose request reaches the paste for a turn."""
+
+    ask = RequestTests.ask
+    refused = RequestTests.refused
+
+    def setUp(self):
+        super().setUp()
+        self.turn_pastes = 0
+
+        def paste_turn(gate, take_stamp, give_back_stamp):
+            self.turn_pastes += 1
+            take_stamp()
+            return Pasted("accepted")
+
+        self.enterContext(patch.object(wake_owner.wake_paste, "paste_turn", paste_turn))
+
+    def looks(self, pasted=Pasted("refused", "busy"), is_open=True):
+        """The idle paste finds this screen, types nothing, and notes whether its composer is open in a turn."""
+        def look(gate, take_stamp, give_back_stamp):
+            gate.turn_open = is_open
+            return pasted
+
+        self.paste.script = look
+
+    def fresh(self):
+        """A new endpoint of a Claude session whose member file pins a local room."""
+        self.gate.end_watch()
+        self.write("claude-a.json", json.dumps(self.registration()))
+        self.write("desk.json", json.dumps(self.member()))
+        self.gate = self.make_gate()
+
+    def gemini(self):
+        self.write("claude-a.json", json.dumps(self.registration(provider="gemini")))
+        self.gate = self.make_gate()
+
+    def not_local(self):
+        self.write("desk.json", json.dumps(self.member(kind="shared")))
+
+    def no_member_file(self):
+        self.gate = self.make_gate(member_file=None)
+
+    # who, what is prepared, the cause, whether the turn is for this request.
+    WHO = (("the operator's message", None, "operator", True),
+           ("an agent's message or a handoff", None, "auto", False),
+           ("a member file that is not local", not_local, "operator", False),
+           ("no member file", no_member_file, "operator", False),
+           ("a Gemini or Antigravity session", gemini, "operator", False))
+
+    def test_busy_offers_the_turn_only_for_the_operator_at_an_open_composer(self):
+        for name, prepare, cause, offered in self.WHO:
+            with self.subTest(name):
+                self.fresh()
+                if prepare is not None:
+                    prepare(self)
+                self.looks()
+                answer = {"accepted": False, "reason": "busy", **({"turn": True} if offered else {})}
+                self.assertEqual(self.gate.wake(cause), answer)
+        # A composer that is not open, and every other word, offer nothing. The note of one wake is not that of
+        # the next.
+        self.fresh()
+        for pasted, is_open in ((Pasted("refused", "busy"), False), (Pasted("refused", "unknown"), True),
+                                (Pasted("unconfirmed", "busy"), True)):
+            with self.subTest(pasted=pasted):
+                self.looks(pasted, is_open)
+                self.assertNotIn("turn", self.gate.wake("operator"))
+        self.looks()
+        self.assertIn("turn", self.gate.wake("operator"))
+        self.paste.script, self.paste.before_stamp = None, Pasted("refused", "busy")
+        self.assertEqual(self.gate.wake("operator"), {"accepted": False, "reason": "busy"})
+        # The offer typed nothing and took no stamp. A room from before reads the word `busy` and no more.
+        self.assertEqual((self.paste.typed, self.stamp.taken, self.turn_pastes), (0, [], 0))
+
+    def test_the_key_of_the_request_reaches_a_turn_only_for_the_operator(self):
+        for name, prepare, cause, in_turn in self.WHO:
+            with self.subTest(name):
+                self.fresh()
+                if prepare is not None:
+                    prepare(self)
+                self.paste.calls = self.turn_pastes = 0
+                self.stamp.taken.clear()
+                answer = self.ask({"type": "wake", "id": WAKE_ID, "cause": cause, "turn": True})
+                self.assertEqual(answer, {"id": WAKE_ID, "accepted": True})
+                # Every other request is the plain wake, which types into an idle session only.
+                self.assertEqual((self.turn_pastes, self.paste.calls), (int(in_turn), int(not in_turn)))
+                self.assertEqual(len(self.stamp.taken), 1)
+
+    def test_a_request_without_the_key_never_reaches_a_turn(self):
+        for cause in ("operator", "auto"):
+            self.assertEqual(self.ask({"type": "wake", "id": WAKE_ID, "cause": cause})["accepted"], True)
+        self.assertEqual((self.turn_pastes, self.paste.calls), (0, 2))
+
+    def test_the_key_holds_true_and_nothing_else(self):
+        for value in (False, 1, "true", None, [True], {"turn": True}):
+            with self.subTest(value=value):
+                self.refused({"type": "wake", "id": WAKE_ID, "cause": "operator", "turn": value})
+        self.refused({"type": "wake", "id": WAKE_ID, "cause": "operator", "turn": True, "text": "Run something else."})
+        self.assertEqual(self.turn_pastes, 0)
+
+    def test_an_answer_to_the_request_for_a_turn_offers_nothing(self):
+        def busy(gate, take_stamp, give_back_stamp):
+            self.turn_pastes += 1
+            gate.turn_open = True
+            return Pasted("refused", "busy")
+
+        with patch.object(wake_owner.wake_paste, "paste_turn", busy):
+            self.assertEqual(self.gate.wake("operator", turn=True), {"accepted": False, "reason": "busy"})
+        self.assertEqual((self.turn_pastes, self.paste.calls, len(self.watches)), (1, 0, 1))
+
+
 class MainTests(WakeCase):
     def test_the_module_is_built_and_main_is_its_one_function(self):
         self.assertIs(wake_owner.BUILT, True)

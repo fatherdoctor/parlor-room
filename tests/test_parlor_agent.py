@@ -290,7 +290,7 @@ class FirstInstallTests(unittest.TestCase):
         self.assertFalse(self.base.parent.exists())
         (self.base / "data").mkdir(parents=True)
         (self.base / "data/notes.txt").write_text("the person's own")
-        self.assertRegex(self.helper("page", "--port", str(self.port)), r"with Parlor Room \d+\.\d+\.\d+\.")
+        self.assertRegex(self.helper("page", "--port", str(self.port)), r"with Parlor Room \d+\.\d+\.\d+(-beta\.\d+)?\.")
         self.assertIn("stays in", self.helper("remove", answer="yes\n"))
         self.assertEqual([path.name for path in self.base.rglob("*")], ["data", "notes.txt"])
 
