@@ -42,7 +42,7 @@ env.mergeSessionList([{ id: "claude-2", label: "Night desk", provider: "claude" 
 view = env.read();
 assert.equal(closed, 1, "the removed active session's stream closes");
 assert.equal(env.states.has("a"), false);
-assert.deepEqual(selected, ["claude-2"]);
+assert.deepEqual([selected, status, view.active], [[], "choice", null], "the person chooses, also when one is left");
 
 env.mergeSessionList([]);
 assert.equal(status, "first setup", "an empty list shows the first-setup view");
@@ -55,7 +55,7 @@ for (const [ids, opened, shown, why] of [
   [["a", "b", "c"], [], null, "a later one does not"],
   [["b", "c"], [], "choice", "the open one goes, and two are left"],
   [["b", "c", "d"], [], null, "who is choosing keeps the page"],
-  [["d"], ["d"], null, "one is left"],
+  [["d"], [], null, "also when one is left"],
   [[], [], "first setup", "none is left"],
   [["e", "f"], [], "choice", "two come at once"],
 ]) {

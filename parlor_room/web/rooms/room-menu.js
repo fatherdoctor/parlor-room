@@ -307,7 +307,7 @@ function DeleteRoom({ roomId, label, onClose }) {
       }
     }
     dialog.current?.close();
-    // The page opens another entry when the room is out of the list.
+    // The person chooses another chat when the room is out of the list.
     await refreshUntil(entries => !entries.some(({ id }) => id === roomId));
   }
 

@@ -419,7 +419,8 @@ function laterTests() {
       await details.getByRole("button", { name: "Take back" }).click();
       await cancel.waitFor();
       await details.getByRole("button", { name: "Take back" }).click();
-      await streamOf("demo");
+      await page.locator("#events").getByText("Choose a chat").waitFor();
+      await streamOf("claude-kite"); // No other chat is opened.
       assert.deepEqual(server.posts, [["take-back", { agent: "claude-kite" }]]);
       assert.equal(await list.locator('[data-session="claude-kite"]').count(), 0);
       assert.equal(await page.locator("dialog[open]").count(), 0);

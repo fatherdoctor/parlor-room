@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
+const { pathToFileURL } = require("node:url");
 const { chromium } = require("playwright");
 const { serveApp, web } = require("./web_source.js");
 
@@ -251,6 +252,32 @@ for (const viewport of VIEWS) {
   });
 }
 
+test("the time of a room is the one of its newest message, also after a clock that was set back", async () => {
+  const { talkedAt: timeOf } = await import(pathToFileURL(path.join(web, "room-feed/row.js")).href);
+  const line = (seq, timestamp, kind = "message") => ({ seq, timestamp, kind });
+  const feed = (...messages) => ({ generation: "one", messages });
+  const read = (last_seq, last_at, room_generation = "one") => ({ last_seq, last_at, room_generation });
+  for (const [why, held, summary, current, time] of [
+    ["nothing is known", undefined, undefined, false, null],
+    ["nobody wrote", feed(), read(0, null), true, null],
+    ["only the summary", undefined, read(4, 900), false, 900],
+    ["a note and a notice do not count", feed(line(4, 900), line(5, 950, "notice"), line(6, 990, "note")), undefined, true, 900],
+    ["the feed is newer, and its clock went back", feed(line(4, 900), line(5, 700)), read(4, 900), true, 700],
+    ["the summary is newer, and its clock went back", feed(line(4, 900)), read(5, 700), false, 700],
+    ["the feed begins after the newest message", feed(line(5, 950, "notice")), read(5, 900), true, 900],
+    ["another generation, open", feed(line(4, 900)), read(9, 990, "two"), true, 900],
+    ["another generation, not open", feed(line(4, 900)), read(9, 990, "two"), false, 990],
+  ]) assert.equal(timeOf(held, summary, current), time, why);
+});
+
+test("an open room whose lines on the page hold no message has the time from the server", async () => {
+  await withPage([chat, desk], async ({ page, emit }) => {
+    await emit({ ...fixture, messages: fixture.messages.filter(({ kind }) => kind === "notice"), earlier: 415 });
+    await page.waitForFunction(iso => document.querySelector('#session-list [data-session="desk"] time').getAttribute("datetime") === iso,
+      new Date(talkedAt * 1000).toISOString(), { timeout: 5000 });
+  }, { hash: "#s=desk", summaries: { desk: { last_at: talkedAt, last_seq: 415 } } });
+});
+
 // --- A fresh page ---
 
 for (const viewport of VIEWS) {
@@ -309,7 +336,7 @@ for (const viewport of VIEWS) {
     }, { viewport, fresh: true });
   });
 
-  test(`at ${viewport.width} px one chat opens by itself, and an open one that goes leaves the choice or the last one`, async () => {
+  test(`at ${viewport.width} px one chat opens by itself, and an open one that goes leaves the choice`, async () => {
     for (const hash of ["", "#s=gone"]) {
       await withPage([writable], async ({ page, refresh }) => {
         const url = () => page.evaluate(() => window.testStream.url);
@@ -323,11 +350,26 @@ for (const viewport of VIEWS) {
         assert.equal(await rowOf(page, "late").isVisible(), true);
         assert.equal(await page.locator('#session-list [aria-current="true"]').count(), 0);
         assert.equal(await url(), "/api/events?session=demo", "no other chat is opened");
+        // One is left: the choice stays, and the press opens it.
         await refresh([second]);
+        await rowOf(page, "desk").waitFor({ state: "detached" });
+        assert.equal(await page.locator('#session-list [aria-current="true"]').count(), 0);
+        assert.equal(await url(), "/api/events?session=demo", "the last one is not opened either");
+        await rowOf(page, "late").click();
         await page.waitForFunction(() => window.testStream.url === "/api/events?session=late");
         assert.equal(new URL(page.url()).hash, "#s=late");
       }, { viewport, hash });
     }
+    // The open one goes, and one is left at once.
+    await withPage([writable, second], async ({ page, refresh }) => {
+      await refresh([second]);
+      await page.locator(".workspace[data-fresh]").waitFor();
+      assert.equal(await rowOf(page, "late").isVisible(), true);
+      await refresh([{ ...second, label: "Late chat" }]);
+      await rowOf(page, "late").getByText("Late chat", { exact: true }).waitFor();
+      assert.equal(await page.locator('#session-list [aria-current="true"]').count(), 0, "the next refresh opens none");
+      assert.equal(await page.evaluate(() => window.testStream.url), "/api/events?session=demo");
+    }, { viewport, hash: "#s=demo" });
   });
 }
 

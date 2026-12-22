@@ -497,9 +497,10 @@ test("Delete room asks once; the box is off each time, and Cancel sends nothing"
       assert.equal(await box.isChecked(), false);
       if (erase) await box.click();
       await dialog.getByRole("button", { name: "Delete", exact: true }).click();
-      await page.waitForFunction(() => window.testStream.url.startsWith("/api/events"));
+      await page.locator("#events").getByText("Choose a chat").waitFor();
       assert.deepEqual(server.posts, [["/api/rooms/delete", { room: garden.id, revision: 3, remove_messages: erase }]]);
-      assert.equal(await page.locator(".room").count(), 0, "the page opened another entry");
+      assert.equal(await page.locator(".room").count(), 0, "the room is closed");
+      assert.equal(await page.evaluate(() => window.testStream.url), `/api/room/events?room=${garden.id}`, "no other chat is opened");
       await page.waitForTimeout(100);
       assert.equal(await page.locator("dialog[open]").count(), 0, "the own deletion is no news");
     }, { rooms: [garden] });
@@ -549,8 +550,10 @@ for (const width of WIDTHS) {
       assert.deepEqual(await kept(), [], "this browser keeps nothing of the room");
       await dialog.getByRole("button", { name: "Go to the list" }).click();
       await dialog.waitFor({ state: "detached" });
-      await page.locator(`${width === 360 ? "#mobile-session-list" : "#session-list"} [data-session="demo"]`).waitFor();
-      assert.equal(await page.locator("#session-drawer[open]").count(), width === 360 ? 1 : 0);
+      // No chat is open, so the list is on the page, on a phone too, and needs no drawer.
+      await page.locator('#session-list [data-session="demo"]').waitFor();
+      assert.equal(await page.locator("#session-drawer[open]").count(), 0);
+      assert.equal(await page.locator('#session-list [aria-current="true"]').count(), 0);
     }, { width, rooms: [garden] });
   });
 }
@@ -561,7 +564,7 @@ test("a deletion with files that wait is a deletion, with one line in the list",
     await withPage(async ({ page, list, dialog, choose }) => {
       await choose("Delete room");
       await dialog.getByRole("button", { name: "Delete", exact: true }).click();
-      await page.waitForFunction(() => window.testStream.url.startsWith("/api/events"));
+      await page.locator("#events").getByText("Choose a chat").waitFor();
       await list.getByText(line).waitFor();
       assert.equal(await page.locator("dialog[open]").count(), 0);
     }, { rooms: [garden], refuse: (what, body, server) => {
@@ -589,7 +592,7 @@ test("two taps on Create, on a tick and on Delete are one request each", async (
     await page.locator(".rooms-dialog").waitFor({ state: "detached" });
     await choose("Delete room");
     await twice(dialog.getByRole("button", { name: "Delete", exact: true }));
-    await page.waitForFunction(() => window.testStream.url.startsWith("/api/events"));
+    await page.locator("#events").getByText("Choose a chat").waitFor();
     assert.deepEqual(server.posts.map(([route]) => route), ["/api/rooms", "/api/room/add", "/api/rooms/delete"]);
   });
 });

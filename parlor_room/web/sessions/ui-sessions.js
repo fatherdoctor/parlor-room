@@ -44,7 +44,7 @@ function publishSessions() {
   slices.chats.update(chats => states.size === Object.keys(chats).length
     && [...states].every(([id, state]) => chats[id] === state) ? chats : Object.fromEntries(states));
   slices.activeId.update(() => active?.id ?? null);
-  markChoice(!active && sessions.length > 1);
+  markChoice(!active && sessions.length > 0);
 }
 
 // `data-fresh` says that the person has to choose a chat: the list is then the page on a phone (sessions.css).
@@ -120,7 +120,7 @@ export function selectSession(id) {
   connectSession();
 }
 
-// No chat is open and there are several: the person chooses one. The draft of the chat that was open stays with it.
+// No chat is open: the person chooses one. The draft of the chat that was open stays with it.
 function showChoice() {
   stopPlayback();
   if (active) states.get(active.id).draft = message.value;
@@ -211,8 +211,8 @@ function chatNamed(id, { look, face }, { given, agent }) {
 }
 
 // An owner can link or remove an agent while the page is open: the list follows the server, keeping the state
-// (draft, events) of every session that stays. The only chat opens by itself, so the first one of an empty list does. When
-// the open one goes and several stay, the person chooses.
+// (draft, events) of every session that stays. The first chat of an empty list opens by itself, and no other one does: when
+// the open one goes the person chooses, also when only one is left.
 function mergeSessionList(rows) {
   const known = new Map(sessions.map(session => [session.id, session]));
   sessions = validSessions(rows).map(row => {
@@ -230,7 +230,7 @@ function mergeSessionList(rows) {
   for (const id of [...states.keys()]) if (!listed.has(id)) states.delete(id);
   if (typeof publishSessions === "function") publishSessions();
   if (!sessions.length) showNoSessions();
-  else if (!active && sessions.length === 1) selectSession(sessions[0].id);
+  else if (!known.size && sessions.length === 1) selectSession(sessions[0].id);
   // Whoever is choosing already keeps the page as it is.
   else if (!active && lost) showChoice();
 }

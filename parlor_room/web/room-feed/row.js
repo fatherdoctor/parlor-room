@@ -127,16 +127,27 @@ function rowStatus(current, room, summary) {
   return CONNECTIONS.connected;
 }
 
+const newestOf = (feed, fits) => feed?.messages.filter(fits).at(-1);
+const isTalk = item => item.kind === "message";
+
 // The time of the newest message in seconds, or null. The feed of a room that was open can be newer than the last summary,
-// and the other way round, so the later one counts: the time does not jump when the room is opened or left. Two generations
-// are two rooms, and then only the one in view counts.
-function talkedAt(feed, summary, current) {
-  const inFeed = feed?.messages.filter(item => item.kind === "message").at(-1)?.timestamp;
+// and the other way round, so the one that has the newer line counts: the time does not jump when the room is opened or left.
+// The numbers of the lines say which one it is, because a clock can be set back. Two generations are two rooms, and then
+// only the one in view counts.
+export function talkedAt(feed, summary, current) {
+  const inFeed = newestOf(feed, isTalk)?.timestamp;
   const read = summary?.last_at;
   const other = feed && summary?.room_generation && summary.room_generation !== feed.generation;
-  const times = (other ? [current ? inFeed : read] : [inFeed, read]).filter(time => Number.isSafeInteger(time) && time > 0);
-  return times.length ? Math.max(...times) : null;
+  // `last_seq` counts every line that is no note, so the feed is asked for the same.
+  const later = (summary?.last_seq ?? -1) > (newestOf(feed, item => item.kind !== "note")?.seq ?? -1);
+  const times = other ? [current ? inFeed : read] : later ? [read, inFeed] : [inFeed, read];
+  return times.find(time => Number.isSafeInteger(time) && time > 0) ?? null;
 }
+
+// The open room is not in the summaries that the list reads. Its feed can begin after the newest message, when many other
+// lines followed it, and then only the server knows the time.
+const lacksTalk = (feed, summary) => Boolean(feed) && feed.earlier !== null && !newestOf(feed, isTalk)
+  && summary?.room_generation !== feed.generation;
 
 // `picture` is { face, color } of a group room, and `agent` the member of a direct one.
 function Row({ entry, current, agent, picture }) {
@@ -156,6 +167,8 @@ function Row({ entry, current, agent, picture }) {
   const label = roomLabel(entry, room);
   const stamp = talkedAt(feed, summary, current);
   const date = stamp === null ? null : new Date(stamp * 1000);
+  const asks = current && lacksTalk(feed, summary);
+  useLayoutEffect(() => { if (asks) void readSummary(entry.id); }, [asks]);
 
   const root = useRef(null);
   // After each draw, because the list draws every row again when an entry comes or goes.
