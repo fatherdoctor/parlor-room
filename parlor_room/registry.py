@@ -12,19 +12,25 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import stat
 import threading
 import time
 from pathlib import Path
 
 from .audit import audit
-from .site_config import MAX_NAME, session_id
+from .site_config import MAX_NAME, RESERVED_HANDLES, ROOM_HANDLE, TOKEN_SHA256, RoomMember, session_id
 from .transcript import TRANSCRIPT_FORMATS, process_start
 
 
 PROVIDERS = ("codex", *TRANSCRIPT_FORMATS)
 GRANT_KEYS = {"uid", "dir", "providers", "roots", "max_sessions", "send"}
-FILE_KEYS = {"id", "label", "provider", "transcript", "owner_process", "input_socket", "read_socket", "send"}
+# What `link --room` adds, all three or none. The folder can be readable for a group, so the file has the hash of the token
+# and never the token.
+ROOM_KEYS = ("handle", "token_sha256", "wake_socket")
+FILE_KEYS = {"id", "label", "provider", "transcript", "owner_process", "input_socket", "read_socket", "send", *ROOM_KEYS}
+# The owner's own files, made once by the first `link --room` of an account.
+OWNER_FOLDER = "~/.config/parlor-room"
 FILE_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}\.json")
 LINK_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MAX_FILE = 16 * 1024
@@ -96,6 +102,37 @@ def process_owner(pid):
         return None
 
 
+class HandleTaken(ValueError):
+    """Another agent of the site has this handle."""
+
+
+def room_fields(grant, row):
+    """The checked fields of `link --room`, or {}. The rules are those of a member row of the configuration."""
+    given = [key for key in ROOM_KEYS if key in row]
+    if not given:
+        return {}
+    if len(given) != len(ROOM_KEYS):
+        raise ValueError("A registration for the rooms holds " + ", ".join(ROOM_KEYS))
+    handle, digest = row["handle"], row["token_sha256"]
+    check_handle(handle)
+    if not isinstance(digest, str) or not TOKEN_SHA256.fullmatch(digest):
+        raise ValueError("The token_sha256 is 64 lower-case hex digits")
+    path = absolute(row["wake_socket"], "The wake socket")
+    # The endpoint can start later, so there may be nothing yet. What is there must be a socket of the owner. The folder of
+    # the registrations is as good a place as a root: only its owner writes there.
+    folder = os.path.realpath(grant.dir)
+    if not grant.inside(path) and os.path.commonpath([os.path.realpath(path), folder]) != folder:
+        raise ValueError("The wake socket must lie inside a grant root or the registration folder")
+    if os.path.lexists(path) and not owned_by(path, grant.uid, stat.S_ISSOCK):
+        raise ValueError("The wake socket must be a socket of the owner")
+    return {"handle": handle, "token_sha256": digest, "wake_socket": os.path.realpath(path)}
+
+
+def check_handle(handle):
+    if not isinstance(handle, str) or not ROOM_HANDLE.fullmatch(handle) or handle in RESERVED_HANDLES:
+        raise ValueError("A handle is 2 to 24 characters of a-z, 0-9 and -, and not a reserved word")
+
+
 def verify(grant, row, check_process=True):
     """Turn one registration into a session row, or raise ValueError with the reason.
 
@@ -118,7 +155,7 @@ def verify(grant, row, check_process=True):
     if type(send) is not bool or (send and not grant.send):
         raise ValueError("The grant does not allow sends")
     # A missing label stays None here; the registry names the row from its family when it adds it.
-    session = {"id": identifier, "label": label, "provider": provider, "send": send}
+    session = {"id": identifier, "label": label, "provider": provider, "send": send, **room_fields(grant, row)}
     if provider == "codex":
         # Only the owner-filtered read endpoint: a raw app-server socket could carry approvals.
         if "transcript" in row or "owner_process" in row or "input_socket" in row:
@@ -207,6 +244,24 @@ class Registry:
         self.sessions = {}
         self.fingerprints = {}
         self.reported = {}
+        self.links = {}  # session ID -> the RoomMember of a registration for the rooms
+        self.handles = {}  # the handles of the configuration -> member ID; the start of the rooms sets it
+
+    def linked(self):
+        """The agents that registered for the rooms, by session ID."""
+        self.current()
+        return self.links
+
+    def check_free(self, row, rows):
+        """Refuse a handle that another agent has: one of the configuration, one that is linked already, or one that was
+        read before in this scan. The one that has it keeps it, whatever the names of the files are."""
+        handle = row.get("handle")
+        if handle is None:
+            return
+        holders = {self.handles.get(handle), *(member_id for member_id, member in self.links.items() if member.handle == handle),
+                   *(other["id"] for other in rows if other.get("handle") == handle)}
+        if holders - {None, row["id"]}:
+            raise HandleTaken("Another agent has this handle")
 
     def current(self):
         if not self.grants:
@@ -220,15 +275,17 @@ class Registry:
     def scan(self):
         found, seen = [], set()
         for index, grant in enumerate(self.grants):
-            found.extend(self.read_grant(index, grant, seen, {row[2]["id"] for row in found}))
+            found.extend(self.read_grant(index, grant, seen, [row[2] for row in found]))
         self.add_sessions(found)
         folder_keys = {(kind, index) for kind in ("folder", "files") for index in range(len(self.grants))}
         for key in set(self.reported) - seen - folder_keys:
             if self.reported.pop(key)[0] == "accepted":
                 audit("register_agent", "removed")
 
-    def read_grant(self, index, grant, seen, ids):
-        """The verified rows of one grant folder as (key, fingerprint, row, kept session or None)."""
+    def read_grant(self, index, grant, seen, before):
+        """The verified rows of one grant folder as (key, fingerprint, row, kept session or None). `before` are the rows of
+        the folders that were read first."""
+        ids = {row["id"] for row in before}
         if not safe_folder(grant):
             self.report(("folder", index), "refused")
             return []
@@ -261,6 +318,10 @@ class Registry:
                     row = verify(grant, json.loads(raw))
                 if row["id"] in self.static_ids or row["id"] in ids:
                     raise ValueError("Repeated session ID")
+                self.check_free(row, before + [other for _, _, other, _ in rows])
+            except HandleTaken:
+                self.report(key, "handle_taken", fingerprint)
+                continue
             except (ValueError, TypeError, KeyError, OSError, RecursionError):
                 self.report(key, "refused", fingerprint)
                 continue
@@ -275,7 +336,7 @@ class Registry:
         Kept sessions hold their labels first, so a row that is already on a page never changes its name.
         """
         used = set(self.static_labels) | {kept.label.casefold() for *_, kept in found if kept is not None}
-        sessions, fingerprints = {}, {}
+        sessions, fingerprints, links = {}, {}, {}
         for key, fingerprint, row, kept in found:
             verified = dict(row)
             if kept is None:
@@ -283,7 +344,9 @@ class Registry:
             session = kept or self.make_session(row)
             sessions[session.id] = session
             fingerprints[key] = (fingerprint, session.id, verified)
-        self.sessions, self.fingerprints = sessions, fingerprints
+            if "handle" in verified:
+                links[session.id] = RoomMember(session.id, *(verified[key] for key in ROOM_KEYS))
+        self.sessions, self.fingerprints, self.links = sessions, fingerprints, links
 
     def report(self, key, result, fingerprint=None):
         """Write one audit record when a registration's outcome changes, never one per scan."""
@@ -308,8 +371,9 @@ def default_id(folder, provider):
 
 
 def link(folder, provider, *, transcript=None, read_socket=None, input_socket=None, pid=None,
-         identifier=None, label=None, send=False):
-    """Write a registration as the owner and return its session ID; the room verifies it on its next read."""
+         identifier=None, label=None, send=False, room=None):
+    """Write a registration as the owner and return its session ID; the room verifies it on its next read. `room` has the
+    values of ROOM_KEYS (`join`)."""
     folder = Path(absolute(str(folder), "The registration folder"))
     if provider not in PROVIDERS:
         raise ValueError(f"Choose a provider from: {', '.join(PROVIDERS)}")
@@ -317,7 +381,7 @@ def link(folder, provider, *, transcript=None, read_socket=None, input_socket=No
         identifier = default_id(folder, provider)
     if not LINK_ID.fullmatch(identifier):
         raise ValueError("A linked session ID is 1 to 64 letters, digits, hyphens or underscores")
-    row = {"id": identifier, "provider": provider, "send": send}
+    row = {"id": identifier, "provider": provider, "send": send, **(room or {})}
     if label:
         row["label"] = label
     if provider == "codex":
@@ -345,6 +409,63 @@ def link(folder, provider, *, transcript=None, read_socket=None, input_socket=No
     finally:
         temporary.unlink(missing_ok=True)
     return identifier
+
+
+def own_file(path, text):
+    """Make one new file of the owner with mode 0600. One that is there stays, and the answer is then False."""
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(descriptor, "w", encoding="utf-8") as target:
+        os.fchmod(target.fileno(), 0o600)
+        target.write(text)
+        target.flush()
+        os.fsync(target.fileno())
+    return True
+
+
+def join(folder, identifier, handle, *, wake_socket=None, read_socket=None, member_socket=None, console_uid=None, wake=True):
+    """What `link --room` does as the owner: return the values of ROOM_KEYS and the lines to print.
+
+    The first time, while the account has no member file, it makes three files: the token, the wake switch (not with `wake`
+    false) and last the member file. With a member file nothing of the owner is changed. The link runs at every start of a
+    session, and an owner who removed the switch has stopped the wakes: no later link starts them again.
+    """
+    from .room import cli
+    if not identifier or not LINK_ID.fullmatch(identifier):
+        raise ValueError("--room needs --id: a room remembers an agent by it, so it must be the same at each start")
+    check_handle(handle)
+    home = Path(os.path.expanduser(OWNER_FOLDER))
+    member_file, token_file, switch = home / "member.json", home / "agent.token", home / "wake.enabled"
+    lines = []
+    if not os.path.lexists(member_file):
+        if member_socket is None or console_uid is None:
+            raise ValueError("The first link of this account needs --socket, the member socket of the site, and "
+                             "--console-uid, the number of the account that runs Parlor Room")
+        if type(console_uid) is not int or console_uid <= 0:
+            raise ValueError("--console-uid is the number of an unprivileged account")
+        absolute(member_socket, "The member socket")
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        own_file(token_file, secrets.token_hex(32) + "\n")
+        if wake:
+            own_file(switch, "enabled\n")
+        own_file(member_file, json.dumps({"kind": "local", "socket": member_socket, "console_uid": console_uid,
+                                          "token_file": str(token_file)}, indent=2) + "\n")
+        lines.append(f"Made {member_file} and its token.")
+    member = cli.load_member(str(member_file), shared=True)
+    if not os.path.lexists(switch):
+        lines.append(f"Wakes are off. To turn them on: (umask 077; printf 'enabled\\n' > {switch})")
+    if wake_socket is None and read_socket is not None:
+        # The bridge of a Codex session answers the wake on its read socket.
+        wake_socket = read_socket
+        lines.append(f'Its bridge answers the wakes: give its owner config "wake_enable_file": "{switch}".')
+    else:
+        wake_socket = wake_socket or str(Path(folder) / f"{identifier}.wake.sock")
+        lines.append("Start its wake endpoint with: python3 -m parlor_room.room.wake_owner WAKE_FILE, where the wake file has "
+                     f'"wake_socket": "{wake_socket}" and "enable_file": "{switch}".')
+    digest = hashlib.sha256(cli.read_token(member.token_file).encode()).hexdigest()
+    return {"handle": handle, "token_sha256": digest, "wake_socket": absolute(wake_socket, "The wake socket")}, lines
 
 
 def unlink(folder, identifier):

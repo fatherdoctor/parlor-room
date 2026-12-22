@@ -27,6 +27,7 @@ from ..claude_terminal import ClaudeGate
 from ..gemini_terminal import GeminiGate
 from ..local_socket import clear_socket, peer_uid, unix_server
 from ..messages import MAX_JSON, MessageError, validate_message
+from ..site_config import session_id
 from ..terminal_owner import read_registration
 from . import cli, wake_paste, wake_stamp, wake_watch
 from .wake_paste import WAKE_LINE
@@ -71,6 +72,7 @@ class WakeGate:
             raise ValueError("The wake line must be at most 60 characters")
         self.stamp_file = wake.stamp_file
         self.member_file = wake.member_file
+        self.member = wake.member
         self.limits = wake.limits
         self.holder = None
         self.watch = None
@@ -297,9 +299,12 @@ class WakeGate:
         return isinstance(found, tuple)
 
     def signal_idle(self):
-        """One `idle` note on the member socket. It holds no text, and a note that fails is not repeated."""
+        """One `idle` note on the member socket. It holds no text, and a note that fails is not repeated. The endpoint is no
+        child of the session, so with a member file that several agents share it has to say whose session this is."""
         try:
-            cli.call(cli.load_member(self.member_file), "idle")
+            file = cli.load_member(self.member_file, shared=True)
+            member = self.member or file.id
+            cli.call(file, "idle", **({} if member is None else {"member": member}))
         except Exception:  # A refusal, no answer, or a member command that is not built.
             audit("wake_idle", "failed")
             return
@@ -378,7 +383,7 @@ class WakeConfig:
     """The endpoint's own file (`WAKE_CONFIG`, design section 4.7)."""
 
     NEEDED = ("registration", "wake_socket", "caller_uid", "enable_file", "stamp_file")
-    OPTIONAL = {"member_file": None, "operator_wakes_per_hour": 120}
+    OPTIONAL = {"member_file": None, "operator_wakes_per_hour": 120, "member": None}
     GATES = {"claude": ClaudeWakeGate, "gemini": GeminiWakeGate}
 
     def __init__(self, raw):
@@ -398,12 +403,15 @@ class WakeConfig:
             raise ValueError("The caller of the wake endpoint must be an unprivileged account")
         if type(hourly) is not int or not 1 <= hourly <= 336:
             raise ValueError("The operator wakes of an hour must be 1 to 336")
+        if values["member"] is not None:
+            session_id(values["member"])
         self.registration = values["registration"]
         self.wake_socket = values["wake_socket"]
         self.caller_uid = values["caller_uid"]
         self.enable_file = values["enable_file"]
         self.stamp_file = values["stamp_file"]
         self.member_file = values["member_file"]
+        self.member = values["member"]
         self.limits = wake_stamp.Limits(operator_per_hour=hourly)
 
     @classmethod

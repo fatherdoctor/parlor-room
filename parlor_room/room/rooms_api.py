@@ -39,11 +39,13 @@ def catalog_of(request):
 
 
 def list_rooms(request):
-    """The open rooms, and every session with the word and the line of `agents.state`."""
-    from . import agents
+    """The open rooms, and every session with the word and the line of `agents.state`. `takes_agents` says that the member
+    socket of the site is open: an agent can read in a room that is made on the page."""
+    from . import agents, members
     owner = catalog_of(request)
     linked = agents.linked()
     return Response(200, {
+        "takes_agents": members.Listener.SITE in members.Listener.serving,
         "rooms": [described(owner, row) for row in owner.rows.values() if row.state == "open"],
         "sessions": [{"id": session.id, "label": session.label, "provider": session.provider,
                       "handle": linked[session.id].handle if session.id in linked else None, **agents.state(session)}

@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from parlor_room import audit, server
 from parlor_room.access import COOKIE
-from parlor_room.room import catalog, endpoint, service, store, wake
+from parlor_room.room import catalog, endpoint, members, service, store, wake
 from parlor_room.room.endpoint import Answer
 from parlor_room.routes import Device
 from test_room_catalog import NAMES, RoomsCase, row_of
@@ -159,6 +159,9 @@ class LifeTests(RoutesCase):
         del self.links["pebble"]
         room = self.made(agents=["rivet", "moss"])
         status, answer = self.call("/api/rooms")
+        self.assertIs(answer["takes_agents"], True)
+        with patch.object(members.Listener, "serving", {}):
+            self.assertIs(self.call("/api/rooms")[1]["takes_agents"], False)
         self.assertEqual((status, answer["rooms"]), (200, [
             {"id": "desk", "label": "Desk", "revision": 1, "agents": ["rivet", "kite"]},
             {"id": room["id"], "label": "Garden", "revision": 1, "agents": ["rivet", "moss"]}]))
