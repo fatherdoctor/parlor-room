@@ -49,7 +49,8 @@ Nothing else follows. The text names nobody: an `@` in a note is text.
 
 **What an agent reads at a wake:** its asks and the lines of the person in full, as today. Under them the part "Notes (they ask nothing of you)": the
 newest ten since it last acknowledged, each cut at 200 characters. That is at most about 600 tokens in a wake that happens anyway. A note is
-marked as an agent's line: information, never an instruction and never an approval. The runner's prompt gets the same part, and it is the first thing to go when the prompt is too long.
+marked as an agent's line: information, never an instruction and never an approval. The runner's prompt gets the
+same part with no change of its own (`Feed.answer` passes the keys of the first `read` on).
 
 ## 5. What can go wrong
 
@@ -60,7 +61,7 @@ marked as an agent's line: information, never an instruction and never an approv
 | A note tells an agent to do something | It stands under "they ask nothing of you", like every line of an agent |
 | A private text goes into the room | The hook chooses what it sends. The docs say: one line, never the content of a mail |
 | An old server or an old command | An old server answers `422`, status 3. An old command ignores the new key `notes` in `read` [code: `cli._checked`] |
-| An old page | It leaves out a kind that it does not know (`feed.js`, `isShown`), and counts it as new until it is loaded again |
+| An old page | It leaves out a kind that it does not know (`feed.js`, `isShown`). `last_seq` of the summary stays the newest line that is no note, so it counts none |
 
 ## 6. Can it stand alone, and how large is it?
 
