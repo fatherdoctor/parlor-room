@@ -103,7 +103,7 @@ class ReloadTests(unittest.TestCase):
                                  "sessions": [{"id": "demo", "provider": "fake", "label": "Demo", "send": True}]})
         self.server = Server(settings)
         self.addCleanup(self.server.server_close)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(self.server.shutdown)
 
     def call(self, method, path, data=None, cookie=None):

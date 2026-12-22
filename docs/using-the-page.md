@@ -26,6 +26,10 @@ Open the **⋮** menu in the header and select **Theme**. Choose **System**, **L
 
 The page draws every color from the tokens at the top of `app.css`. `tests/test_theme_contrast.py` checks each text and control pair in both schemes: 4.5:1 for text, 3:1 for status dots, focus outlines and the send button. `tests/test_theme_browser.js` needs Playwright and Chromium. It checks reloads, two devices and a device change. Set `PARLOR_THEME_SHOTS` to a folder to save phone and desktop screenshots of both schemes.
 
+## This device
+
+On a borrowed computer, open the **⋮** menu, select **Settings**, and under **This device** select **Sign out this device**: after one question, the page drops its drafts and messages and shows the sign-in screen, and your other devices stay signed in.
+
 ## Messages
 
 Messages from all providers show Markdown headings, lists, emphasis, code, links, and tables.

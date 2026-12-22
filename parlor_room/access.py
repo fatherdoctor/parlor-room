@@ -116,6 +116,36 @@ class Access:
             self.write({"sessions": sessions})
             return session
 
+    def sign_out(self, session):
+        """End the one session with this digest. The other devices and a link that is not used yet stay.
+        With no such session it writes nothing."""
+        if self._refused():
+            # The session would work again once the folder is private, so this must not look like a sign-out.
+            raise PermissionError("The access folder must belong to this account and not be writable by others")
+
+        def others(record):
+            rows = self.valid_sessions(record)
+            kept = [row for row in rows if row["session"] != session]
+            return kept if len(kept) < len(rows) else None
+
+        # A session that is gone never comes back, so a request without one need not wait for the lock.
+        if others(self._read_cached()) is None:
+            return
+        with self.locked():
+            record = self.read()
+            sessions = others(record)
+            if sessions is None:
+                return
+            link = {}
+            if isinstance(record.get("enroll"), str) and self.current(record):
+                link = {"enroll": record["enroll"], "expires": record["expires"]}
+            self.write({**link, "sessions": sessions})
+
+    @staticmethod
+    def well_formed(token):
+        """Whether `token` has the shape of the tokens made here. It says nothing about access."""
+        return isinstance(token, str) and len(token) == 43 and token.isascii()
+
     @staticmethod
     def current(record):
         expires = record.get("expires")
@@ -133,7 +163,7 @@ class Access:
     def matches(cls, record, kind, token):
         stored = record.get(kind)
         # compare_digest raises TypeError for text that is not ASCII.
-        return (isinstance(token, str) and len(token) == 43 and token.isascii()
+        return (cls.well_formed(token)
                 and isinstance(stored, str) and stored.isascii()
                 and cls.current(record)
                 and hmac.compare_digest(stored, digest(token)))

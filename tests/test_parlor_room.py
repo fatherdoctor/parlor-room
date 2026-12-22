@@ -789,7 +789,7 @@ class WebTests(unittest.TestCase):
                                                 "transcript": str(transcript)}]})
         self.server = Server(self.settings)
         self.addCleanup(self.server.server_close)
-        worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        worker = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         worker.start()
         self.addCleanup(self.server.shutdown)
 
@@ -1242,7 +1242,7 @@ class WebTests(unittest.TestCase):
         second = Server(self.settings, connections=self.server.connections, streams=self.server.streams,
                         client_slots=self.server.client_slots)
         self.addCleanup(second.server_close)
-        threading.Thread(target=second.serve_forever, daemon=True).start()
+        threading.Thread(target=second.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(second.shutdown)
 
         def status(port, source):
