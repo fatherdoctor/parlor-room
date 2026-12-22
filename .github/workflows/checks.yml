@@ -6,15 +6,19 @@ name: checks
 on:
   push:
     branches: [main, "release/**"]
+  # A pull request into one of them: Linux and the page only, at exactly its own commit. No secret is used here.
+  pull_request:
+    branches: [main, "release/**"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: checks-${{ github.ref }}
+  group: checks-${{ github.event.pull_request.number || github.ref }}
   # A run may finish; of the merges that come in the meantime only the newest waits. With a cancel, macOS never ended.
-  cancel-in-progress: false
+  # A pull request needs only its newest commit.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   python:
@@ -22,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        system: [ubuntu-latest, windows-latest, macos-latest]
+        system: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.system }}
     timeout-minutes: 15
     env:
@@ -34,6 +38,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
@@ -47,11 +52,48 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Every page test that needs no browser
         run: |
           bad=0
           for file in tests/test_*.js; do
             grep -q playwright "$file" && continue
             timeout 60 node "$file" || { echo "::error::$file"; bad=1; }
+          done
+          exit "$bad"
+
+  browser:
+    name: Browser tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PARLOR_NO_TERMS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      # Playwright is a tool of the tests and never a part of the server. It lives outside the checkout.
+      - name: Install Chromium for the tests
+        run: |
+          mkdir "$RUNNER_TEMP/browser"
+          cd "$RUNNER_TEMP/browser"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund playwright@1.66.1
+          npx playwright install --with-deps chromium
+      - name: Every page test that needs a browser
+        env:
+          NODE_PATH: ${{ runner.temp }}/browser/node_modules
+        run: |
+          bad=0
+          for file in tests/test_*.js; do
+            grep -q playwright "$file" || continue
+            if timeout 400 node "$file" >"$RUNNER_TEMP/page.log" 2>&1; then
+              echo "ok $file"
+            else
+              echo "::error::$file"
+              tail -n 60 "$RUNNER_TEMP/page.log"
+              bad=1
+            fi
           done
           exit "$bad"
