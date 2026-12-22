@@ -1,9 +1,13 @@
 // The dialogs of the settings module: Text size, Theme, and Settings, which shows the `settings` slot.
-import { element } from "../core/legacy-dom.js";
+import { request } from "../core/api.js";
+import { element, upcalls } from "../core/legacy-dom.js";
 import { useSlot } from "../core/slots.js";
 import { useStore } from "../core/store.js";
-import { html, render } from "../vendor/preact-htm.js";
+import { html, render, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { chooseDisplay, displaySettings } from "./ui-settings.js";
+
+// A call into the module above this one (see core/legacy-dom.js).
+const { accessRequired } = upcalls("accessRequired");
 
 const TEXT_SIZES = [["small", "Small"], ["standard", "Standard"], ["large", "Large"], ["extra-large", "Extra large"]];
 const THEMES = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
@@ -36,13 +40,81 @@ function Theme() {
   `;
 }
 
-// One section for each entry of the slot, by order. An entry that draws nothing leaves its section empty, and
-// settings.css hides that section.
+async function signOut() {
+  try {
+    await request("/api/logout", {});
+  } catch (error) {
+    // Without a cookie this device is signed out already.
+    if (error.status !== 401) throw error;
+  }
+  // The empty list: no draft is offered for recovery, because the next person at this computer would read it.
+  accessRequired(undefined, []);
+  element("settings-dialog").close();
+  try {
+    // A room message that was not confirmed waits here, with its text, for a reload of the tab.
+    sessionStorage.clear();
+  } catch {
+    // Storage can be turned off. It then holds nothing.
+  }
+  // Room drafts, images and requests on their way live in other modules. A reload drops them all, and the page then
+  // starts at its sign-in screen. The address loses the name of the open chat first.
+  window.history.replaceState(null, "", window.location.pathname);
+  window.location.reload();
+}
+
+function ThisDevice() {
+  const [asking, setAsking] = useState(false);
+  const [note, setNote] = useState("");
+  const sent = useRef(false);
+  const drawn = useRef(false);
+  const opener = useRef(null);
+  const cancel = useRef(null);
+  // The pressed button goes away with each change, so the focus moves to the one that took its place.
+  useLayoutEffect(() => {
+    if (drawn.current) (asking ? cancel : opener).current?.focus();
+    drawn.current = true;
+  }, [asking]);
+
+  function ask(value) {
+    setAsking(value);
+    setNote("");
+  }
+
+  async function confirm(event) {
+    // The second press of a double click answers no question.
+    if (event.detail > 1 || sent.current) return;
+    sent.current = true;
+    setNote("Signing out…");
+    try {
+      await signOut();
+    } catch {
+      sent.current = false;
+      setNote("Could not sign out. This device may still be signed in. Try again.");
+    }
+  }
+
+  return html`
+    <h3>This device</h3>
+    ${asking ? html`
+      <p>Sign out this device? You need a new access link to sign in again. Drafts on this page are lost.</p>
+      <button type="button" key="cancel" class="secondary" ref=${cancel} onClick=${() => ask(false)}>Cancel</button>
+      ${" "}<button type="button" key="confirm" class="secondary" onClick=${confirm}>Sign out</button>
+    ` : html`
+      <p class="dialog-note">Other devices stay signed in.</p>
+      <button type="button" key="ask" class="secondary" ref=${opener} onClick=${() => ask(true)}>Sign out this device</button>
+    `}
+    <p class="dialog-note" role="status">${note}</p>
+  `;
+}
+
+// One section for each entry of the slot, by order, and the one of this device last. An entry that draws nothing
+// leaves its section empty, and settings.css hides that section.
 function Settings() {
   const entries = useSlot("settings");
   return html`
     <h2 id="settings-title">Settings</h2>
     ${entries.map(Entry => html`<section class="settings-section"><${Entry} /></section>`)}
+    <section class="settings-section this-device"><${ThisDevice} /></section>
     <form method="dialog" class="settings-close">
       <button type="submit" class="secondary" autofocus>Done</button>
     </form>
