@@ -194,6 +194,14 @@ class House:
             "command": self.write("program", f"#!{sys.executable}\n{answer}", 0o700)})
         self.program("runner", "parlor_room.room.runner", str(self.folder / "runner.json"))
 
+    def start_again(self, name):
+        """Kill one program, as a restart of its terminal does, and start it with the same arguments."""
+        entry = next(entry for entry in self.processes if entry[0] == name)
+        self.processes.remove(entry)
+        entry[1].kill()
+        entry[1].wait(10)
+        self.program(name, *entry[1].args[3:])
+
     def close(self):
         for _, process in self.processes:
             process.kill()
@@ -249,6 +257,15 @@ class HouseTests(unittest.TestCase):
             self.house.until(lambda name=name: self.house.said(name), f"{name} did not answer")
         self.assertEqual(self.house.typed(), ['Run "parlor-room member read" now and answer in the room.'])
         self.assertEqual((self.house.said("reviewer"), self.house.said("planner")), (1, 1))
+
+    def test_each_program_starts_again_after_it_was_killed(self):
+        # A kill leaves the socket file behind.
+        for name in ("wake", "runner", "serve"):
+            self.house.start_again(name)
+        self.house.until(self.house.listed, "the server does not list the room")
+        self.house.say("@everyone are you back?")
+        for name in ("reviewer", "planner"):
+            self.house.until(lambda name=name: self.house.said(name), f"{name} did not answer after the restart")
 
     def test_an_agent_at_work_is_woken_when_it_is_done(self):
         house = self.house

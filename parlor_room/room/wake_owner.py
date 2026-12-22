@@ -25,7 +25,7 @@ from pathlib import Path
 from ..audit import audit
 from ..claude_terminal import ClaudeGate
 from ..gemini_terminal import GeminiGate
-from ..local_socket import peer_uid, unix_server
+from ..local_socket import clear_socket, peer_uid, unix_server
 from ..messages import MAX_JSON, MessageError, validate_message
 from ..terminal_owner import read_registration
 from . import cli, wake_paste, wake_stamp, wake_watch
@@ -308,6 +308,7 @@ class WakeGate:
     # The socket
 
     def serve(self):
+        clear_socket(self.endpoint)
         with unix_server(self.endpoint, WakeHandler) as server:
             server.gate = self
             try:
