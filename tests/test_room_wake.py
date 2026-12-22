@@ -858,8 +858,10 @@ class HousekeepingTests(WakeCase):
         kept = self.ask("@codex-c please look", "codex-c")
         self.tick()
         self.assertEqual(sorted(self.states()), sorted([trigger_id, kept]))
+        # Read first: `row` opens a transaction of its own, and the store admits one writer at a time.
+        below = self.row(kept)["trigger_seq"]
         with store.transaction("desk") as tx:
-            wake.prune(tx, self.row(kept)["trigger_seq"])
+            wake.prune(tx, below)
         self.assertEqual(self.states(), {kept: "sent"})
 
     def test_the_table_has_the_columns_that_the_triggers_and_the_fanout_use(self):
