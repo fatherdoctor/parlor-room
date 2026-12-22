@@ -12,7 +12,7 @@
    "ref": {"kind": "mail", "id": "t-4821a"},
    "outcome": {"state": "uncertain", "key": "k-ca000000000000000000000000000414"}},
   {"id": "aa000000000000000000000000000415", "seq": 415, "kind": "notice", "role": "system",
-   "text": "Whole-room turn finished: 1 of 2 answered.", "timestamp": 1797724900, "sender_id": "room",
+   "text": "Invented notice of the room.", "timestamp": 1797724900, "sender_id": "room",
    "mentions": []}],
  "earlier": 380,
  "receipts": {"aa000000000000000000000000000412": {"claude-a":
@@ -33,5 +33,4 @@
    "provider": "codex", "model": null, "profile": null, "state": "active", "paused": false, "muted": true,
    "wake": true, "shared_account": false, "running": true}],
  "images": {"aa000000000000000000000000000412": {"image_id": "5f0c2a9e41b74d1e8a3b6c7d9e0f1a2b",
-            "type": "image/png", "bytes": 48213, "width": 1280, "height": 720}},
- "turn": null}
+            "type": "image/png", "bytes": 48213, "width": 1280, "height": 720}}}

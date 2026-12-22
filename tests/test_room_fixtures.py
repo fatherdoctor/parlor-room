@@ -39,8 +39,6 @@ class SnapshotFixture(unittest.TestCase):
         self.snap = load("room_snapshot.json")
 
     def test_exact_keys(self):
-        # The file may still hold the key `turn`, always null, which the server no longer sends.
-        self.assertIsNone(self.snap.pop("turn", None))
         self.assertEqual(set(self.snap), SNAPSHOT_KEYS)
 
     def test_fifteen_words(self):
