@@ -1,6 +1,9 @@
+import contextlib
+import io
 import json
 import time
 import os
+import secrets
 import socket
 import socketserver
 import tempfile
@@ -17,9 +20,11 @@ from parlor_room.codex_adapter import UnixWebSocket
 from parlor_room.codex_read_bridge import (WAKE_LINE, CodexBridgeAdapter, CodexWake, HealthCodexAdapter,
                                            SnapshotRequest, snapshot_bytes, wire_json)
 from parlor_room.messages import validate_message
+from parlor_room.onboard import ask_server, attend, member_files
 from parlor_room.room import endpoint, wake_paste
 from parlor_room.sessions import Session
 from test_codex_adapter import ScriptedWebSocket, THREAD
+from test_onboard_attend import NO, YES, Tap, allowed
 
 
 NOW = 1797724800.0
@@ -722,3 +727,145 @@ class CodexWakeTests(unittest.TestCase):
             channel.send({"id": 1, "method": "thread/queue/add", "params": {
                 "threadId": THREAD, "input": [{"type": "text", "text": WAKE_LINE, "text_elements": []}]}})
         sent.assert_not_called()
+
+
+@unittest.skipUnless(os.geteuid() and hasattr(socket, "SO_PEERCRED") and os.path.exists("/proc/self/stat"),
+                     "requires an unprivileged account, /proc and SO_PEERCRED")
+class HelperBridgeTests(unittest.TestCase):
+    """The helper of a Codex agent (`onboard/attend.py`) runs this bridge, and both switches of the bridge are the
+    function of the helper. The agent's files are those that `join` writes, in a home folder of the test. The server
+    is the stand-in of the helper's tests, the app-server is the fake of the adapter tests, and the agent's process
+    is the test itself."""
+
+    ID = "codex-moss"
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="codex-helper-"))).resolve()
+        (self.root / "home").mkdir(mode=0o700)
+        own = ("XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "PARLOR_ROOM_HOME", "PARLOR_ROOM_MEMBER")
+        environ = {key: value for key, value in os.environ.items() if key not in own}
+        environ["HOME"] = str(self.root / "home")
+        self.enterContext(patch.dict(os.environ, environ, clear=True))
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        self.page = Tap(self.root / "agents.sock")
+        self.addCleanup(lambda: self.page.close())
+        self.provider = ScriptedWebSocket("/unused")
+        self.provider.status = "idle"
+        self.enterContext(patch("parlor_room.codex_adapter.UnixWebSocket", return_value=self.provider))
+        self.folder = member_files.agents_folder() / self.ID
+        self.folder.mkdir(mode=0o700, parents=True)
+        self.stamp = self.folder / "wake.stamp"
+        self.write_files()
+        helper = attend.Helper(self.ID)
+        self.addCleanup(helper.close)
+        helper.open()
+        thread = threading.Thread(target=helper.attend, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 20)
+        self.addCleanup(helper.ended.set)
+        self.client = CodexBridgeAdapter(str(self.root / "bridge.sock"), os.geteuid())
+
+    def write_files(self):
+        uid, path = os.geteuid(), lambda name: str(self.folder / name)
+        value = self.folder / "token"
+        value.write_text(secrets.token_hex(32) + "\n")
+        value.chmod(0o600)
+        process = {"pid": os.getpid(), "start_ticks": member_files.read_stat(os.getpid())[1]}
+        files = {
+            "agent.json": {"id": self.ID, "program": "codex", "name": "Moss", "folder": str(self.root / "home")},
+            "member.json": {"id": self.ID, "kind": "local", "token_file": str(value), "socket": self.page.path,
+                            "console_uid": uid, "owner_process": process},
+            "session.json": {"provider": "codex", "app_socket": "/unused", "thread": THREAD,
+                             "read_socket": str(self.root / "bridge.sock"), "caller_uid": uid,
+                             "send_enable_file": path("write.enabled"), "wake_enable_file": path("wake.enabled"),
+                             "stamp_file": str(self.stamp), "member_file": path("member.json")},
+            "helper.json": {"id": self.ID, "link": str(self.root / "links" / f"{self.ID}.json"),
+                            "registration": path("session.json"), "wake": None, "member_file": path("member.json"),
+                            "stop_files": {power: path(f"{power}.stopped") for power in ("write", "wake")},
+                            "page_decides": True}}
+        for name, content in files.items():
+            member_files.put(self.folder / name, content)
+
+    def send(self, text):
+        """One message as the site sends it: a snapshot for the generation, then the text."""
+        generation = self.client.snapshot()["generation"]
+        self.page.fresh = True
+        try:
+            self.client.send(text, generation)
+        except ValueError:
+            return False
+        return True
+
+    def wake(self):
+        self.page.fresh = True
+        return self.client.exchange(wake_line(), 1024).get("accepted")
+
+    def asked(self):
+        """The texts that the app-server was asked to give the thread, in their order."""
+        writes = [message for message in self.provider.writes if message.get("method") not in READS]
+        return [message.get("method") if "input" not in message.get("params", {})
+                else message["params"]["input"][0]["text"] for message in writes]
+
+    @contextlib.contextmanager
+    def stopped(self, *powers):
+        paths = [self.folder / f"{power}.stopped" for power in powers]
+        for path in paths:
+            path.write_text("stopped\n")
+        try:
+            yield
+        finally:
+            for path in paths:
+                path.unlink()
+
+    @contextlib.contextmanager
+    def page_is(self, **changes):
+        before = {name: getattr(self.page, name) for name in changes}
+        for name, value in changes.items():
+            setattr(self.page, name, value)
+        try:
+            yield
+        finally:
+            for name, value in before.items():
+                setattr(self.page, name, value)
+
+    @contextlib.contextmanager
+    def no_page(self):
+        self.page.close()
+        yield
+
+    def test_the_thread_gets_an_input_only_with_the_yes_of_the_console_for_that_input(self):
+        other_account = patch.object(ask_server, "peer_uid", return_value=os.geteuid() + 1)
+        # The answer to the first question of an input, the answer to every other one, what else holds, and whether the
+        # message and the wake line reach the app-server.
+        cases = [
+            ("no power", None, NO, None, False, False),
+            ("both powers", None, YES, None, True, True),
+            ("the power to write alone", None, allowed(True, False), None, True, False),
+            ("the power to wake alone", None, allowed(False, True), None, False, True),
+            ("a stop file against a yes", None, YES, self.stopped("write", "wake"), False, False),
+            ("a stop file for the wakes alone", None, YES, self.stopped("wake"), True, False),
+            ("a power that goes off between the first question and the write", YES, NO, None, False, False),
+            ("a server of another account", None, YES, other_account, False, False),
+            ("a slow server", None, YES, self.page_is(delay=ask_server.ASK_SECONDS + 0.4), False, False),
+            ("a broken answer", None, YES, self.page_is(broken=True), False, False),
+            ("not now", None, {"answer": "not_now", "write": False, "wake": False}, None, False, False),
+            ("taken back", None, {"answer": "taken_back", "write": False, "wake": False}, None, False, False),
+            ("a true power beside asks", None, {"answer": "asks", "write": True, "wake": True}, None, False, False),
+            ("no server", None, YES, self.no_page(), False, False),
+        ]
+        expected = []
+        for number, (name, once, then, more, sends, wakes) in enumerate(cases):
+            with self.subTest(name), more or nullcontext():
+                self.page.once, self.page.then = once, then
+                # Each case has the wake limits of a fresh agent.
+                self.stamp.unlink(missing_ok=True)
+                text = f"Message {number} of the test."
+                sent, woke = self.send(text), self.wake()
+                expected += [text] * sends + [WAKE_LINE] * wakes
+                self.assertEqual((sent, woke), (sends, wakes))
+                self.assertEqual(self.asked(), expected)
+                # A wake that was refused took no place of the limits.
+                lines = self.stamp.read_text().splitlines() if self.stamp.exists() else []
+                self.assertEqual(len(lines), int(wakes))
+        # The helper of a Codex agent adds no rule for Claude Code.
+        self.assertFalse((self.folder / "rule.json").exists())
