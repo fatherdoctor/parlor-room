@@ -244,6 +244,24 @@ class ServerTests(LinkCase):
         (self.room.folder / "rivet.json").unlink()
         self.assertEqual(self.linked(settings), {})
 
+    def test_an_agent_whose_screen_is_not_recognized_cannot_be_woken_and_says_so(self):
+        settings = self.room.settings()
+        self.write(self.row())
+        self.linked(settings)
+        session = settings.sessions["rivet"]
+        counts = agents.wake.Controller.unknown
+        with patch.object(members.Site, "settings", settings):
+            ready = agents.state(session)
+            self.assertEqual(ready["state"], "ready")
+            # The `unknown` answers in a row of the wake endpoint while the session did not work.
+            for count, expected in ((2, ready), (3, {"state": "no_wake", "line": agents.NOT_RECOGNIZED}),
+                                    (4, {"state": "no_wake", "line": agents.NOT_RECOGNIZED})):
+                with self.subTest(count=count), patch.dict(counts, {"rivet": count}):
+                    self.assertEqual(agents.state(session), expected)
+            # Another answer ended the count.
+            self.assertEqual(agents.state(session), ready)
+            self.assertNotEqual(agents.NOT_RECOGNIZED, ready["line"])
+
     def test_each_field_is_checked_and_the_token_and_the_wake_socket_belong_together(self):
         outside = self.room.outside / "wake.sock"
         plain = self.room.root / "plain"

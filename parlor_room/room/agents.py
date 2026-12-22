@@ -20,6 +20,8 @@ LINES = {
 }
 # The answers of a wake endpoint that say that nobody can be woken there now.
 NO_WAKE = ("off", "unavailable")
+# The line of `no_wake` for an agent whose endpoint answers but cannot read the idle screen of its session.
+NOT_RECOGNIZED = "Cannot be woken: its screen is not recognized."
 
 
 HANDLE_TAKEN = "Its @ name belongs to another agent. Its owner links it again with another --handle."
@@ -55,17 +57,23 @@ def taken():
 
 
 def state(session):
-    """`{"state", "line"}` of a session: `ready`, `no_wake`, `not_running` or `not_linked`."""
+    """`{"state", "line"}` of a session: `ready`, `no_wake`, `not_running` or `not_linked`.
+
+    `no_wake` has a line of its own after three `unknown` answers in a row of the wake endpoint while the session
+    did not work: the wake switch is there, and the screen is not recognized. The next other answer ends it."""
     member = linked().get(session.id)
+    unrecognized = False
     if member is None or member.kind != "live" or member.handle is None:
         word = "not_linked"
     elif not members.Roster.is_active(SimpleNamespace(members=(member,)), session.id):
         word = "not_running"
     elif not member.wake_socket or wake.Controller.answers.get(session.id) in NO_WAKE:
         word = "no_wake"
+    elif wake.Controller.unrecognized(session.id):
+        word, unrecognized = "no_wake", True
     else:
         word = "ready"
-    line = LINES[word]
+    line = NOT_RECOGNIZED if unrecognized else LINES[word]
     if word == "not_linked" and member is not None and member.handle is None:
         line = NO_HANDLE
     elif word == "not_linked" and session.id in taken():
