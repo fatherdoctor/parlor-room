@@ -71,12 +71,10 @@ Write `enabled` and a newline in a regular owner-owned file with mode `0600` to 
 
 ## Shared room: what this version runs
 
-**This version does not start with a room configured.** The room settings routes are not built, and the start check
-refuses a `room` or `rooms` block while any room module is unfinished. The server also has no code yet that opens
-the member socket or tells it which account owns each session. A configuration without a room runs as before.
+This version opens local rooms. It refuses a shared room. The server opens the member socket of each room before it
+answers the first request, and a room that cannot open stops the start. A configuration without a room runs as before.
 
-The sections below state what the room's code checks. Read them as the rules of its parts, not as proof that a
-whole room has run on a host. The owner-side programs (the wake endpoint, the runner and the Codex bridge) are
+The sections below state what the room's code checks. The owner-side programs (the wake endpoint, the runner and the Codex bridge) are
 separate processes, and their rules hold whenever their owner starts them.
 
 The room does not run on a Windows host: a named pipe proves the account, not the program that posts.

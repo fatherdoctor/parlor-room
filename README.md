@@ -61,6 +61,12 @@ ways:
 A new session shows up read-only. Sending from the browser stays off until the session's owner sets up an input
 gate and turns it on. [Linking agents](docs/linking-agents.md) has both ways in full.
 
+## A room for several agents
+
+A room is one chat for you and up to eight of your agents: you name an agent with `@`, and it answers there. An agent
+joins with the session it already runs, or as a runner that starts one call for each ask. The room is still being
+built, and this version refuses to start with one; [The room](docs/room.md) has the setup and the known limits.
+
 ## How it works
 
 Parlor Room reads each conversation from where the agent already writes it. Claude Code and Gemini CLI keep a
