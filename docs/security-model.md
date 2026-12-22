@@ -72,3 +72,5 @@ Write `enabled` and a newline in a regular owner-owned file with mode `0600` to 
 
 Browser access, enrollment and the conditions for serving beyond loopback are in
 [Setup and recovery](setup-and-recovery.md) ("Browser access" and "Install gate").
+
+A signed-in browser can end its own session with `POST /api/logout`, which passes the same Host, Origin and cookie checks as every write, can never name another device, leaves a `sign_out` audit record, and ends the open streams of that session.

@@ -17,17 +17,19 @@ from collections import deque
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
-from . import assets, sessions
+from . import assets, logout_api, sessions
 from .access import COOKIE, SESSION_SECONDS, Access
 from .audit import audit
 from .config_store import ConfigError, read_config, validated
 from .first_setup import add_arguments as add_setup_arguments, run_check, run_setup
+from .logout_api import LOGOUT
 from .messages import MAX_JSON, MessageError
 from .registry import link, unlink
 from .room import cli as member_cli
-from .routes import ENROLL, Blob, Device, Request, Response, Stream, load_table
+from .routes import ENROLL, Blob, Device, Request, Response, Stream, build_table, load_table
 from .sessions_api import named_session
 
 
@@ -56,6 +58,11 @@ def close_quietly(request):
         socket.socket.shutdown(request, socket.SHUT_RDWR)
     except OSError:
         pass
+
+
+def api_table():
+    """The table of routes.py with the sign-out, whose cookie check and cookie are handled here as for ENROLL."""
+    return build_table([SimpleNamespace(__name__="routes.py", ROUTES=load_table()), logout_api])
 
 
 class ClientSlots:
@@ -142,7 +149,7 @@ class Server(ThreadingHTTPServer):
                  history_limits=None, uploads=None):
         self.settings = settings
         # Before the socket opens: a table with a path named twice must stop the start.
-        self.routes = load_table()
+        self.routes = api_table()
         self.bind_address = address or settings.binds[0]
         self.address_family = socket.AF_INET6 if self.bind_address.version == 6 else socket.AF_INET
         self.connections = connections or threading.BoundedSemaphore(16)
@@ -256,14 +263,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(length))
 
     def json_response(self, code, data, token=None, fields=None, retry_after=None):
+        """Send `data`. A `token` sets the cookie, "" clears it, and None leaves it alone."""
         raw = json.dumps(data, ensure_ascii=True).encode()
         self.audit_response(code, fields)
         self.headers_for(code, "application/json; charset=utf-8", len(raw))
         if retry_after is not None:
             self.send_header("Retry-After", str(retry_after))
-        if token:
+        if token is not None:
             secure = "; Secure" if self.settings.scheme == "https" else ""
-            self.send_header("Set-Cookie", f"{COOKIE}={token}; Path=/api; HttpOnly; SameSite=Strict; Max-Age={SESSION_SECONDS}{secure}")
+            seconds = SESSION_SECONDS if token else 0
+            self.send_header("Set-Cookie", f"{COOKIE}={token}; Path=/api; HttpOnly; SameSite=Strict; Max-Age={seconds}{secure}")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -301,10 +310,16 @@ class Handler(BaseHTTPRequestHandler):
         return cookie[COOKIE].value if COOKIE in cookie else ""
 
     def authorized(self):
-        if self.settings.access.allows(self.session_token()):
-            return True
-        self.json_response(401, {"error": "Open a one-time Parlor Room link"})
-        return False
+        return self.admitted(self.settings.access.allows(self.session_token()))
+
+    def may_sign_out(self):
+        """A session that is gone passes too: a second sign-out gets the answer of the first. No cookie is refused."""
+        return self.admitted(Access.well_formed(self.session_token()))
+
+    def admitted(self, allowed):
+        if not allowed:
+            self.json_response(401, {"error": "Open a one-time Parlor Room link"})
+        return allowed
 
     def do_GET(self):
         # A GET has no body: the request is read, and a stream may outlast the deadline.
@@ -471,6 +486,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.json_response(401, {"error": "Enrollment link expired or was already used"})
             elif not route:
                 self.json_response(404, {"error": "Unknown route"})
+            elif url.path == LOGOUT:
+                if self.may_sign_out():
+                    response = route.handler(self.checked_request(url, self.body()))
+                    self.json_response(response.code, response.data, token="")
             elif self.authorized():
                 if route.body == "bytes":
                     self.answer(self.upload(url, route))
