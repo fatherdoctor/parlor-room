@@ -78,8 +78,8 @@ To look at the agent again, run the same command again.
 
 ## 5. Write to it
 
-In the browser, wait 10 seconds. Select **Chats** (the three bars) and then **Anna**, if her chat is not open already.
-Write `What is 2 plus 3?` and send it.
+In the browser, wait 10 seconds. If the chat of Anna is not open yet, select **Anna**. On a wide screen the chats stand at
+the left; on a small one, first select **Chats** (the three bars). Write `What is 2 plus 3?` and send it.
 
 **You see** your message, and then the answer.
 
@@ -136,8 +136,8 @@ Now make the chat. `Garden team` is its name: write your own.
 ./scripts/parlor-agent team "Garden team" anna ben
 ```
 
-**You see** `The team chat "Garden team" is ready`. Reload the page in the browser and select **Chats**. Your team chat
-stands under **Rooms**. Open it. It offers to give the agents names: select **Skip**. Then send this:
+**You see** `The team chat "Garden team" is ready`. Reload the page in the browser. In the list of chats, your team
+chat stands under **Rooms**. Open it. It offers to give the agents names: select **Skip**. Then send this:
 
 ```
 @everyone please say hello
@@ -161,8 +161,8 @@ In the team chat, select a face at the top. On a phone, the faces open a list fi
 1. **Rename:** select Ben, then **Rename**. Write `Benny` under **Name** and select **Save**. You still write `@ben` to ask
    him.
 2. **Take out:** select Benny, then **Remove from room**, then **Remove**. His own chat goes on.
-3. **Bring back:** select **⋮** at the top right, then **Add an agent**, then **Benny**. You read "Benny is in the room
-   again."
+3. **Bring back:** on a phone, first select **Close** on the list. Select **⋮** at the top right, then **Add an agent**,
+   then **Ben**: this list shows the first name. You read "Ben is in the room again." Close the list.
 
 **If not:** **Add an agent** is in that menu only while the team chat is open and an agent is out of it.
 
