@@ -1,8 +1,9 @@
-// The entry module: it starts each page module, mounts the shell's view, then loads the sessions. Each feature lives in
+// The entry module: it starts each page module, mounts the shell's view, asks who is there, then loads the sessions. Each feature lives in
 // its own folder and modules.js lists them, so a change to one feature edits one folder. Imports run one way:
 // sessions/ui-sessions.js imports the other v0.1 features, and shared state is read from core/store.js.
 import { request } from "./core/api.js";
-import { events, setNotice, textElement } from "./core/legacy-dom.js";
+import { answerUpcalls, events, setNotice, textElement } from "./core/legacy-dom.js";
+import { identityEnded, loadMe, signedIn, signedOut, watchMe } from "./core/me.js";
 import { initConnection } from "./core/stream.js";
 import { startLooks } from "./looks.js";
 import { setSessionStatus } from "./messages/ui-messages.js";
@@ -35,6 +36,7 @@ async function start() {
     await pressSignIn();
     try {
       await request("/api/enroll", { key });
+      signedIn();
     } catch (error) {
       // The server gives one answer for a used, an expired and a replaced link, so the words name all three.
       return accessRequired({
@@ -44,13 +46,29 @@ async function start() {
     }
   }
   try {
-    loadSessions(await request("/api/sessions"));
+    // Who is there comes first. Nothing of a conversation is asked for before the answer.
+    await loadMe();
+    watchMe(() => accessRequired(undefined, []));
+    const answer = await request("/api/sessions");
+    if (!identityEnded()) loadSessions(answer);
   } catch (error) {
+    if (identityEnded()) return undefined;
     if (error.status === 401) return accessRequired();
     setSessionStatus("offline", "Parlor Room unavailable");
     setNotice("Could not load sessions. Refresh to try again.", true);
   }
+  return undefined;
 }
+
+// A module below that ends the session comes through here. The empty list of drafts is how the sign-out of
+// settings/dialogs.js calls it: nothing is offered for recovery, and the other tabs must end too. A refused stream with no
+// draft calls it so as well, and is as final for them, because all tabs have one cookie.
+answerUpcalls({
+  accessRequired(text, drafts) {
+    if (drafts?.length === 0) signedOut();
+    return accessRequired(text, drafts);
+  },
+});
 
 for (const module of modules) module.init();
 void startLooks();

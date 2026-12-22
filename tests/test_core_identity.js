@@ -1,0 +1,288 @@
+// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
+// Who uses the page: the first question, and what is left in a tab when that person changes or signs out. The server is
+// answered here, and no request leaves the test. Every name and every text is invented.
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { chromium } = require("playwright");
+const { serveApp } = require("./web_source.js");
+
+const origin = "http://localhost";
+const LINK_NAME = "key";
+const link = () => `${origin}/#${LINK_NAME}=${"x".repeat(40)}`;
+const POST = "parlor-room:room-post:desk";
+const sessions = [{ id: "rivet", label: "Rivet", provider: "claude", kind: "session", send: true }];
+const person = (extra = {}) => ({ json: { account: "kite", label: "Kite", role: "owner", revision: 1,
+  capabilities: ["read", "write", "administer"], mail: [], devices: [], ...extra } });
+const refused = (status, error = "refused") => ({ status, json: { error } });
+const NOT_BUILT = [["404", refused(404)], ["503 not_built", refused(503, "not_built")]];
+
+const pause = ms => new Promise(resolve => { setTimeout(resolve, ms); });
+
+async function until(check, words) {
+  for (const end = Date.now() + 5000; Date.now() < end; await pause(20)) if (await check()) return;
+  assert.fail(`not in time: ${words}`);
+}
+
+// One browser with one cookie. `server.me` is the answer of /api/me, or null for a broken connection. `server.enrolls` is
+// the answer after a link was used. `server.wait[path]` is a promise that an answer waits for.
+async function withBrowser(run, { me = person(), channel = true } = {}) {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const context = await browser.newContext();
+    const server = { me, enrolls: me, signedIn: true, wait: {} };
+    await context.addInitScript(hasChannel => {
+      if (!hasChannel) delete window.BroadcastChannel;
+      window.streams = [];
+      window.EventSource = class extends EventTarget {
+        constructor(url) {
+          super();
+          Object.assign(this, { url, closed: false });
+          window.streams.push(this);
+        }
+
+        close() { this.closed = true; }
+      };
+      // The checks that run once a minute, so that no test waits for one.
+      window.everyMinute = [];
+      const { setInterval: real } = window;
+      window.setInterval = (callback, ms, ...rest) => {
+        if (ms === 60000) window.everyMinute.push(callback);
+        return real(callback, ms, ...rest);
+      };
+    }, channel);
+
+    const open = async (url = `${origin}/#s=rivet`) => {
+      const page = await context.newPage();
+      const tab = { page, asked: [], loads: 0 };
+      await page.route(`${origin}/**`, async route => {
+        const { pathname } = new URL(route.request().url());
+        if (pathname === "/") tab.loads += 1;
+        if (pathname.startsWith("/api/")) tab.asked.push(pathname);
+        await server.wait[pathname];
+        const answer = () => {
+          if (pathname === "/api/enroll") {
+            Object.assign(server, { me: server.enrolls, signedIn: true });
+            return { json: { ok: true } };
+          }
+          if (pathname === "/api/logout") {
+            server.signedIn = false;
+            // A server without the route says 404 before it looks at the cookie.
+            if (server.me?.json.account) server.me = refused(401);
+            return { json: { ok: true } };
+          }
+          if (pathname === "/api/me") return server.me;
+          if (pathname === "/api/sessions") {
+            return server.signedIn ? { json: { site: { name: "Example site" }, sessions } } : refused(401);
+          }
+          return undefined;
+        };
+        const given = answer();
+        // The page can be gone before a slow answer.
+        if (given === null) return route.abort().catch(() => {});
+        return (given ? route.fulfill(given) : serveApp(route, pathname)).catch(() => {});
+      });
+      tab.count = path => tab.asked.filter(item => item === path).length;
+      tab.connected = () => until(() => page.evaluate(() => window.streams.some(stream => !stream.closed)), "the stream");
+      tab.focus = () => page.evaluate(() => { window.dispatchEvent(new Event("focus")); });
+      tab.status = () => page.locator("body").textContent();
+      // What the person leaves in the tab: a half message, a room post and the order of the mailboxes.
+      tab.leaveTraces = async () => {
+        await page.locator("#message").fill("Half a thought");
+        await page.evaluate(async post => {
+          sessionStorage.setItem(post, "[]");
+          localStorage.setItem((await import("/core/me.js")).PAIR_ORDER, "[]");
+        }, POST);
+      };
+      tab.traces = () => page.evaluate(async post => [document.getElementById("message").value, sessionStorage.getItem(post),
+        localStorage.getItem((await import("/core/me.js")).PAIR_ORDER)], POST);
+      tab.emptied = async words => {
+        await until(() => tab.loads === 2, `${words}: the page loads again`);
+        await page.waitForLoadState();
+        // A question to the page fails while the next one takes its place.
+        await until(async () => (await tab.traces().catch(() => ["not yet"])).every(value => !value), `${words}: nothing is left`);
+      };
+      tab.untouched = async words => {
+        await pause(200);
+        assert.equal(tab.loads, 1, words);
+        assert.deepEqual(await tab.traces(), ["Half a thought", "[]", "[]"], words);
+      };
+      await page.goto(url);
+      return tab;
+    };
+    await run({ server, open });
+  } finally {
+    await browser.close();
+  }
+}
+
+async function signOut({ page }) {
+  await page.locator("#open-menu").click();
+  await page.locator("#open-settings").click();
+  await page.getByRole("button", { name: "Sign out this device" }).click();
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+}
+
+test("no other request leaves before the answer of /api/me", async () => {
+  for (const [url, before] of [[undefined, []], [link(), ["/api/enroll"]]]) {
+    await withBrowser(async ({ server, open }) => {
+      let answer;
+      server.wait["/api/me"] = new Promise(resolve => { answer = resolve; });
+      const tab = await open(url);
+      if (url) await tab.page.getByRole("button", { name: "Sign in" }).click();
+      await until(() => tab.count("/api/me"), "the first question");
+      await pause(200);
+      assert.deepEqual(tab.asked, [...before, "/api/me"]);
+      answer();
+      await tab.connected();
+      assert.equal(tab.asked[before.length + 1], "/api/sessions");
+    });
+  }
+});
+
+test("a refused person gets the sign-in screen, and a server without the route gives the page of today", async () => {
+  await withBrowser(async ({ open }) => {
+    const tab = await open();
+    await until(async () => (await tab.status()).includes("Access required"), "the sign-in screen");
+    assert.deepEqual(tab.asked, ["/api/me"]);
+  }, { me: refused(401) });
+  for (const [name, me] of NOT_BUILT) {
+    await withBrowser(async ({ open }) => {
+      const tab = await open();
+      await tab.connected();
+      assert.ok(await tab.page.evaluate(async () => (await import("/core/me.js")).can("administer")), name);
+    }, { me });
+  }
+});
+
+test("on focus another identity empties the page, and anything else changes nothing", async () => {
+  const cases = [
+    ["another account", person({ account: "moss" }), true],
+    ["another role", person({ role: "viewer", capabilities: ["read"] }), true],
+    ["another revision", person({ revision: 2 }), true],
+    ["signed out", refused(401), true],
+    ["the same one", person(), false],
+    ["no connection", null, false],
+    ["a broken server", refused(500), false],
+    ...NOT_BUILT.map(([name, answer]) => [name, answer, false]),
+  ];
+  for (const [name, answer, ends] of cases) {
+    await withBrowser(async ({ server, open }) => {
+      const tab = await open();
+      await tab.connected();
+      await tab.leaveTraces();
+      const before = tab.count("/api/me");
+      server.me = answer;
+      await tab.focus();
+      await until(() => tab.count("/api/me") > before, `${name}: the question`);
+      if (ends) await tab.emptied(name);
+      else await tab.untouched(name);
+    });
+  }
+});
+
+test("a sign-out in one tab empties the other one", async () => {
+  const cases = [
+    ["with a channel", {}],
+    ["with a channel, on a server without /api/me", { me: refused(404) }],
+    ["without a channel, on focus", { channel: false }],
+  ];
+  for (const [name, options] of cases) {
+    await withBrowser(async ({ open }) => {
+      const other = await open();
+      await other.connected();
+      await other.leaveTraces();
+      const tab = await open();
+      await tab.connected();
+      await signOut(tab);
+      await tab.emptied(`${name}, the tab itself`);
+      if (options.channel === false) await other.focus();
+      await other.emptied(name);
+      await until(async () => (await other.status()).includes("Access required"), `${name}: the sign-in screen`);
+    }, options);
+  }
+});
+
+test("a link used in one tab empties the other one only for another person", async () => {
+  for (const [name, enrolls, ends] of [["another person", person({ account: "moss" }), true], ["the same person", person(), false]]) {
+    await withBrowser(async ({ server, open }) => {
+      const other = await open();
+      await other.connected();
+      await other.page.locator("#message").fill("Half a thought");
+      server.enrolls = enrolls;
+      const before = other.count("/api/me");
+      const tab = await open(link());
+      await tab.page.getByRole("button", { name: "Sign in" }).click();
+      await tab.connected();
+      await until(() => other.count("/api/me") > before, `${name}: the question`);
+      if (ends) return other.emptied(name);
+      await pause(200);
+      assert.equal(other.loads, 1, name);
+      return assert.equal(await other.page.locator("#message").inputValue(), "Half a thought", name);
+    });
+  }
+});
+
+test("a tab that starts again under another person has no room post of the one before", async () => {
+  await withBrowser(async ({ server, open }) => {
+    const tab = await open();
+    await tab.connected();
+    const post = () => tab.page.evaluate(name => sessionStorage.getItem(name), POST);
+    await tab.leaveTraces();
+    await tab.page.reload();
+    await tab.connected();
+    assert.equal(await post(), "[]", "the same person keeps it");
+    server.me = person({ account: "moss" });
+    await tab.page.reload();
+    await tab.connected();
+    assert.equal(await post(), null);
+  });
+});
+
+test("an event that comes after the end of the identity is dropped", async () => {
+  await withBrowser(async ({ server, open }) => {
+    const tab = await open();
+    await tab.connected();
+    server.me = person({ account: "moss" });
+    // The page stays as it is at the end of the identity, because the next one does not come.
+    let load;
+    server.wait["/"] = new Promise(resolve => { load = resolve; });
+    const found = await tab.page.evaluate(async () => {
+      const stream = window.streams.at(-1);
+      const say = text => stream.dispatchEvent(new MessageEvent("snapshot", { data: JSON.stringify({
+        status: "Connected", send: true, generation: "demo", pending: [],
+        events: [{ id: text, kind: "message", role: "assistant", text, timestamp: Date.now() / 1000 }],
+      }) }));
+      const shown = () => document.getElementById("events").textContent;
+      const wait = async done => {
+        for (let turn = 0; turn < 400 && !done(); turn += 1) await new Promise(resolve => { setTimeout(resolve, 10); });
+      };
+      say("Early words");
+      await wait(() => shown().includes("Early words"));
+      const early = shown().includes("Early words");
+      window.dispatchEvent(new Event("focus"));
+      await wait(() => stream.closed);
+      say("Late words");
+      // The page would connect again when it comes back into view.
+      window.dispatchEvent(new Event("online"));
+      return { early, closed: stream.closed, left: /Early words|Late words/.test(shown()),
+        open: window.streams.filter(({ closed }) => !closed).length };
+    });
+    load();
+    assert.deepEqual(found, { early: true, closed: true, left: false, open: 0 });
+  });
+});
+
+test("once a minute the page asks again, but only while the mail is open", async () => {
+  await withBrowser(async ({ open }) => {
+    const tab = await open();
+    await tab.connected();
+    const minute = () => tab.page.evaluate(() => { for (const callback of window.everyMinute) callback(); });
+    const before = tab.count("/api/me");
+    await minute();
+    await pause(200);
+    assert.equal(tab.count("/api/me"), before);
+    await tab.page.evaluate(async () => (await import("/core/view.js")).openView("mail"));
+    await minute();
+    await until(() => tab.count("/api/me") > before, "the question");
+  }, { me: person({ mail: [{ id: "desk", label: "Desk" }] }) });
+});

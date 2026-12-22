@@ -5,6 +5,7 @@ import { renderEvents } from "../messages/ui-messages.js";
 import { holdOutbox, reconcileOutbox, restoreOutbox } from "../messages/ui-outbox.js";
 import { request } from "./api.js";
 import { followSessions, message, upcalls } from "./legacy-dom.js";
+import { identityEnded } from "./me.js";
 import { createSlice } from "./store.js";
 
 // `rooms[id]` is the last snapshot of a room, with the keys the server gave it, and `connection`: the same four words
@@ -66,6 +67,10 @@ function resumeConnection() {
 }
 
 export function connectSession() {
+  // The end of the identity closed the stream, and each listener below drops an event of a stream that is not `source`.
+  // So it is enough that no new one opens until the page has loaded again. The page tests run this function without the
+  // imports, hence the `typeof`.
+  if (typeof identityEnded === "function" && identityEnded()) return closeStream();
   // A session list can finish loading after the tab has gone into the background.
   if (document.hidden) return suspendConnection();
   source?.close();

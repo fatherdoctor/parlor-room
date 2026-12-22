@@ -1,8 +1,22 @@
 // Who uses this page, and what that person may do. This slice only decides what the page offers, and protects nothing: the
-// server does not check a role yet. That comes with the sign-in, and until then every device that got in is an owner.
+// server checks each request by itself. When the person changes or signs out, this file empties the page: it loads again.
+import { browserSession, browserStorage } from "../lib/device-prefs.js";
+import { request } from "./api.js";
 import { createSlice, getState } from "./store.js";
+import { currentView } from "./view.js";
 
-// Until the page asks the server who is there, every device that got in is one owner.
+// Where this browser keeps the order of the mailbox pairs (IDs only). It belongs to one person.
+export const PAIR_ORDER = "parlor-room-mail-order";
+// Where a tab keeps whose room posts are in its storage. A browser can drop a tab in the background and start it again
+// after another person has signed in.
+const WHOSE = "parlor-room-whose";
+const MAIL_CHECK_MS = 60000;
+// What one tab says to the others: nothing but one of these words.
+const CHANNEL = "parlor-room";
+const SIGNED_OUT = "ended";
+const LOOK = "changed";
+
+// Until the server says who is there, every device that got in is one owner.
 const slice = createSlice("me", {
   account: null, label: "", role: "owner", capabilities: ["read", "write", "administer"], mail: [], devices: [],
 });
@@ -16,4 +30,151 @@ export const me = state => state.me;
 // `word` is "read", "write" or "administer".
 export function can(word, state = getState()) {
   return me(state).capabilities.includes(word);
+}
+
+// --- The answer of the server ---
+
+// The person of the last answer, or null while the server gave none.
+let known = null;
+let ended = false;
+
+// True from the end of the identity until the page has loaded again. Nothing may be drawn or connected in between.
+export const identityEnded = () => ended;
+
+const identityOf = ({ account, role, revision }) => JSON.stringify([account, role, revision ?? null]);
+
+// The answer, or null when the server has no such route yet.
+async function askMe() {
+  let answer;
+  try {
+    answer = await request("/api/me");
+  } catch (error) {
+    // UNTIL THE SERVER HAS ITS PART: these two answers keep the one owner above. A later change removes this line.
+    if (error.status === 404 || (error.status === 503 && error.error === "not_built")) return null;
+    throw error;
+  }
+  if (typeof answer?.account !== "string" || !Array.isArray(answer.capabilities)) throw new TypeError("The answer names nobody.");
+  return answer;
+}
+
+// The first question of the page. It throws when the server refuses or does not answer.
+export async function loadMe() {
+  let answer;
+  try {
+    answer = await askMe();
+  } catch (error) {
+    if (error.status === 401) forget();
+    throw error;
+  }
+  if (!answer) return;
+  known = identityOf(answer);
+  keepOwnPosts();
+  setMe({ ...answer, label: answer.label ?? "", mail: answer.mail ?? [], devices: answer.devices ?? [] });
+}
+
+// Runs before any room is drawn. Posts of another person go, and so do posts that nobody is named for: a request that
+// ended while the page was closing can have written one after `forget`.
+function keepOwnPosts() {
+  try {
+    const session = browserSession();
+    if (session?.getItem(WHOSE) === known) return;
+    session?.clear();
+    session?.setItem(WHOSE, known);
+  } catch {
+    // Storage can be turned off. It then holds nothing.
+  }
+}
+
+// --- The end of an identity ---
+
+function forgetPairOrder() {
+  try {
+    browserStorage()?.removeItem(PAIR_ORDER);
+  } catch {
+    // As above.
+  }
+}
+
+function forget() {
+  forgetPairOrder();
+  try {
+    browserSession()?.clear();
+  } catch {
+    // As above.
+  }
+}
+
+let channel;
+
+// The channel to the other tabs, or null in a browser without one: its tabs find out on focus.
+function tabs() {
+  if (channel === undefined) {
+    try {
+      channel = new BroadcastChannel(CHANNEL);
+    } catch {
+      channel = null;
+    }
+  }
+  return channel;
+}
+
+// This tab signed out. Whoever calls this empties the page itself.
+export function signedOut() {
+  forget();
+  tabs()?.postMessage(SIGNED_OUT);
+}
+
+// A link was used, so another person can be here now. The other tabs ask the server, and stay as they are for the same one.
+export function signedIn() {
+  forgetPairOrder();
+  tabs()?.postMessage(LOOK);
+}
+
+// Set by `watchMe`: closes the stream and takes the conversation off the page.
+let clearPage = () => {};
+
+function end() {
+  if (ended) return;
+  ended = true;
+  // Ends the open requests. It stands before the reload, because it would stop that too.
+  window.stop();
+  try {
+    clearPage();
+  } finally {
+    forget();
+    // The address has the name of the open chat.
+    window.history.replaceState(null, "", window.location.pathname);
+    // Room drafts, pictures and mail live in many modules. Only loading again is sure to drop them all.
+    window.location.reload();
+  }
+}
+
+async function check() {
+  if (ended) return;
+  // The sign-in screen can show drafts for recovery after a refused request. A second refusal says nothing new and must
+  // not take them. This is read before the question: a refusal that another request gets meanwhile does not count.
+  const onSignInScreen = getState().sessions?.length === 0;
+  let gone = false;
+  try {
+    const answer = await askMe();
+    gone = answer !== null && identityOf(answer) !== known;
+  } catch (error) {
+    // Any other failure says nothing about the person.
+    gone = error.status === 401 && !onSignInScreen;
+  }
+  if (!gone || ended) return;
+  tabs()?.postMessage(LOOK);
+  end();
+}
+
+// Called once, after `loadMe` let the page start.
+export function watchMe(clear) {
+  clearPage = clear;
+  window.addEventListener("focus", () => void check());
+  setInterval(() => { if (currentView(getState()) === "mail") void check(); }, MAIL_CHECK_MS);
+  tabs()?.addEventListener("message", ({ data }) => {
+    // A sign-out needs no question, and is not passed on: each tab hears it from the first one.
+    if (data === SIGNED_OUT) end();
+    else if (data === LOOK) void check();
+  });
 }
