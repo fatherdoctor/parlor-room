@@ -15,11 +15,13 @@ from .first_setup import add_arguments as add_setup_arguments, run_check, run_se
 from .registry import confirm, join, link, unlink
 from .room import cli as member_cli
 from .server import UPLOADS_AT_ONCE, ClientSlots, HistoryLimits, Server
+from .version import version
 
 
 def main(argv=None):
     # The docstring of this module is the first text of --help.
     parser = argparse.ArgumentParser(prog="parlor-room", description=__doc__)
+    parser.add_argument("--version", action="version", version=f"Parlor Room {version()}")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("serve", help="serve the configured private room").add_argument("config", type=Path)
     for command, help_text in (("key", "reset access and create a one-use link"),
