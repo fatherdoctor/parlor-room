@@ -13,6 +13,7 @@ import { closeStream, connectSession, source } from "../core/stream.js";
 import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, setSessionStatus, stopPlayback } from "../messages/ui-messages.js";
 import { applySiteColor } from "../settings/colors.js";
+import { applySitePerson } from "../settings/person.js";
 import { applySiteDisplay } from "../settings/ui-settings.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { ChatList, QuickLinks } from "./chat-list.js";
@@ -184,8 +185,9 @@ export async function refreshSessionSummaries() {
     const askedAt = performance.now();
     const response = await request("/api/sessions?summary=1");
     if (sessions !== current || !Array.isArray(response.sessions)) return;
-    // Another device can have chosen a color since.
+    // Another device can have chosen a color or another face since.
     applySiteColor(response.site, askedAt);
+    applySitePerson(response.site, askedAt);
     mergeSessionList(response.sessions);
     renderSessions();
   } catch (error) {
@@ -214,6 +216,7 @@ function showNoSessions() {
 export function loadSessions(response) {
   applySiteDisplay(response.site);
   applySiteColor(response.site);
+  applySitePerson(response.site);
   site = response.site;
   quickLinks = site?.links ?? [];
   renderQuickLinks();

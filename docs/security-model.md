@@ -250,4 +250,4 @@ Browser access, enrollment and the conditions for serving beyond loopback are in
 
 A signed-in browser can end its own session with `POST /api/logout`, which passes the same Host, Origin and cookie checks as every write, can never name another device, leaves a `sign_out` audit record, and ends the open streams of that session.
 
-A signed-in browser can also change one setting of the site, the color of the page, with `POST /api/settings/color`. It passes the same checks, takes only a set name or `#rrggbb`, leaves a `set_color` audit record, and writes one small file beside the access file.
+A signed-in browser can also change one setting of the site, the color of the page, with `POST /api/settings/color`. It passes the same checks, takes only a set name or `#rrggbb`, leaves a `set_color` audit record, and writes one small file beside the access file. `POST /api/room/person` does the same for how the person is shown in the rooms: a chat name, one of eight color names and a face word. It refuses a name that a reader could take for a member, leaves a `room_person` audit record without the name, and no agent gets the values.

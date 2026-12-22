@@ -1,5 +1,6 @@
 """The routes of the one-to-one sessions: the chat list, the stream, earlier pages, send and stop."""
 
+from .person import read_person
 from .routes import Response, Route, Stream, on_session
 from .settings_api import read_color
 
@@ -21,6 +22,8 @@ def list_sessions(request):
     # Only a choice that was made: a site without one answers as it always did.
     if color := read_color(request.settings.access):
         site["color"] = color
+    if any((person := read_person(request.settings.access)).values()):
+        site["person"] = person
     return Response(200, {"sessions": rows, "site": site})
 
 

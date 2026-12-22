@@ -208,6 +208,12 @@ class Profiles:
         return {chat_name_key(name) for name in names if name is not None}
 
     @classmethod
+    def has_name(cls, tx, name):
+        """Whether a reader can take this name for a member of the room, also for a removed one."""
+        stored = cls.stored(tx)
+        return any(chat_name_key(name) in cls.names(member, stored) for member in Roster.of(tx.room))
+
+    @classmethod
     def set(cls, tx, member_id, name, look, face):
         """Keep the three values, each checked by the caller, and return the profile as it is shown now. None gives
         the value of the configuration back. A name that a reader can take for another member, also for a removed
@@ -231,8 +237,9 @@ class Profiles:
         return cls.shown(member, {member_id: row})
 
 
-# `set_profile(tx, member_id, name, look, face)`, for the operator's route.
+# `set_profile(tx, member_id, name, look, face)` and `has_name(tx, name)`, for the operator's routes.
 set_profile = Profiles.set
+has_name = Profiles.has_name
 
 
 class Roster:
