@@ -1,0 +1,142 @@
+// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
+// What a viewer, an operator and an owner find in one room. Every message is invented, and no request leaves the test.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { test } = require("node:test");
+const { chromium } = require("playwright");
+const { serveApp, web } = require("./web_source.js");
+
+const origin = "http://localhost";
+const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
+const desk = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" };
+const nameless = fixture.members.map(member => ({ ...member, muted: false, session: null, profile: { name: null, look: null, face: null } }));
+const message = (seq, extra = {}) => ({
+  id: `aa${String(seq).padStart(30, "0")}`, seq, kind: "message", role: "assistant", text: `Message ${seq}`,
+  timestamp: 1797724800 + seq, sender_id: "claude-a", mentions: [], ...extra,
+});
+const talk = [message(1, { role: "user", sender_id: "kite" }), message(2), message(3, { text: "Hello.\n\n[pitch]\nname: Pebble\nlook: rose" })];
+
+const ROLES = {
+  viewer: { capabilities: ["read"], offers: [] },
+  operator: { capabilities: ["read", "write"], offers: ["nudge"] },
+  owner: { capabilities: ["read", "write", "administer"], offers: ["nudge", "mute", "remove", "add"] },
+};
+const personOf = role => ({ account: "kite", label: "Kite", role, capabilities: ROLES[role].capabilities, mail: [], devices: [] });
+
+async function withRoom(role, run, { width = 1280, kept = null } = {}) {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const page = await browser.newPage({ viewport: { width, height: 740 } });
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.addInitScript(post => {
+      if (post) sessionStorage.setItem("parlor-room:room-post:desk", JSON.stringify([post]));
+      window.EventSource = class extends EventTarget {
+        constructor(url) {
+          super();
+          this.url = url;
+          window.testStream = this;
+        }
+
+        close() {}
+      };
+    }, kept);
+    const sends = [];
+    await page.route(`${origin}/**`, route => {
+      const { pathname } = new URL(route.request().url());
+      if (route.request().method() === "POST") {
+        sends.push(pathname);
+        return route.fulfill({ json: { ok: true } });
+      }
+      if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions: [desk] } });
+      if (pathname === "/core/me.js") {
+        // The person is known before anything is drawn, as after the answer of /api/me.
+        const source = fs.readFileSync(path.join(web, "core/me.js"), "utf8");
+        return route.fulfill({ contentType: "text/javascript", body: `${source}\nsetMe(${JSON.stringify(personOf(role))});\n` });
+      }
+      return serveApp(route, pathname);
+    });
+    await page.goto(`${origin}/#s=desk`);
+    await page.waitForFunction(() => window.testStream && document.documentElement.dataset.look);
+    const emit = (messages, members = nameless) => page.evaluate(value => window.testStream.dispatchEvent(
+      new MessageEvent("snapshot", { data: JSON.stringify(value) })),
+    { ...fixture, earlier: null, images: {}, messages, members, people: { kite: "Kite" }, offers: ROLES[role].offers });
+    await run({ page, emit });
+    assert.deepEqual(sends, [], "nothing is sent by itself");
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+}
+
+// For each role: what is there.
+const EXPECTED = {
+  viewer: { viewOnly: 1, box: 0, roomMenu: 0, headFaces: 0, agentName: 0, ownName: 0, pitch: 0, entries: null,
+    empty: [], noAgents: [] },
+  operator: { viewOnly: 0, box: 1, roomMenu: 0, headFaces: 2, agentName: 1, ownName: 1, pitch: 0, entries: ["Nudge"],
+    empty: ["Write to Claude desk", "Write to Planner"], noAgents: [] },
+  owner: { viewOnly: 0, box: 1, roomMenu: 1, headFaces: 2, agentName: 1, ownName: 1, pitch: 1,
+    entries: ["Nudge", "Mute", "Name and icon", "Remove from room"],
+    empty: ["Ask them to pitch", "Name them yourself", "Skip"], noAgents: ["Agents"] },
+};
+
+for (const width of [360, 1280]) {
+  for (const [role, expected] of Object.entries(EXPECTED)) {
+    test(`at ${width} px the room has for a person with the role ${role} what the role can use`, async () => {
+      await withRoom(role, async ({ page, emit }) => {
+        await emit(talk);
+        await page.locator('.feed [data-seq="3"]').waitFor({ state: "attached" });
+        const count = selector => page.locator(selector).count();
+        const found = {
+          viewOnly: await page.getByText("View only", { exact: true }).count(), box: await count(".room .composer"),
+          roomMenu: await count(".room-dots"), headFaces: await count(".face-row button"),
+          agentName: await count('.feed [data-seq="2"] button.name'), ownName: await count('.feed [data-seq="1"] button.name'),
+          pitch: await count(".pitch"), entries: null,
+        };
+        assert.equal(await count(".face-row .face"), 2, "the faces are there for everyone");
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "nothing scrolls sideways");
+        if (role === "viewer") {
+          const line = await page.locator(".view-only").boundingBox();
+          assert.ok(line.x >= 0 && line.x + line.width <= width && line.y + line.height <= 740, JSON.stringify(line));
+          await page.locator('.feed [data-seq="2"] .face').click();
+          assert.equal(await count("dialog[open]"), 0, "a face without a menu opens nothing");
+        } else {
+          await page.locator(".face-row button").first().click();
+          found.entries = await page.locator("dialog.member-menu[open] [role=menuitem]").allTextContents();
+          await page.keyboard.press("Escape");
+        }
+
+        const buttons = () => page.locator(".empty-room button").allTextContents();
+        await emit([]);
+        await page.locator(".empty-room").waitFor();
+        found.empty = await buttons();
+        await emit([], []);
+        await page.locator(".empty-room.no-agents").waitFor();
+        found.noAgents = await buttons();
+        assert.deepEqual(found, expected);
+      }, { width });
+    });
+  }
+}
+
+test("a viewer gets no draft and no unconfirmed post of the person before", async () => {
+  const kept = { id: "c1".repeat(16), text: "A post of before", at: 1797724800, state: "unconfirmed", image: false };
+  const texts = page => page.evaluate(() => [...document.querySelectorAll(".room .copy")].map(node => node.textContent)
+    .concat([...document.querySelectorAll(".room textarea")].map(node => node.value)));
+  for (const role of ["viewer", "operator"]) {
+    await withRoom(role, async ({ page, emit }) => {
+      await page.evaluate(async () => (await import("/composer/box.js")).writeDraft("desk", "A draft of before"));
+      await emit([message(1)]);
+      await page.locator('.feed [data-seq="1"]').waitFor({ state: "attached" });
+      if (role === "operator") {
+        await page.locator(".receipt .again").waitFor();
+        assert.deepEqual(await texts(page), ["Message 1", "A post of before", "A draft of before"]);
+        // The same page with a lower role.
+        await page.evaluate(async value => (await import("/core/me.js")).setMe(value), personOf("viewer"));
+        await page.locator(".view-only").waitFor();
+      }
+      assert.deepEqual(await texts(page), ["Message 1"], role);
+    }, { kept });
+  }
+});

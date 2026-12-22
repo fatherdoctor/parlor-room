@@ -10,15 +10,29 @@ function safeMarkdownLink(value) {
     && !/[\s\u0000-\u001f\u007f\\]/.test(value);
 }
 
+// The host that a browser would open, or null for an address that it cannot read.
+function linkHost(address) {
+  try {
+    return new URL(address).host;
+  } catch {
+    return null;
+  }
+}
+
 function inlineToken(text) {
   if (text[0] === '\\' && text.length > 1) return { size: 2, text: text[1] };
   const code = text.match(/^(`+)([\s\S]*?[^`])\1(?!`)/);
   if (code) return { size: code[0].length, node: markdownNode('code', code[2]) };
   const link = text.match(/^\[([^\]\n]+)\]\(([^()\s]+)\)/);
-  if (link && safeMarkdownLink(link[2])) {
+  const host = link && safeMarkdownLink(link[2]) ? linkHost(link[2]) : null;
+  if (host) {
     const node = markdownNode('a');
     node.href = link[2];
+    // In the same tab a phone would lose the chat.
+    node.target = '_blank';
     node.rel = 'noreferrer noopener';
+    // The words can name another place than the address.
+    if (link[1] !== link[2]) node.title = host;
     return { size: link[0].length, node, inner: link[1] };
   }
   for (const marker of ['**', '__', '*', '_']) {

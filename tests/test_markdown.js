@@ -26,7 +26,7 @@ class Node {
   addEventListener() {}
 }
 const createTextNode = text => { const node = new Node('#text'); node.textContent = text; return node; };
-const context = vm.createContext({ document: { createElement: tag => new Node(tag), createTextNode } });
+const context = vm.createContext({ URL, document: { createElement: tag => new Node(tag), createTextNode } });
 const web = path.join(__dirname, '../parlor_room/web');
 const script = name => fs.readFileSync(path.join(web, name), 'utf8').replace(/^import .*;$/gm, '').replaceAll('export ', '');
 vm.runInContext(script('lib/markdown.js'), context);
@@ -66,6 +66,25 @@ assert.ok(hostile.textContent.includes('[bad](#section)'));
 assert.equal(descendants(hostile, 'code')[0].textContent, '**literal**');
 const mixedScheme = context.renderMarkdown('[mixed](HtTpS://example.org/path) [plain](HTTP://example.org)');
 assert.deepEqual(descendants(mixedScheme, 'a').map(node => node.href), ['HtTpS://example.org/path', 'HTTP://example.org']);
+// A link opens in a new tab and says its host when its text is not its address. `title` null: no title; no row: plain text.
+const plainAddress = 'https://example.org/path';
+// Joined here, because the whole would look like a mail address.
+const withUser = `https://${['example.org', 'pebble.example'].join('@')}/`;
+for (const [what, words, address, link] of [
+  ['the address as text', plainAddress, plainAddress, { title: null }],
+  ['words as text', 'the guide', plainAddress, { title: 'example.org' }],
+  ['another address as text', plainAddress, 'https://pebble.example:8443/path', { title: 'pebble.example:8443' }],
+  ['a user name before the host', 'example.org', withUser, { title: 'pebble.example' }],
+  ['a port that cannot be', 'wrong', 'https://example.org:99999/', null],
+  ['no host', 'wrong', 'https://:80/', null],
+  ['a script', 'wrong', 'javascript:alert', null],
+]) {
+  const source = `[${words}](${address})`;
+  const drawn = context.renderMarkdown(source);
+  const found = descendants(drawn, 'a').map(node => [node.href, node.target, node.rel, node.title ?? null]);
+  assert.deepEqual(found, link ? [[address, '_blank', 'noreferrer noopener', link.title]] : [], what);
+  assert.equal(drawn.textContent, link ? words : source, what);
+}
 assert.equal(context.renderMarkdown('unclosed **text').textContent, 'unclosed **text');
 const escapedTable = context.renderMarkdown('| Name \\| Alias | State |\n| --- | --- |\n| left \\| mid \\| end | Ready |');
 assert.deepEqual(descendants(escapedTable, 'th').map(node => node.textContent), ['Name | Alias', 'State']);
