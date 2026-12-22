@@ -1,7 +1,7 @@
 """The reply policy over the real store and the real rate counter in a temporary folder.
 
-`triggers.cancel` is a fake that records its calls, as the design asks (section 11, task 17). The tables
-`reply_triggers` and `wake_state` are stand-ins with the columns of the room design, sections 6.2 and 6.3, that
+`triggers.cancel` is a fake that records its calls, as the design asks (section 11, task 17). The table
+`reply_triggers` is a stand-in with the columns of the room design, section 6.2, that
 the policy reads, so these tests hold whatever the other modules store beside them. A reply is made as the member
 pipeline makes it: the trigger is used and the budget gate runs in one transaction, and a refusal rolls both back.
 
@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from parlor_room.room import members, policy, store, triggers, wake
+from parlor_room.room import members, policy, store, triggers, wake_ledger
 from parlor_room.room.pipeline import Decision, PostContext, Principal, Refusal, WakeContext
 from parlor_room.site_config import RoomConfig, RoomMember, valid_time_zone
 
@@ -55,8 +55,6 @@ def window(start, end, days=EVERY_DAY, zone="UTC"):
 
 
 class PolicyCase(unittest.TestCase):
-    wake_table = True  # the wake controller has its table
-
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="room-policy-test-")
         self.addCleanup(folder.cleanup)
@@ -69,7 +67,7 @@ class PolicyCase(unittest.TestCase):
                 (members, "roster", lambda tx: tx.room.members),
                 (triggers, "ensure_schema", self.trigger_schema),
                 (triggers, "cancel", self.cancel),
-                (wake, "ensure_schema", self.wake_schema if self.wake_table else lambda tx: None)):
+                (wake_ledger, "LEDGER", wake_ledger.Ledger(str(Path(folder.name) / "wake-ledger.jsonl")))):
             stand_in = patch.object(target, name, value)
             stand_in.start()
             self.addCleanup(stand_in.stop)
@@ -81,12 +79,7 @@ class PolicyCase(unittest.TestCase):
     @staticmethod
     def trigger_schema(tx):
         tx.execute("CREATE TABLE IF NOT EXISTS reply_triggers (trigger_id TEXT PRIMARY KEY, member_id TEXT,"
-                   " source TEXT, state TEXT, reason TEXT, opened_at REAL)")
-
-    @staticmethod
-    def wake_schema(tx):
-        tx.execute("CREATE TABLE IF NOT EXISTS wake_state (trigger_id TEXT PRIMARY KEY, state TEXT,"
-                   " member_id TEXT, attempt_id TEXT, cause TEXT, borrowed INTEGER NOT NULL DEFAULT 0, at REAL)")
+                   " source TEXT, state TEXT, reason TEXT, opened_at REAL, asked_seq INTEGER)")
 
     def cancel(self, tx, where, reason):
         """The fake of `triggers.cancel`: it notes the call, cancels in the stand-in table and gives the pairs."""
@@ -184,12 +177,10 @@ class PolicyCase(unittest.TestCase):
     def wake(self, member_id="claude-a", cause="auto"):
         return self.call(policy.allows_wake, WakeContext("desk", member_id, "a1" * 16, (), cause))
 
-    def woken(self, trigger_id, at, member_id="claude-a", attempt_id=None, cause="auto", borrowed=0,
-              state="sent"):
-        """One row of the wake table, as the controller writes it."""
-        self.run_sql("INSERT INTO wake_state (trigger_id, state, member_id, attempt_id, cause, borrowed, at)"
-                     " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                     (trigger_id, state, member_id, attempt_id, cause, borrowed, at))
+    def woken(self, at, member_id="claude-a", cause="auto"):
+        """One line of the wake ledger, as an attempt of the room charges it."""
+        self.assertEqual(wake_ledger.charge(member_id, self.next_id(), cause, "live", "room:desk", at),
+                         Decision(True))
 
     def assert_wakes(self, cases):
         """At each time the policy gives this answer to a wake of claude-a."""
@@ -673,6 +664,13 @@ class BudgetTests(PolicyCase):
         self.assertEqual(self.refused(429, "reply_rate_limited", policy.gate_budget,
                                       self.post(trigger_id="d" * 32)).retry_after, 40)
 
+    def test_a_handoff_trigger_that_an_operator_mention_joined_is_the_operators_ask(self):
+        self.reply()
+        joined = self.trigger()
+        self.run_sql("UPDATE reply_triggers SET asked_seq = 7 WHERE trigger_id = ?", (joined,))
+        self.assertEqual(self.may_reply(source="mention"), Decision(True))
+        self.reply(trigger_id=joined)
+
     def test_a_gap_for_replies_to_the_operator_denies_before_the_post_would_be_refused(self):
         self.apply(room={"operator_gap": 120})
         self.reply(source="mention")
@@ -867,16 +865,12 @@ class MemberPauseTests(PolicyCase):
 
 class MemberWakeTests(PolicyCase):
     def test_a_member_has_a_lower_number_of_automatic_wakes_in_an_hour(self):
-        # Two requests in the last hour: one covered two triggers. A wake that the operator caused, a row that
-        # borrowed a request and a row that waits are no automatic wake of their own.
-        self.woken("t1", NOW - 30 * MINUTE, attempt_id="a2" * 16)
-        self.woken("t2", NOW - 30 * MINUTE, attempt_id="a2" * 16)
-        self.woken("t3", NOW - 10 * MINUTE, attempt_id="a3" * 16, state="sending")
-        self.woken("t4", NOW - 5 * MINUTE, attempt_id="a4" * 16, cause="operator")
-        self.woken("t5", NOW - 4 * MINUTE, attempt_id="a3" * 16, borrowed=1)
-        self.woken("t6", NOW - 3 * MINUTE, state="deferred")
-        self.woken("t7", NOW - 2 * MINUTE, member_id="codex-c", attempt_id="a5" * 16)
-        self.woken("t8", NOW - 61 * MINUTE, attempt_id="a6" * 16)
+        # Two automatic wakes in the last hour. They count whatever became of their rows in the wake table.
+        self.woken(NOW - 61 * MINUTE)
+        self.woken(NOW - 30 * MINUTE)
+        self.woken(NOW - 10 * MINUTE)
+        self.woken(NOW - 5 * MINUTE, cause="operator")
+        self.woken(NOW - 2 * MINUTE, member_id="codex-c")
         self.assertEqual(self.wake(), Decision(True))
         self.apply(claude_a={"auto_wakes_per_hour": 3})
         self.assertEqual(self.wake(), Decision(True))
@@ -903,14 +897,11 @@ class MemberWakeTests(PolicyCase):
         self.invalid({"room": {"auto_wakes_per_hour": 2}})
         self.apply(claude_a={"auto_wakes_per_hour": 336})
 
-
-class NoWakeTableTests(PolicyCase):
-    wake_table = False
-
-    def test_a_wake_table_that_does_not_exist_yet_counts_as_empty(self):
-        self.assertEqual(self.run_sql("SELECT name FROM sqlite_master WHERE name = 'wake_state'"), [])
-        self.apply(claude_a={"auto_wakes_per_hour": 1})
-        self.assertEqual(self.wake(), Decision(True))
+    def test_a_ledger_that_cannot_be_read_allows_no_automatic_wake(self):
+        self.apply(claude_a={"auto_wakes_per_hour": 2})
+        wake_ledger.LEDGER.path = None
+        self.assertEqual(self.wake(), UNAVAILABLE)
+        self.assertEqual(self.wake(cause="operator"), Decision(True))
 
 
 class SettingsTests(PolicyCase):

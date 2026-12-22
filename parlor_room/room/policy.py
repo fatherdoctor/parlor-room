@@ -50,9 +50,9 @@ What this module reads and calls outside its own table:
 - `rate.charge` and `rate.retry_after`, for the hourly numbers. A charge is part of the post's transaction, so a
   refused reply costs nothing.
 - `members.roster`, for the members that a change may name and for the kind of a member.
-- `reply_triggers` (the source and the opening time of a trigger) and `wake_state` (the automatic wakes of one
-  member in the last hour). Section 4.7 has no call for either; a table that its module does not create yet
-  counts as empty.
+- `reply_triggers` (the source and the opening time of a trigger; a table that does not exist yet counts as
+  empty) and the file of `wake_ledger` (the automatic wakes of one member in the last hour). Section 4.7 has no
+  call for either.
 """
 
 import json
@@ -131,6 +131,9 @@ class Room:
     """What the other modules say. Each is asked through its own call and looked up when it is needed, so no
     module has to load before this one."""
 
+    # A handoff trigger that an operator mention joined is the operator's ask, as in `triggers.pending`.
+    SOURCE = "CASE WHEN source = 'handoff' AND asked_seq IS NOT NULL THEN 'mention' ELSE source END AS source"
+
     @staticmethod
     def module(name):
         return import_module(f"{__package__}.{name}")
@@ -151,23 +154,26 @@ class Room:
         """The source and the opening time of a trigger of this member, or None."""
         if not isinstance(trigger_id, str):
             return None
-        found = cls.rows(tx, "reply_triggers", "SELECT source, opened_at FROM reply_triggers"
+        found = cls.rows(tx, "reply_triggers", f"SELECT {cls.SOURCE}, opened_at FROM reply_triggers"
                          " WHERE trigger_id = ? AND member_id = ?", (trigger_id, member_id))
         return found[0] if found else None
 
     @classmethod
     def open_triggers(cls, tx, member_id):
-        return cls.rows(tx, "reply_triggers", "SELECT source, opened_at FROM reply_triggers"
+        return cls.rows(tx, "reply_triggers", f"SELECT {cls.SOURCE}, opened_at FROM reply_triggers"
                         " WHERE member_id = ? AND state = 'open'", (member_id,))
 
     @classmethod
     def auto_wakes(cls, tx, member_id):
-        """The times of the member's automatic wakes of the last hour, oldest first: one for each request that
-        was written or is on its way. A row that waits has no attempt, and a borrowed row caused no request."""
-        found = cls.rows(tx, "wake_state", "SELECT MIN(at) AS woken_at FROM wake_state WHERE member_id = ?"
-                         " AND attempt_id IS NOT NULL AND borrowed = 0 AND (cause IS NULL OR cause != 'operator')"
-                         " AND at > ? GROUP BY attempt_id ORDER BY woken_at", (member_id, tx.now - HOUR))
-        return [row["woken_at"] for row in found]
+        """The times of the member's automatic wakes of the last hour, oldest first. They come from the ledger:
+        `wake_state` holds only the newest attempt of a trigger, and none after a "no"."""
+        ledger = cls.module("wake_ledger").LEDGER
+        with ledger.locked():
+            lines, late = ledger.current(tx.now)
+            if late:
+                ledger.write(lines)
+        return sorted(line["at"] for line in lines if line["member"] == member_id
+                      and line.get("cause") != "operator" and line["at"] > tx.now - HOUR)
 
 
 class Check:
