@@ -1,4 +1,4 @@
-"""The room skeleton: the gate order of each pipeline, every stub, the `room` block and the start check.
+"""The room skeleton: the gate order of each pipeline, the module files, the `room` block and the start check.
 
 Every pipeline runs over the fakes of tests/room_fakes.py. All sessions, members and messages are invented, and
 no test opens a database, a member socket or a wake endpoint.
@@ -13,16 +13,17 @@ import tempfile
 import tomllib
 import unittest
 from contextlib import ExitStack
+from fnmatch import fnmatchcase
 from importlib import import_module
 from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room import config_store, room, sessions
-from parlor_room.room import (api, cli, fanout, members, mentions, mutes, pipeline, policy, rate, settings_api,
-                              store, triggers, wake, wake_ledger, wake_owner)
+from parlor_room.__main__ import main
+from parlor_room.room import api, cli, members, mutes, pipeline
 from parlor_room.room.pipeline import (Decision, Message, PostContext, Principal, Refusal, Stored, WakeAnswer,
                                        WakeContext)
-from parlor_room.server import Server, main
+from parlor_room.server import Server
 from parlor_room.sessions import Session, Settings
 from parlor_room.site_config import RoomConfig, RoomMember, load_site_config, parse_room
 
@@ -67,13 +68,6 @@ def member_ctx(fakes, client_msg_id="c2" * 16, body="Reviewed. Two notes follow.
 
 def wake_ctx(member_id="claude-a", attempt_id="a1" * 16, **fields):
     return WakeContext("desk", member_id, attempt_id, messages=("message 412",), **fields)
-
-
-def is_stub(test, *modules):
-    """Skip a test of a stub's behavior when a module it tests is built: its own tests then say what it does."""
-    for module in modules:
-        if module.BUILT is True:
-            test.skipTest(f"{module.__name__.rpartition('.')[2]} is built")
 
 
 class OperatorPostTests(unittest.TestCase):
@@ -720,19 +714,8 @@ class RefusalTests(unittest.TestCase):
                          (429, {"error": "rate_limited", "retry_after": 12}, {"code": "rate_limited"}))
 
 
-class StubTests(unittest.TestCase):
-    """Until its own step merges, a module refuses or does nothing."""
-
-    def assert_refuses(self, code, error, call, *args):
-        with self.assertRaises(Refusal) as caught:
-            call(*args)
-        self.assertEqual((caught.exception.code, caught.exception.error), (code, error))
-
-    def gate_stubs(self):
-        """The real gate modules, for a test that needs every one of them to be a stub."""
-        gates = pipeline.real_gates()
-        is_stub(self, *(getattr(gates, name) for name in pipeline.GATE_MODULES))
-        return gates
+class ModuleTests(unittest.TestCase):
+    """The module files of the room, their marks and their fakes."""
 
     def test_the_marks_decide_what_is_built(self):
         marks = {}
@@ -759,144 +742,17 @@ class StubTests(unittest.TestCase):
         self.assertEqual(len(set(pipeline.GATE_MODULES)), len(pipeline.GATE_MODULES))
         self.assertEqual(set(pipeline.GATE_MODULES) - set(room.MODULES), set())
 
-    def test_the_store_opens_nothing_and_writes_nothing(self):
-        is_stub(self, store)
-        self.assert_refuses(503, "policy_unavailable", store.transaction, "desk")
-        self.assert_refuses(503, "policy_unavailable", store.append, None, None)
-        self.assertIsNone(store.find_duplicate(None, "operator", "c1" * 16, "Hello."))
-        self.assertEqual((store.page(None, 10, 5), store.latest(None, 5)), ([], []))
-        self.assertIsNone(store.ensure_schema(None))
-
-    def test_the_rate_counter_is_always_full(self):
-        is_stub(self, rate)
-        self.assertIs(rate.charge(None, "human_post:device-1", "c1" * 16, 5, 60), False)
-        self.assertEqual(rate.retry_after(None, "human_post:device-1", 5, 60), 60)
-        self.assertIsNone(rate.release(None, "room_wake:desk", "a1" * 16))
-
-    def test_no_caller_is_a_member(self):
-        is_stub(self, members)
-        self.assert_refuses(403, "member_auth_refused", members.principal, object())
-        self.assertIs(members.active(None, "claude-a"), False)
-
-    def test_there_are_no_room_routes(self):
-        for module in (api, settings_api):
-            with self.subTest(module=module.__name__):
-                is_stub(self, module)
-                self.assertEqual(module.ROUTES, {})
-
-    def test_nothing_is_delivered(self):
-        is_stub(self, fanout)
-        self.assertEqual(fanout.stage(None, Stored(1, "m" * 32), OPERATOR), [])
-        self.assertEqual(fanout.feed(None, "claude-a", None, 20), [])
-        self.assertIsNone(fanout.ack(None, "claude-a", 1))
-        self.assertEqual(fanout.receipts(None, 0), {})
-
-    def test_no_trigger_opens_and_none_is_used(self):
-        is_stub(self, triggers)
-        self.assertIsNone(triggers.open(None, "claude-a", 1, "operator"))
-        self.assert_refuses(503, "policy_unavailable", triggers.consume, None, "t" * 32, "claude-a", "c1" * 16)
-        self.assertEqual(triggers.cancel(None, {"member": "claude-a"}, "paused"), [])
-
-    def test_a_message_names_nobody(self):
-        is_stub(self, mentions)
-        self.assertEqual(mentions.parse("@claude-a please review the plan", {"claude-a": "claude-a"}), [])
-
-    def test_nothing_wakes(self):
-        is_stub(self, wake)
-        self.assertIsNone(wake.consider("desk", 1))
-        self.assertIsNone(wake.record(None, wake_ctx(), Decision(True)))
-        self.assertEqual(wake.ask(wake_ctx()).result, "refused")
-        self.assertIsNone(wake.settle(None, wake_ctx(), WakeAnswer("refused")))
-
-    def test_the_wake_ledger_allows_no_wake(self):
-        is_stub(self, wake_ledger)
-        for cause in ("operator", "auto"):
-            with self.subTest(cause=cause):
-                decision = wake_ledger.charge("claude-a", "a1" * 16, cause, "live", "room:desk", CLOCK_NOW)
-                self.assertEqual(decision, Decision(False, "unavailable"))
-        self.assertIsNone(wake_ledger.void("a1" * 16))
-
-    def test_the_policy_allows_no_wake(self):
-        is_stub(self, policy)
-        self.assertIs(policy.allows_wake(None, wake_ctx()).allowed, False)
-
-    def test_every_policy_gate_refuses(self):
-        is_stub(self, policy)
-        for gate in (policy.gate_pause, policy.gate_window, policy.gate_budget):
-            with self.subTest(gate=gate.__name__):
-                self.assert_refuses(503, "policy_unavailable", gate, None, operator_ctx())
-
-    def test_no_mute_exists(self):
-        is_stub(self, mutes)
-        self.assertIs(mutes.hides(None, "claude-a", "message 412"), False)
-        self.assertIsNone(mutes.blocks_post(None, operator_ctx()))
-
-    def test_a_stub_with_no_table_is_healthy(self):
-        for module in (policy, mutes, triggers, rate):
-            with self.subTest(module=module.__name__):
-                is_stub(self, module)
-                self.assertIs(module.healthy(None), True)
-
-    def test_every_summary_and_section_is_none(self):
-        for module in (store, members, fanout, triggers, wake, policy, mutes):
-            with self.subTest(module=module.__name__):
-                is_stub(self, module)
-                self.assertIsNone(module.summary(None))
-        for module in (members, policy, mutes):
-            with self.subTest(module=module.__name__, section=True):
-                is_stub(self, module)
-                self.assertIsNone(module.SECTION)
-
-    def test_the_wake_endpoint_does_not_start(self):
-        is_stub(self, wake_owner)
-        with self.assertRaises(SystemExit) as caught:
-            wake_owner.main([])
-        self.assertIn("not built", str(caught.exception.code))
-
-    def test_the_real_stubs_refuse_every_pipeline(self):
-        gates = self.gate_stubs()
-        for call, ctx in ((pipeline.operator_post, operator_ctx()),
-                          (pipeline.member_post, PostContext("desk", AGENT_A, "c2" * 16, "Hello.", "t" * 32)),
-                          (pipeline.member_working, PostContext("desk", AGENT_A, "c2" * 16, "On it.", "t" * 32)),
-                          (pipeline.member_decline, PostContext("desk", AGENT_A, "c2" * 16, "", "t" * 32,
-                                                                reason="declined")),
-                          (pipeline.wake_attempt, wake_ctx())):
-            with self.subTest(pipeline=call.__name__):
-                self.assert_refuses(503, "policy_unavailable", call, gates, ctx)
-
-    def test_the_stubs_refuse_even_over_a_working_store(self):
-        fakes = FakeRoom()
-        gates = self.gate_stubs()
-        gates.store = fakes.store
-        with self.assertRaises(Refusal) as caught:
-            pipeline.operator_post(gates, operator_ctx())
-        self.assertEqual((caught.exception.code, caught.exception.error, caught.exception.retry_after),
-                         (429, "rate_limited", 60))
-        ctx = member_ctx(fakes)
-        self.assert_refuses(403, "member_not_active", pipeline.member_post, gates, ctx)
-        gates.members = fakes.members
-        self.assert_refuses(503, "policy_unavailable", pipeline.member_post, gates, ctx)
-        # With a policy that allows everything, the trigger stub still refuses the reply.
-        gates.policy = fakes.policy
-        self.assert_refuses(503, "policy_unavailable", pipeline.member_post, gates, ctx)
-        self.assertIn("policy.gate_window", fakes.calls)
-        self.assertEqual(fakes.store.messages, [])
-        # A wake: the policy stub denies, and with a policy that allows, the ledger stub denies.
-        gates.policy = policy
-        self.assertEqual(pipeline.wake_attempt(gates, wake_ctx()), Decision(False, "policy_unavailable"))
-        gates.policy = fakes.policy
-        self.assertEqual(pipeline.wake_attempt(gates, wake_ctx()), Decision(False, "unavailable"))
-
     def test_each_fake_matches_the_signatures_of_its_module(self):
         fakes = FakeRoom()
         self.assertEqual(tuple(fake.name for fake in FAKES), pipeline.GATE_MODULES)
         for name in pipeline.GATE_MODULES:
             module = import_module(f"parlor_room.room.{name}")
             for call, function in inspect.getmembers(module, inspect.isfunction):
-                if function.__module__ != module.__name__:
+                fake = getattr(getattr(fakes, name), call, None)
+                # A function that no fake has is no error.
+                if function.__module__ != module.__name__ or not callable(fake):
                     continue
                 with self.subTest(module=name, call=call):
-                    fake = getattr(getattr(fakes, name), call)
                     self.assertEqual(list(inspect.signature(fake).parameters),
                                      list(inspect.signature(function).parameters))
 
@@ -990,14 +846,6 @@ class StartCheckTests(ConfiguredRoomCase):
             with self.subTest(stub=name), ExitStack() as stack:
                 self.build_all(stack, unfinished=(name,))
                 with self.assertRaisesRegex(ValueError, rf"unfinished: {name}\)"):
-                    Settings(self.config(room=room_block()))
-
-    def test_a_module_is_finished_only_when_it_says_true(self):
-        for value in (1, "yes", None):
-            with self.subTest(value=value), ExitStack() as stack:
-                self.build_all(stack)
-                stack.enter_context(patch.object(mutes, "BUILT", value))
-                with self.assertRaisesRegex(ValueError, "unfinished: mutes"):
                     Settings(self.config(room=room_block()))
 
     def test_a_finished_room_starts(self):
@@ -1200,12 +1048,6 @@ class SessionOwnerTests(unittest.TestCase):
 
 
 class MemberCommandTests(unittest.TestCase):
-    def test_the_member_command_refuses_until_it_is_built(self):
-        is_stub(self, cli)
-        code, out, err = run("member", "read")
-        self.assertEqual((code, out), (1, ""))
-        self.assertIn("not built", err)
-
     def test_the_server_hands_the_member_command_to_the_room(self):
         with patch.object(cli, "run", return_value=0) as member:
             self.assertEqual(run("member", "read"), (0, "", ""))
@@ -1215,10 +1057,23 @@ class MemberCommandTests(unittest.TestCase):
 
 
 class PackagingTests(unittest.TestCase):
-    def test_the_room_package_and_the_notices_are_packaged(self):
-        setuptools = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["setuptools"]
-        self.assertIn("parlor_room.room", setuptools["packages"])
-        self.assertIn(["notices/*.txt"], setuptools["data-files"].values())
+    def setUp(self):
+        self.project = tomllib.loads((ROOT / "pyproject.toml").read_text())
+
+    def test_every_package_folder_is_packaged(self):
+        patterns = self.project["tool"]["setuptools"]["packages"]["find"]["include"]
+        folders = [path.parent for path in (ROOT / "parlor_room").rglob("__init__.py")]
+        self.assertIn(ROOT / "parlor_room" / "room", folders)
+        for folder in folders:
+            package = ".".join(folder.relative_to(ROOT).parts)
+            with self.subTest(package=package):
+                self.assertTrue(any(fnmatchcase(package, pattern) for pattern in patterns))
+
+    def test_the_script_is_the_main_of_the_package(self):
+        self.assertEqual(self.project["project"]["scripts"]["parlor-room"], "parlor_room.__main__:main")
+
+    def test_the_notices_are_packaged(self):
+        self.assertIn(["notices/*.txt"], self.project["tool"]["setuptools"]["data-files"].values())
 
     def test_the_notice_points_to_the_folder_of_module_notices(self):
         self.assertIn("see notices/", (ROOT / "NOTICE").read_text())

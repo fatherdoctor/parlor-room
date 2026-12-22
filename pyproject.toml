@@ -10,10 +10,12 @@ requires-python = ">=3.11"
 readme = "README.md"
 
 [project.scripts]
-parlor-room = "parlor_room.server:main"
+parlor-room = "parlor_room.__main__:main"
 
-[tool.setuptools]
-packages = ["parlor_room", "parlor_room.room"]
+[tool.setuptools.packages.find]
+include = ["parlor_room*"]
+# Without this, setuptools also takes the folders of the page below parlor_room/web/ for packages.
+namespaces = false
 
 # NOTICE ships by default. The per-module notices it points to ship beside it.
 [tool.setuptools.data-files]
