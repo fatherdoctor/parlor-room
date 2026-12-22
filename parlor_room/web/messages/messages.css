@@ -189,5 +189,7 @@
     border-radius: .4rem;
   }
   .message-actions button, .message .code-copy { min-height: 44px; min-width: 44px; }
-  .events .message:not(.show-actions):not(:focus-within) :is(.message-actions, .code-bar) { visibility: hidden; }
+  .events .message:not(.show-actions):not(:focus-within) .message-actions { visibility: hidden; }
+  /* The bar stands above the code, so while it is hidden it must take no space. */
+  .events .message:not(.show-actions):not(:focus-within) .code-bar { display: none; }
 }
