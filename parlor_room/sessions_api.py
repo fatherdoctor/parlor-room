@@ -68,7 +68,9 @@ def send(request):
         message, generation = request.body.get("text"), request.body.get("generation")
         if not isinstance(generation, str) or len(generation) != 32:
             raise ValueError("The draft needs a current session")
-        session.send(message, generation)
+        # "confirmed" when the agent has the message, "pending" while its record does not show it yet.
+        delivery = session.send(message, generation)
+        return {"delivery": delivery} if delivery else None
 
     return on_session(request, act)
 

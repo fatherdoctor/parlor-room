@@ -28,7 +28,7 @@ RECEIPT_CLOCK_MARGIN = 2
 # recorded only at the next step, so it can land well after the receipt window. The warning ends with
 # the watch: a later send, or the terminal, is the place to check after that.
 LATE_RECEIPT_SECONDS = 120
-ENDED = "The agent has ended. Your message stays here."
+ENDED = "The agent has ended."
 
 
 def text(value):
@@ -693,6 +693,7 @@ class TranscriptAdapter:
             raise MessageError(ENDED)
         else:
             raise ValueError("The operator input gate did not accept the message")
+        return self.delivery
 
     def decide(self, approval_id, decision):
         raise ValueError("Answer in the terminal")

@@ -350,7 +350,12 @@ class Gate:
                 source.seek(info.st_size)
                 if not self.paste(message, state, deadline):
                     return False
-                if not self.received(source, message, sent_at, deadline):
+                # From here on the text is typed, so no failure may read as a refusal: the page would offer to send it again.
+                try:
+                    seen = self.received(source, message, sent_at, deadline)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    raise DeliveryUnconfirmed from exc
+                if not seen:
                     raise DeliveryUnconfirmed
                 return True
 

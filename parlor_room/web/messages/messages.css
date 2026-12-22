@@ -102,9 +102,10 @@
 }
 .receipt[data-word="Received"] .sign { background: var(--muted); }
 .receipt[data-word="Received"] .sign::before { border-color: var(--page); }
-.receipt[data-word="Not confirmed"] { padding-inline-end: calc(.75rem + 26px); color: var(--amber); font-size: .75rem; line-height: 1.4; text-align: end; }
-.receipt[data-word="Not confirmed"] .sign { border-color: var(--amber); }
-.receipt[data-word="Not confirmed"] .sign::before {
+.receipt:is([data-word="Not sent"], [data-word="Not sure"]) { color: var(--amber); }
+.receipt[data-word="Not sent"] { color: var(--error); }
+.receipt:is([data-word="Not sent"], [data-word="Not sure"]) .sign { border-color: currentColor; }
+.receipt:is([data-word="Not sent"], [data-word="Not sure"]) .sign::before {
   content: "!";
   inline-size: auto;
   block-size: auto;
@@ -114,6 +115,24 @@
   line-height: 1;
   transform: none;
 }
+/* The line below the bubble says what happened, and a press on it tries again. The finger gets more than the line. */
+.receipt .again[type] {
+  display: block;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  margin-inline-start: auto;
+  padding: 3px calc(.75rem + 26px) 0 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font-size: .75rem;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: end;
+}
+.receipt .again::after { content: ""; position: absolute; inset: min(0px, (100% - 44px) / 2) 0; }
 .copy { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
 .system-copy { color: var(--muted); font-size: .88rem; }
 .activity { min-width: 0; }

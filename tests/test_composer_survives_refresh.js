@@ -125,7 +125,7 @@ test("a draft stranded by a new generation shows why on a 360 px phone and sends
   }
 });
 
-test("text typed during a delayed send survives the reply and a failed delivery", async () => {
+test("text typed during a delayed send survives the reply and a failed delivery, and each message keeps its row", async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const { page, sends, input } = await openPage(browser);
@@ -142,8 +142,11 @@ test("text typed during a delayed send survives the reply and a failed delivery"
     assert.equal(await page.locator("#send").isDisabled(), true);
     await page.keyboard.type("Next thought");
     await input.evaluate(el => el.setSelectionRange(5, 12));
-    await sends[0].route.fulfill({ status: 204 });
-    await page.waitForFunction(() => document.querySelector("#message").placeholder !== "Sending…");
+    const mark = (text, word) => page.locator(".message.user").filter({ hasText: text })
+      .locator(`.receipt[data-word="${word}"]`).waitFor({ state: "attached" });
+    await mark("First message", "Sent");
+    await sends[0].route.fulfill({ json: { ok: true, delivery: "confirmed" } });
+    await mark("First message", "Received");
     const next = { value: "Next thought", disabled: false, focused: true, start: 5, end: 12 };
     assert.deepEqual(await field(page), next);
 
@@ -159,16 +162,16 @@ test("text typed during a delayed send survives the reply and a failed delivery"
     await waitForSends(sends, 2);
     await page.keyboard.type("Third");
     await sends[1].route.fulfill({ status: 503 });
-    await page.waitForFunction(() => !document.querySelector("#draft-recovery").hidden);
+    await mark("Next thought", "Not sure");
     assert.equal((await field(page)).value, "Third");
-    assert.equal(await page.locator("#recovered-drafts li").textContent(), "Next thought");
+    assert.equal(await page.locator("#draft-recovery").isVisible(), false);
 
-    await input.fill("");
-    await page.keyboard.type("Fourth");
     await input.press("Enter");
     await waitForSends(sends, 3);
-    await sends[2].route.fulfill({ status: 503 });
-    await page.waitForFunction(() => document.querySelector("#message").value === "Fourth");
+    await page.keyboard.type("Fourth");
+    await sends[2].route.fulfill({ status: 409 });
+    await mark("Third", "Not sent");
+    assert.equal((await field(page)).value, "Fourth");
     assert.equal((await field(page)).focused, true);
   } finally {
     await browser.close();
@@ -185,6 +188,8 @@ for (const width of [390, 1280]) {
       const switchTo = async id => {
         if (width === 390) await press("#open-sessions");
         await press(`${width === 390 ? "#mobile-session-list" : "#session-list"} [data-session="${id}"]`);
+        // The closed drawer gives the focus to its button, a moment later.
+        if (width === 390) await page.locator('#open-sessions[aria-expanded="false"]').waitFor();
         await emit({});
       };
       const submit = async (selector, file, status, text) => {
@@ -195,12 +200,13 @@ for (const width of [390, 1280]) {
         assert.equal(sends[index].file, file);
         assert.deepEqual(sends[index].body, { session: session.id, text, generation: ready.generation });
         await sends[index].route.fulfill({ status });
-        await page.waitForFunction(() => document.querySelector("#message").placeholder !== "Sending…");
+        await page.locator(`.receipt[data-word="${status === 204 ? "Sent" : "Not sure"}"]`).last().waitFor({ state: "attached" });
+        // The box is ready for the next message, and the keyboard of a phone stays.
         const after = await field(page);
-        assert.equal(after.focused, status !== 204 || width === 1280);
-        assert.equal(after.value, status === 204 ? "" : text);
-        assert.equal(await page.locator("#send").getAttribute("aria-disabled"), status === 204 ? "true" : null);
-        if (width === 390 && status === 204) {
+        assert.equal(after.focused, true);
+        assert.equal(after.value, "");
+        assert.equal(await page.locator("#send").getAttribute("aria-disabled"), "true");
+        if (width === 390) {
           const box = await page.locator("#composer").boundingBox();
           assert.ok(box.y + box.height > 790 && box.y + box.height <= 844);
         }
@@ -223,18 +229,27 @@ for (const width of [390, 1280]) {
       assert.equal(await page.locator("#stop-turn").isVisible(), true);
       assert.equal(await page.locator("#queue").count(), 0);
       await submit("#send", "/api/send", 503, "Second draft");
-      await submit("#send", "/api/send", 204, "Second draft");
+      // Nobody knows whether it arrived, so the first press only asks.
+      const line = page.locator(".receipt .again");
+      assert.equal(await line.textContent(), "Not sure it arrived. Look before you send it again");
+      await press(".receipt .again");
+      assert.equal(await line.textContent(), "Tap again to send it once more");
+      assert.equal(sends.length, 2);
+      await press(".receipt .again");
+      await waitForSends(sends, 3);
+      assert.equal(sends[2].body.text, "Second draft");
+      await sends[2].route.fulfill({ status: 204 });
+      await line.waitFor({ state: "detached" });
       assert.equal(await page.locator(".message.sent").filter({ hasText: "Second draft" }).count(), 1);
       await page.evaluate(() => navigator.clipboard.writeText("Pasted"));
       await input.press("Control+V");
       assert.equal(await input.inputValue(), "Pasted");
-      await submit("#send", "/api/send", 503, "Pasted");
       await submit("#send", "/api/send", 204, "Pasted");
       await press("#stop-turn");
-      await waitForSends(sends, 6);
-      assert.equal(sends[5].file, "/api/control");
-      assert.equal(sends[5].body.action, "stop");
-      await sends[5].route.fulfill({ status: 204 });
+      await waitForSends(sends, 5);
+      assert.equal(sends[4].file, "/api/control");
+      assert.equal(sends[4].body.action, "stop");
+      await sends[4].route.fulfill({ status: 204 });
     } finally {
       await browser.close();
     }

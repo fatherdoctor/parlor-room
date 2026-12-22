@@ -18,6 +18,15 @@ export function browserStorage() {
   }
 }
 
+// The storage of this tab. It outlives a reload.
+export function browserSession() {
+  try {
+    return sessionStorage;
+  } catch {
+    return null; // As above.
+  }
+}
+
 function definition(name) {
   const pref = DEVICE_PREFS[name];
   if (!pref) throw new Error(`Unknown device preference: ${name}`);

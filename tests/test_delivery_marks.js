@@ -1,13 +1,14 @@
-// The mark on the bubble of each message sent in this page: "Sent", "Received" or "Not confirmed". The test runs the
+// The mark on the bubble of each message sent in this page: "Sent", "Received", "Not sent" or "Not sure". The test runs the
 // page's own send, stream and row code on a small DOM.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const { css, declarations, web } = require("./web_source.js");
+const { css, declarations, moduleScript, web } = require("./web_source.js");
 const read = name => fs.readFileSync(path.join(web, name), "utf8");
-const UNCONFIRMED = "Delivery could not be confirmed. Check the terminal before sending again.";
+const settled = () => new Promise(resolve => setImmediate(resolve));
+const UNSURE = "Not sure it arrived. Look before you send it again";
 
 // Enough of a DOM for lib/markdown.js and for a first draw by the vendored Preact.
 class Node {
@@ -47,7 +48,8 @@ const classes = node => (node.className ?? "").split(" ");
 const nodesIn = node => node.children.filter(child => typeof child !== "string").flatMap(child => [child, ...nodesIn(child)]);
 const withClass = (node, name) => nodesIn(node).filter(child => classes(child).includes(name));
 
-function openPage() {
+// `storage` is the one of the tab, which a reload keeps.
+function openPage(storage = new Map()) {
   const notice = { text: "" };
   const requests = [];
   const streams = [];
@@ -77,6 +79,9 @@ function openPage() {
     },
     element: () => ({}),
     setNotice(text) { notice.text = text; },
+    browserSession: () => ({ getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value),
+      removeItem: key => storage.delete(key) }),
+    accessRequired() {},
     renderSessions() {}, renderSessionStatus() {}, renderApprovals() {}, renderTurnControls() {}, renderContextChips() {},
     renderActivity() {}, showDraftRecovery() {}, syncComposer() {}, writeRoom() {},
     request(url, body) {
@@ -87,15 +92,14 @@ function openPage() {
   vm.runInContext(`(() => {${read("vendor/preact-htm.js").replace(/export\s*\{([^}]*)\};?\s*$/,
     (_, names) => `Object.assign(globalThis, {${names.replace(/(\w+) as (\w+)/g, "$2: $1")}});`)}})();`, env);
   vm.runInContext("const showToolSteps = false;", env);
-  for (const name of ["lib/markdown.js", "messages/transcript-view.js", "messages/row.js", "messages/rows.js"]) {
+  for (const name of ["lib/markdown.js", "messages/transcript-view.js", "messages/receipt.js", "messages/row.js", "messages/rows.js"]) {
     vm.runInContext(read(name).replace(/^import .*;$/gm, "").replaceAll("export ", ""), env);
   }
-  vm.runInContext(declarations([
-    "isUserTranscriptEntry", "sentBaseline", "clearSentMessages", "reconcileSentMessages", "recordSentMessage",
+  vm.runInContext(moduleScript("messages/ui-outbox.js") + declarations([
     "renderEvents", "sameTranscriptEvent", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason", "hasPermissionPrompt",
-    "renderFooter", "keepStaleDraft", "sendMessage", "STALL_MS", "connectSession", "newSessionState",
+    "renderFooter", "answered", "SEND_ANSWER_MS", "keepStaleDraft", "sendMessage", "showOwnMessage", "emptyOutbox", "put", "sendAgain", "STALL_MS", "connectSession", "newSessionState",
   ]), env);
-  const state = env.newSessionState();
+  const state = env.newSessionState("example");
   env.states.set("example", state);
   env.connectSession();
 
@@ -107,16 +111,25 @@ function openPage() {
       last = { ...last, ...change };
       streams.at(-1).listeners.snapshot({ data: JSON.stringify(last) });
     },
-    async send(text, failure) {
+    press(text) {
       env.message.value = state.draft = text;
       state.draftGeneration = state.generation;
-      const sending = env.sendMessage();
+      env.sendMessage();
+    },
+    async answer(value) {
       const request = requests.shift();
       assert.equal(request?.url, "/api/send");
-      if (failure) request.reject(failure);
-      else request.resolve();
-      await sending;
+      if (value?.status) request.reject(value);
+      else request.resolve(value);
+      await settled();
     },
+    async send(text, value = { ok: true, delivery: "pending" }) {
+      this.press(text);
+      await this.answer(value);
+    },
+    waits: () => requests.length,
+    // The line below each message that did not arrive.
+    lines: () => env.events.children.flatMap(row => withClass(row, "again").map(node => node.textContent)),
     // Each message on the page with the word of its mark, or null when it has none.
     marks() {
       return env.events.children.filter(row => classes(row).includes("message")).map(row => {
@@ -133,69 +146,65 @@ const reply = (id, text) => ({ ...said(id, text), role: "assistant" });
 
 async function test() {
   {
-    // Sent, then received. The copy and the transcript entry never both show, and no line says "Delivered."
+    // Open at the press, filled when the agent has it. The copy and the transcript entry never both show, and no line
+    // says it too.
     const page = openPage();
     const old = said("u0", "Hello");
     page.snapshot({ events: [old] });
     assert.deepEqual(page.marks(), [["Hello", null]], "a message from before this page has no mark");
-    await page.send("Hello");
-    assert.deepEqual(page.marks(), [["Hello", null], ["Hello", "Sent"]]);
+    page.press("Hello");
+    assert.deepEqual(page.marks(), [["Hello", null], ["Hello", "Sent"]], "before the server answers");
+    await page.answer({ ok: true, delivery: "pending" });
     page.snapshot({ delivery: "pending" });
     assert.deepEqual(page.marks(), [["Hello", null], ["Hello", "Sent"]]);
-    page.snapshot({ delivery: "confirmed", events: [old, said("u1", "Hello")] });
+    page.snapshot({ delivery: "confirmed" });
+    assert.deepEqual(page.marks(), [["Hello", null], ["Hello", "Received"]], "the gate saw it before the events have it");
+    page.snapshot({ events: [old, said("u1", "Hello")] });
     assert.deepEqual(page.marks(), [["Hello", null], ["Hello", "Received"]]);
-    assert.equal(page.notice.text, "");
     page.snapshot({ events: [old, said("u1", "Hello"), reply("a1", "Hi")] });
     assert.deepEqual(page.marks(), [["Hello", null], ["Hello", "Received"], ["Hi", null]]);
+    await page.send("At once", { ok: true, delivery: "confirmed" });
+    assert.deepEqual(page.marks().at(-1), ["At once", "Received"]);
+    assert.deepEqual([page.notice.text, page.lines()], ["", []]);
 
     // The mark stands directly after the text, so a screen reader says it there. The time has no part in it.
     const [marked] = withClass(page.env.events.children[1], "marked");
     assert.deepEqual(marked.children.map(child => child.className), ["copy markdown", "receipt"]);
     assert.deepEqual(withClass(page.env.events.children[1], "row-meta")[0].children.map(child => child.className), ["row-time"]);
-
-    const reloaded = openPage();
-    reloaded.snapshot({ delivery: "confirmed", events: [old, said("u1", "Hello")] });
-    assert.deepEqual(reloaded.marks(), [["Hello", null], ["Hello", null]], "a reload leaves no mark");
-    assert.equal(reloaded.notice.text, "");
   }
   {
     // The gate could not confirm it. The text comes late, while the server still says "unconfirmed".
     const page = openPage();
     page.snapshot();
     await page.send("Late");
+    page.snapshot({ delivery: "unconfirmed" });
+    assert.deepEqual(page.marks(), [["Late", "Sent"]], "a word from before the send is about another message");
     page.snapshot({ delivery: "pending" });
     page.snapshot({ delivery: "unconfirmed" });
-    assert.deepEqual(page.marks(), [["Late", "Not confirmed"]]);
-    assert.equal(page.notice.text, UNCONFIRMED);
+    assert.deepEqual(page.marks(), [["Late", "Not sure"]]);
+    assert.deepEqual([page.notice.text, page.lines()], ["", [UNSURE]], "one line, at the message");
     page.snapshot({ delivery: null });
-    assert.deepEqual(page.marks(), [["Late", "Not confirmed"]], "the mark outlives the server's warning");
-    page.snapshot({ delivery: "unconfirmed" });
-    page.snapshot({ events: [said("u1", "Late")] });
+    assert.deepEqual(page.marks(), [["Late", "Not sure"]], "the mark outlives the server's warning");
+    page.snapshot({ delivery: "unconfirmed", events: [said("u1", "Late")] });
     assert.deepEqual(page.marks(), [["Late", "Received"]]);
-    assert.equal(page.notice.text, "", "the line goes with the late text");
-
-    // The word on the message before does not reach the next one.
+    assert.deepEqual(page.lines(), []);
     await page.send("Next");
-    assert.deepEqual(page.marks(), [["Late", "Received"], ["Next", "Sent"]]);
-    assert.equal(page.notice.text, "");
+    assert.deepEqual(page.marks(), [["Late", "Received"], ["Next", "Sent"]], "the word on the message before does not reach it");
   }
   {
-    // The send failed: the text is in the field again, and its row says so until the text comes or is sent again.
+    // Refused, and lost. The text stays in its row, and nothing goes out again by itself.
     const page = openPage();
     page.snapshot();
-    await page.send("Fails", { status: 503 });
-    assert.deepEqual(page.marks(), [["Fails", "Not confirmed"]]);
-    assert.equal(page.env.message.value, "Fails");
-    assert.equal(page.notice.text, UNCONFIRMED);
-    page.snapshot({ events: [said("u1", "Fails")] });
-    assert.deepEqual(page.marks(), [["Fails", "Received"]]);
+    await page.send("Refused", { status: 409 });
+    await page.send("Lost", { status: 503 });
+    assert.deepEqual(page.marks(), [["Refused", "Not sent"], ["Lost", "Not sure"]]);
+    assert.deepEqual(page.lines(), ["Not sent. Tap to try again", UNSURE]);
+    assert.equal(page.env.message.value, "");
     assert.equal(page.notice.text, "");
-
-    await page.send("Again", { status: 503 });
-    await page.send("Again", { status: 503 });
-    assert.deepEqual(page.marks(), [["Fails", "Received"], ["Again", "Not confirmed"]]);
-    await page.send("Again");
-    assert.deepEqual(page.marks(), [["Fails", "Received"], ["Again", "Sent"]]);
+    page.snapshot({ events: [said("u1", "Refused"), said("u2", "Lost")] });
+    assert.deepEqual(page.marks(), [["Refused", null], ["Lost", "Received"], ["Refused", "Not sent"]],
+      "a refused message never left, so an equal text is another one");
+    assert.equal(page.waits(), 0);
   }
   {
     // Messages queued behind a turn stay "Sent" until each arrives; one entry can bring several.
@@ -213,12 +222,11 @@ async function test() {
     // Two messages with the same text: each has its own mark.
     const page = openPage();
     page.snapshot();
+    await page.send("Repeat", { status: 503 });
     await page.send("Repeat");
-    page.snapshot({ delivery: "unconfirmed" });
-    await page.send("Repeat");
-    assert.deepEqual(page.marks(), [["Repeat", "Not confirmed"], ["Repeat", "Sent"]]);
-    page.snapshot({ delivery: "confirmed", events: [said("u1", "Repeat")] });
-    assert.deepEqual(page.marks(), [["Repeat", "Received"], ["Repeat", "Not confirmed"]]);
+    assert.deepEqual(page.marks(), [["Repeat", "Not sure"], ["Repeat", "Sent"]]);
+    page.snapshot({ events: [said("u1", "Repeat")] });
+    assert.deepEqual(page.marks(), [["Repeat", "Received"], ["Repeat", "Not sure"]]);
     page.snapshot({ events: [said("u1", "Repeat"), said("u2", "Repeat")] });
     assert.deepEqual(page.marks(), [["Repeat", "Received"], ["Repeat", "Received"]]);
   }
@@ -229,11 +237,10 @@ async function test() {
     page.snapshot({ events: [before[0]] });
     await page.send("First");
     page.snapshot({ events: before });
-    await page.send("Second");
-    page.snapshot({ delivery: "unconfirmed" });
+    await page.send("Second", { status: 503 });
     await page.send("Third");
     page.snapshot({ delivery: "pending" });
-    const marks = [["Before", null], ["First", "Received"], ["Second", "Not confirmed"], ["Third", "Sent"]];
+    const marks = [["Before", null], ["First", "Received"], ["Second", "Not sure"], ["Third", "Sent"]];
     assert.deepEqual(page.marks(), marks);
     page.env.connectSession();
     page.snapshot();
@@ -244,29 +251,55 @@ async function test() {
     page.snapshot({ generation: "gen-3", send: true, events: before });
     assert.deepEqual(page.marks(), marks);
     page.snapshot({ delivery: "confirmed", events: [...before, said("u3", "Third")] });
-    assert.deepEqual(page.marks(), [...marks.slice(0, 2), ["Third", "Received"], ["Second", "Not confirmed"]]);
-    // Another conversation shows none of them.
+    assert.deepEqual(page.marks(), [...marks.slice(0, 2), ["Third", "Received"], ["Second", "Not sure"]]);
+    // Another conversation shows none of them, and the text that did not arrive is kept as an earlier draft.
     page.snapshot({ generation: "gen-4", delivery: null, events: [said("n1", "Second")] });
     assert.deepEqual(page.marks(), [["Second", null]]);
+    assert.deepEqual([...page.state.recoveredDrafts], ["Second"]);
+  }
+  {
+    // A reload in the middle: no text is lost, nothing is sent again, and the mark says only what the page can know.
+    const storage = new Map();
+    const page = openPage(storage);
+    const events = [said("u0", "Before")];
+    page.snapshot({ events });
+    await page.send("Taken");
+    await page.send("Refused", { status: 409 });
+    page.press("On its way");
+    page.press("Waits behind it");
+    assert.equal(page.waits(), 1);
+
+    const reloaded = openPage(storage);
+    reloaded.snapshot({ events, delivery: "pending" });
+    assert.deepEqual(reloaded.marks(), [["Before", null], ["Taken", "Sent"], ["Refused", "Not sent"], ["On its way", "Not sure"],
+      ["Waits behind it", "Not sent"]]);
+    assert.equal(reloaded.waits(), 0);
+    reloaded.snapshot({ events: [...events, said("u1", "Taken"), said("u2", "On its way")] });
+    assert.deepEqual(reloaded.marks(), [["Before", null], ["Taken", "Received"], ["On its way", "Received"], ["Refused", "Not sent"],
+      ["Waits behind it", "Not sent"]]);
+
+    const again = openPage(storage);
+    again.snapshot({ events: [...events, said("u1", "Taken"), said("u2", "On its way")] });
+    assert.deepEqual(again.marks().slice(1), [["Taken", null], ["On its way", null], ["Refused", "Not sent"], ["Waits behind it", "Not sent"]]);
+    const elsewhere = openPage(storage);
+    elsewhere.snapshot({ events: [said("n1", "Another conversation")] });
+    assert.deepEqual(elsewhere.marks(), [["Another conversation", null]]);
+    assert.deepEqual([...elsewhere.state.recoveredDrafts], ["Refused", "Waits behind it"]);
   }
 
   const { env } = openPage();
   const draw = item => env.eventRows([item])[0];
-  for (const [delivery, word] of [["sent", "Sent"], ["delivered", "Received"], ["unconfirmed", "Not confirmed"]]) {
-    const row = draw({ ...said("u1", "Text"), delivery });
+  for (const [delivery, word, line] of [["sent", "Sent"], ["delivered", "Received"], ["unsent", "Not sent", "Not sent. Tap"],
+    ["unsure", "Not sure", "Not sure. Look"]]) {
+    const row = draw({ ...said("u1", "Text"), delivery, line, again() {} });
     const [receipt] = withClass(row, "receipt");
     assert.equal(receipt.tag, "span");
     assert.equal(receipt.dataset.word, word);
-    assert.equal(receipt.textContent, word, "the accessible text is the word alone");
-    const [sign] = withClass(receipt, "sign");
-    assert.equal(sign["aria-hidden"], "true");
-    const [label] = withClass(receipt, "word");
-    assert.equal(label["aria-hidden"], undefined);
-    assert.equal(classes(label).includes("visually-hidden"), delivery !== "unconfirmed");
-    for (const node of [receipt, ...nodesIn(receipt)]) {
-      assert.ok(["span", "#text"].includes(node.tag), "the mark is no control");
-      for (const key of ["tabindex", "tabIndex", "role"]) assert.equal(node[key], undefined, "the mark takes no focus");
-    }
+    assert.equal(receipt.textContent, line ?? word, "the accessible text is the word or the line alone");
+    assert.equal(withClass(receipt, "sign")[0]["aria-hidden"], "true");
+    // Only a message that did not arrive has something to press.
+    assert.deepEqual(nodesIn(receipt).filter(node => node.tag === "button").map(node => node.className), line ? ["again"] : []);
+    assert.equal(withClass(receipt, "visually-hidden").length, line ? 0 : 1);
   }
   assert.equal(withClass(draw({ ...reply("a1", "Text"), delivery: "sent" }), "receipt").length, 0);
 
@@ -277,7 +310,7 @@ async function test() {
   const used = new Set();
   for (const rule of rules) {
     for (const [, value] of rule.matchAll(/[\s;{](?:color|background|border|border-color):\s*([^;}]+)/g)) {
-      if (value.trim() === "0") continue;
+      if (["0", "none", "inherit", "currentColor"].includes(value.trim())) continue;
       assert.match(value, /^(?:1px )?(?:solid )?var\(--[a-z-]+\)\s*$/, rule);
       used.add(value.match(/--[a-z-]+/)[0]);
     }
@@ -287,11 +320,11 @@ async function test() {
   }
   assert.doesNotMatch(styles, /\.sent\b[^{}]*\{[^{}]*dashed/);
 
-  // The room draws its own rows, without a mark.
+  // A room has the same mark: feed.js draws it, and no file of the room has one of its own.
   for (const name of fs.readdirSync(path.join(web, "room-feed")).filter(name => name.endsWith(".js"))) {
-    assert.doesNotMatch(read(`room-feed/${name}`), /class="receipt|<\$\{MessageRow\}/, name);
+    assert.doesNotMatch(read(`room-feed/${name}`), /class="receipt/, name);
   }
 }
 
-test().then(() => console.log("Each message sent in this page has one mark: sent, received or not confirmed."))
+test().then(() => console.log("Each message sent in this page has one mark: sent, received, not sent or not sure."))
   .catch(error => { console.error(error); process.exitCode = 1; });

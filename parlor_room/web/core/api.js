@@ -32,3 +32,10 @@ export async function request(path, body) {
     return null;
   }
 }
+
+// Fails when the answer takes longer. A connection that broke without a word would else keep a message waiting for ever.
+export function answered(promise, ms) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("No answer in time")), ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
