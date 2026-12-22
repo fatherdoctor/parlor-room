@@ -111,7 +111,8 @@ def page(*options):
         raise Stop(f"The page has its port already. To begin again, remove {CONFIG} first.")
     BASE.mkdir(parents=True, exist_ok=True)
     if new:
-        done = subprocess.run([str(REPO / "parlor-room"), "setup", str(CONFIG), *options], capture_output=True, text=True)
+        done = subprocess.run([str(REPO / "parlor-room"), "setup", str(CONFIG), *options],
+                              capture_output=True, text=True)
         if done.returncode:
             raise Stop(done.stderr.strip())
     LINKS.mkdir(exist_ok=True)
@@ -140,7 +141,8 @@ def link():
         print(f"For a sign-in link, run in a terminal: {ME} link")
         return
     print("Open this link in the browser. It works once, for 10 minutes:", flush=True)
-    done = subprocess.run([str(REPO / "parlor-room"), "enroll-device", str(CONFIG), origin], stderr=subprocess.PIPE, text=True)
+    done = subprocess.run([str(REPO / "parlor-room"), "enroll-device", str(CONFIG), origin],
+                          stderr=subprocess.PIPE, text=True)
     if done.returncode:
         raise Stop(done.stderr.strip())
 
@@ -160,8 +162,9 @@ def start(name, work):
         # Each agent has a member file of its own: without the variable, two agents of one account share one file.
         tmux("new-session", "-d", "-s", name, "-x", "120", "-y", "40", "-c", str(work),
              # `env`, not `tmux -e`: tmux puts the caller's own PATH over the one of -e.
-             shlex.join(["env", f"PARLOR_ROOM_MEMBER={own / 'member.json'}", f"PATH={REPO}:{os.environ['PATH']}", "claude",
-                         "--allowedTools", "Bash(parlor-room member *)", "--resume" if known else "--session-id", chat]))
+             shlex.join(["env", f"PARLOR_ROOM_MEMBER={own / 'member.json'}", f"PATH={REPO}:{os.environ['PATH']}",
+                         "claude", "--allowedTools", "Bash(parlor-room member *)",
+                         "--resume" if known else "--session-id", chat]))
     if sys.stdout.isatty() and not os.environ.get("TMUX"):
         subprocess.run([TMUX, "attach-session", "-t", f"={name}"])
     else:
