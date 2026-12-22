@@ -22,7 +22,7 @@ from pathlib import Path
 from .audit import audit
 from .site_config import (MAX_NAME, RESERVED_HANDLES, ROOM_HANDLE, TOKEN_SHA256, RoomMember, chosen_handle, handle_from,
                           session_id)
-from .transcript import TRANSCRIPT_FORMATS, process_start
+from .transcript import TRANSCRIPT_FORMATS, new_place, process_start
 
 
 PROVIDERS = ("codex", *TRANSCRIPT_FORMATS)
@@ -167,12 +167,19 @@ def verify(grant, row, check_process=True):
         return session
     if "read_socket" in row:
         raise ValueError("A transcript registration has no read socket")
-    transcript = os.path.realpath(absolute(row.get("transcript"), "The transcript"))
-    if (not grant.inside(transcript, resolved=True)
-            or not owned_by(transcript, grant.uid, stat.S_ISREG, follow_symlinks=False)):
-        raise ValueError("The transcript must be an existing file of the owner inside a grant root")
-    session.update(transcript=transcript, owner_uid=grant.uid)
+    given = absolute(row.get("transcript"), "The transcript")
+    transcript = os.path.realpath(given)
     owner = row.get("owner_process")
+    # A pinned process that has no message yet has no file yet: Claude Code makes it with the first message, and
+    # another one after `/clear`. Then the path is written with no link in it, and the folder that will hold the
+    # file is the owner's. Without a pinned process nobody could say whose file comes, so a file must exist.
+    unborn = owner is not None and given == transcript and not os.path.lexists(transcript)
+    if not grant.inside(transcript, resolved=True) or not (
+            new_place(transcript, grant.uid) if unborn
+            else owned_by(transcript, grant.uid, stat.S_ISREG, follow_symlinks=False)):
+        raise ValueError("The transcript must be a file of the owner inside a grant root; only with an owner process "
+                         "it can be a file that comes later, in a folder of the owner and with no link in its path")
+    session.update(transcript=transcript, owner_uid=grant.uid)
     if owner is not None:
         if (not isinstance(owner, dict) or set(owner) != {"pid", "start_ticks"}
                 or any(type(owner[key]) is not int or owner[key] <= 0 for key in owner)):
@@ -336,9 +343,27 @@ class Registry:
             if not free:
                 self.refused.add(row["id"])
             ids.add(row["id"])
-            rows.append((key, fingerprint, row, self.sessions[previous[1]] if known else None))
+            rows.append((key, fingerprint, row, self.sessions[previous[1]] if known else self.same_agent(previous, row)))
             self.report(key, "accepted" if free else "handle_taken", fingerprint)
         return rows
+
+    def same_agent(self, previous, row):
+        """The session of a registration whose transcript alone changed, with the same ID and the same pinned process:
+        the agent started another conversation (Claude Code after `/clear`). The session stays, so its name stays, and
+        its rooms and powers go by its ID. `verify` has just seen that the process lives. None for every other change:
+        that is a new session, as before."""
+        if previous is None or previous[1] not in self.sessions:
+            return None
+        before = previous[2]
+        if (row.get("owner_process") is None or before.get("transcript") == row["transcript"]
+                or {**before, "transcript": None} != {**row, "transcript": None}):
+            return None
+        session = self.sessions[previous[1]]
+        follow = getattr(getattr(session, "adapter", None), "follow", None)
+        if not callable(follow):
+            return None
+        follow(row["transcript"])
+        return session
 
     def add_sessions(self, found):
         """Keep unchanged sessions as they are and label the new ones so that no two rows show one name.

@@ -15,7 +15,7 @@ What this module reads and writes outside its own table:
   mention that attaches takes the row away, so the controller looks again. Only the columns `trigger_id` and
   `state` are used, and a table that `wake.py` does not create yet counts as empty.
 - `store.find_duplicate`, `store.append` and `fanout.stage`, for the one notice of a chain that reached the
-  handoff limit.
+  handoff limit and the one of an ask whose call broke off. `members.roster` gives the handle in the second one.
 
 **Handoffs** (design, section 6.7). A reply may ask another member: that is one trigger with the source `handoff`.
 All the handoffs that follow from one operator message share its `root_seq`, and the rows with that `root_seq` are
@@ -49,6 +49,8 @@ CHAIN_LIFE = 60 * 60
 SOURCES = ("mention", "handoff")
 # What a member may say in a `decline`, and why the room cancels.
 DECLINE_REASONS = ("declined", "failed", "timeout", "stopped")
+# The reasons of a call that broke off, with the end of the notice for each. Any other reason writes no notice.
+BROKE_OFF = {"failed": "the call failed.", "timeout": "it ran out of time.", "stopped": "it was stopped."}
 CANCEL_REASONS = ("paused", "member_paused", "muted", "removed", "stopped")
 
 SCHEMA = (
@@ -143,6 +145,22 @@ class Room:
         except Exception:
             return 0
         return min(rounds, HANDOFFS_MAX) if type(rounds) is int and rounds > 0 else 0
+
+    @classmethod
+    def handle(cls, tx, member_id):
+        """The handle of a member, never its chat name. A member that left the roster has only its ID."""
+        return next((member.handle for member in cls.module("members").roster(tx) if member.member_id == member_id),
+                    member_id)
+
+    @classmethod
+    def notify(cls, tx, cause, text, for_seq=None):
+        """Write one notice of the room to every member. Its ID comes from `cause`, so a second one for the same cause
+        is a repeat and writes nothing."""
+        store = cls.module("store")
+        notice_id = hashlib.sha256(cause.encode()).hexdigest()[:32]
+        if store.find_duplicate(tx, "room", notice_id, text) is None:
+            stored = store.append(tx, Message("room", "system", notice_id, text, kind="notice", for_seq=for_seq))
+            cls.module("fanout").stage(tx, stored, Principal("room", "system"))
 
 
 class Wake:
@@ -339,11 +357,7 @@ class Handoff:
     def notify_limit(cls, tx, root_seq):
         """The one notice of a chain that reached its limit. Its ID comes from the operator message, so a second
         one for the same message is a repeat."""
-        store = Room.module("store")
-        notice_id = hashlib.sha256(f"handoff-limit:{root_seq}".encode()).hexdigest()[:32]
-        if store.find_duplicate(tx, "room", notice_id, cls.LIMIT_NOTICE) is None:
-            stored = store.append(tx, Message("room", "system", notice_id, cls.LIMIT_NOTICE, kind="notice"))
-            Room.module("fanout").stage(tx, stored, Principal("room", "system"))
+        Room.notify(tx, f"handoff-limit:{root_seq}", cls.LIMIT_NOTICE)
 
 
 def ensure_schema(tx):
@@ -435,7 +449,7 @@ def handoff(tx, consumed_trigger_id, stored, deliveries):
 
 
 def consume(tx, trigger_id, member_id, client_msg_id):
-    """Use a trigger once, for the final reply `client_msg_id`.
+    """Use a trigger once, for the final reply `client_msg_id`; return its `trigger_seq`.
 
     Refuses with `409 trigger_consumed` (used, unknown, or of another member), `409 trigger_cancelled` or
     `409 trigger_expired`. The use is part of the caller's transaction: a later refusal there gives it back.
@@ -446,6 +460,7 @@ def consume(tx, trigger_id, member_id, client_msg_id):
                       (client_msg_id, tx.now, row["trigger_id"]))
     if used.rowcount != 1:
         raise Refusal(409, "trigger_consumed")
+    return row["trigger_seq"]
 
 
 def working(tx, trigger_id, member_id):
@@ -468,7 +483,8 @@ def decline(tx, trigger_id, member_id, reason, outcome=None, outcome_key=None):
     """End an open trigger of this member without a reply; return its state word, `cancelled`.
 
     A repeat for a trigger that the same member already declined returns the first answer and changes nothing.
-    Any other trigger that is not open and the caller's refuses with `409 trigger_consumed`.
+    Any other trigger that is not open and the caller's refuses with `409 trigger_consumed`. For a call that broke
+    off (`BROKE_OFF`) the room writes one notice that names the ask.
     """
     if (reason not in DECLINE_REASONS or outcome not in (None, "uncertain")
             or not (outcome_key is None
@@ -481,6 +497,9 @@ def decline(tx, trigger_id, member_id, reason, outcome=None, outcome_key=None):
     if row is None or row["state"] != "open":
         raise Refusal(409, "trigger_consumed")
     Rows.close(tx, [row["trigger_id"]], "cancelled", reason, "member", outcome, outcome_key)
+    if reason in BROKE_OFF:
+        Room.notify(tx, f"broke-off:{row['trigger_id']}",
+                    f"@{Room.handle(tx, member_id)} did not finish: {BROKE_OFF[reason]}", row["trigger_seq"])
     return "cancelled"
 
 

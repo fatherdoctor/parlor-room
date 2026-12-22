@@ -34,7 +34,12 @@ The steps of a release, in order.
    - Try it once on a phone.
    - The Windows part is done by somebody who has Windows.
 
-6. **Publish.** Merge into `main`, tag, and write the notes.
+6. **Publish.** Merge into `main`, tag, and write the notes. The tag is `v` and the `version` of `pyproject.toml`.
+
+   **A beta** stays on its release branch: no merge into `main`. Its version is `0.3.0-beta.1`, the next one `-beta.2`, and the
+   release itself `0.3.0`. Mark it as a pre-release at GitHub, so "Latest" stays the last full release. Say in the notes how to
+   go back ([Try a beta, and go back](setup-and-recovery.md#try-a-beta-and-go-back)). A program that looks for the newest tag must
+   leave out every tag with a `-`: `sort -V` puts a beta after its release.
 
 7. **Keep a record.** Write `docs/reviews/VERSION.md` (with the version in place of `VERSION`). It holds the commit,
    the number of findings for each level, and the open mediums.

@@ -948,6 +948,147 @@ class HousekeepingTests(WakeCase):
         self.assertEqual(self.states(), {"0f" * 16: "cancelled"})
 
 
+OFFER = endpoint.Offered("refused", "busy", None, True)
+UNKNOWN = Answer("refused", "unknown", written=True)
+
+
+class TurnTests(WakeCase):
+    """The session works, and its endpoint says that the line can go into the running turn (`OFFER`). The
+    controller asks for that with a second request, for a message of the operator and once for each message."""
+
+    def setUp(self):
+        super().setUp()
+        self.answer = OFFER
+        self.turn_answer = ACCEPTED  # what the endpoint answers to a request with `turn`
+        self.turns = []  # for each request, whether it had `turn`
+
+    def endpoint(self, socket_path, owner_uid, word, request_id, cause=None, wake_id=None, turn=False):
+        plain = super().endpoint(socket_path, owner_uid, word, request_id, cause, wake_id)
+        self.turns.append(turn)
+        return self.turn_answer if turn else plain
+
+    def test_an_operator_message_goes_into_the_turn_with_a_second_request_of_the_same_attempt(self):
+        trigger_id = self.ask()
+        self.tick()
+        self.assertEqual(self.turns, [False, True])
+        first, second = self.asked
+        self.assertEqual((first["id"], first["cause"], first["socket"], first["sending"]),
+                         (second["id"], "operator", second["socket"], [trigger_id]))
+        self.assertEqual((second["cause"], second["sending"]), ("operator", [trigger_id]))
+        self.assertEqual(self.row(trigger_id)["state"], "sent")
+        # One attempt, charged once.
+        self.assertEqual(len(self.ledger_lines()), 1)
+
+    def test_an_endpoint_that_offers_nothing_never_gets_the_key(self):
+        self.answer = BUSY
+        trigger_id = self.ask()
+        for _ in range(4):
+            self.tick(30)
+        self.assertEqual((self.turns, self.row(trigger_id)["reason"]), ([False] * 4, "busy"))
+
+    def assert_plain_only(self):
+        self.asked.clear()
+        self.turns.clear()
+        self.tick()
+        self.assertEqual((self.turns, len(self.asked)), ([False], 1))
+        return self.asked[0]
+
+    def test_a_handoff_types_nothing_into_a_turn(self):
+        self.answer = ACCEPTED
+        handed = self.hand_to()
+        self.answer = OFFER
+        request = self.assert_plain_only()
+        self.assertEqual((request["socket"], request["cause"]), (SOCKETS["codex-c"], "auto"))
+        row = self.row(handed)
+        self.assertEqual((row["state"], row["reason"]), ("deferred", "busy"))
+
+    def test_the_repeat_types_nothing_into_a_turn(self):
+        self.answer = ACCEPTED
+        self.ask()
+        self.tick()
+        self.answer = OFFER
+        self.now += REPEAT
+        self.assertEqual(self.assert_plain_only()["cause"], "auto")
+
+    def test_a_runner_gets_no_request_for_a_turn(self):
+        self.ask("@planner-b please plan", "runner-7")
+        self.assertEqual(self.assert_plain_only()["socket"], SOCKETS["runner-7"])
+
+    def test_one_message_is_sent_for_a_turn_once_whatever_the_answer_and_however_often_nudge_is_pressed(self):
+        for name, answer, state in (("the endpoint found the screen closed", BUSY, "deferred"),
+                                    ("the endpoint does not know", UNCONFIRMED, "uncertain"),
+                                    ("no answer", NO_ANSWER, "uncertain")):
+            with self.subTest(name):
+                wake.Controller.stop()
+                self.read()
+                self.now += wake.OPEN_SECONDS
+                self.asked.clear()
+                self.turns.clear()
+                self.turn_answer = answer
+                trigger_id = self.ask()
+                self.tick()
+                self.assertEqual((self.turns, self.row(trigger_id)["state"]), ([False, True], state))
+                # The timer and the operator's press ask again as before, and never again for the turn.
+                for seconds in (5, 10, wake.OPEN_SECONDS):
+                    self.tick(seconds)
+                    wake.nudge("desk", "claude-a", by_operator=True)
+                    self.tick(nudged=("claude-a",))
+                self.assertGreater(len(self.turns), 2)
+                self.assertEqual(self.turns[2:], [False] * (len(self.turns) - 2))
+                # The member reads and acknowledges: the next case starts with no wake work left.
+                self.read()
+                self.acknowledge(self.rows("SELECT MAX(seq) AS last FROM messages")[0]["last"])
+
+    def test_a_new_message_of_the_operator_is_sent_for_the_turn_once_more(self):
+        self.turn_answer = BUSY
+        self.ask()
+        self.tick()
+        self.now += 1
+        second = self.ask()
+        self.turn_answer = ACCEPTED
+        self.tick()
+        self.assertEqual((self.turns, self.row(second)["state"]), ([False, True, False, True], "sent"))
+
+
+class UnknownTests(WakeCase):
+    """Three `unknown` answers in a row while the session does not work: its screen is not recognized."""
+
+    ANSWERS = {"u": UNKNOWN, "U": UNKNOWN, "b": BUSY, "o": OFF}
+
+    def answers(self, letters):
+        """One look for each letter; with `U` the session works when it answers `unknown`."""
+        for letter in letters:
+            self.answer = self.ANSWERS[letter]
+            working = [{"id": "claude-a", "running": letter == "U"}]
+            with patch.object(members, "summary", lambda tx: working):
+                self.tick(30)
+
+    def test_only_three_in_a_row_from_a_session_that_does_not_work_count(self):
+        for letters, expected in (("uuu", True), ("uu", False), ("uUuu", False), ("Uuuu", True), ("ubuu", False),
+                                  ("uuob", False), ("uuub", False), ("uuuU", False), ("UUU", False)):
+            with self.subTest(letters):
+                wake.Controller.stop()
+                self.asked.clear()
+                self.ask()
+                self.answers(letters)
+                self.assertEqual(len(self.asked), len(letters))
+                self.assertIs(wake.Controller.unrecognized("claude-a"), expected)
+                self.assertIs(wake.Controller.unrecognized("codex-c"), False)
+
+    def test_an_accepted_wake_starts_the_count_again(self):
+        self.ask()
+        self.answers("uu")
+        self.answer = ACCEPTED
+        self.tick(30)
+        self.read()
+        self.now += wake.OPEN_SECONDS
+        self.ask()
+        self.answers("uu")
+        self.assertIs(wake.Controller.unrecognized("claude-a"), False)
+        self.answers("u")
+        self.assertIs(wake.Controller.unrecognized("claude-a"), True)
+
+
 class ThreadTests(WakeCase):
     """The real thread of the controller. The clock of the room stands still."""
 

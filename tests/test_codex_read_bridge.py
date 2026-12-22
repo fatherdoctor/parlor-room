@@ -608,6 +608,88 @@ class CodexWakeTests(unittest.TestCase):
             with self.subTest(name), self.assertRaises(ValueError):
                 build()
 
+    # A turn that runs
+
+    def working(self, honored=True):
+        """The thread is in a turn. With `honored`, the owner's member file pins a local room."""
+        self.switch_on(self.wake_switch)
+        self.provider.turns = [{"id": "turn-1", "status": "inProgress"}]
+        if honored:
+            self.pin("local")
+            self.start_bridge(member_file=str(self.member))
+
+    def steers(self):
+        return [message for message in self.provider.writes if message.get("method") == "turn/steer"]
+
+    def test_an_operator_wake_in_a_turn_is_offered_and_the_second_request_steers_that_turn(self):
+        self.working()
+        self.assertEqual(self.wake("operator"), self.refused("busy", turn=True))
+        # The offer wrote nothing and used no place.
+        self.assertEqual((self.adds(), self.steers(), self.stamp_lines()), ([], [], []))
+        self.assertLessEqual(set(self.methods()), READS)
+        self.assertEqual(self.wake("operator", turn=True), self.ACCEPTED)
+        self.assertEqual(len(self.steers()), 1)
+        params = self.steers()[0]["params"]
+        self.assertEqual((params["threadId"], params["expectedTurnId"], params["input"]),
+                         (THREAD, "turn-1", [{"type": "text", "text": WAKE_LINE, "text_elements": []}]))
+        self.assertEqual((self.adds(), [line[-1] for line in self.stamp_lines()]), ([], ["o"]))
+
+    def test_a_steer_that_codex_refuses_adds_the_line_to_the_queue_once(self):
+        self.working()
+        self.provider.outcomes = {"turn/steer": "refused"}
+        self.assertEqual(self.wake("operator", turn=True), self.ACCEPTED)
+        self.assertEqual((len(self.steers()), len(self.adds()), len(self.stamp_lines())), (1, 1, 1))
+
+    def test_a_steer_with_no_answer_is_unconfirmed_and_no_second_line_follows(self):
+        self.working()
+        self.provider.outcomes = {"turn/steer": "lost"}
+        self.assertEqual(self.wake("operator", turn=True), self.refused("unconfirmed"))
+        self.assertEqual((len(self.steers()), self.adds(), len(self.stamp_lines())), (1, [], 1))
+
+    def test_only_an_operator_wake_that_the_owner_honors_reaches_a_turn(self):
+        self.working(honored=False)
+        turn = {"turn": True}
+        honored_now = False
+        for honored, cause, more in ((False, "operator", {}), (False, "operator", turn), (False, "auto", turn),
+                                     (True, "auto", {}), (True, "auto", turn)):
+            with self.subTest(honored=honored, cause=cause, more=more):
+                if honored and not honored_now:
+                    self.pin("local")
+                    self.start_bridge(member_file=str(self.member))
+                    honored_now = True
+                self.now += 400
+                before = len(self.adds())
+                # As before: the line waits in the queue for the next turn.
+                self.assertEqual(self.wake(cause, **more), self.ACCEPTED)
+                self.assertEqual((len(self.adds()) - before, self.steers()), (1, []))
+        self.assertEqual({line[-1] for line in self.stamp_lines()}, {"a"})
+
+    def test_a_room_from_before_gets_busy_once_and_then_the_queue_as_before(self):
+        self.working()
+        self.assertEqual(self.wake("operator"), self.refused("busy", turn=True))
+        self.now += 5
+        self.assertEqual(self.wake("operator"), self.ACCEPTED)
+        self.assertEqual((len(self.adds()), self.steers()), (1, []))
+        # The next message is offered again. An offer that is too old counts no more.
+        self.now += 10
+        self.assertEqual(self.wake("operator"), self.refused("busy", turn=True))
+        self.now += bridge.OFFER_SECONDS
+        self.assertEqual(self.wake("operator"), self.refused("busy", turn=True))
+        self.assertEqual((len(self.adds()), self.steers()), (1, []))
+
+    def test_the_rooms_own_client_reads_the_offer_and_only_the_value_true_is_the_key(self):
+        self.working()
+        other = "b2" * 16
+        self.assertEqual(endpoint.ask(self.path, os.geteuid(), "wake", other, cause="operator"),
+                         endpoint.Offered("refused", "busy", None, True))
+        self.assertEqual(endpoint.ask(self.path, os.geteuid(), "wake", other, cause="operator", turn=True),
+                         endpoint.Answer("accepted", written=True))
+        for value in (False, 1, "true", None):
+            with self.subTest(value=value):
+                self.assertEqual(self.client.exchange(wake_line("operator", turn=value), 1024),
+                                 {"id": None, "accepted": False})
+        self.assertEqual((len(self.steers()), self.adds()), (1, []))
+
     # Windows
 
     def test_the_windows_link_still_refuses_every_write(self):

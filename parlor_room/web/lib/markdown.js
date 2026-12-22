@@ -10,15 +10,46 @@ function safeMarkdownLink(value) {
     && !/[\s\u0000-\u001f\u007f\\]/.test(value);
 }
 
+// The host that a browser would open, or null for an address that it cannot read.
+function linkHost(address) {
+  try {
+    return new URL(address).host;
+  } catch {
+    return null;
+  }
+}
+
+// Text in backticks. The closing run is as long as the opening one, or else the next shorter length that closes. Without one
+// the whole run is text, because a shorter start of it finds none either: a long run is looked at once and not for each of its
+// backticks.
+function codeToken(text) {
+  const open = text.match(/^`+/)[0].length;
+  const closes = new Map(); // length of a run -> where the first run of that length starts
+  for (const { 0: run, index } of text.slice(open).matchAll(/`+/g)) {
+    if (!closes.has(run.length)) closes.set(run.length, open + index);
+    if (run.length === open) break;
+  }
+  for (let size = open; size > 0; size--) {
+    const end = closes.get(size);
+    if (end !== undefined) return { size: end + size, node: markdownNode('code', text.slice(size, end)) };
+  }
+  return { size: open, text: text.slice(0, open) };
+}
+
 function inlineToken(text) {
   if (text[0] === '\\' && text.length > 1) return { size: 2, text: text[1] };
-  const code = text.match(/^(`+)([\s\S]*?[^`])\1(?!`)/);
-  if (code) return { size: code[0].length, node: markdownNode('code', code[2]) };
-  const link = text.match(/^\[([^\]\n]+)\]\(([^()\s]+)\)/);
-  if (link && safeMarkdownLink(link[2])) {
+  if (text[0] === '`') return codeToken(text);
+  // The limits keep a text with many "[" quick: each one looks only so far.
+  const link = text.match(/^\[([^\]\n]{1,500})\]\(([^()\s]{1,4000})\)/);
+  const host = link && safeMarkdownLink(link[2]) ? linkHost(link[2]) : null;
+  if (host) {
     const node = markdownNode('a');
     node.href = link[2];
+    // In the same tab a phone would lose the chat.
+    node.target = '_blank';
     node.rel = 'noreferrer noopener';
+    // The words can name another place than the address.
+    if (link[1] !== link[2]) node.title = host;
     return { size: link[0].length, node, inner: link[1] };
   }
   for (const marker of ['**', '__', '*', '_']) {
@@ -31,14 +62,46 @@ function inlineToken(text) {
   return null;
 }
 
-function markdownInline(parent, text, depth = 0) {
+// The address at the start of `text`, or null. What closes the sentence around it is no part of it: a mark at its end, and a
+// ")" that the address itself did not open.
+function bareAddress(text) {
+  const found = text.match(/^https?:\/\/(?:\[[0-9a-f:.]+\]|[\p{L}\p{N}])[^\s<>"`\\^{|}[\]\u0000-\u001f\u007f]{0,4000}/iu)?.[0] ?? '';
+  // A longer one stays text: a part of it would be another address. The limit keeps a text with many of them quick.
+  if (found.length > 4000) return null;
+  let end = found.length;
+  let unopened = found.split(')').length - found.split('(').length;
+  for (; end > 0; end--) {
+    if (found[end - 1] === ')' && unopened > 0) unopened--;
+    else if (!/[.,;:!?'‘’“”«»…]/.test(found[end - 1])) break;
+  }
+  return linkHost(found.slice(0, end)) ? found.slice(0, end) : null;
+}
+
+function addressToken(text) {
+  const address = bareAddress(text);
+  if (!address) return null;
+  const node = markdownNode('a', address);
+  node.className = 'address';
+  node.href = address;
+  node.target = '_blank';
+  node.rel = 'noreferrer noopener';
+  // With a user name before it, the host is not what the eye reads first.
+  if (/^[^/]*\/\/[^/?#]*@/.test(address)) node.title = linkHost(address);
+  return { size: address.length, node };
+}
+
+// `linked` is true inside a link, where an address is only text.
+function markdownInline(parent, text, depth = 0, linked = false) {
   if (depth >= 12) { parent.append(text); return; }
   let plain = '';
   for (let index = 0; index < text.length;) {
-    const token = /[\\`\[*_]/.test(text[index]) ? inlineToken(text.slice(index)) : null;
+    let token = null;
+    if (/[\\`\[*_]/.test(text[index])) token = inlineToken(text.slice(index));
+    // An address starts where a word can start.
+    else if (!linked && /h/i.test(text[index]) && !/[\p{L}\p{N}_]/u.test(text[index - 1] ?? ' ')) token = addressToken(text.slice(index));
     if (!token) { plain += text[index++]; continue; }
     if (plain) { parent.append(plain); plain = ''; }
-    if (token.inner !== undefined) markdownInline(token.node, token.inner, depth + 1);
+    if (token.inner !== undefined) markdownInline(token.node, token.inner, depth + 1, linked || token.node.href !== undefined);
     parent.append(token.node ?? token.text);
     index += token.size;
   }

@@ -54,8 +54,8 @@ On a borrowed computer, open the **⋮** menu, select **Settings**, and under **
 
 ## Messages
 
-Messages from all providers show Markdown headings, lists, emphasis, code, links, and tables.
-Model HTML stays plain text. Links accept HTTP and HTTPS only.
+Messages from all providers show Markdown headings, lists, emphasis, code, links, and tables. An address that starts with
+`https://` or `http://` is a link too. Model HTML stays plain text. Links accept HTTP and HTTPS only.
 Copy preserves the original message text. With a mouse, Copy and Play come with the pointer or the Tab key; on a touch screen that
 is wide enough they always stand beside the bubble.
 

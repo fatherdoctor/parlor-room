@@ -9,6 +9,7 @@ has no call. This file only reads it, and it counts as empty while its module do
 
 import json
 
+from ..site_config import OPERATOR_ID
 from . import images, members, mentions, mutes, store, triggers
 from .pipeline import Delivery
 
@@ -87,14 +88,20 @@ class Page:
         message = store.get(self.tx, row["seq"])
         role = "notice" if message["kind"] == "notice" else message["sender_role"]
         sender = message["sender_id"]
-        item = {"seq": message["seq"], "msg_id": message["msg_id"],
-                # The handle, never the chat name. A member that left the roster has only its ID.
-                "from": self.handles.get(sender, sender) if role == "agent" else sender, "role": role}
+        if message["sender_role"] == "operator":
+            # A person is always "operator" to an agent, whatever ID is stored.
+            sender = OPERATOR_ID
+        elif role == "agent":
+            # The handle, never the chat name. A member that left the roster has only its ID.
+            sender = self.handles.get(sender, sender)
+        item = {"seq": message["seq"], "msg_id": message["msg_id"], "from": sender, "role": role}
         if role == "operator":
             item["standing"] = message["standing"]
         item.update(time=message["created_at"], body=message["body"], mentions_you=bool(row["mentioned"]))
         if message["kind"] == "working":
             item.update(kind="working", for_seq=message["for_seq"])
+        if "in_reply_to" in message:
+            item["in_reply_to"] = message["in_reply_to"]
         ask = self.asks.get(message["seq"])
         if ask is not None:
             item.update(trigger=ask["trigger_id"], ask=ask["source"])

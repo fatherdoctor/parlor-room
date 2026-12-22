@@ -1,6 +1,7 @@
 // "New room": its button in the heading of the chat list, its dialog, and the list of agents that the room's own menu shows
 // too (docs/designs/rooms-from-the-page.md, section 11). This file knows no page element, so the room's view can import it
 // in a test without a page; index.js connects it.
+import { can } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { Face, memberName, text, useMembers } from "../room-feed/members.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
@@ -19,7 +20,8 @@ const slice = createSlice("ui.rooms", { state: "loading", line: "", read: false,
   deleted: null, pending: "" });
 export const roomsState = state => state["ui.rooms"];
 const offered = ({ state, takes }) => state === "off" || (state === "ready" && takes);
-export const canMakeRooms = () => offered(roomsState(getState()));
+// Making a room is for an owner. The server does not check the role yet (core/me.js).
+export const canMakeRooms = (state = getState()) => can("administer", state) && offered(roomsState(state));
 export const change = part => slice.update(rooms => ({ ...rooms, ...part }));
 
 // A refusal of these routes names more than `request` of core/api.js keeps: the line, the limit, the agent. So this module
@@ -108,17 +110,18 @@ export async function refreshUntil(done) {
 
 // What stands in the heading "Rooms" of the chat list. room-feed/row.js makes the heading and puts it in its place.
 export function RoomsHeading() {
-  const { state, line, takes, pending } = useStore(roomsState);
+  const { state, line, pending } = useStore(roomsState);
+  const makes = useStore(canMakeRooms);
   const off = state === "off";
   return html`
     <span>Rooms</span>
-    ${offered({ state, takes }) && html`<button type="button" class="new-room" title="New room" aria-label="New room"
+    ${makes && html`<button type="button" class="new-room" title="New room" aria-label="New room"
       aria-haspopup="dialog" disabled=${off} onClick=${event => {
         // Not every browser gives a pressed button the focus, and the dialog gives it back at the end.
         event.currentTarget.focus();
         change({ open: true });
       }}><span class="words">New room</span><span class="plus" aria-hidden="true">+</span></button>`}
-    ${(off ? line : pending) && html`<span class="rooms-line">${off ? line : pending}</span>`}
+    ${makes && (off ? line : pending) && html`<span class="rooms-line">${off ? line : pending}</span>`}
   `;
 }
 
@@ -248,6 +251,9 @@ function DeletedDialog({ name, unsent }) {
 
 export function NewRoom() {
   const { open, deleted } = useStore(roomsState);
+  const makes = useStore(state => can("administer", state));
+  // It does not come back by itself with the right.
+  useLayoutEffect(() => { if (open && !makes) change({ open: false }); }, [open, makes]);
   if (deleted !== null) return html`<${DeletedDialog} ...${deleted} />`;
-  return open ? html`<${NewRoomDialog} />` : null;
+  return open && makes ? html`<${NewRoomDialog} />` : null;
 }

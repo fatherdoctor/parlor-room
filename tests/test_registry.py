@@ -280,6 +280,85 @@ class LiveRegistrationTests(unittest.TestCase):
         self.assertFalse(path.stat().st_mode & 0o022)
 
 
+class NewConversationTests(unittest.TestCase):
+    """A pinned agent that has written no message yet, and one that started another conversation (`/clear`)."""
+
+    def setUp(self):
+        self.room = Room()
+        self.addCleanup(self.room.temp.cleanup)
+        # The process of the tests stands for the agent. As root it is not a process of the invented owner.
+        self.enterContext(patch.object(registry, "process_owner", return_value=OWNER))
+        self.process = {"pid": os.getpid(), "start_ticks": process_start(os.getpid())}
+
+    def test_a_transcript_that_comes_later_needs_a_pinned_process_and_a_plain_path(self):
+        root = self.room.root
+        for name in ("real", "theirs"):
+            (root / name).mkdir()
+            own(root / name, OTHER if name == "theirs" else OWNER)
+        (root / "alias").symlink_to(root / "real")
+        (root / "dangling.jsonl").symlink_to(root / "nowhere.jsonl")
+        (root / "written.jsonl").symlink_to(self.room.transcript)
+        # The path, whether the registration pins a process, and the transcript of the session or None for a refusal.
+        cases = [
+            ("in a root", root / "soon.jsonl", True, root / "soon.jsonl"),
+            ("no owner process", root / "soon.jsonl", False, None),
+            ("no folder", root / "absent" / "soon.jsonl", True, None),
+            ("a folder that is a link", root / "alias" / "soon.jsonl", True, None),
+            ("a file that is a link", root / "dangling.jsonl", True, None),
+            ("outside the roots", self.room.outside / "soon.jsonl", True, None),
+            ("a folder as the file", root / "real", True, None),
+            # A file that exists has the rule of before, with and without a process.
+            ("a file through a link", root / "written.jsonl", True, self.room.transcript),
+            ("a file", self.room.transcript, False, self.room.transcript),
+        ]
+        if ROOT:
+            cases.append(("a folder of another account", root / "theirs" / "soon.jsonl", True, None))
+        grant = Grant(self.room.grant)
+        for name, path, pinned, transcript in cases:
+            row = self.room.row(transcript=str(path), **({"owner_process": self.process} if pinned else {}))
+            with self.subTest(name):
+                if transcript is None:
+                    with self.assertRaises(ValueError):
+                        verify(grant, row)
+                else:
+                    self.assertEqual(verify(grant, row)["transcript"], str(transcript))
+
+    def test_another_conversation_of_the_same_process_is_the_same_agent(self):
+        settings = self.room.settings()
+        first, second = self.room.root / "first.jsonl", self.room.root / "second.jsonl"
+        row = {key: value for key, value in self.room.row(owner_process=self.process).items() if key != "label"}
+        # A file that is read first has the family name, so this agent gets a number.
+        self.room.write("a.json", self.room.row(id="first-read", label="Claude"))
+        self.room.write("helper.json", {**row, "transcript": str(first)})
+        session = current(settings)["helper"]
+        self.assertEqual(session.label, "Claude 2")
+        self.assertEqual(session.adapter.snapshot()["events"], [])
+
+        # After `/clear`: the same ID and the same process, another file. The session, and so its name, stays.
+        (self.room.folder / "a.json").unlink()
+        self.room.write("helper.json", {**row, "transcript": str(second)})
+        self.assertIs(current(settings)["helper"], session)
+        self.assertEqual(session.label, "Claude 2")
+        first.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": "Hello, Kite"}}) + "\n")
+        second.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": "Hello, Moss"}}) + "\n")
+        for path in (first, second):
+            own(path)
+        self.assertEqual([event["text"] for event in session.adapter.snapshot()["events"]], ["Hello, Moss"])
+        self.assertIs(current(settings)["helper"], session)
+
+        # Another process under the same ID is another session.
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                                   **({"user": OWNER} if ROOT else {}))
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        ticks = None
+        while ticks is None:
+            ticks = process_start(process.pid)
+        self.room.write("helper.json", {**row, "transcript": str(first),
+                                        "owner_process": {"pid": process.pid, "start_ticks": ticks}})
+        self.assertIsNot(current(settings)["helper"], session)
+
+
 class HostileRegistrationTests(unittest.TestCase):
     """Each file here must be refused: the room lists nothing, and keeps serving."""
 

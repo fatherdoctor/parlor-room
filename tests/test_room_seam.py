@@ -212,7 +212,7 @@ class SeamTests(unittest.TestCase):
                                                               "for_seq", "outcome", "outcome_key", "ref_kind",
                                                               "ref_id")},
                          {"sender_id": "claude-a", "sender_role": "agent", "kind": "message", "body": REPLY,
-                          "trigger_id": trigger, "for_seq": None, "outcome": "uncertain", "outcome_key": key,
+                          "trigger_id": trigger, "for_seq": 1, "outcome": "uncertain", "outcome_key": key,
                           "ref_kind": "mail", "ref_id": "t-4821a"})
 
         # The second member reads the three lines, each with its mark, and is asked nothing.
@@ -248,6 +248,8 @@ class SeamTests(unittest.TestCase):
 
         second = self.answer("planner-b")
         self.assertEqual((second["triggers"], len(second["items"])), ([], 3))
+        # Only the reply names the ask that it answers. The fixture is a reader's answer from before that key.
+        self.assertEqual([item.pop("in_reply_to", None) for item in second["items"]], [None, None, ask["msg_id"]])
         self.assertEqual(shape({**second, "items": second["items"][1:], "triggers": READ["triggers"]}), shape(READ))
         self.assertEqual((second["notes"][0]["from"], second["notes"][0]["to"]), ("reviewer", "planner-b"))
         self.assertEqual(second["you"], READ["you"])
