@@ -1,12 +1,15 @@
-// The composer and the footer around it: the draft, Send and Stop, delivery notices and recovered drafts.
+// The composer of a session and the footer around it: the draft, Send and Stop, delivery notices and recovered
+// drafts. ComposerBox (box.js) draws the box; this file decides what it shows.
 import { renderApprovals } from "../approvals/ui-approvals.js";
 import { request } from "../core/api.js";
 import {
-  activityStatus, answerUpcalls, composer, element, events, followSessions, message, notice, sendButton,
-  setNotice, stopButton, textElement, upcalls,
+  activityStatus, answerUpcalls, composer, element, events, followSessions, message, notice, setNotice,
+  textElement, upcalls,
 } from "../core/legacy-dom.js";
 import { renderContextChips } from "../menu/session-details.js";
 import { recordSentMessage, renderEvents, renderSessionStatus, sentBaseline } from "../messages/ui-messages.js";
+import { html, render } from "../vendor/preact-htm.js";
+import { ComposerBox } from "./box.js";
 
 // The selected entry and the per-session states, read from the store. sessions/ui-sessions.js owns and writes them.
 let active;
@@ -20,6 +23,9 @@ followSessions((entry, chats) => {
 const { accessRequired } = upcalls("accessRequired");
 // approvals/ui-approvals.js is below this module and redraws the footer after a decision.
 answerUpcalls({ renderFooter });
+
+// What the Stop button shows. renderTurnControls writes it and drawBox hands it to the box; it is not the element.
+const stopButton = { hidden: true, disabled: false };
 
 export let displayedRecovery;
 
@@ -72,41 +78,35 @@ function visibleBlockReason(session, state, reason) {
 export function syncComposer() {
   const state = active && states.get(active.id);
   const canSubmit = active?.send && state.canSend && state.connection === "connected";
-  // Only a missing or read-only session locks the field. A field locked while connecting or sending drops
-  // focus, closes the phone keyboard and resets voice entry and spell check; Send carries the block instead.
-  message.disabled = !active?.send;
   const reason = sendBlockReason(active, state, message.value);
-  const blocked = Boolean(reason);
   if (active) logBlockReason(active, state, reason);
-  const empty = !message.value.trim();
-  const turn = Boolean(state?.controls?.active || state?.status === "Working");
-  const label = "Send";
-  sendButton.hidden = empty;
-  sendButton.setAttribute?.("aria-label", label);
-  if (sendButton.dataset) sendButton.dataset.turn = String(turn);
-  const voice = typeof element === "function" && element("voice");
-  if (voice) {
-    voice.hidden = !empty || !active?.send;
-    voice.disabled = Boolean(state?.sending);
-    voice.textContent = state?.recognition ? "Cancel" : "Voice";
-  }
-  sendButton.disabled = false;
-  if (blocked) {
-    sendButton.setAttribute?.("aria-disabled", "true");
-    sendButton.title = reason;
-    if (sendButton.dataset) sendButton.dataset.reason = reason;
-  } else {
-    sendButton.removeAttribute?.("aria-disabled");
-    sendButton.title = label;
-    if (sendButton.dataset) delete sendButton.dataset.reason;
-  }
-  const placeholder = !active ? "Select a session" : !active.send ? "Read-only session" :
-    state.sending ? "Sending…" : state.connection !== "connected" ? "Waiting for connection…" :
-    canSubmit ? `Message ${active.label}` :
-    state.delivery === "pending" ? "Sent. Receipt pending…" :
-    !state.lastGeneration ? "Send from the terminal" : "Draft a message…";
-  // A keyboard can restart its input session when an attribute of the focused field is written, even unchanged.
-  if (message.placeholder !== placeholder) message.placeholder = placeholder;
+  drawBox({
+    text: message.value,
+    // Only a missing or read-only session locks the field. A field locked while connecting or sending drops
+    // focus, closes the phone keyboard and resets voice entry and spell check; Send carries the block instead.
+    disabled: !active?.send,
+    reason,
+    working: Boolean(state?.controls?.active || state?.status === "Working"),
+    voice: active?.send ? { listening: Boolean(state.recognition), disabled: Boolean(state.sending) } : null,
+    multiline: active?.multiline !== false,
+    placeholder: !active ? "Select a session" : !active.send ? "Read-only session" :
+      state.sending ? "Sending…" : state.connection !== "connected" ? "Waiting for connection…" :
+      canSubmit ? `Message ${active.label}` :
+      state.delivery === "pending" ? "Sent. Receipt pending…" :
+      !state.lastGeneration ? "Send from the terminal" : "Draft a message…",
+  });
+}
+
+// The first draw takes over the form of index.html, so the elements that core/legacy-dom.js looked up stay the ones in
+// the page. Naming the form as the node to draw on also makes each draw compare with the attributes the page has now:
+// the v0.1 sessions module still writes some of them itself when access ends. The draw is done when this returns, so
+// a caller can focus the field next. An unchanged attribute of the field is never written: a phone keyboard can
+// restart its input session on such a write.
+function drawBox(controls) {
+  const stop = active && !stopButton.hidden ? { disabled: stopButton.disabled } : null;
+  render(html`<${ComposerBox} viewId=${active?.id ?? ""} kind="session" onSubmit=${sendMessage} controls=${{
+    ...controls, stop, onStop: stopTurn, onVoice: toggleVoice, onInput: editDraft, onRefusedLine: refuseLine,
+  }} />`, composer.parentNode, composer);
 }
 
 function renderActivity(state) {
@@ -311,11 +311,32 @@ function toggleVoice() {
   }
 }
 
+// After each edit of the field: typing, a paste, or dictated text.
+function editDraft() {
+  if (!active) return;
+  const state = states.get(active.id);
+  if (state.recognition) {
+    const recognition = state.recognition;
+    state.recognition = null;
+    recognition.abort();
+  }
+  if (!state.draft?.trim() || !message.value) {
+    state.draftGeneration = message.value ? (state.generation ?? state.lastGeneration) : null;
+    state.feedback = null;
+  }
+  state.draft = message.value;
+  renderFooter();
+}
+
+function refuseLine() {
+  if (!active) return;
+  const state = states.get(active.id);
+  state.feedback = { text: "This provider accepts one line. Send multiple lines from the terminal.", error: true };
+  renderFooter();
+}
+
+// The box needs no start here: index.html holds it locked and empty, and the first syncComposer draws over it.
 export function initComposer() {
-  element("voice").addEventListener("click", toggleVoice);
-  composer.addEventListener("mousedown", event => {
-    if (event.target.closest("#send")) event.preventDefault();
-  });
   element("clear-recovered-drafts").addEventListener("click", () => {
     if (!active) {
       showDraftRecovery();
@@ -325,39 +346,5 @@ export function initComposer() {
     state.recoveredDrafts = [];
     renderFooter();
     if (!message.disabled) message.focus({ preventScroll: true });
-  });
-  stopButton.addEventListener("click", stopTurn);
-  composer.addEventListener("submit", event => {
-    event.preventDefault();
-    void sendMessage();
-  });
-  message.addEventListener("input", () => {
-    if (!active) return;
-    const state = states.get(active.id);
-    if (state.recognition) {
-      const recognition = state.recognition;
-      state.recognition = null;
-      recognition.abort();
-    }
-    if (!state.draft?.trim() || !message.value) {
-      state.draftGeneration = message.value ? (state.generation ?? state.lastGeneration) : null;
-      state.feedback = null;
-    }
-    state.draft = message.value;
-    renderFooter();
-  });
-  message.addEventListener("keydown", event => {
-    if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
-    if (event.shiftKey) {
-      if (active?.multiline === false) {
-        event.preventDefault();
-        const state = states.get(active.id);
-        state.feedback = { text: "This provider accepts one line. Send multiple lines from the terminal.", error: true };
-        renderFooter();
-      }
-      return;
-    }
-    event.preventDefault();
-    void sendMessage();
   });
 }

@@ -1,5 +1,5 @@
 /* The composer, draft recovery, the activity line and notices. */
-/* One rounded box: the text on the left, the controls inline at the right. The box starts at one line and
+/* One rounded box: the text on the left, the controls inline at the right (on a phone, below the text). The box starts at one line and
    grows with the text to five lines, then scrolls. Both sit on the bottom edge, and one line of text is as
    tall as a button, so the buttons stay centered on the last line. The 44 px floor keeps the tap area at the
    small text size. */
@@ -83,8 +83,17 @@ textarea::placeholder { color: var(--muted); }
   border-radius: 1.5rem;
 }
 .composer textarea { min-width: 0; }
+/* What a room adds to the box, such as the mention picker, sits above the text. */
+.composer-extra { grid-column: 1 / -1; }
+.composer-extra:empty { display: none; }
 @media (min-width: 44.0625rem) {
-  .composer #send[data-turn="true"] { width: auto; padding-inline: .8rem; }
-  #send[data-turn="true"] .send-arrow { display: none; }
-  #send[data-turn="true"]::before { content: "Send now"; font-size: .875rem; }
+  .composer .send-button[data-turn="true"] { width: auto; padding-inline: .8rem; }
+  .send-button[data-turn="true"] .send-arrow { display: none; }
+  .send-button[data-turn="true"]::before { content: "Send now"; font-size: .875rem; }
+}
+/* Phone: the text takes the full width in every state, and all controls share one row below it. The row is the same
+   whether or not a turn runs, so the text does not move when one starts. With no control to show, the row goes. */
+@media (max-width: 44rem) {
+  .composer { grid-template-columns: minmax(0, 1fr); }
+  .composer-actions:not(:has(> :not([hidden]))) { display: none; }
 }

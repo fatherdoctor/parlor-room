@@ -82,6 +82,12 @@ test("the controls sit inline at the right, centered on the last line", () => {
   }
 });
 
+test("on a phone the text has the only column, so the controls go below it", () => {
+  const phone = css.match(/@media \(max-width: 44rem\) \{\n  \.composer \{([^}]*)\}/);
+  assert.ok(phone, "composer.css has a phone rule for the box");
+  assert.equal(phone[1].trim(), "grid-template-columns: minmax(0, 1fr);");
+});
+
 test("the tap area stays at least 44 px and the box padding is about half", () => {
   assert.equal(button["inline-size"], "var(--composer-control)");
   assert.equal(button["block-size"], "var(--composer-control)");

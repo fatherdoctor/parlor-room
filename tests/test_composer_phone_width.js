@@ -1,0 +1,223 @@
+// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
+// The message box on a 360 px phone (docs/architecture.md, section 5.8): the text keeps at least 75 % of the box in
+// every state, and the controls share one row below it. Also what ComposerBox does with its props.
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { chromium } = require("playwright");
+
+const { serveApp } = require("./web_source.js");
+
+const origin = "http://localhost";
+const session = { id: "demo-session", label: "Demo session", send: true };
+const ready = { status: "Ready", send: true, generation: "demo-generation", events: [] };
+
+async function withPage(sessions, run) {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.addInitScript(() => {
+      window.EventSource = class extends EventTarget {
+        constructor() {
+          super();
+          window.testStream = this;
+        }
+
+        close() {}
+      };
+      window.testEmit = data => window.testStream.dispatchEvent(
+        new MessageEvent("snapshot", { data: JSON.stringify(data) }));
+    });
+    const sends = [];
+    await page.route(`${origin}/**`, route => {
+      const file = new URL(route.request().url()).pathname;
+      if (file === "/api/sessions") return route.fulfill({ json: { sessions } });
+      if (file === "/api/send") return sends.push(route);
+      return serveApp(route, file);
+    });
+    await page.goto(origin);
+    await run(page, sends);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+}
+
+// Draws one ComposerBox alone in the page, in the padding of the conversation footer. Its calls go to window.calls.
+async function mount(page, { kind, viewId = "demo", draft = "", controls = {}, menu = false }) {
+  await page.evaluate(async ({ kind, viewId, draft, controls, menu }) => {
+    const { html, render } = await import("/vendor/preact-htm.js");
+    const { ComposerBox, writeDraft } = await import("/composer/box.js");
+    document.querySelector(".workspace").hidden = true;
+    document.querySelector("#box-host")?.remove();
+    const host = document.createElement("div");
+    host.id = "box-host";
+    host.className = "conversation-footer";
+    document.body.append(host);
+    window.calls = [];
+    const note = name => (...args) => { window.calls.push([name, ...args]); };
+    if (kind === "room") writeDraft(viewId, draft);
+    const actions = menu ? html`<button type="button" class="icon-button" aria-label="Add">+</button>` : null;
+    window.drawBox = extra => render(html`<${ComposerBox} viewId=${viewId} kind=${kind} onSubmit=${note("submit")}
+      controls=${{
+        text: draft, ...controls, actions, onStop: note("stop"), onVoice: note("voice"), onInput: note("input"),
+        onRefusedLine: note("refused"),
+      }} ...${extra ?? {}} />`, host);
+    window.drawBox();
+    if (kind === "session") host.querySelector("textarea").value = draft;
+  }, { kind, viewId, draft, controls, menu });
+}
+
+async function checkLayout(page, form, name) {
+  const { inner, text, buttons, right, scroll } = await form.evaluate(node => {
+    const style = getComputedStyle(node);
+    const rect = item => {
+      const { left, top, right, bottom, width, height } = item.getBoundingClientRect();
+      return { name: item.getAttribute("aria-label") ?? item.textContent, left, top, right, bottom, width, height };
+    };
+    return {
+      inner: node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+      text: rect(node.querySelector("textarea")),
+      buttons: [...node.querySelectorAll("button")].filter(item => item.getClientRects().length).map(rect),
+      right: node.getBoundingClientRect().right,
+      scroll: document.documentElement.scrollWidth,
+    };
+  });
+  assert.ok(inner > 250, `${name}: the box is drawn`);
+  assert.ok(text.width >= inner * 0.75, `${name}: the text has ${text.width} of ${inner} px`);
+  for (const button of buttons) {
+    assert.ok(button.top >= text.bottom, `${name}: ${button.name} is below the text`);
+    assert.ok(button.right <= right && button.left >= 0, `${name}: ${button.name} fits the box`);
+    assert.ok(button.height >= 44 && button.width >= 44, `${name}: ${button.name} keeps its tap area`);
+    const middle = item => item.top + item.height / 2;
+    assert.ok(Math.abs(middle(button) - middle(buttons[0])) <= 1, `${name}: the controls share one row`);
+  }
+  for (const [index, button] of buttons.entries()) {
+    if (index) assert.ok(button.left >= buttons[index - 1].right, `${name}: ${button.name} covers no other control`);
+  }
+  assert.ok(scroll <= 360, `${name}: the page does not scroll sideways`);
+  return buttons.map(button => button.name);
+}
+
+const voice = { listening: false, disabled: false };
+const stop = { disabled: false };
+const states = [
+  ["session, idle, empty", { kind: "session", controls: { voice } }, ["Voice"]],
+  ["session, idle, draft", { kind: "session", draft: "A draft", controls: { voice } }, ["Send"]],
+  ["session, busy, empty", { kind: "session", controls: { voice, stop, working: true } }, ["Stop", "Voice"]],
+  ["session, busy, draft", { kind: "session", draft: "A draft", controls: { voice, stop, working: true } },
+    ["Stop", "Send"]],
+  ["session, sending", { kind: "session", controls: {
+    voice: { ...voice, disabled: true }, stop, working: true, reason: "Sending…", placeholder: "Sending…" } },
+  ["Stop", "Voice"]],
+  ["session, read only", { kind: "session", controls: { disabled: true } }, []],
+  ["session, long draft", { kind: "session", draft: "Line\n".repeat(20), controls: { voice, stop, working: true } },
+    ["Stop", "Send"]],
+  ["room, idle, empty", { kind: "room" }, ["Send"]],
+  ["room, idle, draft", { kind: "room", draft: "A draft" }, ["Send"]],
+  ["room, busy", { kind: "room", draft: "A draft", controls: { voice, stop } }, ["Send"]],
+  ["room, sending", { kind: "room", draft: "A draft", controls: { reason: "Sending…" } }, ["Send"]],
+  ["room, with a menu", { kind: "room", draft: "A draft", menu: true }, ["Add", "Send"]],
+];
+
+test("the text keeps its width and the controls stay in one row below it, in every state and text size", async () => {
+  await withPage([], async page => {
+    for (const size of ["small", "standard", "large", "extra-large"]) {
+      for (const [name, props, shown] of states) {
+        await mount(page, props);
+        await page.evaluate(value => { document.documentElement.dataset.textSize = value; }, size);
+        const label = `${name}, ${size} text`;
+        assert.deepEqual(await checkLayout(page, page.locator("#box-host form"), label), shown, label);
+      }
+    }
+  });
+});
+
+test("the page's own session box keeps the phone layout while idle, busy and sending", async () => {
+  await withPage([session], async (page, sends) => {
+    await page.waitForFunction(() => window.testStream);
+    const emit = extra => page.evaluate(data => window.testEmit(data), { ...ready, ...extra });
+    const form = page.locator("#composer");
+    const input = page.locator("#message");
+    await emit({});
+    assert.deepEqual(await checkLayout(page, form, "idle"), ["Voice"]);
+    const row = (await input.boundingBox()).y;
+    await emit({ status: "Working", controls: { active: true, stop: "demo-stop" } });
+    assert.deepEqual(await checkLayout(page, form, "busy"), ["Stop", "Voice"]);
+    assert.equal((await input.boundingBox()).y, row, "the text does not move when a turn starts");
+    await input.fill("A message");
+    assert.deepEqual(await checkLayout(page, form, "busy with a draft"), ["Stop", "Send"]);
+    await input.press("Enter");
+    await page.waitForFunction(() => document.querySelector("#message").placeholder === "Sending…");
+    assert.deepEqual(await checkLayout(page, form, "sending"), ["Stop", "Voice"]);
+    assert.equal(await page.locator("#voice").isDisabled(), true);
+    while (!sends.length) await new Promise(resolve => setTimeout(resolve, 10));
+    await sends[0].fulfill({ status: 204 });
+    await page.waitForFunction(() => document.querySelector("#message").placeholder !== "Sending…");
+    assert.equal(await page.locator("form.composer").count(), 1, "the box takes over the form of index.html");
+  });
+});
+
+test("ComposerBox passes on what the person does, and a blocked Send still answers", async () => {
+  await withPage([], async page => {
+    const calls = () => page.evaluate(() => window.calls.splice(0));
+    const field = page.locator("#box-host textarea");
+    const send = page.locator("#box-host .send-button");
+
+    await mount(page, { kind: "session", draft: "Hello", controls: { voice, stop, multiline: false } });
+    assert.equal(await send.getAttribute("title"), "Send");
+    assert.equal(await send.getAttribute("aria-disabled"), null);
+    await field.press("Enter");
+    assert.deepEqual(await calls(), [["submit", "Hello"]]);
+    assert.equal(await field.inputValue(), "Hello", "the box leaves the text to its view");
+    await field.press("Shift+Enter");
+    assert.deepEqual(await calls(), [["refused"]]);
+    assert.equal(await field.inputValue(), "Hello");
+    await page.locator("#box-host .stop-turn").tap();
+    assert.deepEqual(await calls(), [["stop"]]);
+
+    await mount(page, { kind: "session", controls: { voice } });
+    await page.locator("#box-host .secondary").tap();
+    assert.deepEqual(await calls(), [["voice"]]);
+
+    const reason = "The terminal has a draft.";
+    await mount(page, { kind: "session", draft: "Hello", controls: { reason } });
+    assert.equal(await send.getAttribute("aria-disabled"), "true");
+    assert.equal(await send.getAttribute("title"), reason);
+    assert.equal(await send.getAttribute("data-reason"), reason);
+    assert.equal(await send.evaluate(node => node.disabled), false, "Send is never natively disabled");
+    await field.focus();
+    // Playwright will not tap a button marked aria-disabled; a person can, so the tap is forced.
+    await send.tap({ force: true });
+    assert.deepEqual(await calls(), [["submit", "Hello"]]);
+    assert.equal(await field.evaluate(node => node === document.activeElement), true, "a press on Send keeps the focus");
+  });
+});
+
+test("a room keeps one text for each view in the store, and shows no Stop or Voice", async () => {
+  await withPage([], async page => {
+    const drafts = () => page.evaluate(async () => (await import("/core/store.js")).getState().drafts);
+    const field = page.locator("#box-host textarea");
+    await mount(page, { kind: "room", viewId: "side table", controls: { voice, stop } });
+    assert.equal(await page.locator("#box-host .stop-turn, #box-host .secondary").count(), 0);
+    assert.equal(await page.locator("#message").count(), 1, "a room's field does not repeat the id of the session's");
+    await field.fill("For the side table");
+    await field.press("Shift+Enter");
+    assert.equal(await field.inputValue(), "For the side table\n");
+    assert.deepEqual(await drafts(), { "side table": "For the side table\n" });
+
+    await page.evaluate(() => window.drawBox({ viewId: "long table" }));
+    assert.equal(await field.inputValue(), "");
+    assert.equal(await page.locator("#box-host .send-button").getAttribute("aria-disabled"), "true");
+    await page.evaluate(() => window.drawBox());
+    assert.equal(await field.inputValue(), "For the side table\n");
+
+    // Another part of the room view changes the text, and the box draws it.
+    await page.evaluate(async () => {
+      const { writeDraft } = await import("/composer/box.js");
+      writeDraft("side table", text => `@everyone ${text.trim()}`);
+    });
+    await page.waitForFunction(() => document.querySelector("#box-host textarea").value === "@everyone For the side table");
+  });
+});

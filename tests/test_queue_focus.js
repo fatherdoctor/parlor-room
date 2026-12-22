@@ -5,6 +5,19 @@ const { declarations } = require("./web_source.js");
 const code = declarations(["stopPlayback", "accessRequired", "closeStream", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
   "logBlockReason", "syncComposer", "showDraftRecovery", "keepStaleDraft", "sendMessage"]);
 
+// Stands in for ComposerBox, which tests/test_composer_phone_width.js checks in a browser: it puts what the box
+// would show on the plain objects of `env`.
+function fakeBox(env) {
+  return ({ text, disabled, placeholder, reason, voice }) => {
+    const empty = !text.trim();
+    Object.assign(env.message, { disabled, placeholder });
+    Object.assign(env.sendButton, { hidden: empty, title: reason || "Send" });
+    if (reason) env.sendButton.setAttribute("aria-disabled", "true");
+    else env.sendButton.removeAttribute("aria-disabled");
+    Object.assign(env.element("voice"), { hidden: !empty || !voice, disabled: Boolean(voice?.disabled) });
+  };
+}
+
 function openComposer() {
   const active = { id: "codex", label: "Codex", send: true };
   const state = {
@@ -43,6 +56,7 @@ function openComposer() {
       return new Promise((resolve, reject) => requests.push({ url, data, resolve, reject }));
     },
   };
+  env.drawBox = fakeBox(env);
   vm.runInNewContext("let displayedRecovery; let playing = null;\n" + code, env);
   env.renderFooter();
   function typeNext() {
@@ -226,6 +240,7 @@ async function testSentCopies() {
       return new Promise((resolve, reject) => requests.push({ url, data, resolve, reject }));
     },
   };
+  env.drawBox = fakeBox(env);
   vm.runInNewContext("let displayedActivity = null;\n" + sentCode, env);
   env.renderEvents(state);
   conversationHistory.scrollTop = 40;
