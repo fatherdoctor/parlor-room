@@ -135,7 +135,7 @@ test("a new draw of the list moves no row and keeps the focus", async () => {
 });
 
 test("the kind is a word in the text of the row, and an unknown kind is not called local", async () => {
-  const odd = { ...direct, id: "odd", label: "Odd", room_kind: "constructor" };
+  const odd = { ...desk, id: "odd", label: "Odd", room_kind: "constructor" };
   await withPage([chat, desk, direct, odd], async ({ page }) => {
     await rowOf(page, "desk").getByText("Local · 1 person · 2 agents", { exact: true }).waitFor();
     assert.doesNotMatch(await rowOf(page, "planner-chat").textContent(), /Local|person/, "a direct room is a chat with one agent");
