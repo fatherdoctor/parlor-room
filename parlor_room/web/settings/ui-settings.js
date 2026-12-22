@@ -19,6 +19,9 @@ export function fitVisibleViewport() {
     style.setProperty("--visible-top", viewport.offsetTop + "px");
     previousHeight = height;
     if (keepNewestVisible) conversationHistory.scrollTop = conversationHistory.scrollHeight;
+    // The keyboard comes after the focus, and the dialog is lower from now on.
+    const field = document.activeElement;
+    if (field?.matches?.("dialog[open] :is(input, textarea, select)")) field.scrollIntoView({ block: "nearest" });
   }
   update();
   viewport.addEventListener("resize", update);

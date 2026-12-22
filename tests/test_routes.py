@@ -64,10 +64,10 @@ class TableTests(unittest.TestCase):
             ("GET", "/api/sessions"): None, ("GET", "/api/events"): None, ("GET", "/api/history"): None,
             ("POST", "/api/send"): "send", ("POST", "/api/control"): "turn_control",
             ("POST", "/api/decision"): "decision", ("POST", "/api/settings/color"): "set_color",
-        ("POST", "/api/settings/chat"): "set_chat"})
+        ("POST", "/api/settings/chat"): "set_chat", ("GET", "/api/usage"): None})
 
     def test_the_table_is_built_from_the_room_modules_too(self):
-        self.assertEqual(routes.MODULES, ("sessions_api", "approvals_api", "settings_api", "room.api",
+        self.assertEqual(routes.MODULES, ("sessions_api", "approvals_api", "settings_api", "usage_api", "room.api",
                                           "room.settings_api", "room.api_images"))
         for name in ("api", "settings_api", "api_images"):
             key = ("GET", "/api/room/sample")

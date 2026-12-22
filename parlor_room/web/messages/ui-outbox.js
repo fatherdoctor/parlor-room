@@ -11,8 +11,10 @@ const UNSENT = "Not sent. Tap to try again";
 const UNSURE = "Not sure it arrived. Look before you send it again";
 const ONCE_MORE = "Tap again to send it once more";
 const ONCE_MORE_MS = 6000;
-// A snapshot from before the send can arrive after its answer. Its word on the delivery is about the message before.
-const OLD_WORD_MS = 1500;
+// A message that nobody confirmed and an entry with the same text belong together only when the entry came soon after it.
+// Another device can send the same words. The clocks of the device and the server can differ.
+const LATE_ENTRY_S = 600;
+const CLOCKS_S = 120;
 
 function isUserTranscriptEntry(item) {
   return Boolean(item) && item.role === "user" && item.kind !== "peer" && item.kind !== "tool"
@@ -31,8 +33,8 @@ export function saveOutbox(state) {
   try {
     if (!copies.length) browserSession()?.removeItem(outboxKey(state.id));
     else {
-      browserSession()?.setItem(outboxKey(state.id), JSON.stringify(copies.map(({ text, generation, delivery, stage, before }) =>
-        ({ text, generation, delivery, stage, before: [...before] }))));
+      browserSession()?.setItem(outboxKey(state.id), JSON.stringify(copies.map(({ text, mark, at, generation, delivery, stage, before }) =>
+        ({ text, mark, at, generation, delivery, stage, before: [...before] }))));
     }
   } catch {
     // Storage can be turned off or full. The messages then live as long as the page.
@@ -54,6 +56,7 @@ export function restoreOutbox(state) {
   const copies = saved.filter(item => typeof item?.text === "string" && Array.isArray(item.before)).map(item => {
     const copy = newCopy(state, item.text, item.generation, new Set(item.before));
     // The reload ended the request, so its answer is lost. A message that had to wait for it never left.
+    Object.assign(copy, { mark: item.mark, at: item.at });
     if (item.stage === "queued") settle(copy, "unsent");
     else if (item.stage === "asked") settle(copy, "unsure");
     else settle(copy, ["sent", "delivered", "unsent"].includes(item.delivery) ? item.delivery : "unsure");
@@ -61,14 +64,15 @@ export function restoreOutbox(state) {
   });
   if (!copies.length) return;
   state.heldMessages = { ids: new Set(copies.flatMap(copy => [...copy.before])), copies };
-  state.receipt = copies.findLast(copy => copy.delivery === "sent") ?? null;
 }
 
 // --- The list ---
 
 function newCopy(state, text, generation, before) {
   state.nextSentId = (state.nextSentId ?? 0) + 1;
-  return { id: `sent-${state.nextSentId}`, text, generation, before, delivery: "sent", stage: "queued", line: "", at: Date.now() };
+  return { id: `sent-${state.nextSentId}`, text, generation, before, delivery: "sent", stage: "queued", line: "",
+    // The server names the message by it when it says what became of it.
+    mark: Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("") };
 }
 
 // The messages that the transcript already has are not this one.
@@ -86,13 +90,13 @@ export function addToOutbox(state, text, generation) {
 // The request goes out now, so an entry that came while the message waited is not its own.
 export function askFor(state, copy) {
   copy.stage = "asked";
+  copy.at = Math.floor(Date.now() / 1000);
   copy.before = knownEntries(state);
   saveOutbox(state);
 }
 
 export function settle(copy, delivery, line = "") {
   copy.stage = "answered";
-  copy.at = Date.now();
   copy.delivery = delivery;
   copy.line = { unsent: line || UNSENT, unsure: UNSURE }[delivery] ?? "";
 }
@@ -151,28 +155,28 @@ function broughtBy(item, copies) {
 }
 
 // Moves each message to its next state. An entry of the transcript takes the place of its message and keeps the mark
-// (`state.matchedEventIds`). The gate reports only on the newest message it took (`state.receipt`). Returns true when a row
-// changed.
+// (`state.matchedEventIds`). The server reports only on the newest message that the session took, from any device, and names
+// it (`state.deliveryId`). Returns true when a row changed.
 export function reconcileOutbox(state) {
   let changed = false;
   if (state?.heldMessages && state.events?.length) {
     release(state);
     changed = true;
   }
-  const { receipt, delivery: word } = state ?? {};
-  if (receipt?.delivery === "sent" && receipt.stage === "answered") {
-    if (word === "pending") receipt.waits = true;
-    else if ((word === "unconfirmed" || word === "confirmed") && (receipt.waits || Date.now() - receipt.at > OLD_WORD_MS)) {
-      settle(receipt, word === "confirmed" ? "delivered" : "unsure");
-      changed = true;
-    }
+  const named = state?.deliveryId && state.outbox?.find(copy => copy.mark === state.deliveryId && copy.stage === "answered");
+  const now = { confirmed: "delivered", unconfirmed: "unsure" }[state?.delivery];
+  if (named && now && ["sent", "unsure"].includes(named.delivery) && named.delivery !== now) {
+    settle(named, now);
+    changed = true;
   }
   const matched = state?.matchedEventIds ?? new Set();
   for (const item of state?.outbox?.length ? state.events ?? [] : []) {
     if (!isUserTranscriptEntry(item) || matched.has(item.id)) continue;
     // Not one that never left. Of two messages with the same text, the one on its way comes before the uncertain one.
     const waiting = state.outbox.filter(copy => copy.stage !== "queued" && copy.delivery !== "unsent");
-    const brought = broughtBy(item, waiting.filter(copy => copy.delivery !== "unsure")) ?? broughtBy(item, waiting);
+    const soon = copy => copy.delivery !== "unsure" || !item.timestamp
+      || (item.timestamp > copy.at - CLOCKS_S && item.timestamp < copy.at + LATE_ENTRY_S);
+    const brought = broughtBy(item, waiting.filter(copy => copy.delivery !== "unsure")) ?? broughtBy(item, waiting.filter(soon));
     if (!brought) continue;
     matched.add(item.id);
     state.outbox = state.outbox.filter(copy => !brought.includes(copy));

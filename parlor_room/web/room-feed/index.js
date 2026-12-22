@@ -30,7 +30,7 @@ function blockedReason(snapshot, draft, posts) {
   if (snapshot.connection !== "connected") return CONNECTIONS[snapshot.connection] ?? CONNECTIONS.connecting;
   if (snapshot.policy?.may_send === false) {
     const { send_reason: reason } = snapshot.policy;
-    return `Sending is off in this room${typeof reason === "string" ? `: ${reason.replaceAll("_", " ")}` : ""}.`;
+    return `This room takes no messages now${typeof reason === "string" ? `: ${reason.replaceAll("_", " ")}` : ""}.`;
   }
   // The limit is the device's own, so another text does not lift it.
   if (posts.some(post => post.until > Date.now())) return "Too many messages. Wait a moment.";
@@ -351,7 +351,7 @@ function Room({ entry }) {
       </header>
       <${Feed} roomId=${roomId} snapshot=${snapshot} members=${members} about=${roomKind(room.kind)?.line}
         direct=${direct ? members[0] : null} onMember=${openMenu} onPerson=${openPerson} onChoose=${member => {
-          if (!direct) writeDraft(roomId, text => `@${member.handle} ${text}`);
+          if (!direct) writeDraft(roomId, text => text.startsWith(`@${member.handle} `) ? text : `@${member.handle} ${text}`);
           field()?.focus();
         }} onAsk=${() => {
           writeDraft(roomId, withRequest);

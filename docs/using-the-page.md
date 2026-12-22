@@ -38,6 +38,14 @@ Each agent in the chat list has an icon and a name. Hold an agent's row, or righ
 
 An agent in a room has two names: the name in the list, for example its job, and the chat name in the room. Change each one where you see it. The menu of a face in the room shows the name of the list beside the chat name. The icon is one: a new face or color in the list also shows in the room, and the other way around.
 
+## Usage
+
+In a one-on-one chat a ring can stand around the status dot. It fills with the part of the week's limit that the
+agent's family has used: in the main color, amber above 80 %, red above 95 %. It is also red while the limit of the
+last 5 hours is nearly used up. Select it for **Limits**, with one row for each limit and the time of its reset.
+Numbers that are older than two hours say their age. The ring is there only when the operator names a file with these
+numbers ([Configuration](configuration.md#usage)).
+
 ## This device
 
 On a borrowed computer, open the **⋮** menu, select **Settings**, and under **This device** select **Sign out this device**: after one question, the page drops its drafts and messages and shows the sign-in screen, and your other devices stay signed in.
@@ -53,8 +61,9 @@ Codex records both the start and end. The last Claude reply in a turn shows its 
 transcript includes it. A tilde marks a time taken from the turn's start when the message's own time is unknown.
 
 In a chat with one agent, your message stands in the conversation at once, and you can write the next one. The small mark
-on its lower right corner is an open circle while the message is on its way, and a filled one when the agent has it. While
-an agent works, that can take until its next step. When a message did not arrive, the mark is a "!" with one line below:
+on its lower right corner is an open circle while the message is on its way, and a filled one when the agent has it. Has it
+means that the message stands in its session, also when it waits behind a running turn. An agent in Antigravity or Gemini
+CLI records it only at its next step, so the circle can stay open while that agent works. When a message did not arrive, the mark is a "!" with one line below:
 
 - "Not sent. Tap to try again": the message was refused before anything was typed. One press sends it again.
 - "Not sure it arrived. Look before you send it again": nobody knows, so look at the conversation or the terminal first. The

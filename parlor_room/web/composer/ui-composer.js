@@ -46,8 +46,8 @@ export function sendBlockReason(session, state, draft = "") {
   }
   const hasDraft = Boolean(draft.trim());
   if (hasDraft && state.draftGeneration !== state.generation) return STALE_DRAFT;
-  if (!state.canSend) {
-    if (state.delivery === "pending") return "Sent. Receipt pending.";
+  // While a session takes one message at a time, the next one waits in the conversation (emptyOutbox).
+  if (!state.canSend && state.delivery !== "pending") {
     if (state.status && state.status !== "Connected") return state.status;
     return !state.lastGeneration ? "Send from the terminal." : "Cannot send right now.";
   }
@@ -78,7 +78,7 @@ function visibleBlockReason(session, state, reason) {
 
 export function syncComposer() {
   const state = active && states.get(active.id);
-  const canSubmit = active?.send && state.canSend && state.connection === "connected";
+  const canSubmit = active?.send && (state.canSend || state.delivery === "pending") && state.connection === "connected";
   const reason = sendBlockReason(active, state, message.value);
   if (active) logBlockReason(active, state, reason);
   drawBox({
@@ -92,7 +92,6 @@ export function syncComposer() {
     placeholder: !active ? "Select a session" : !active.send ? "Read-only session" :
       state.connection !== "connected" ? "Waiting for connection…" :
       canSubmit ? `Message ${active.label}` :
-      state.delivery === "pending" ? "Sent. Receipt pending…" :
       !state.lastGeneration ? "Send from the terminal" : "Draft a message…",
   });
 }
@@ -164,7 +163,7 @@ export function renderFooter() {
   }
   renderActivity(state);
   syncComposer();
-  // Messages that a short break of the conversation held back.
+  // Messages that waited for a snapshot.
   if (state.outbox?.some(copy => copy.stage === "queued")) void emptyOutbox(active, state);
 }
 
@@ -198,7 +197,7 @@ function sendMessage() {
     if (state) {
       state.feedback = {
         text: reason,
-        error: (!state.canSend && state.delivery !== "pending") || state.connection !== "connected",
+        error: !state.canSend || state.connection !== "connected",
         blocked: true,
       };
       renderFooter();
@@ -224,12 +223,16 @@ function showOwnMessage(state) {
   renderFooter();
 }
 
+// Some sessions take no message before the last one is confirmed. What the stream brings after
+// an open answer says so: a snapshot, or a heartbeat when nothing changed.
+const mayTakeNext = state => !state.answerPending && (state.canSend || state.delivery !== "pending");
+
 // Sends the waiting messages one after the other, so that they keep their order. Nothing is ever sent again by itself.
 async function emptyOutbox(session, state) {
   if (state.emptying) return;
   state.emptying = true;
   try {
-    for (let copy; (copy = state.outbox?.find(item => item.stage === "queued"));) {
+    for (let copy; mayTakeNext(state) && (copy = state.outbox?.find(item => item.stage === "queued"));) {
       await put(session, state, copy);
       saveOutbox(state);
       if (active?.id === session.id) {
@@ -249,9 +252,9 @@ async function put(session, state, copy) {
   if (globalThis.navigator?.onLine === false) return settle(copy, "unsent");
   askFor(state, copy);
   try {
-    const answer = await answered(request("/api/send", { session: session.id, text: copy.text, generation: copy.generation }), SEND_ANSWER_MS);
+    const answer = await answered(request("/api/send", { session: session.id, text: copy.text, generation: copy.generation, id: copy.mark }), SEND_ANSWER_MS);
     settle(copy, answer?.delivery === "confirmed" ? "delivered" : "sent");
-    state.receipt = copy;
+    state.answerPending = answer?.delivery === "pending" && state.deliveryId !== copy.mark;
   } catch (error) {
     // The server refuses a message before anything is typed. After every other failure nobody knows.
     const refused = error.status >= 400 && error.status < 500;

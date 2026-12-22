@@ -23,6 +23,7 @@
   <link rel="stylesheet" href="/room-feed/room-feed.css">
   <link rel="stylesheet" href="/room-controls/room-controls.css">
   <link rel="stylesheet" href="/room-mute/room-mute.css">
+  <link rel="stylesheet" href="/usage/usage.css">
   <!-- The default look. The script after it sets the look of this device before the first paint. -->
   <link rel="stylesheet" id="default-look" href="/look-clubhouse/look.css">
   <script src="/look-start.js"></script>
@@ -40,7 +41,10 @@
         <button type="button" id="open-sessions" class="icon-button" title="Chats" aria-label="Chats"
                 aria-expanded="false" aria-controls="session-drawer"><span class="menu-bars" aria-hidden="true"></span></button>
         <h1 id="session-title">Parlor Room</h1>
-        <span id="status-dot" class="status-dot" data-state="connecting" role="img" title="Connecting…"></span>
+        <div class="status-place">
+          <span id="usage"></span>
+          <span id="status-dot" class="status-dot" data-state="connecting" role="img" title="Connecting…"></span>
+        </div>
         <div class="menu-anchor">
           <button type="button" id="open-menu" class="icon-button" title="More" aria-label="More" aria-haspopup="menu"
                   aria-expanded="false" aria-controls="app-menu"><span class="menu-dots" aria-hidden="true"></span></button>

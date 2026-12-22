@@ -36,7 +36,12 @@ async function openPage(browser, width = 390) {
   await page.route(`${origin}/**`, route => {
     const file = new URL(route.request().url()).pathname;
     if (file === "/api/sessions") return route.fulfill({ json: { sessions: [session, { ...session, id: "second", label: "Second" }] } });
-    if (["/api/send", "/api/control"].includes(file)) return sends.push({ file, body: route.request().postDataJSON(), route });
+    if (["/api/send", "/api/control"].includes(file)) {
+      // Each message has an ID of its own, which the server repeats with its word on the delivery.
+      const { id, ...body } = route.request().postDataJSON();
+      if (file === "/api/send") assert.match(id, /^[a-f0-9]{32}$/);
+      return sends.push({ file, body, route });
+    }
     return serveApp(route, file);
   });
   await page.goto(origin);

@@ -2,6 +2,7 @@
 
 import ipaddress
 import json
+import os
 import threading
 import time
 from urllib.parse import urlsplit
@@ -97,6 +98,8 @@ class Session:
         # Guards `refresh`, the read that runs now or None. Never held during an adapter call.
         self.refresh_guard = threading.Lock()
         self.refresh = None
+        # The `id` of the last message that this session took from a page.
+        self.sent_id = None
         self.cached = b""
         self.refreshed = 0
         self.last_activity = 0
@@ -160,6 +163,8 @@ class Session:
             result = self.unavailable()
         if not self.approvals_enabled:
             result["pending"] = []
+        if result.get("delivery"):
+            result["delivery_id"] = self.sent_id
         result["send"] = self.send_enabled and result.get("send", False)
         if not result["send"]:
             result.pop("controls", None)
@@ -227,11 +232,12 @@ class Session:
             result = {**self.unavailable(), "last_activity": None}
         return json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode()
 
-    def send(self, message, generation):
+    def send(self, message, generation, message_id=None):
         if not self.send_enabled:
             raise ValueError("Send from the terminal")
         with self.lock:
             delivery = self.adapter.send(message, generation)
+            self.sent_id = message_id
             self.refreshed = 0
         return delivery
 
@@ -281,6 +287,11 @@ class Settings:
         if self.enrollment_uid is not None and (type(self.enrollment_uid) is not int or self.enrollment_uid <= 0):
             raise ValueError("Configure an unprivileged enrollment UID")
         self.access = Access(config["access_file"])
+        # Read for each question of the page and never here, so a file that is not there yet stops no start.
+        self.usage_file = config.get("usage_file")
+        if self.usage_file is not None and not (isinstance(self.usage_file, str) and os.path.isabs(self.usage_file)
+                                                and "\0" not in self.usage_file):
+            raise ValueError("The usage file is an absolute path")
         self.static_sessions = {}
         for row in config["sessions"]:
             session = Session(row)

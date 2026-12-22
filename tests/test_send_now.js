@@ -30,14 +30,14 @@ async function test() {
       sendButton.setAttribute("aria-label", "Send");
     },
     renderFooter() { env.syncComposer(); },
-    renderEvents() {}, conversationHistory: {}, setTimeout: () => 0, clearTimeout() {},
+    crypto, renderEvents() {}, conversationHistory: {}, setTimeout: () => 0, clearTimeout() {},
     async request(url, body) {
       attempts.push([url, JSON.parse(JSON.stringify(body))]);
     },
   };
   vm.createContext(env);
   vm.runInContext(moduleScript("messages/ui-outbox.js") + declarations(["sessionStatus", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
-    "logBlockReason", "syncComposer", "keepStaleDraft", "answered", "SEND_ANSWER_MS", "sendMessage", "showOwnMessage", "emptyOutbox", "put"]), env);
+    "logBlockReason", "syncComposer", "keepStaleDraft", "answered", "SEND_ANSWER_MS", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put"]), env);
 
   for (const busy of [true, false]) {
     state.controls = { active: busy, steer: "turn", queued: ["Old"] };
@@ -50,8 +50,9 @@ async function test() {
     env.sendMessage();
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(attempts.at(-1), ["/api/send", {
-      session: "codex", text: "Draft", generation: "session",
+      session: "codex", text: "Draft", generation: "session", id: attempts.at(-1)[1].id,
     }]);
+    assert.match(attempts.at(-1)[1].id, /^[a-f0-9]{32}$/);
     assert.equal(env.message.value, "");
   }
   assert.equal(attempts.length, 2);

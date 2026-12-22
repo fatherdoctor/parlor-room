@@ -175,7 +175,7 @@ test("with eight members on a phone every control is a full target on the page, 
     assert.deepEqual(await dialog.locator(".colors button").evaluateAll(nodes => nodes.map(node => node.title)),
       ["Teal", "Blue", "Violet", "Rose", "Amber", "Green", "Slate", "Brown"]);
     const order = await dialog.locator("[data-part]").evaluateAll(nodes => nodes.map(node => node.dataset.part));
-    assert.deepEqual(order, ["face", "look", "name"], "the faces come first");
+    assert.deepEqual(order, ["name", "face", "look"], "the name comes first");
     assert.ok(await dialog.locator(".face-choices button").count() >= 24);
     for (const control of await dialog.locator("button, input").all()) {
       const { width, height } = await control.boundingBox();

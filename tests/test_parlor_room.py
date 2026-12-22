@@ -561,6 +561,50 @@ class TranscriptTests(unittest.TestCase):
                     "type": "queued_command", "prompt": "mid-turn note", "commandMode": "prompt"}})
                 self.assertEqual(adapter.snapshot()["delivery"], "confirmed")
 
+    def test_the_word_on_a_delivery_names_the_message_of_the_page(self):
+        from parlor_room import sessions
+        adapter = Mock(supports_approvals=False, multiline=False)
+        with patch.dict(sessions.ADAPTERS, {"sample": lambda config: adapter}):
+            session = sessions.Session({"id": "one", "label": "One", "provider": "sample", "send": True})
+        session.adapter.snapshot.side_effect = lambda: {**Session.unavailable(), "delivery": "confirmed"}
+        session.adapter.send.return_value = "confirmed"
+        self.assertIsNone(session.read()["delivery_id"], "a message from before this server, or from a terminal")
+        session.send("Hello", "g", "ab" * 16)
+        self.assertEqual(session.read()["delivery_id"], "ab" * 16)
+        session.adapter.send.side_effect = ValueError
+        with self.assertRaises(ValueError):
+            session.send("Refused", "g", "cd" * 16)
+        self.assertEqual(session.read()["delivery_id"], "ab" * 16, "a refused message has no delivery")
+        session.adapter.snapshot.side_effect = Session.unavailable
+        self.assertNotIn("delivery_id", session.read())
+
+    def test_a_message_in_the_queue_of_claude_code_is_confirmed_while_the_turn_runs(self):
+        # The rows of Claude Code 2.1.355: the queue at Enter, and the prompt when the turn before it ends.
+        busy = {"generation": "owner", "ready": True, "phase": "busy"}
+        text = "A long line about the tides. " * 40 + "End"
+        marked = f'<pasted_content id="d616">\n{text}\n</pasted_content id="d616">'
+        with tempfile.TemporaryDirectory() as directory:
+            path, adapter, gate = self.receipt_session(directory, [busy, {"reason": "unconfirmed"}] + [busy] * 5)
+            with gate:
+                adapter.send(text, adapter.snapshot()["generation"])
+                self.append(path, {"type": "queue-operation", "operation": "enqueue", "content": "another text"})
+                self.append(path, {"type": "queue-operation", "operation": "remove", "content": text})
+                self.assertEqual(adapter.snapshot()["delivery"], "pending")
+                self.append(path, {"type": "queue-operation", "operation": "enqueue", "content": marked})
+                snapshot = adapter.snapshot()
+                self.assertEqual(snapshot["delivery"], "confirmed")
+                self.assertEqual([event["text"] for event in snapshot["events"]], ["start"], "the queue is no part of the conversation")
+                self.append(path, {"type": "queue-operation", "operation": "dequeue"})
+                self.append(path, {"type": "user", "message": {"role": "user", "content": marked}})
+                self.assertEqual([event["text"] for event in adapter.snapshot()["events"]], ["start", text])
+
+    def test_the_marks_of_a_paste_are_no_part_of_a_message(self):
+        from parlor_room.transcript import claude_typed
+        self.assertEqual(claude_typed('See <pasted_content id="a1">\none\ntwo\n</pasted_content id="a1"> and '
+                                      '<pasted_content id="a2">\nthree\n</pasted_content id="a2">'), "See one\ntwo and three")
+        for text in ('<pasted_content id="a1">\none\n</pasted_content id="a2">', "<pasted_content> in a question", None, [1]):
+            self.assertEqual(claude_typed(text), text)
+
     def timed_out(self, directory, clock):
         """A send whose receipt ran out while the session sat idle; returns the transcript and adapter."""
         idle = {"generation": "owner", "ready": True, "phase": "idle"}

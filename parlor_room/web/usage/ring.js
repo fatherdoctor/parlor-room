@@ -1,0 +1,104 @@
+// How much of its limits an agent's family has used (docs/configuration.md, "Usage"). The server gives the numbers of one
+// file. Without a file, or without the family of the open chat in it, nothing is drawn, and the status dot stands alone.
+import { request } from "../core/api.js";
+import { createSlice, useStore } from "../core/store.js";
+import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+
+const OLD_MS = 2 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const slice = createSlice("ui.usage", { families: {} });
+
+export async function loadUsage() {
+  try {
+    const { families } = await request("/api/usage");
+    slice.update(() => ({ families: families && typeof families === "object" ? families : {} }));
+  } catch {
+    // The numbers that are here stay, and they say their age.
+  }
+}
+
+// The family of the open one-on-one chat, or null.
+function openFamily({ sessions = [], activeId, "ui.usage": { families } }) {
+  const entry = sessions.find(({ id }) => id === activeId);
+  if (!entry || entry.kind === "room" || !Object.hasOwn(families, entry.provider ?? "")) return null;
+  return families[entry.provider];
+}
+
+export const levelOf = used => used > 95 ? "full" : used > 80 ? "high" : "calm";
+
+const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const weekday = new Intl.DateTimeFormat(undefined, { weekday: "long" });
+const monthDay = new Intl.DateTimeFormat(undefined, { month: "long", day: "numeric" });
+
+// "Resets Saturday 9:00 PM". A time that is over says that the number is from before it.
+export function resetWords(resetsAt, now = Date.now()) {
+  if (!Number.isFinite(resetsAt)) return "";
+  const at = new Date(resetsAt * 1000);
+  if (at <= now) return "Started again since this number was read";
+  const today = new Date(now).toDateString() === at.toDateString();
+  // A week from now has the same name as today.
+  const day = today ? "today" : at - now < 6 * DAY_MS ? weekday.format(at) : monthDay.format(at);
+  return `Resets ${day} ${clock.format(at)}`;
+}
+
+export function ageWords(readAt, now = Date.now()) {
+  const age = now - readAt * 1000;
+  if (!(age > OLD_MS)) return "";
+  const hours = Math.floor(age / (OLD_MS / 2));
+  return hours < 48 ? `Read ${hours} hours ago` : `Read ${Math.floor(hours / 24)} days ago`;
+}
+
+function Meter({ meter }) {
+  const words = `${meter.used}% used`;
+  return html`
+    <li class="usage-meter" data-level=${levelOf(meter.used)}>
+      <span class="usage-label">${meter.label}</span>
+      <span class="usage-used">${words}</span>
+      <span class="usage-bar" role="meter" aria-label=${meter.label} aria-valuemin="0" aria-valuemax="100"
+        aria-valuenow=${meter.used} aria-valuetext=${words} style=${{ "--used": meter.used }}></span>
+      <span class="usage-reset">${resetWords(meter.resets_at)}</span>
+    </li>
+  `;
+}
+
+function UsageSheet({ family, onClose }) {
+  const dialog = useRef(null);
+  useLayoutEffect(() => {
+    dialog.current.showModal();
+    void loadUsage();
+  }, []);
+  const age = ageWords(family.read_at);
+  return html`
+    <dialog class="usage-sheet" ref=${dialog} aria-labelledby="usage-title" onClose=${onClose}
+      onClick=${event => event.target === dialog.current && dialog.current.close()}>
+      <div class="usage-body">
+        <h2 id="usage-title">Limits</h2>
+        <ul>${family.meters.map(meter => html`<${Meter} key=${`${meter.window} ${meter.label}`} meter=${meter} />`)}</ul>
+        ${age && html`<p class="usage-age">${age}</p>`}
+        <button type="button" class="secondary" onClick=${() => dialog.current.close()}>Close</button>
+      </div>
+    </dialog>
+  `;
+}
+
+export function UsageRing() {
+  const family = useStore(openFamily);
+  const [open, setOpen] = useState(false);
+  // The file has the limit of the week that matters most first. The short window colors the ring only when it is nearly full.
+  const week = family?.meters.find(({ window }) => window === "week");
+  if (!week) return null;
+  const short = family.meters.find(({ window, used }) => window === "5h" && levelOf(used) === "full");
+  const age = ageWords(family.read_at);
+  const words = `Limits: ${week.used}% of the week used${short ? `. ${short.label}: ${short.used}% used` : ""}${age ? `. ${age}` : ""}`;
+  return html`
+    <button type="button" class="usage-ring" aria-haspopup="dialog" aria-label=${words} title=${words}
+      data-level=${short ? "full" : levelOf(week.used)} data-old=${age ? "true" : undefined} style=${{ "--used": week.used }}
+      onClick=${event => {
+        // Not every browser gives a pressed button the focus, and the dialog gives it back at the end.
+        event.currentTarget.focus();
+        setOpen(true);
+      }}></button>
+    ${open && html`<${UsageSheet} family=${family} onClose=${() => setOpen(false)} />`}
+  `;
+}

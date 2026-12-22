@@ -61,6 +61,8 @@ class Snapshot(TypedDict):
     send: bool
     generation: str | None
     delivery: str | None
+    # Which message `delivery` is about: the `id` that the page gave it.
+    delivery_id: NotRequired[str | None]
     controls: NotRequired[TurnControls]
     turn_started_at: NotRequired[int]
     # The provider's own phase, from its send gate: "idle", "busy" or absent when unknown.

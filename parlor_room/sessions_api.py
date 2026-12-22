@@ -1,5 +1,7 @@
 """The routes of the one-to-one sessions: the chat list, the stream, earlier pages, send and stop."""
 
+import re
+
 from .person import read_person
 from .routes import Response, Route, Stream, on_session
 from .settings_api import described
@@ -69,7 +71,10 @@ def send(request):
         if not isinstance(generation, str) or len(generation) != 32:
             raise ValueError("The draft needs a current session")
         # "confirmed" when the agent has the message, "pending" while its record does not show it yet.
-        delivery = session.send(message, generation)
+        message_id = request.body.get("id")
+        if not isinstance(message_id, str) or not re.fullmatch(r"[a-f0-9]{32}", message_id):
+            message_id = None
+        delivery = session.send(message, generation, message_id)
         return {"delivery": delivery} if delivery else None
 
     return on_session(request, act)

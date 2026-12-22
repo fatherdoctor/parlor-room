@@ -141,11 +141,13 @@ export function connectSession() {
   stream.addEventListener("heartbeat", () => {
     if (source !== stream) return;
     heard();
+    const waited = state.answerPending;
+    state.answerPending = false;
     if (state.connection === "stalled") {
       setConnection("connected");
       renderSessions();
       renderFooter();
-    }
+    } else if (waited) renderFooter();
   });
   stream.addEventListener("snapshot", event => {
     if (source !== stream) return;
@@ -173,6 +175,8 @@ export function connectSession() {
     state.canSend = snapshot.send === true && state.generation !== null;
     if (state.canSend) state.lastGeneration = state.generation;
     state.delivery = snapshot.delivery;
+    state.deliveryId = snapshot.delivery_id;
+    state.answerPending = false;
     state.controls = snapshot.controls && typeof snapshot.controls === "object" ? snapshot.controls : null;
     state.turnStartedAt = snapshot.turn_started_at;
     state.lastActivity = snapshot.last_activity;
