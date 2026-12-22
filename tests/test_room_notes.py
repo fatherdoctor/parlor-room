@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from parlor_room.room import cli, members, pipeline, store
+from parlor_room.room import cli, members, pipeline, store, triggers
 from parlor_room.room.pipeline import Message, PostContext, Principal, Refusal
 from parlor_room.server import main
 from parlor_room.site_config import parse_room
@@ -125,6 +125,19 @@ class ToPersonTests(NotesCase):
         with store.transaction("desk") as tx:
             tx.execute("UPDATE reply_triggers SET asked_seq = 1")
         self.assertIs(self.lines()["Reviewed."], True, "the person asked for it too")
+
+    def test_an_answer_to_an_agent_has_none_after_its_ask_is_pruned(self):
+        self.say("@planner-b please review the plan")
+        with store.transaction("desk") as tx:
+            tx.execute("UPDATE reply_triggers SET source = 'handoff'")
+        ask = self.rows("SELECT trigger_seq FROM reply_triggers")[0][0]
+        self.reply("Reviewed.")
+        with store.transaction("desk") as tx:
+            triggers.prune(tx, ask + 1)
+        self.assertIs(self.lines()["Reviewed."], False)
+        with store.transaction("desk") as tx:
+            triggers.prune(tx, ask + 2)
+        self.assertEqual(self.rows("SELECT * FROM reply_triggers"), [], "the row goes with its answer")
 
     def test_a_reply_that_names_the_person_and_the_room_wakes_nobody(self):
         self.say("@planner-b please review the plan")

@@ -518,8 +518,10 @@ def expire(tx):
 
 
 def prune(tx, below_seq):
-    """Delete the rows of the messages below `below_seq`; `store.prune` calls this."""
-    tx.execute("DELETE FROM reply_triggers WHERE trigger_seq < ?", (below_seq,))
+    """Delete the rows of the messages below `below_seq`; `store.prune` calls this. The row of an ask stays as long as its
+    answer: `Rows.asked_by_agents` says from it who asked."""
+    tx.execute("DELETE FROM reply_triggers WHERE trigger_seq < ? AND trigger_id NOT IN"
+               " (SELECT trigger_id FROM messages WHERE seq >= ? AND trigger_id IS NOT NULL)", (below_seq, below_seq))
 
 
 def summary(tx):
