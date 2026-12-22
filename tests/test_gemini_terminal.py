@@ -463,6 +463,45 @@ class GeminiGateTests(unittest.TestCase):
         self.terminal.dialog, self.terminal.draft = False, "half a line"
         self.assertEqual(self.gate.status()["reason"], "draft")
 
+    def test_context_comes_from_the_last_row_and_changes_no_word(self):
+        two = {"permission_mode": "auto", "model": "Gemini 4 Neon"}
+        three = {**two, "effort": "high"}
+        idle, busy = ("ready", "idle"), ("busy", "busy")
+        long_name = "\U0001f600" * 40
+        for label, row, word, expected in (
+                ("idle", IDLE_FOOTER, idle, three),
+                ("a turn", BUSY_FOOTER, busy, three),
+                ("a task", IDLE_WITH_TASK, idle, three),
+                ("a turn with a task", BUSY_WITH_TASK, busy, three),
+                ("at the start of the row", "auto · Gemini 4 Neon · high", idle, three),
+                ("no effort", footer("? for shortcuts", "auto · Gemini 4 Neon"), idle, two),
+                ("no effort, with a task", footer("? for shortcuts", "auto · Gemini 4 Neon · 1 task(s) · /tasks"), idle, two),
+                ("the keys of a menu", "  ↑/↓ Navigate · enter Select · esc Close", idle, None),
+                ("the keys of a menu that reads as a turn", "enter to select · esc to cancel", busy, None),
+                ("a cut row", "? for shortcuts      auto · Gemini 4 Ne…", idle, None),
+                ("a cut effort", "? for shortcuts      auto · Gemini 4 Neon · hi", idle, None),
+                ("no gap left", "? for shortcuts auto · Gemini 4 Neon · high", idle, None),
+                ("an answer", "The first · the second · ", idle, None),
+                ("one part", footer("? for shortcuts", "auto"), idle, None),
+                ("a long part", footer("? for shortcuts", "auto · " + "x" * 41), idle, None),
+                ("too many bytes", f"{long_name} · {long_name}", idle, None)):
+            with self.subTest(label):
+                self.terminal.status_line = row
+                with patch.object(self.gate, "call", wraps=self.terminal.call) as calls:
+                    status = self.gate.status()
+                self.assertEqual((status["reason"], status["phase"]), word)
+                self.assertTrue(status["ready"])
+                self.assertEqual(status.get("context"), expected)
+                self.assertEqual([call.args[0] for call in calls.call_args_list].count("capture-pane"), 1)
+                self.assertLess(len(json.dumps({"id": "0" * 32, **status})) + 1, 1024)
+        self.terminal.status_line = IDLE_FOOTER
+        self.assertEqual(json.loads(self.session_for().snapshot())["context"], three)
+        self.terminal.dialog = True
+        status = self.gate.status()
+        self.assertEqual((status["reason"], status["phase"], status.get("context")), ("dialog", None, None))
+        self.terminal.dialog, self.terminal.dead = False, True
+        self.assertNotIn("context", self.gate.status(), "the row of an earlier look")
+
     def test_dead_pane_refuses_send(self):
         self.terminal.dead = True
         status = self.gate.status()

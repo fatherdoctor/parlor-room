@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import client_version
 from .local_socket import peer_uid
-from .snapshot import QueuedEntry, Snapshot, TurnControls, shown_answer, transcript_detail
+from .snapshot import QueuedEntry, Snapshot, TurnControls, session_context, shown_answer, transcript_detail
 from .messages import MAX_MESSAGE, MAX_TEXT, approval_field, display_text, validate_message
 
 
@@ -242,6 +242,7 @@ class CodexAdapter:
         self._changes = OrderedDict()
         self._pending = {}
         self._turn_id = None
+        self._context = {}  # The model and the effort of the last `thread/read`, for `Snapshot.context`.
         self._resolved = deque(maxlen=128)
 
     def _disconnect(self):
@@ -255,6 +256,7 @@ class CodexAdapter:
         self._changes.clear()
         self._pending.clear()
         self._turn_id = None
+        self._context = {}
         self._resolved.clear()
         self._targets.clear()
         self._queue_targets.clear()
@@ -472,11 +474,14 @@ class CodexAdapter:
                                self._live, params.get("turnId"))
 
     def _status(self):
+        self._context = {}
         response = self._call("thread/read", {"threadId": self.thread_id, "includeTurns": False})
         thread = response.get("thread")
         if not isinstance(thread, dict) or thread.get("id") != self.thread_id:
             self._disconnect()
             raise RuntimeError("App-server returned a different conversation")
+        # No branch: `gitInfo` holds that of the moment when the thread was created. This answer has no permissions.
+        self._context = session_context({"model": thread.get("model"), "effort": thread.get("reasoningEffort")})
         status = thread.get("status")
         return status.get("type") if isinstance(status, dict) else None
 
@@ -798,6 +803,8 @@ class CodexAdapter:
                 "generation": self._generation,
                 "delivery": None,
             }
+            if self._context:
+                result["context"] = self._context
             if earlier is not None:
                 result["earlier"] = earlier
             if turn and type(turn.get("startedAt")) is int and turn["startedAt"] > 0:

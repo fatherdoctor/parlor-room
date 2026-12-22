@@ -137,6 +137,18 @@ class CodexBridgeTests(unittest.TestCase):
         self.assertFalse(result["send"])
         self.assertEqual(result["turn_started_at"], 1700000000)
 
+    def test_context_passes_through_the_bridge_and_only_in_its_known_form(self):
+        both = {"model": "model-a", "effort": "high"}
+        for given, expected in ((both, both), ({"model": "model-a", "other": "x"}, {"model": "model-a"}),
+                                (None, None), (["model-a"], None), ({"model": "m" * 500}, None)):
+            with self.subTest(given=given):
+                self.server.adapter.snapshot.return_value["context"] = given
+                result = self.client.snapshot()
+                self.assertEqual(result.get("context"), expected)
+                self.assertEqual(result["status"], "Connected")
+        del self.server.adapter.snapshot.return_value["context"]
+        self.assertNotIn("context", self.client.snapshot())
+
     def test_wrong_client_or_extra_command_cannot_read(self):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
             peer.settimeout(1)

@@ -37,7 +37,7 @@ from .audit import audit
 from .codex_adapter import CodexAdapter, CodexRejected
 from .local_socket import clear_socket, peer_uid, unix_server
 from .messages import MAX_JSON, validate_message
-from .snapshot import SHORTENED, Snapshot
+from .snapshot import SHORTENED, Snapshot, session_context
 
 try:
     # The only room file an adapter uses; it imports the standard library only.
@@ -426,6 +426,9 @@ class CodexBridgeAdapter:
             result["turn_started_at"] = data["turn_started_at"]
         if isinstance(data.get("controls"), dict):
             result["controls"] = data["controls"]
+        # A bridge from before sends none.
+        if context := session_context(data.get("context")):
+            result["context"] = context
         return result
 
     def earlier_page(self, generation, before):
@@ -494,6 +497,8 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                     data["earlier"] = state["earlier"]
                 if "turn_started_at" in state:
                     data["turn_started_at"] = state["turn_started_at"]
+                if "context" in state:
+                    data["context"] = state["context"]
                 data["send"] = state["send"] is True and input_enabled(self.server.enable_file)
                 if data["send"] and "controls" in state:
                     data["controls"] = state["controls"]

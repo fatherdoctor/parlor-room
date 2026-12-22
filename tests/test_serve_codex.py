@@ -75,7 +75,8 @@ class AppServer(socketserver.ThreadingUnixStreamServer):
         if params.get("threadId") != THREAD:
             return None
         if method == "thread/read":
-            return {"thread": {"id": THREAD, "status": {"type": self.status}}}
+            return {"thread": {"id": THREAD, "status": {"type": self.status}, "model": "model-a",
+                               "reasoningEffort": "high"}}
         if method == "thread/items/list":
             return {"data": self.items, "nextCursor": None}
         if method == "thread/turns/list":
@@ -404,6 +405,8 @@ class ServeCodexTests(unittest.TestCase):
 
         self.until(lambda: chat() == [("user", "What is the plan?"), ("assistant", "The plan has two parts.")],
                    "the chat does not list the messages of the thread")
+        _, snapshot = self.http("GET", f"/api/events?session={MEMBER}")
+        self.assertEqual(snapshot.get("context"), {"model": "model-a", "effort": "high"})
 
 
 if __name__ == "__main__":
