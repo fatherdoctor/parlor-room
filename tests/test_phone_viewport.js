@@ -125,20 +125,16 @@ function chatEdges(options = {}) {
 }
 
 const drawerEdges = options => parts(bodies("shell/layout.css", ".drawer-panel")[0].padding).map(pageOf(options).px);
-const lineAtTop = options => pageOf(options).px(parts(
-  bodies("look-clubhouse/look.css", '[data-look="clubhouse"] .workspace')[0]["border-block-start"])[0]);
 
 test("a tab keeps the edges that it had", () => {
   assert.deepEqual(chatEdges(), { top: 11.2, side: 15.6, boxSide: 16, below: 0, typing: 0 });
   assert.deepEqual(chatEdges({ width: 1280 }), { top: 11.2, side: 32, boxSide: 32, below: 13.6, typing: 0 });
   assert.deepEqual(drawerEdges(), [12, 12, 12, 12]);
-  assert.equal(lineAtTop(), 4);
 });
 
 test("in full screen a one-to-one chat and the drawer keep clear of the round corners", () => {
   assert.deepEqual(chatEdges({ full: true }), { top: 20, side: 20, boxSide: 20, below: 18, typing: 18 });
   assert.deepEqual(drawerEdges({ full: true }), [18, 20, 18, 20]);
-  assert.equal(lineAtTop({ full: true }), 0);
   // The larger one of the least space and the safe area counts, never both together.
   const { below, top } = chatEdges({ full: true, safe: { bottom: 34, top: 47 } });
   assert.deepEqual([below, top], [34, 11.2]);

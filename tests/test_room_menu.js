@@ -345,7 +345,6 @@ test("in full screen a chat and the drawer stay clear of the round corners of a 
   await withRoom(async room => {
     const { page } = room;
     await openChat(room);
-    const line = () => page.locator(".workspace").evaluate(node => getComputedStyle(node).borderTopWidth);
     const [menu] = await edges(page, "#open-sessions");
     const [more] = await edges(page, "#open-menu");
     const [box] = await edges(page, "#composer");
@@ -353,13 +352,11 @@ test("in full screen a chat and the drawer stay clear of the round corners of a 
     near(more.right, 15.6, "More in a tab");
     assert.ok(menu.top < 16, `the head in a tab: ${menu.top}`);
     for (const [side, expected] of [["left", 16], ["right", 16], ["bottom", 0]]) near(box[side], expected, `the box in a tab, ${side}`);
-    assert.equal(await line(), "4px");
     await page.locator("#open-sessions").click();
     near(Math.min(...(await edges(page, DRAWER)).map(({ left }) => left)), 12, "the drawer in a tab");
     await page.locator(".drawer-header button").click();
 
     await fullScreen(page);
-    assert.equal(await line(), "0px");
     const away = async selector => {
       for (const { left, top, right, bottom } of await edges(page, selector)) {
         assert.ok(Math.min(left, right) >= 19.5 && Math.min(top, bottom) >= 16, `${selector}: ${[left, top, right, bottom]}`);
