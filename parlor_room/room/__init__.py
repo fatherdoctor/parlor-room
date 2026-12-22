@@ -14,7 +14,7 @@ from importlib import import_module
 # hooks in this order.
 MODULES = ("pipeline", "store", "image_check", "images", "rate", "members", "api", "api_images", "fanout",
            "triggers", "wake_owner", "wake_stamp", "wake_watch", "wake_paste", "cli", "runner", "runner_proc",
-           "runner_cli", "mentions", "endpoint", "wake", "wake_ledger", "policy", "settings_api", "mutes")
+           "runner_cli", "mentions", "endpoint", "wake", "wake_ledger", "policy", "settings_api", "mutes", "service")
 
 # For tests only: run a half-built room over the fakes of tests/room_fakes.py. Nothing in the configuration, the
 # environment or the command line sets it.

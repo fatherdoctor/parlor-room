@@ -4,6 +4,7 @@ import os
 import socket
 import socketserver
 import struct
+import threading
 
 
 def peer_uid(channel):
@@ -20,19 +21,23 @@ def peer_identity(channel):
     return pid, uid
 
 
+_UMASK = threading.Lock()
+
+
 def unix_server(path, handler):
     """Bind a Unix stream server socket with mode 0o660 and no wider-mode window.
 
-    Callers are single-purpose processes that bind once at start, so changing
-    the process-wide umask around bind is safe.
+    The umask belongs to the whole process, and the server binds one socket for each room. The lock keeps two binds
+    apart: else the second one could keep the first one's narrow umask as the old one, for good.
     """
     # Restrict the umask before bind so the socket is never created with a
     # wider mode between bind and chmod.
-    old_umask = os.umask(0o117)
-    try:
-        server = socketserver.UnixStreamServer(str(path), handler)
-    finally:
-        os.umask(old_umask)
+    with _UMASK:
+        old_umask = os.umask(0o117)
+        try:
+            server = socketserver.UnixStreamServer(str(path), handler)
+        finally:
+            os.umask(old_umask)
     try:
         os.chmod(path, 0o660)
     except BaseException:
