@@ -13,7 +13,7 @@ const capital = word => `${word[0].toUpperCase()}${word.slice(1)}`;
 const REFUSED = {
   invalid_name: ["name", "1 to 40 visible characters; not You, operator, everyone or all."],
   name_taken: ["name", "Somebody in a room has this name. Choose another one."],
-  invalid_handle: ["handle", "2 to 20 letters, digits or -; not everyone, all, operator, you, room or notice."],
+  invalid_handle: ["handle", "2 to 20 letters, digits or -, with a letter or digit at both ends; not everyone, all, operator, you, room or notice."],
   handle_taken: ["handle", "Another agent has this @ name. Choose another one."],
   invalid_look: ["look", "The room does not know this color."],
   invalid_face: ["face", "The room cannot store this face."],
@@ -21,7 +21,14 @@ const REFUSED = {
 
 // The words that the server keeps for itself (RESERVED_HANDLES in site_config.py).
 const RESERVED = ["everyone", "all", "operator", "you", "room", "notice"];
-const isAllowed = handle => /^[a-z0-9-]{2,20}$/.test(handle) && !RESERVED.includes(handle);
+const isAllowed = handle => /^[a-z0-9][a-z0-9-]{0,18}[a-z0-9]$/.test(handle) && !RESERVED.includes(handle);
+
+// The old handles that a member still has for itself: { handle, until }, with the time in seconds.
+const oldNames = member => Array.isArray(member?.reserved)
+  ? member.reserved.filter(entry => text(entry?.handle) && Number.isSafeInteger(entry.until)) : [];
+// The sentence around the day is English, so the month is too.
+const dayWords = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric" });
+const day = until => dayWords.format(until * 1000);
 
 // What is typed or pasted in the field, without the "@" that already stands before it.
 const typedHandle = value => value.toLowerCase().replace(/^[\s@]+/, "");
@@ -37,10 +44,84 @@ function offerFor(name, present, taken) {
   return isAllowed(offer) && offer !== present && !taken.includes(offer) ? offer : null;
 }
 
-function refusal(error) {
-  const [field, note] = REFUSED[error.error]
-    ?? ["", error.status === 404 ? "Not available yet." : "This did not work. Try again."];
+const failed = error => error.status === 404 ? "Not available yet." : "This did not work. Try again.";
+
+// `others` are the members that can hold the handle. One that was taken out is not among them, and neither is its day.
+function refusal(error, handle, others) {
+  if (error.error === "handle_reserved") {
+    for (const other of others) {
+      const kept = oldNames(other).find(entry => entry.handle.toLowerCase() === handle);
+      if (!kept) continue;
+      const name = memberName(other);
+      return { field: "handle", note: `@${handle} is kept for ${name} until ${day(kept.until)}. You can free it in ${name}'s dialog.` };
+    }
+    return { field: "handle", note: "This @ name is kept for another agent. Choose another one." };
+  }
+  const [field, note] = REFUSED[error.error] ?? ["", failed(error)];
   return { field, note };
+}
+
+// The old handles of a member, each with the button that frees it. `free(handle)` asks the server.
+function OldNames({ name, entries, free }) {
+  const [asking, setAsking] = useState(null);
+  const [note, setNote] = useState("");
+  // The answer can be faster than the snapshot without the entry.
+  const [freed, setFreed] = useState([]);
+  const root = useRef(null);
+  const next = useRef(null);
+  const id = ({ handle, until }) => `${handle} ${until}`;
+  const shown = entries.filter(entry => !freed.includes(id(entry)));
+
+  // A button that goes must not take the focus with it. The group gets it and not the field, so no phone keyboard opens.
+  const inside = root.current?.contains(document.activeElement) === true;
+  useLayoutEffect(() => {
+    if (next.current) {
+      [...root.current.children].find(node => node.dataset.handle === next.current)?.querySelector("button:last-child")?.focus();
+      next.current = null;
+    }
+    if (inside && !root.current.contains(document.activeElement)) root.current.focus();
+  });
+
+  function turn(entry, value) {
+    // The last button of the line: "Free it now", or "Keep it" while the question stands.
+    next.current = entry.handle;
+    setNote("");
+    setAsking(value);
+  }
+
+  async function run(entry) {
+    setNote("");
+    try {
+      if (await free(entry.handle) === false) return;
+    } catch (error) {
+      setNote(failed(error));
+      return;
+    }
+    setAsking(null);
+    setFreed(list => [...list, id(entry)]);
+  }
+
+  // The second press of a double click does nothing. A phone can report it as a press of its own, so "Free it" never stands
+  // where the first button was (rename.css).
+  const once = act => event => { if (event.detail <= 1) act(); };
+  return html`
+    <div class="old-names" ref=${root} tabindex="-1" role="group" aria-label="Old @ names">
+      ${shown.map((entry, index) => {
+        const { handle, until } = entry;
+        const words = `rename-old-${index}`;
+        const asked = asking === id(entry);
+        return html`<div class="old-name" key=${id(entry)} data-handle=${handle}>
+          <p id=${words}>${asked ? `Another agent can then take @${handle}.` : `@${handle} still goes to ${name} until ${day(until)}.`}</p>
+          <div>${asked ? html`
+            <button type="button" key="free" class="secondary" aria-describedby=${words} onClick=${once(() => run(entry))}>Free it</button>
+            <button type="button" key="keep" class="secondary" aria-describedby=${words} onClick=${once(() => turn(entry, null))}>Keep it</button>`
+            : html`<button type="button" key="ask" class="secondary" aria-describedby=${words}
+              onClick=${once(() => turn(entry, id(entry)))}>Free it now</button>`}</div>
+          ${asked && html`<p class="field-note" role="alert">${note}</p>`}
+        </div>`;
+      })}
+    </div>
+  `;
 }
 
 // The style file is asked for when a menu opens, so that it is there before the dialog is.
@@ -55,7 +136,8 @@ export function loadRenameStyle() {
 
 // `subject` is whom it is about: { id, role, profile: { name, look, face }, face, color, handle }, a member, the person from
 // usePerson() or an entry of the chat list. `members` are those whose faces are taken, and `removed` those who were taken out and keep
-// their handles. `save` gets { name, look, face }, with null for the standard, and `handle` when it changed, and fails with the error of the server. `title` and `hint` replace the words for a member.
+// their handles. `save` gets { name, look, face }, with null for the standard, and `handle` when it changed or `free` with an old
+// handle, and fails with the error of the server. `title` and `hint` replace the words for a member.
 export function RenameDialog({ subject, members = [], removed, title, hint, save, onClose }) {
   const look = useStore(currentLook);
   const dialog = useRef(null);
@@ -82,8 +164,11 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
 
   // A server that can change the handle says so with the key `handles`: the present one and the old ones that still work.
   const hasHandles = Array.isArray(subject.handles);
-  // A member that was taken out keeps its handle. An old handle of another member is free.
-  const taken = [...members.filter(({ id }) => id !== subject.id), ...(Array.isArray(removed) ? removed : [])]
+  // A server that keeps the old ones for their member has the key `reserved` too.
+  const keepsOld = Array.isArray(subject.reserved);
+  const others = members.filter(({ id }) => id !== subject.id);
+  // A member that was taken out keeps its handle. An old handle of another member is free when it is not reserved.
+  const taken = [...others, ...others.flatMap(oldNames), ...(Array.isArray(removed) ? removed : [])]
     .map(other => text(other?.handle)?.toLowerCase()).filter(Boolean);
   const offer = hasHandles && nameTyped ? offerFor(name, subject.handle, taken) : null;
 
@@ -107,19 +192,38 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
   async function send(event) {
     event.preventDefault();
     if (sent.current) return;
-    sent.current = true;
-    setRefused({ field: "", note: "" });
     const values = { name: name.trim() || null, look: color, face };
     // The route needs the other three each time. The handle goes only when the person changed it.
     if (hasHandles && handle.trim() !== firstHandle) values.handle = handle.trim() || null;
+    // The present one can be longer than a new one, or have a "-" at an end. It stays valid.
+    if (values.handle && values.handle !== firstHandle.toLowerCase() && !isAllowed(values.handle)) {
+      setRefused(refusal({ error: "invalid_handle" }));
+      return;
+    }
+    sent.current = true;
+    setRefused({ field: "", note: "" });
     try {
       await save(values);
     } catch (error) {
       sent.current = false;
-      setRefused(refusal(error));
+      setRefused(refusal(error, values.handle, others));
       return;
     }
     dialog.current?.close();
+  }
+
+  // Frees one old handle and nothing else: the values are the present ones, and what was changed in the dialog stays there.
+  // One request at a time, or these values could come after those of Save. False when nothing was sent.
+  async function free(old) {
+    if (sent.current) return false;
+    sent.current = true;
+    const { name: shown, look: chosen, face: drawnFace } = subject.profile ?? {};
+    try {
+      await save({ name: text(shown), look: chosen ?? null, face: drawnFace ?? null, free: old });
+    } finally {
+      sent.current = false;
+    }
+    return true;
   }
 
   const note = field => html`<p class="field-note" id=${`rename-note-${field || "all"}`} role="alert">${
@@ -183,8 +287,9 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
               value=${handle} onInput=${typeHandle} aria-invalid=${refused.field === "handle" ? "true" : "false"}
               aria-describedby="rename-handle-hint rename-note-handle" />
           </div>
-          <p class="hint" id="rename-handle-hint">2 to 20 letters, digits or -. The old name goes on to work until another agent takes it.</p>
+          <p class="hint" id="rename-handle-hint">2 to 20 letters, digits or -.${keepsOld && " The old name stays this agent's for 30 days."}</p>
           ${note("handle")}
+          ${keepsOld && html`<${OldNames} name=${memberName(subject)} entries=${oldNames(subject)} free=${free} />`}
         </div>`}
         ${note("")}
         <div class="actions">
