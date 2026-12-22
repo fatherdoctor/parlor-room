@@ -7,7 +7,7 @@
   gap: .4rem;
   width: min(100%, 50rem);
   margin: -1.2rem auto 0;
-  padding: 0 clamp(1rem, 4vw, 2rem) 1.5rem;
+  padding: 0 max(clamp(1rem, 4vw, 2rem), var(--corner-side)) 1.5rem;
   color: var(--muted);
   line-height: 1.4;
 }
@@ -39,10 +39,11 @@
 }
 .history { overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 
+/* The space for the round corners of a phone comes from shell/layout.css. The messages keep the line of the message box. */
 .events, .conversation-footer {
   width: min(100%, 50rem);
   margin-inline: auto;
-  padding-inline: clamp(1rem, 4vw, 2rem);
+  padding-inline: max(clamp(1rem, 4vw, 2rem), var(--corner-side));
 }
 
 .events {
@@ -188,5 +189,7 @@
     border-radius: .4rem;
   }
   .message-actions button, .message .code-copy { min-height: 44px; min-width: 44px; }
-  .events .message:not(.show-actions):not(:focus-within) :is(.message-actions, .code-bar) { visibility: hidden; }
+  .events .message:not(.show-actions):not(:focus-within) .message-actions { visibility: hidden; }
+  /* The bar stands above the code, so while it is hidden it must take no space. */
+  .events .message:not(.show-actions):not(:focus-within) .code-bar { display: none; }
 }

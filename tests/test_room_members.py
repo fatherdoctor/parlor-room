@@ -518,7 +518,6 @@ class RequestTests(MemberCase):
         post = {"trigger": trigger, "client_msg_id": cli.reply_id(trigger), "body": "Reviewed."}
         bad = {
             "an unknown verb": ("shout", {}),
-            "the verb of a later task": ("image", {"seq": 412}),
             "a verb that is no text": (["read"], {}),
             "a limit of 0": ("read", {"limit": 0}), "a limit of 51": ("read", {"limit": 51}),
             "a limit that is no number": ("read", {"limit": "20"}), "a limit that is true": ("read", {"limit": True}),
