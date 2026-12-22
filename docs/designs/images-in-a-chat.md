@@ -5,12 +5,11 @@ this page is about the one-to-one sessions. **[code]** is read in this repositor
 pictures on Claude Code 2.1.355, the app-server of Codex 0.179.0 and agy 1.5.30. **[open]** is not tried. No code comes here.
 
 ## 1. What a person sees
-
 - The "+" of the room stands in the box of a chat too: a photo, a screenshot, a pasted or dropped picture, up to four. Each waits above the
   text as a small picture with an "x". Text is optional.
 - The sent bubble shows the pictures over the text. No path and no "[Image #1]" is ever shown. A tap makes a picture large.
 - A picture of the agent stands at its place in the conversation, with its caption. A tap makes it large.
-- "+" is there only when the agent's side says that it takes pictures. An older helper and a session that is only read have none.
+- "+" is there only when the agent's side says that it takes pictures. An older helper, a session that is only read, and for now Gemini have none.
 
 ## 2. A fault of today that comes first
 
@@ -54,6 +53,7 @@ request on the owner's socket. The owner's side checks them, and writes them int
 | The file is deleted after the sign | The picture still arrives |
 | A draft was in the box | Ctrl+S puts it aside. After Enter Claude **brings it back by itself**, also with two lines and in a turn |
 | A draft was in the box, and we stop | Ctrl+U empties the box, Ctrl+S brings the draft back, whole |
+| **Gemini:** Ctrl+U on an attached picture; a draft in the box; are the copies the same bytes? | **[open]**, none was tried |
 
 A number of signs alone does not say which pictures are sent. So with pictures the gate works **only in a box that it has seen empty**:
 
@@ -77,7 +77,8 @@ in their order, and the time. When the text fits and a name does not, it is `uns
 The same steps with its own sign, which stands over the box. agy **copies the file under a name of its own** [trial], so its record
 does not name our pictures. The owner's side compares the copies with ours by sha256: it knows the upload folder from the place of its registered
 transcript, and takes only the last part of the name. All fit, in their order: `delivered`. **Else, or when a copy cannot be read, it stays `unsure`,**
-also when text, number and time fit [open: are the copies the same bytes?]. No way is known to put a draft aside: a box with a draft gives `unsent`.
+also when text, number and time fit [open]. No way is known to put a draft aside: a box with a draft gives `unsent`. After a stop the guarded Ctrl+U is pressed;
+when the picture stays attached, no more keys, and the next send with pictures is refused. Until the open rows are tried, Gemini has no "+".
 
 ### Codex
 - `turn/start` and `turn/steer` say yes to a file that does not exist [trial]. So the file is written and checked before the call.
@@ -119,7 +120,6 @@ Gemini there is no `show` yet: the sandbox of Codex denies the write [trial], an
 | Gemini makes a picture | A link to a JPEG file in the answer [trial] | The link stays text |
 
 ## 5. Keeping, and the limits
-
 | | The room [code] | A chat |
 |---|---|---|
 | Types | PNG, JPEG, WebP; a moving one is refused; **no GIF** | The same on the server; the page and `show` turn nothing else in. A GIF becomes a still on the page; `show` refuses it |
@@ -132,11 +132,11 @@ The owner's folder keeps its files 30 days too: the agent may still need one ("p
 **No second store of files:** the check, the folder and the headers are those of the room. Only the list is new (`pictures.sqlite` beside the access file).
 
 ## 6. What can go wrong
-
 | Case | Answer |
 |---|---|
 | An older helper | It names no `pictures` in its status: no "+", and the server refuses such a send. It must never type the text alone |
-| No receipt after Enter | `unsure`. The pictures stay with the message, for a second send that the person decides |
+| No receipt after Enter | `unsure`. Its pictures stay bound to it. A second send, which the person decides, gets copies with new IDs; no new upload |
+| The first one arrives after the second send | The names in the record say which it is. The first turns `delivered`; both bubbles stand there. For Gemini the bytes are the same: both stay `unsure` |
 | A side stops between `asked` and the answer | At its start each `asked` becomes `unsure` |
 | Stop is pressed right after a send with pictures | Claude puts signs and text back into the box. They stay there; the page says so [open with pictures] |
 
