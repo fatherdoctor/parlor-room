@@ -19,11 +19,28 @@ function linkHost(address) {
   }
 }
 
+// Text in backticks. The closing run is as long as the opening one, or else the next shorter length that closes. Without one
+// the whole run is text, because a shorter start of it finds none either: a long run is looked at once and not for each of its
+// backticks.
+function codeToken(text) {
+  const open = text.match(/^`+/)[0].length;
+  const closes = new Map(); // length of a run -> where the first run of that length starts
+  for (const { 0: run, index } of text.slice(open).matchAll(/`+/g)) {
+    if (!closes.has(run.length)) closes.set(run.length, open + index);
+    if (run.length === open) break;
+  }
+  for (let size = open; size > 0; size--) {
+    const end = closes.get(size);
+    if (end !== undefined) return { size: end + size, node: markdownNode('code', text.slice(size, end)) };
+  }
+  return { size: open, text: text.slice(0, open) };
+}
+
 function inlineToken(text) {
   if (text[0] === '\\' && text.length > 1) return { size: 2, text: text[1] };
-  const code = text.match(/^(`+)([\s\S]*?[^`])\1(?!`)/);
-  if (code) return { size: code[0].length, node: markdownNode('code', code[2]) };
-  const link = text.match(/^\[([^\]\n]+)\]\(([^()\s]+)\)/);
+  if (text[0] === '`') return codeToken(text);
+  // The limits keep a text with many "[" quick: each one looks only so far.
+  const link = text.match(/^\[([^\]\n]{1,500})\]\(([^()\s]{1,4000})\)/);
   const host = link && safeMarkdownLink(link[2]) ? linkHost(link[2]) : null;
   if (host) {
     const node = markdownNode('a');
@@ -48,7 +65,9 @@ function inlineToken(text) {
 // The address at the start of `text`, or null. What closes the sentence around it is no part of it: a mark at its end, and a
 // ")" that the address itself did not open.
 function bareAddress(text) {
-  const found = text.match(/^https?:\/\/(?:\[[0-9a-f:.]+\]|[\p{L}\p{N}])[^\s<>"`\\^{|}[\]\u0000-\u001f\u007f]*/iu)?.[0] ?? '';
+  const found = text.match(/^https?:\/\/(?:\[[0-9a-f:.]+\]|[\p{L}\p{N}])[^\s<>"`\\^{|}[\]\u0000-\u001f\u007f]{0,4000}/iu)?.[0] ?? '';
+  // A longer one stays text: a part of it would be another address. The limit keeps a text with many of them quick.
+  if (found.length > 4000) return null;
   let end = found.length;
   let unopened = found.split(')').length - found.split('(').length;
   for (; end > 0; end--) {

@@ -108,8 +108,20 @@ assert.deepEqual(descendants(inside, 'a').map(node => node.href), ['https://pebb
 // Joined here, because the whole would look like a mail address.
 const user = `https://${['example.org', 'pebble.example'].join('@')}/`;
 assert.deepEqual(descendants(context.renderMarkdown(user), 'a').map(node => node.title), ['pebble.example']);
-// Long runs of closing marks take no time.
-assert.equal(descendants(context.renderMarkdown(`https://example.org/${')'.repeat(200000)}`), 'a')[0].href, 'https://example.org/');
+assert.deepEqual(descendants(context.renderMarkdown(`https://example.org/${'a'.repeat(5000)}`), 'a'), [], 'a very long one stays text');
+// The closing run of backticks is as long as the opening one, or else the next shorter length that closes.
+for (const [source, ...codes] of [['``a`b``', 'a`b'], ['``a`', '`a'], ['```a`` b`', '`a'], ['`a``b`', 'a``b'], ['``` a'], ['` ``']]) {
+  const drawn = context.renderMarkdown(`x ${source}`);
+  assert.deepEqual(descendants(drawn, 'code').map(node => node.textContent), codes, source);
+  if (!codes.length) assert.equal(drawn.textContent, `x ${source}`);
+}
+// A long run of one mark, or of the start of something that never ends, does not keep the page busy.
+for (const part of ['[', '`', '*', '_', '[a', '[a](', '`` ', '*a ', '**a', '_a*', '\\', '(', 'https://a.example/)', 'https://a:99999/-']) {
+  const source = `x ${part.repeat(Math.ceil(100000 / part.length))}`;
+  const start = performance.now();
+  context.renderMarkdown(source);
+  assert.ok(performance.now() - start < 1500, `${part}: ${Math.round(performance.now() - start)} ms`);
+}
 const escapedTable = context.renderMarkdown('| Name \\| Alias | State |\n| --- | --- |\n| left \\| mid \\| end | Ready |');
 assert.deepEqual(descendants(escapedTable, 'th').map(node => node.textContent), ['Name | Alias', 'State']);
 assert.deepEqual(descendants(escapedTable, 'td').map(node => node.textContent), ['left | mid | end', 'Ready']);
