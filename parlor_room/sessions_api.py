@@ -1,5 +1,6 @@
 """The routes of the one-to-one sessions: the chat list, the stream, earlier pages, send and stop."""
 
+from .room.catalog import open_rooms
 from .routes import Response, Route, Stream, on_session
 
 
@@ -15,7 +16,7 @@ def list_sessions(request):
     # `kind` is the kind of the entry here, so the kind of the room has a name of its own. The page reads the newest
     # message of a room from `/api/room/summary`.
     rows.extend({"id": room.id, "label": room.label, "kind": "room", "form": room.form, "room_kind": room.kind}
-                for room in request.settings.rooms)
+                for room in open_rooms(request.settings))
     return Response(200, {"sessions": rows, "site": request.settings.site.description()})
 
 

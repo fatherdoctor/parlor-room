@@ -14,7 +14,8 @@ from .access import digest
 
 
 # Names, not modules: an API module imports the types below, so it is loaded only when the table is built.
-MODULES = ("sessions_api", "approvals_api", "settings_api", "room.api", "room.settings_api", "room.api_images")
+MODULES = ("sessions_api", "approvals_api", "settings_api", "room.api", "room.settings_api", "room.api_images",
+           "room.rooms_api")
 # The one route without a cookie. It stays in server.py, and no module may name it.
 ENROLL = "/api/enroll"
 

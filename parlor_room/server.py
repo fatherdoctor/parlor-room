@@ -264,9 +264,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def json_response(self, code, data, token=None, fields=None, retry_after=None):
         """Send `data`. A `token` sets the cookie, "" clears it, and None leaves it alone."""
-        raw = json.dumps(data, ensure_ascii=True).encode()
+        # An answer 204 has no body and no length.
+        raw = b"" if code == 204 else json.dumps(data, ensure_ascii=True).encode()
         self.audit_response(code, fields)
-        self.headers_for(code, "application/json; charset=utf-8", len(raw))
+        self.headers_for(code, "application/json; charset=utf-8", None if code == 204 else len(raw))
         if retry_after is not None:
             self.send_header("Retry-After", str(retry_after))
         if token is not None:
@@ -461,7 +462,7 @@ class Handler(BaseHTTPRequestHandler):
         action = getattr(self, "post_audit", None)
         if action:
             self.post_audit = None
-            result = {200: "accepted", 401: "unauthorized", 403: "origin_refused",
+            result = {200: "accepted", 201: "accepted", 204: "accepted", 401: "unauthorized", 403: "origin_refused",
                       409: "refused", 413: "invalid_input", 415: "invalid_input", 422: "invalid_input", 503: "unconfirmed"}.get(code, "error")
             audit(action, result, **(fields or {}))
 
@@ -583,7 +584,9 @@ def main(argv=None):
     history_limits = HistoryLimits()
     uploads = threading.BoundedSemaphore(UPLOADS_AT_ONCE)
     with ExitStack() as listeners:
-        if settings.rooms:
+        # A site without a room can make its first one on the page. A Windows host runs no room at all.
+        from . import room
+        if not room.WINDOWS:
             from .room import service
             try:
                 listeners.enter_context(service.running(settings))
