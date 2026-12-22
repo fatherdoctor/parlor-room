@@ -479,6 +479,8 @@ class Controller:
 
     rooms = {}  # room ID -> Controller
     locks = {}  # member ID -> the lock of its attempts
+    opened = {}  # live member ID -> its newest wake: (room ID, the newest message that it was for, the time)
+    answers = {}  # member ID -> the word of the last answer of its endpoint; None after an accepted wake
     guard = threading.Lock()
 
     def __init__(self, room_id):
@@ -541,11 +543,55 @@ class Controller:
         start pass again."""
         with cls.guard:
             rooms, cls.rooms, cls.locks = list(cls.rooms.values()), {}, {}
+            cls.opened, cls.answers = {}, {}
         for room in rooms:
             room.stopping = True
             room.signalled.set()
             if room.thread is not None and room.thread is not threading.current_thread():
                 room.thread.join(timeout=10)
+
+    @classmethod
+    def answered(cls, ctx, answer, now):
+        """Keep what the endpoint of a member said. A wake that may have been typed is open, whatever room it was for."""
+        with cls.guard:
+            cls.answers[ctx.member_id] = None if answer.result == "accepted" else answer.reason
+            if answer.result != "refused" and ctx.kind == "live" and ctx.messages:
+                cls.opened[ctx.member_id] = (ctx.room_id, max(message["seq"] for message in ctx.messages), now)
+
+    @classmethod
+    def open_elsewhere(cls, gates, ctx):
+        """A wake for another room is open: the member did not read that room since, and it is not a minute old. One wake
+        serves every room, because the member reads the room that waits longest. A runner starts one call for each ask, so it
+        is no part of this.
+
+        This runs outside any transaction: two rooms that each hold their own and ask for the other's would wait for ever.
+        """
+        with cls.guard:
+            opened = cls.opened.get(ctx.member_id)
+        if opened is None or ctx.kind != "live":
+            return False
+        room_id, seq, at = opened
+        if room_id == ctx.room_id:
+            return False
+        try:
+            with gates.store.transaction(room_id) as tx:
+                return 0 <= tx.now - at < OPEN_SECONDS and Tables.unread(tx, ctx.member_id, seq)
+        except Refusal:
+            # The room was deleted or cannot be read: nothing is open there.
+            return False
+
+    @staticmethod
+    def wait_for_other(gates, ctx):
+        """The member is busy with the wake of another room: look again as after that answer. Nothing was asked, so no wake
+        is charged."""
+        with gates.store.transaction(ctx.room_id) as tx:
+            for trigger, row in Pass(gates, tx).cover(ctx.member_id):
+                same = row is not None and row["looks"] and Look.group(row["reason"]) == "busy"
+                looks, since = (row["looks"] + 1, row["since"]) if same else (1, tx.now)
+                delay = Look.after("busy", ctx.cause == "operator", looks, 0, None)
+                Rows.put(tx, trigger, "deferred", reason="busy", earliest=tx.now + delay, attempt_id=None, borrowed=0,
+                         repeating=int(row is not None and (row["state"] == "sent" or bool(row["repeating"]))),
+                         looks=looks, since=since, at=tx.now)
 
     @classmethod
     def run(cls, room_id, nudged=()):
@@ -581,7 +627,10 @@ class Controller:
             for ctx in plans:
                 with self.lock(ctx.member_id):
                     try:
-                        pipeline.wake_attempt(gates, ctx)
+                        if self.open_elsewhere(gates, ctx):
+                            self.wait_for_other(gates, ctx)
+                        else:
+                            pipeline.wake_attempt(gates, ctx)
                     except Exception:
                         # The rows say where the attempt stopped. One that stays `sending` becomes `uncertain`.
                         continue
@@ -683,6 +732,7 @@ def ask(ctx):
 def settle(tx, ctx, answer):
     """Write the outcome of an attempt on its rows: `sent` (or `repeated`), `deferred` after a clean "no", else
     `uncertain`. A row that a cancel reached in between stays `cancelled`."""
+    Controller.answered(ctx, answer, tx.now)
     rows = tx.execute("SELECT * FROM wake_state WHERE attempt_id = ? AND state = 'sending'",
                       (ctx.attempt_id,)).fetchall()
     if answer.result == "accepted":

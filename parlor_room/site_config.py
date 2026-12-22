@@ -52,7 +52,7 @@ ROOM_LINK_KIND = re.compile(r"[a-z]{2,16}")
 TOKEN_SHA256 = re.compile(r"[0-9a-f]{64}")
 WAKE_LEDGER_NAME = "wake-ledger.jsonl"
 # The folder of the rooms that the page makes, beside the access file, and what stands in it.
-ROOM_DATA_NAME, CATALOG_NAME, DELETED_NAME = "rooms", "catalog.sqlite", "deleted"
+ROOM_DATA_NAME, CATALOG_NAME, DELETED_NAME, SOCKET_NAME = "rooms", "catalog.sqlite", "deleted", "agents.sock"
 
 
 @dataclass(frozen=True)
@@ -130,6 +130,8 @@ class SiteDefaults:
     links: tuple[SiteLink, ...] = ()
     # The key `room_data` of the configuration, which stands beside the site block. No browser gets it.
     room_data: str | None = None
+    # The path of the one member socket of the site, or None: no room of the page can have an agent then.
+    agent_socket: str | None = None
 
     def description(self):
         """The defaults a signed-in browser needs; a device preference overrides each display value.
@@ -485,6 +487,24 @@ def parse_room_data(config, rooms):
     return folder
 
 
+def parse_agent_socket(config, rooms, room_data):
+    """The member socket for every room but the direct ones: the key `agent_socket`, or the member socket of the
+    configured group room, so that the member files of before keep their path. A site with neither has it in `room_data`,
+    which only agents of the server's own account can reach."""
+    group = next((room for room in rooms if room.form == "group"), None)
+    if "agent_socket" not in config:
+        if group is not None:
+            return group.member_socket
+        return None if room_data is None else posixpath.join(room_data, SOCKET_NAME)
+    path = plain_path(room_path(config["agent_socket"], "The agent_socket"))
+    used = [room.database for room in rooms] + [room.member_socket for room in rooms if room is not group]
+    ledger = parse_wake_ledger(config, rooms)
+    if (path in {plain_path(other) for other in used + ([ledger] if ledger else [])}
+            or room_data is not None and (path == room_data or path.startswith(room_data + "/"))):
+        raise ValueError("The agent_socket needs a path of its own")
+    return path
+
+
 def load_site_config(config):
     """Upgrade a configuration and validate its site block, session IDs and rooms; return the upgraded
     configuration and the site."""
@@ -504,4 +524,5 @@ def load_site_config(config):
     # A configuration without a room runs as it did before the room existed: both calls then find nothing.
     rooms = parse_rooms(upgraded)
     parse_wake_ledger(upgraded, rooms)
-    return upgraded, replace(site, room_data=parse_room_data(upgraded, rooms))
+    room_data = parse_room_data(upgraded, rooms)
+    return upgraded, replace(site, room_data=room_data, agent_socket=parse_agent_socket(upgraded, rooms, room_data))

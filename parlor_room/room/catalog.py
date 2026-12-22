@@ -210,6 +210,7 @@ class Catalog:
         self.finishing = threading.Lock()
         self.rows = {}  # room ID -> Row. A change puts a new dict here, so a reader needs no lock
         self.trouble = None  # the line for the page while the catalog cannot be used
+        self.closed = None  # the line for the page while no agent could reach a room: the site has no member socket
         self.database = store.Database(SimpleNamespace(id="", database=str(self.folder / CATALOG_NAME)))
 
     # The file.
@@ -318,8 +319,9 @@ class Catalog:
     # The changes. Each one is made with the lock, and a refusal changes nothing.
 
     def need(self):
-        if self.trouble is not None:
-            raise No(503, "rooms_off", line=self.trouble)
+        line = self.trouble or self.closed
+        if line is not None:
+            raise No(503, "rooms_off", line=line)
 
     def open_row(self, room_id, revision=None):
         row = self.rows.get(room_id) if isinstance(room_id, str) else None

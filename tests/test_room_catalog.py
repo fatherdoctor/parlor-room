@@ -67,7 +67,7 @@ class RoomsCase(unittest.TestCase):
 
     def configuration(self):
         return {"bind": "127.0.0.1", "port": 0, "hosts": ["parlor-room.test"], "clients": ["127.0.0.1/32"],
-                "access_file": str(self.folder / "access.json"),
+                "access_file": str(self.folder / "access.json"), "agent_socket": str(self.folder / "agents.sock"),
                 "sessions": [{"id": name, "provider": "claude", "label": name.title(), "owner_uid": 4242,
                               "transcript": f"/nonexistent/{name}.jsonl"} for name in NAMES],
                 **({"rooms": [self.block(*block) for block in self.blocks]} if self.blocks else {})}
@@ -302,7 +302,8 @@ class ImportTests(RoomsCase):
             found = agents.linked()
             self.assertEqual(list(found), ["rivet", "moss", "planner", "kite"])
             self.assertIs(found["rivet"], real[0].members[0])
-            for name, word in (("rivet", "ready"), ("scout", "not_linked")):
+            # The row of the block has no wake socket.
+            for name, word in (("rivet", "no_wake"), ("scout", "not_linked")):
                 self.assertEqual(agents.state(self.settings.sessions[name])["state"], word)
             with patch.object(members.Roster, "is_active", return_value=False):
                 self.assertEqual(agents.state(self.settings.sessions["rivet"]),

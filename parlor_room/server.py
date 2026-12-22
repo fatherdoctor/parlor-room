@@ -27,7 +27,7 @@ from .config_store import ConfigError, read_served_config, validated
 from .first_setup import add_arguments as add_setup_arguments, run_check, run_setup
 from .logout_api import LOGOUT
 from .messages import MAX_JSON, MessageError
-from .registry import link, unlink
+from .registry import confirm, join, link, unlink
 from .room import cli as member_cli
 from .routes import ENROLL, Blob, Device, Request, Response, Stream, build_table, load_table
 from .sessions_api import named_session
@@ -523,6 +523,12 @@ def main(argv=None):
     linker.add_argument("--id", help="a unique session ID; the default is the next free <provider>-<folder tag>-<n>")
     linker.add_argument("--label")
     linker.add_argument("--send", action="store_true", help="ask for sends; the grant must allow them")
+    linker.add_argument("--room", action="store_true", help="also let the agent into the rooms of the site; needs --id and --handle")
+    linker.add_argument("--handle", help="with --room: the name after the @, 2 to 24 characters of a-z, 0-9 and -")
+    linker.add_argument("--no-wake", action="store_true", help="with --room: make no wake switch at the first link")
+    linker.add_argument("--wake-socket", help="with --room: the socket of its wake endpoint; the default is FOLDER/ID.wake.sock, for Codex the read socket")
+    linker.add_argument("--socket", help="with the first --room of an account: the member socket of the site")
+    linker.add_argument("--console-uid", type=int, help="with the first --room of an account: the UID that runs Parlor Room")
     unlinker = commands.add_parser("unlink", help="as an agent's owner, remove its registration")
     unlinker.add_argument("folder", type=Path)
     unlinker.add_argument("id")
@@ -542,10 +548,19 @@ def main(argv=None):
                 unlink(args.folder, args.id)
                 print(f"Removed {args.id}. Parlor Room drops it on its next read.")
             else:
+                room, lines = None, []
+                if args.room:
+                    member_file, room, lines = join(args.folder, args.id, args.handle, pinned=args.pid is not None,
+                                                    wake_socket=args.wake_socket, read_socket=args.read_socket,
+                                                    member_socket=args.socket, console_uid=args.console_uid, wake=not args.no_wake)
                 identifier = link(args.folder, args.provider, transcript=args.transcript,
                                   read_socket=args.read_socket, input_socket=args.input_socket, pid=args.pid,
-                                  identifier=args.id, label=args.label, send=args.send)
+                                  identifier=args.id, label=args.label, send=args.send, room=room)
                 print(f"Linked {identifier}. Parlor Room verifies it and adds it on its next read.")
+                if args.room:
+                    lines.append(confirm(member_file, args.id, args.handle))
+                for line in filter(None, lines):
+                    print(line)
         except (OSError, ValueError) as error:
             parser.error(str(error))
         return

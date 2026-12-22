@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from parlor_room import room as rooms_package
-from parlor_room.room import agents, catalog, endpoint, members, service, wake, wake_ledger
+from parlor_room.room import agents, catalog, endpoint, members, pipeline, service, wake, wake_ledger
 from parlor_room.room.endpoint import Answer
 from parlor_room.server import Server, main
 from parlor_room.site_config import load_site_config
@@ -79,21 +79,53 @@ class ConfiguredTests(RoomsCase):
         super().setUp()
         self.enterContext(patch.object(agents, "linked", LINKED))
 
-    def test_the_socket_of_the_configured_room_lets_a_new_agent_in(self):
+    def test_the_socket_of_the_site_lets_a_new_agent_into_the_configured_room(self):
         with service.running(self.settings):
-            self.assertTrue((self.folder / "desk.sock").exists())
-            listener = members.Listener.serving["desk"]
+            self.assertTrue((self.folder / "agents.sock").exists())
+            self.assertEqual(list(members.Listener.serving), [members.Listener.SITE])
             with patch.object(agents, "linked", lambda: self.links):
                 self.change("add", "desk", "kite")
-            self.assertEqual([member.member_id for member in listener.room.members], ["rivet", "moss", "kite"])
+                listener = members.Listener.serving[members.Listener.SITE]
+                rooms = listener.rooms_of(pipeline.real_gates(), "kite")
+            self.assertEqual([room.id for room, _ in rooms], ["desk"])
 
-    def test_a_deleted_configured_room_opens_no_socket_at_the_next_start(self):
+    def test_a_deleted_configured_room_stays_away_and_the_socket_of_the_site_opens(self):
         with service.running(self.settings):
             catalog.Catalog.current.delete("desk", 1, False)
             service.closed("desk")
         with service.running(self.settings):
-            self.assertFalse((self.folder / "desk.sock").exists())
+            self.assertTrue((self.folder / "agents.sock").exists())
             self.assertEqual(self.ids(), [])
+
+    def test_a_site_without_a_member_socket_says_so_and_keeps_its_rooms(self):
+        with service.running(self.settings):
+            garden = catalog.Catalog.current.create("Garden", ["rivet"]).id
+        with patch.object(self, "configuration", return_value={
+                key: value for key, value in self.configuration().items() if key not in ("agent_socket", "rooms")}):
+            settings = self.configure()
+        self.settings = settings
+        self.assertEqual(settings.site.agent_socket, str(self.data / "agents.sock"))
+        with service.running(settings):
+            self.assertIn(garden, self.ids())
+            self.assertTrue((self.data / "agents.sock").exists(), "nobody chose a path, so it is in room_data")
+            with patch.object(agents, "linked", lambda: self.links):
+                catalog.Catalog.current.create("Orchard", ["rivet"])
+        # A default that cannot be opened stops no start.
+        with patch.object(service, "default_socket", return_value=None), service.running(settings):
+            self.assertIn(garden, self.ids())
+            self.refused(503, "rooms_off", catalog.Catalog.current.create, "Meadow", ["rivet"], line=service.NO_SOCKET)
+
+    def test_the_path_of_the_socket(self):
+        def path(**fields):
+            return load_site_config({**self.configuration(), **fields})[1].agent_socket
+
+        self.assertEqual(path(), str(self.folder / "agents.sock"))
+        without = {key: value for key, value in self.configuration().items() if key != "agent_socket"}
+        self.assertEqual(load_site_config(without)[1].agent_socket, str(self.folder / "desk.sock"))
+        for bad in ("agents.sock", 7, str(self.folder / "old" / "desk.sqlite3"), str(self.folder / "rooms" / "x.sock"),
+                    str(self.folder / "old" / "wake-ledger.jsonl")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                path(agent_socket=bad)
 
     def test_room_data_that_cannot_be_used_leaves_the_rooms_of_the_configuration(self):
         def open_to_others():

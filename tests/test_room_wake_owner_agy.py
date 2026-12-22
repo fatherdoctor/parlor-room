@@ -287,8 +287,8 @@ class IdleTests(AgyCase):
         self.pane.dialog = UPGRADE
         self.assertEqual(self.wake(), refused("busy"))
         watch, sent = self.watches[0], []
-        with patch.object(wake_owner.cli, "load_member", lambda path: path), \
-                patch.object(wake_owner.cli, "call", lambda member, verb, **fields: sent.append((member, verb))):
+        with patch.object(wake_owner.cli, "load_member", lambda path, shared: SimpleNamespace(id=None, path=path)), \
+                patch.object(wake_owner.cli, "call", lambda member, verb, **fields: sent.append((member.path, verb))):
             self.assertIs(watch.step(), True)
             self.ticks += 2
             self.assertIs(watch.step(), True)

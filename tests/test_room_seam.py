@@ -178,10 +178,12 @@ class SeamTests(unittest.TestCase):
         found = re.search(r"asks you: trigger ([0-9a-f]{32})$", out, re.MULTILINE)
         self.assertIsNotNone(found, out)
         trigger, key = found[1], cli.action_key(found[1])
-        header = cli.LOCAL_HEADER.format(label="Desk")
-        image = '  | (image 4x3 image/png 1 KiB: run "parlor-room member image 1")\n'
-        self.assertEqual(out, f"{header}\n[1] operator, local room | {STAMP} | asks you: trigger {trigger}\n"
-                              f"      action key {key}\n  | {ASK}\n{image}")
+        header = cli.LOCAL_HEADER.format(label="Desk").replace("working TRIGGER", "working TRIGGER --room desk")
+        image = '  | (image 4x3 image/png 1 KiB: run "parlor-room member image 1 --room desk")\n'
+        self.assertEqual(out, f"{header}\nYou are @reviewer.\n[1] operator, local room | {STAMP} | asks you: trigger {trigger}\n"
+                              f"      action key {key}\n"
+                              f'      answer with "parlor-room member post {trigger} --room desk"\n  | {ASK}\n{image}'
+                              'When you have read this: "parlor-room member ack 1 --room desk".\n')
         row = self.trigger()
         self.assertEqual({name: row[name] for name in ("trigger_id", "member_id", "trigger_seq", "source", "state")},
                          {"trigger_id": trigger, "member_id": "claude-a", "trigger_seq": 1, "source": "mention",
@@ -215,10 +217,11 @@ class SeamTests(unittest.TestCase):
 
         # The second member reads the three lines, each with its mark, and is asked nothing.
         self.assertEqual(self.command("planner-b", "read"), (0, (
-            f"{header}\n[1] operator, local room | {STAMP}\n  | {ASK}\n{image}"
+            f"{header}\nYou are @planner-b.\n[1] operator, local room | {STAMP}\n  | {ASK}\n{image}"
             f"[2] agent @reviewer, working on 1 | {STAMP}\n  | On it.\n"
             f"[3] agent @reviewer | {STAMP}\n  | {REPLY}\n"
-            f"  | (reference mail:t-4821a)\n  | (outcome uncertain: action key {key})\n"), ""))
+            f"  | (reference mail:t-4821a)\n  | (outcome uncertain: action key {key})\n"
+            'When you have read this: "parlor-room member ack 3 --room desk".\n'), ""))
 
         # The controller was told of the ask and of the reply: not of the acknowledgement, and not of the repeat.
         self.assertEqual(self.wake.considered, [("desk", 1), ("desk", 3)])
