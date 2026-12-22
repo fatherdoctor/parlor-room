@@ -14,6 +14,19 @@
   color: var(--text);
   font: inherit;
 }
+/* The fixed "@" lies over the start of its field, so the field keeps its whole line and focus. */
+.rename .at-name { position: relative; }
+.rename .at-name span {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: .75rem;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  pointer-events: none;
+}
+.rename .at-name input { padding-inline-start: 2rem; }
+.rename .offer { max-inline-size: 100%; margin-block-end: .5rem; font-size: .8125rem; overflow-wrap: anywhere; }
 .rename input[aria-invalid="true"] { border-color: var(--error); }
 .rename .hint { margin-block: .25rem; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
 /* The line is there before its text, so that a refusal does not move the button under a second press. */

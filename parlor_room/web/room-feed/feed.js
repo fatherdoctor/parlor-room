@@ -232,8 +232,10 @@ function Message({ item, feed, members, snapshot, roomId, onMember }) {
   const kind = item.role === "system" ? "notice" : "message";
   const sender = senderOf(item, members, useStore(currentLook));
   const named = Array.isArray(item.mentions) ? item.mentions : [];
-  const handles = members.filter(member => named.includes(member.id) && text(member.handle))
-    .map(member => member.handle.toLowerCase());
+  // `handles` also holds the old handles that still work. A server from before has only `handle`.
+  const handles = members.filter(member => named.includes(member.id))
+    .flatMap(member => [member.handle, ...(Array.isArray(member.handles) ? member.handles : [])])
+    .filter(text).map(handle => handle.toLowerCase());
   // Both words ask the whole room, in a message of the person only.
   if (sender.role === "operator") handles.push("everyone", "all");
   const drawn = useMemo(() => drawText(source, handles), [source, handles.join(" ")]);
