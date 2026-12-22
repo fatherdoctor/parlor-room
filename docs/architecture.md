@@ -211,6 +211,7 @@ the request payload. On Windows, `windows_pipe.py` achieves the same kernel-enfo
 | `policy.py` | the preset, the active window, the reply caps, the handoff number, the values and the pause of one member, the policy revision | `room_policy` | R5 |
 | `settings_api.py` | `POST /api/room/mute`, `/nudge`, `/remove` and `/add` for one member (section 10.6). Not built yet: `GET` and `POST /api/room/settings`: sections, preview, apply with a revision check | none | R5 |
 | `mutes.py` | mutes: scope, time, the suppressed count, the settings section for mutes | `mutes` | R7 |
+| `service.py` | the start and the end of every room in the server: its member socket and its wakes. `server.py` enters it before the first request; a room that cannot open stops the start | none | R9 |
 
 Each module creates its own tables with `ensure_schema(tx)` and keeps its own row in
 `schema_versions(module, version)`, so a module changes its tables with no shared file. `store.py` calls each
