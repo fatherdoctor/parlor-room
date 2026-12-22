@@ -47,6 +47,8 @@ SNAPSHOT_MESSAGES = 80
 PAGE_NOTES, KEEP_NOTES = 60, 200
 # How long the hourly numbers of `Notes.count` stay.
 COUNT_HOURS = 24
+# They wait in memory for the next note, or for so many seconds, so that a read writes nothing for them.
+COUNT_SECONDS = 60
 
 DATABASE_ERRORS = (OSError, ValueError, sqlite3.Error)
 
@@ -131,6 +133,8 @@ class Database:
     def __init__(self, room):
         self.room = room
         self.ready = False  # the tables were checked since the start of the server
+        self.counts = {}  # the numbers of `Notes.count` that wait
+        self.counted_at = None  # when they were written last
 
     @staticmethod
     def check_private(info, name):
@@ -304,7 +308,15 @@ class Notes:
 
     @staticmethod
     def count(tx, **amounts):
-        """Add to the numbers of this hour. They stand in `room_meta`, so no table is new."""
+        """Add to the numbers of this hour. They stand in `room_meta`, so no table is new. The one open transaction of
+        the room keeps two callers apart."""
+        database = Database.configured[tx.room.id]
+        for name, amount in amounts.items():
+            database.counts[name] = database.counts.get(name, 0) + amount
+        due = database.counted_at is None or not 0 <= tx.now - database.counted_at < COUNT_SECONDS
+        if not due and "notes" not in amounts:
+            return
+        amounts, database.counts, database.counted_at = database.counts, {}, tx.now
         hour = int(tx.now // 3600)
         key = f"notes_hour:{hour:010d}"
         row = tx.execute("SELECT value FROM room_meta WHERE key = ?", (key,)).fetchone()

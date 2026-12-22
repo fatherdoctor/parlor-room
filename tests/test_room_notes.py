@@ -305,6 +305,14 @@ class NumbersTests(NotesCase):
         with_notes = len(cli.render(self.read("planner-b")))
         self.assertEqual(self.report(), f"2 notes in 4.0 hours, 0.5 an hour; 2 reads of {(whole + with_notes) / 2:,.0f} "
                                         f"characters each, {whole:,.0f} without the notes")
+        # More reads in the same minute write nothing; the next one after it, or a note, brings them.
+        before = self.rows("SELECT * FROM room_meta")
+        for _ in range(3):
+            self.read("planner-b")
+        self.assertEqual(self.rows("SELECT * FROM room_meta"), before)
+        self.now += 60
+        self.read("planner-b")
+        self.assertIn("; 6 reads of", self.report())
         # Only the last day counts, and nothing older is kept.
         self.now += 30 * HOUR
         self.note("Three.")
