@@ -20,6 +20,16 @@ class Event(TypedDict):
     direction: NotRequired[Literal["sent", "received"]]
 
 
+# The last line of a text that is not whole here: the page, a bridge or the agent's own log cut it.
+SHORTENED = "[shortened]"
+
+
+def shown_answer(value, limit, cut=False):
+    """The text of an agent's message, with the mark when this limit or an earlier one (`cut`) took a part of it."""
+    body = display_text(value, limit)
+    return f"{body}\n\n{SHORTENED}" if body and (cut or len(value) > limit) else body
+
+
 def transcript_detail(value, block_type="text"):
     """Keep recorded text blocks in order after the provider's bounded read."""
     if isinstance(value, str):

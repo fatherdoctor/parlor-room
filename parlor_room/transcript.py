@@ -14,7 +14,7 @@ from typing import Callable, Literal, NamedTuple
 from uuid import UUID
 
 from .local_socket import peer_uid
-from .snapshot import Snapshot, transcript_detail
+from .snapshot import SHORTENED, Snapshot, shown_answer, transcript_detail
 from .messages import MessageError, display_text, validate_message
 
 
@@ -125,7 +125,9 @@ def claude_text_event(role, body):
         body = claude_typed(body)
     if role == "user" and claude_notice_text(body):
         return [DisplayRow("notice", "system", text(body))]
-    if role != "user" or claude_operator_text(body):
+    if role != "user":
+        return [DisplayRow("message", role, shown_answer(body, MAX_TEXT))]
+    if claude_operator_text(body):
         return [DisplayRow("message", role, text(body))]
     return []
 
@@ -285,7 +287,6 @@ GEMINI_ENDED = {"DONE": "Tool result", "ERROR": "Tool failed", "CANCELED": "Tool
                 "HALTED": "Tool canceled"}
 # The first lines of each answer: when the tool started and ended. The page shows the time of the step itself.
 GEMINI_TIMES = re.compile(r"(?:(?:Created|Completed) At: [^\n]*(?:\n|\Z))+")
-SHORTENED = "[shortened]"
 
 
 def gemini_shortened(row, name):
@@ -372,9 +373,8 @@ def display_gemini(row):
         pictures = [DisplayRow("notice", "system", PICTURE_NOTICE)] if gemini_pictures(row) else []
         return [DisplayRow("message", "user", user), *pictures]
     if source == "MODEL" and kind == "PLANNER_RESPONSE":
-        body = text(row["content"]) if isinstance(row.get("content"), str) else ""
-        if body and gemini_shortened(row, "content"):
-            body = f"{body}\n\n{SHORTENED}"
+        content = row["content"] if isinstance(row.get("content"), str) else ""
+        body = shown_answer(content, MAX_TEXT, cut=gemini_shortened(row, "content"))
         # An empty message keeps its place in the list, so the number of a tool does not depend on it. It is not shown.
         return [DisplayRow("message", "assistant", body), *gemini_calls(row)]
     if source == "MODEL" and kind in GEMINI_TOOLS:
