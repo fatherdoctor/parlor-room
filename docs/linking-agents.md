@@ -95,6 +95,8 @@ tmux display-message -p -t "$PANE" 'pane #{pane_pid}  runs #{pane_current_comman
   pane starts the agent directly, and differ when it starts a shell.
 - The program is `claude`, or `agy` or `gemini` for Antigravity. When its command has another name, add
   `"owner_commands": ["its-name"]`, so that the endpoint finds it again after a restart of the pane.
+  A script that starts the agent, waits for it and starts it again is fine: the pane then shows the script's shell, and
+  the endpoint checks that the registered agent is alive in front of the terminal.
 - The start ticks of a process are its field 22 in `/proc/PID/stat`:
   `python3 -c 'import sys; print(open(f"/proc/{sys.argv[1]}/stat").read().rsplit(")", 1)[1].split()[19])' PID`
 - The tmux socket's folder belongs to you, and no other account may write in it. `/tmp/tmux-UID`, where tmux puts its

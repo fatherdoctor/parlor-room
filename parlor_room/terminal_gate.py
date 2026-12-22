@@ -169,17 +169,20 @@ class Gate:
 
     def program_accepted(self, name):
         """True for the command names of the registered provider. The name of an interpreter counts only while
-        the registered process runs the provider in it."""
+        the registered process runs the provider in it. The name of a shell counts only while the registered
+        process is alive in the group in front of the terminal: a script that starts the provider and waits for it
+        shows as its shell. A shell that a person types into gives each program a group of its own."""
         # terminal_owner.py imports this module.
-        from .terminal_owner import RUNTIME_WRAPPERS, command_matches, process_command
+        from .terminal_owner import RUNTIME_WRAPPERS, SHELLS, command_matches, process_command
 
         folded = name.casefold()
         if folded in {command.casefold() for command in self.owner_commands}:
             return True
-        if folded not in RUNTIME_WRAPPERS:
+        if folded not in RUNTIME_WRAPPERS and folded not in SHELLS:
             return False
         command = process_command(self.owner_pid, self.uid)
-        return command is not None and command_matches(*command, self.owner_commands)
+        return (command is not None and command_matches(*command, self.owner_commands)
+                and (folded not in SHELLS or self.owner_current()))
 
     def agent_ended(self):
         """True when tmux shows another program than the provider in front of the registered pane."""

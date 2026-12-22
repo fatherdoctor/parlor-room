@@ -345,13 +345,20 @@ class ClaudeGateTests(unittest.TestCase):
             ("node", ("claude", ["node", "/opt/cli.js"]), True),
             ("node", ("node", ["node", "/opt/server.js"]), False),
             ("node", None, False),
-            # A shell is no interpreter of the provider, whatever the registered process says.
-            ("bash", ("claude", ["bash", "/opt/bin/claude"]), False),
+            # A script that started the provider and waits for it shows as its shell.
+            ("bash", ("claude", ["claude"]), True),
+            ("bash", ("bash", ["bash"]), False),
+            ("fish", ("claude", ["claude"]), False),
             ("", ("claude", ["claude"]), False),
         ):
             with self.subTest(program=program, command=command), patch(
                     "parlor_room.terminal_owner.process_command", return_value=command):
                 self.assertIs(self.gate.program_accepted(program), accepted)
+
+    def test_a_shell_in_front_of_a_stopped_provider_does_not_count(self):
+        with patch("parlor_room.terminal_owner.process_command", return_value=("claude", ["claude"])), patch(
+                "parlor_room.terminal_owner.foreground_in_pane", return_value=False):
+            self.assertFalse(self.gate.program_accepted("bash"))
 
     def test_a_program_name_with_tmux_format_characters_is_never_compared(self):
         self.gate.owner_commands = ("claude", "x}},1")
