@@ -8,7 +8,13 @@
 // It draws `ul.receipts` with one `li.receipt[data-word]` (`.sign`, `.word`) for each member that the message names, or
 // one short summary when it names nobody. Its last entry is the button that opens the list of every member.
 import { html, useState } from "../vendor/preact-htm.js";
-import { memberName } from "./feed.js";
+
+// The same name as `memberName` of feed.js. It is written again here because feed.js imports this file, and page
+// imports run one way. tests/test_room_chip.js holds the two together.
+export function receiptName(member) {
+  return [member.profile?.name, member.label, member.handle]
+    .find(value => typeof value === "string" && value.trim()) ?? member.id;
+}
 
 // The word of a record: its sign and its text. The server chose the word; the page only writes it.
 const WORDS = new Map(Object.entries({
@@ -104,7 +110,7 @@ function Receipt({ row, open, onShow }) {
   return html`
     <li class="receipt" data-word=${word}>
       <span class="sign" aria-hidden="true">${sign}</span>
-      ${" "}<span class="receipt-member">${memberName(member)}</span>
+      ${" "}<span class="receipt-member">${receiptName(member)}</span>
       ${open && member.handle && html`${" "}<span class="handle">@${member.handle}</span>`}
       ${" "}<span class="word">${hasLink(record)
         ? html`<button type="button" class="quiet" title=${target} onClick=${() => onShow(record.reply_seq)}>${text}</button>`

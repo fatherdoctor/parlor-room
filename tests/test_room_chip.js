@@ -148,6 +148,18 @@ test("a message shows its named members, or a short summary when it names nobody
   assert.deepEqual(receiptRows(ask(1), undefined, roster).rows, []);
 });
 
+test("the chip names a member as the feed does, without importing the feed", async () => {
+  const { receiptName } = await load();
+  const { memberName } = await import(pathToFileURL(path.join(web, "room-feed/feed.js")).href);
+  const full = { id: "left-d", handle: "left", label: "Fourth", profile: { name: "Dora" } };
+  for (const [member, name] of [
+    [full, "Dora"], [{ ...full, profile: { name: " " } }, "Fourth"], [{ ...full, profile: null, label: 7 }, "left"],
+    [{ ...full, profile: undefined, label: "", handle: null }, "left-d"], [{ id: "left-d" }, "left-d"],
+  ]) assert.deepEqual([receiptName(member), memberName(member)], [name, name]);
+  // feed.js imports the chip, so an import back would be a circle (tests/test_store.js).
+  assert.doesNotMatch(fs.readFileSync(path.join(web, "room-feed/chip.js"), "utf8"), /from "\.\/feed\.js"/);
+});
+
 test("the style file holds layout and the page's color tokens only", () => {
   const styles = fs.readFileSync(path.join(web, "room-feed/chip.css"), "utf8");
   assert.doesNotMatch(styles, /#[0-9a-f]{3,8}\b|\b(rgb|hsl)a?\(|font|shadow|radius|data-look/i);
