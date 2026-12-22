@@ -6,6 +6,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import socket
 import socketserver
 import ssl
@@ -26,7 +27,7 @@ from .first_setup import add_arguments as add_setup_arguments, run_check, run_se
 from .messages import MAX_JSON, MessageError
 from .registry import link, unlink
 from .room import cli as member_cli
-from .routes import ENROLL, Device, Request, Stream, load_table
+from .routes import ENROLL, Blob, Device, Request, Response, Stream, load_table
 from .sessions_api import named_session
 
 
@@ -36,6 +37,11 @@ STREAM_SECONDS = 25
 STREAM_POLL_SECONDS = 1
 # The whole request must arrive in this time: the socket timeout alone restarts with every byte.
 REQUEST_READ_SECONDS = 10
+# The body of a bytes route has its own time, which starts when its headers have passed every check.
+UPLOAD_READ_SECONDS = 60
+UPLOAD_PIECE = 64 * 1024
+# For all listeners together: each upload holds its whole body in memory.
+UPLOADS_AT_ONCE = 2
 # Below the shared limit of 16, so one address cannot take every slot.
 PER_CLIENT_CONNECTIONS = 12
 # The scans of earlier messages one session allows in a window, for all devices together.
@@ -100,7 +106,7 @@ class Server(ThreadingHTTPServer):
     request_queue_size = 32
 
     def __init__(self, settings, address=None, connections=None, streams=None, client_slots=None,
-                 history_limits=None):
+                 history_limits=None, uploads=None):
         self.settings = settings
         # Before the socket opens: a table with a path named twice must stop the start.
         self.routes = load_table()
@@ -110,6 +116,7 @@ class Server(ThreadingHTTPServer):
         self.streams = streams or threading.BoundedSemaphore(8)
         self.client_slots = client_slots or ClientSlots()
         self.history_limits = history_limits or HistoryLimits()
+        self.uploads = uploads or threading.BoundedSemaphore(UPLOADS_AT_ONCE)
         self.reading = threading.local()
         super().__init__((str(self.bind_address), settings.port), Handler)
 
@@ -144,21 +151,23 @@ class Server(ThreadingHTTPServer):
                 try:
                     # Wrapping detaches the plain socket, so the deadline needs the wrapped one before the handshake.
                     request = self.tls.wrap_socket(request, server_side=True, do_handshake_on_connect=False)
-                    self.start_deadline(request)
+                    self.start_deadline(request, REQUEST_READ_SECONDS)
                     request.do_handshake()
                 except OSError:
                     self.close_request(request)
                     return
             else:
-                self.start_deadline(request)
+                self.start_deadline(request, REQUEST_READ_SECONDS)
             super().process_request_thread(request, address)
         finally:
             self.cancel_deadline()
             self.connections.release()
             self.client_slots.release(address[0])
 
-    def start_deadline(self, request):
-        timer = threading.Timer(REQUEST_READ_SECONDS, close_quietly, (request,))
+    def start_deadline(self, request, seconds):
+        """Close the connection this thread serves after `seconds`, in place of its earlier deadline."""
+        self.cancel_deadline()
+        timer = threading.Timer(seconds, close_quietly, (request,))
         timer.daemon = True
         timer.start()
         self.reading.deadline = timer
@@ -207,6 +216,23 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Set-Cookie", f"{COOKIE}={token}; Path=/api; HttpOnly; SameSite=Strict; Max-Age={SESSION_SECONDS}{secure}")
         self.end_headers()
         self.wfile.write(raw)
+
+    def blob_response(self, blob):
+        self.audit_response(blob.code)
+        # Not headers_for: its page policy would stand beside the policy of the handler.
+        self.send_response(blob.code)
+        self.send_header("Content-Type", blob.content_type)
+        self.send_header("Content-Length", str(len(blob.data)))
+        for name, value in blob.headers:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(blob.data)
+
+    def answer(self, response):
+        if isinstance(response, Blob):
+            self.blob_response(response)
+        else:
+            self.json_response(response.code, response.data, fields=response.audit)
 
     def valid_request(self, write=False):
         host = self.headers.get("Host", "")
@@ -258,7 +284,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.events(response.snapshots)
             # A read can take long enough for the device to be revoked, so content needs a second look.
             elif response.code != 200 or self.authorized():
-                self.json_response(response.code, response.data)
+                self.answer(response)
 
     def history_allowed(self, request):
         session = named_session(request)
@@ -309,17 +335,68 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Expected a JSON object")
         return body
 
-    def checked_request(self, url, body=None):
+    def upload(self, url, route):
+        """Check, read and handle the body of a bytes route. The length, the type and a free slot are checked before the read."""
+        length = self.declared_length(route.max_bytes)
+        if length is None:
+            return Response(413, {"error": "body_too_large"}, audit={"code": "body_too_large"})
+        content_type = self.headers.get_content_type()
+        if len(self.headers.get_all("Content-Type", [])) != 1 or content_type not in route.types:
+            return Response(415, {"error": "body_type"}, audit={"code": "body_type"})
+        if not self.server.uploads.acquire(blocking=False):
+            return Response(503, {"error": "Too many uploads"}, audit={"code": "too_many_uploads"})
+        # Held until the handler is done with the bytes, not only while they arrive.
+        try:
+            request = self.checked_request(url, raw=self.raw_body(length), content_type=content_type)
+            # The read can take long enough for the device to be revoked.
+            if not request.device.allowed():
+                return Response(401, {"error": "Open a one-time Parlor Room link"})
+            return route.handler(request)
+        finally:
+            self.server.uploads.release()
+
+    def declared_length(self, limit):
+        """The one plain Content-Length from 1 to `limit`, or None when the size is not known or not allowed."""
+        lengths = self.headers.get_all("Content-Length", [])
+        if "Transfer-Encoding" in self.headers or len(lengths) != 1:
+            return None
+        # int() alone also takes a sign, an underscore and other digits, and raises on a very long number.
+        if not re.fullmatch(r"[0-9]{1,18}", lengths[0].strip(" \t")):
+            return None
+        length = int(lengths[0])
+        return length if 0 < length <= limit else None
+
+    def raw_body(self, length):
+        self.server.start_deadline(self.request, UPLOAD_READ_SECONDS)
+        pieces = []
+        left = length
+        try:
+            while left:
+                piece = self.rfile.read(min(UPLOAD_PIECE, left))
+                if not piece:
+                    break
+                pieces.append(piece)
+                left -= len(piece)
+        except OSError:
+            # A stalled or reset upload is a cut body, not a provider failure.
+            pass
+        finally:
+            self.server.cancel_deadline()
+        if left:
+            raise ValueError("The request body is incomplete")
+        return b"".join(pieces)
+
+    def checked_request(self, url, body=None, raw=None, content_type=None):
         """What a handler receives, once the Host, the Origin, the cookie and the body have passed."""
         return Request(settings=self.settings, query=parse_qs(url.query), body=body,
-                       device=Device(self.settings.access, self.session_token()))
+                       device=Device(self.settings.access, self.session_token()), raw=raw, content_type=content_type)
 
     def audit_response(self, code, fields=None):
         action = getattr(self, "post_audit", None)
         if action:
             self.post_audit = None
             result = {200: "accepted", 401: "unauthorized", 403: "origin_refused",
-                      409: "refused", 422: "invalid_input", 503: "unconfirmed"}.get(code, "error")
+                      409: "refused", 413: "invalid_input", 415: "invalid_input", 422: "invalid_input", 503: "unconfirmed"}.get(code, "error")
             audit(action, result, **(fields or {}))
 
     def do_POST(self):
@@ -344,8 +421,10 @@ class Handler(BaseHTTPRequestHandler):
             elif not route:
                 self.json_response(404, {"error": "Unknown route"})
             elif self.authorized():
-                response = route.handler(self.checked_request(url, self.body()))
-                self.json_response(response.code, response.data, fields=response.audit)
+                if route.body == "bytes":
+                    self.answer(self.upload(url, route))
+                else:
+                    self.answer(route.handler(self.checked_request(url, self.body())))
         except MessageError as exc:
             self.json_response(422, {"error": str(exc)})
         except (ValueError, RecursionError):
@@ -432,9 +511,10 @@ def main(argv=None):
     streams = threading.BoundedSemaphore(8)
     client_slots = ClientSlots()
     history_limits = HistoryLimits()
+    uploads = threading.BoundedSemaphore(UPLOADS_AT_ONCE)
     with ExitStack() as listeners:
         servers = [listeners.enter_context(Server(settings, address, connections, streams, client_slots,
-                                                  history_limits))
+                                                  history_limits, uploads))
                    for address in settings.binds]
         for server in servers:
             server.tls = tls

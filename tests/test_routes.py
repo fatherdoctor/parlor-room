@@ -9,6 +9,7 @@ import tempfile
 import threading
 import types
 import unittest
+from importlib import import_module
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -57,10 +58,31 @@ def api_module(name, *keys):
 
 class TableTests(unittest.TestCase):
     def test_the_table_holds_the_v01_routes_with_their_actions(self):
-        self.assertEqual({key: route.action for key, route in routes.load_table().items()}, {
+        # The room modules fill their tables in later steps, each with its own tests.
+        self.assertEqual({key: route.action for key, route in routes.load_table().items()
+                          if not key[1].startswith("/api/room/")}, {
             ("GET", "/api/sessions"): None, ("GET", "/api/events"): None, ("GET", "/api/history"): None,
             ("POST", "/api/send"): "send", ("POST", "/api/control"): "turn_control",
             ("POST", "/api/decision"): "decision"})
+
+    def test_the_table_is_built_from_the_room_modules_too(self):
+        self.assertEqual(routes.MODULES, ("sessions_api", "approvals_api", "settings_api", "room.api",
+                                          "room.settings_api", "room.api_images", "room.api_turn"))
+        for name in ("api", "settings_api", "api_images", "api_turn"):
+            key = ("GET", "/api/room/sample")
+            route = Route(handler=Mock())
+            with (self.subTest(module=name),
+                  patch.object(import_module(f"parlor_room.room.{name}"), "ROUTES", {key: route})):
+                self.assertIs(routes.load_table()[key], route)
+
+    def test_a_route_with_an_unbounded_body_cannot_be_made(self):
+        self.assertEqual((Route(Mock()).body, Route(Mock()).max_bytes, Route(Mock()).types), ("json", None, ()))
+        good = {"body": "bytes", "max_bytes": 10, "types": ("image/png",)}
+        self.assertEqual(Route(Mock(), **good).max_bytes, 10)
+        for change in ({"max_bytes": None}, {"max_bytes": 0}, {"max_bytes": -1}, {"types": ()},
+                       {"types": "image/png"}, {"body": "text"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                Route(Mock(), **{**good, **change})
 
     def test_a_path_named_by_two_modules_is_refused(self):
         first = api_module("first", ("GET", "/api/sample"))
@@ -162,6 +184,7 @@ class RouteTests(unittest.TestCase):
         write = handler.call_args.args[0]
         self.assertIs(read.settings, self.settings)
         self.assertEqual((read.query, read.body), ({"before": ["one"]}, None))
+        self.assertEqual((read.raw, read.content_type, write.raw, write.content_type), (None,) * 4)
         self.assertEqual((write.query, write.body), ({}, {"session": "demo", "text": "Hello"}))
         self.assertEqual(read.device.id, write.device.id)
         other = f"parlor_room_operator={self.access.redeem(self.access.issue())}"
