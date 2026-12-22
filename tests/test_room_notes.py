@@ -132,16 +132,16 @@ class OrderTests(NotesCase):
         self.now += 2 * HOUR
         self.assertEqual(self.note(key="f" * 32), first)
 
-    def test_ten_an_hour_for_each_member(self):
-        for number in range(10):
+    def test_thirty_an_hour_for_each_member(self):
+        for number in range(30):
             self.note(f"Step {number}.")
         with self.assertRaises(Refusal) as caught:
-            self.note("Step 10.")
+            self.note("Step 30.")
         self.assertEqual((caught.exception.code, caught.exception.error, caught.exception.retry_after),
                          (429, "rate_limited", HOUR))
         self.note("Mine still goes.", "claude-a", sender="planner-b")
         self.now += HOUR
-        self.note("Step 10.")
+        self.note("Step 30.")
 
     def test_the_newest_200_stay_and_no_message_goes_with_them(self):
         self.say("@claude-a hello")
@@ -386,6 +386,7 @@ class CommandTests(unittest.TestCase):
                                "note", *args], input=text.encode(), capture_output=True, cwd=ROOT, timeout=30)
         self.assertEqual(done.stdout, b"")
         self.assertEqual(len(done.stderr.splitlines()) if done.returncode != 2 else 1, 1 if done.returncode else 0)
+        self.said = done.stderr.decode()
         return done.returncode, time.monotonic() - start
 
     def test_it_is_in_the_room(self):
@@ -405,8 +406,15 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.requests, [])
 
     def test_a_no_of_the_room_is_3(self):
-        self.serve({"ok": False, "code": 429, "error": "rate_limited", "retry_after": 60})
+        self.serve({"ok": False, "code": 429, "error": "rate_limited", "retry_after": 700})
         self.assertEqual(self.note()[0], 3)
+        self.assertEqual(self.said, "parlor-room: The note is not in the room, because you wrote too many;"
+                                    " the next one fits in 12 minutes.\n")
+
+    def test_another_no_is_3_with_its_reason(self):
+        self.serve({"ok": False, "code": 403, "error": "muted"})
+        self.assertEqual(self.note()[0], 3)
+        self.assertIn("muted", self.said)
 
     def test_no_room_and_a_silent_room_are_4_and_it_does_not_wait_long(self):
         self.assertEqual(self.note()[0], 4)

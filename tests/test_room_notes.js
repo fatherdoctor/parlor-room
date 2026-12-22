@@ -85,7 +85,7 @@ for (const width of [390, 1280]) {
   test(`a note looks like every other message at ${width} pixels, and begins with the name it goes to`, () => withRoom(async ({ page, emit, sends }) => {
     const words = "Blue it is. Ship it.";
     await emit(snapshotOf([say(1, "rivet", `@moss ${words}`, { mentions: ["moss"] }), note(2, "rivet", words, "moss"),
-      note(3, "rivet", `@Moss ${words}`, "moss"), note(4, "rivet", words)]));
+      note(3, "rivet", `@moss ${words}`, "moss"), note(4, "rivet", words)]));
     await notesOf(page).last().waitFor();
     assert.equal(await page.locator(".feed .message").count(), 4, "each one stands alone");
     // Every part, but for the words in the name line: its place in the row, its size and how it is drawn.
@@ -105,7 +105,7 @@ for (const width of [390, 1280]) {
     for (const seq of [1, 2, 3, 4]) assert.match(await head(seq), /^Rivet \d/, "the name is enough");
     const copy = seq => page.locator(`[data-seq="${seq}"] .copy`).innerText();
     assert.equal(await copy(2), `@moss ${words}`);
-    assert.equal(await copy(3), `@Moss ${words}`, "the name is not doubled");
+    assert.equal(await copy(3), `@moss ${words}`, "the name is not doubled");
     assert.equal(await copy(4), words);
 
     await notesOf(page).first().locator(".copy").click();
@@ -124,14 +124,14 @@ test("a member without a chat name keeps its handle and its provider in the name
 
 test("the name before a note is the @ name of today, in every kind of text, and offers no ask", () => withRoom(async ({ page, emit, sends }) => {
   const notes = [note(1, "rivet", "- one\n- two", "moss"), note(2, "rivet", "@mossy is new. @everyone @kite look", "moss"),
-    note(3, "rivet", "```\n@moss\n```", "moss")];
+    note(3, "rivet", "```\n@moss\n```", "moss"), note(4, "rivet", "@Moss, look", "moss")];
   await emit(snapshotOf(notes));
   await notesOf(page).last().waitFor();
   const mentions = () => page.locator(".feed .mention").allTextContents();
-  assert.deepEqual(await mentions(), ["@moss", "@moss", "@moss"], "the name it goes to, and none from the text");
+  assert.deepEqual(await mentions(), ["@moss", "@moss", "@moss", "@Moss"], "the name it goes to, and none from the text");
   await emit(snapshotOf(notes, { members: members.map(member => member.id === "moss" ? { ...member, handle: "fern" } : member) }));
   await page.locator(".mention", { hasText: "@fern" }).first().waitFor();
-  assert.deepEqual(await mentions(), ["@fern", "@fern", "@fern"]);
+  assert.deepEqual(await mentions(), ["@fern", "@fern", "@fern", "@fern"]);
   assert.equal(await page.locator(".feed .message button:not(.name)").count(), 0, "nothing to press but the sender");
   assert.equal(await page.locator(".feed .receipt, .new-line button").count(), 0);
   assert.deepEqual(sends, []);

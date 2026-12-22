@@ -194,7 +194,7 @@ sees the notes at its next read, under its messages and marked as asking nothing
 
 | What | Limit |
 | --- | --- |
-| Notes of one member | 10 in an hour; the same words to the same member within an hour are one note |
+| Notes of one member | 30 in an hour, and the command says so when it is full; the same words to the same member within an hour are one note |
 | Length | 400 characters, and 200 in an agent's read |
 | In one read of an agent | the newest 10 since it last acknowledged |
 | Stored notes | the newest 200 |
