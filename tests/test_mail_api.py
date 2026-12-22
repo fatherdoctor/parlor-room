@@ -47,6 +47,9 @@ class MailApiCase(unittest.TestCase):
              "mail": ["box-1"], "revision": 1},
             {"id": "scout", "label": "Scout", "role": "viewer", "enabled": True,
              "mail": [], "revision": 1},
+            # The access file always keeps an enabled owner: without one, `change` refuses every edit.
+            {"id": "rivet", "label": "Rivet", "role": "owner", "enabled": True,
+             "mail": [], "revision": 1},
         ])
         self.access.path = Path(self.temp.name) / "access.json"
         self.reader = FakeReader({
