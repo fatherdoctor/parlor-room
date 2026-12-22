@@ -39,7 +39,8 @@ class DeliveryUnconfirmed(RuntimeError):
 
 
 class AgentEnded(RuntimeError):
-    """Another program is in front of the registered pane. Nothing was typed."""
+    """The agent is no longer in front of the registered pane. Nothing was submitted: a text that was already
+    pasted got no Enter."""
 
 
 class Gate:
@@ -354,31 +355,65 @@ class Gate:
                     raise DeliveryUnconfirmed
                 return True
 
+    def pane_condition(self, pane_format, marker, name):
+        """True in tmux while the pane fields, the program in front and the owner tag are the given ones."""
+        return (f"#{{&&:#{{==:{pane_format}:{PROGRAM_FORMAT},{marker}:{name}}},"
+                f"#{{==:#{{{self.tag_option}}},{self.probe_tag}}}}}")
+
+    def unchanged(self, state, deadline):
+        """True when a new look finds the pane, the program and the living process of `state`."""
+        try:
+            self.remaining(deadline)
+            return self.inspect(for_send=True) == ("ready", state)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+
+    def not_submitted(self):
+        """The error for a pasted text that got no Enter."""
+        return AgentEnded() if self.agent_ended() else DeliveryUnconfirmed()
+
     def paste(self, message, state, deadline):
+        """Paste the text, look at the program and its process again, then press Enter. False or `AgentEnded`
+        before the paste means that nothing was typed. After it, a failure sends no key and tries nothing again.
+        The text on the screen of a registered pane is never a reason to stop."""
         marker = state[0]
         pane_format = INPUT_FORMAT if self.registered else PANE_FORMAT
         # The state of a registered pane holds the accepted name. A scratch probe has no provider process: its
         # program is the one that stands behind the armed screen, which the look below compares again.
         name = state[2] if self.registered else self.program()
-        # One tmux command checks the program in front and pastes, with no wait between the two.
-        condition = (f"#{{&&:#{{==:{pane_format}:{PROGRAM_FORMAT},{marker}:{name}}},"
-                     f"#{{==:#{{{self.tag_option}}},{self.probe_tag}}}}}")
         buffer = f"parlor-room-probe-{os.getpid()}"
         self.call("load-buffer", "-b", buffer, "-", data=message.encode(), timeout=self.remaining(deadline))
         try:
             if self.inspect(for_send=True) != ("ready", state):
                 return self.refused()
-            submit = (f"paste-buffer -p -b {buffer} -t {self.pane} ; "
-                      f"send-keys -t {self.pane} Enter ; display-message -p sent")
             timeout = self.remaining(deadline)
             try:
-                result = self.call("if-shell", "-F", "-t", self.pane, condition, submit,
-                                   "display-message -p stale", timeout=timeout)
+                # One tmux command checks the program in front and pastes, with no wait between the two.
+                result = self.call("if-shell", "-F", "-t", self.pane, self.pane_condition(pane_format, marker, name),
+                                   f"paste-buffer -p -b {buffer} -t {self.pane} ; display-message -p pasted",
+                                   "display-message -p stale", timeout=timeout).strip()
             except (OSError, subprocess.SubprocessError) as exc:
                 raise DeliveryUnconfirmed from exc
-            if result.strip() == b"stale":
+            if result == b"stale":
                 return self.refused()
-            if result.strip() != b"sent":
+            if result != b"pasted":
+                raise DeliveryUnconfirmed
+            # tmux knows only the name in front, and a script that runs the agent has the name of its shell. So
+            # the living process is checked here, directly before Enter.
+            if self.registered and not self.unchanged(state, deadline):
+                raise self.not_submitted()
+            # The paste itself moves the cursor and the history, so only the first 4 fields still hold.
+            condition = self.pane_condition(INPUT_FORMAT, ":".join(marker.split(":")[:4]), name)
+            try:
+                result = self.call("if-shell", "-F", "-t", self.pane, condition,
+                                   f"send-keys -t {self.pane} Enter ; display-message -p sent",
+                                   "display-message -p stale", timeout=self.remaining(deadline)).strip()
+            except (OSError, subprocess.SubprocessError) as exc:
+                # Enter may have arrived, so this is never `AgentEnded`.
+                raise DeliveryUnconfirmed from exc
+            if result == b"stale":
+                raise self.not_submitted()
+            if result != b"sent":
                 raise DeliveryUnconfirmed
             return True
         finally:

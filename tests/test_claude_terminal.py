@@ -4,6 +4,7 @@ import re
 import secrets
 import socket
 import socketserver
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -16,7 +17,8 @@ from unittest.mock import patch
 from parlor_room import sessions
 from parlor_room.claude_terminal import ClaudeGate, ClaudeHandler
 from parlor_room.messages import MessageError
-from parlor_room.terminal_gate import FIELDS, AgentEnded
+from parlor_room.terminal_gate import FIELDS, AgentEnded, DeliveryUnconfirmed
+from parlor_room.terminal_owner import process_stat
 from parlor_room.transcript import TranscriptAdapter, process_start
 
 
@@ -41,9 +43,14 @@ class FakeTerminal:
         self.stale = False
         self.buffer = None
         self.pasted = []
+        self.typed = ""           # pasted, with no Enter yet
+        self.entered = []         # the text of each Enter
         self.panes = None
         self.program = "claude"   # the program in front of the pane
+        self.silent = False       # tmux does not answer
         self.before_paste = None  # runs between the last look and the paste
+        self.after_paste = None   # runs between the paste and the look before Enter
+        self.before_enter = None  # runs between that look and Enter
 
     def record(self, text, uuid=None):
         row = {"type": "user", "uuid": uuid or secrets.token_hex(8) + "-0000",
@@ -74,6 +81,8 @@ class FakeTerminal:
         return ":".join(str(values[name]) for name in FIELDS)
 
     def call(self, command, *args, data=None, timeout=0.6):
+        if self.silent:
+            raise subprocess.TimeoutExpired("tmux", timeout)
         if command == "show-options":
             return (self.tag + "\n").encode()
         if command == "list-panes":
@@ -100,19 +109,29 @@ class FakeTerminal:
             return b""
         if command == "if-shell":
             submit = args[4]
-            if self.before_paste is not None:
-                self.before_paste()
+            pastes, enters = "paste-buffer" in submit, "send-keys" in submit
+            if pastes == enters:
+                raise AssertionError("unexpected terminal input")
+            before = self.before_paste if pastes else self.before_enter
+            if before is not None:
+                before()
+            if self.silent:
+                raise subprocess.TimeoutExpired("tmux", timeout)
             # The condition compares `#{pane_current_command}` with the name at the end of the marker.
             if (self.stale or ":#{pane_current_command}," not in args[3]
-                    or f":{self.program}}}," not in args[3]):
+                    or f":{self.program}}}," not in args[3]
+                    or f"#{{==:#{{@parlor_room_owner}},{self.tag}}}" not in args[3]):
                 return b"stale\n"
-            if "paste-buffer" in submit:
-                text = self.buffer.decode()
-                self.pasted.append(text)
-                self.record(text)
-                self.status_line = "Working"
-            else:
-                raise AssertionError("unexpected terminal input")
+            if pastes:
+                self.typed = self.buffer.decode()
+                self.pasted.append(self.typed)
+                if self.after_paste is not None:
+                    self.after_paste()
+                return b"pasted\n"
+            self.entered.append(self.typed)
+            self.record(self.typed)
+            self.typed = ""
+            self.status_line = "Working"
             return b"sent\n"
         raise AssertionError(f"unexpected tmux command {command}")
 
@@ -337,6 +356,53 @@ class ClaudeGateTests(unittest.TestCase):
                 with self.assertRaises(AgentEnded):
                     self.send("echo must not run")
                 self.assertEqual((self.terminal.pasted, self.rows()), ([], []))
+
+    def test_a_change_between_the_paste_and_enter_gets_no_enter(self):
+        alive = True
+
+        def another_program():
+            self.terminal.program = "vim"
+
+        def process_gone():
+            nonlocal alive
+            alive = False
+
+        def other_ticks():
+            self.gate.owner_ticks += 1
+
+        def other_tag():
+            self.terminal.tag = "0" * 32
+
+        def no_answer():
+            self.terminal.silent = True
+
+        # tmux itself sees a change of the program and of the tag, so these also stop an Enter after the look.
+        cases = (
+            ("another program", "claude", "after_paste", another_program, AgentEnded),
+            ("the shell's name, no process", "bash", "after_paste", process_gone, AgentEnded),
+            ("other start ticks", "claude", "after_paste", other_ticks, DeliveryUnconfirmed),
+            ("another owner tag", "claude", "after_paste", other_tag, DeliveryUnconfirmed),
+            ("no answer of tmux", "claude", "after_paste", no_answer, DeliveryUnconfirmed),
+            ("another program", "claude", "before_enter", another_program, AgentEnded),
+            ("another owner tag", "claude", "before_enter", other_tag, DeliveryUnconfirmed),
+            ("no answer of tmux", "claude", "before_enter", no_answer, DeliveryUnconfirmed),
+        )
+        with redirect_stderr(StringIO()), \
+                patch("parlor_room.terminal_owner.process_command",
+                      side_effect=lambda pid, uid: ("claude", ["claude"]) if alive else None), \
+                patch("parlor_room.terminal_owner.process_stat",
+                      side_effect=lambda pid, uid: process_stat(pid, uid) if alive else None):
+            for name, program, moment, change, error in cases:
+                with self.subTest(name, moment=moment):
+                    alive = True
+                    self.terminal = FakeTerminal(os.getpid(), self.tag, self.transcript)
+                    self.gate = self.make_gate()
+                    self.terminal.program = program
+                    setattr(self.terminal, moment, change)
+                    with self.assertRaises(error):
+                        self.send("echo must not run")
+                    self.assertEqual((self.terminal.pasted, self.terminal.entered, self.rows()),
+                                     (["echo must not run"], [], []))
 
     def test_the_name_of_an_interpreter_counts_only_for_the_provider(self):
         for program, command, accepted in (

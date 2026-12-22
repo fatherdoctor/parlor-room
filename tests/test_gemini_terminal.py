@@ -57,6 +57,7 @@ class FakeGeminiTerminal:
         self.stale = False
         self.buffer = None
         self.pasted = []
+        self.typed = ""           # pasted, with no Enter yet
         self.panes = None
         self.program = "agy"      # the program in front of the pane
         self.before_paste = None  # runs between the last look and the paste
@@ -143,21 +144,24 @@ class FakeGeminiTerminal:
             return b""
         if command == "if-shell":
             submit = args[4]
-            if self.before_paste is not None:
+            pastes, enters = "paste-buffer" in submit, "send-keys" in submit
+            if pastes == enters:
+                raise AssertionError("unexpected terminal input")
+            if pastes and self.before_paste is not None:
                 self.before_paste()
             # The condition compares `#{pane_current_command}` with the name at the end of the marker.
             if (self.stale or ":#{pane_current_command}," not in args[3]
                     or f":{self.program}}}," not in args[3]):
                 return b"stale\n"
-            if "paste-buffer" in submit:
-                text = self.buffer.decode()
-                self.pasted.append(text)
-                self.record(text)
-                self.status_line = ("esc to cancel · auto · Gemini 4 Neon · high"
-                                    if self.status_line == "auto · Gemini 4 Neon · high" else
-                                    "esc to cancel" + self.status_line[len("? for shortcuts"):])
-            else:
-                raise AssertionError("unexpected terminal input")
+            if pastes:
+                self.typed = self.buffer.decode()
+                self.pasted.append(self.typed)
+                return b"pasted\n"
+            self.record(self.typed)
+            self.typed = ""
+            self.status_line = ("esc to cancel · auto · Gemini 4 Neon · high"
+                                if self.status_line == "auto · Gemini 4 Neon · high" else
+                                "esc to cancel" + self.status_line[len("? for shortcuts"):])
             return b"sent\n"
         raise AssertionError(f"unexpected tmux command {command}")
 
