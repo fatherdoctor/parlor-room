@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import io
+import ipaddress
 import json
 import shutil
 import socket
@@ -13,7 +14,9 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
+from parlor_room import sessions
 from parlor_room.access import Access
 from parlor_room.first_setup import new_config
 from parlor_room.onboard import doctor
@@ -116,6 +119,27 @@ class DoctorTests(unittest.TestCase):
                               "open_folder": {"folder": self.access}}[key]
                 self.assertEqual((status, [line for line in lines if not line.startswith("ok: ")]),
                                  (1, [say(key, **{"site": site, **values})]))
+
+    def test_a_stopped_user_service_names_systemctl(self):
+        self.site(None)
+        service = self.root / "parlor-room.service"
+        service.write_text("")
+        with patch.object(doctor, "DEFAULT_CONFIG", str(self.config)), \
+                patch.object(doctor, "SERVICE_FILE", str(service)):
+            status, lines = self.doctor()
+        self.assertEqual((status, [line for line in lines if not line.startswith("ok: ")]), (1, [say("service_down")]))
+
+    def test_a_site_open_with_no_https_is_a_fault(self):
+        self.site(None)
+        config = json.loads(self.config.read_text())
+        config.update(binds=["192.0.2.1"], allow_private_http_trial=True)
+        self.config.write_text(json.dumps(config))
+        # A documentation address stands in for a private one, and nothing is asked over the network.
+        with patch.object(sessions, "PRIVATE_NETS", (ipaddress.ip_network("192.0.2.0/24"),)), \
+                patch.object(doctor, "ask_port", return_value=doctor.OURS):
+            status, lines = self.doctor(self.config)
+        self.assertEqual((status, [line for line in lines if not line.startswith("ok: ")]),
+                         (1, [say("open_site", address="192.0.2.1")]))
 
     def test_each_fault_of_an_agent(self):
         self.site()
