@@ -8,10 +8,14 @@ import { writeDraft } from "../composer/box.js";
 import { useStore } from "../core/store.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Face, StateWords, memberColor, memberName, memberStates, providerWords, roomUi, roster, workingMembers } from "./feed.js";
-// index.js imports this file too. That is safe: the function is called only after both are loaded.
-import { cleanText } from "./index.js";
 
 // --- Whom a text asks: the rules of room/mentions.py ---
+
+// The text as the room gets it: the same table as `cleanText` of index.js. That file imports this one, and page modules
+// import one way only, so the table is here too. tests/test_room_mentions.js holds the two together.
+export function cleanDraft(text) {
+  return text.replace(/[\p{Zs}\p{Zl}\p{Zp}]/gu, " ").replace(/[^\P{C}\n\t]/gu, "");
+}
 
 const WHOLE_ROOM = ["everyone", "all"];
 const MAX_MENTIONS = 8;
@@ -88,7 +92,7 @@ function handlesOf(block) {
 
 // { everyone, members }: whether the text asks the whole room, and the members it names, each once, in its order.
 export function readMentions(draft, members) {
-  const handles = blocksOf(cleanText(draft)).flatMap(handlesOf);
+  const handles = blocksOf(cleanDraft(draft)).flatMap(handlesOf);
   const known = new Map(members.filter(member => HANDLE.test(member.handle ?? ""))
     .map(member => [member.handle.toLowerCase(), member]));
   const named = new Set(handles.filter(handle => !WHOLE_ROOM.includes(handle) && known.has(handle))
@@ -121,7 +125,7 @@ function turnLine(turn) {
 }
 
 export function previewText(draft, snapshot) {
-  if (!snapshot || !cleanText(draft).trim()) return "";
+  if (!snapshot || !cleanDraft(draft).trim()) return "";
   if (snapshot.policy?.paused === true) return "Room paused: nobody is asked";
   if (roomMuted(snapshot)) return "Room muted: nobody is asked";
   const members = roster(snapshot);
@@ -205,7 +209,12 @@ function Choice({ row, selected, snapshot, working, onChoose }) {
 
 // MentionPicker({ viewId, text, field }), in the slot `composer-extra:room`. ComposerBox gives the props: the ID of the
 // room, the draft, and a ref to the text field. It draws `ul.picker`. The focus stays in the text field.
+// With no text field there is nothing to follow, so this holds no hook.
 export function MentionPicker({ viewId, text, field }) {
+  return field ? html`<${FieldPicker} viewId=${viewId} text=${text} field=${field} />` : null;
+}
+
+function FieldPicker({ viewId, text, field }) {
   const snapshot = useStore(state => state.rooms?.[viewId]);
   const feed = useStore(state => roomUi(state).feeds[viewId]);
   const [mention, setMention] = useState(null);

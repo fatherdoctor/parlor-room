@@ -107,6 +107,23 @@ print(json.dumps([[mentions.whole_room(text), mentions.parse(text, roster)] for 
   });
 });
 
+test("the preview cleans a draft exactly as the send does", async () => {
+  const { cleanDraft } = await picker();
+  const { cleanText } = await import(pathToFileURL(path.join(web, "room-feed/index.js")).href);
+  const differs = [];
+  for (let code = 0; code <= 0x10ffff; code++) {
+    const text = `a${String.fromCodePoint(code)}b`;
+    if (cleanDraft(text) !== cleanText(text)) differs.push(code.toString(16));
+  }
+  assert.deepEqual(differs, []);
+  assert.equal(cleanDraft("@claude\u200d-a\u00a0look\n"), "@claude-a look\n");
+});
+
+test("without a text field the picker draws nothing", async () => {
+  const { MentionPicker } = await picker();
+  assert.equal(MentionPicker({}), null);
+});
+
 test("the line says what the message will do", async () => {
   const { previewText } = await picker();
   const all = "Will ask everyone in order: @claude-a, @planner-b, @agy-c";
