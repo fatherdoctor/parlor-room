@@ -264,11 +264,14 @@ function DeleteRoom({ roomId, label, onClose }) {
 
 export function RoomActs({ roomId, label, members, snapshot, act, setAct }) {
   // The close of one part can be told after the next one opened.
-  const closed = name => () => {
-    setAct(current => current === name ? null : current);
-    // The button "Agents" of an empty room goes with the first agent, and the focus with it.
-    if (document.activeElement === document.body) document.querySelector(".room-dots")?.focus();
-  };
+  const closed = name => () => setAct(current => current === name ? null : current);
+  // The button "Agents" of an empty room goes with the first agent, and the focus with it. Only here, when the dialog is out
+  // of the page, is it sure that nothing has the focus: at its close a button inside can still have it.
+  const last = useRef(act);
+  useLayoutEffect(() => {
+    if (!act && last.current && document.activeElement === document.body) document.querySelector(".room-dots")?.focus();
+    last.current = act;
+  }, [act]);
   if (act === "menu") return html`<${Menu} key="menu" onChoose=${setAct} onClose=${closed("menu")} />`;
   if (act === "agents") {
     return html`<${Agents} key="agents" roomId=${roomId} members=${members} snapshot=${snapshot} onClose=${closed("agents")} />`;
