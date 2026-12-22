@@ -72,7 +72,7 @@ const peer = { id: "peer", kind: "peer", role: "user", direction: "received", te
 const rows = sandbox.eventRows([...tools, message, ...tools.slice(0, 2), peer]);
 assert.equal(rows.length, 3, "one line between two bubbles, whatever is in it");
 assert.equal(rows[0].open, false);
-assert.equal(lineOf(rows[0]), "Ran 18 tools · 1 failed");
+assert.equal(lineOf(rows[0]), "1 failed · ran 18 tools");
 assert.equal(rows[0].children[1].children.length, 18);
 assert.equal(rows[0].children[1].children[0].children[1].children[0].children[0].textContent, longOutput);
 assert.equal(rows[1].tag, "article");
@@ -94,12 +94,12 @@ const unrelated = { ...result, id: "unrelated", call_id: "unrelated-call", faile
 const sentRows = sandbox.eventRows([sent, message, unrelated, result], new Map([["sent", true]]));
 assert.equal(sentRows.length, 3);
 assert.equal(sentRows[0].open, true);
-assert.equal(lineOf(sentRows[0]), "Sent 1 message · 1 failed", "the result is no tool of its own");
+assert.equal(lineOf(sentRows[0]), "1 failed · sent 1 message", "the result is no tool of its own");
 assert.equal(sentRows[0].children[1].children[1].dataset.activityId, "result");
 assert.match(textOf(sentRows[0].children[1].children[1]), /Result with \*\*literal\*\* markup\.\nFinal line\./);
 assert.equal(sentRows[2].children[1].children[0].dataset.activityId, "unrelated");
 assert.equal(sandbox.eventRows([sent, message, result]).length, 2, "a result that stands above leaves no empty line");
-assert.equal(lineOf(sandbox.eventRows([sent, result, { ...result, id: "duplicate" }])[0]), "Ran 1 tool · sent 1 message · 1 failed");
+assert.equal(lineOf(sandbox.eventRows([sent, result, { ...result, id: "duplicate" }])[0]), "1 failed · ran 1 tool · sent 1 message");
 assert.equal(sandbox.hasPeerResultChanges([sent, message], [result]), true);
 assert.equal(sandbox.hasPeerResultChanges([sent, result], [{ ...result, id: "duplicate" }]), true);
 assert.equal(sandbox.hasPeerResultChanges([sent, message], [unrelated]), false);

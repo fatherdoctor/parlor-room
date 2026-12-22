@@ -117,7 +117,7 @@ test("a late sent peer result joins its open row and keeps focus", async () => {
     await summary.focus();
     await emit(page, [sent, items.at(-1), result, other]);
     await peer.getByText("Final result line.", { exact: false }).waitFor();
-    assert.match(await summary.textContent(), /Sent 1 message · 1 failed/);
+    assert.match(await summary.textContent(), /1 failed · sent 1 message/);
     assert.equal(await summary.evaluate(node => node === document.activeElement), true);
     assert.equal(await peer.locator("script").count(), 0);
     const tool = page.locator("details.activity").nth(1);
