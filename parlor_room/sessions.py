@@ -11,6 +11,7 @@ from . import room
 from .access import Access
 from .codex_adapter import CodexAdapter
 from .codex_read_bridge import CodexBridgeAdapter
+from .onboard import powers
 from .registry import Registry, parse_grants
 from .site_config import load_site_config, parse_rooms, parse_wake_ledger
 from .snapshot import Adapter, Snapshot
@@ -299,6 +300,8 @@ class Settings:
             session = Session(row)
             self.static_sessions[session.id] = session
         self.registry = Registry(parse_grants(config.get("registrations")), self.static_sessions, Session)
+        # The answers of the person at the page for the agents that ask to join. No file is opened or made here.
+        self.powers = powers.Store(self.site.room_data, self.registry)
         # Every room in the order of the file; `room` is the group room, or None. No room block: no room, and
         # nothing below runs.
         self.rooms = parse_rooms(config)
@@ -329,5 +332,17 @@ class Settings:
 
     @property
     def sessions(self):
-        """The configured sessions, then the ones owners linked at run time; read again at most once a second."""
-        return {**self.static_sessions, **self.registry.current()}
+        """The configured sessions, then the ones owners linked at run time; read again at most once a second.
+
+        An agent that asks to join is not among them until the person at the page allowed it. This is the one place
+        that leaves it out, so every list, stream, page of history, send and room follows.
+        """
+        look = self.powers.look()
+        return {**self.static_sessions,
+                **{key: session for key, session in look.sessions.items() if look.shows(key)}}
+
+    @property
+    def all_sessions(self):
+        """The same with the agents that wait for the tap, for the two readers that must know them: the page of the
+        agents and the member socket, which answers `powers`."""
+        return {**self.static_sessions, **self.powers.look().sessions}

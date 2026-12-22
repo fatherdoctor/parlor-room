@@ -66,11 +66,15 @@ class TableTests(unittest.TestCase):
             ("POST", "/api/decision"): "decision", ("POST", "/api/settings/color"): "set_color",
             ("POST", "/api/settings/chat"): "set_chat", ("GET", "/api/usage"): None,
             ("GET", "/api/rooms"): None, ("POST", "/api/rooms"): "room_create",
-            ("POST", "/api/rooms/rename"): "room_rename", ("POST", "/api/rooms/delete"): "room_delete"})
+            ("POST", "/api/rooms/rename"): "room_rename", ("POST", "/api/rooms/delete"): "room_delete",
+            # The tap of the person at the page (design first-install.md, sections 4.1 and 4.2).
+            ("GET", "/api/agents"): None, ("POST", "/api/agents/allow"): "agent_allow",
+            ("POST", "/api/agents/not-now"): "agent_not_now", ("POST", "/api/agents/powers"): "agent_powers",
+            ("POST", "/api/agents/take-back"): "agent_take_back"})
 
     def test_the_table_is_built_from_the_room_modules_too(self):
         self.assertEqual(routes.MODULES, ("sessions_api", "approvals_api", "settings_api", "usage_api", "room.api",
-                                          "room.settings_api", "room.api_images", "room.rooms_api"))
+                                          "room.settings_api", "room.api_images", "room.rooms_api", "onboard.allow_api"))
         for name in ("api", "settings_api", "api_images", "rooms_api"):
             key = ("GET", "/api/room/sample")
             route = Route(handler=Mock())

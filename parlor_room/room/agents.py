@@ -5,6 +5,7 @@ An agent is linked by a member row of the configuration, or by its own registrat
 other module asks only `linked` and `state`.
 """
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 from . import members, wake
@@ -26,6 +27,14 @@ NOT_RECOGNIZED = "Cannot be woken: its screen is not recognized."
 
 HANDLE_TAKEN = "Its @ name belongs to another agent. Its owner links it again with another --handle."
 NO_HANDLE = "It has no @ name yet. Its owner runs link once with --handle."
+# For an agent that the person at the page took back (design first-install.md, section 4.3).
+TAKEN_BACK = "Not allowed now. Allow it under Add another agent."
+
+
+def look():
+    """The `Look` of the stored answers of the site (`onboard.powers`), or None for a site without them."""
+    held = getattr(members.Site.settings, "powers", None)
+    return None if held is None else held.look()
 
 
 def linked():
@@ -33,7 +42,10 @@ def linked():
     of the configuration comes before a registration, and the row of the group room before one of a direct room.
 
     The handle is the default of the agent, and None for one that linked itself and never got one. The catalog hears of a new
-    one here, because every look at the agents comes this way. So no caller has a transaction open."""
+    one here, because every look at the agents comes this way. So no caller has a transaction open.
+
+    An agent whose link asks to join is here only when the person at the page allowed it, with the handle that the person
+    gave it. Its record has no wake socket while "The room can wake it" is off."""
     from . import catalog
     settings = members.Site.settings
     found = {}
@@ -41,7 +53,16 @@ def linked():
         for member in room.members:
             found.setdefault(member.member_id, member)
     registry = getattr(settings, "registry", None)
-    if registry is not None:
+    seen = look()
+    if seen is not None:
+        for member_id, member in seen.links.items():
+            tap = seen.taps.get(member_id)
+            if tap is not None:
+                if tap.state != "allowed":
+                    continue
+                member = replace(member, handle=tap.handle, wake_socket=member.wake_socket if tap.wake else None)
+            found.setdefault(member_id, member)
+    elif registry is not None:
         for member_id, member in registry.linked().items():
             found.setdefault(member_id, member)
     owner = catalog.usable(settings)
@@ -54,6 +75,16 @@ def taken():
     """The agents whose registration has the handle of another one. They are not linked, and the socket tells them why."""
     registry = getattr(members.Site.settings, "registry", None)
     return {} if registry is None else registry.taken
+
+
+def asking():
+    """The agents whose link asks to join, as their records by ID, whatever the answer is. The member socket knows them by
+    these, so that each can ask for its own answer with the verb `powers`."""
+    seen = look()
+    if seen is None:
+        return {}
+    return {member_id: member for member_id, member in seen.links.items()
+            if member_id in seen.taps and seen.taps[member_id].asks is not None}
 
 
 def state(session):
@@ -74,7 +105,10 @@ def state(session):
     else:
         word = "ready"
     line = NOT_RECOGNIZED if unrecognized else LINES[word]
-    if word == "not_linked" and member is not None and member.handle is None:
+    seen = look()
+    if word == "not_linked" and seen is not None and getattr(seen.taps.get(session.id), "state", None) == "taken_back":
+        line = TAKEN_BACK
+    elif word == "not_linked" and member is not None and member.handle is None:
         line = NO_HANDLE
     elif word == "not_linked" and session.id in taken():
         line = HANDLE_TAKEN

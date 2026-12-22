@@ -474,6 +474,51 @@ class HostileRegistrationTests(unittest.TestCase):
         self.assertEqual(list(current(settings)), ["helper"])
 
 
+class AsksTests(unittest.TestCase):
+    """The field `asks` of a link that waits for the tap of the person at the page (design first-install.md, 4.1)."""
+
+    def setUp(self):
+        self.room = Room()
+        self.addCleanup(self.room.temp.cleanup)
+
+    def row(self, name="rivet", **changes):
+        """A link as `join` writes it. A change of None takes a field away."""
+        row = self.room.row(**{"id": name, "handle": "rivet", "token_sha256": f"{len(name):064x}",
+                               "wake_socket": str(self.room.folder / f"{name}.wake.sock"),
+                               "asks": {"program": "claude", "folder": "~/work/shop", "wake": True}, **changes})
+        return {key: value for key, value in row.items() if value is not None}
+
+    def test_each_field_has_its_rule_and_a_wrong_one_refuses_the_link(self):
+        grant = Grant(self.room.grant)
+        good = self.row()["asks"]
+        for program in ("claude", "codex", "agy", "gemini"):
+            with self.subTest(program=program):
+                self.assertEqual(verify(grant, self.row(asks={**good, "program": program}))["asks"]["program"], program)
+        longest = {"program": "claude", "folder": "x" * 200, "wake": False}
+        self.assertEqual(verify(grant, self.row(asks=longest))["asks"], longest)
+        bad = [{**good, "program": value} for value in ("shell", "Claude", "", 7, None, ["claude"])]
+        bad += [{**good, "folder": value} for value in ("", "x" * 201, " ~", "a\nb", 7, None)]
+        bad += [{**good, "wake": value} for value in ("yes", 1, 0, None)]
+        bad += [{**good, "write": True}, {"program": "claude", "folder": "~"}, {}, "claude", [], True]
+        for asks in bad:
+            with self.subTest(asks=asks), self.assertRaises(ValueError):
+                verify(grant, self.row(asks=asks))
+        # The answer is kept by the hash of the link, so a link that asks holds the fields of the rooms.
+        with self.assertRaises(ValueError):
+            verify(grant, self.row(handle=None, token_sha256=None, wake_socket=None))
+
+    def test_a_link_that_asks_only_suggests_its_handle(self):
+        settings = self.room.settings()
+        self.room.write("rivet.json", self.row())
+        # Its file is read first, and the handle that it suggests still belongs to nobody.
+        self.room.write("scout.json", self.row("scout", asks=None))
+        current(settings)
+        self.assertEqual(({name: member.handle for name, member in settings.registry.links.items()}, settings.registry.taken),
+                         ({"rivet": None, "scout": "rivet"}, {}))
+        # Until the person at the page allows it, it is in no list. The link that never asked is as before.
+        self.assertEqual(list(current(settings)), ["scout"])
+
+
 class GrantTests(unittest.TestCase):
     def test_refused_grants(self):
         good = {"uid": 4242, "dir": "/srv/links", "providers": ["claude"], "roots": ["/srv/agents"]}
