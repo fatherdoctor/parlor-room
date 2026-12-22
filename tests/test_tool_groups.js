@@ -124,7 +124,7 @@ if (!process.env.BASELINE_APP) {
   const sentRow = sandbox.eventRows([{ id: "sent-1", role: "user", text: "Immediate copy", sent: true }])[0];
   assert.equal(sentRow.className, "message user sent");
   assert.equal(sentRow.dataset.sent, "true");
-  assert.equal(textOf(sentRow.children[0]), "Sent");
+  assert.equal(textOf(sentRow.children[0]), "Immediate copySent", "the mark follows the text");
   assert.equal(sentRow.dataset.rawText, "Immediate copy");
 }
 for (const item of [{ ...tools[0], summary: "Command" }, { ...tools[0], timestamp: null },

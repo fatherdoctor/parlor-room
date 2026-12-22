@@ -1,4 +1,4 @@
-// The mark beside the time of each message sent in this page: "Sent", "Received" or "Not confirmed". The test runs the
+// The mark on the bubble of each message sent in this page: "Sent", "Received" or "Not confirmed". The test runs the
 // page's own send, stream and row code on a small DOM.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -148,9 +148,10 @@ async function test() {
     page.snapshot({ events: [old, said("u1", "Hello"), reply("a1", "Hi")] });
     assert.deepEqual(page.marks(), [["Hello", null], ["Hello", "Received"], ["Hi", null]]);
 
-    // The mark stands directly after the time.
-    const meta = withClass(page.env.events.children[1], "row-meta")[0];
-    assert.deepEqual(meta.children.map(child => child.className), ["row-time", "receipt"]);
+    // The mark stands directly after the text, so a screen reader says it there. The time has no part in it.
+    const [marked] = withClass(page.env.events.children[1], "marked");
+    assert.deepEqual(marked.children.map(child => child.className), ["copy markdown", "receipt"]);
+    assert.deepEqual(withClass(page.env.events.children[1], "row-meta")[0].children.map(child => child.className), ["row-time"]);
 
     const reloaded = openPage();
     reloaded.snapshot({ delivery: "confirmed", events: [old, said("u1", "Hello")] });

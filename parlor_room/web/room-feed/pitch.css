@@ -12,7 +12,7 @@
 .pitch p { margin: 0; }
 .pitch .pitch-from { color: var(--muted); }
 .pitch > :is(button, .pitch-note) { grid-column: 1 / -1; }
-.pitch > button { justify-self: start; min-inline-size: 44px; max-inline-size: 100%; }
+.pitch > button { justify-self: start; margin-inline-start: calc(-.8rem - var(--tap-edge)); min-inline-size: 44px; max-inline-size: 100%; }
 .pitch > button[aria-disabled="true"] { opacity: .55; cursor: default; }
 /* The line is there before its text, so that an answer moves nothing under a second press. */
 .pitch > .pitch-note { min-block-size: 1lh; }

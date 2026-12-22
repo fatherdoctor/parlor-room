@@ -56,10 +56,9 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
     async request(url, body) { requests.push([url, body]); },
     // Stands in for ComposerBox, which tests/test_composer_phone_width.js checks in a browser: it puts what the box
     // would show on the plain objects above.
-    drawBox({ text, disabled, placeholder, reason, voice }) {
-      const empty = !text.trim();
+    drawBox({ disabled, placeholder, reason }) {
       Object.assign(message, { disabled, placeholder });
-      Object.assign(sendButton, { hidden: empty, disabled: false, title: reason || "Send" });
+      Object.assign(sendButton, { hidden: disabled, disabled: false, title: reason || "Send" });
       sendButton.setAttribute("aria-label", "Send");
       if (reason) {
         sendButton.setAttribute("aria-disabled", "true");
@@ -68,7 +67,6 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
         sendButton.removeAttribute("aria-disabled");
         delete sendButton.dataset.reason;
       }
-      Object.assign(env.element("voice"), { hidden: !empty || !voice, disabled: Boolean(voice?.disabled) });
     },
   };
   vm.createContext(env);
@@ -288,45 +286,25 @@ async function test() {
 test().then(() => console.log("Send button carries every disabled reason, clicks never fail silently, and permission banner shows only for open prompts."))
   .catch(error => { console.error(error); process.exitCode = 1; });
 
-// Exercise the same edit handler for native edits and local dictation.
-function testInputModes() {
+// A typed, a pasted and a dictated text of the phone's keyboard all come through the same edit handler.
+function testEdits() {
   const { env, state, message, sendButton, requests } = makeHarness({}, {}, "");
-  const buttons = {};
-  env.element = id => buttons[id] ??= {};
-  message.dispatchEvent = event => {
-    assert.equal(event.type, "input");
-    env.editDraft();
-  };
-  env.Event = Event;
-  env.window = { SpeechRecognition: class {
-    processLocally = false;
-    start() { assert.equal(this.processLocally, true); }
-    abort() { this.aborted = true; }
-  } };
-  vm.runInContext(declarations(["toggleVoice", "editDraft"]), env);
+  vm.runInContext(declarations(["editDraft"]), env);
   env.syncComposer();
-  assert.equal(buttons.voice.hidden, false);
-  assert.equal(sendButton.hidden, true);
-  env.toggleVoice();
-  const first = state.recognition;
+  assert.equal(sendButton.hidden, false, "an empty box keeps its Send");
+  assert.equal(sendButton.getAttribute("aria-disabled"), "true");
   message.value = "Pasted text";
   env.editDraft();
-  assert.equal(first.aborted, true);
-  const result = { resultIndex: 0, results: [[{ transcript: "Dictated text" }]] };
-  first.onresult(result);
   assert.equal(state.draft, "Pasted text");
-  assert.equal(buttons.voice.hidden, true);
-  assert.equal(sendButton.hidden, false);
-  message.value = "";
-  env.editDraft();
-  env.toggleVoice();
-  state.recognition.onresult(result);
-  assert.equal(state.draft, "Dictated text");
   assert.equal(state.draftGeneration, state.generation);
+  assert.equal(sendButton.getAttribute("aria-disabled"), null);
   assert.equal(sendButton.title, "Send");
   state.controls = { active: true };
   env.syncComposer();
   assert.equal(sendButton.title, "Send");
+  message.value = "";
+  env.editDraft();
+  assert.equal(sendButton.getAttribute("aria-disabled"), "true");
   assert.equal(requests.length, 0);
 }
-testInputModes();
+testEdits();

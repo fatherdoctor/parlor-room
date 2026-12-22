@@ -243,7 +243,8 @@ function FullImage({ src, alt, image, onClose }) {
     <dialog class="room-dialog image-view" ref=${dialog} aria-label=${alt} onClose=${onClose}>
       <div class="dialog-head">
         <h2>Image</h2>
-        <button type="button" class="secondary" onClick=${() => dialog.current.close()}>Close</button>
+        <button type="button" class="icon-button" title="Close" aria-label="Close"
+          onClick=${() => dialog.current.close()}><span class="close-cross" aria-hidden="true"></span></button>
       </div>
       <div class="image-scroll" role="region" aria-label="Full size" tabindex="0">
         <img src=${src} alt=${alt} width=${image.width} height=${image.height} />

@@ -2,6 +2,7 @@
 // refresh of the list after a change. room-menu.js is drawn by the view of the room.
 import { lists, upcalls } from "../core/legacy-dom.js";
 import { getState, subscribe } from "../core/store.js";
+import { forgetRoom } from "../room-feed/index.js";
 import { placeHeading } from "../room-feed/row.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { NewRoom, ask, change, connectList, deletedHere, loadRooms, roomsState } from "./new-room.js";
@@ -22,8 +23,11 @@ function followOpenRoom() {
     if (open && !sessions.some(({ id }) => id === open.id)) {
       const { id, label } = open;
       open = null;
-      if (!deletedHere.has(id) && sessions.length) {
-        ask(`/api/room/summary?room=${encodeURIComponent(id)}`).catch(({ status }) => { if (status === 410) change({ deleted: label }); });
+      if (deletedHere.has(id)) forgetRoom(id);
+      else if (sessions.length) {
+        ask(`/api/room/summary?room=${encodeURIComponent(id)}`).catch(({ status }) => {
+          if (status === 410) change({ deleted: { name: label, unsent: forgetRoom(id) } });
+        });
       }
     }
     const entry = sessions.find(({ id }) => id === activeId);

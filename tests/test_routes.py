@@ -63,7 +63,8 @@ class TableTests(unittest.TestCase):
                           if not key[1].startswith("/api/room/")}, {
             ("GET", "/api/sessions"): None, ("GET", "/api/events"): None, ("GET", "/api/history"): None,
             ("POST", "/api/send"): "send", ("POST", "/api/control"): "turn_control",
-            ("POST", "/api/decision"): "decision",
+            ("POST", "/api/decision"): "decision", ("POST", "/api/settings/color"): "set_color",
+            ("POST", "/api/settings/chat"): "set_chat",
             ("GET", "/api/rooms"): None, ("POST", "/api/rooms"): "room_create",
             ("POST", "/api/rooms/rename"): "room_rename", ("POST", "/api/rooms/delete"): "room_delete"})
 

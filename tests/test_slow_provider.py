@@ -121,6 +121,7 @@ class SlowProviderTests(unittest.TestCase):
         other = session_for(FakeProvider(), "other")
         self.assertEqual(self.quick(other.summary)["status"], "Connected")
         settings = SimpleNamespace(rooms=(), sessions={"demo": self.session, "other": other},
+                                   access=SimpleNamespace(path="/nonexistent/access.json"),
                                    site=SimpleNamespace(description=dict))
         request = SimpleNamespace(settings=settings, query={"summary": ["1"]})
         rows = self.quick(lambda: sessions_api.list_sessions(request)).data["sessions"]

@@ -66,24 +66,26 @@ async function withRoom(run, { snapshot = quiet, answer = () => ({ json: { ok: t
   }
 }
 
-test("a face in the head, in the list and at a message opens the same menu; the person has none", async () => {
+test("a face in the head, in the list and at a message opens the same menu; the person's own opens the dialog for the name and icon", async () => {
   await withRoom(async ({ page, menu, items }) => {
     const all = ["Open session", "Nudge", "Mute", "Remove from room"];
-    for (const face of [".face-row button", ".room-side .member button.name", '.message[data-seq="414"] .face',
+    for (const face of [".face-row button", ".room-side .member[data-color] button.name", '.message[data-seq="414"] .face',
       '.message[data-seq="414"] button.name']) {
       await page.locator(face).first().click();
       await menu.waitFor();
       assert.deepEqual(await items(), all, face);
-      assert.match(await menu.locator(".member").innerText(), /Reviewer\s*, busy\s+@claude-a · Claude agent/);
+      assert.match(await menu.locator(".member").innerText(), /Reviewer\s*, busy\s+Demo chat\s+@claude-a · Claude agent/);
       await page.keyboard.press("Escape");
       await menu.waitFor({ state: "detached" });
     }
     await page.locator(".face-row button").nth(1).click();
     assert.deepEqual(await items(), all.slice(1), "no chat of its own in the list");
     await page.keyboard.press("Escape");
-    for (const person of ['.room-side .member[data-role="operator"] .face', '.message[data-role="operator"] .face']) {
+    for (const person of ['.room-side .member[data-role="operator"] button.name', '.message[data-role="operator"] .face']) {
       await page.locator(person).click();
+      await page.getByRole("heading", { name: "Your name and icon" }).waitFor();
       assert.equal(await menu.count(), 0, person);
+      await page.keyboard.press("Escape");
     }
   });
 });
@@ -192,8 +194,7 @@ for (const width of [360, 1280]) {
   test(`at ${width} px a double click on Remove from room asks, and removes nobody`, async () => {
     await withRoom(async ({ page, menu, acts }) => {
       const open = async () => {
-        if (width === 360) await page.locator(".open-members").click();
-        await page.locator(width === 360 ? ".room-dialog .member button.name" : ".face-row button").last().click();
+        await page.locator(".face-row button").last().click();
       };
       await open();
       const { x, y, width: wide, height } = await menu.getByRole("menuitem", { name: "Remove from room" }).boundingBox();
@@ -211,7 +212,6 @@ for (const width of [360, 1280]) {
           assert.equal(await menu.getByText(/^Remove .+ from this room\?/).count(), 1, `the question stands: ${part}`);
           await page.keyboard.press("Escape");
           await menu.waitFor({ state: "detached" });
-          if (width === 360) await page.keyboard.press("Escape");
           await open();
         }
       }
@@ -224,7 +224,7 @@ test("the menu of a member that leaves closes for good, and the focus goes to th
     const onFace = () => page.waitForFunction(() => document.activeElement.closest(".face-row")
       && document.activeElement.getAttribute("aria-label").startsWith("Reviewer"));
     const alone = { ...quiet, members: members.slice(0, 1) };
-    for (const face of [page.locator(".face-row button").nth(1), page.locator(".room-side .member button.name").nth(1)]) {
+    for (const face of [page.locator(".face-row button").nth(1), page.locator(".room-side .member[data-color] button.name").nth(1)]) {
       await face.click();
       await menu.waitFor();
       await emit(alone);
@@ -267,11 +267,11 @@ test("on a server without the routes of the rooms, Agents in the room's menu sti
 
 test("on a phone the menu stays on the page, and each row is a full target", async () => {
   await withRoom(async ({ page, menu }) => {
-    await page.locator(".open-members").click();
-    await page.locator(".room-dialog .member button.name").last().click();
+    await page.locator(".face-row button").last().click();
     await menu.waitFor();
     const box = await menu.boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= 320 && box.y >= 0 && box.y + box.height <= 568, JSON.stringify(box));
+    assert.ok(box.width === 320 && Math.abs(box.y + box.height - 568) <= 1, "a sheet at the lower edge");
     for (const row of await menu.locator("[role=menuitem]").all()) assert.ok((await row.boundingBox()).height >= 44);
   }, { viewport: { width: 320, height: 568 } });
 });
@@ -289,20 +289,72 @@ test("a press beside the question, after the double press, still closes the menu
 
 test("the order of the faces is free again 2 seconds after the last event of a pointer that never left", async () => {
   await withRoom(async ({ page, emit }) => {
-    const row = page.locator(".open-members");
-    const signs = () => row.locator(".face").evaluateAll(nodes => nodes.map(node => node.dataset.busy ?? "").join());
-    const waitFor = words => page.waitForFunction(expected => expected === [...document.querySelectorAll(".open-members .face")]
-      .map(node => node.dataset.busy ?? "").join(), words);
-    await waitFor("true,");
+    // Four members on a page with room for two faces and the rest: the busy one comes first.
+    const four = busy => ({ ...quiet, members: ["r", "s", "t", "u"].map((id, index) => ({ ...members[1], id, handle: id,
+      label: id.toUpperCase(), running: index === busy })) });
+    const names = () => page.locator(".face-row button").evaluateAll(nodes => nodes.map(node => node.title).join());
+    const waitFor = words => page.waitForFunction(expected => expected === [...document.querySelectorAll(".face-row button")]
+      .map(node => node.title).join(), words);
+    await emit(four(1));
+    await waitFor("S,R,Members");
+    const row = page.locator(".face-row");
     for (const type of ["pointerenter", "pointerdown", "pointerup"]) await row.dispatchEvent(type, { pointerType: "touch" });
-    await emit({ ...quiet, members: members.map(member => ({ ...member, running: !member.running })) });
-    await waitFor(",true");
+    await emit(four(3));
     await page.waitForTimeout(1200);
     await row.dispatchEvent("pointermove", { pointerType: "touch" });
     await page.waitForTimeout(1200);
-    assert.equal(await signs(), ",true", "each event of the pointer starts the time again");
-    await waitFor("true,");
-  }, { viewport: { width: 390, height: 844 } });
+    assert.equal(await names(), "S,R,Members", "each event of the pointer starts the time again");
+    await waitFor("U,R,Members");
+  }, { viewport: { width: 340, height: 844 } });
+});
+
+// A finger on the glass, as the browser of a phone reports it: no hover comes first, and the box can have the focus.
+test("one touch on a face or a name opens the menu, in every place, also while messages arrive", async () => {
+  await withRoom(async ({ page, emit, menu }) => {
+    const client = await page.context().newCDPSession(page);
+    const touch = async (x, y) => {
+      await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      await page.waitForTimeout(80);
+      await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    const touchAt = async locator => {
+      const { x, y, width, height } = await locator.boundingBox();
+      await touch(x + width / 2, y + height / 2);
+    };
+    const heading = page.getByRole("heading", { name: "Your name and icon" });
+    const list = async () => {
+      await page.locator("#open-menu").tap();
+      await page.getByRole("menuitem", { name: "Members" }).tap();
+      await page.locator(".room-dialog").waitFor();
+    };
+    const agent = '.message[data-seq="414"]', own = '.message[data-role="operator"]';
+    const places = [[`${agent} .face`, menu], [`${agent} button.name`, menu], [".face-row button", menu],
+      [".room-dialog .member[data-color] .face", menu, list], [".room-dialog .member[data-color] button.name", menu, list],
+      [`${own} .face`, heading], [`${own} button.name`, heading]];
+    for (const typing of [false, true]) {
+      for (const [place, opens, before] of places) {
+        await before?.();
+        if (typing && !before) await page.locator(".room textarea").focus();
+        let more = true;
+        const stream = (async () => { while (more) { await emit(quiet); await page.waitForTimeout(40); } })();
+        try {
+          await touchAt(page.locator(place).first());
+          await opens.waitFor({ timeout: 3000 });
+        } catch (error) {
+          throw new Error(`${place}, ${typing ? "with the box in use" : "at rest"}: ${error.message}`);
+        } finally {
+          more = false;
+          await stream;
+        }
+        assert.equal(await page.locator("dialog[open]").count(), before ? 2 : 1, place);
+        if (opens === menu) await touch(200, 20); // Beside the sheet.
+        else await page.keyboard.press("Escape");
+        await opens.waitFor({ state: "detached" });
+        if (before) await page.keyboard.press("Escape");
+        assert.equal(await page.locator("dialog[open]").count(), 0, place);
+      }
+    }
+  }, { viewport: { width: 411, height: 700 }, touch: true });
 });
 
 // --- The edges of a one-to-one chat and the drawer ---
@@ -333,7 +385,8 @@ async function edges(page, selector) {
   return list;
 }
 
-const HEAD = ".topbar button";
+// The icon has to stay clear, not the space for the finger around it.
+const HEAD = ".topbar button > span";
 const ROW = "#composer, #composer button";
 const DRAWER = ".drawer-panel :is(button, a)";
 const near = (value, expected, words) => assert.ok(Math.abs(value - expected) <= .6, `${words}: ${value}, not ${expected}`);
@@ -342,12 +395,12 @@ test("in full screen a chat and the drawer stay clear of the round corners of a 
   await withRoom(async room => {
     const { page } = room;
     await openChat(room);
-    const [menu] = await edges(page, "#open-sessions");
-    const [more] = await edges(page, "#open-menu");
+    const [menu] = await edges(page, "#open-sessions > span");
+    const [more] = await edges(page, "#open-menu > span");
     const [box] = await edges(page, "#composer");
-    near(menu.left, 15.6, "Chats in a tab");
-    near(more.right, 15.6, "More in a tab");
-    assert.ok(menu.top < 16, `the head in a tab: ${menu.top}`);
+    near(menu.left, 16.4, "Chats in a tab");
+    near(more.right, 24.4, "More in a tab");
+    assert.ok(menu.top < 28, `the head in a tab: ${menu.top}`);
     for (const [side, expected] of [["left", 16], ["right", 16], ["bottom", 0]]) near(box[side], expected, `the box in a tab, ${side}`);
     await page.locator("#open-sessions").click();
     near(Math.min(...(await edges(page, DRAWER)).map(({ left }) => left)), 12, "the drawer in a tab");

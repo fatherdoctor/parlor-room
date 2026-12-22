@@ -62,8 +62,14 @@
   --backdrop: rgb(20 22 40 / 45%);
 }
 
-/* A layout size, not a color: it stays the same in both schemes. */
-:root { --bar-height: 4.15rem; }
+/* Layout sizes, not colors: they stay the same in both schemes. The finger gets --tap. The eye gets less: a button has
+   a border of --tap-edge that nobody sees, and its ground stops at that border. So a rule for a button sets
+   background-color and never the shorthand, which would let the ground run under the border. */
+:root {
+  --bar-height: max(3.25rem, 52px);
+  --tap: max(2.75rem, 44px);
+  --tap-edge: 4px;
+}
 
 :root[data-text-size="small"] { font-size: 87.5%; }
 :root[data-text-size="large"] { font-size: 125%; }
@@ -118,25 +124,36 @@ nav { display: grid; gap: .3rem; }
 button, select, textarea { font: inherit; }
 
 button {
-  min-height: 2.75rem;
-  padding: .45rem .85rem;
-  border: 1px solid transparent;
-  border-radius: .5rem;
-  background: var(--accent);
+  min-width: 44px;
+  min-height: var(--tap);
+  padding: .2rem .8rem;
+  border: var(--tap-edge) solid transparent;
+  border-radius: .85rem;
+  background-color: var(--accent);
+  background-clip: padding-box;
   color: var(--on-accent);
   font-weight: 650;
   cursor: pointer;
 }
 
-button:hover:not(:disabled) { filter: brightness(1.12); }
+@media (hover: hover) { button:hover:not(:disabled) { filter: brightness(1.12); } }
 button:disabled { opacity: .55; cursor: default; }
 button:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible, .history:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+button:focus-visible { outline-offset: calc(1px - var(--tap-edge)); }
 
-.secondary {
-  border-color: var(--line);
-  background: var(--raised);
-  color: var(--text);
+/* A button that is not the main one is its words or its icon alone. Its ground shows while somebody presses it. */
+:is(.secondary, .primary, .load-earlier, .approval button) { font-size: .9375rem; }
+:is(.secondary, .load-earlier, .quiet) { background-color: transparent; color: var(--accent); }
+.icon-button { background-color: transparent; color: var(--text); }
+@media (hover: hover) {
+  :is(.secondary, .icon-button:not(.send-button), .load-earlier, .quiet):hover:not(:disabled, [aria-disabled="true"]) {
+    background-color: color-mix(in srgb, currentColor 12%, transparent);
+    filter: none;
+  }
+}
+:is(.secondary, .icon-button:not(.send-button), .load-earlier, .quiet):active:not(:disabled, [aria-disabled="true"]) {
+  background-color: color-mix(in srgb, currentColor 20%, transparent);
 }

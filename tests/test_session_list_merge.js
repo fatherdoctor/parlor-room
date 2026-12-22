@@ -16,7 +16,7 @@ const env = {
 };
 vm.createContext(env);
 vm.runInContext("var sessions = globalThis.sessions, states = globalThis.states, active = globalThis.active, "
-  + "source = globalThis.source;\n" + declarations(["newSessionState", "validSessions", "mergeSessionList",
+  + "source = globalThis.source;\n" + declarations(["newSessionState", "validSessions", "named", "mergeSessionList",
   "closeStream"]) + "\nglobalThis.read = () => ({ sessions, active, source });"
   + "\nglobalThis.setActive = id => { active = sessions.find(session => session.id === id); };", env);
 

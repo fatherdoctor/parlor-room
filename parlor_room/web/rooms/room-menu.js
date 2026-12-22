@@ -2,6 +2,7 @@
 // room-feed/index.js draws these parts in the head and in the view of the room. `act` says which one is open: "menu",
 // "rename", "agents", "delete" or null.
 import { useStore } from "../core/store.js";
+import { isSheet } from "../room-feed/member-menu.js";
 import { memberName, text, useMembers } from "../room-feed/members.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { AgentList, FAILED, RoomsDialog, ask, change, deletedHere, loadRooms, refreshUntil, refusal, roomsState } from "./new-room.js";
@@ -111,6 +112,7 @@ function Menu({ onChoose, onClose }) {
     // Before showModal, which gives the focus to the menu.
     const at = document.activeElement.getBoundingClientRect();
     node.showModal();
+    if (isSheet()) return; // room-feed.css puts it at the lower edge of a phone.
     // The margin of the menu keeps it away from the edges.
     const edge = parseFloat(getComputedStyle(node).marginLeft);
     const free = document.documentElement.clientWidth - node.offsetWidth - edge;

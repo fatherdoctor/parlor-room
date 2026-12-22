@@ -3,11 +3,9 @@
 /* The heading of the rooms in the chat list, with its button at the right end. A phone has only the plus. */
 .list-heading:has(> .new-room) { display: flex; flex-wrap: wrap; align-items: center; column-gap: .5rem; padding-inline-end: 0; }
 .new-room {
-  min-inline-size: 44px;
-  min-block-size: max(2.75rem, 44px);
   margin-inline-start: auto;
   padding-inline: .65rem;
-  background: none;
+  background-color: transparent;
   color: var(--accent);
   font-size: inherit;
 }
@@ -29,6 +27,7 @@
   block-size: 1.5rem;
   margin-inline-end: -.5rem;
   padding: 0;
+  border: 0;
 }
 .room-dots::after { content: ""; position: absolute; inset-block: calc((100% - 44px) / 2); inset-inline-end: 0; inline-size: 44px; }
 .room-title:has(> .room-about) .room-dots::after { inset-block: calc(100% - 44px) 0; }
@@ -56,7 +55,7 @@
 .refusal { color: var(--error); font-size: .8125rem; overflow-wrap: anywhere; }
 /* The line is there before its text, so that a refusal does not move the button under a second press. */
 .rooms-dialog .refusal { min-block-size: 1lh; margin-block-start: .5rem; }
-.room-dialog.rooms-dialog .delete { border-color: transparent; background: var(--error); color: var(--panel); font-weight: 700; }
+.room-dialog.rooms-dialog .delete { background-color: var(--error); color: var(--panel); font-size: .9375rem; font-weight: 700; }
 
 .agent-row.member { grid-template-columns: auto minmax(0, 1fr) auto; align-content: center; min-block-size: max(2.75rem, 44px); }
 .agent-row.member > .face { grid-row: 1 / span 3; }
@@ -77,6 +76,8 @@ label.agent-row, .erase { cursor: pointer; }
 .room > .no-agents { padding-inline: var(--room-edge); }
 
 @media (max-width: 44rem) {
+  /* The name is edited in the width of the head. */
+  .room-head:has(.name-edit) > .face-row { display: none; }
   .new-room > .words { display: none; }
   .new-room > .plus { display: inline; }
   /* A sheet from below. */

@@ -12,6 +12,8 @@ import { createSlice } from "../core/store.js";
 import { closeStream, connectSession, source } from "../core/stream.js";
 import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, setSessionStatus, stopPlayback } from "../messages/ui-messages.js";
+import { applySiteColor } from "../settings/colors.js";
+import { applySitePerson } from "../settings/person.js";
 import { applySiteDisplay } from "../settings/ui-settings.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { ChatList, QuickLinks } from "./chat-list.js";
@@ -21,6 +23,7 @@ let active = null;
 let site = null;
 const states = new Map();
 let refreshingSessions = false;
+let namedAt = -Infinity; // A list that was asked for before the last new name is old.
 let quickLinks = [];
 
 // The slices of docs/architecture.md, section 5.3, that the v0.1 page has. This module creates them, so it holds
@@ -44,7 +47,7 @@ function publishSessions() {
   slices.activeId.update(() => active?.id ?? null);
 }
 
-answerUpcalls({ accessRequired, refreshSessionSummaries, renderSessions });
+answerUpcalls({ accessRequired, chatNamed, refreshSessionSummaries, renderSessions });
 
 export function accessRequired(text = "Ask the console administrator for a new access link.", recoveredDrafts = displayedRecovery) {
   stopPlayback();
@@ -52,7 +55,6 @@ export function accessRequired(text = "Ask the console administrator for a new a
   active = null;
   sessions = [];
   quickLinks = [];
-  for (const state of states.values()) state.recognition?.abort();
   states.clear();
   if (typeof publishSessions === "function") publishSessions();
   message.value = "";
@@ -97,8 +99,6 @@ export function selectSession(id) {
     stopPlayback();
     const previous = states.get(active.id);
     previous.draft = message.value;
-    previous.recognition?.abort();
-    previous.recognition = null;
   }
   source?.close();
   active = sessions.find(session => session.id === id);
@@ -147,7 +147,27 @@ function newSessionState() {
 
 function validSessions(rows) {
   return Array.isArray(rows) ? rows.filter(session =>
-    session && typeof session.id === "string" && typeof session.label === "string") : [];
+    session && typeof session.id === "string" && typeof session.label === "string").map(row => named(row, row.label, row.given)) : [];
+}
+
+// Every part of the page says the name that the person gave. `standard` keeps the label of the configuration.
+function named(row, standard, given) {
+  return Object.assign(row, { standard, given: given ?? null, label: given?.name ?? standard });
+}
+
+// The server has a new name and icon for a row of the list (names.js), which shows them at once.
+function chatNamed(id, { look, face }, { given, agent }) {
+  namedAt = performance.now();
+  const entry = sessions.find(session => session.id === id);
+  if (!entry) return;
+  named(entry, entry.standard, given);
+  for (const room of sessions) {
+    room.members = room.members?.map(member => member.id === agent ? { ...member, look, face } : member);
+  }
+  if (active === entry) element("session-title").textContent = entry.label;
+  sessions = [...sessions];
+  publishSessions();
+  renderSessions();
 }
 
 // An owner can link or remove an agent while the page is open: the list follows the server, keeping the state
@@ -165,11 +185,7 @@ function mergeSessionList(rows) {
     closeStream();
     active = null;
   }
-  for (const id of [...states.keys()]) {
-    if (listed.has(id)) continue;
-    states.get(id).recognition?.abort();
-    states.delete(id);
-  }
+  for (const id of [...states.keys()]) if (!listed.has(id)) states.delete(id);
   if (typeof publishSessions === "function") publishSessions();
   if (!active && sessions.length) selectSession(sessions[0].id);
   else if (!sessions.length) showNoSessions();
@@ -180,9 +196,16 @@ export async function refreshSessionSummaries() {
   refreshingSessions = true;
   const current = sessions;
   try {
+    const askedAt = performance.now();
     const response = await request("/api/sessions?summary=1");
     if (sessions !== current || !Array.isArray(response.sessions)) return;
+    // Another device can have chosen a color or another face since.
+    applySiteColor(response.site, askedAt);
+    applySitePerson(response.site, askedAt);
+    if (askedAt < namedAt) return;
     mergeSessionList(response.sessions);
+    // Another device can have named the open chat.
+    if (active) element("session-title").textContent = active.label;
     renderSessions();
   } catch (error) {
     if (sessions !== current) return;
@@ -209,6 +232,8 @@ function showNoSessions() {
 // The first answer of /api/sessions: the site settings and the sessions the page starts with.
 export function loadSessions(response) {
   applySiteDisplay(response.site);
+  applySiteColor(response.site);
+  applySitePerson(response.site);
   site = response.site;
   quickLinks = site?.links ?? [];
   renderQuickLinks();

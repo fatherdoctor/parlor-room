@@ -1,8 +1,8 @@
-// The dialog behind Rename in the menu of a face: the name, the word after the "@", the color and the face of one member.
-// It only asks the server to keep them. The room shows them with the next snapshot, and no message goes to the agent.
-import { request } from "../core/api.js";
+// The dialog "Name and icon": the face, the color, the name and the word after the "@" of one member, or how the person who
+// runs the room is shown. It only asks the server to keep them. The room shows them at once or with the next snapshot, and no
+// message goes to an agent.
 import { useStore } from "../core/store.js";
-import { currentLook } from "../looks.js";
+import { allFaces, currentLook } from "../looks.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Face, memberName, text } from "./members.js";
 
@@ -12,7 +12,7 @@ const capital = word => `${word[0].toUpperCase()}${word.slice(1)}`;
 
 const REFUSED = {
   invalid_name: ["name", "1 to 40 visible characters; not You, operator, everyone or all."],
-  name_taken: ["name", "Another member has this name. Choose another one."],
+  name_taken: ["name", "Somebody in a room has this name. Choose another one."],
   invalid_handle: ["handle", "2 to 20 letters, digits or -; not everyone, all, operator, you, room or notice."],
   handle_taken: ["handle", "Another agent has this @ name. Choose another one."],
   invalid_look: ["look", "The room does not know this color."],
@@ -53,32 +53,39 @@ export function loadRenameStyle() {
   document.head.append(link);
 }
 
-export function RenameDialog({ roomId, member, members, onClose }) {
+// `subject` is whom it is about: { id, role, profile: { name, look, face }, face, color, handle }, a member, the person from
+// usePerson() or an entry of the chat list. `members` are those whose faces are taken, and `removed` those who were taken out and keep
+// their handles. `save` gets { name, look, face }, with null for the standard, and `handle` when it changed, and fails with the error of the server. `title` and `hint` replace the words for a member.
+export function RenameDialog({ subject, members = [], removed, title, hint, save, onClose }) {
   const look = useStore(currentLook);
   const dialog = useRef(null);
   const sent = useRef(false);
-  // What the person chose stays through every snapshot. An empty name and a null are the values of the configuration.
-  const [name, setName] = useState(text(member.profile?.name) ?? "");
+  const person = subject.role === "operator";
+  // What was chosen stays through every snapshot. An empty name and a null are the values of the configuration.
+  const [name, setName] = useState(text(subject.profile?.name) ?? "");
   const [nameTyped, setNameTyped] = useState(false);
-  const [firstHandle] = useState(text(member.handle) ?? "");
+  const [firstHandle] = useState(text(subject.handle) ?? "");
   const [handle, setHandle] = useState(firstHandle);
-  const [color, setColor] = useState(member.profile?.look ?? null);
-  const [face, setFace] = useState(member.profile?.face ?? null);
+  const [color, setColor] = useState(subject.profile?.look ?? null);
+  const [face, setFace] = useState(subject.profile?.face ?? null);
   const [refused, setRefused] = useState({ field: "", note: "" });
 
-  // The browser puts the focus on the name, and at the end gives it back to the face that opened the menu.
-  useLayoutEffect(() => { dialog.current.showModal(); }, []);
+  // The focus goes to the chosen face, so that no keyboard covers the faces of a phone. At the end the browser gives it
+  // back to what opened the dialog.
+  useLayoutEffect(() => {
+    dialog.current.showModal();
+    dialog.current.querySelector('.face-choices [aria-pressed="true"], .name-form button')?.focus();
+  }, []);
   useLayoutEffect(() => {
     if (refused.field) dialog.current.querySelector(`[data-part="${refused.field}"] :is(input, button)`)?.focus();
   }, [refused]);
 
   // A server that can change the handle says so with the key `handles`: the present one and the old ones that still work.
-  const hasHandles = Array.isArray(member.handles);
+  const hasHandles = Array.isArray(subject.handles);
   // A member that was taken out keeps its handle. An old handle of another member is free.
-  const removed = useStore(state => state.rooms?.[roomId]?.removed);
-  const taken = [...members.filter(({ id }) => id !== member.id), ...(Array.isArray(removed) ? removed : [])]
+  const taken = [...members.filter(({ id }) => id !== subject.id), ...(Array.isArray(removed) ? removed : [])]
     .map(other => text(other?.handle)?.toLowerCase()).filter(Boolean);
-  const offer = hasHandles && nameTyped ? offerFor(name, member.handle, taken) : null;
+  const offer = hasHandles && nameTyped ? offerFor(name, subject.handle, taken) : null;
 
   function typeHandle({ target }) {
     const value = typedHandle(target.value);
@@ -97,16 +104,16 @@ export function RenameDialog({ roomId, member, members, onClose }) {
     dialog.current.querySelector('[data-part="handle"] input').focus();
   }
 
-  async function save(event) {
+  async function send(event) {
     event.preventDefault();
     if (sent.current) return;
     sent.current = true;
     setRefused({ field: "", note: "" });
-    const body = { room: roomId, member: member.id, name: name.trim() || null, look: color, face };
+    const values = { name: name.trim() || null, look: color, face };
     // The route needs the other three each time. The handle goes only when the person changed it.
-    if (hasHandles && handle.trim() !== firstHandle) body.handle = handle.trim() || null;
+    if (hasHandles && handle.trim() !== firstHandle) values.handle = handle.trim() || null;
     try {
-      await request("/api/room/profile", body);
+      await save(values);
     } catch (error) {
       sent.current = false;
       setRefused(refusal(error));
@@ -118,26 +125,58 @@ export function RenameDialog({ roomId, member, members, onClose }) {
   const note = field => html`<p class="field-note" id=${`rename-note-${field || "all"}`} role="alert">${
     refused.field === field ? refused.note : ""}</p>`;
   // No two members share a face while one is left (faceWords in looks.js), so a face in use cannot be had.
-  const holders = new Map(members.filter(({ id }) => id !== member.id).map(other => [other.face, memberName(other)]));
-  const faces = look?.faces ?? [];
+  const holders = new Map(members.filter(({ id }) => id !== subject.id).map(other => [other.face, memberName(other)]));
+  const faces = look ? [...person ? [look.person] : [], ...allFaces(look)] : [];
+  // With no choice, the face on the page is the one that the look gives.
+  const drawn = { face: face ?? (person ? look?.person : subject.profile?.face ? "blank" : subject.face),
+    color: color ?? (subject.profile?.look ? undefined : subject.color) };
+  const standard = (value, set) => html`<button type="button" class="quiet" aria-pressed=${String(value === null)}
+    onClick=${() => set(null)}>Standard</button>`;
 
   return html`
     <dialog class="room-dialog rename" ref=${dialog} aria-labelledby="rename-title" onClose=${onClose}>
-      <form class="name-form" noValidate onSubmit=${save}>
-        <h2 id="rename-title">Rename ${memberName(member)}</h2>
+      <form class="name-form" noValidate onSubmit=${send}>
+        <div class="dialog-head" data-role=${person ? "operator" : "agent"}>
+          <${Face} member=${drawn} />
+          <h2 id="rename-title">${title ?? (person ? "Your name and icon" : `Name and icon of ${memberName(subject)}`)}</h2>
+        </div>
+        ${faces.length > 0 && html`<div data-part="face" role="group" aria-labelledby="rename-face" aria-describedby="rename-note-face">
+          <div class="part-head"><p id="rename-face">Icon</p>${standard(face, setFace)}</div>
+          <div class="face-choices" data-role=${person ? "operator" : "agent"}>
+            ${faces.map(word => {
+              const words = holders.has(word) ? `${capital(word)}, used by ${holders.get(word)}` : capital(word);
+              const shown = face === word || (person && face === null && word === look.person);
+              return html`<button type="button" class="secondary" key=${word} title=${words} aria-label=${words}
+                aria-pressed=${String(shown)} disabled=${holders.has(word)} onClick=${() => setFace(word)}>
+                <${Face} member=${{ face: word, color: drawn.color }} /></button>`;
+            })}
+          </div>
+          ${note("face")}
+        </div>`}
+        <div data-part="look" role="group" aria-labelledby="rename-look" aria-describedby="rename-note-look">
+          <div class="part-head"><p id="rename-look">Color${color && `: ${capital(color)}`}</p>${standard(color, setColor)}</div>
+          <div class="colors">
+            ${COLORS.map(word => html`<button type="button" class="secondary" key=${word} data-color=${word}
+              title=${capital(word)} aria-label=${capital(word)} aria-pressed=${String(color === word)}
+              onClick=${() => setColor(word)}></button>`)}
+          </div>
+          ${note("look")}
+        </div>
         <div data-part="name">
-          <label for="rename-name">Name</label>
+          <div class="part-head"><label for="rename-name">Name</label>
+            <button type="button" class="quiet" aria-pressed=${String(!name.trim())}
+              onClick=${() => { setName(""); setNameTyped(true); }}>Standard</button></div>
           <input id="rename-name" type="text" autocomplete="off" value=${name}
             onInput=${event => { setName(event.target.value); setNameTyped(true); }}
             aria-invalid=${refused.field === "name" ? "true" : "false"} aria-describedby="rename-hint rename-note-name" />
-          <p class="hint" id="rename-hint">Empty: the name from the configuration. ${
-            !hasHandles && member.handle && `@${member.handle} stays.`}</p>
+          <p class="hint" id="rename-hint">${hint ?? (person ? 'Empty: "You". Only this page shows the name.'
+            : html`Empty: the name from the configuration. ${!hasHandles && subject.handle && `@${subject.handle} stays.`}`)}</p>
           ${note("name")}
           ${offer && offer !== handle.trim() && html`<button type="button" class="secondary offer"
             onClick=${takeOffer}>Use @${offer}</button>`}
         </div>
         ${hasHandles && html`<div data-part="handle">
-          <label for="rename-handle">@ name</label>
+          <div class="part-head"><label for="rename-handle">@ name</label></div>
           <div class="at-name">
             <span aria-hidden="true">@</span>
             <input id="rename-handle" type="text" autocomplete="off" autocapitalize="none" spellcheck=${false}
@@ -146,28 +185,6 @@ export function RenameDialog({ roomId, member, members, onClose }) {
           </div>
           <p class="hint" id="rename-handle-hint">2 to 20 letters, digits or -. The old name goes on to work until another agent takes it.</p>
           ${note("handle")}
-        </div>`}
-        <div data-part="look" role="group" aria-labelledby="rename-look" aria-describedby="rename-note-look">
-          <p class="hint" id="rename-look">Color</p>
-          <div class="colors">
-            ${[null, ...COLORS].map(word => html`<button type="button" class="secondary" key=${word ?? "default"}
-              data-color=${word ?? undefined} aria-pressed=${String(color === word)}
-              onClick=${() => setColor(word)}>${word ? capital(word) : "Default"}</button>`)}
-          </div>
-          ${note("look")}
-        </div>
-        ${faces.length > 0 && html`<div data-part="face" role="group" aria-labelledby="rename-face" aria-describedby="rename-note-face">
-          <p class="hint" id="rename-face">Face</p>
-          <div class="face-choices">
-            <button type="button" class="secondary" aria-pressed=${String(face === null)} onClick=${() => setFace(null)}>Default</button>
-            ${faces.map(word => {
-              const words = holders.has(word) ? `${capital(word)}, used by ${holders.get(word)}` : capital(word);
-              return html`<button type="button" class="secondary" key=${word} title=${words} aria-label=${words}
-                aria-pressed=${String(face === word)} disabled=${holders.has(word)} onClick=${() => setFace(word)}>
-                <${Face} member=${{ face: word, color: color ?? member.color }} /></button>`;
-            })}
-          </div>
-          ${note("face")}
         </div>`}
         ${note("")}
         <div class="actions">

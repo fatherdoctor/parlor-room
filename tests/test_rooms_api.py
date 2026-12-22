@@ -174,7 +174,8 @@ class LifeTests(RoutesCase):
         self.assertEqual({**room, "id": None}, {"id": None, "label": "Garden", "revision": 1, "agents": ["rivet"]})
         listed = {row["id"]: row for row in self.call("/api/sessions")[1]["sessions"]}
         self.assertEqual(listed[room["id"]], {"id": room["id"], "label": "Garden", "kind": "room", "form": "group",
-                                              "room_kind": "local"})
+                                              "room_kind": "local",
+                                              "members": [{"id": "rivet", "session": "rivet", "look": None, "face": None}]})
         # One agent: the message names nobody and asks it, and its wake goes out.
         send = {"room": room["id"], "text": "How is the soil?", "client_msg_id": "a" * 32}
         self.assertEqual(self.call("/api/room/send", send)[0], 200)

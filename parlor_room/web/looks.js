@@ -125,23 +125,28 @@ function number(text) {
   return hash >>> 0;
 }
 
+// Every face that a person can choose for a member.
+export const allFaces = look => [...look?.faces ?? [], ...look?.more ?? []];
+
 // The face word of each member, by id. `members` is the roster in its order: { id, role, face }. Each member in turn
 // gets its own face word when the look has it and it is free, else the first free face from a place that its id gives.
 // Two members share a face only when none is left. A member's face depends on the members before it and on no other.
+// `person` is the face that the person who runs the room chose: no member gets it, unless it chose the same one.
 // So nobody's face changes when a member joins at the end. When a member leaves, or moves in the roster, a member after
 // it can change: it takes the free face if that is its own word or comes earlier in its search.
-export function faceWords(members, look) {
+export function faceWords(members, look, person = null) {
   const faces = look?.faces ?? [];
+  const chosen = allFaces(look);
   const words = new Map();
   const taken = new Set();
   for (const member of members) {
     if (member.role === "operator") {
-      words.set(member.id, look?.person ?? "blank");
+      words.set(member.id, person ?? look?.person ?? "blank");
       continue;
     }
     const start = faces.length ? number(String(member.id)) % faces.length : 0;
-    const search = [...faces.slice(start), ...faces.slice(0, start)];
-    if (faces.includes(member.face)) search.unshift(member.face);
+    const search = [...faces.slice(start), ...faces.slice(0, start)].filter(face => face !== person);
+    if (chosen.includes(member.face)) search.unshift(member.face);
     const word = search.find(face => !taken.has(face)) ?? search[0] ?? "blank";
     words.set(member.id, word);
     taken.add(word);

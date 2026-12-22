@@ -179,8 +179,10 @@ class ServeTests(unittest.TestCase):
             return [row[0] for row in database.execute(statement)]
 
     def test_everyone_is_asked_and_a_restart_keeps_the_room(self):
-        self.assertEqual(self.listed()[1:], [
-            {"id": "desk", "label": "Desk", "kind": "room", "form": "group", "room_kind": "local"}])
+        room = self.listed()[1]
+        members = room.pop("members")
+        self.assertEqual(room, {"id": "desk", "label": "Desk", "kind": "room", "form": "group", "room_kind": "local"})
+        self.assertEqual([member["id"] for member in members], ["rivet", "moss", "scout", "clerk"])
         self.agents["moss"].act = reply("I read it. Two points.")
         self.say("@everyone please look at the plan", 1)
         for agent in self.agents.values():
