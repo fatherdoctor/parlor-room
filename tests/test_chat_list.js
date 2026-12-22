@@ -1,39 +1,64 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const vm = require("node:vm");
 
+// A small stand-in for the DOM: the part that Preact uses to draw. `moves` counts the elements that were already on
+// the page and were put in again, which in a browser takes the focus from them.
+let moves = 0;
 class Node {
-  constructor(tag, text = "", className = "") {
-    this.tag = tag;
-    this.textContent = text;
-    this.className = className;
-    this.children = [];
-    this.dataset = {};
-    this.attributes = {};
-    this.listeners = {};
+  constructor(tag, data = "") {
+    Object.assign(this, { tag, data, parentNode: null, childNodes: [], attributes: {}, listeners: {},
+      hidden: false, title: "", type: "", dateTime: "", target: "", rel: "", onclick: null });
   }
 
-  append(...children) {
-    children.forEach(child => { child.parent = this; });
-    this.children.push(...children);
+  get firstChild() { return this.childNodes[0] ?? null; }
+  get nextSibling() {
+    const siblings = this.parentNode?.childNodes ?? [];
+    return siblings[siblings.indexOf(this) + 1] ?? null;
+  }
+  get children() { return this.childNodes.filter(node => node.tag !== null); }
+  get textContent() { return this.tag === null ? this.data : this.childNodes.map(node => node.textContent).join(""); }
+
+  insertBefore(node, next) {
+    if (node.parentNode) {
+      moves += 1;
+      node.parentNode.removeChild(node);
+    }
+    this.childNodes.splice(next ? this.childNodes.indexOf(next) : this.childNodes.length, 0, node);
+    node.parentNode = this;
+  }
+  appendChild(node) { this.insertBefore(node, null); }
+  removeChild(node) {
+    this.childNodes.splice(this.childNodes.indexOf(node), 1);
+    node.parentNode = null;
   }
 
-  remove() {
-    const siblings = this.parent.children;
-    siblings.splice(siblings.indexOf(this), 1);
-  }
-
-  replaceChildren(...children) {
-    this.children = [];
-    this.append(...children);
-  }
-
-  setAttribute(name, value) { this.attributes[name] = value; }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  removeAttribute(name) { delete this.attributes[name]; }
   addEventListener(event, listener) { this.listeners[event] = listener; }
+  click() { this.listeners.click.call(this, { type: "click" }); }
 }
 
+// The components run as the page's real modules. They look up the page elements once, at import.
+globalThis.document = {
+  getElementById: () => null,
+  createElement: tag => new Node(tag),
+  createTextNode: text => new Node(null, text),
+};
+
 const { css, declarations, web } = require("./web_source.js");
+const page = name => import(pathToFileURL(path.join(web, name)).href);
+
+// The body is not indented: it is one script that needs a function only to wait for the imports.
+async function testList() {
+const { html, render } = await page("vendor/preact-htm.js");
+const { provide } = await page("core/slots.js");
+const { rowClock, rowDate } = await page("messages/transcript-view.js");
+const { ChatList, QuickLinks } = await page("sessions/chat-list.js");
+(await page("sessions/index.js")).init();
+
 const rail = new Node("nav");
 const drawer = new Node("nav");
 const sessions = [
@@ -48,21 +73,17 @@ const states = new Map([["a", activeState]]);
 let selected;
 const linkSections = { "quick-links": new Node("nav"), "mobile-quick-links": new Node("nav") };
 const env = {
+  html, render, ChatList, QuickLinks,
   quickLinks: [],
-  shownQuickLinks: null,
   element: id => linkSections[id],
   active: sessions[0],
   lists: [rail, drawer],
   sessions,
   states,
-  document: { createElement: tag => new Node(tag) },
-  textElement: (tag, text, className) => new Node(tag, text, className),
   selectSession: id => { selected = id; },
-  rowClock: new Intl.DateTimeFormat("en-US", { timeZone: "UTC", hour: "numeric", minute: "2-digit" }),
-  rowDate: new Intl.DateTimeFormat("en-US", { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" }),
 };
 vm.createContext(env);
-vm.runInContext(declarations(["chatStatusLabels", "updateSessionButtons", "renderQuickLinks", "renderSessions",
+vm.runInContext(declarations(["renderQuickLinks", "renderSessions",
   "sessionStatus", "validSessions", "newSessionState", "loadSessions"]), env);
 env.renderSessions();
 
@@ -72,13 +93,20 @@ for (const list of [rail, drawer]) {
   const [first, second, third, fourth] = list.children;
   assert.deepEqual([first, second, third, fourth].map(button => button.children[2].children[1].textContent),
     ["Connected", "Waiting for approval", "Unreachable", "Working"]);
-  assert.deepEqual([first, second, third, fourth].map(button => button.children[2].children[0].dataset.state),
+  assert.deepEqual([first, second, third, fourth].map(button => button.children[2].children[0].attributes["data-state"]),
     ["ready", "approval", "offline", "working"]);
-  assert.equal(first.children[1].dateTime, new Date(activeState.lastActivity * 1000).toISOString());
+  const activity = new Date(activeState.lastActivity * 1000);
+  assert.equal(first.children[1].dateTime, activity.toISOString());
+  assert.equal(first.children[1].textContent, rowClock.format(activity));
+  assert.equal(first.children[1].title, rowDate.format(activity));
+  assert.equal(first.children[1].hidden, false);
   assert.equal(second.children[1].dateTime, new Date(sessions[1].summary.lastActivity * 1000).toISOString());
   assert.equal(third.children[1].hidden, true);
-  assert.equal(first.attributes["aria-current"], "true");
-  second.listeners.click();
+  assert.deepEqual(list.children.map(button => button.attributes["aria-current"]), ["true", "false", "false", "false"]);
+  assert.deepEqual(list.children.map(button => button.attributes["data-session"]), ["a", "b", "c", "d"]);
+  assert.deepEqual([first.tag, first.type, first.attributes.class], ["button", "button", "session-button"]);
+  selected = undefined;
+  second.click();
   assert.equal(selected, "b");
 }
 
@@ -92,6 +120,46 @@ activeState.pending = [{}];
 env.renderSessions();
 assert.equal(first.children[2].children[1].textContent, "Waiting for approval");
 assert.equal(env.sessionStatus(activeState, "Studio Planning")[0], "approval");
+
+// A linked agent gets a row and a removed one loses it; the other rows stay in place and keep their focus.
+const [, second, third, fourth] = rail.children;
+moves = 0;
+env.sessions = [sessions[1], sessions[2], { id: "e", label: "Night Desk", provider: "codex" }, sessions[3]];
+env.renderSessions();
+assert.deepEqual(rail.children.map(button => button.attributes["data-session"]), ["b", "c", "e", "d"]);
+for (const [index, button] of [[0, second], [1, third], [3, fourth]]) assert.equal(rail.children[index], button);
+assert.equal(rail.children[2].children[2].children[1].textContent, "Connecting…", "no summary yet");
+assert.equal(moves, 0);
+
+// The slots: a row shows every component of its kind's slot, by order, and nothing of the other kind.
+const given = [];
+provide("list-row:session", { id: "test-note", order: 20, component: ({ entry }) => html`<em>Note ${entry.id}</em>` });
+provide("list-row:room", { id: "test-room", order: 10, component: props => {
+  given.push(props);
+  return html`<b>${props.entry.label}</b>`;
+} });
+const room = { id: "side", label: "Side Table", kind: "room" };
+const roomState = { connection: "connected" };
+states.set("side", roomState);
+env.sessions = [sessions[0], { ...sessions[1], kind: "session" }, room];
+env.active = room;
+env.renderSessions();
+for (const list of [rail, drawer]) {
+  assert.deepEqual(list.children.map(button => button.children.map(node => node.tag)),
+    [["span", "time", "span", "em"], ["span", "time", "span", "em"], ["b"]]);
+  assert.equal(list.children[0].children[3].textContent, "Note a");
+  const row = list.children[2];
+  assert.equal(row.textContent, "Side Table");
+  assert.equal(row.attributes["aria-current"], "true");
+  selected = undefined;
+  row.click();
+  assert.equal(selected, "side", "a room is selected like a session");
+}
+assert.equal(given.length, 2);
+assert.equal(given[0].entry, room);
+assert.equal(given[0].state, roomState);
+assert.equal(given[0].current, true);
+env.active = sessions[0];
 env.sessions = [];
 env.renderSessions();
 assert.equal(rail.children.length + drawer.children.length, 0);
@@ -114,7 +182,7 @@ for (const section of sections) {
   assert.equal(section.hidden, false);
   const [heading, ...links] = section.children;
   assert.deepEqual([heading.tag, heading.textContent], ["h2", "Links"]);
-  assert.deepEqual(links.map(link => [link.tag, link.textContent, link.href, link.target, link.rel]), [
+  assert.deepEqual(links.map(link => [link.tag, link.textContent, link.attributes.href, link.target, link.rel]), [
     ["a", "Team handbook", "https://handbook.example.com/", "_blank", "noopener noreferrer"],
     ["a", "<b>Builds</b>", "http://builds.example.com/status", "_blank", "noopener noreferrer"],
   ]);
@@ -131,6 +199,7 @@ for (const site of [{ links: [] }, {}, undefined]) {
     assert.equal(section.hidden, true);
     assert.equal(section.children.length, 0);
   }
+}
 }
 
 // Menu button markup and CSS replace the back arrow and support a collapsible desktop rail.
@@ -340,4 +409,9 @@ function makeChatListEnv({ mobile }) {
   assert.equal(d.doc.activeElement, d.sessionsButton);
 }
 
-console.log("Chat list uses registered names, the shared status, last activity, stable buttons, and menu controls.");
+testList().then(() => {
+  console.log("Chat list uses registered names, the shared status, last activity, stable buttons, slots, and menu controls.");
+}).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
