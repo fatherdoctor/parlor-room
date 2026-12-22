@@ -21,6 +21,63 @@ DEFAULT_MODAL_MARKERS = (
     "upgrade to antigravity cli",
 )
 PROMPT_PREFIXES = ("❯", ">")
+# What `capture-pane -e` adds to the text: SGR, other CSI, strings such as OSC 8 links, short escapes, and the
+# two charset shifts. A sequence that is cut off matches nothing, so its escape character stays.
+SEQUENCE = re.compile(
+    r"\x1b\[(?P<sgr>[0-9;:]*)m"
+    r"|\x1b\[[0-?]*[ -/]*[@-~]"
+    r"|\x1b[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b[ -/]*[0-OQ-WYZ\\`-~]"
+    r"|[\x0e\x0f]"
+)
+
+
+def _dim_after(numbers, dim):
+    """The dim attribute after one SGR sequence with these numbers."""
+    codes = [code.lstrip("0") for code in numbers.split(";")]
+    at = 0
+    while at < len(codes):
+        if codes[at] == "2":
+            dim = True
+        elif codes[at] in ("", "22"):
+            dim = False
+        elif codes[at] in ("38", "48", "58"):
+            # A color has its own numbers: 5;n or 2;r;g;b. After any other form the rest says nothing sure.
+            kind = codes[at + 1] if at + 1 < len(codes) else ""
+            at += {"5": 2, "2": 4}.get(kind, len(codes))
+        at += 1
+    return dim
+
+
+def plain_rows(captured):
+    """The rows of `capture-pane -e -p` as `capture-pane -p` gives them, without the dim text behind a prompt.
+
+    An empty composer can show a dim suggestion, which is no draft. Dim text on any other row stays. A row with
+    a sequence that is cut off stays as it is, so the classifiers cannot read it.
+    """
+    rows = []
+    dim = False  # tmux writes only changes, so an attribute goes on into the next row.
+    for raw in captured.decode("utf-8", errors="replace").splitlines():
+        pieces, end = [], 0
+        for found in SEQUENCE.finditer(raw):
+            pieces.append((raw[end:found.start()], dim))
+            end = found.end()
+            if found["sgr"] is not None:
+                dim = _dim_after(found["sgr"], dim)
+        pieces.append((raw[end:], dim))
+        text = "".join(piece for piece, _ in pieces)
+        if "\x1b" in text:
+            rows.append(raw)
+            dim = False  # Not known: text that is not surely dim counts as typed.
+            continue
+        if text.startswith(PROMPT_PREFIXES):
+            # The blank after the sign belongs to the prompt.
+            start = 2 if text[1:2] in (" ", "\u00a0") else 1
+            drawn = [(char, faint) for piece, faint in pieces for char in piece]
+            text = text[:start] + "".join(char for char, faint in drawn[start:] if not faint)
+        # `capture-pane -p` cuts spaces at the end; with -e a sequence can stand behind them.
+        rows.append(text.rstrip(" "))
+    return rows
 
 
 def _line(value):

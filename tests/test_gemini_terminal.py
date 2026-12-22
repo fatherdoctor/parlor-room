@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import secrets
 import socket
 import socketserver
@@ -47,6 +48,7 @@ class FakeGeminiTerminal:
         self.above_line = None
         self.status_line = "auto · Gemini 4 Neon · high"
         self.draft = ""
+        self.suggestion = ""   # dim text in the empty composer
         self.dialog = False
         self.running_command = False
         self.activity_row = None
@@ -95,7 +97,8 @@ class FakeGeminiTerminal:
                     "Upgrade to Antigravity CLI" if self.dialog else ""]
         rule = "─" * self.width
         middle = "Upgrade to Antigravity CLI" if self.dialog else rule
-        rows = [rule, "❯ " + self.draft, middle, *self.task_block()]
+        shown = self.draft or (f"\x1b[2m{self.suggestion}\x1b[0m" if self.suggestion else "")
+        rows = [rule, "❯ " + shown, middle, *self.task_block()]
         if self.above_line is not None:
             rows.insert(0, self.above_line)
         if self.activity_row is not None:
@@ -126,7 +129,9 @@ class FakeGeminiTerminal:
         if command == "capture-pane":
             if "-t" in args and args[args.index("-t") + 1] != self.pane_id:
                 raise OSError("can't find pane")
-            return ("\n".join(self.screen()) + "\n").encode()
+            text = "\n".join(self.screen()) + "\n"
+            # Only -e gives the attributes, as in the real tmux.
+            return (text if "-e" in args else re.sub(r"\x1b\[[0-9;]*m", "", text)).encode()
         if command == "load-buffer":
             self.buffer = data
             return b""
@@ -379,6 +384,17 @@ class GeminiGateTests(unittest.TestCase):
         self.assertTrue(self.send("idle with a task"))
         self.assertEqual(self.terminal.pasted, ["idle with a task"])
         self.assertIn("idle with a task", self.rows()[-1]["content"])
+
+    def test_a_dim_suggestion_in_the_empty_composer_is_idle(self):
+        self.terminal.suggestion = "Ask anything"
+        self.assertIn(b"\x1b[2mAsk", self.terminal.call("capture-pane", "-e", "-p", "-t", "%1"))
+        self.assertIn("❯ Ask".encode(), self.terminal.call("capture-pane", "-p", "-t", "%1"))
+        status = self.gate.status()
+        self.assertEqual((status["reason"], status["phase"]), ("ready", "idle"))
+        self.terminal.dialog = True
+        self.assertEqual(self.gate.status()["reason"], "dialog")
+        self.terminal.dialog, self.terminal.draft = False, "half a line"
+        self.assertEqual(self.gate.status()["reason"], "draft")
 
     def test_dead_pane_refuses_send(self):
         self.terminal.dead = True

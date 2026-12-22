@@ -5,7 +5,8 @@ and `Gate.paste` of `terminal_gate.py` are made for an operator's message, which
 turn: they compare the first 4 pane fields and send the text and Enter in one step. A wake must not land in a
 turn, a dialog, a draft or a wrapped row, so this file has its own check and its own paste:
 
-1. State: the idle check gives the full pane marker (all 11 fields) and the hash of the screen.
+1. State: the idle check gives the full pane marker (all 11 fields) and the hash of the screen's plain rows,
+   without a dim suggestion behind the prompt: a suggestion is no draft, and it may change by itself.
 2. Look again after `load-buffer`: the same marker and the same hash, or stop.
 3. Take the stamp line, then paste without Enter under `if-shell -F` on all 11 fields and the owner tag.
    `stale` means that nothing was typed: the stamp line goes back.
@@ -31,7 +32,7 @@ from dataclasses import dataclass
 
 from ..audit import audit
 from ..terminal_gate import FIELDS, MAX_TRANSCRIPT_DELTA, PANE_FORMAT
-from ..terminal_readiness import classify, screen_busy
+from ..terminal_readiness import classify, plain_rows, screen_busy
 from ..transcript import matches_receipt
 
 
@@ -143,14 +144,14 @@ class Wake:
         if pane["pane_in_mode"] or pane["pane_input_off"]:
             return "unknown"
         try:
-            screen = self.call("capture-pane", "-p", "-t", gate.pane)
+            screen = self.call("capture-pane", "-e", "-p", "-t", gate.pane)
             after = self.read_pane()
         except self.TMUX_ERRORS:
             return "unknown"
         # All 11 fields and the width: an attached client, a moved cursor and a grown history all show here.
         if after != before or not gate.owner_current():
             return "unknown"
-        lines = screen.decode("utf-8", errors="replace").splitlines()
+        lines = plain_rows(screen)
         cursor_x, cursor_y = pane["cursor_x"], pane["cursor_y"]
         reason = self.screen_word(lines, cursor_x, cursor_y)
         if reason != "ready":
@@ -159,7 +160,8 @@ class Wake:
         if cursor_y >= len(lines) or cursor_x + len(WAKE_LINE) >= width:
             return "unknown"
         prefix = lines[cursor_y][:cursor_x].ljust(cursor_x)
-        return Look(marker, hashlib.sha256(screen).hexdigest(), pane, prefix)
+        plain = "".join(line + "\n" for line in lines).encode()
+        return Look(marker, hashlib.sha256(plain).hexdigest(), pane, prefix)
 
     def screen_word(self, lines, cursor_x, cursor_y):
         """`ready` for an idle, empty composer. A draft, a dialog and a turn are all `busy` to a wake."""
@@ -335,7 +337,7 @@ class Wake:
         cursor_x = first.pane["cursor_x"] + len(WAKE_LINE)
         while True:
             before = self.read_pane()
-            screen = self.call("capture-pane", "-p", "-t", gate.pane)
+            screen = self.call("capture-pane", "-e", "-p", "-t", gate.pane)
             after = self.read_pane()
             if before is None or after is None:
                 raise Stop("pane")
@@ -345,7 +347,7 @@ class Wake:
                     or pane["session_attached"] != first.pane["session_attached"] or not gate.owner_current()):
                 raise Stop("pane")
             if before == after:
-                lines = screen.decode("utf-8", errors="replace").splitlines()
+                lines = plain_rows(screen)
                 row = pane["cursor_y"]
                 words = [gate.classify_screen(lines, pane["cursor_x"], row)]
                 # A reviewed profile can look for a dialog higher above the prompt than `classify_screen` does.

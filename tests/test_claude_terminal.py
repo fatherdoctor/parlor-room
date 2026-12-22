@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import secrets
 import socket
 import socketserver
@@ -34,6 +35,7 @@ class FakeTerminal:
         self.above_line = None
         self.status_line = "Ready"
         self.draft = ""
+        self.suggestion = ""   # dim text in the empty composer
         self.dialog = False
         self.stale = False
         self.buffer = None
@@ -54,7 +56,8 @@ class FakeTerminal:
     def screen(self):
         rule = "─" * self.width
         middle = "Do you want to proceed?" if self.dialog else rule
-        rows = [rule, "> " + self.draft, middle, self.status_line]
+        shown = self.draft or (f"\x1b[2m{self.suggestion}\x1b[0m" if self.suggestion else "")
+        rows = [rule, "> " + shown, middle, self.status_line]
         if self.above_line is not None:
             rows.insert(0, self.above_line)
         return rows
@@ -82,7 +85,9 @@ class FakeTerminal:
         if command == "capture-pane":
             if "-t" in args and args[args.index("-t") + 1] != self.pane_id:
                 raise OSError("can't find pane")
-            return ("\n".join(self.screen()) + "\n").encode()
+            text = "\n".join(self.screen()) + "\n"
+            # Only -e gives the attributes, as in the real tmux.
+            return (text if "-e" in args else re.sub(r"\x1b\[[0-9;]*m", "", text)).encode()
         if command == "load-buffer":
             self.buffer = data
             return b""
@@ -229,6 +234,17 @@ class ClaudeGateTests(unittest.TestCase):
                 self.assertTrue(status["ready"])
         self.assertTrue(self.send("idle after resize"))
         self.assertEqual(self.terminal.pasted, ["idle after resize"])
+
+    def test_a_dim_suggestion_in_the_empty_composer_is_idle(self):
+        self.terminal.suggestion = 'Try "fix typecheck errors"'
+        self.assertIn(b"\x1b[2mTry", self.terminal.call("capture-pane", "-e", "-p", "-t", "%1"))
+        self.assertIn(b'> Try "fix', self.terminal.call("capture-pane", "-p", "-t", "%1"))
+        status = self.gate.status()
+        self.assertEqual((status["reason"], status["phase"]), ("ready", "idle"))
+        self.terminal.status_line = "\x1b[2mWorking…\x1b[0m"
+        self.assertEqual(self.gate.status()["reason"], "busy")
+        self.terminal.status_line, self.terminal.draft = "Ready", "half a line"
+        self.assertEqual(self.gate.status()["reason"], "draft")
 
     def test_dead_pane_refuses_send(self):
         self.terminal.dead = True
