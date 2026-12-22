@@ -144,10 +144,11 @@ function Menu({ onChoose, onClose }) {
 
 // --- Agents ---
 
-function joined(name, answer) {
+// `alone` is true when one agent was in the room before: only then the rule of the @ is new.
+function joined(name, answer, alone) {
   const open = answer?.open_asks;
   const asks = open > 0 ? ` and will not answer the ${open} ${open === 1 ? "ask that is" : "asks that are"} open. Ask again to include it.` : ".";
-  const both = answer?.needs_mention === true ? " Two agents are here now. Write @name or @everyone to ask." : "";
+  const both = alone && answer?.needs_mention === true ? " Two agents are here now. Write @name or @everyone to ask." : "";
   return `${name} joined. It starts at the newest message${asks}${both}`;
 }
 
@@ -182,6 +183,7 @@ function Agents({ roomId, members, snapshot, onClose }) {
     // The box flips by itself, so the draw puts it back while the first press is on its way.
     if (sent.current.has(id)) return setNotes(current => ({ ...current }));
     const name = memberName(row);
+    const alone = rows.filter(other => other.id !== id && isIn(other.id)).length === 1;
     const note = (words, refused = false) => setNotes(current => ({ ...current, [id]: { words, refused } }));
     sent.current.add(id);
     setWanted(current => ({ ...current, [id]: on }));
@@ -189,7 +191,7 @@ function Agents({ roomId, members, snapshot, onClose }) {
     try {
       const answer = await ask(`/api/room/${on ? "add" : "remove"}`, { room: roomId, member: id });
       sent.current.delete(id);
-      note(on ? joined(name, answer) : `${name} left the room.`);
+      note(on ? joined(name, answer, alone) : `${name} left the room.`);
     } catch (error) {
       sent.current.delete(id);
       settle(id);

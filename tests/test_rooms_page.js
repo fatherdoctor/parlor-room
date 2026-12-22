@@ -329,6 +329,22 @@ for (const width of WIDTHS) {
   });
 }
 
+test("a third agent joins without the words about two, and one with a taken @ name does not", async () => {
+  const kite = agent("kite", "Kite"), pebble = agent("pebble", "Pebble");
+  await withPage(async ({ emit, server, dialog, choose }) => {
+    await emit(snapshotOf(server.rooms[0]));
+    await choose("Agents");
+    const note = id => dialog.locator(`[data-agent="${id}"] [role=status]`);
+    await dialog.getByRole("checkbox", { name: /Kite/ }).click();
+    await note("kite").filter({ hasText: "Kite joined. It starts at the newest message." }).waitFor();
+    assert.doesNotMatch(await note("kite").textContent(), /Two agents/);
+    await dialog.getByRole("checkbox", { name: /Pebble/ }).click();
+    await note("pebble").filter({ hasText: "Pebble has the same @ name as another agent here." }).waitFor();
+  }, { rooms: [{ ...garden, agents: ["rivet", "moss"] }], agents: [rivet, moss, kite, pebble], added: () => ({ needs_mention: true }),
+    refuse: (what, body) => what === "/api/room/add" && body.member === "pebble"
+      ? { status: 409, json: { error: "handle_taken", agent: "pebble" } } : null });
+});
+
 test("a tick that is refused goes back, with the reason", async () => {
   await withPage(async ({ dialog, choose }) => {
     await choose("Agents");

@@ -45,6 +45,7 @@ export function refusal(error, nameOf) {
   if (text(answer.line)) return answer.line;
   if (word === "limit") return "This is over a limit: 8 rooms on a site, 8 agents in a room, 8 rooms for one agent.";
   if (word === "not_linked") return `${nameOf?.(answer.agent) ?? "An agent"} is not linked now.`;
+  if (word === "handle_taken") return `${nameOf?.(answer.agent) ?? "An agent"} has the same @ name as another agent here.`;
   if (/taken/.test(word)) return "Another room has this name. Choose another one.";
   if (/label|name/.test(word)) return `A name has 1 to ${MAX_LABEL} visible characters.`;
   if (status === 401) return "This device has no access now.";
