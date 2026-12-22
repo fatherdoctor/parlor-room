@@ -583,6 +583,12 @@ def main(argv=None):
     history_limits = HistoryLimits()
     uploads = threading.BoundedSemaphore(UPLOADS_AT_ONCE)
     with ExitStack() as listeners:
+        if settings.rooms:
+            from .room import service
+            try:
+                listeners.enter_context(service.running(settings))
+            except (OSError, ValueError) as exc:
+                parser.exit(1, f"parlor-room: The room does not start: {exc}\n")
         servers = [listeners.enter_context(Server(settings, address, connections, streams, client_slots,
                                                   history_limits, uploads))
                    for address in settings.binds]

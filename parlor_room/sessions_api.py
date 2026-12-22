@@ -12,6 +12,10 @@ def list_sessions(request):
         if include_summary:
             row["summary"] = item.summary()
         rows.append(row)
+    # `kind` is the kind of the entry here, so the kind of the room has a name of its own. The page reads the newest
+    # message of a room from `/api/room/summary`.
+    rows.extend({"id": room.id, "label": room.label, "kind": "room", "form": room.form, "room_kind": room.kind}
+                for room in request.settings.rooms)
     return Response(200, {"sessions": rows, "site": request.settings.site.description()})
 
 
