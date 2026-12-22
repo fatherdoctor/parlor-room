@@ -291,10 +291,18 @@ class Check:
 class Row:
     """The two forms of a stored message."""
 
+    # Every column of a message, and for a final message the ID of the ask that it answers.
+    SELECT = ("SELECT *, (SELECT asked.msg_id FROM messages AS asked WHERE messages.kind = 'message'"
+              " AND asked.seq = messages.for_seq) AS in_reply_to FROM messages")
+
     @staticmethod
     def columns(row):
-        """A dict of the columns of section 3.1, with `mentions` as a list."""
-        return {**dict(row), "mentions": json.loads(row["mentions"])}
+        """A dict of the columns of section 3.1, with `mentions` as a list. `in_reply_to` is there only when the message
+        answers an ask that is still stored."""
+        columns = {**dict(row), "mentions": json.loads(row["mentions"])}
+        if columns.get("in_reply_to") is None:
+            columns.pop("in_reply_to", None)
+        return columns
 
     @staticmethod
     def event(columns):
@@ -306,7 +314,9 @@ class Row:
                  "mentions": columns["mentions"]}
         if operator:
             event.update(client_msg_id=columns["client_msg_id"], standing=columns["standing"])
-        if columns["for_seq"] is not None:
+        if "in_reply_to" in columns:
+            event["in_reply_to"] = columns["in_reply_to"]
+        if columns["kind"] != "message" and columns["for_seq"] is not None:
             event["for_seq"] = columns["for_seq"]
         if columns["ref_kind"] is not None:
             event["ref"] = {"kind": columns["ref_kind"], "id": columns["ref_id"]}
@@ -364,7 +374,7 @@ class Notes:
     @staticmethod
     def page(tx, before_seq, limit):
         """The newest `limit` messages below `before_seq` (None: of all) with the notes between them, oldest first."""
-        rows = tx.execute("SELECT * FROM messages WHERE kind <> 'note' AND (:before IS NULL OR seq < :before)"
+        rows = tx.execute(Row.SELECT + " WHERE kind <> 'note' AND (:before IS NULL OR seq < :before)"
                           " ORDER BY seq DESC LIMIT :limit", {"before": before_seq, "limit": max(0, limit)}).fetchall()
         # A page that is not full reaches the start of the room, so the notes before its oldest message belong to it.
         start = rows[-1]["seq"] if rows and len(rows) == limit else 0
@@ -500,8 +510,9 @@ def append(tx, message):
 
 
 def get(tx, seq):
-    """The row of one message as a dict of its columns, with `mentions` as a list of member IDs, or None."""
-    row = tx.execute("SELECT * FROM messages WHERE seq = ?", (seq,)).fetchone()
+    """The row of one message as a dict of its columns, with `mentions` as a list of member IDs, or None. A final
+    message also has `in_reply_to`, the `msg_id` of the ask that it answers, while that ask is stored."""
+    row = tx.execute(Row.SELECT + " WHERE seq = ?", (seq,)).fetchone()
     return None if row is None else Row.columns(row)
 
 

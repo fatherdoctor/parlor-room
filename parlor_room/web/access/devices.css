@@ -1,1 +1,18 @@
 /* The part "Devices" of Settings: the devices that are signed in. */
+.device-list { margin: 0; padding: 0; list-style: none; }
+.device {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 .5rem;
+  padding-block: .35rem;
+}
+.device + .device { border-block-start: 1px solid var(--line); }
+.device > p { flex: 1 1 11rem; min-inline-size: 0; margin: 0; overflow-wrap: anywhere; }
+.device strong { display: block; }
+/* The question, its answers and a message have a line of their own. An empty message takes no height. */
+.device > .device-line { flex-basis: 100%; }
+.device-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; margin-inline-start: auto; }
+.device-person h4 { margin: .75rem 0 0; font-size: .9375rem; overflow-wrap: anywhere; }
+#devices-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

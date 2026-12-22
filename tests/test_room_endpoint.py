@@ -310,6 +310,50 @@ class AnswerTests(EndpointCase):
         answer, _ = self.ask(line(id=REQUEST, accepted=False, reason="busy", retry_after=30))
         self.assertEqual(answer, Answer("refused", "busy", None, True))
 
+    def test_only_a_plain_busy_with_the_key_true_offers_the_turn(self):
+        offer = line(id=REQUEST, accepted=False, reason="busy", turn=True)
+        answer, received = self.ask(offer)
+        self.assertEqual(answer, endpoint.Offered("refused", "busy", None, True))
+        # The first request is the one of before: an endpoint from before never sees a fourth key.
+        self.assertEqual([json.loads(data) for data in received], [{"type": "wake", "id": REQUEST, "cause": "auto"}])
+        plain = Answer("refused", "busy", None, True)
+        for name, reply in (("an endpoint from before", line(id=REQUEST, accepted=False, reason="busy")),
+                            ("the key false", line(id=REQUEST, accepted=False, reason="busy", turn=False)),
+                            ("the key as a number", line(id=REQUEST, accepted=False, reason="busy", turn=1)),
+                            ("the key as a word", line(id=REQUEST, accepted=False, reason="busy", turn="true"))):
+            with self.subTest(name):
+                answer, _ = self.ask(reply)
+                self.assertEqual(answer, plain)
+                self.assertNotIsInstance(answer, endpoint.Offered)
+        for name, reply, word in (("another word", line(id=REQUEST, accepted=False, reason="unknown", turn=True),
+                                   Answer("refused", "unknown", None, True)),
+                                  ("an accepted wake", line(id=REQUEST, accepted=True, turn=True),
+                                   Answer("accepted", None, None, True)),
+                                  ("a stop", line(id=REQUEST, accepted=False, reason="busy", turn=True),
+                                   Answer("refused", "busy", None, True))):
+            with self.subTest(name):
+                answer, _ = self.ask(reply, word="stop" if name == "a stop" else "wake")
+                self.assertEqual(answer, word)
+
+    def test_the_request_for_a_turn_has_the_key_and_its_answer_offers_nothing(self):
+        Path(self.path).unlink(missing_ok=True)
+        fake = FakeEndpoint(self.path, [line(id=REQUEST, accepted=False, reason="busy", turn=True)])
+        try:
+            answer = endpoint.ask(self.path, OWNER, "wake", REQUEST, "operator", turn=True)
+        finally:
+            received = fake.stop()
+        self.assertEqual(answer, Answer("refused", "busy", None, True))
+        self.assertEqual([json.loads(data) for data in received],
+                         [{"type": "wake", "id": REQUEST, "cause": "operator", "turn": True}])
+        bad = {"an agent's message": ("wake", REQUEST, "auto", None, True),
+               "a stop": ("stop", REQUEST, None, WAKE, True),
+               "a key that is no yes": ("wake", REQUEST, "operator", None, 1)}
+        with patch.object(endpoint.socket, "socket") as opened:
+            for name, args in bad.items():
+                with self.subTest(name), self.assertRaises(ValueError):
+                    endpoint.ask(self.path, OWNER, *args)
+        opened.assert_not_called()
+
     def test_an_answer_in_parts(self):
         whole = line(id=REQUEST, accepted=True)
 

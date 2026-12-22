@@ -347,6 +347,7 @@ class FakeTriggers(Fake):
             raise Refusal(409, "trigger_cancelled" if state == "cancelled" else "trigger_consumed")
         self.states[trigger_id] = "consumed"
         self.change(tx, lambda: self.states.__setitem__(trigger_id, "open"))
+        return self.seqs[trigger_id]
 
     def working(self, tx, trigger_id, member_id):
         self.called("working", trigger_id, member_id, tx=tx)
