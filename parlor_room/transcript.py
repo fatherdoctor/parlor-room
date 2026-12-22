@@ -91,7 +91,18 @@ class DisplayRow(NamedTuple):
     tool_result: bool = False
 
 
+# Claude Code marks a long paste, or one of several lines, for the model. The marks are not a part of the message.
+CLAUDE_PASTE = re.compile(r'<pasted_content id="([^"<>]*)">\n(.*?)\n</pasted_content id="\1">', re.DOTALL)
+
+
+def claude_typed(value):
+    """The text as the person sent it."""
+    return CLAUDE_PASTE.sub(lambda found: found[2], value) if isinstance(value, str) else value
+
+
 def claude_text_event(role, body):
+    if role == "user":
+        body = claude_typed(body)
     if role == "user" and claude_notice_text(body):
         return [DisplayRow("notice", "system", text(body))]
     if role != "user" or claude_operator_text(body):
@@ -204,6 +215,7 @@ def claude_user_text(row):
     if (isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict)
             and content[0].get("type") == "text" and not content[0].get("thought")):
         content = content[0].get("text")
+    content = claude_typed(content)
     return content if claude_operator_text(content) else None
 
 
@@ -219,13 +231,28 @@ def claude_queued_text(row):
     if (isinstance(prompt, list) and len(prompt) == 1 and isinstance(prompt[0], dict)
             and prompt[0].get("type") == "text"):
         prompt = prompt[0].get("text")
+    prompt = claude_typed(prompt)
     return prompt if claude_operator_text(prompt) else None
 
 
-def claude_receipt_text(row):
-    """Operator text that proves a send arrived: a new prompt, or input absorbed mid-turn."""
+def claude_waiting_text(row):
+    """Text that waits in the queue of Claude Code: recorded at Enter, long before the turn that takes it."""
+    if row.get("type") != "queue-operation" or row.get("operation") != "enqueue":
+        return None
+    content = claude_typed(row.get("content"))
+    return content if claude_operator_text(content) else None
+
+
+def claude_prompt_text(row):
+    """Operator text that the model gets: a new prompt, or input absorbed mid-turn."""
     prompt = claude_user_text(row)
     return prompt if prompt is not None else claude_queued_text(row)
+
+
+def claude_receipt_text(row):
+    """Operator text that proves a send arrived in the session, also while it only waits in the queue."""
+    prompt = claude_prompt_text(row)
+    return prompt if prompt is not None else claude_waiting_text(row)
 
 
 def display_gemini(row):

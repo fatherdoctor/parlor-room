@@ -53,8 +53,9 @@ Codex records both the start and end. The last Claude reply in a turn shows its 
 transcript includes it. A tilde marks a time taken from the turn's start when the message's own time is unknown.
 
 In a chat with one agent, your message stands in the conversation at once, and you can write the next one. The small mark
-on its lower right corner is an open circle while the message is on its way, and a filled one when the agent has it. While
-an agent works, that can take until its next step. When a message did not arrive, the mark is a "!" with one line below:
+on its lower right corner is an open circle while the message is on its way, and a filled one when the agent has it. Has it
+means that the message stands in its session, also when it waits behind a running turn. An agent in Antigravity or Gemini
+CLI records it only at its next step, so the circle can stay open while that agent works. When a message did not arrive, the mark is a "!" with one line below:
 
 - "Not sent. Tap to try again": the message was refused before anything was typed. One press sends it again.
 - "Not sure it arrived. Look before you send it again": nobody knows, so look at the conversation or the terminal first. The
