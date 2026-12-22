@@ -1,82 +1,67 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const path = require("node:path");
-const vm = require("node:vm");
 const { pathToFileURL } = require("node:url");
+const { css: pageCss, web } = require("./web_source.js");
+const { blocked, memoryStorage, openTab, settle } = require("./test_device_prefs.js");
 
-const web = path.join(__dirname, "../parlor_room/web");
-const { css: pageCss, declarations } = require("./web_source.js");
-const html = fs.readFileSync(path.join(web, "index.html"), "utf8");
 const css = pageCss();
-const options = Array.from(html.matchAll(/<option value="([^"]+)"( selected)?/g));
-const textSizeOptions = options.filter(([, value]) =>
-  ["small", "standard", "large", "extra-large"].includes(value));
-const standard = textSizeOptions.find(([, , selected]) => selected)[1];
 const key = "parlor-room-text-size";
-const code = declarations(["textSizeSource", "applyTextSize", "initTextSize", "applySiteDisplay"]);
-
-function openPage(prefs, storage, site) {
-  const root = { dataset: {} };
-  const events = {};
-  const chooser = {
-    options: textSizeOptions.map(([, value]) => ({ value })),
-    value: standard,
-    addEventListener(name, callback) { events[name] = callback; },
-  };
-  const dialog = { open: false, showModal() { this.open = true; } };
-  const elements = {
-    "text-size": chooser,
-    "text-size-dialog": dialog,
-    "open-text-size": { addEventListener(name, callback) { events[name] = callback; } },
-  };
-  vm.runInNewContext(code + "\ninitTextSize();\nif (site) applySiteDisplay(site);", {
-    ...prefs,
-    site,
-    document: { documentElement: root },
-    element: id => elements[id],
-    // browserStorage lives in device-prefs.js; the page under test reads this browser's storage through it.
-    browserStorage: () => ({
-      getItem(name) { return storage.get(name); },
-      setItem(name, value) { storage.set(name, value); },
-    }),
-    theme: { applySite() {} },
-  });
-  return { chooser, dialog, root, events };
-}
 
 (async () => {
-  const prefs = await import(pathToFileURL(path.join(web, "lib/device-prefs.js")).href);
-  const phone = new Map();
-  const laptop = new Map();
-  const phonePage = openPage(prefs, phone);
-  phonePage.events.click();
-  assert.equal(phonePage.dialog.open, true);
-  phonePage.chooser.value = "extra-large";
-  phonePage.events.change();
-  assert.equal(phone.get(key), "extra-large");
-  assert.equal(phonePage.root.dataset.textSize, "extra-large");
-  assert.equal(openPage(prefs, phone).chooser.value, "extra-large");
-  assert.equal(openPage(prefs, laptop).root.dataset.textSize, standard);
-  assert.equal(openPage(prefs, new Map([[key, "invalid"]])).root.dataset.textSize, standard);
+  const { DEVICE_PREFS } = await import(pathToFileURL(path.join(web, "lib/device-prefs.js")).href);
+  const { values: sizes, fallback: standard } = DEVICE_PREFS.textSize;
+  const phone = memoryStorage();
+  const laptop = memoryStorage();
+  const phonePage = await openTab(phone);
 
-  const blockedStorage = {
-    get() { throw new Error("Storage blocked"); },
-    set() { throw new Error("Storage blocked"); },
-  };
-  const blockedPage = openPage(prefs, blockedStorage);
-  blockedPage.chooser.value = "large";
-  blockedPage.events.change();
-  assert.equal(blockedPage.root.dataset.textSize, "large");
-  for (const [, value] of textSizeOptions) {
+  // The dialog offers every size, and the choice of this device is the selected one.
+  const chooser = phonePage.node("text-size");
+  assert.deepEqual(chooser.childNodes.map(option => option.value), sizes);
+  assert.deepEqual(chooser.childNodes.map(option => option.textContent), ["Small", "Standard", "Large", "Extra large"]);
+  assert.equal(chooser.value, standard);
+  assert.equal(chooser.getAttribute("aria-labelledby"), "text-size-title");
+  assert.equal(phonePage.node("text-size-title").textContent, "Text size");
+
+  phonePage.press("open-text-size");
+  assert.equal(phonePage.node("text-size-dialog").open, true);
+  assert.equal(phonePage.node("theme-dialog").open, false);
+  phonePage.choose("text-size", "extra-large");
+  assert.equal(phone.values.get(key), "extra-large");
+  assert.equal(phonePage.root.textSize, "extra-large");
+  assert.equal((await openTab(phone)).node("text-size").value, "extra-large");
+  assert.equal((await openTab(laptop)).root.textSize, standard);
+  assert.equal((await openTab(memoryStorage([[key, "invalid"]]))).root.textSize, standard);
+
+  // A value that is not a size changes nothing; a blocked store keeps the choice for this page only.
+  phonePage.choose("text-size", "huge");
+  assert.equal(phonePage.root.textSize, "extra-large");
+  assert.equal(phone.values.get(key), "extra-large");
+  const blockedPage = await openTab(blocked);
+  blockedPage.choose("text-size", "large");
+  assert.equal(blockedPage.root.textSize, "large");
+  blockedPage.applySite({ display: { textSize: "small" } });
+  assert.equal(blockedPage.root.textSize, "large");
+  for (const value of sizes) {
     if (value !== standard) assert(css.includes(`[data-text-size="${value}"]`));
   }
+
   // The site default fills in only where this device has no choice of its own.
-  assert.equal(openPage(prefs, new Map(), { display: { textSize: "large" } }).root.dataset.textSize, "large");
-  assert.equal(openPage(prefs, phone, { display: { textSize: "small" } }).root.dataset.textSize, "extra-large");
-  assert.equal(openPage(prefs, new Map(), { display: { textSize: "huge" } }).root.dataset.textSize, standard);
-  const sitePage = openPage(prefs, laptop, { display: { textSize: "large" } });
-  sitePage.chooser.value = "small";
-  sitePage.events.change();
-  assert.equal(laptop.get(key), "small");
+  const sized = async (storage, textSize) => {
+    const page = await openTab(storage);
+    page.applySite({ display: { textSize } });
+    await settle();
+    assert.equal(page.node("text-size").value, page.root.textSize, "the dialog shows the size of the page");
+    return page;
+  };
+  assert.equal((await sized(memoryStorage(), "large")).root.textSize, "large");
+  assert.equal((await sized(phone, "small")).root.textSize, "extra-large");
+  assert.equal((await sized(memoryStorage(), "huge")).root.textSize, standard);
+  const sitePage = await sized(laptop, "large");
+  assert.equal(laptop.values.has(key), false);
+  sitePage.choose("text-size", "small");
+  assert.equal(laptop.values.get(key), "small");
   console.log("Text size applies immediately, survives reload, and stays local to the browser.");
-})();
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

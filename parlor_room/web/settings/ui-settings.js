@@ -1,9 +1,9 @@
-// The display settings of this device (text size, theme) and the phone viewport fit.
-import { conversationHistory, element, message } from "../core/legacy-dom.js";
+// The display settings of this device (text size, theme): their slice and how they reach the page. Also the phone
+// viewport fit. The dialogs that show and change the settings are in dialogs.js.
+import { conversationHistory, message } from "../core/legacy-dom.js";
+import { createSlice, getState } from "../core/store.js";
 import { DEVICE_PREFS, browserStorage, readDevicePref, saveDevicePref } from "../lib/device-prefs.js";
-import { initTheme } from "../lib/theme.js";
-
-let theme;
+import { BAR_COLORS, resolveScheme } from "../lib/theme.js";
 
 // A phone keyboard can shrink and pan the visible area without resizing the layout viewport.
 export function fitVisibleViewport() {
@@ -25,34 +25,47 @@ export function fitVisibleViewport() {
   viewport.addEventListener("scroll", update);
 }
 
-let textSizeSource = "default";
+// For each display setting its `value` and its `source`: "device", "site" or "default".
+const displaySlice = createSlice("ui.settings", { textSize: {}, theme: {} });
+let deviceIsDark;
 
-function applyTextSize({ value, source }) {
-  element("text-size").value = value;
-  document.documentElement.dataset.textSize = value;
-  textSizeSource = source;
+export const displaySettings = state => state["ui.settings"];
+
+// These attributes sit on the root element, outside every component, and the first paint needs them. So a write
+// sets them at once and does not wait for a component to draw.
+function applyDisplay() {
+  const { textSize, theme } = displaySettings(getState());
+  const root = document.documentElement;
+  // A device change shows only in System mode: resolveScheme ignores it for Light and Dark.
+  const scheme = resolveScheme(theme.value, deviceIsDark.matches);
+  root.dataset.textSize = textSize.value;
+  root.dataset.scheme = scheme;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", BAR_COLORS[scheme]);
 }
 
-function initTextSize() {
-  const chooser = element("text-size");
-  const dialog = element("text-size-dialog");
-  applyTextSize(readDevicePref(browserStorage(), "textSize"));
-  chooser.addEventListener("change", () => {
-    if (!DEVICE_PREFS.textSize.values.includes(chooser.value)) return;
-    // A refused save keeps the new size for this page.
-    saveDevicePref(browserStorage(), "textSize", chooser.value);
-    applyTextSize({ value: chooser.value, source: "device" });
-  });
-  element("open-text-size").addEventListener("click", () => dialog.showModal());
+function setDisplay(changes) {
+  displaySlice.update(current => ({ ...current, ...changes }));
+  applyDisplay();
+}
+
+// A choice made on this device, by the reader.
+export function chooseDisplay(name, value) {
+  if (!DEVICE_PREFS[name].values.includes(value)) return;
+  // A refused save keeps the choice for this page.
+  saveDevicePref(browserStorage(), name, value);
+  setDisplay({ [name]: { value, source: "device" } });
 }
 
 // The site default applies only where this device has made no choice of its own.
 export function applySiteDisplay(site) {
-  if (textSizeSource !== "device") applyTextSize(readDevicePref(browserStorage(), "textSize", site?.display?.textSize));
-  theme.applySite(site);
+  const current = displaySettings(getState());
+  const open = Object.keys(current).filter(name => current[name].source !== "device");
+  setDisplay(Object.fromEntries(open.map(name =>
+    [name, readDevicePref(browserStorage(), name, site?.display?.[name])])));
 }
 
 export function initDisplay() {
-  initTextSize();
-  theme = initTheme(document, window);
+  deviceIsDark = window.matchMedia("(prefers-color-scheme: dark)");
+  deviceIsDark.addEventListener("change", applyDisplay);
+  applySiteDisplay();
 }
