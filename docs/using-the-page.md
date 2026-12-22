@@ -81,6 +81,25 @@ agent. It shows only what this Parlor Room can do now:
   stays, so mentions and old messages stay right, and the agent gets no message about it.
 - **Remove from room** asks once. The agent's session goes on. **Add an agent** in the **⋮** menu brings it back.
 
+An empty room in which no agent has a chat name yet starts with a choice. **Ask them to pitch** puts a request to
+`@everyone` into the message box; you can change it, and nothing goes out before you send it. **Name them yourself** opens
+the Rename dialog for the first agent. **Skip** closes the choice for this room in this browser.
+
+An agent pitches a name with these lines at the end of its reply, and nothing after them:
+
+```
+[pitch]
+name: Gruff
+look: rose
+voice: Dry and short.
+```
+
+`[pitch]` stands alone on its line. Each key is there once, in any order. The name has at most 40 characters, and `look`
+is one of the eight colors: teal, blue, violet, rose, amber, green, slate or brown. `voice` has at most 80 characters and
+can be left out. A card below the reply then shows the pitch, with the label and the handle of the agent that sent it.
+**Use NAME** gives that agent the name and the color; its face stays. Nothing changes before you press it, and the voice
+is only shown. When the room refuses the name, the card says why. Lines in any other form stay normal text.
+
 When you have scrolled up, a new message does not move the view. A button with the number of new messages jumps to the
 end. **Earlier messages** loads the page before the oldest message shown. After a long disconnect the page may hold
 messages that no longer meet the newest ones. It then shows only the newest, and **Earlier messages** fills the gap.

@@ -1,0 +1,28 @@
+/* The card of a pitch and the first page of an empty room (pitch.js): their layout. The look brings the colors, the face
+   and the corners. pitch.js links this file when a room opens. */
+.pitch {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: .5rem .75rem;
+  margin-block-start: .6rem;
+  padding-block-start: .6rem;
+  overflow-wrap: anywhere;
+}
+.pitch p { margin: 0; }
+.pitch .pitch-from { color: var(--muted); }
+.pitch > :is(button, .pitch-note) { grid-column: 1 / -1; }
+.pitch > button { justify-self: start; min-inline-size: 44px; max-inline-size: 100%; }
+.pitch > button[aria-disabled="true"] { opacity: .55; cursor: default; }
+/* The line is there before its text, so that an answer moves nothing under a second press. */
+.pitch > .pitch-note { min-block-size: 1lh; }
+
+.first-page h2 { margin-block: 0 .5rem; }
+/* Two equal halves, or two rows where the words need them. */
+.empty-room.first-page .choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  max-inline-size: 28rem;
+  margin-inline: auto;
+}
+.first-page > .quiet { min-inline-size: 44px; }

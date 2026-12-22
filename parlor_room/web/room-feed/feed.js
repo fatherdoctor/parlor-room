@@ -10,6 +10,7 @@ import { currentLook } from "../looks.js";
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
 import { MessageImage } from "./image.js";
 import { Face, memberName, providerWords, text } from "./members.js";
+import { FirstPage, PitchCard, parse, useNameless } from "./pitch.js";
 
 // This module's own slice. Each part has one value for each room ID.
 //   feeds      the messages the page holds (joinSnapshot)
@@ -236,10 +237,12 @@ function Message({ item, feed, members, snapshot, roomId, onMember }) {
   if (sender.role === "operator") handles.push("everyone", "all");
   const drawn = useMemo(() => drawText(source, handles), [source, handles.join(" ")]);
   const [folded, setFolded] = useState(false);
+  // Only a sender that is in the room now has a member, and the person never has one.
+  const pitch = useMemo(() => sender.member ? parse(source) : null, [source, !sender.member]);
   const image = feed.images[item.id];
   return html`
     <article class="message" data-kind=${kind} data-role=${sender.role} data-color=${sender.member?.color}
-      data-short=${drawn.short && !image && !item.ref ? "true" : undefined} data-folded=${folded ? "true" : undefined}
+      data-short=${drawn.short && !image && !item.ref && !pitch ? "true" : undefined} data-folded=${folded ? "true" : undefined}
       data-message-id=${item.id} data-seq=${item.seq}>
       ${kind !== "notice" && html`<${Face} member=${sender.face} onClick=${sender.member && (event => {
         // The name is the button. The face is a larger place to press it.
@@ -260,6 +263,7 @@ function Message({ item, feed, members, snapshot, roomId, onMember }) {
         ${image && html`<${MessageImage} item=${item} image=${image} roomId=${roomId} senderName=${sender.name} />`}
         ${isLong(source) && html`<button type="button" class="fold quiet" aria-expanded=${String(!folded)}
           onClick=${() => setFolded(!folded)}>${folded ? "Show all" : "Show less"}</button>`}
+        ${pitch && html`<${PitchCard} roomId=${roomId} member=${sender.member} pitch=${pitch} />`}
       </div>
     </article>
   `;
@@ -307,11 +311,13 @@ function EmptyRoom({ members, about, direct, onChoose }) {
   `;
 }
 
-export function Feed({ roomId, snapshot, members, about, direct, onMember, onChoose }) {
+export function Feed({ roomId, snapshot, members, about, direct, onMember, onChoose, onAsk, onName }) {
   const feed = useStore(state => roomUi(state).feeds[roomId]);
   // Read below through seenSeq; this line draws again when it moves.
   useStore(state => roomUi(state).seen[roomId]);
   const messages = (feed?.messages ?? []).filter(isShown);
+  // An acknowledgement or an earlier page says that the talk began.
+  const first = useNameless(roomId, members) && feed?.messages.length === 0 && feed.earlier === null;
   const scroller = useRef(null);
   const opened = useRef(false);
   const pinned = useRef(true);
@@ -361,7 +367,8 @@ export function Feed({ roomId, snapshot, members, about, direct, onMember, onCho
           onClick=${() => loadEarlier(roomId)}>${feed.loading !== null ? "Loading…" : "Earlier messages"}</button>
         ${feed.failed && html`<p role="status">Could not load earlier messages. Try again.</p>`}
       </div>`}
-      ${feed && !messages.length && html`<${EmptyRoom} members=${members} about=${about} direct=${direct}
+      ${first && html`<${FirstPage} roomId=${roomId} members=${members} about=${about} onAsk=${onAsk} onName=${onName} />`}
+      ${feed && !messages.length && !first && html`<${EmptyRoom}members=${members} about=${about} direct=${direct}
         onChoose=${onChoose} />`}
       ${messages.map(item => html`<${Message} key=${item.id} item=${item} feed=${feed}
         members=${members} snapshot=${snapshot} roomId=${roomId} onMember=${onMember} />`)}
