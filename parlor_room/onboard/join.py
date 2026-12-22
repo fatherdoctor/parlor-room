@@ -578,6 +578,9 @@ class Join:
             wake = {"registration": str(path("session.json")), "wake_socket": self.sockets["wake"], "caller_uid": place.uid,
                     "enable_file": str(path("wake.enabled")), "stamp_file": str(path("wake.stamp")),
                     "member_file": str(path("member.json"))}
+        if record.link not in (None, place.links / f"{record.id}.json"):
+            # The link to another site. Only the file that is replaced now knows it, so `leave` could not take it back.
+            take_back_link(record)
         self.write("helper.json", {
             "id": record.id, "link": str(place.links / f"{record.id}.json"),
             "registration": str(path("session.json")) if self.helped else None, "wake": wake,

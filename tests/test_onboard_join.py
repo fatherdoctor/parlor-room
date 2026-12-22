@@ -448,6 +448,18 @@ class JoinTests(unittest.TestCase):
                 self.assertNotIn("page_decides", record.read("helper.json"))
                 self.assertEqual(self.powers("claude-rivet"), ("asks", False, False))
 
+    def test_a_join_to_another_site_leaves_no_link_behind(self):
+        self.agent("rivet")
+        self.join()
+        other = self.root / "other"
+        other.mkdir(mode=0o700)
+        # The server of this test does not read that folder.
+        _, out, err = self.run_command("join", "--site", other)
+        self.assertIn(say("join_unknown", name="Rivet"), out, err)
+        self.assertEqual(([path.name for path in other.iterdir()], list(self.links.iterdir())), (["claude-rivet.json"], []))
+        self.assertEqual(self.run_command("leave")[0], 0)
+        self.assertEqual(list(other.iterdir()), [])
+
     def test_doctor_says_what_is_true_of_a_linked_agent(self):
         agent = self.agent("rivet")
         self.join()
