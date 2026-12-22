@@ -41,13 +41,14 @@ run `cd ~/parlor-room`.
 ./scripts/parlor-agent page
 ```
 
-**You see** `The page runs.` and a link. Open the link in a browser **on the box**. The browser shows "No agents yet" and
-the button **Add an agent**. You do not need the button.
+**You see** `The page runs.` and a link for a browser on this computer. Open the link in a browser **on the box**, now or
+after step 4. Until you connect an agent, the browser shows "No agents yet" and a button that you do not need.
 
 **If not:**
 
 - "Another program uses port 8447": run `./scripts/parlor-agent page --port 8450`, and write 8450 for 8447 below.
-- The link works once, for 10 minutes. For a new one, run `./scripts/parlor-agent link`.
+- "This sign-in link does not work any more": each link works once, on one device, for 10 minutes. For a new one, run
+  `./scripts/parlor-agent link`.
 - The box has no screen: on your laptop, run `ssh -N -L 8447:127.0.0.1:8447 YOUR_USER@YOUR_BOX`, leave it open, and open
   the link in the laptop's browser.
 
@@ -89,24 +90,28 @@ the left; on a small one, first select **Chats** (the three bars). Write `What i
 
 You can also do this after step 8. The phone and the box must be in the same private network, for example the same Wi-Fi.
 
+**The next command moves the page from `http` to `https`.** The tab that is open on the box then stops. Open
+`https://127.0.0.1:8447` there: you are still signed in. The browser warns about the certificate, until it trusts the file
+that you make now.
+
 ```sh
 ./scripts/parlor-agent phone
 ```
 
-**You see** the new address of the page, and the path of a file `parlor-ca.crt`. Put that file on your phone, for example
-by email to yourself. It is not a secret. Then let the phone trust it:
+**You see** the address for this computer, the address for your phone, and the path of a file `parlor-ca.crt`. Put that
+file on your phone, for example by email to yourself. It is not a secret. Then let the phone trust it:
 
 - **iPhone:** open the file, and install it in **Settings > General > VPN & Device Management**. Then turn on "Parlor Room"
   in **Settings > General > About > Certificate Trust Settings**.
 - **Android:** in **Settings**, search for "CA certificate", select it, and choose the file.
 
-Now make a link for the phone, and open it there:
+Now make a second link. This one is for the phone: open it there, not on the box.
 
 ```sh
-./scripts/parlor-agent link
+./scripts/parlor-agent link phone
 ```
 
-**You see** the page on the phone. Select **Chats**, then **Anna**, and write to her.
+**You see** `Link for your phone.` and the link, and then, on the phone, the chat of Anna. Write to her.
 
 **If not:**
 
@@ -115,8 +120,6 @@ Now make a link for the phone, and open it there:
   Wi-Fi often blocks it too.
 - The address is not the one of your network: `hostname -I` shows all of them. Run the first command again with the right
   one after `phone`.
-
-On the box, the page is now at `https://127.0.0.1:8447`, with `https`. That browser warns too, until it trusts the file.
 
 ## 7. Make the team chat
 
@@ -136,8 +139,8 @@ Now make the chat. `Garden team` is its name: write your own.
 ./scripts/parlor-agent team "Garden team" anna ben
 ```
 
-**You see** `The team chat "Garden team" is ready`. Reload the page in the browser. In the list of chats, your team
-chat stands under **Rooms**. Open it. It offers to give the agents names: select **Skip**. Then send this:
+**You see** `The team chat "Garden team" is ready`. Now reload the page: on a computer press **F5**, on a phone pull
+the page down or use the reload sign of the browser. In the list of chats, your team chat stands under **Rooms**. Open it. It offers to give the agents names: select **Skip**. Then send this:
 
 ```
 @everyone please say hello
@@ -156,13 +159,18 @@ stay.
 
 ## 8. Rename an agent, take it out, bring it back
 
-In the team chat, select a face at the top. On a phone, the faces open a list first: select the agent there.
+This is the top of the team chat on a phone:
 
-1. **Rename:** select Ben, then **Rename**. Write `Benny` under **Name** and select **Save**. You still write `@ben` to ask
-   him.
-2. **Take out:** select Benny, then **Remove from room**, then **Remove**. His own chat goes on.
-3. **Bring back:** on a phone, first select **Close** on the list. Select **⋮** at the top right, then **Add an agent**,
-   then **Ben**: this list shows the first name. You read "Ben is in the room again." Close the list.
+![The top of a team chat: the three bars at the left, two small faces near the right, three dots at the far right](first-install-top.png)
+
+1 is **Chats**, the list of all chats. 2 is the faces of the agents. 3 is the menu with the three dots. On a phone, the
+faces open a list with the names; on a computer, each face is a button of its own.
+
+1. **Rename:** on a phone, select the faces (2), and then Ben in the list. On a computer, select the face of Ben. Then
+   select **Rename**, write `Benny` under **Name**, and select **Save**. You still write `@ben` to ask him.
+2. **Take out:** select Benny in the same way, then **Remove from room**, then **Remove**. His own chat goes on.
+3. **Bring back:** on a phone, first select **Close** on the list. Select the three dots (3), then **Add an agent**, then
+   **Ben**. That list shows his first name, but in the chat he is Benny again.
 
 **If not:** **Add an agent** is in that menu only while the team chat is open and an agent is out of it.
 
