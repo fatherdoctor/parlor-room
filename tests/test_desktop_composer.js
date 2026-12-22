@@ -58,7 +58,10 @@ const center = rect => rect.y + rect.height / 2;
 
 async function layout(page) {
   return {
-    events: await box(page.locator("#events")),
+    events: await page.locator("#events").evaluate(node => {
+      const { left, right } = node.getBoundingClientRect(), style = getComputedStyle(node);
+      return { left: left + parseFloat(style.paddingLeft), right: right - parseFloat(style.paddingRight) };
+    }),
     footer: await box(page.locator(".conversation-footer")),
     composer: await box(page.locator("#composer")),
     chips: await box(page.locator("#composer-context")),
@@ -74,14 +77,13 @@ test("desktop: one column, the chips under the composer, the same layout for eve
     for (const [index] of sessions.entries()) {
       await open(page, index);
       await emit(page, { context });
-      await page.waitForFunction(() => document.querySelectorAll("#composer-context li").length === 6);
+      await page.waitForFunction(() => document.querySelectorAll("#composer-context li").length === 5);
       layouts.push(await layout(page));
     }
     for (const result of layouts) {
-      assert.deepEqual(result.keys, ["project", "connection", "branch", "model", "effort", "permission_mode"]);
+      assert.deepEqual(result.keys, ["project", "branch", "model", "effort", "permission_mode"]);
       // The transcript and the footer share one column; the chips sit inside it, under the box.
-      assert.equal(result.events.x, result.footer.x);
-      assert.equal(result.events.width, result.footer.width);
+      assert.deepEqual([result.events.left, result.events.right], [result.composer.x, result.composer.x + result.composer.width]);
       assert.ok(result.chips.y >= result.composer.y + result.composer.height, "the chips are under the box");
       assert.ok(result.chips.x >= result.composer.x
         && result.chips.x + result.chips.width <= result.composer.x + result.composer.width + 0.5);
@@ -92,9 +94,9 @@ test("desktop: one column, the chips under the composer, the same layout for eve
     // A provider that gives fewer details shows fewer chips in the same place: one row instead of two, with the
     // same start and the same bottom edge.
     await emit(page, { context: { model: "example-model-2" } });
-    await page.waitForFunction(() => document.querySelectorAll("#composer-context li").length === 2);
+    await page.waitForFunction(() => document.querySelectorAll("#composer-context li").length === 1);
     const fewer = await layout(page);
-    assert.deepEqual(fewer.keys, ["connection", "model"]);
+    assert.deepEqual(fewer.keys, ["model"]);
     const bottom = rect => rect.y + rect.height;
     assert.deepEqual([fewer.chips.x, bottom(fewer.chips)], [layouts[0].chips.x, bottom(layouts[0].chips)]);
     assert.equal(await page.locator('#composer-context li[data-key="model"] .chip-value').textContent(),
@@ -113,7 +115,7 @@ test("desktop: the composer box grows with the text and stops at its cap", async
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await openPage(browser, { width: 1280, height: 800 });
-    await emit(page, {});
+    await emit(page, { context });
     const input = page.locator("#message");
     await input.fill("One line");
     const one = (await box(input)).height;
@@ -138,7 +140,7 @@ test("phone: the chips stay hidden so the composer keeps its space", async () =>
   try {
     const page = await openPage(browser, { width: 390, height: 844 });
     await emit(page, { context });
-    await page.waitForFunction(() => document.querySelectorAll("#composer-context li").length === 6);
+    await page.waitForFunction(() => document.querySelectorAll("#composer-context li").length === 5);
     assert.equal(await page.locator("#composer-context").isVisible(), false);
   } finally {
     await browser.close();

@@ -5,6 +5,8 @@
 .message[data-kind="message"][data-role="operator"] > .body { background: var(--bubble); }
 .message[data-kind="notice"] { color: var(--muted); }
 .message .copy { min-width: 0; margin-block: 0; font-size: .875rem; line-height: 1.4; }
+/* A bubble can be wider than a line of text should be. Code and tables take the whole width. */
+.message .copy > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) { max-inline-size: 42rem; }
 
 /* The time, and how long the agent worked. It never costs a line: it stands at the end of the last one, or it lies on the
    lower edge while somebody taps the message or swipes the conversation. */

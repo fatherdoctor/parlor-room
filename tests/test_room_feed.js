@@ -426,8 +426,8 @@ for (const [width, height] of [[1280, 720], [390, 844], [320, 640]]) {
       assert.ok(Math.abs(middle(notice) - middle(feed)) < 8, "the notice is centered");
 
       const panel = await boxOf(page, ".room .composer");
-      const edge = await page.locator(".room > .feed").evaluate(node => 2 * parseFloat(getComputedStyle(node).paddingLeft));
-      assert.ok(Math.abs(panel.width + edge - feed.width) <= 1, "the box has the width of the messages");
+      const bubble = await boxOf(page, '.message[data-kind="message"] > .body');
+      assert.ok(Math.abs(panel.left - bubble.left) <= 1 && Math.abs(panel.right - bubble.right) <= 1, "the box has the edges of the messages");
       const parts = await Promise.all([".composer textarea", ".at-button", ".add-button", ".send-button"].map(part => boxOf(page, `.room ${part}`)));
       const [text, at, , send] = parts;
       for (const part of parts) assert.ok(part.height >= 44 && part.width >= 44, JSON.stringify(parts));
@@ -819,6 +819,42 @@ test("two posts in a row keep their order, and each has its own mark", async () 
     assert.deepEqual(await ownRows(page), [["One", "Not sent", "Not sent. Tap to try again"], ["Two", "Received", null]]);
   }, { send: route => { answers.push(route); } });
 });
+
+for (const [width, touch] of [[360, true], [390, true], [900, false], [1024, true], [1440, false]]) {
+  test(`at ${width} px the mark of a post lies on the lower right edge of its bubble, as in a chat, and covers nothing`, async () => {
+    const answers = [];
+    await withRoom(async ({ page, emit, sends }) => {
+      await emit(snapshotOf(span(1, 3)));
+      await waitForSeq(page, 3);
+      await lookLoaded(page);
+      const field = page.locator(".room .composer textarea");
+      for (const text of ["Yes", "No", "Later"]) {
+        await field.fill(text);
+        await field.press("Enter");
+      }
+      await sendsReach(sends, 1);
+      await answers[0].fulfill({ json: { ok: true } });
+      await sendsReach(sends, 2);
+      await answers[1].fulfill({ status: 409, json: { error: "other" } });
+      await sendsReach(sends, 3);
+      for (const [text, word] of [["Yes", "Received"], ["No", "Not sent"], ["Later", "Sent"]]) await ownMark(page, text, word);
+      const rows = await page.locator('.feed .message[data-role="operator"]').evaluateAll(nodes => nodes.map(node => Object.fromEntries(
+        [["sign", ".sign"], ["bubble", ".body"], ["face", ".face"], ["time", "time"], ["text", ".copy > p"], ["line", ".again"]]
+          .map(([name, part]) => [name, node.querySelector(part)?.getBoundingClientRect().toJSON() ?? null]))));
+      assert.equal(rows.length, 3);
+      for (const [index, { sign, bubble, face, time, text, line }] of rows.entries()) {
+        const name = `${index}: ${JSON.stringify({ sign, bubble })}`;
+        assert.deepEqual([sign.width, sign.height], [18, 18], name);
+        assert.ok(Math.abs(sign.top + 9 - bubble.bottom) <= 1, `half over the edge, ${name}`);
+        assert.ok(Math.abs(bubble.right - sign.right - 12) <= 1, `at the right, ${name}`);
+        // The ring around the mark has 2 px.
+        for (const above of [face, time, text]) assert.ok(above.bottom <= sign.top - 1, `${name}: ${JSON.stringify(above)}`);
+        const next = rows[index + 1]?.bubble;
+        if (next) assert.ok(next.top >= sign.bottom + 2 && next.top >= (line?.bottom ?? 0), `the next bubble is free, ${name}`);
+      }
+    }, { viewport: { width, height: 844 }, touch, send: route => { answers.push(route); } });
+  });
+}
 
 test("a 429 keeps the text and its client_msg_id, and says when to try again", async () => {
   const send = (route, body, count) => count === 1

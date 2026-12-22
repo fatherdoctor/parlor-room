@@ -20,37 +20,20 @@ test("every provider gets the same chips in the same order when it gives the sam
   const layouts = providers.map(provider => contextChips(
     { id: provider, label: provider, provider, send: true }, { connection: "connected", context: full }));
   for (const chips of layouts) {
-    assert.deepEqual(chipKeys(chips), ["project", "connection", "branch", "model", "effort", "permission_mode"]);
-    assert.deepEqual(chips.map(chip => chip.label), ["Project", "Connection", "Branch", "Model", "Effort", "Permissions"]);
+    assert.deepEqual(chipKeys(chips), ["project", "branch", "model", "effort", "permission_mode"]);
+    assert.deepEqual(chips.map(chip => chip.label), ["Project", "Branch", "Model", "Effort", "Permissions"]);
   }
   assert.deepEqual(layouts[1], layouts[0]);
   assert.deepEqual(layouts[2], layouts[0]);
 });
 
-test("a detail appears only when the provider gives it; the connection always appears", async () => {
+test("a detail appears only when the provider gives it, and none says the connection: the dot does", async () => {
   const { contextChips } = await load();
   const session = { id: "s", label: "S", provider: "gemini", send: true };
-  assert.deepEqual(contextChips(session, { connection: "connected" }),
-    [{ key: "connection", label: "Connection", value: "Connected" }]);
+  assert.deepEqual(contextChips(session, { connection: "connected", context: { connection: "Connected" } }), []);
   assert.deepEqual(chipKeys(contextChips(session, { connection: "connected", context: { model: "m", branch: "b" } })),
-    ["connection", "branch", "model"]);
+    ["branch", "model"]);
   assert.deepEqual(contextChips(null, null), []);
-});
-
-test("the connection chip follows the page's own state and says when a session is read only", async () => {
-  const { contextChips } = await load();
-  const value = (send, connection) =>
-    contextChips({ id: "s", label: "S", send }, { connection }).find(chip => chip.key === "connection").value;
-  assert.equal(value(true, "connected"), "Connected");
-  assert.equal(value(true, "connecting"), "Connecting");
-  assert.equal(value(true, "stalled"), "Waiting for updates");
-  assert.equal(value(true, "disconnected"), "Offline");
-  assert.equal(value(false, "connected"), "Connected, read only");
-  assert.equal(value(true, "toString"), "Connecting");
-  // A provider cannot claim a connection the page has not seen.
-  const chips = contextChips({ id: "s", label: "S", send: true },
-    { connection: "disconnected", context: { connection: "Connected" } });
-  assert.equal(chips.find(chip => chip.key === "connection").value, "Offline");
 });
 
 test("the latest snapshot wins over the session's configured details", async () => {
@@ -58,7 +41,7 @@ test("the latest snapshot wins over the session's configured details", async () 
   const session = { id: "s", label: "S", send: true, context: { project: "configured", model: "old-model" } };
   const chips = contextChips(session, { connection: "connected", context: { model: "new-model" } });
   assert.deepEqual(chips.map(chip => [chip.key, chip.value]),
-    [["project", "configured"], ["connection", "Connected"], ["model", "new-model"]]);
+    [["project", "configured"], ["model", "new-model"]]);
 });
 
 test("odd provider values are left out, never cut or rendered as markup", async () => {
@@ -67,7 +50,7 @@ test("odd provider values are left out, never cut or rendered as markup", async 
   const session = { id: "s", label: "S", send: true };
   for (const context of [null, "text", ["model"], 42, { model: 42 }, { model: { name: "x" } }, { model: "  " },
     { model: "x".repeat(121) }]) {
-    assert.deepEqual(Object.keys(values(contextChips(session, { connection: "connected", context }))), ["connection"],
+    assert.deepEqual(Object.keys(values(contextChips(session, { connection: "connected", context }))), [],
       JSON.stringify(context));
   }
   const kept = values(contextChips(session, { connection: "connected",
@@ -254,8 +237,7 @@ test("the chip list is rebuilt only when a chip changes, and hides with no sessi
   renderContextChips(list, session, state);
   assert.equal(list.hidden, false);
   assert.equal(list.builds, 1);
-  const [connection, model] = list.children;
-  assert.equal(connection.dataset.key, "connection");
+  const [model] = list.children;
   assert.equal(model.title, "Model: m1");
   assert.deepEqual(model.children.map(part => [part.className, part.textContent]),
     [["chip-label", "Model"], ["chip-value", "m1"]]);

@@ -75,6 +75,8 @@ async function main() {
     assert.notEqual(warmPage, "#171326", "the grounds follow");
     await saved(1);
     assert.deepEqual(saves, ["warm"]);
+    // The copy comes with the answer of the save, a moment after the server got it.
+    await phone.waitForFunction(() => JSON.parse(localStorage.getItem("parlor-room-colors"))?.choice === "warm");
 
     // A reload keeps it, and the first paint has it before the server answers.
     answers = false;

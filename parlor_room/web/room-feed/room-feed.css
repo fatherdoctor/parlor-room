@@ -6,7 +6,7 @@
 /* The space at the two sides of a room, for its head and for the buttons of the page on it. The part for the round corners
    of a phone comes from shell/layout.css, the same as for a one-to-one chat. */
 .conversation {
-  --room-side: max(.75rem, var(--corner-side));
+  --room-side: max(.75rem, var(--corner-side), var(--scrollbar));
   /* The icon, and not the space for the finger around it, stands on the line of the messages. */
   --head-side: calc(var(--room-side) - .7rem);
   --room-top: var(--corner-top);
@@ -96,7 +96,8 @@
   overflow: auto;
   overflow-anchor: none;
   overscroll-behavior: contain;
-  padding: .8rem var(--room-edge);
+  scrollbar-gutter: stable both-edges;
+  padding: .8rem max(0px, var(--room-edge) - var(--scrollbar));
 }
 .feed > * { flex: none; }
 .feed:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
