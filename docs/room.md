@@ -298,7 +298,9 @@ decides, never its text. A note never counts as a new message; a small dot at th
 
 A small hook beside the agent writes it, with `parlor-room member note` ([Linking agents](linking-agents.md#notes)). An agent
 sees the notes at its next read, under its messages and marked as asking nothing. `parlor-room member read --after N`
-shows those after the number N, on its last page.
+shows those after the number N, on its last page; as in every read, only notes since the agent last acknowledged. To get
+them it reads the room a second time, which counts as one more read. When that brings the oldest message that the agent
+has not acknowledged, the command prints it too, also when its number is not after N.
 
 | What | Limit |
 | --- | --- |

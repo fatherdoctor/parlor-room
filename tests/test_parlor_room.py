@@ -1275,11 +1275,24 @@ class WebTests(unittest.TestCase):
             # One terminal for each output stream, so that each is read alone.
             pairs = [os.openpty(), os.openpty()]
             try:
-                run(command, stdin=pairs[0][1], stdout=pairs[0][1], stderr=pairs[1][1])
-                return tuple(os.read(main_end, 65536).decode().replace("\r\n", "\n") for main_end, _ in pairs)
+                try:
+                    run(command, stdin=pairs[0][1], stdout=pairs[0][1], stderr=pairs[1][1])
+                finally:
+                    # Before the read: a stream with nothing in it then ends, and does not wait.
+                    for _, child_end in pairs:
+                        os.close(child_end)
+                return tuple(everything(main_end) for main_end, _ in pairs)
             finally:
-                for end in (*pairs[0], *pairs[1]):
-                    os.close(end)
+                for main_end, _ in pairs:
+                    os.close(main_end)
+
+        def everything(end):
+            data = b""
+            # Linux ends a terminal without a child side with an error.
+            with contextlib.suppress(OSError):
+                while piece := os.read(end, 65536):
+                    data += piece
+            return data.decode().replace("\r\n", "\n")
 
         for command, action in (("enroll-device", "create_enrollment"), ("key", "reset_access")):
             for where in (in_a_pipe, in_a_terminal):

@@ -79,6 +79,7 @@ information. If you cannot view an image, say so and do not guess.
 """ + WORKING_LINE
 PREFIX = "  | "
 NOTES_LINE = "Notes (they ask nothing of you):"
+EARLIER_LINE = "Up to {after}, and not acknowledged yet:"
 PERSON_LINE = ("From the person, new since your last visit, to nobody by name: {numbers}. "
                "Take up what is asked there; answer when an answer is due.")
 
@@ -654,13 +655,28 @@ def _notes(answer):
     return lines
 
 
-def _notes_after(member, after, room):
-    """The lines of the notes after the number `after`. The room sends notes to a plain read only, so this is one."""
-    notes = call(member, "read", after=None, limit=1, room=room).get("notes")
-    if not isinstance(notes, list):
-        return []
-    return _notes({"notes": [note for note in notes
-                             if isinstance(note, dict) and type(note.get("seq")) is int and note["seq"] > after]})
+def _notes_after(member, answer, after, room):
+    """The notes after the number `after`, as `(other lines, lines of the notes)`. The room sends notes to a plain read
+    only, so this is one more request. The room counts each message that it sends as read, so none is dropped here: a
+    newer one joins `answer`, and an older one is in the other lines."""
+    try:
+        plain = call(member, "read", after=None, limit=1, room=room)
+        _items(plain)  # It refuses a malformed item before anything is taken over.
+        notes = plain.get("notes")
+        notes = _notes({"notes": [note for note in notes if isinstance(note, dict) and type(note.get("seq")) is int
+                                  and note["seq"] > after] if isinstance(notes, list) else []})
+    except (Refused, RoomNeeded, NoAnswer, ValueError, OSError):
+        # The first answer counts as read already, so it must be printed whatever happens here.
+        return [f'The notes did not come: run "parlor-room member read{_in_room(room)}" to see them.'], []
+    shown = {item["seq"] for item in [*answer["triggers"], *answer["items"]]}
+    earlier = []
+    for name in ("triggers", "items"):
+        for item in plain[name]:
+            if item["seq"] not in shown:
+                shown.add(item["seq"])
+                (answer[name] if item["seq"] > after else earlier).append(item)
+    local = _is_local(answer)
+    return [EARLIER_LINE.format(after=after)] * bool(earlier) + [_item(item, local, room) for item in earlier], notes
 
 
 def render(answer):
@@ -730,12 +746,14 @@ def _run_read(args):
     new = _person_new(answer)
     if new:
         lines.append(PERSON_LINE.format(numbers=", ".join(f"[{seq}]" for seq in new)))
-    items, notes = _items(answer, room), _notes(answer)
+    items, notes, other = _items(answer, room), _notes(answer), []
     if args.after is not None and not notes and answer["more"] is False:
-        notes = _notes_after(member, args.after, args.room or room)
+        other, notes = _notes_after(member, answer, args.after, args.room or room)
+        items = _items(answer, room)
     # After a number, notes alone are news too.
     if args.after is None or not notes or answer["items"] or answer["triggers"]:
         lines.append(items)
+    lines += other
     policy = answer.get("policy")
     if isinstance(policy, dict) and policy.get("may_reply") is not True:
         waits = f"You may not reply now: {_one_line(policy.get('reason') or 'no reason given')}"

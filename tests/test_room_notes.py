@@ -275,8 +275,10 @@ class ReadTests(NotesCase):
 class ReadAfterTests(NotesCase):
     """`read --after N` of `planner-b`, as the command prints it, with the answers of the room."""
 
-    def command(self, after):
+    def command(self, after, plain_fails=False):
         def call(member, verb, /, **fields):
+            if plain_fails and fields["after"] is None:
+                raise cli.NoAnswer("The room did not answer in time")
             listener = members.Listener(self.settings.room)
             given = {key: value for key, value in fields.items() if key in ("after", "limit") and value is not None}
             answer = listener.read(pipeline.real_gates(), Principal("planner-b", "agent"), given)[0]
@@ -304,6 +306,23 @@ class ReadAfterTests(NotesCase):
                 self.assertEqual((f"The item of {name}." in text, f"The note of {name}." in text), (item, note))
                 self.assertEqual("No new items." in text, not item and not note)
                 self.assertNotIn("Old news.", text)
+
+    def test_what_counts_as_read_was_printed(self):
+        for name, plain_fails in (("both requests", False), ("the second one fails", True)):
+            with self.subTest(name):
+                self.say(f"Skipped, {name}.")
+                after = self.say("Good morning.")
+                new = self.say("The plan is ready.")
+                self.note()
+                before = self.fetched()
+                text = self.command(after, plain_fails)
+                fetched = self.fetched() - before
+                self.assertIn(new, fetched)
+                for seq in fetched:
+                    self.assertIn(f"[{seq}] ", text)
+
+    def fetched(self):
+        return {seq for seq, in self.rows("SELECT seq FROM deliveries WHERE member_id = 'planner-b' AND state = 'fetched'")}
 
 
 class PersonNewTests(NotesCase):
