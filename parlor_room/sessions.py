@@ -11,7 +11,7 @@ from .access import Access
 from .codex_adapter import CodexAdapter
 from .codex_read_bridge import CodexBridgeAdapter
 from .registry import Registry, parse_grants
-from .site_config import load_site_config, parse_room
+from .site_config import load_site_config, parse_rooms, parse_wake_ledger
 from .snapshot import Adapter, Snapshot
 from .transcript import TRANSCRIPT_FORMATS, TranscriptAdapter
 from .windows_codex import PipeCodexAdapter
@@ -185,15 +185,23 @@ class Settings:
             session = Session(row)
             self.static_sessions[session.id] = session
         self.registry = Registry(parse_grants(config.get("registrations")), self.static_sessions, Session)
-        # No room block: no room, and nothing below runs.
-        self.room = parse_room(config["room"]) if "room" in config else None
-        if self.room is not None:
-            self.check_room()
+        # Every room in the order of the file; `room` is the group room, or None. No room block: no room, and
+        # nothing below runs.
+        self.rooms = parse_rooms(config)
+        self.room = next((item for item in self.rooms if item.form == "group"), None)
+        self.wake_ledger = parse_wake_ledger(config, self.rooms)
+        if self.rooms:
+            self.check_rooms()
+            # Last, so a configuration that is refused never reaches the store or the ledger.
+            room.configure(self.rooms, self.wake_ledger)
 
-    def check_room(self):
+    def check_rooms(self):
         """The start check of a configuration that names a room. Any refusal here stops the start."""
         room.start_check()
-        for member in self.room.members:
+        for member in (member for item in self.rooms for member in item.members):
+            if member.kind == "runner":
+                # It has no session: its row holds the owner UID, which `site_config` checked.
+                continue
             session = self.static_sessions.get(member.session)
             if session is None:
                 # An owner may link the session later; until then the member is offline. With no grant there

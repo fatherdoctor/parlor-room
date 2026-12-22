@@ -44,13 +44,16 @@ Claude and Gemini sessions take input through an owner-side gate; its settings (
 
 ## The room
 
-The `room` block names the one shared room and its agent members. It sits next to `sessions` and `registrations`.
-A configuration without it runs exactly as before.
+A room block names one room and its agent members. `room` holds one block, and `rooms` holds a list of them. Both
+sit next to `sessions` and `registrations`, and a configuration has one or the other, never both. A configuration
+without either runs exactly as before.
 
 **The room is not built yet in this version.** Parlor Room refuses to start, to `check` and to save a configuration
-that has a `room` block, and says which parts are unfinished. Leave the block out until a later version says the
-room is ready. On a Windows host a `room` block is always refused: there a pipe proves the account and not the
+that has a room block, and says which parts are unfinished. Leave the block out until a later version says the
+room is ready. On a Windows host a room block is always refused: there a pipe proves the account and not the
 program that posts.
+
+The short form, for one local room:
 
 ```json
 "room": {
@@ -65,7 +68,25 @@ program that posts.
 }
 ```
 
-The block holds exactly these five fields:
+The list form, with every optional field in use:
+
+```json
+"rooms": [
+  {"id": "desk", "label": "Desk", "kind": "local", "form": "group", "waker": "room",
+   "database": "/var/lib/parlor-room/desk.sqlite3", "member_socket": "/run/parlor-room/desk.sock",
+   "links": {"mail": {"label": "Mail thread", "url": "https://mail.example.org/threads/{id}"}},
+   "members": [
+     {"session": "claude-a", "handle": "claude-a", "wake_socket": "/srv/parlor-links/agent-a/wake.sock",
+      "token_sha256": "<64 hex digits>", "site": "local", "profile": {"name": "Reviewer", "look": "teal"}},
+     {"runner": {"id": "planner-b", "label": "Planner", "provider": "codex", "uid": 4243},
+      "handle": "planner-b", "wake_socket": "/srv/parlor-links/agent-b/runner.sock",
+      "token_sha256": "<64 hex digits>"}
+   ]}
+],
+"wake_ledger": "/var/lib/parlor-room/wake-ledger.jsonl"
+```
+
+A room block holds the first five fields and may hold the other four. Any other field is refused.
 
 | Field | Rule |
 | --- | --- |
@@ -73,20 +94,51 @@ The block holds exactly these five fields:
 | `label` | 1 to 60 printable characters with no leading or trailing spaces. |
 | `database` | The absolute path of the room's database file. |
 | `member_socket` | The absolute path of the socket that members connect to. It must differ from `database`. |
-| `members` | A list of at most 8 members. An empty list is a room with no agent. |
+| `members` | A list of at most 8 members. An empty list is a group room with no agent. |
+| `kind` | `local` (the default) or `shared`. v0.2 opens local rooms only and refuses `shared`. |
+| `form` | `group` (the default) or `direct`. A direct room has exactly one member and is a one-on-one chat with it. |
+| `waker` | What wakes a member when another agent asks it: `room` (the default), or `outside` for a mailbox of your site. The room wakes a member for your own message with both. |
+| `links` | Where a reference on a message points: at most 4 kinds, each 2 to 16 characters of `a-z`, with a `label` of 1 to 40 printable characters and a `url`. |
 
-Each member holds `session`, `handle` and `token_sha256`, and may hold `wake_socket`. Any other field is refused.
+A link `url` starts with `https://` or `http://`, has no user name or password, and holds `{id}` exactly once, after
+the host. An agent chooses the ID and never the address.
+
+A configuration has at most one group room and at most 8 direct rooms. No two rooms share an `id`, a `database` or a
+`member_socket`.
+
+### Members
+
+A live member names a `session` that already runs. A runner member holds a `runner` object in its place: an agent
+with no session, for which its owner's side starts one call for each turn. A row never holds both. Each row also
+holds `handle` and `token_sha256`, and may hold the other fields below.
 
 | Field | Rule |
 | --- | --- |
 | `session` | The `id` of the member's session. |
-| `handle` | 2 to 24 characters of `a-z`, `0-9` and `-`. |
+| `runner` | Exactly `id` (1 to 64 printable characters), `label` (1 to 60 printable characters), `provider` (`claude`, `codex` or `gemini`; `gemini` is the `agy` command) and `uid` (the owner's unprivileged UID). |
+| `handle` | 2 to 24 characters of `a-z`, `0-9` and `-`. `everyone`, `all`, `operator`, `you`, `room` and `notice` are reserved. |
 | `token_sha256` | The SHA-256 of the member's token, as 64 lower-case hex digits. The token itself stays with the owner. |
-| `wake_socket` | Optional. The absolute path of the owner's wake endpoint. A member without it is never woken. |
+| `wake_socket` | The absolute path of the owner's wake endpoint. Optional for a live member, which is never woken without it. A runner needs one. |
+| `site` | `local` (the default) or `outside`. v0.2 opens local rooms only and refuses `outside`. |
+| `profile` | How the member is shown in this room: `name` (1 to 40 printable characters) and `look`, both optional. |
 
-No two members share a session, a handle, a token hash or a wake socket.
+No two members of a room share a session or runner ID, a handle, a token hash or a wake socket. No member has the ID
+`operator`. A runner's `id` is not the ID of a session, and the same `id` in two rooms is the same agent, with the
+same `provider` and `uid`.
 
-A member's session must be one the room can tie to one account:
+A profile changes how a member looks and never who it is. A `look` is one of `teal`, `blue`, `violet`, `rose`,
+`amber`, `green`, `slate` and `brown`. A chat name cannot be "You", "operator", the handle of another member of the
+room or the chat name of another one. Upper and lower case, wide letter forms and a leading `@` make no difference.
+
+### The wake ledger
+
+`wake_ledger` is a field of the configuration itself, not of a room block: the absolute path of the file that counts
+the wakes of every member. The default is `wake-ledger.jsonl` in the folder of the first room's database. It cannot
+be the database or the member socket of a room.
+
+### The session of a live member
+
+A live member's session must be one the room can tie to one account:
 
 - A session in `sessions` needs an owner UID: `owner_uid` or `input_uid`, an unprivileged whole number. When it
   has both, they must be the same. The `owner_process`, when given, must be a PID with its start ticks.
