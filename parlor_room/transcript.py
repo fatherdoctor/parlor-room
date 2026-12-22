@@ -373,6 +373,13 @@ def _process_start_owned(pid, uid):
     return process_start(pid)
 
 
+class GateUnreachable(OSError, RuntimeError):
+    """The input gate is gone, refuses, or belongs to another user, so no byte of the request left.
+
+    It is also a RuntimeError because callers already see a gate of a different user as one.
+    """
+
+
 class TranscriptAdapter:
     multiline = False
     queued_input = False
@@ -436,6 +443,8 @@ class TranscriptAdapter:
             try:
                 prefetched_gate = self.exchange({"type": "status"}, timeout=0.7)
                 self.refresh_owner(prefetched_gate)
+            except GateUnreachable:
+                self.end_unreachable_receipt()
             except (TimeoutError, OSError, RuntimeError, ValueError):
                 prefetched_gate = None
         if not self.owner_current():
@@ -497,7 +506,10 @@ class TranscriptAdapter:
             except TimeoutError:
                 status = "Terminal status is slow."
                 self.check_receipt_deadline(None)
-            except (OSError, RuntimeError, ValueError):
+            except (OSError, RuntimeError, ValueError) as exc:
+                if isinstance(exc, GateUnreachable):
+                    # Before update_owner, which would end the receipt without the late watch.
+                    self.end_unreachable_receipt()
                 self.update_owner(None)
                 status = "Terminal unavailable."
                 self.check_receipt_deadline(None)
@@ -617,6 +629,11 @@ class TranscriptAdapter:
         self.delivery = status
         self.warn_until = time.monotonic() + LATE_RECEIPT_SECONDS if status == "unconfirmed" else None
 
+    def end_unreachable_receipt(self):
+        """The receipt time limit runs only on an idle gate, so a gate that is gone ends the wait itself."""
+        if self.receipt:
+            self.finish_receipt("unconfirmed", late=True)
+
     def expire_warning(self):
         if self.warn_until is not None and time.monotonic() >= self.warn_until:
             self.late = None
@@ -652,6 +669,9 @@ class TranscriptAdapter:
         try:
             result = self.exchange({"type": "send", "transcript": self.generation, "text": message,
                                     "owner_generation": self.owner_generation}, timeout=3.5)
+        except GateUnreachable as exc:
+            # Nothing left, so there is no receipt to wait for.
+            raise RuntimeError("Terminal unavailable") from exc
         except (OSError, RuntimeError, ValueError):
             result = {"reason": "unconfirmed"}
         if result.get("accepted") is True:
@@ -676,9 +696,14 @@ class TranscriptAdapter:
         deadline = time.monotonic() + timeout
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
             channel.settimeout(timeout)
-            channel.connect(self.input_socket)
-            if peer_uid(channel) != self.input_uid:
-                raise RuntimeError("The input gate belongs to a different user")
+            # Every GateUnreachable is raised before sendall; the with block closes the socket on the way out.
+            try:
+                channel.connect(self.input_socket)
+                owner = peer_uid(channel)
+            except OSError as exc:
+                raise GateUnreachable("The operator input gate is not reachable") from exc
+            if owner != self.input_uid:
+                raise GateUnreachable("The input gate belongs to a different user")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("The operator input gate did not reply")
