@@ -332,6 +332,7 @@ export function Feed({ roomId, snapshot, members, about, direct, onMember, onCho
   const arrivals = follow || seen === null ? 0 : messages.filter(item => item.seq > seen).length;
 
   function settle() {
+    if (!scroller.current) return; // A scroll event can arrive after the person left the room.
     pinned.current = atEnd(scroller.current);
     if (pinned.current && feed) markSeen(roomId, feed.generation, newestSeq(feed));
   }
