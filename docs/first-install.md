@@ -68,6 +68,9 @@ leave the agent, but let it run: press **Ctrl-b**, let go, and press **d**.
 
 To look at the agent again, run the same command again.
 
+Do you work in a tmux of your own already? Then the command prints a `tmux switch-client` line: run it, and come back with
+**Ctrl-b** and then **L**, not **d**.
+
 ## 4. Connect it
 
 ```sh
@@ -91,22 +94,25 @@ the left; on a small one, first select **Chats** (the three bars). Write `What i
 
 You can also do this after step 8. The phone and the box must be in the same private network, for example the same Wi-Fi.
 
-**The next command moves the page from `http` to `https`.** The tab that is open on the box then stops. Open
-`https://127.0.0.1:8447` there: you are still signed in. The browser warns about the certificate, until it trusts the file
-that you make now.
+The next command moves the page from `http` to `https`. The old address then only says where the page is now.
 
 ```sh
 ./scripts/parlor-agent phone
 ```
 
-**You see** the address for this computer, the address for your phone, and the path of a file `parlor-ca.crt`. Put that
-file on your phone, for example by email to yourself. It is not a secret. Then let the phone trust it:
+**You see** what to do on this computer, and then on your phone.
+
+**On this computer,** the browser stays signed in and needs no new link. Open `https://127.0.0.1:8447`. The browser warns
+about the certificate, because it does not know the file below: go on.
+
+**On your phone,** first the certificate. Put the file `parlor-ca.crt`, whose path the command shows, on the phone, for
+example by email to yourself. It is not a secret. Then let the phone trust it:
 
 - **iPhone:** open the file, and install it in **Settings > General > VPN & Device Management**. Then turn on "Parlor Room"
   in **Settings > General > About > Certificate Trust Settings**.
 - **Android:** in **Settings**, search for "CA certificate", select it, and choose the file.
 
-Now make a second link. This one is for the phone: open it there, not on the box.
+Then the link. This one is for the phone: open it there, not on the box.
 
 ```sh
 ./scripts/parlor-agent link phone
@@ -169,8 +175,10 @@ This is the top of the team chat on a phone:
 
 ![The top of a team chat: the three bars at the left, two small faces near the right, three dots at the far right](first-install-top.png)
 
-1 is **Chats**, the list of all chats. 2 is the faces of the agents. 3 is the menu with the three dots. On a phone, the
-faces open a list with the names; on a computer, each face is a button of its own.
+1 is **Chats**, the list of all chats. 2 is the faces of the agents. 3 is the menu with the three dots.
+
+Use the faces at the top, beside the name of the team chat. The names in the list of chats open the agents' own chats. On a
+phone, the faces open a list with the names; on a computer, each face is a button of its own.
 
 1. **Rename:** on a phone, select the faces (2), and then Ben in the list. On a computer, select the face of Ben. Then
    select **Rename**, write `Benny` under **Name**, and select **Save**. You still write `@ben` to ask him.
@@ -193,6 +201,8 @@ then leave it with **Ctrl-b** and **d**:
 ./scripts/parlor-agent connect ben
 ```
 
+**You see**, after `page`, "Your browser is still signed in" and the address to open. You need no new link.
+
 When only one agent stopped, run `start` and `connect` for that one. Do not use `/clear` or `/resume` in these agents:
 Claude Code then writes to another conversation, and the page keeps showing the old one.
 
@@ -204,7 +214,8 @@ Claude Code then writes to another conversation, and the page keeps showing the 
 
 **You see** what goes and what stays, and a question. Write `yes`. The page stops. Its settings, its sign-ins, its
 certificate and the messages of the team chat are deleted. Your agents, their conversations and their folders stay, and so
-does every tmux session that these commands did not start.
+does every tmux session that these commands did not start. The folder `~/.config` goes only if the commands made it and
+nothing else is in it.
 
 After that, three things are left for you:
 
