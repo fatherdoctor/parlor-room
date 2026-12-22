@@ -112,6 +112,7 @@ SCHEMA = (
         since REAL NOT NULL,
         "current" INTEGER NOT NULL,
         reserved_until REAL,
+        automatic INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (handle, member_id))""",
     'CREATE UNIQUE INDEX IF NOT EXISTS room_handles_of_one ON room_handles (handle) WHERE "current" = 1',
     'CREATE UNIQUE INDEX IF NOT EXISTS room_handles_one_each ON room_handles (member_id) WHERE "current" = 1',
@@ -157,6 +158,8 @@ class Handles:
     def load(self):
         self.rows = self.stored() if self.members else []
         self.chosen = {row["member_id"]: row["handle"] for row in self.rows if row["current"]}
+        # The members whose current handle is a number form that nobody chose. A new default replaces it.
+        self.automatic = {row["member_id"] for row in self.rows if row["current"] and row["automatic"]}
         self.present = dict(self.chosen)  # member ID -> the handle that it has now
         used = set(self.present.values())
         for member in self.members:
@@ -174,7 +177,7 @@ class Handles:
         """The rows in the order in which they were written. A table that cannot be read is never read as an empty one."""
         try:
             return [dict(row) for row in self.tx.execute(
-                'SELECT handle, member_id, "current", reserved_until FROM room_handles ORDER BY rowid').fetchall()]
+                'SELECT handle, member_id, "current", reserved_until, automatic FROM room_handles ORDER BY rowid').fetchall()]
         except Exception as error:
             raise Refusal(503, "policy_unavailable") from error
 
@@ -218,11 +221,12 @@ class Handles:
 
     # The changes. Each one is part of the caller's transaction.
 
-    def write(self, member_id, handle, current):
+    def write(self, member_id, handle, current, automatic=False):
         """One new row, the last one. A plain INSERT: a handle that another member has now is an error and no exchange."""
         self.tx.execute("DELETE FROM room_handles WHERE handle = ? AND member_id = ?", (handle, member_id))
-        self.tx.execute('INSERT INTO room_handles (handle, member_id, since, "current", reserved_until) VALUES (?, ?, ?, ?, ?)',
-                        (handle, member_id, self.tx.now, int(current), None if current else self.tx.now + self.RESERVED_SECONDS))
+        self.tx.execute('INSERT INTO room_handles (handle, member_id, since, "current", reserved_until, automatic)'
+                        ' VALUES (?, ?, ?, ?, ?, ?)', (handle, member_id, self.tx.now, int(current),
+                        None if current else self.tx.now + self.RESERVED_SECONDS, int(automatic)))
 
     def leave(self, member_id):
         """The present handle becomes an old one, and is reserved for its member from now on."""
@@ -285,18 +289,20 @@ class Handles:
         handles = cls(tx)
         if member.member_id not in handles.chosen and handles.refusal(member.member_id, member.handle) is not None:
             handles.write(member.member_id, numbered_handle(
-                member.handle, lambda word: handles.refusal(member.member_id, word) is not None), True)
+                member.handle, lambda word: handles.refusal(member.member_id, word) is not None), True, automatic=True)
 
     @classmethod
     def new_default(cls, tx, member_id, handle):
         """The default of a member changes, and the record of the room still holds the one from before. A handle that was
         chosen here stays. Else the old one is reserved, as after a choice, and a new one that is not free here gets a number."""
         handles = cls(tx)
-        if member_id in handles.chosen or member_id not in handles.present or handles.present[member_id] == handle:
+        chosen = member_id in handles.chosen and member_id not in handles.automatic
+        if chosen or member_id not in handles.present or handles.present[member_id] == handle:
             return
         handles.leave(member_id)
         if handles.refusal(member_id, handle) is not None:
-            handles.write(member_id, numbered_handle(handle, lambda word: handles.refusal(member_id, word) is not None), True)
+            handles.write(member_id, numbered_handle(handle, lambda word: handles.refusal(member_id, word) is not None),
+                          True, automatic=True)
         handles.prune(member_id)
 
 

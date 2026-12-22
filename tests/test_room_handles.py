@@ -225,6 +225,24 @@ class LinkedTests(LinkedCase):
             self.open()
         self.assertEqual(self.give(orchard, "rivet", None), "scout")
 
+    def test_a_number_is_no_choice_so_a_later_link_replaces_it(self):
+        self.register("rivet", "helper")
+        self.register("moss", "moss")
+        garden = self.rooms.create("Garden", ["rivet"]).id
+        self.give(garden, "rivet", "moss")
+        self.assertEqual(self.change("add", garden, "moss")["handle"], "moss-2")
+        self.register("moss", "juniper")
+        self.assertEqual(self.handles(garden), {"rivet": "moss", "moss": "juniper"})
+
+    def test_a_new_default_that_a_rename_sees_first_is_not_lost(self):
+        self.register("rivet", "helper")
+        garden = self.rooms.create("Garden", ["rivet"])
+        with patch.object(self, "look", dict):
+            self.register("rivet", "scout")
+        self.settings.registry.scanned = None
+        self.rooms.rename(garden.id, garden.revision, "Orchard")
+        self.assertEqual(self.handles(garden.id), {"rivet": "scout"})
+
     def test_an_agent_whose_handle_is_not_free_in_a_room_gets_a_number_there(self):
         self.register("rivet", "helper")
         self.register("moss", "moss")

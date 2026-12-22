@@ -288,6 +288,8 @@ class Catalog:
         wake socket. The handle of each is that of the row: a new default counts when `follow` has noted the old one."""
         from . import agents
         block, linked = self.block(row), agents.linked()
+        # That call can bring a new default, so the handles are those of the row after it.
+        row = self.rows.get(row.id, row)
         members = []
         for agent_id, handle in row.agents:
             member = self.record(agent_id, block, linked) or RoomMember(agent_id, handle, "")
