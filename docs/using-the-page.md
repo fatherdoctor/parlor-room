@@ -4,7 +4,7 @@ What the browser page does once a session is listed.
 
 ## Send while an agent works
 
-Send types the message into the agent's session at once, also during a turn: the agent's own program decides when it reads it. Parlor Room keeps no queue. The message shows as delivered when the session's own record holds it. For Claude and Gemini the gate types also when the terminal shows an open question or a draft, so look at the session first when it waits for an answer. Codex takes the message into its native queue.
+Send types the message into the agent's session at once, also during a turn: the agent's own program decides when it reads it. Parlor Room keeps no queue. The message shows as delivered when the session's own record holds it. The round mark on the lower right edge of the message shows this: an open circle for sent, a filled one for received, and a warning sign with the words "Not confirmed". For Claude and Gemini the gate types also when the terminal shows an open question or a draft, so look at the session first when it waits for an answer. Codex takes the message into its native queue.
 
 ## When Send is blocked
 
