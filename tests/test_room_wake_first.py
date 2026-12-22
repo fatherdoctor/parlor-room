@@ -7,9 +7,15 @@ synthetic one, and a small composer in a real tmux server. Every session and tex
 
 import contextlib
 import io
+import json
 import os
+import re
+import shlex
+import signal
 import threading
+import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -26,6 +32,7 @@ except ImportError:  # `discover -s tests` loads each file as a top-level module
     import test_room_wake_paste as panes
 
 
+MARKED = re.compile(re.escape(WAKE_LINE) + r" \(wake [0-9a-f]{10}\)")
 ACCEPTED = {"accepted": True}
 
 
@@ -51,9 +58,23 @@ class FirstWakeTests(unittest.TestCase):
         self.case.setUp()
         self.addCleanup(self.case.doCleanups)
         self.root, self.pane, self.transcript = self.case.root, self.case.pane, self.case.transcript
+        self.pane.record = lambda text, timestamp=None: self.record(text)
         if not written:
             self.transcript.unlink()
         self.gate = self.make_gate()
+
+    def record(self, text, **changes):
+        """One operator row, as Claude Code writes it: with the session ID that names the file."""
+        row = {"type": "user", "sessionId": self.transcript.stem, "timestamp": datetime.now(timezone.utc).isoformat(),
+               "message": {"role": "user", "content": text}, **changes}
+        with self.pane.transcript.open("a", encoding="utf-8") as out:
+            out.write(json.dumps({key: value for key, value in row.items() if value is not None}) + "\n")
+
+    def assert_line(self, entered=True):
+        """The fixed line went out once, with a number of its own."""
+        self.assertEqual(len(self.pane.pasted), 1)
+        self.assertRegex(self.pane.pasted[0], f"^{MARKED.pattern}$")
+        self.assertEqual(self.pane.entered, self.pane.pasted if entered else [])
 
     def make_gate(self, kind=ClaudeWakeGate):
         held = self.case.gate
@@ -83,41 +104,88 @@ class FirstWakeTests(unittest.TestCase):
     def test_the_wake_line_is_the_first_message_and_its_record_is_the_receipt(self):
         self.assertIsNone(self.gate.transcript_identity)
         self.assertEqual(self.gate.wake("auto"), ACCEPTED)
-        self.assertEqual((self.pane.pasted, self.pane.entered, self.places()), ([WAKE_LINE], [WAKE_LINE], 1))
+        self.assert_line()
+        self.assertEqual(self.places(), 1)
         info = self.transcript.stat()
         self.assertEqual(self.gate.transcript_identity, (info.st_dev, info.st_ino))
         # The file is pinned now, so the rules of a pinned file hold from here on.
         (self.root / "other.jsonl").write_text("")
         os.replace(self.root / "other.jsonl", self.transcript)
         self.assertEqual(self.gate.wake("auto"), refused("unavailable"))
-        self.assertEqual(self.pane.pasted, [WAKE_LINE])
+        self.assert_line()
+
+    def test_each_attempt_has_a_number_of_its_own_and_a_pinned_session_gets_the_line_alone(self):
+        self.gate.wake("auto")
+        first = self.pane.pasted[0]
+        self.pane.status_line = "Ready"
+        self.pane.record = lambda text, timestamp=None: self.record(text)
+        with patch.object(wake_owner, "CLOCK", lambda: time.time() + 60):
+            self.assertEqual(self.gate.wake("auto"), ACCEPTED)
+        self.assertEqual(self.pane.pasted, [first, WAKE_LINE])
+        self.fresh()
+        self.gate.wake("auto")
+        self.assertNotEqual(self.pane.pasted[0], first)
 
     def test_the_file_that_comes_after_enter(self):
-        def late(stack, record):
-            timer = threading.Timer(0.2, record, (WAKE_LINE,))
+        """The file is pinned, and the wake counts, only for the row of this attempt."""
+        now = datetime.now(timezone.utc)
+
+        def at_enter(action):
+            self.pane.before(panes.is_enter, action)
+
+        def typed():
+            return self.pane.pasted[0]
+
+        def late(stack):
+            timer = threading.Timer(0.2, lambda: self.record(typed()))
             stack.callback(timer.join)
-            self.pane.before(panes.is_enter, timer.start)
+            at_enter(timer.start)
 
-        def never(stack, record):
-            self.short(stack)
+        def after_other_rows(stack):
+            at_enter(lambda: (self.record("Hello, Moss"), self.record(typed())))
 
-        def other_text(stack, record):
-            self.short(stack)
-            self.pane.before(panes.is_enter, lambda: record("Hello, Moss"))
+        def never(stack):
+            pass
 
-        def as_a_link(stack, record):
-            self.short(stack)
+        def a_strangers_file(stack):
+            # Another agent of the same account makes a file at the path, before this session does.
+            at_enter(lambda: self.record("Hello, Moss"))
 
+        def the_fixed_line_alone(stack):
+            at_enter(lambda: self.record(WAKE_LINE))
+
+        def another_attempt(stack):
+            at_enter(lambda: self.record(WAKE_LINE + " (wake 0123456789)"))
+
+        def an_old_file(stack):
+            # Written before the wake, with the same text, and moved to the path.
+            old = self.root / "old.jsonl"
+            row = {"type": "user", "sessionId": "view", "message": {"role": "user", "content": WAKE_LINE}}
+            old.write_text(json.dumps({**row, "timestamp": now.isoformat()}) + "\n" + json.dumps(row) + "\n")
+            at_enter(lambda: os.replace(old, self.transcript))
+
+        def no_time(stack):
+            at_enter(lambda: self.record(typed(), timestamp=None))
+
+        def a_time_before_the_paste(stack):
+            at_enter(lambda: self.record(typed(), timestamp=(now - timedelta(seconds=1)).isoformat()))
+
+        def another_session(stack):
+            at_enter(lambda: self.record(typed(), sessionId="another"))
+
+        def no_session(stack):
+            at_enter(lambda: self.record(typed(), sessionId=None))
+
+        def as_a_link(stack):
             def link():
                 # Its target holds the very row that the wake waits for.
                 self.pane.transcript = self.root / "elsewhere.jsonl"
-                record(WAKE_LINE)
+                self.record(typed())
                 self.transcript.symlink_to(self.pane.transcript)
 
-            self.pane.before(panes.is_enter, link)
+            at_enter(link)
 
-        def of_another_account(stack, record):
-            self.short(stack)
+        def of_another_account(stack):
             real = os.fstat
 
             def foreign(fd):
@@ -129,37 +197,62 @@ class FirstWakeTests(unittest.TestCase):
                 return info
 
             stack.enter_context(patch.object(wake_owner.os, "fstat", side_effect=foreign))
-            self.pane.before(panes.is_enter, lambda: record(WAKE_LINE))
+            at_enter(lambda: self.record(typed()))
 
-        def of_an_ended_process(stack, record):
-            self.short(stack)
-
+        def of_an_ended_process(stack):
             def end():
-                record(WAKE_LINE)
+                self.record(typed())
                 self.gate.owner_ticks += 1
 
-            self.pane.before(panes.is_enter, end)
+            at_enter(end)
 
-        for prepare, answer, pinned in ((late, ACCEPTED, True), (never, refused("unconfirmed"), False),
-                                        (other_text, refused("unconfirmed"), True),
-                                        (as_a_link, refused("unconfirmed"), False),
-                                        (of_another_account, refused("unconfirmed"), False),
-                                        (of_an_ended_process, refused("unconfirmed"), False)):
+        def swapped_after_the_row(stack):
+            real = self.gate.pin_first
+
+            def pin_first(fd):
+                (self.root / "other.jsonl").write_text("")
+                os.replace(self.root / "other.jsonl", self.transcript)
+                return real(fd)
+
+            stack.enter_context(patch.object(self.gate, "pin_first", pin_first))
+            at_enter(lambda: self.record(typed()))
+
+        for prepare, taken in ((late, True), (after_other_rows, True), (never, False), (a_strangers_file, False),
+                               (the_fixed_line_alone, False), (another_attempt, False), (an_old_file, False),
+                               (no_time, False), (a_time_before_the_paste, False), (another_session, False),
+                               (no_session, False), (as_a_link, False), (of_another_account, False),
+                               (of_an_ended_process, False), (swapped_after_the_row, False)):
             with self.subTest(prepare.__name__), contextlib.ExitStack() as stack:
                 self.fresh()
                 self.pane.records = False
-                prepare(stack, self.pane.record)
-                self.assertEqual(self.gate.wake("auto"), answer)
-                self.assertEqual((self.pane.pasted, self.pane.entered), ([WAKE_LINE], [WAKE_LINE]))
-                self.assertEqual(self.gate.transcript_identity is not None, pinned)
+                if not taken:
+                    self.short(stack)
+                prepare(stack)
+                self.assertEqual(self.gate.wake("auto"), ACCEPTED if taken else refused("unconfirmed"))
+                self.assert_line()
+                self.assertEqual(self.gate.transcript_identity is not None, taken)
                 self.assertEqual(self.places(), 1)
 
-    def test_a_file_that_comes_before_the_paste_stops_this_wake_and_the_next_one_uses_it(self):
-        self.pane.before(panes.is_load, lambda: self.pane.record("Hello, Kite"))
+    def test_a_file_that_no_wake_made_is_not_proven_until_it_is_named(self):
+        # It comes between the check and the paste: from another agent, or from a person at the terminal.
+        self.pane.before(panes.is_load, lambda: self.record("Hello, Kite"))
         self.assertEqual(self.gate.wake("auto"), refused("unknown"))
+        self.assertEqual(self.gate.wake("auto"), refused("unavailable"))
         self.assert_nothing_typed()
+        self.assertIsNone(self.gate.transcript_identity)
+        # The helper of the session names the file.
+        self.assertTrue(self.gate.follow(self.transcript))
         self.assertEqual(self.gate.wake("auto"), ACCEPTED)
         self.assertEqual((self.pane.pasted, self.places()), ([WAKE_LINE], 1))
+
+    def test_a_pane_too_narrow_for_the_number_gets_no_text(self):
+        self.pane.width = len(WAKE_LINE) + 10
+        self.assertEqual(self.gate.wake("auto"), refused("unknown"))
+        self.assert_nothing_typed()
+
+    def test_a_turn_with_no_file_gets_no_text(self):
+        self.assertEqual(wake_paste.paste_turn(self.gate, self.fail, self.fail), wake_paste.Pasted("refused", "busy"))
+        self.assert_nothing_typed()
 
     def test_with_no_file_only_the_registered_process_is_woken(self):
         def started_again():
@@ -187,7 +280,7 @@ class FirstWakeTests(unittest.TestCase):
     def test_the_process_that_ends_after_the_paste_gets_no_enter(self):
         self.pane.after_paste = lambda: setattr(self.gate, "owner_ticks", self.gate.owner_ticks + 1)
         self.assertEqual(self.gate.wake("auto"), refused("unconfirmed"))
-        self.assertEqual((self.pane.pasted, self.pane.entered), ([WAKE_LINE], []))
+        self.assert_line(entered=False)
 
     def test_a_file_that_was_there_and_is_gone_is_not_a_new_conversation(self):
         self.fresh(written=True)
@@ -229,6 +322,7 @@ class FirstWakeTests(unittest.TestCase):
         self.fresh(written=True)
         before = self.transcript.read_text()
         self.pane.transcript = self.root / "after-clear.jsonl"
+        self.pane.record = lambda text, timestamp=None: self.record(text, sessionId="after-clear")
         self.assertTrue(self.gate.follow(self.pane.transcript))
         self.assertEqual(self.gate.wake("auto"), ACCEPTED)
         self.assertEqual(len(self.pane.transcript.read_text().splitlines()), 1)
@@ -254,22 +348,84 @@ class FirstWakeTests(unittest.TestCase):
                     self.assertEqual(serve.called, written)
 
 
+# The composer of a real pane, whose rows name the session, and which can start with a text in it.
+FIXTURE = "from datetime import datetime, timezone\n" + panes.FIXTURE.replace(
+    '{"type": "user", ',
+    '{"type": "user", "sessionId": "view", "timestamp": datetime.now(timezone.utc).isoformat(), ').replace(
+    'draft, dialog = "", False', 'draft, dialog = " ".join(sys.argv[3:]), False').replace(
+    "tty.setraw(0)\ndraw()\n", "tty.setraw(0)\ndraw()\nopen(f'{transcript}.{os.getpid()}', 'w').close()\n")
+
+
 @unittest.skipUnless(os.path.exists("/usr/bin/tmux") and os.geteuid(), "requires non-root tmux")
 class FirstWakeTmuxTests(unittest.TestCase):
     """The same in a real tmux server, whose composer makes the file at Enter."""
 
-    def test_the_first_message_of_a_real_pane_is_the_wake_line(self):
+    def setUp(self):
         self.enterContext(contextlib.redirect_stderr(io.StringIO()))
-        case = panes.ScratchTmuxTests()
-        case.setUp()
-        self.addCleanup(case.doCleanups)
-        case.transcript.unlink()
-        root = Path(case.root)
-        self.enterContext(patch.object(panes, "ClaudeGate", lambda config: endpoint(ClaudeWakeGate, root, config)))
-        case.start()
-        self.assertFalse(case.transcript.exists())
-        self.assertEqual(case.gate.wake("auto"), ACCEPTED)
-        self.assertEqual(case.records(), [WAKE_LINE])
+        self.enterContext(patch.object(panes, "FIXTURE", FIXTURE))
+        self.case = panes.ScratchTmuxTests()
+        self.case.setUp()
+        self.addCleanup(self.case.doCleanups)
+        self.root = Path(self.case.root)
+
+    def test_the_first_message_of_a_real_pane_is_the_wake_line(self):
+        self.case.transcript.unlink()
+        self.enterContext(patch.object(panes, "ClaudeGate",
+                                       lambda config: endpoint(ClaudeWakeGate, self.root, config)))
+        self.case.start()
+        self.assertFalse(self.case.transcript.exists())
+        self.assertEqual(self.case.gate.wake("auto"), ACCEPTED)
+        self.assertEqual(len(self.case.records()), 1)
+        self.assertRegex(self.case.records()[0], f"^{MARKED.pattern}$")
+
+    def replace_at(self, match, text):
+        """A pane whose script starts a second agent when the first one ends: the same name, the same screen, the
+        same pane process. The first one ends just before the command that `match` accepts."""
+        program = [str(self.root / "claude"), str(self.root / "fixture.py"), str(self.case.transcript), "plain"]
+        real, tmux = panes.shlex.join, self.case.tmux
+        # A pane without a history: a new screen would push the old one into it, and tmux compares its size.
+        self.case.tmux = lambda *args: tmux(
+            *(("start-server", ";", "set-option", "-g", "history-limit", "0", ";") if args[0] == "new-session" else ()),
+            *args)
+
+        def two(words):
+            self.assertEqual(words, program)
+            return f"{real(words)}\n{real([*words, *text])}"
+
+        with patch.object(panes.shlex, "join", two):
+            self.case.start(wrapper=True)
+        gate, native, done = self.case.gate, self.case.gate.call, []
+
+        def call(command, *args, **options):
+            if match(command, args) and not done:
+                before = native("display-message", "-p", "-t", gate.pane, wake_paste.Wake.FORMAT)
+                done.append(gate.owner_pid)
+                os.kill(gate.owner_pid, signal.SIGKILL)
+                for _ in range(100):
+                    time.sleep(0.01)
+                    after = native("display-message", "-p", "-t", gate.pane, wake_paste.Wake.FORMAT)
+                    child = Path(f"/proc/{gate.pane_pid}/task/{gate.pane_pid}/children").read_text().strip()
+                    if child != str(done[0]) and Path(f"{self.case.transcript}.{child}").exists() and after == before:
+                        break
+                # Every field that the condition of tmux compares is the one of before.
+                self.assertEqual(after, before)
+            return native(command, *args, **options)
+
+        gate.call = call
+        return done
+
+    def test_another_agent_that_took_the_pane_after_the_last_look_gets_no_text(self):
+        done = self.replace_at(panes.is_paste, [])
+        self.assertEqual(self.case.wake(), wake_paste.Pasted("refused", "ended"))
+        self.assertEqual((len(done), self.case.records()), (1, []))
+        self.assertEqual((self.case.taken, self.case.given_back), ([panes.STAMP_LINE], [panes.STAMP_LINE]))
+        self.case.wait_for(">", 2)
+
+    def test_another_agent_that_took_the_pane_after_the_paste_gets_no_enter(self):
+        done = self.replace_at(panes.is_enter, shlex.split(WAKE_LINE, posix=False))
+        self.assertEqual(self.case.wake(), wake_paste.Pasted("unconfirmed", "enter"))
+        self.assertEqual((len(done), self.case.records()), (1, []))
+        self.case.wait_for("> " + WAKE_LINE, 2 + len(WAKE_LINE))
 
 
 if __name__ == "__main__":

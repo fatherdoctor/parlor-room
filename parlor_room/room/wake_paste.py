@@ -15,6 +15,12 @@ turn, a dialog, a draft or a wrapped row, so this file has its own check and its
    its end. A dialog, a busy marker, a changed pane or the deadline ends the wake with no Enter.
 5. Enter alone, under a second `if-shell -F` on the marker of step 4 and the same program name.
 
+Steps 3 and 5 also prove the registered process in tmux itself, as late as tmux can (`Wake.press`): the condition,
+then a short shell check that the process has its PID and start time and is in front of the pane, then the
+condition again in the same step as the key. tmux knows the name of a program but not its start time, so one rest
+stays: the time between the end of that check and the key, about a millisecond. A process that ends in it, with
+another one of the same name in front of the same unchanged pane, is not seen.
+
 Then the transcript must hold the line as a new operator record. Everything that fails before the paste of step 3
 is a clean refusal; everything after it is `unconfirmed`, and no key is sent to clear the composer.
 
@@ -44,17 +50,19 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import stat
 import subprocess
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from ..audit import audit
 from ..terminal_gate import (CURSOR_FORMAT, FIELDS, MAX_TRANSCRIPT_DELTA, PANE_FORMAT, PROGRAM_FORMAT,
                              PROGRAM_NAME)
 from ..terminal_readiness import (OPEN_DIALOG_WORDS, classify, has_dialog_word, is_rule_line, open_for_wake,
                                   plain_rows, screen_busy)
-from ..transcript import RECEIPT_CLOCK_MARGIN, matches_receipt, recorded_time
+from ..transcript import RECEIPT_CLOCK_MARGIN, claude_user_text, matches_receipt, recorded_time
 
 
 BUILT = True
@@ -62,8 +70,12 @@ BUILT = True
 CLOCK = time.time
 MONOTONIC = time.monotonic
 
-# The only text a wake ever types. 57 characters.
+# The only text a wake ever types, but for the number of `FIRST_MARK`. 57 characters.
 WAKE_LINE = 'Run "parlor-room member read" now and answer in the room.'
+
+# What follows the line when it is the first message of a session. The number is new for each attempt, so a row that
+# holds it was made by this attempt and by no other (`FirstFile`).
+FIRST_MARK = " (wake {})"
 
 # One wake, from the first look to the receipt (design section 4.4). The console waits 4 seconds.
 DEADLINE = 2.7
@@ -82,7 +94,10 @@ class Pasted:
 
 class FirstFile:
     """Stands in for the transcript of a session that has said nothing yet: the wake line is its first message, and
-    that message makes the file. It has what the steps use of an open file."""
+    that message makes the file. It has what the steps use of an open file.
+
+    A file at the path is not yet the file of this session: anything of the account can write there. It is a
+    candidate until `ours` finds the row of this attempt in it, and only then the gate pins it."""
 
     def __init__(self, gate):
         self.gate = gate
@@ -112,6 +127,16 @@ class FirstFile:
                 return b""
             self.file = os.fdopen(fd, "rb")
         return self.file.readline(limit)
+
+    def ours(self, row, line, sent_at):
+        """True for the operator record of this attempt, and then the file is pinned. The record holds the line with
+        the number of this attempt, a time after the paste, and the session ID that names the file."""
+        if not isinstance(row, dict) or claude_user_text(row) != line:
+            return False
+        recorded = recorded_time(row.get("timestamp"))
+        if recorded is None or not sent_at <= recorded <= time.time() + RECEIPT_CLOCK_MARGIN:
+            return False
+        return row.get("sessionId") == Path(self.gate.transcript).stem and self.gate.pin_first(self.file.fileno())
 
 
 class Stop(Exception):
@@ -175,6 +200,7 @@ class Wake:
         self.gate = gate
         self.deadline = None
         self.typed = False
+        self.line = WAKE_LINE  # what this attempt types
         self.open = False  # the last idle look said `busy` and found a composer that is open in a turn
 
     # tmux
@@ -207,6 +233,31 @@ class Wake:
         gate = self.gate
         return (f"#{{&&:#{{==:{pane_format}:{PROGRAM_FORMAT},{marker}:{program}}},"
                 f"#{{==:#{{{gate.tag_option}}},{gate.probe_tag}}}}}")
+
+    def process_check(self):
+        """A shell command for tmux that is true while the registered process lives, with its start time, in front of
+        the terminal of the registered pane process, as `RegisteredGate.owner_current` finds it. It holds numbers
+        and no other value. tmux reads `####` as `##`."""
+        gate = self.gate
+        numbers = (gate.owner_pid, gate.owner_ticks, gate.pane_pid, gate.pane_ticks)
+        if any(type(number) is not int or number <= 0 for number in numbers):
+            raise ValueError("The registered process is not known")
+        owner, owner_ticks, pane, pane_ticks = numbers
+        # After the name in brackets: 1 the state, 3 the group, 5 the terminal, 6 the group in front, 20 the start.
+        return ("set -f; "
+                f"read -r s </proc/{owner}/stat && set -- ${{s####*) }} && [ \"$1\" != Z ] && [ \"$1\" != X ] && "
+                f"[ \"$3\" = \"$6\" ] && [ \"$5\" -gt 0 ] && [ \"${{20}}\" = {owner_ticks} ] && t=$5 && "
+                f"read -r s </proc/{pane}/stat && set -- ${{s####*) }} && [ \"$5\" = \"$t\" ] && "
+                f"[ \"${{20}}\" = {pane_ticks} ]")
+
+    def press(self, condition, command, done, timeout=None):
+        """One guarded tmux command that types: `done`, or `stale` when nothing was typed. tmux runs the shell check
+        between two looks at `condition`, and the second look and the command are one step in tmux."""
+        pane, stale = self.gate.pane, "display-message -p stale"
+        typed = f'if-shell -F -t {pane} "{condition}" "{command} ; display-message -p {done}" "{stale}"'
+        proven = f"if-shell '{self.process_check()}' '{typed}' '{stale}'"
+        return self.gate.call("if-shell", "-F", "-t", pane, condition, proven, stale,
+                              timeout=self.left() if timeout is None else timeout).strip()
 
     def ended_or(self, word):
         """`ended` when another program is in front of the pane, else `word`."""
@@ -272,7 +323,7 @@ class Wake:
             self.open = reason == "busy" and self.open_screen(lines, cursor_x, cursor_y, width)
             return reason
         # The prompt and the line must lie on one row, with the cursor after the last character.
-        if cursor_y >= len(lines) or cursor_x + len(WAKE_LINE) >= width:
+        if cursor_y >= len(lines) or cursor_x + len(self.line) >= width:
             return "unknown"
         prefix = lines[cursor_y][:cursor_x].ljust(cursor_x)
         plain = "".join(line + "\n" for line in lines).encode()
@@ -375,10 +426,7 @@ class Wake:
         pinned = getattr(self.gate, "open_pinned", None)
         if callable(pinned):
             fd = pinned()
-            if fd is None:
-                new = getattr(self.gate, "no_file_yet", None)
-                return FirstFile(self.gate) if callable(new) and new() else None
-            return os.fdopen(fd, "rb")
+            return os.fdopen(fd, "rb") if fd is not None else None
         try:
             fd = os.open(self.gate.transcript, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except OSError:
@@ -407,6 +455,10 @@ class Wake:
             try:
                 row = json.loads(line)
             except (ValueError, RecursionError):
+                continue
+            if isinstance(source, FirstFile):
+                if source.ours(row, self.line, sent_at):
+                    return True
                 continue
             if matches_receipt(row, self.gate.provider, WAKE_LINE, sent_at):
                 return True
@@ -448,18 +500,26 @@ class Wake:
             except Exception:  # Whatever failed: a clean "no" only while nothing was typed.
                 return Pasted("unconfirmed", "error") if self.typed else Pasted("refused", "unknown")
 
+    def no_file_yet(self):
+        """True when the gate is an endpoint whose session has said nothing yet."""
+        new = getattr(self.gate, "no_file_yet", None)
+        return callable(new) and new()
+
     def steps(self, take_stamp, give_back_stamp):
         gate = self.gate
+        first_message = self.no_file_yet()
+        if first_message:
+            self.line = WAKE_LINE + FIRST_MARK.format(secrets.token_hex(5))
         # Step 1: the state.
         first = self.look()
         if not isinstance(first, Look):
             raise Stop(first)
-        source = self.open_transcript()
+        source = FirstFile(gate) if first_message else self.open_transcript()
         if source is None:
             raise Stop("unavailable")
         with source:
             buffer = f"parlor-room-wake-{os.getpid()}"
-            self.call("load-buffer", "-b", buffer, "-", data=WAKE_LINE.encode())
+            self.call("load-buffer", "-b", buffer, "-", data=self.line.encode())
             try:
                 # Step 2: look again.
                 second = self.look()
@@ -474,9 +534,8 @@ class Wake:
                 # Step 4: read the composer.
                 marker = self.composer(first)
                 # Step 5: Enter alone.
-                answer = self.call("if-shell", "-F", "-t", gate.pane, self.condition(marker, first.program),
-                                   f"send-keys -t {gate.pane} Enter ; display-message -p entered",
-                                   "display-message -p stale").strip()
+                answer = self.press(self.condition(marker, first.program), f"send-keys -t {gate.pane} Enter",
+                                    "entered")
                 if answer != b"entered":
                     raise Stop("enter")
                 if not self.received(source, sent_at):
@@ -489,6 +548,9 @@ class Wake:
         """The five steps for a session at work. `Stop("idle")` comes from the first look only and means that no
         turn runs."""
         gate = self.gate
+        if self.no_file_yet():
+            # A turn starts with a message, and a message makes the file: this screen is not read right.
+            raise Stop("busy")
         # Step 1: the state.
         first = self.look_turn()
         if not isinstance(first, TurnLook):
@@ -498,7 +560,7 @@ class Wake:
             raise Stop("unavailable")
         with source:
             buffer = f"parlor-room-wake-{os.getpid()}"
-            self.call("load-buffer", "-b", buffer, "-", data=WAKE_LINE.encode())
+            self.call("load-buffer", "-b", buffer, "-", data=self.line.encode())
             try:
                 # Step 2: look again. The turn can have ended, a menu can have opened, a key can have come.
                 second = self.look_turn()
@@ -515,10 +577,8 @@ class Wake:
                 # Step 4: read the composer.
                 marker = self.composer_turn(first)
                 # Step 5: Enter alone, with the cursor of step 4 in the condition.
-                answer = self.call("if-shell", "-F", "-t", gate.pane,
-                                   self.condition(marker, first.program, CURSOR_FORMAT),
-                                   f"send-keys -t {gate.pane} Enter ; display-message -p entered",
-                                   "display-message -p stale").strip()
+                answer = self.press(self.condition(marker, first.program, CURSOR_FORMAT),
+                                    f"send-keys -t {gate.pane} Enter", "entered")
                 if answer != b"entered":
                     raise Stop("enter")
                 if not self.received(source, sent_at, queued=True):
@@ -546,9 +606,7 @@ class Wake:
             raise Stop("unknown") from error
         sent_at = CLOCK()
         self.typed = True  # From here every failure is `unconfirmed`.
-        answer = gate.call("if-shell", "-F", "-t", gate.pane, condition,
-                           f"paste-buffer -p -b {buffer} -t {gate.pane} ; display-message -p pasted",
-                           "display-message -p stale", timeout=timeout).strip()
+        answer = self.press(condition, f"paste-buffer -p -b {buffer} -t {gate.pane}", "pasted", timeout)
         if answer == b"stale":
             # tmux ran the other branch: nothing was typed, so the place is free again.
             self.typed = False
@@ -586,8 +644,8 @@ class Wake:
         """Step 4. The marker of the pane whose composer row holds the prompt and the line, with the cursor at
         the end. It raises `Stop` on a dialog, a busy marker, a changed pane and at the deadline."""
         gate = self.gate
-        wanted = first.prefix + WAKE_LINE
-        cursor_x = first.pane["cursor_x"] + len(WAKE_LINE)
+        wanted = first.prefix + self.line
+        cursor_x = first.pane["cursor_x"] + len(self.line)
         while True:
             before = self.read_pane()
             screen = self.call("capture-pane", "-e", "-p", "-t", gate.pane)
@@ -626,8 +684,8 @@ class Wake:
         `open_for_wake`.
         """
         gate = self.gate
-        wanted = first.prefix + WAKE_LINE
-        cursor_x = first.pane["cursor_x"] + len(WAKE_LINE)
+        wanted = first.prefix + self.line
+        cursor_x = first.pane["cursor_x"] + len(self.line)
         row = first.pane["cursor_y"]
         markers = gate.screen_hints()[0]
         band = self.band()

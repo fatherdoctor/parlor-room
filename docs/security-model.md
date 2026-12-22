@@ -165,8 +165,16 @@ Each kind of member is woken on its owner's side, and only while the owner's own
 **The input gate of a wake.** The wake endpoint has its own socket, switch and handler. It accepts only the wake
 request, only from the console account's UID, and its gate refuses `send`. It shares the session's input lock. It
 types only into an idle, empty composer: no turn, dialog or draft. It checks the pane again before the paste, and
-presses Enter only after the composer shows the line. It reports success only when the transcript holds the line.
+presses Enter only after the composer shows the line. Inside tmux, right before the paste and again right before
+Enter, a short check proves that the registered process still runs, with its start time, and is in front of the pane.
+It reports success only when the transcript holds the line.
 An unclear outcome is recorded and that request is not sent again.
+
+**A session that has said nothing yet.** A Claude session has no transcript before its first message. The wake line can
+be that message, and then a random number follows it: `(wake 0123456789)`. The endpoint pins the new file only when a
+row in it holds the line with this number, a time after the paste and the session ID that names the file. A file that
+came in another way is not trusted: the wake is refused until the session's helper names the file or the endpoint
+starts again.
 
 **The cause.** A wake is `operator` when the operator asked, else `auto`. The owner's side believes `operator` only
 when the member file pins `local`; otherwise it counts the wake as `auto`.
@@ -257,6 +265,10 @@ catches a plain copy only.
 - The fixed line causes a turn in the session. The owner accepts this with the wake switch.
 - The screen check of a Claude, Gemini or Antigravity wake is a snapshot. A dialog that opens between the last
   check and Enter, without moving the cursor or history, can receive that Enter.
+- About a millisecond lies between the process check in tmux and the paste or Enter of a wake. If the agent ends in it
+  and another agent with the same program name takes the same pane, with the same screen position, that one gets the
+  line or the Enter. The gate for messages of the page has no such check inside tmux, so its gap is some milliseconds
+  longer.
 - A wake with an unclear outcome is not sent again, so a member can miss it. The message stays unread.
 - An image or a message can hold text that tries to instruct an agent. The agent's permission mode is the bound.
 - A runner's account holds its CLI sign-in and member token. With `access: "owner"`, a prompt can make a call read

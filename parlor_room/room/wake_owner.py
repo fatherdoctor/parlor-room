@@ -3,8 +3,9 @@
     python3 -m parlor_room.room.wake_owner WAKE_CONFIG
 
 It answers one request, `{"type": "wake", "id": "<32 hex>", "cause": "operator" or "auto"}`, and nothing else. The
-request holds no text: the one line a wake types is `wake_paste.WAKE_LINE`. The endpoint has its own handler, so
-it never passes a `send` with its text to a gate, and the gate subclasses refuse `send` whoever calls it.
+request holds no text: the one line a wake types is `wake_paste.WAKE_LINE`, with a random number behind it when it is
+the first message of a session. The endpoint has its own handler, so it never passes a `send` with its text to a
+gate, and the gate subclasses refuse `send` whoever calls it.
 
 **A session at work** (room design "rooms from the page", section 6). The answer `busy` of a Claude session holds
 `"turn": true` when the cause is the operator's, the owner's member file pins a local room, and the screen shows a
@@ -168,23 +169,32 @@ class WakeGate:
                 and not os.path.lexists(self.transcript) and new_place(self.transcript, os.geteuid()))
 
     def open_first(self):
-        """The file that came where there was none: pinned from here on, and open at its first byte. None when there
-        is no file, when it is no plain file of the owner, when a part of its path is a link, or when the registered
-        process is no longer the one in front of the pane. The caller holds `input_lock`."""
+        """The file that came where there was none, open at its first byte and not pinned: `wake_paste.FirstFile`
+        looks in it for the row of its own attempt. None when there is no file, when it is no plain file of the owner
+        or when a part of its path is a link."""
         if self.provider != "claude" or self.transcript_identity is not None:
             return None
-        fd, identity = self.transcript_file()
-        if fd is None:
-            return None
-        if not new_place(self.transcript, os.geteuid()) or not self.owner_current():
+        fd, _ = self.transcript_file()
+        if fd is not None and not new_place(self.transcript, os.geteuid()):
             os.close(fd)
             return None
-        self.transcript_identity = identity
         return fd
 
+    def pin_first(self, fd):
+        """Pin the first file, in which the row of this attempt was found. False when another file is at the path by
+        now, or when the registered process is no longer in front of the pane."""
+        info = os.fstat(fd)
+        identity = self.pin()
+        if (self.transcript_identity is not None or identity != (info.st_dev, info.st_ino)
+                or not self.owner_current()):
+            return False
+        self.transcript_identity = identity
+        return True
+
     def transcript_ready(self):
-        """True while the transcript is the pinned file, or while the first message has yet to make it."""
-        fd = self.open_first() if self.transcript_identity is None else self.open_pinned()
+        """True while the transcript is the pinned file, or while the first message has yet to make it. A first file
+        that no wake of this endpoint made is not proven: it waits for `follow`, or for a new start of the endpoint."""
+        fd = self.open_pinned()
         if fd is None:
             return self.no_file_yet()
         os.close(fd)

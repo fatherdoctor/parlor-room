@@ -316,7 +316,8 @@ Then start the endpoint and leave it running:
   `link --room`.
 - `operator_wakes_per_hour` is 1 to 336, by default 120.
 - A session that has said nothing yet has no transcript file. The endpoint starts all the same, and the wake line is
-  then the first message. Until the file is there, only the registered process gets a wake.
+  then the first message, with a number behind it. When you type the first message yourself, start the endpoint again:
+  it trusts a new file only when its own wake made it.
 
 The endpoint types only at an idle, empty prompt, and only when the line fits in one row of the pane. A turn, a draft
 or a dialog gives the answer `busy`, and the room looks again later.

@@ -770,7 +770,8 @@ Section 10.3 holds the changes of 2026-12-21. Where one changes a point below, i
     check; only `ready` (idle) passes. The endpoint pins its transcript's `(st_dev, st_ino)` as
     `transcript_identity` at start (updated only on `rediscover`) and refuses with `unavailable` if it changed. A
     Claude session with no file yet can be woken while its registered process is in front of the pane: the wake
-    line makes the file, and the endpoint pins it then. Without the file no other process is taken. A
+    line, with a number of this attempt, makes the file, and the endpoint pins it when it finds that row. Without the
+    file no other process is taken. A
     held `input_lock` (`BlockingIOError`) answers `busy`. The reasons that defer a wake are the policy window, the
     floor, the room cap, no `wake_socket`, and the answers `off`, `busy`, `unknown`, `unavailable` and `floor`.
     (Design sections 4.4 and 6.3.)
@@ -780,6 +781,8 @@ Section 10.3 holds the changes of 2026-12-21. Where one changes a point below, i
     `wake()` method under `self.lock()`. `wake()` pastes in five steps: the state with the full pane marker, a second
     look after `load-buffer`, the paste without Enter under an `if-shell -F` on all 11 `PANE_FORMAT` fields, a bounded
     poll of the composer for the TUI redraw with a stable `PANE_FORMAT`, then `Enter` under a second `if-shell -F`.
+    In both commands tmux also runs a shell check of the registered process, its start time and its place in front of
+    the pane, and compares the fields once more after it.
     The owner side holds the wake limit in one owner-only stamp file (mode `0600`, beside the wake enable
     file), written and synced after the idle checks and before the paste: one wake in 300 seconds at first, two
     from 2026-12-21 (section 10.3, point 8). So in section 4.6, `terminal_gate.serve`
