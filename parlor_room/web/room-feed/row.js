@@ -110,7 +110,11 @@ export function followSummaries({ sessions = [], activeId = null }) {
   // The new array is put in order here, before the list draws it, so the heading has all of its rows below it. The
   // sort is stable and changes no entry.
   sessions.sort((a, b) => isGroup(a) - isGroup(b));
-  for (const entry of sessions) if (entry.kind === "room" && entry.id !== activeId) void readSummary(entry.id);
+  const { feeds, summaries } = roomUi();
+  for (const { id, kind } of sessions) {
+    // The open room is asked again while its time is missing, because the first answer can have failed.
+    if (kind === "room" && (id !== activeId || lacksTalk(feeds[id], summaries[id]))) void readSummary(id);
+  }
 }
 
 const CONNECTIONS = {
@@ -144,10 +148,14 @@ export function talkedAt(feed, summary, current) {
   return times.find(time => Number.isSafeInteger(time) && time > 0) ?? null;
 }
 
-// The open room is not in the summaries that the list reads. Its feed can begin after the newest message, when many other
-// lines followed it, and then only the server knows the time.
-const lacksTalk = (feed, summary) => Boolean(feed) && feed.earlier !== null && !newestOf(feed, isTalk)
-  && summary?.room_generation !== feed.generation;
+// The list reads no summary of the open room. Its feed can begin after the newest message, when many other lines followed
+// it, and then only the server knows the time. A summary that ends before the feed begins does not know it either: a
+// message can stand between the two.
+function lacksTalk(feed, summary) {
+  if (!feed || feed.earlier === null || newestOf(feed, isTalk)) return false;
+  if (summary?.room_generation !== feed.generation) return true;
+  return Math.max(summary.last_seq ?? 0, summary.last_note ?? 0) < (feed.messages[0]?.seq ?? 0) - 1;
+}
 
 // `picture` is { face, color } of a group room, and `agent` the member of a direct one.
 function Row({ entry, current, agent, picture }) {

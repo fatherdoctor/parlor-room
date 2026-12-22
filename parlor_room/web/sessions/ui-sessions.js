@@ -126,6 +126,8 @@ function showChoice() {
   if (active) states.get(active.id).draft = message.value;
   closeStream();
   active = null;
+  // The address of a chat that is gone becomes the plain one, so that Back from the next chat finds the choice.
+  if (hashSessionId() !== null) window.history.replaceState(null, "", `${location.pathname}${location.search}`);
   publishSessions();
   drawer.close();
   // On a wide page the person can have put the list away. Without it there is nothing to choose from.
@@ -153,7 +155,8 @@ function hashSessionId() {
 }
 
 // An address with no known session (the first visit, or a stale id) is replaced, so back never lands on it twice. Only the
-// plain address where the person was `choosing` stays behind the chat, because Back goes to the choice again.
+// plain address where the person was `choosing` stays behind the chat, because Back goes to the choice again. The choice
+// has always the plain address (showChoice).
 function rememberSession(id, choosing = false) {
   const stored = hashSessionId();
   if (stored === id) return;

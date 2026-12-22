@@ -278,6 +278,35 @@ test("an open room whose lines on the page hold no message has the time from the
   }, { hash: "#s=desk", summaries: { desk: { last_at: talkedAt, last_seq: 415 } } });
 });
 
+test("the time of such a room is read again after an old summary and after a failed one", async () => {
+  const notices = { ...fixture, messages: fixture.messages.filter(({ kind }) => kind === "notice"), earlier: 415 };
+  const timeIs = (page, seconds) => page.waitForFunction(iso =>
+    document.querySelector('#session-list [data-session="desk"] time').getAttribute("datetime") === iso,
+  new Date(seconds * 1000).toISOString(), { timeout: 5000 });
+  const newest = { last_at: talkedAt, last_seq: 415 };
+
+  const old = { desk: { last_at: talkedAt - 900, last_seq: 2 } };
+  await withPage([chat, desk], async ({ page, emit }) => {
+    await timeIs(page, talkedAt - 900);
+    old.desk = newest;
+    await rowOf(page, "desk").click();
+    await page.waitForFunction(() => window.testStream.url.startsWith("/api/room/events"));
+    await emit(notices);
+    await timeIs(page, talkedAt);
+  }, { hash: "#s=demo", summaries: old });
+
+  // An answer without `last_seq` is a failed one.
+  const failed = { desk: { last_seq: null } };
+  await withPage([chat, desk], async ({ page, emit, refresh }) => {
+    const answered = page.waitForResponse(response => response.url().includes("/api/room/summary"));
+    await emit(notices);
+    await answered;
+    failed.desk = newest;
+    await refresh([chat, desk]);
+    await timeIs(page, talkedAt);
+  }, { hash: "#s=desk", summaries: failed });
+});
+
 // --- A fresh page ---
 
 for (const viewport of VIEWS) {
@@ -334,6 +363,25 @@ for (const viewport of VIEWS) {
       await opened();
       assert.equal(await rowOf(page, "late").getAttribute("aria-current"), "true");
     }, { viewport, fresh: true });
+  });
+
+  test(`at ${viewport.width} px Back finds the choice also after a chat that is gone`, async () => {
+    // The address names a chat that was gone before the page came, or the open chat goes while the page is there.
+    for (const [hash, fresh] of [["#s=gone", true], ["#s=demo", false]]) {
+      await withPage([writable, second, desk], async ({ page, refresh }) => {
+        if (!fresh) await refresh([second, desk]);
+        const choice = page.locator(".workspace[data-fresh]");
+        await choice.waitFor();
+        await rowOf(page, "late").click();
+        await page.waitForFunction(() => window.testStream?.url === "/api/events?session=late");
+        assert.equal(new URL(page.url()).hash, "#s=late");
+        await page.goBack();
+        await choice.waitFor();
+        assert.equal(new URL(page.url()).hash, "");
+        assert.equal(await rowOf(page, "late").isVisible(), true);
+        assert.equal(await page.locator('#session-list [aria-current="true"]').count(), 0);
+      }, { viewport, hash, fresh });
+    }
   });
 
   test(`at ${viewport.width} px one chat opens by itself, and an open one that goes leaves the choice`, async () => {
