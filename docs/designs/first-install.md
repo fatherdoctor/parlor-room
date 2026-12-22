@@ -84,8 +84,7 @@ the app-server socket that the page reads. When no agent runs at all, setup prin
 
 `parlor-room join [NAME]` links one agent of this account that runs: the one that is its own ancestor when it runs
 under an agent, else the one that the person chooses from a list. It has no flag and no question for a power, so
-it is the same in a person's hands, in a script and in an agent's. It prints: `Shop waits on the page. Open Parlor
-Room and press Allow.` It stops at the first failure with the sentence of `doctor`. In this order it:
+it is the same in a person's hands, in a script and in an agent's. It stops at the first failure with the sentence of `doctor`. In this order it:
 
 | Step | Detail |
 |---|---|
@@ -94,22 +93,22 @@ Room and press Allow.` It stops at the first failure with the sentence of `docto
 | Writes the gate's registration | Pane, tmux socket, process, start times, transcript, a new owner tag [code: `terminal_owner.py`]. It sets the tag on the account's tmux server, as the docs tell the owner to do today, and says so |
 | Marks the helper "the page decides" | One key of the helper's own file, written only when the server runs as this same account. No enable file is made; the owner's two stop files are looked for (below) |
 | Starts the helper | `parlor-room attend <id>`: one process with the gate and the wake endpoint of this agent, as a user service when there is one, else in the background with a log file. It ends when the agent's process ends |
-| Writes the link | The registration of today in the link folder, with the fields of the rooms design (`handle`, `token_sha256`, `wake_socket`). The server shows the agent with no restart |
+| Writes the link | The registration of today in the link folder: `send` true when the helper can type into the agent, the room's fields (`handle`, here a suggestion only; `token_sha256`; `wake_socket`), and one new field `asks`: `{"program", "folder", "wake"}`. A link with `asks` waits for the tap. One without it, by `parlor-room link`, works as before |
+| Asks the server | The verb `powers` below, for up to 5 seconds, and prints the line of the table in section 4.3 |
 
 After a restart of the agent, `start-agent` or `join` brings it back with what the owner allowed: the server keeps
-it by the agent's ID. `parlor-room leave [NAME]` stops the helper and removes the link.
+it by the agent's ID **and the hash of its token**, so another agent that takes an old ID asks anew. `parlor-room leave
+[NAME]` stops the helper and removes the link; the folder with the token stays.
 
-**The tap.** The page shows a linked agent that has no answer yet as a card: "Shop wants to join", **its @ name in a field**
-("@shop", with the rules of the rooms design; "Allow" is the yes to it), the folder and the program, two switches, "You can write to it" and "The room can wake it", both on, and the buttons **Allow** and
-"Not now". `POST /api/agents/allow` (`agent`, `handle`, `write`, `wake`) needs the sign-in cookie and the Origin check of a
-send, and writes an audit record. The server keeps the answer in its own data (`room_data/agents.sqlite`, opened only
-by `onboard/powers.py`). The two switches stay in the agent's details for a later change. Until "Allow", the agent is
-in no list, cannot be read on the page and can be put in no room.
+**The tap.** The page shows a linked agent that has no answer yet as a card: "Shop wants to join", its @ name in a field, the
+folder and the program, two switches, "You can write to it" and "The room can wake it", both on, and the buttons **Allow**
+and **Not now**. Until "Allow" the agent is nowhere: in no list, no stream, no history, no room and no mention, and its ID
+gives the same `404` as an unknown one. Sections 4.1 to 4.3 have each field and each word.
 
 **How the tap reaches the gate.** The server types nothing; the helper does. Before each message and each wake, the
 helper asks the server: it connects to the server's `agent_socket`, checks with `SO_PEERCRED` that the other end is
-the console's account, and sends the verb `powers` with the agent's token. The answer names `write` and `wake`. It
-believes no other account and keeps no answer, so a switch that is turned off counts at the next message; no answer
+the console's account, and sends the verb `powers` with the agent's token. The answer is `{"answer", "write", "wake"}`: the state of section 4.3, and
+two booleans that are true only for `allowed`. It believes no other account and keeps no answer, so a switch that is turned off counts at the next message; no answer
 means no. Every check of today's gate stays: the pane, the process, the program, the conversation, the caller's
 account, one input at a time [code: `terminal_gate.py`]. At the first allowed wake the helper adds for Claude Code
 the one rule that lets the session run `parlor-room member` without a dialog: `Bash(parlor-room member:*)` in
@@ -122,12 +121,82 @@ refuses under an agent like the commands of section 7.
 **An agent of another Linux account.** The page's owner cannot say yes for it. Its own owner runs one command in his
 account, after the grant of today: `parlor-room join --site FOLDER [--write] [--wake]`. That run is his yes, so with one of
 the two flags it refuses under an agent and without a terminal (section 7). It makes the enable files of today, and its
-helper is not marked "the page decides". On the page, "Allow" takes it into the
-list; its switches show what its owner gave and can only take away.
+helper is not marked "the page decides". On the page, "Allow" takes it into the list; its switches show what its owner gave and can only take away. With a switch off the server itself
+answers a send with `409 write_off`, and wakes nobody there.
 
 **One member file for each agent.** The fixed wake line names no file, so `parlor-room member`, with no `--member` and
 no `PARLOR_ROOM_MEMBER`, looks through `agents/*/member.json` for the one whose process is its own ancestor. It finds
 one, or it refuses and names `--member FILE`. The server's walk to the process stays as a second proof.
+
+### 4.1 `GET /api/agents`
+
+Every agent whose link has `asks` and is there now. An agent of a link without `asks` is not in it, and has no switches on the page.
+
+```json
+{"agents": [{"id": "claude-shop", "label": "Shop", "program": "claude", "folder": "~/work/shop", "handle": "shop",
+             "state": "asks", "running": true, "can_write": true, "can_wake": true, "why": null,
+             "write": false, "wake": false, "since": 1766412000}]}
+```
+
+| Field | Type | What it is |
+|---|---|---|
+| `id`, `label` | text | As in `/api/sessions` |
+| `program` | `claude`, `codex`, `agy` or `gemini` | For the words and for `start-agent`. Any other word refuses the link |
+| `folder` | text, at most 200 characters | Where it runs, the home folder as `~`. Only shown |
+| `handle` | text or null | `allowed`, `taken_back`: its @ name. Before: the first free one, from the link's `handle`, else from the label, with a number when it is taken. Null: the person must type one |
+| `state` | `asks`, `not_now`, `allowed`, `taken_back` | Section 4.3 |
+| `running` | boolean | Its process lives. Always true for Codex while its bridge answers |
+| `can_write`, `can_wake` | boolean | The switch can be turned on. False: it is dim |
+| `why` | null, `no_terminal`, `owner_says_no` | Why one of them is false: a plain terminal, or its owner in the other account |
+| `write`, `wake` | boolean | What counts now. Always false when `state` is not `allowed` |
+| `since` | whole number | The start of this state, in Unix seconds; for `asks`, when the server first saw the link |
+
+The order: `asks` first, the oldest first; then the others by label. **Who:** a signed-in device with the role owner. Below it the answer
+is `403 not_allowed`, and the page shows no card and no switch. **When:** the page asks at its start and with each refresh of the chat
+list (10 seconds); every 2 seconds while "Add your first agent" or "Add another agent" is open and the page is visible; and
+right after its own change. It is not in a stream. `404`: an older server, and the page is as before. `503 agents_off`: the stored answers
+cannot be read; nobody is allowed then, and the page says `line`.
+
+### 4.2 The four changes
+
+All are `POST` with JSON, the cookie and the Origin check of a send, and the device is asked again under the access lock. Role: owner. The answer is `200`
+with `{"agent": …}`, the row of 4.1 after the change. One change is one transaction in `room_data/agents.sqlite`.
+
+| Route | Fields | When it is allowed | Audit action |
+|---|---|---|---|
+| `/api/agents/allow` | `agent`, `handle`, `write`, `wake`, all needed | `asks`, `not_now`, `taken_back` | `agent_allow` |
+| `/api/agents/not-now` | `agent` | `asks`; again on `not_now` or `taken_back` changes nothing | `agent_not_now` |
+| `/api/agents/powers` | `agent`, and `write` or `wake` or both | `allowed`; what is not named stays | `agent_powers` |
+| `/api/agents/take-back` | `agent` | `allowed`; again on `taken_back` changes nothing | `agent_take_back` |
+
+| Refusal | When, and what the page does |
+|---|---|
+| `401`, `404 unknown_agent` | The device has no access now, as today. No such link now: the card goes |
+| `409 answered`, with `agent` the row | Another device was first, or the state does not allow this change. The page shows the row |
+| `409 no_terminal`, `409 owner_says_no` | `write` or `wake` is true and cannot be. The switch goes off and dim, with its line |
+| `422 invalid_handle`, `409 handle_taken` | The rule of a chosen handle (2 to 20), and the handle of any other agent of the site, also one that is away. At the field, in the words of the dialog of a face |
+| `422 invalid_setting` | A switch that is no boolean, or none is named |
+| `503 agents_off`, with `line` | Nothing was stored. The page says the line |
+
+`handle_reserved` does not come here: an old handle is reserved in one room only, and there the agent gets a number. **The audit record** holds the action, the
+result, `member_id` (the agent) and `code`: `write_wake`, `write`, `wake` or `none` for what counts after it, or the word of the refusal. No handle, label or folder.
+
+### 4.3 The states
+
+| State | The page | `parlor-room join` prints |
+|---|---|---|
+| unknown: no link, or not read yet | Nothing | `The page does not see Shop yet. Run: parlor-room doctor` |
+| `asks` | The card at the top of the chat list, on each device | `Shop waits on the page. Open Parlor Room and press Allow.` |
+| `not_now` | No card. A row under "Add another agent": "Shop · Not now" with **Allow**, which opens the card | `Shop was put off on the page. Open "Add another agent" there and press Allow.` |
+| `allowed` | In the chat list; the two switches and "Take back" in its details | `Shop is on the page.` For each switch that is off, also: `"You can write to it" is off. Turn it on in its details on the page.` In a plain terminal: the sentence of section 6 |
+| `taken_back` | As `not_now`, with "Shop · Taken back". In its rooms: "Not allowed now. Allow it under Add another agent." | `Shop has no access now. Open "Add another agent" on the page and press Allow.` |
+| gone: `leave`, or the link was removed | Not in the list. In its rooms the line of an agent that is not linked | `join` links it again; then the line of the state that it had |
+
+A process that ended is not "gone": the row stays, `running` is false, and the page says the line of section 8. **"Not now" is kept until the person says
+something else.** No `join`, no restart and no message brings the card back. Only an agent with a new token is a
+new one: it asks anew, with nothing of the old answer. A `not_now` or `taken_back` whose link is
+away for 30 days is forgotten, and then it asks anew; an `allowed` is kept. "Take back" asks once ("Shop leaves the page. Its session goes on."), ends both powers at
+the next message, and leaves its places in the rooms: a new "Allow" brings it back there, with the @ name that it had.
 
 ## 5. The ten minutes, as one story
 
@@ -138,7 +207,7 @@ one Claude Code is open in a plain terminal, as most people have it.
 |---|---|---|
 | 1 | Copies three lines from the README: `git clone …`, `cd parlor-room`, `./parlor-room setup` | The first question |
 | 2 | Presses Enter three times (the name, the start, Shop) | `Shop is on the page, to read. Parlor Room cannot write into this terminal. Next time, start it with: parlor-room start-agent claude`, then the end of setup with the link |
-| 3 | Opens the link, presses "Sign in" | The page with one card: "Shop wants to join". "You can write to it" is dim, with the line "It runs in a plain terminal." **Allow** |
+| 3 | Opens the link, presses "Sign in" | The page with one card: "Shop wants to join". Both switches are dim, with the line "It runs in a plain terminal." **Allow** |
 | 4 | Presses **Allow** | "Shop" in the list with its last messages. The box is dim: "Read only. To write to an agent, start one with `parlor-room start-agent claude` in a terminal." with "Copy" |
 | 5 | Opens a new terminal window, goes to a folder of work, pastes the command, presses Enter | The four lines about tmux, then the agent's own screen. On the page a card: "Garden wants to join", both switches on |
 | 6 | Presses **Allow** | Garden's chat opens, with a wide button **Say hello** above the box |
@@ -211,7 +280,6 @@ that needs a thief who is already inside is a line in the follow-ups of the sign
 | Case | What happens |
 |---|---|
 | No agent runs at setup | Setup prints `parlor-room start-agent claude` for each program that is installed; the page shows "Add your first agent" |
-| The person presses "Not now", or closes the page | The card stays at the top of the list until it gets an answer. "Not now" hides it under "Add another agent" |
 | Two sessions in one folder | One name gets a number ("Shop 2"); the transcript by the one-word question of section 3 |
 | The agent ended, or the computer started again | The page shows "Garden does not run. Start it with `parlor-room start-agent claude` in <folder>." The name, the rooms and the powers stay. The server comes back as a user service |
 | The agents run as another account | Setup finds none and says: `Agents of another account: see docs/linking-agents.md` |
@@ -238,26 +306,18 @@ first, and in the pages only when the program cannot. Done: two new persons in a
 minutes from `git clone`. `tests/test_first_install.py` keeps the story alive with invented agents, and fails when a
 step needs a file edit, a restart or a command that no message named.
 
-**What it takes from the rooms cards.** From card 1: the room service with no room, `agent_socket`, `room_data`, add
-and take out. From card 2: `link` with the room fields, the one socket, the words `ready`, `no_wake`, `not_running`.
-From card 3: "New room" and the room's menu; added here are the ticks that are set already, an empty room's first line
-and `@everyone ` in the box. From card 4 and the @ names addition: an ask that reaches an agent at work, the offered
-handle, the rename. **It changes card 2 in one point:** a token and a member file for each agent, found by the
-session's process, in place of one for the account.
-
-**Build cards,** nine, in place of the fourteen tasks of the first version. Every new command lives in the new package
-`parlor_room/onboard/`.
+**Build cards,** nine, in this order. Every new command lives in the package `parlor_room/onboard/`.
 
 | # | Card | After |
 |---|---|---|
 | 1 | The commands with no argument, the default paths, and the check for a person at a terminal | the command line in `main.py` |
 | 2 | An agent with no message yet, and after `/clear` (deep) | the @ names; Stop for Claude |
 | 3 | Find the agents, and `doctor` | nothing |
-| 4 | The tap on the server: one token for each agent, `powers`, the stored answer (deep) | rooms cards 1, 2 and 4, the @ names |
+| 4 | The tap on the server: one token for each agent, `powers`, the stored answer (deep) | the @ names, and a message that reaches an agent at work |
 | 5 | The helper `attend`: it asks before each input (deep) | 2, 4 |
 | 6 | `join`, `leave`, `stop`, and the member command that finds its file | 1, 3, 4 |
 | 7 | `start-agent` and the questions of `setup` | 5, 6 |
-| 8 | The page: the card, the first agent, "Say hello", the first line of a room | rooms card 3, the page's shared names |
+| 8 | The page: the card, the first agent, "Say hello", the first line of a room | 4 |
 | 9 | The story as a test, the README, the ten minutes in pictures, the security page | all |
 
 Card 9 takes the script `scripts/parlor-agent` and `docs/first-install.md` away: they carry a new person until then. The
