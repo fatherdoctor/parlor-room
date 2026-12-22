@@ -255,6 +255,18 @@ class StartAgentTests(unittest.TestCase):
         self.until(self.tap, "the agent was not linked")
         self.leave(terminal)
 
+    def test_a_second_call_goes_on_looking_while_it_still_asks(self):
+        first = self.person("claude", "--", "--late")
+        self.until(lambda: start_agent.WORDS["enter"] in first.text, "no question for Enter")
+        first.send("\x04")
+        self.assertEqual(first.end(), 0, first.text)
+        second = self.person("claude")
+        self.until(self.clients, "the agent was not opened")
+        (self.home / "answered").touch()
+        self.until(self.tap, "the agent was not linked")
+        self.leave(second)
+        self.assertIn(start_agent.WORDS["first"], second.text)
+
     def test_under_an_agent_it_opens_nothing_and_gives_no_power(self):
         terminal = self.person("claude", **{AGENT_VARIABLE: "1"})
         self.assertEqual(terminal.end(), 0, terminal.text)

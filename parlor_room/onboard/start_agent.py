@@ -322,12 +322,15 @@ def start(args):
         raise join.Stop(WORDS["no_program"].format(program=program, title=find.PROGRAMS[program]))
     folder = os.getcwd()
     person = at_terminal() and not join.under_agent()
-    found, _ = join.named(find.agents())
+    found, known = join.named(find.agents())
     running = next((agent for agent in found if agent.program == program and agent.pane and agent.folder
                     and same_path(agent.folder, folder)), None)
     if running is not None:
-        pane, waiting = Pane(running.pane, running.tmux_socket), False
-        line, notes = try_link(running, found, LOOK_SECONDS)
+        pane = Pane(running.pane, running.tmux_socket)
+        # One that still asks its first questions cannot be linked yet, so this call goes on looking, as the first did.
+        waiting = (running.reason in (find.NO_RECORD, find.OTHER_START, find.NO_THREAD)
+                   and join.linked_before(running, known.get(running.pid)) is None)
+        line, notes = (WORDS["first"], "") if waiting else try_link(running, found, LOOK_SECONDS)
     else:
         if program == "codex":
             start_app_server()
