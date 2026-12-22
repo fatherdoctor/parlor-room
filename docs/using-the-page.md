@@ -54,9 +54,16 @@ Timestamps appear above messages in the transcript column. A Codex reply shows h
 Codex records both the start and end. The last Claude reply in a turn shows its recorded duration when the
 transcript includes it. A tilde marks a time taken from the turn's start when the message's own time is unknown.
 
-In a chat with one agent, a small mark on the lower right corner of each message you send shows an open circle for sent, a filled
-circle for received, or a warning sign with the words "Not confirmed". Only messages sent since the page was loaded have
-a mark, and a message that arrives late changes from "Not confirmed" to received.
+In a chat with one agent, your message stands in the conversation at once, and you can write the next one. The small mark
+on its lower right corner is an open circle while the message is on its way, and a filled one when the agent has it. While
+an agent works, that can take until its next step. When a message did not arrive, the mark is a "!" with one line below:
+
+- "Not sent. Tap to try again": the message was refused before anything was typed. One press sends it again.
+- "Not sure it arrived. Look before you send it again": nobody knows, so look at the conversation or the terminal first. The
+  first press asks once more, and the second one sends the text again. The page never does that by itself.
+
+A message that arrives late still gets its filled mark. A reload keeps the messages that did not arrive, in this browser
+tab. Only messages sent since the page was loaded, and those, have a mark.
 
 Consecutive tool calls share one row. A message identified by its provider as a peer message has its own row.
 Click or tap a row to open or close it. Opening a tool group shows every included step and its recorded text,
@@ -129,10 +136,9 @@ messages that no longer meet the newest ones. It then shows only the newest, and
 The **@** button puts an "@" into the text and opens the list of members, with **Everyone**. The **+** button adds an
 image. A direct room has no **@**: every message is for its one agent.
 
-Enter or Send posts the message; Shift+Enter starts a new line. The text stays in the box until the room has it. With no
-answer, the page tries the same message three more times and then says "Not confirmed". When the room refuses it for too
-many messages, the page says when you can send again. In both cases the text stays, and sending the unchanged text again
-cannot post it twice, also after a reload of the page. A reload loses a picture, and the page says so. An edited text is a new message. Unusual spaces become plain spaces, and invisible characters are
+Enter or Send posts the message; Shift+Enter starts a new line. The message stands in the
+conversation at once, with the same mark as in a chat with one agent; [the room](room.md#the-mark-on-your-message) lists
+what the line below it can say. A reload loses a picture that was on its way, and the page says so. Unusual spaces become plain spaces, and invisible characters are
 removed before the send.
 
 ## Session details

@@ -2,7 +2,8 @@
 // refresh of the list after a change. room-menu.js is drawn by the view of the room.
 import { lists, upcalls } from "../core/legacy-dom.js";
 import { getState, subscribe } from "../core/store.js";
-import { forgetRoom } from "../room-feed/index.js";
+import { forgetSeen } from "../room-feed/feed.js";
+import { forgetPosts } from "../room-feed/outbox.js";
 import { placeHeading } from "../room-feed/row.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { NewRoom, ask, change, connectList, deletedHere, loadRooms, roomsState } from "./new-room.js";
@@ -13,6 +14,12 @@ const AGAIN_MS = 10000;
 const { refreshSessionSummaries, renderSessions } = upcalls("refreshSessionSummaries", "renderSessions");
 
 const isUnknown = () => roomsState(getState()).state === "loading";
+
+// What this browser keeps for a room that was deleted. The answer is true when a text was not sent.
+function forgetRoom(roomId) {
+  forgetSeen(roomId);
+  return forgetPosts(roomId);
+}
 
 // The open room can end on another device. Its stream ends then, and the list says it without the page's usual wait. A room
 // that left the list was deleted when its routes answer 410: a changed configuration can take one away too.

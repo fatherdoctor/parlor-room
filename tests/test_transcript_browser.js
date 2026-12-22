@@ -207,7 +207,7 @@ test("sent messages appear immediately marked sent, reconcile cleanly, and keep 
     await page.waitForFunction(() => document.activeElement === document.getElementById("message"));
     assert.equal(await page.locator("#stop-turn").isVisible(), true);
     assert.equal(await page.locator("#stop-turn").isDisabled(), false);
-    assert.equal(await page.locator(".message.user.sent").count(), 0);
+    assert.equal(await page.locator(".message.user.sent").count(), 1, "the row does not wait for the server");
     await page.locator("#message").fill("Newer typing");
     await firstSend.route.fulfill({ status: 204 });
     const sentRow = page.locator(".message.user.sent");
@@ -238,12 +238,13 @@ test("sent messages appear immediately marked sent, reconcile cleanly, and keep 
     await page.waitForFunction(() => document.querySelectorAll(".message.user.sent").length === 0);
     assert.equal(await page.locator(".message.user").last().locator(".copy").textContent(), "Alpha\nBeta");
 
-    // Failed send retains the draft, shows the error, and adds no sent copy.
+    // A send that nobody can confirm keeps its text in its row, with one line below it and no second message about it.
     await page.locator("#message").fill("Will fail");
     await page.locator("#send").click();
     await (await nextSend()).route.fulfill({ status: 503 });
-    await page.locator("#notice.error").waitFor();
-    assert.equal(await page.locator("#message").inputValue(), "Will fail");
+    await page.locator('.receipt[data-word="Not sure"] .again').waitFor();
+    assert.equal(await page.locator("#message").inputValue(), "");
+    assert.equal(await page.locator("#notice").isVisible(), false);
     assert.equal(await page.locator(".message.user.sent").count(), 0);
   } finally {
     await browser.close();

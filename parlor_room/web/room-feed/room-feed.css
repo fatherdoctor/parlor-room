@@ -111,6 +111,8 @@
   padding-inline-start: 0;
 }
 .room .message > .body { grid-column: 2; min-width: 0; }
+/* The mark of the person's own message lies on the lower edge of its body (messages/messages.css). */
+.room .message[data-kind="message"] > .receipt { grid-area: 2 / 1; }
 /* A notice has no face and no sender: it is a line across the feed. */
 .room .message[data-kind="notice"] { display: block; max-inline-size: none; color: var(--muted); text-align: center; }
 .room .message[data-kind="notice"] > .body {

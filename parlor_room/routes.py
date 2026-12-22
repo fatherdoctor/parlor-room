@@ -88,7 +88,10 @@ class Stream:
 
 
 def on_session(request, act):
-    """Run `act(session)` on the session the body names, under its lock, for a device that is still enrolled."""
+    """Run `act(session)` on the session the body names, under its lock, for a device that is still enrolled.
+
+    What `act` returns, a dict or None, joins the answer.
+    """
     session_id = request.body.get("session")
     session = request.settings.sessions.get(session_id) if isinstance(session_id, str) else None
     with session.lock if session else nullcontext(), request.settings.access.locked():
@@ -96,8 +99,8 @@ def on_session(request, act):
             return Response(401, {"error": "Open a one-time Parlor Room link"})
         if not session:
             return Response(404, {"error": "Unknown session"})
-        act(session)
-    return Response(200, {"ok": True})
+        answer = act(session)
+    return Response(200, {"ok": True, **(answer or {})})
 
 
 def build_table(modules):

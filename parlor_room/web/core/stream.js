@@ -1,7 +1,8 @@
 // The event stream of the active entry: connect, heartbeat and stall, rotation, reconnect, and page suspend. The
 // entry's `kind` picks the stream: a session's (`/api/events`) or a room's (`/api/room/events`).
 import { STALE_DRAFT, renderFooter } from "../composer/ui-composer.js";
-import { clearSentMessages, reconcileSentMessages, renderEvents } from "../messages/ui-messages.js";
+import { renderEvents } from "../messages/ui-messages.js";
+import { holdOutbox, reconcileOutbox, restoreOutbox } from "../messages/ui-outbox.js";
 import { request } from "./api.js";
 import { followSessions, message, upcalls } from "./legacy-dom.js";
 import { createSlice } from "./store.js";
@@ -186,8 +187,9 @@ export function connectSession() {
     const previousCursor = state.earlier;
     if (previousGeneration !== state.generation) {
       state.older = undefined;
-      if (typeof clearSentMessages === "function") clearSentMessages(state);
+      if (typeof holdOutbox === "function") holdOutbox(state);
     }
+    if (typeof restoreOutbox === "function") restoreOutbox(state);
     if (state.older === undefined) state.earlier = snapshot.earlier ?? null;
     if (state.serialized !== serialized || previousCursor !== state.earlier || previousGeneration !== state.generation) {
       if (state.older && previousGeneration === state.generation) {
@@ -197,9 +199,9 @@ export function connectSession() {
       }
       state.events = nextEvents;
       state.serialized = serialized;
-      if (typeof reconcileSentMessages === "function") reconcileSentMessages(state);
+      if (typeof reconcileOutbox === "function") reconcileOutbox(state);
       renderEvents(state);
-    } else if (state.sentMessages?.length && reconcileSentMessages(state)) {
+    } else if (state.outbox?.length && reconcileOutbox(state)) {
       renderEvents(state);
     }
     const pending = Array.isArray(snapshot.pending) ? snapshot.pending.filter(item =>
