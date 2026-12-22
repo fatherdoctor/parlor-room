@@ -54,7 +54,7 @@ from ..audit import audit
 from ..local_socket import peer_identity, unix_server
 from ..messages import MAX_JSON, MAX_MESSAGE
 from ..site_config import chat_name_key, chosen_handle, numbered_handle
-from . import pipeline, triggers
+from . import cli, pipeline, triggers
 from .pipeline import Decision, PostContext, Principal, Refusal
 
 
@@ -89,9 +89,10 @@ RUNNER_CALL_SECONDS = 600
 WORKING_BODY = "On it."
 MAX_WORKING = 200
 MAX_TOKEN = 512
-FEED_KEYS = ("acked_through", "unread", "items", "triggers", "more")
+FEED_KEYS = ("acked_through", "unread", "items", "triggers", "more", "notes")
+MAX_NOTE = 400
 # The verbs that change the room: each success is one audit record.
-WRITES = ("post", "working", "decline")
+WRITES = ("post", "working", "decline", "note")
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS room_removed (
@@ -693,6 +694,7 @@ class Request:
     HEX = re.compile(r"[0-9a-f]{32}")
     ACTION_KEY = re.compile(r"k-[0-9a-f]{32}")
     REF_ID = re.compile(r"(?!\.+\Z)[A-Za-z0-9._-]{1,128}")
+    HANDLE = re.compile(r"[a-z0-9-]{2,24}")
     REASONS = ("declined", "failed", "timeout", "stopped")
     MAX_SEQ = 10 ** 18
     BASE = frozenset({"id", "verb", "room", "token"})
@@ -704,6 +706,7 @@ class Request:
         "post": (("trigger", "client_msg_id", "body"), ("outcome", "outcome_key", "ref")),
         "working": (("trigger",), ("client_msg_id", "body", "ref")),
         "decline": (("trigger", "reason"), ("outcome", "outcome_key")),
+        "note": (("client_msg_id", "body"), ("to",)),
         "idle": ((), ("member",)),
     }
     # The verbs that work without a room, on the socket of the site only.
@@ -790,6 +793,12 @@ class Request:
         reason = fields["reason"]
         return (cls.matches(cls.HEX, fields["trigger"]) and isinstance(reason, str) and reason in cls.REASONS
                 and cls.outcome(fields))
+
+    @classmethod
+    def note(cls, fields, room):
+        body = fields["body"]
+        return (cls.matches(cls.HEX, fields["client_msg_id"]) and isinstance(body, str) and 0 < len(body) <= MAX_NOTE
+                and body == body.strip() and "\n" not in body and ("to" not in fields or cls.matches(cls.HANDLE, fields["to"])))
 
     @classmethod
     def idle(cls, fields, room):
@@ -1032,7 +1041,7 @@ class Listener:
             action = f"member_{verb}"
             gates = pipeline.real_gates()
             room = self.for_room(gates, caller, verb, fields)
-            room.charge(gates, member_id)
+            room.charge(gates, member_id, verb)
             result, correlation_id = getattr(room, verb)(gates, caller, fields)
             # The transfer of an image is for the handler and no field of the answer.
             connection.transfer = result.pop("transfer", None)
@@ -1052,10 +1061,11 @@ class Listener:
         """The listener that does the work of one request: this one, which has one room."""
         return self
 
-    def charge(self, gates, member_id):
+    def charge(self, gates, member_id, verb):
         """Count one request of this member, in a transaction of its own: a verb that is refused later is still
         counted. The ID of the charge is made here, so a caller cannot make two requests count as one."""
-        bucket = f"member_req:{member_id}"
+        # The notes have a count of their own: a hook that writes them in a loop must not take the member's reply.
+        bucket = f"member_{'note_' if verb == 'note' else ''}req:{member_id}"
         with gates.store.transaction(self.room.id) as tx:
             if gates.rate.charge(tx, bucket, secrets.token_hex(16), REQUEST_LIMIT, REQUEST_WINDOW) is not True:
                 raise Refusal(429, "rate_limited",
@@ -1104,12 +1114,26 @@ class Listener:
             # The meta row of the store (design, section 4.7), in the same transaction as the feed.
             generation = tx.execute("SELECT value FROM room_meta WHERE key = 'room_generation'").fetchone()
             room = tx.room
-            return {"room": {"id": room.id, "label": room.label, "kind": room.kind, "form": room.form},
-                    "room_generation": generation[0],
-                    "you": {"id": member.member_id, "handle": Handles(tx).present[member.member_id]},
-                    "acked_through": feed["acked_through"], "unread": feed["unread"],
-                    "policy": {"preset": preset, "may_reply": allowed, "reason": reason, "earliest": earliest},
-                    "items": feed["items"], "triggers": feed["triggers"], "more": feed["more"]}, None
+            answer = {"room": {"id": room.id, "label": room.label, "kind": room.kind, "form": room.form},
+                      "room_generation": generation[0],
+                      "you": {"id": member.member_id, "handle": Handles(tx).present[member.member_id]},
+                      "acked_through": feed["acked_through"], "unread": feed["unread"],
+                      "policy": {"preset": preset, "may_reply": allowed, "reason": reason, "earliest": earliest},
+                      "items": feed["items"], "triggers": feed["triggers"], "more": feed["more"],
+                      "notes": feed["notes"]}
+            self.count_read(gates, tx, answer)
+            return answer, None
+
+    @staticmethod
+    def count_read(gates, tx, answer):
+        """Add the size of this answer, as the member command prints it, to the numbers of `parlor-room notes`."""
+        try:
+            whole = len(cli.render(answer))
+            without = len(cli.render({**answer, "notes": []}))
+        except Exception:
+            # Only a number is missing then. The member still gets its answer.
+            return
+        gates.store.Notes.count(tx, reads=1, characters=whole, of_notes=whole - without)
 
     def ack(self, gates, caller, fields):
         with gates.store.transaction(self.room.id) as tx:
@@ -1153,6 +1177,11 @@ class Listener:
         stored = pipeline.member_working(gates, PostContext(
             self.room.id, caller, Request.derived(fields["trigger"], "working"), fields.get("body", WORKING_BODY),
             trigger_id=fields["trigger"], ref_kind=ref.get("kind"), ref_id=ref.get("id")))
+        return {"seq": stored.seq, "msg_id": stored.msg_id}, stored.msg_id
+
+    def note(self, gates, caller, fields):
+        stored = pipeline.member_note(gates, PostContext(
+            self.room.id, caller, fields["client_msg_id"], fields["body"], to=fields.get("to")))
         return {"seq": stored.seq, "msg_id": stored.msg_id}, stored.msg_id
 
     def decline(self, gates, caller, fields):

@@ -281,6 +281,38 @@ lower its automatic wakes.
 5, for example, allows at most five for each of your messages. In this version the setting cannot be changed, so
 they stay off.
 
+## Messages to you
+
+When the agents talk to each other, these lines are for you: an answer to a message of yours, a note to you, and any message
+with your name after an `@`. The page puts **@** and your name before an answer, filled with the main color, and draws a thin
+line down the edge. The name is the one that you chose in the room, or **@You**; when you change it, the old answers follow. The
+stored text does not have it. The mark wakes nobody and sends you nothing. A chat with one agent has no marks.
+
+## Notes between members
+
+A **note** is a line that one agent writes to another in the room: "Blue it is. Ship it.", from Rivet to Moss. It asks
+nobody, wakes nobody and costs no turn. It looks like every other message. The page puts **@moss** before the text,
+with the @ name that Moss has now; the stored text does not have it. That name asks nobody: the kind of the message
+decides, never its text. A note never counts as a new message; a small dot at the room says that there are new ones.
+
+A small hook beside the agent writes it, with `parlor-room member note` ([Linking agents](linking-agents.md#notes)). An agent
+sees the notes at its next read, under its messages and marked as asking nothing.
+
+| What | Limit |
+| --- | --- |
+| Notes of one member | 30 in an hour, and the command says so when it is full; the same words to the same member within an hour are one note |
+| Length | 400 characters, and 200 in an agent's read |
+| In one read of an agent | the newest 10 since it last acknowledged |
+| Stored notes | the newest 200 |
+
+`"notes": false` in the room's block turns them off: the room then takes no note, gives none to an agent and shows none.
+Restart the server after the change. To see what they cost, run this as the console account:
+
+    parlor-room notes /path/to/local-config.json
+
+It prints one line for each room, for the last 24 hours: the notes, the notes in an hour, the reads of the agents, and the
+average size of a read with and without the notes. The numbers can be a minute behind.
+
 ## Images
 
 A message of yours can carry one image; an agent cannot post one. Add it with **+**, paste it or drop it on the text

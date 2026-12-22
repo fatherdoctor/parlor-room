@@ -21,7 +21,7 @@ test("keyboard resize fits the shell and keeps the latest message visible while 
   const document = { documentElement: { style: { setProperty: layout.set.bind(layout) } }, activeElement: message };
   const conversationHistory = { scrollTop: 120, scrollHeight: 2100 };
   vm.runInNewContext(
-    declarations(["fitVisibleViewport"]) + "\nfitVisibleViewport();",
+    declarations(["showField", "fitVisibleViewport"]) + "\nfitVisibleViewport();",
     { window: { visualViewport: viewport }, document, message, conversationHistory },
   );
 
@@ -46,8 +46,16 @@ test("keyboard resize fits the shell and keeps the latest message visible while 
   assert.deepEqual(shell(), { top: 36, height: 500, bottom: 536 });
   assert.equal(conversationHistory.scrollTop, 300);
 
-  resize(300, 50, 2);
+  // Twice as large: the same page, and half of it in sight.
+  resize(250, 50, 2);
   assert.deepEqual(shell(), { top: 36, height: 500, bottom: 536 });
+  // The keyboard goes away and comes back while the page is zoomed.
+  resize(422, 50, 2);
+  assert.deepEqual(shell(), { top: 36, height: 844, bottom: 880 });
+  resize(250, 50, 2);
+  assert.deepEqual(shell(), { top: 36, height: 500, bottom: 536 });
+  assert.equal(conversationHistory.scrollTop, conversationHistory.scrollHeight);
+  conversationHistory.scrollTop = 300;
   assert.equal(conversationHistory.scrollTop, 300);
   resize(844, 0);
   assert.deepEqual(shell(), { top: 0, height: 844, bottom: 844 });
@@ -87,7 +95,7 @@ function parts(value) {
 function pageOf({ full = false, installed = full, width = 390, safe = {} } = {}) {
   const [base, corners, above] = bodies("shell/layout.css", ":root");
   const bar = bodies("shell/app.css", ":root").find(body => "--bar-height" in body);
-  const names = { ...bar, ...base, ...installed && corners, ...full && above, ...bodies("sessions/sessions.css", ".topbar")[0] };
+  const names = { ...bar, ...base, ...installed && corners, ...full && above, ...bodies("room-feed/room-feed.css", ".conversation")[0] };
   const px = value => {
     let text = value;
     while (text.includes("var(")) {
@@ -118,7 +126,7 @@ function chatEdges(options = {}) {
   return {
     top: Math.round((top + (px(topbar["min-height"]) - top - bottom - BUTTON) / 2) * 100) / 100,
     // The icon counts at the side, not the space for the finger around it.
-    side: Math.round((side + px(topbar["--icon-inset"])) * 100) / 100,
+    side: Math.round((side + px(".7rem")) * 100) / 100,
     boxSide: px(column["padding-inline"]),
     below: px(((options.width ?? 390) <= 704 ? narrow : wide)["padding-bottom"]),
     typing: px(typing["padding-bottom"]),
@@ -128,8 +136,8 @@ function chatEdges(options = {}) {
 const drawerEdges = options => parts(bodies("shell/layout.css", ".drawer-panel")[0].padding).map(pageOf(options).px);
 
 test("a tab keeps the edges that it had", () => {
-  assert.deepEqual(chatEdges(), { top: 4, side: 15.6, boxSide: 16, below: 0, typing: 0 });
-  assert.deepEqual(chatEdges({ width: 1280 }), { top: 4, side: 32, boxSide: 32, below: 13.6, typing: 0 });
+  assert.deepEqual(chatEdges(), { top: 4, side: 12, boxSide: 12, below: 0, typing: 0 });
+  assert.deepEqual(chatEdges({ width: 1280 }), { top: 4, side: 12, boxSide: 12, below: 13.6, typing: 0 });
   assert.deepEqual(drawerEdges(), [12, 12, 12, 12]);
 });
 

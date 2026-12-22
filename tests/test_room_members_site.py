@@ -207,7 +207,7 @@ class IdleTests(SiteCase):
         room = self.rooms.create("Garden", ["scout"]).id
         fields = {"read": {}, "ack": {"through": 1}, "image": {"seq": 1},
                   "post": {"trigger": "b" * 32, "client_msg_id": "c" * 32, "body": "Hello."}, "working": {"trigger": "b" * 32},
-                  "decline": {"trigger": "b" * 32, "reason": "declined"}}
+                  "decline": {"trigger": "b" * 32, "reason": "declined"}, "note": {"client_msg_id": "c" * 32, "body": "Hello."}}
         self.assertEqual(set(fields), set(members.Request.FIELDS) - {"idle"})
         for verb, more in fields.items():
             with self.subTest(verb=verb):
@@ -217,6 +217,15 @@ class IdleTests(SiteCase):
 
 
 class RoomTests(SiteCase):
+    def test_a_note_names_its_room_and_goes_nowhere_else(self):
+        mine, other = (self.rooms.create(label, ["scout"]).id for label in ("Garden", "Orchard"))
+        words = {"client_msg_id": "c" * 32, "body": "The tests are green."}
+        self.assertEqual(self.answer("note", token=OWN, **words), (422, "invalid_message"), "no room is guessed")
+        self.answer("note", token=OWN, room=mine, to="operator", **words)
+        for room, notes in ((mine, [["operator"]]), (other, [])):
+            with store.transaction(room) as tx:
+                self.assertEqual([note["mentions"] for note in store.Notes.after(tx, 0, 10)], notes)
+
     def test_a_room_that_is_not_mine_gives_the_bytes_of_one_that_is_not_there(self):
         mine = self.rooms.create("Garden", ["scout"]).id
         other = self.rooms.create("Orchard", ["rivet"]).id

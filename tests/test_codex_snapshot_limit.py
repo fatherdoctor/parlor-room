@@ -17,7 +17,7 @@ from parlor_room.codex_read_bridge import CodexBridgeAdapter, SnapshotRequest, s
 
 LIMIT = 2000
 NOTICE = "history-size-limit"
-CUT_MARK = "\n[Text cut: size limit]"
+CUT_MARK = "\n[shortened]"
 HOUR = 3600
 GENERATION = "a" * 32
 

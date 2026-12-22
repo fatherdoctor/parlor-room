@@ -181,6 +181,14 @@ class Rows:
     REFUSALS = {"cancelled": "trigger_cancelled", "expired": "trigger_expired"}
 
     @staticmethod
+    def asked_by_agents(tx, trigger_ids):
+        """Those of the triggers that only an agent asked with, as a set. A row that is gone is not in it."""
+        marks = ", ".join("?" * len(trigger_ids))
+        return {row["trigger_id"] for row in tx.execute(
+            f"SELECT trigger_id FROM reply_triggers WHERE source = 'handoff' AND asked_seq IS NULL AND trigger_id IN ({marks})",
+            tuple(trigger_ids))}
+
+    @staticmethod
     def close(tx, trigger_ids, state, reason=None, closed_by="room", outcome=None, outcome_key=None):
         """End open triggers, and the wake work for them."""
         for trigger_id in trigger_ids:

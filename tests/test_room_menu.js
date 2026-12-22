@@ -398,10 +398,10 @@ test("in full screen a chat and the drawer stay clear of the round corners of a 
     const [menu] = await edges(page, "#open-sessions > span");
     const [more] = await edges(page, "#open-menu > span");
     const [box] = await edges(page, "#composer");
-    near(menu.left, 16.4, "Chats in a tab");
-    near(more.right, 24.4, "More in a tab");
+    near(menu.left, 12.8, "Chats in a tab");
+    near(more.right, 20.8, "More in a tab");
     assert.ok(menu.top < 28, `the head in a tab: ${menu.top}`);
-    for (const [side, expected] of [["left", 16], ["right", 16], ["bottom", 0]]) near(box[side], expected, `the box in a tab, ${side}`);
+    for (const [side, expected] of [["left", 12], ["right", 12], ["bottom", 0]]) near(box[side], expected, `the box in a tab, ${side}`);
     await page.locator("#open-sessions").click();
     near(Math.min(...(await edges(page, DRAWER)).map(({ left }) => left)), 12, "the drawer in a tab");
     await page.locator(".drawer-header button").click();

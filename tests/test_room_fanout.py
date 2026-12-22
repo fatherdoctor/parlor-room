@@ -393,7 +393,7 @@ class FeedTests(FanoutCase):
         self.ack(1, "runner-7")
         self.assertEqual(self.read(), before)
         self.assertEqual(len(before["triggers"]), 1)
-        self.assertEqual(set(before), {"acked_through", "unread", "items", "triggers", "more"})
+        self.assertEqual(set(before), {"acked_through", "unread", "items", "triggers", "more", "notes"})
         self.assertEqual(set(before["triggers"][0]), {"seq", "msg_id", "from", "role", "standing", "time", "body",
                                                       "mentions_you", "trigger", "ask"})
 
@@ -504,7 +504,8 @@ class PruneTests(FanoutCase):
         self.assertEqual((self.states(), self.states("codex-c")), ({3: "fetched"}, {3: "staged"}))
         with store.transaction("desk") as tx:
             fanout.prune(tx, 4)
-        self.assertEqual(self.read(), {"acked_through": 2, "unread": 0, "items": [], "triggers": [], "more": False})
+        self.assertEqual(self.read(), {"acked_through": 2, "unread": 0, "items": [], "triggers": [], "more": False,
+                                       "notes": []})
 
 
 class OfflineTests(FanoutCase):
@@ -564,6 +565,9 @@ class FixtureTests(FanoutCase):
             tx.execute("UPDATE reply_triggers SET trigger_id = ?", (asked["trigger"],))
             self.store_message(tx, line, "claude-a")
             self.store_message(tx, reply, "claude-a")
+            (note,) = expected["notes"]
+            stored = store.append(tx, Message("claude-a", "agent", "ee" * 16, note["body"], kind="note", to="planner-b"))
+            tx.execute("UPDATE messages SET seq = ?, created_at = ? WHERE seq = ?", (note["seq"], note["time"], stored.seq))
             tx.execute("INSERT INTO delivery_marks (member_id, acked_through) VALUES ('planner-b', 411)")
         answer = self.read("planner-b")
         self.assertEqual(answer, {key: expected[key] for key in answer})

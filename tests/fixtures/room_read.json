@@ -17,4 +17,6 @@
    "mentions_you": true, "trigger": "9c1e4b7a2d3f4a5b8c6d7e8f9a0b1c2d", "ask": "mention",
    "image": {"type": "image/png", "bytes": 48213, "width": 1280, "height": 720,
              "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}],
- "more": false}
+ "more": false,
+ "notes": [
+  {"seq": 415, "from": "claude-a", "to": "planner-b", "time": 1797724920, "body": "Blue it is. Ship it."}]}

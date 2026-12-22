@@ -82,6 +82,26 @@ def plain_rows(captured):
     return rows
 
 
+# How Antigravity CLI 1.5.30 shows a message that waits: above the box, and with this hint below it.
+QUEUED_ROW = re.compile(r"^▸ (.+) \(alt\+m to send immediately\)$")
+QUEUED_HINT = "Press up to edit queued messages"
+
+
+def queued_messages(rows):
+    """The texts that the queue of Antigravity CLI shows whole. Any other screen, and a text that is cut, give nothing."""
+    end = next((at for at in range(len(rows) - 1, -1, -1) if rows[at].strip()), None)
+    if (end is None or end < 3 or not rows[end].strip().startswith(QUEUED_HINT) or not is_rule_line(rows[end - 1])
+            or not rows[end - 2].startswith(PROMPT_PREFIXES) or not is_rule_line(rows[end - 3])):
+        return []
+    texts = []
+    for row in reversed(rows[:end - 3]):
+        found = QUEUED_ROW.match(row)
+        if not found:
+            break
+        texts.append(found[1])
+    return texts
+
+
 def _line(value):
     return isinstance(value, str) and value.replace("\u00a0", " ").isprintable() and "\ufffd" not in value
 

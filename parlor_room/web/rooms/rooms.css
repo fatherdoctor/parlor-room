@@ -36,7 +36,7 @@
 .name-edit { flex: 1 1 auto; min-width: 0; }
 
 /* The dialogs. New room stands outside the view of a room, so the gap is set here too. */
-.rooms-dialog { --room-gap: max(8px, var(--corner-x)); }
+.rooms-dialog { --room-gap: max(8px, var(--corner-x)); --foot: 1rem; }
 .rooms-dialog > h2 { margin-block-end: .75rem; overflow-wrap: anywhere; }
 .rooms-dialog h3 { margin: .75rem 0 .25rem; font-size: 1rem; }
 .rooms-dialog a { color: var(--accent); }
@@ -52,6 +52,8 @@
 }
 :is(.rooms-dialog .name-form, .name-edit) > input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .rooms-dialog .actions, .name-edit .actions { display: flex; justify-content: end; gap: .5rem; margin-block-start: .5rem; }
+/* On a small page, or above the keyboard of a phone, the form scrolls under its two buttons. */
+.rooms-dialog .name-form > .actions { position: sticky; inset-block-end: calc(-1 * var(--foot)); margin-block-end: calc(-1 * var(--foot)); padding-block: .5rem var(--foot); background: var(--panel); }
 .refusal { color: var(--error); font-size: .8125rem; overflow-wrap: anywhere; }
 /* The line is there before its text, so that a refusal does not move the button under a second press. */
 .rooms-dialog .refusal { min-block-size: 1lh; margin-block-start: .5rem; }
@@ -80,13 +82,14 @@ label.agent-row, .erase { cursor: pointer; }
   .room-head:has(.name-edit) > .face-row { display: none; }
   .new-room > .words { display: none; }
   .new-room > .plus { display: inline; }
-  /* A sheet from below. */
+  /* A sheet from below, above the keyboard when it is open. */
   .room-dialog.rooms-dialog {
-    inset-block: auto 0;
+    --foot: max(1rem, var(--corner-bottom));
+    inset-block: auto calc(100% - var(--visible-top, 0px) - var(--visible-height, 100%));
     width: 100%;
     max-width: none;
-    max-height: calc(100% - 2rem);
+    max-height: calc(var(--visible-height, 100%) - 2rem);
     margin: 0;
-    padding: 1rem max(1rem, var(--corner-x)) max(1rem, var(--corner-bottom));
+    padding: 1rem max(1rem, var(--corner-x)) var(--foot);
   }
 }

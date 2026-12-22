@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const vm = require("node:vm");
 
 const { declarations, moduleScript } = require("./web_source.js");
-const SEND = ["answered", "SEND_ANSWER_MS", "keepStaleDraft", "sendMessage", "showOwnMessage", "emptyOutbox", "put", "sendAgain"];
+const SEND = ["answered", "SEND_ANSWER_MS", "keepStaleDraft", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put", "sendAgain"];
 const outbox = moduleScript("messages/ui-outbox.js");
 // Everything that waits for an answer has run.
 // An array of the page's own context, as one of this file.
@@ -48,7 +48,7 @@ function openComposer() {
   };
   const env = {
     active, states: new Map([[active.id, state]]), message, sendButton,
-    source: null, sessions: [active], drawer: { close() {} },
+    crypto, source: null, sessions: [active], drawer: { close() {} },
     approvals: { replaceChildren() {} }, events: { replaceChildren() {} },
     setTimeout: (act, ms) => timers.push([act, ms]), clearTimeout() {},
     renderEvents() {}, conversationHistory: {}, turnControls: {}, activityStatus: {}, setNotice() {}, setSessionStatus() {}, renderSessions() {},
@@ -250,11 +250,11 @@ async function testSentCopies() {
   const env = {
     active: primary,
     states: new Map([[primary.id, state], [other.id, otherState]]),
-    message, sendButton, events, conversationHistory, element: () => ({}),
+    crypto, message, sendButton, events, conversationHistory, element: () => ({}),
     document: { activeElement: null },
-    isToolStep: () => false,
+    isStep: () => false,
     hasPeerResultChanges: () => false,
-    eventRows: items => items.map(item => ({
+    eventRows: (items, open, from = 0) => items.slice(from).map(item => ({
       id: item.id, role: item.role, text: item.text, delivery: item.delivery ?? null,
     })),
     setTimeout: () => 0, clearTimeout() {},
@@ -272,6 +272,7 @@ async function testSentCopies() {
 
   const rows = () => events.children.map(row => [row.text, row.delivery]);
   const press = text => {
+    state.answerPending = false; // As after the next snapshot.
     message.value = state.draft = text;
     state.draftGeneration = "gen-1";
     env.sendMessage();
@@ -280,6 +281,7 @@ async function testSentCopies() {
     press(text);
     requests.shift().resolve(answer);
     await settled();
+    assert.equal(state.answerPending, answer.delivery === "pending");
   };
   const arrives = (id, text, extra = {}) => {
     state.events = [...state.events, { id, role: "user", kind: "message", text, ...extra }];

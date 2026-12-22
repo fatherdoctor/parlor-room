@@ -43,7 +43,7 @@ const measure = (page, text) => page.locator(".message.user").filter({ hasText: 
   const lines = document.createRange();
   lines.selectNodeContents(copy);
   const sign = row.querySelector(".receipt .sign");
-  return { row: box(row), bubble: box(copy), sign: box(sign), word: box(row.querySelector(".receipt .again")),
+  return { row: box(row), bubble: box(row.querySelector(".body")), sign: box(sign), word: box(row.querySelector(".receipt .again")),
     lines: [...lines.getClientRects()].map(({ right, bottom }) => ({ right, bottom })),
     next: row.nextElementSibling && row.nextElementSibling.getBoundingClientRect().top - row.getBoundingClientRect().bottom,
     page: document.documentElement.scrollWidth };
@@ -74,7 +74,9 @@ for (const width of [360, 412, 1280]) {
         for (const text of texts) plain.push(await measure(page, text));
         for (const [index, text] of texts.entries()) {
           await page.locator("#message").fill(text);
+          const answered = page.waitForResponse(`${origin}/api/send`);
           await page.locator("#send").click();
+          await answered;
           await page.locator('.receipt[data-word="Sent"]').waitFor({ state: "attached" });
           const sent = await measure(page, text);
           checkSign(sent, `sent, ${index}`);

@@ -1,14 +1,18 @@
-// The rows of a session's transcript: a message, a group of tool steps, or a message from or to another session.
+// The rows of a session's transcript: a message, or one line for everything between two messages.
 import { showToolSteps } from "../settings/settings.js";
 import { html, render } from "../vendor/preact-htm.js";
+import { activityWords } from "./activity.js";
 import { Markdown, MessageRow, rowTime } from "./row.js";
-import { isToolResult, isToolStep, peerResults } from "./transcript-view.js";
+import { elapsedLabel, isStep, isToolStep, peerResults, runningTool, stepFailed, stepParts, stepSeconds } from "./transcript-view.js";
 
-function ActivityItem({ item, tool }) {
-  const detail = tool || isToolResult(item);
-  const title = detail && typeof item.summary === "string" && item.summary !== item.text ? item.summary : "";
+const PEER_TITLES = { sent: "Sent a message", received: "Message from a colleague" };
+
+function ActivityItem({ item }) {
+  const detail = isToolStep(item);
+  const title = item.kind === "peer" ? PEER_TITLES[item.direction] ?? "Message from another session"
+    : detail && typeof item.summary === "string" && item.summary !== item.text ? item.summary : "";
   return html`
-    <div class=${`activity-item${activityFailed(item, tool) ? " activity-failed" : ""}`}
+    <div class=${`activity-item${stepFailed(item) ? " activity-failed" : ""}`}
       data-activity-id=${String(item.id)}>
       ${title !== "" && html`<p class="activity-title">${title}</p>`}
       <${Markdown} text=${typeof item.text === "string" ? item.text : ""} literal=${detail} />
@@ -16,44 +20,32 @@ function ActivityItem({ item, tool }) {
   `;
 }
 
-function activityFailed(item, tool) {
-  return (tool || isToolResult(item)) && (item.kind === "notice" || item.status === "failed" || item.failed === true);
-}
-
-function activityLabel(items, tool) {
-  if (tool) {
-    const count = new Set(items.map(item => item.call_id ?? item.id)).size;
-    return `Ran ${count} tool ${count === 1 ? "call" : "calls"}`;
-  }
-  const { direction } = items[0];
-  return direction === "sent" ? "Sent a message to another session"
-    : direction === "received" ? "Received a message from another session" : "Message from another session";
-}
-
-function ActivityRow({ items, tool, open }) {
-  const failed = items.some(item => activityFailed(item, tool));
+// The one line for all steps between two bubbles. It has both of its texts from the start: while the agent works, the
+// page shows the second one (showWork in ui-messages.js), so the line turns into the finished one in its place.
+function ActivityRow({ items, folded, seconds, open }) {
+  const parts = stepParts(items, folded), tool = runningTool(items);
+  const now = [...(tool ? [tool] : []), parts[0].replace(/^(Ran|Sent|Got) /, word => word.toLowerCase()), ...parts.slice(1)];
   return html`
-    <details class=${`activity${failed ? " failed" : ""}`} open=${open}>
+    <details class=${`activity${items.some(stepFailed) ? " failed" : ""}`} open=${open}>
       <summary>
         <span class="activity-caret" aria-hidden="true"></span>
-        <span class="row-meta">
-          ${rowTime(items[0])}
-          <span>${activityLabel(items, tool)}</span>
-          ${failed && html`<span> · failed</span>`}
-        </span>
+        ${rowTime(items[0])}
+        <span class="row-meta activity-done">${parts.join(" · ")}</span>
+        ${seconds > 0 && html`<span class="row-meta activity-time">· ${seconds < 600 ? elapsedLabel(seconds) : elapsedLabel(seconds).replace(/ \d+s$/, "")}</span>`}
+        <span class="row-meta activity-now" title=${activityWords(items)}><b>Working</b> · ${now.join(" · ")}</span>
+        <span class="row-meta activity-clock"></span>
       </summary>
       <div class="activity-body">
-        ${items.map(item => html`<${ActivityItem} item=${item} tool=${tool} />`)}
+        ${items.map(item => html`<${ActivityItem} item=${item} />`)}
       </div>
     </details>
   `;
 }
 
-// A row the reader opened or closed stays so when the list is built again.
-function startsOpen(items, activityStates, tool) {
-  const savedStates = items.map(item => activityStates.get(String(item.id))).filter(open => open !== undefined);
-  const savedPeer = tool ? undefined : activityStates.get(String(items[0].id));
-  return savedPeer ?? (savedStates.length ? savedStates.includes(true) : tool && showToolSteps);
+// A line the reader opened or closed stays so when it is built again.
+function startsOpen(items, activityStates) {
+  const saved = items.map(item => activityStates.get(String(item.id))).filter(open => open !== undefined);
+  return saved.length ? saved.includes(true) : showToolSteps && items.some(isToolStep);
 }
 
 // Each row is a Preact root of its own, and the caller puts its node into the list. The list itself is not a root:
@@ -65,32 +57,29 @@ function draw(row) {
   return host.firstChild;
 }
 
-export function eventRows(items, activityStates = new Map()) {
+// The rows of `items` from the index `from` on. The items before it say what the first new row belongs to.
+export function eventRows(items, activityStates = new Map(), from = 0) {
   const rows = [];
   const paired = peerResults(items);
-  if (paired.size) {
-    const folded = new Set(paired.values());
-    items = items.filter(item => !folded.has(item));
-  }
-  const activity = (group, tool) => draw(html`
-    <${ActivityRow} items=${group} tool=${tool} open=${startsOpen(group, activityStates, tool)} />
-  `);
+  const folded = new Set(paired.values());
   const turnStart = items.findLastIndex(item => item.role === "user" && item.kind !== "peer");
-  for (let index = 0; index < items.length;) {
-    const currentTurn = index > turnStart;
-    const first = items[index++];
-    if (isToolStep(first)) {
-      const group = [first];
-      while (items[index] && isToolStep(items[index])) group.push(items[index++]);
-      rows.push(activity(group, true));
-    } else if (first.kind === "peer") {
-      const result = paired.get(first);
-      rows.push(activity(result ? [first, result] : [first], false));
-    } else {
-      const row = draw(html`<${MessageRow} item=${first} />`);
+  for (let index = from; index < items.length;) {
+    if (!isStep(items[index])) {
+      const row = draw(html`<${MessageRow} item=${items[index]} />`);
       // Belongs to the list, not to the message: renderEvents changes it when a later user message arrives.
-      row.dataset.currentTurn = String(currentTurn);
+      row.dataset.currentTurn = String(index++ >= turnStart);
       rows.push(row);
+      continue;
+    }
+    const before = items[index - 1], group = [];
+    for (; items[index] && isStep(items[index]); index++) {
+      const item = items[index];
+      // The result of a sent message stands below it, also when a bubble came between them.
+      if (!folded.has(item)) group.push(item, ...(paired.has(item) ? [paired.get(item)] : []));
+    }
+    if (group.length) {
+      rows.push(draw(html`<${ActivityRow} items=${group} folded=${folded} open=${startsOpen(group, activityStates)}
+        seconds=${stepSeconds(before, group, items[index])} />`));
     }
   }
   return rows;

@@ -46,6 +46,8 @@ def main(argv=None):
     unlinker = commands.add_parser("unlink", help="as an agent's owner, remove its registration")
     unlinker.add_argument("folder", type=Path)
     unlinker.add_argument("id")
+    notes = commands.add_parser("notes", help="say how many notes the members of each room wrote, and what they cost")
+    notes.add_argument("config", type=Path)
     add_setup_arguments(commands)
     member_cli.add_arguments(commands)
     args = parser.parse_args(argv)
@@ -88,6 +90,15 @@ def main(argv=None):
         settings = validated(read_served_config(args.config), sessions.Settings)
     except ConfigError as exc:
         parser.exit(1, f"parlor-room: Refused: {exc}. Run: parlor-room check {args.config}\n")
+    if args.command == "notes":
+        from .room import pipeline, store
+        for room in settings.rooms:
+            try:
+                with store.transaction(room.id) as tx:
+                    print(f"{room.label}: {store.Notes.report(tx)}{'' if room.notes else ' (notes are off)'}")
+            except pipeline.Refusal:
+                parser.exit(1, f"parlor-room: The database of {room.label} cannot be read by this account\n")
+        return
     if args.command != "serve":
         origin = args.origin
         can_enroll = (sys.stdout.isatty() if settings.enrollment_uid is None

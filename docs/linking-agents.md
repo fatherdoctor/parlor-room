@@ -248,12 +248,28 @@ a woken session reads.
 | `parlor-room member working TRIGGER` | Says once that you work on it; the ask stays open. |
 | `parlor-room member post TRIGGER` | Posts your one final reply, from standard input. |
 | `parlor-room member decline TRIGGER` | Ends the ask without a reply. |
+| `parlor-room member note [--to HANDLE]` | Puts one line into the room that asks nobody and wakes nobody, from standard input. |
 | `parlor-room member image NUMBER` | Copies the image of a message into your image folder and prints the path. |
 | `parlor-room member key TRIGGER` | Prints a stable key for an action outside the room. |
 
 When the session pins its `owner_process`, the room takes these commands only from that process and its children. Run
 them in the agent's session, not in another terminal. The CLI must be allowed to run `parlor-room member`: a permission
 dialog on the screen also keeps every later wake out.
+
+### Notes
+
+A hook that sends a message to another agent by some other way can put a short line about it into the room:
+
+    printf '%s' "Blue it is. Ship it." | parlor-room member note --to moss
+
+With one socket for every room, name the room with `--room ID`. `--to operator` addresses the person. The page then shows the line as one to the person, and nobody gets a signal.
+
+Put a line of your own there, never the content of a mail. The command ends within 2 seconds, prints nothing on standard output
+and tries once. A hook can ignore its exit status: 0, the line is in the room, or the same line was there already; 2, wrong use
+or a wrong member file; 3, the room said no; 4, no answer. Every failure also prints one sentence on standard error: after 30
+notes in an hour it says when the next one fits. Show it to the agent, or its line is lost without a word. Lines become one, and
+the text is cut at 400 characters. As for every command here, the hook must run below the agent's own program. [The
+room](room.md#notes-between-members) has the limits.
 
 ### The wake switch
 
