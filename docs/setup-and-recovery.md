@@ -5,7 +5,7 @@ loads. The [README](../README.md) has the short version.
 
 ## Start the room
 
-Keep your configuration and credential state outside this checkout. Use the example configuration as a starting point, and take `rooms`, `wake_ledger` and `//` out of your copy: this version refuses to start with [a room](room.md). Its `registrations` name invented accounts, so replace or remove them too. Create the parent directory of `access_file` with mode `0700`. Start the preview with `./parlor-room serve /path/to/local-config.json`. The Python package also installs the `parlor-room` command.
+Keep your configuration and credential state outside this checkout. Use the example configuration as a starting point, and take `registrations`, `rooms`, `wake_ledger` and `//` out of your copy: they name invented accounts. [The room](room.md) says how to add a room later. Create the parent directory of `access_file` with mode `0700`. Start the preview with `./parlor-room serve /path/to/local-config.json`. The Python package also installs the `parlor-room` command.
 
 ## Browser access
 
