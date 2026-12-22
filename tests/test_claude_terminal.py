@@ -95,7 +95,7 @@ class FakeTerminal:
     def condition_holds(self, condition):
         """What tmux answers to the condition of `if-shell -F`: the pane fields and the program that it names
         are the present ones, and the owner tag is this server's."""
-        found = re.fullmatch(r"#\{&&:#\{==:([^,]*),([^,]*)\}\},#\{==:#\{@parlor_room_owner\},([a-f0-9]*)\}\}",
+        found = re.fullmatch(r"#\{&&:#\{==:([^,]*),([^,{}]*)\},#\{==:#\{@parlor_room_owner\},([a-f0-9]*)\}\}",
                              condition)
         if not found:
             return False

@@ -512,8 +512,13 @@ class WhoMayTests(StopCase):
             with socket.socket(socket.AF_UNIX) as client:
                 client.settimeout(5)
                 client.connect(str(self.gate.endpoint))
-                client.sendall(json.dumps(request).encode() + b"\n")
-                return client.makefile("rb").readline()
+                try:
+                    client.sendall(json.dumps(request).encode() + b"\n")
+                    return client.makefile("rb").readline()
+                except ConnectionError:
+                    # The gate closes the socket of another account without reading its request, so the caller
+                    # can see a reset in place of the end of the stream. Both are no answer.
+                    return b""
 
         with patch("parlor_room.claude_terminal.peer_uid", return_value=os.geteuid() + 1):
             self.assertEqual(ask(), b"")
