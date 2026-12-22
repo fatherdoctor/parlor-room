@@ -18,30 +18,44 @@ Tn]** try `Tn` of section 12 settles it; **[code]** read in this repository. No 
    function, for ES256 and RS256 only. Every doubt there means "not signed in" (section 6).
 5. **A passkey needs a name, and Parlor needs a name of its own.** The default is `http://parlor.localhost:8447`. A
    real name needs HTTPS with a trusted certificate. A bare IP address can have no passkey [spec 5.1.3].
-6. **The mode is written down:** `sign_in.mode` is `link` or `passkey`, and the server never changes it by itself.
+6. **The mode is written down,** in one place: `link` or `passkey`. The server never changes it by itself.
 7. **The update changes nothing until it is proved.** A site keeps `link` after the update. The owner turns passkeys
    on at the terminal; the site changes mode only after the owner's first passkey has signed in once (section 9).
 
 ## 2. A link, a challenge, and the first device
 
-**A link** is stored as a digest with its **purpose** (`passkey` or, in link mode, `session`), its account, the
-account's revision and an end ten minutes later. **A challenge** is 32 random bytes in memory with its purpose
-(`register`, `sign-in` or `authorize`) and its owner: the link, or the session, account, revision and act. It ends
-after two minutes. Both are **taken out before they are judged**, under the lock: a second answer finds nothing.
-`key`, a changed revision, a disabled account and a removed session end every link and challenge that names them.
-At most 4 challenges wait for one address and 64 for the site.
+**A link** is stored as a digest with its account, the account's revision, an end ten minutes later, its
+**purpose** and **who made it** (`by`: the terminal, or the account, session and passkey of the touch).
 
-1. `parlor-room setup` and `parlor-room key` print a link of purpose `passkey`: `http://parlor.localhost:8447/#…`.
-2. The page behind it shows the site's name, "Make a passkey for this site" and one button. A look uses nothing.
-3. The press asks for the options (`POST /api/passkey/options` with the link's key). The server makes a `register`
+| Purpose | Made by | What it can do | Used up |
+|---|---|---|---|
+| `session` | The terminal, in link mode only | Signs a browser in, as in v0.3 | At that sign-in |
+| `passkey` | The terminal, or a touch (section 3), in passkey mode only | Normal enrollment: one passkey for its account | In the write that stores the proved passkey |
+| `mode-change` | Only `parlor-room passkeys on` at the terminal | The owner's first passkey **and** the change of the site's mode, in one write (section 9) | In that write |
+
+A link also ends at its time, after 5 tries that failed, by `key`, by a changed revision or a disabled account, and
+when the session or the passkey in its `by` is removed. A try that fails or is cancelled does not use it up. No
+purpose does the work of another: a `passkey` link never changes the mode.
+
+**A challenge** is 32 random bytes in memory with its purpose (`register`, `prove`, `sign-in` or `authorize`) and its
+owner: the link, or the session, account, revision and act. It ends after two minutes. Links and challenges are
+**taken out before they are judged**, under the lock: a second answer finds nothing. At most 4 challenges wait for
+one address and 64 for the site.
+
+1. `parlor-room setup` and `parlor-room key` print a link: `http://parlor.localhost:8447/#…`. The page behind it
+   shows the site's name, "Make a passkey for this site" and one button. A look uses nothing.
+2. The press asks for the options (`POST /api/passkey/options` with the link's key). The server makes a `register`
    challenge for this link. The options ask for a passkey that the device finds by itself (`residentKey: "required"`
    [spec 5.4.6]), for the finger (`userVerification: "required"`) and for no attestation. The user handle is the
    account's random ID [spec 5.4.3]. The passkeys that the account has are named as excluded.
-4. The browser makes the passkey; the page sends it (`POST /api/passkey/register`). The server checks it (section 7)
-   and keeps it as **pending**, in memory, for two minutes. Nothing is written and the link still lives.
-5. **The proof.** The page at once asks for a sign-in with that passkey. Only when this sign-in is true does the
-   server, in one write under the lock, store the passkey, end the link and give the session's cookie. So no account
-   ever depends on a passkey that has not signed in once. Two browsers with one link have one winner.
+3. The browser makes the passkey; the page sends it (`POST /api/passkey/register`). The server checks it (section 7)
+   and keeps it as **pending**, in memory, for two minutes: the credential ID, the key, the link's digest, the
+   account with its revision, and the link's purpose. Nothing is written and the link still lives.
+4. **The proof.** The server gives a `prove` challenge that names this pending record, and the options allow that one
+   credential ID only. The answer must come from exactly that credential. The commit looks again: the same link,
+   unused; the same revision; the same purpose. Then one write stores the passkey with the link's `by`, uses the
+   link up and gives the session's cookie. So no account depends on a passkey that has not signed in once, and a
+   proof for one pending passkey proves no other. Two browsers with one link have one winner.
 
 ## 3. The next devices, and a new person
 
@@ -52,7 +66,8 @@ At most 4 challenges wait for one address and 64 for the site.
 | A device that shares nothing | On a signed-in device: Settings → Devices → **Add a device**, a touch, then a code to scan and the same link as text. The new device opens it and does section 2 | `POST /api/devices/link`: a link of purpose `passkey` for the caller's own account |
 | Nothing yet: a new person | An owner: Settings → People → the account → **Make a sign-in link**, a touch, the link once on the screen | `POST /api/accounts/link`, for an enabled account of this site |
 
-Both routes need the touch of section 8 for exactly this act and this account, and write an audit record. So
+Both routes need the touch of section 8 for exactly this act and this account, and write an audit record. The link's
+`by` names the new session that this touch made; when that session or its passkey is removed, the link ends. So
 card-172's rule changes: the terminal is no longer the only place that makes a link, and no link is made without a
 terminal or a touch. An account holds at most 8 passkeys; the page lists each with a name that the person can change,
 the day of the last use, and "syncs" where the device said so.
@@ -61,14 +76,17 @@ the day of the last use, and "syncs" where the device said so.
 
 | Case | The way |
 |---|---|
-| A lost or stolen device, and another device is signed in | Settings → Devices → remove that passkey, with a touch. Its sessions and open connections end at once |
+| A planned change (a new phone) | Add the new device first, then remove the old passkey, with a touch. Nothing else ends |
+| A lost or stolen device, and another device is signed in | Settings → Devices → **This device is lost**, with a touch: at once its passkey, its sessions and streams, and every pending link and challenge that it made end. The page then lists what that passkey authorized in its last 30 days (links used, passkeys made, accounts changed) with "Remove" ticked for each |
+| A passkey that syncs | It is one passkey on many devices. Removing it ends every copy at once; the site cannot end one copy. The page says so before the press |
 | A lost device, and no other is signed in | At the server's terminal: `parlor-room key` (with `--account ID` when there are more owners). It removes that account's passkeys, sessions, links and challenges, and prints one link of purpose `passkey` |
 | The last passkey of an account | The page does not remove it. Only `key` does, and it gives the new link in the same step |
 | The site's name changes | Every passkey belongs to the old name and is dead. `doctor` says so before the change; then `key` for each person |
 | Nobody can reach the terminal | There is no way in. This is the design, and the security page says it in one sentence |
 
 `key` asks first: `This removes Robin's 2 passkeys and signs Robin out everywhere. Go on? [y/N]`. Before it removes
-anything it proves that it can write the access file and print the link; else it stops and changes nothing.
+anything it proves that it can write the access file and print the link; else it stops and changes nothing. Its
+link always has the site's one canonical origin, the scheme, name and port that a browser shows.
 
 ## 5. The name, the host, and a site without a certificate
 
@@ -94,12 +112,12 @@ has no `Domain` and goes to this host alone, and every printed link uses it. Whe
 **Loopback stays local.** A site whose name ends in `localhost` binds to loopback only and takes requests from
 loopback only; with any other `binds` it does not start. A phone reaches it through `ssh -L`, which ends on loopback.
 
-**`link` mode is a choice that is written.** The update writes `sign_in.mode: "link"`. Setup writes `passkey` when
-the name and `openssl` are fit, else `link`. In `link` mode the terminal's link signs a browser in as in v0.3, and
-one line in Settings and in `doctor` says what is missing: `Passkeys are off: this site has no name that a passkey
-can use (HTTPS with a trusted certificate, or parlor.localhost)`, or `…: they need the program openssl, version 1.1.1
-or newer, at /usr/bin/openssl`. In `passkey` mode nothing falls back: when the name or `openssl` fails later, nobody
-signs in until it is cured or the owner changes the mode at the terminal.
+**`link` mode is a choice that is written.** A new site and an updated site start in `link`. Setup runs the proofs
+of `passkeys on` (section 9) and prints a `mode-change` link when they hold, else a `session` link and why. In `link`
+mode one line in Settings and in `doctor` says what is missing: `Passkeys are off: this site has no name that a
+passkey can use (HTTPS with a trusted certificate, or parlor.localhost)`, or `…: they need the program openssl,
+version 1.1.1 or newer, at /usr/bin/openssl`. In `passkey` mode nothing falls back: when the name or `openssl` fails
+later, nobody signs in until it is cured or the owner changes the mode at the terminal.
 
 ## 6. The signature check: `openssl` behind one function
 
@@ -139,34 +157,40 @@ close them:
 Each ceremony has three parts: **take** the challenge out under the lock; **judge** with no lock held (the child
 process runs here); then **look again and commit** under the lock. The second look reads the access file anew: the
 account is enabled with the revision that the challenge named, the passkey is there with the same key and algorithm
-(at registration: its ID is still unknown and the link lives), the session of an `authorize` exists. Else: refused.
+(at registration: its ID is still unknown and the link lives). For an `authorize` it also sees that the session
+exists and has not reached its end, and that the role still allows this exact act on this target. Else: refused.
 
 | Check | Registration [spec 7.1] | Sign-in and authorize [spec 7.2] |
 |---|---|---|
+| The bytes | The client data is hashed and read as the **original bytes** that came, never a form that we wrote again. The ID is base64url with no padding, equals `rawId` and the ID inside the attested data, and has 1 to 1023 bytes. The attestation object is a map of exactly `fmt` "none", an empty `attStmt` and `authData`, with no byte after it; the flag AT is set and ED is not | The same for the client data and the ID. The flags AT and ED are not set |
 | Client data `type` | `webauthn.create` | `webauthn.get` |
 | Challenge | The `register` challenge of this link | The challenge of this try, with its purpose |
 | `origin` | Exactly the site's own origin, with scheme and port | The same |
 | Framing | `crossOrigin` is false or absent, and no `topOrigin`. The pages also send `frame-ancestors 'none'` | The same |
 | RP ID hash | The SHA-256 of `sign_in.name` | The same |
 | Flags [spec 6.1] | UP and UV set. BS only with BE | UP and UV set. BS only with BE, and BE as it was stored: a change is a refusal |
-| The passkey | The ID has at most 1023 bytes and is not known; the key is one of the two kinds and well formed; the attestation statement is not read | The ID is known; the stored algorithm and key are used |
-| Who | The account of the link | Sign-in: the user handle **must** be there and name the passkey's account [spec 7.2 step 6]. Authorize: the passkey's account is the session's own account |
+| The passkey | The ID is not known; the key is one of the two kinds and well formed | The ID is known; the stored algorithm and key are used. Proof: it is the pending one |
+| Who | The account of the link | Sign-in and proof: the user handle **must** be there and name the passkey's account [spec 7.2 step 6]. Authorize: the passkey's account is the session's own, and a user handle that is sent must name it too |
 | Signature | None to check without attestation | True over the authenticator data followed by the SHA-256 of the client data [spec 6.3.3] |
 | Counter [spec 6.1.1] | Stored | When the stored or the new one is not zero and the new one is not larger: refusal and an audit record. Else the new one is written in the commit, only if the stored one is still what the judge read |
 | Extensions | None asked; any output is ignored | The same |
 
 Every refusal is the same `401` body, as in card-172 4.7, and counts in the same two throttles.
 
-**The access file, version 3** adds one collection to card-172's version 2. Values are invented:
+**The access file, version 3** adds to card-172's version 2. Values are invented:
 
 ```json
+"sign_in": {"mode": "passkey", "changed": 1790000000, "by": "terminal"},
 "passkeys": [{"id": "<credential ID>", "account": "a3f09c1d2b7e", "revision": 4, "label": "Phone",
               "algorithm": -7, "key": {"x": "<32 bytes>", "y": "<32 bytes>"}, "count": 0,
-              "backup_eligible": true, "backed_up": true, "made": 1790000000, "last_used_day": "2026-12-22"}]
+              "backup_eligible": true, "backed_up": true, "made": 1790000000, "last_used_day": "2026-12-22",
+              "by": {"account": "a3f09c1d2b7e", "passkey": "<credential ID>"}}]
 ```
 
-A link gains `purpose`, and a device record gains `passkey`, the ID of the passkey that made it; removing a passkey
-ends its devices. A public key is no secret, but whoever can write the file can add a key, as today a cookie's digest.
+**The mode lives here and nowhere else.** `sign_in.mode` is in the access file, so one atomic write changes the mode
+together with the passkey that proves it; the configuration holds only `sign_in.name` and `sign_in.openssl`. A link
+gains `purpose` and `by`, and a device record gains `passkey`, the ID of the passkey that made it; removing a
+passkey ends its devices. A public key is no secret, but whoever can write the file can add a key.
 
 ## 8. How long a session lasts, and what asks for the finger again
 
@@ -187,7 +211,7 @@ nothing for another act, target or session. "Allow" for several waiting agents i
 one touch. The system's sheet cannot show the act; our dialog names it, and a page that lies is a thief inside.
 
 **A new session at each sign-in and each touch:** a new cookie value, and the old one ends in the same write. The
-30 days count from the last sign-in.
+streams of the old value close then too, and the page opens them again. The 30 days count from the last sign-in.
 
 **Requests that change something** must be a `POST` with a JSON body, the cookie (`HttpOnly`, `SameSite=Strict`,
 `Secure` on HTTPS, no `Domain`), an `Origin` header that is exactly the site's own (a missing one is refused), and,
@@ -200,25 +224,25 @@ streams of those sessions in the same step and not at their next look.
 ## 9. The update to 0.4.0
 
 1. **The update changes no sign-in.** The first start writes version 3 of the access file with no passkey and
-   `sign_in.mode: "link"`. `serve` and Settings say: `Passkeys are off. Turn them on: parlor-room passkeys on`.
+   `mode: "link"`. `serve` and Settings say: `Passkeys are off. Turn them on: parlor-room passkeys on`.
 2. **`parlor-room passkeys on`, at the terminal,** first proves four things and changes nothing when one fails: the
-   name is fit for a passkey and is Parlor's own host; `openssl` passes a known true and a known false signature; the
-   access file can be written and `key` can print a link (the way back); an enabled owner exists. Then it prints one
-   link of purpose `passkey` for the owner.
-3. The owner opens it and makes the passkey with its proof (section 2). **In that same write the site's mode becomes
-   `passkey`,** and the owner's old cookies and links end. Until then the site is as it was.
+   name is fit for a passkey and is Parlor's own host; `openssl` passes a known true and a known false signature; an
+   enabled owner exists; and the way back works **at the browser's canonical origin**: it makes and ends a `session`
+   link in the access file, and asks the running server at that origin for the page of a link. Then it prints one
+   link of purpose `mode-change` for the owner. Normal enrollment cannot do what follows.
+3. The owner opens it and makes the passkey with its proof (section 2). **That one write** stores the passkey, sets
+   `mode: "passkey"` and ends the owner's old cookies and links. Until then the site is as it was; a stop in the
+   middle leaves `link`.
 4. **Everybody else signs in again once.** An old cookie of another account is still a session until its own 30 days
    end: it reads and sends as its role allows, shows "Make your passkey: ask an owner for a link", and can do no act
    that needs a touch, so it makes no passkey and no link. The owner makes each person's link after a touch, or the
    terminal does. When an account's first passkey is stored, its old cookies end.
 5. `parlor-room key` is the way back at every moment. `parlor-room passkeys off` at the terminal writes `link`
-   again, asks first, and says what that opens.
-
-A site from v0.2 with one unnamed owner follows card-172 4.6 first (`key` makes the owner account).
+   again, asks first, and says what that opens. A site from v0.2 follows card-172 4.6 first.
 
 ## 10. Which holes this closes
 
-| Open today | After 0.4.0, in passkey mode |
+| Open today | After 0.4.0, in passkey mode (in `link` mode nothing closes) |
 |---|---|
 | A stolen cookie (a copied browser profile, a fault of the page) can allow every waiting agent and then write into its terminal | **Closed for "Allow" and for every power:** each needs a touch for that act, which the thief does not have |
 | A stolen cookie can make itself a second way in | **Closed:** a link and a passkey need a terminal or a touch |
@@ -227,8 +251,6 @@ A site from v0.2 with one unnamed owner follows card-172 4.6 first (`key` makes 
 | Whoever sees the terminal's link first has the site for 30 days, and nobody notices | **Smaller:** the link makes one passkey and ends; the true owner then cannot use it, runs `key`, and the thief is out |
 | A stolen cookie can read everything and send a normal message to an agent that is allowed; text typed into a terminal is a command | **Stays,** by decision: a message never asks for the finger. It ends with the session, the role or `key` |
 | A process that runs as the server's account can write the access file or answer an agent's helper in the server's place | **Stays.** No sign-in closes a thief who is already the server |
-| A stolen device that is unlocked, or whose PIN the thief knows | **Stays.** The passkey is as strong as the device's own lock |
-| A site in `link` mode | **Nothing closes.** The page and `doctor` say what is missing |
 
 ## 11. The screens, in words
 
@@ -240,8 +262,7 @@ Room runs." A refusal is one sentence under the button: "That passkey is not kno
 with your finger, face or PIN. Nothing leaves this device.", and the button "Make a passkey". The system asks twice;
 between, the page says: "Made. Now sign in with it once, so that we know it works." Then: "Done."
 
-**A touch.** A small dialog of ours, "Confirm it is you: allow Garden and Desk to join", then the system's sheet.
-
+**A touch** is a small dialog of ours, "Confirm it is you: allow Garden and Desk to join", then the system's sheet.
 **Devices.** "Your passkeys", each with its name, "syncs" or "this device only", the last day of use and "Remove"
 (the last one shows "Removed with `parlor-room key`"). Under them "Add a device": after the touch, a square code to
 scan, the link as text with "Copy", and "Works once, for ten minutes." **The lost phone,** in `docs/sign-in.md`, is
@@ -249,10 +270,8 @@ three pictures: the terminal with `parlor-room key` and its question; the printe
 
 ## 12. Failure cases and tries
 
-| Case | What happens |
-|---|---|
-| The browser or the device has no passkeys | The button's place says: "This browser cannot make a passkey. Use a current browser, or sign in on your phone." The link is not used up |
-| The passkey is made and its proof fails or is cancelled | Nothing was stored. The same link starts again; the device may keep a passkey that the site does not know, and the page says how to delete it |
+A browser or device with no passkeys sees, in the button's place: "This browser cannot make a passkey. Use a current
+browser, or sign in on your phone." The link is not used up. The races are in sections 2, 7 and 8.
 
 **Tries,** before tasks S1 and S2, with a scratch site and invented accounts: T1 that `http://parlor.localhost:PORT`
 opens, keeps its cookie to itself, and makes and uses a passkey in Chrome, Firefox and Safari, on a desktop and
@@ -282,7 +301,7 @@ gains `mode`; a row of `routes.PERMISSIONS` may hold the word `touch`.
   changes; a missing user handle; a handle of another account; a framed page; the RFC 8949 examples; a key cut short.
 - S3. **deep: Links and challenges with a purpose.** After: this design.
   Files: `parlor_room/challenges.py` (new), `tests/test_challenges.py`.
-  Tests: two answers at once; one purpose used for another; ended by `key` and by a revision; the 5th and the 65th.
+  Tests: two answers at once; one purpose used for another; a link ended by `key`, a revision and its `by`; the limits.
 - S4. **deep: Version 3 of the access file, `key`, and `passkeys on`.** After: card-172 task 12 (same file).
   Files: `parlor_room/access.py`, `parlor_room/main.py`, `tests/test_access_passkeys.py`.
   Tests: the update of a version-2 file changes no sign-in; each proof that fails changes nothing; the mode changes
@@ -293,9 +312,9 @@ gains `mode`; a row of `routes.PERMISSIONS` may hold the word `touch`.
   of a changing request, closing the streams), `tests/test_signin_api.py`.
   Tests: every route as each role, signed out, in each mode; a touch for one act refused for another act, target,
   session and after a role change; no `Origin`; a cross-site `Sec-Fetch-Site`; a stream closes when its passkey goes.
-- S6. **build: The name, the host and the mode.** After: this design, T1.
+- S6. **build: The name and the host.** After: this design, T1.
   Files: `parlor_room/site_config.py`, `parlor_room/first_setup.py`, `tests/test_sign_in_name.py`.
-  `sign_in.name`, `mode` and `openssl`; `parlor.localhost` in a new configuration; loopback only for such a name.
+  `sign_in.name` and `openssl`; `parlor.localhost` in a new configuration; loopback only for such a name.
 - S7. **build: The sign-in page and the first passkey with its proof.** After: card-172 task 16 (same files).
   Files: `parlor_room/web/access/sign-in.js`, `parlor_room/web/access/sign-in.css`, `parlor_room/web/app.js`,
   `tests/test_sign_in_page.js` (the browser's API is a fake).
