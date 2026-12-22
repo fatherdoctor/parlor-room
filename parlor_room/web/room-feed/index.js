@@ -333,15 +333,26 @@ function Room({ entry }) {
       ...root.current.querySelectorAll(".face-row button")];
     places.find(node => node.offsetParent !== null || node.closest("dialog"))?.focus();
   });
-  const chosen = members.find(member => member.id === menu?.id);
+  const offers = offersOf(snapshot).filter(word => word !== "remove" || !direct);
+  // For an owner the menu of a face always opens: with no entry it still says who the member is.
+  const opens = member => administers || offers.some(word => MENU_WORDS.includes(word)) || chatOf(member) !== null;
+  const picked = members.find(member => member.id === menu?.id);
+  const chosen = picked && opens(picked) ? picked : undefined;
   const renamed = administers ? members.find(member => member.id === renaming) : undefined;
   // A server that keeps names, colors and faces says so with the key `face`, which is null while no face was chosen.
   const canRename = administers && chosen?.profile?.face !== undefined;
   const listed = chatOf(chosen);
   const chat = listed?.id ?? null;
-  const offers = offersOf(snapshot).filter(word => word !== "remove" || !direct);
-  // For an owner the menu of a face always opens: with no entry it still says who the member is.
-  const opens = member => administers || offers.some(word => MENU_WORDS.includes(word)) || chatOf(member) !== null;
+  // What a lost right closes does not come back by itself with the right.
+  const closes = Boolean(menu) && Boolean(picked) && !chosen;
+  useLayoutEffect(() => {
+    if (closes) setMenu(null);
+    if (!administers) {
+      setAct(null);
+      setRenaming(null);
+    }
+    if (!writes) setOwnOpen(false);
+  }, [closes, administers, writes]);
   const onPerson = writes ? openPerson : null;
   const noAgents = administers ? html`<${NoAgents} setAct=${setAct} />`
     : html`<div class="empty-room no-agents"><p>No agent is in this room</p></div>`;
@@ -434,7 +445,7 @@ export function init() {
   provide("view:room", { id: "room-feed", order: 10, component: RoomView });
   provide("list-row:room", { id: "room-feed", order: 10, component: RoomRow });
   provide("composer-extra:room", { id: "room-feed", order: 10, component: MentionPicker });
-  provide("settings", { id: "person", order: 30, component: PersonSetting });
+  provide("settings", { id: "person", order: 30, needs: "write", component: PersonSetting });
   provide("menu:room", { id: "room-feed-members", order: 3, component: MembersEntry });
   provide("menu:room", { id: "room-feed-kind", order: 4, component: KindEntry });
   // Before the feed takes a snapshot, so that a message of this page keeps its row.

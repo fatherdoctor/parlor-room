@@ -61,9 +61,9 @@ async function withRoom(role, run, { width = 1280, kept = null } = {}) {
     });
     await page.goto(`${origin}/#s=desk`);
     await page.waitForFunction(() => window.testStream && document.documentElement.dataset.look);
-    const emit = (messages, members = nameless) => page.evaluate(value => window.testStream.dispatchEvent(
+    const emit = (messages, members = nameless, now = role) => page.evaluate(value => window.testStream.dispatchEvent(
       new MessageEvent("snapshot", { data: JSON.stringify(value) })),
-    { ...fixture, earlier: null, images: {}, messages, members, people: { kite: "Kite" }, offers: ROLES[role].offers });
+    { ...fixture, earlier: null, images: {}, messages, members, people: { kite: "Kite" }, offers: ROLES[now].offers });
     await run({ page, emit });
     assert.deepEqual(sends, [], "nothing is sent by itself");
     assert.deepEqual(errors, []);
@@ -125,13 +125,64 @@ for (const width of [360, 1280]) {
   }
 }
 
-test("who is no owner any more loses New room, with its dialog, and Name and icon", async () => {
+// Each control of an owner, open at the moment when the right goes. `open` opens it, `gone` is what must not stay.
+const menuEntry = async (page, name) => {
+  await page.locator("#open-menu").click();
+  await page.getByRole("menuitem", { name }).click();
+};
+const roomEntry = async (page, name) => {
+  await page.locator(".room-dots").click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+};
+const faceMenu = page => page.locator(".face-row button").first().click();
+const NAMING = "dialog.rename[open]";
+const CONTROLS = [
+  ["New room", page => page.locator("#session-list .new-room").click(), ".rooms-dialog[open]"],
+  ["the menu of the room", page => page.locator(".room-dots").click(), "dialog[open]"],
+  ["Rename of the room", page => roomEntry(page, "Rename"), ".name-edit"],
+  ["Agents of the room", page => roomEntry(page, "Agents"), "dialog[open]"],
+  ["Delete room", page => roomEntry(page, "Delete room"), "dialog[open]"],
+  ["the menu of a face", faceMenu, "dialog.member-menu[open]"],
+  ["the name of an agent in the room", async page => {
+    await faceMenu(page);
+    await page.getByRole("menuitem", { name: "Name and icon" }).click();
+  }, NAMING],
+  ["the name of an agent in the list", page => page.locator('#session-list [data-session="moss"]').click({ button: "right" }), NAMING],
+  ["the colors in Settings", page => menuEntry(page, "Settings"), "#settings-dialog .color-sets"],
+  ["the own name, from the talk", page => page.locator('.feed [data-seq="1"] button.name').click(), NAMING],
+  ["the own name in Settings", async page => {
+    await menuEntry(page, "Settings");
+    await page.locator(".person-choice").click();
+  }, `${NAMING}, .person-choice`],
+];
+for (const [name, open, gone] of CONTROLS) {
+  test(`${name} closes when the right goes, and does not come back by itself`, async () => {
+    await withRoom("owner", async ({ page, emit }) => {
+      const become = async role => {
+        await page.evaluate(async value => (await import("/core/me.js")).setMe(value), personOf(role));
+        await emit(talk, nameless, role);
+      };
+      await emit(talk);
+      await page.locator('.feed [data-seq="3"]').waitFor({ state: "attached" });
+      await page.locator("#session-list .new-room").waitFor();
+      await open(page);
+      await page.locator(gone).first().waitFor();
+      await become("viewer");
+      await page.waitForFunction(selector => !document.querySelector(selector), gone);
+      await become("owner");
+      await page.locator("#session-list .new-room").waitFor();
+      await page.waitForTimeout(100);
+      // The part of an open Settings is there again with the right. A dialog, a menu and a field are not.
+      const dialogs = gone.split(", ").filter(selector => !/color-sets|person-choice/.test(selector));
+      for (const selector of dialogs) assert.equal(await page.locator(selector).count(), 0, selector);
+    });
+  });
+}
+
+test("who is no owner any more has no New room and no Name and icon", async () => {
   await withRoom("owner", async ({ page, emit }) => {
     await emit(talk);
-    await page.locator("#session-list .new-room").click();
-    await page.locator(".rooms-dialog[open]").waitFor();
     await page.evaluate(async value => (await import("/core/me.js")).setMe(value), personOf("operator"));
-    await page.locator(".rooms-dialog").waitFor({ state: "detached" });
     await page.locator("#session-list .new-room").waitFor({ state: "detached" });
     await page.evaluate(() => { location.hash = "#s=moss"; });
     await page.locator("#session-title", { hasText: "Moss" }).waitFor();

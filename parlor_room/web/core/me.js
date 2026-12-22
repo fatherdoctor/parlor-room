@@ -1,5 +1,5 @@
-// Who uses this page, and what that person may do. The server checks every request by itself: this slice only decides
-// what the page offers.
+// Who uses this page, and what that person may do. This slice only decides what the page offers, and protects nothing: the
+// server does not check a role yet. That comes with the sign-in, and until then every device that got in is an owner.
 import { createSlice, getState } from "./store.js";
 
 // Until the page asks the server who is there, every device that got in is one owner.

@@ -10,7 +10,7 @@ export function init() {
   initColors();
   mountDisplayDialogs();
   provide("menu:all", { id: "settings", order: 90, component: SettingsMenuItem });
-  provide("settings", { id: "colors", order: 20, component: ColorSetting });
+  provide("settings", { id: "colors", order: 20, needs: "administer", component: ColorSetting });
   fitVisibleViewport();
   // This module starts first, and the later ones still have to fill the slot. app.js starts them all in one turn,
   // so a microtask runs after the last of them.

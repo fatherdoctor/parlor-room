@@ -20,7 +20,7 @@ const slice = createSlice("ui.rooms", { state: "loading", line: "", read: false,
   deleted: null, pending: "" });
 export const roomsState = state => state["ui.rooms"];
 const offered = ({ state, takes }) => state === "off" || (state === "ready" && takes);
-// Making a room is for an owner. The server checks it too.
+// Making a room is for an owner. The server does not check the role yet (core/me.js).
 export const canMakeRooms = (state = getState()) => can("administer", state) && offered(roomsState(state));
 export const change = part => slice.update(rooms => ({ ...rooms, ...part }));
 
@@ -252,6 +252,8 @@ function DeletedDialog({ name, unsent }) {
 export function NewRoom() {
   const { open, deleted } = useStore(roomsState);
   const makes = useStore(state => can("administer", state));
+  // It does not come back by itself with the right.
+  useLayoutEffect(() => { if (open && !makes) change({ open: false }); }, [open, makes]);
   if (deleted !== null) return html`<${DeletedDialog} ...${deleted} />`;
   return open && makes ? html`<${NewRoomDialog} />` : null;
 }
