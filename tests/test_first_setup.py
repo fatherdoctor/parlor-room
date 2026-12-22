@@ -2,13 +2,16 @@ import contextlib
 import io
 import json
 import os
+import socket
 import stat
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from parlor_room import config_store
 from parlor_room.main import main
+from parlor_room.server import Server
 from parlor_room.sessions import Settings
 
 
@@ -188,6 +191,49 @@ class FirstSetupTests(unittest.TestCase):
         config_store.save_config(self.path, config, Settings)
         self.assertEqual(json.loads(self.backup.read_text())["site"]["name"], "Workshop")
         self.assertEqual(json.loads(self.path.read_text())["site"]["name"], "Repaired")
+
+
+class NoArgumentTests(unittest.TestCase):
+    """The commands with no path, in an invented home folder."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name)
+        self.enterContext(patch.dict(os.environ, {"HOME": str(self.home)}))
+        for name in ("XDG_CONFIG_HOME", "XDG_RUNTIME_DIR"):
+            os.environ.pop(name, None)
+        self.site = self.home / ".config" / "parlor-room" / "site.json"
+
+    def test_no_site_yet(self):
+        for command in ("serve", "key", "enroll-device", "check"):
+            with self.subTest(command):
+                self.assertEqual(run(command), (1, "", "No site yet. Run: parlor-room setup\n"))
+        self.assertEqual(run("setup", "--time-zone", "Mars/Olympus")[0], 1)
+        self.assertEqual(list(self.home.iterdir()), [], "a refusal makes no folder")
+
+    def test_setup_check_and_serve_use_the_default_place(self):
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        code, _, err = run("setup", "--name", "Juniper", "--port", port)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(stat.S_IMODE(self.site.parent.stat().st_mode), 0o700)
+        self.assertEqual(run("setup", "--name", "Pebble")[0], 0)
+        self.assertEqual(json.loads(self.site.read_text())["site"]["name"], "Pebble")
+        self.assertEqual(run("check"), run("check", self.site))
+        served = []
+        with patch.object(Server, "serve_forever", lambda server, *_: served.append(server.server_address[1])):
+            self.assertEqual([run("serve")[0], run("serve", self.site)[0]], [0, 0])
+        self.assertEqual(served, [port, port])
+
+    def test_check_brings_a_lost_site_back(self):
+        for name in ("Juniper", "Pebble"):
+            self.assertEqual(run("setup", "--name", name)[0], 0)
+        self.site.unlink()
+        self.assertIn("--restore", run("check")[2])
+        self.assertEqual(run("check", "--restore")[0], 0)
+        self.assertTrue(self.site.exists())
 
 
 if __name__ == "__main__":
