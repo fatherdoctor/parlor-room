@@ -422,6 +422,17 @@ class JoinTests(unittest.TestCase):
         link = self.link("claude-rivet")
         self.assertEqual((link["send"], link["asks"]["wake"], join.helpers("claude-rivet")), (False, False, []))
 
+    def test_the_site_of_another_account_looks_for_the_file_of_antigravity(self):
+        log = self.home / ".gemini" / "brain" / "chat.jsonl"
+        log.parent.mkdir(parents=True)
+        log.touch()
+        agent = find.Agent("agy", os.getpid(), 1, str(self.home), "Rivet", None, find.NOT_NAMED, None, None, None, True)
+        with (patch.object(join, "at_terminal", return_value=True), patch.object(join, "under_agent", return_value=False),
+              patch.object(find, "grows", lambda candidates, seconds: next(iter(candidates), None)),
+              contextlib.redirect_stdout(io.StringIO())):
+            # No root: that is what `--site` gives.
+            self.assertEqual(join.with_conversation(agent, [agent], []).conversation, str(log))
+
     def test_the_site_of_another_account_gets_what_the_flags_say(self):
         self.agent("rivet")
         where = ("join", "--site", self.links, "--socket", self.settings.site.agent_socket)

@@ -287,7 +287,10 @@ def with_conversation(agent, found, roots):
         if agent.program == "claude":
             base = find.own_folder(find.environment("/proc", agent.pid), "CLAUDE_CONFIG_DIR", Path.home() / ".claude")
             roots = [base / "projects"]
-        others = {os.path.realpath(other.conversation) for other in found if other.conversation}
+        elif not roots:
+            # With `--site` no grant can be read here. Antigravity and Gemini keep their files below this folder.
+            roots = [Path.home() / ".gemini"]
+        others ={os.path.realpath(other.conversation) for other in found if other.conversation}
         candidates = [log for log in logs(roots) if os.path.realpath(log) not in others]
         print(say("type_word", name=agent.name), flush=True)
         path = find.grows(candidates, WORD_SECONDS)
