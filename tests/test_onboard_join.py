@@ -366,9 +366,13 @@ class JoinTests(unittest.TestCase):
                         self.assertEqual(self.run_command("leave")[0], 0)
                         self.assertIsNone(self.powers(name))
                     code, out, err = self.run_command("join")
-                    self.assertEqual((code, say(f"join_{state}", name="Rivet") in out), (0, True), err)
+                    anew = (state, run) == ("allowed", "after leave")
+                    now, wakes_now = ("asks", False) if anew else (state, wakes)
+                    self.assertEqual((code, say(f"join_{now}", name="Rivet") in out), (0, True), err)
                     off = say("switch_off", switch="You can write to it")
-                    self.assertEqual((off in out, self.powers(name)), (state == "allowed", (state, False, wakes)))
+                    self.assertEqual((off in out, self.powers(name)), (now == "allowed", (now, False, wakes_now)))
+                    if anew:
+                        self.tap(word, name, **fields)  # The next case takes it back.
 
         self.assertEqual(self.run_command("leave")[0], 0)
         with patch.object(registry, "link"):
@@ -377,6 +381,45 @@ class JoinTests(unittest.TestCase):
         self.server.close()
         code, out, _ = self.run_command("join")
         self.assertEqual((code, say("server_down") in out), (1, True))
+
+    def test_after_leave_an_allowed_agent_asks_anew_and_a_refusal_stays(self):
+        self.agent("rivet")
+        self.join()
+        name = "claude-rivet"
+        allow = ("allow", {"handle": "rivet", "write": True, "wake": True})
+        cases = [("not_now", [("not-now", {})], "not_now"), ("allowed", [allow], "asks"),
+                 ("taken_back", [allow, ("take-back", {})], "taken_back")]
+        for state, taps, after in cases:
+            for broken in (False, True):
+                with self.subTest(state, broken=broken):
+                    for word, fields in taps:
+                        self.tap(word, name, **fields)
+                    self.assertEqual(self.powers(name)[0], state)
+                    if broken:
+                        with patch.object(join, "take_back_sockets", side_effect=join.Stop("It broke off.")):
+                            self.assertEqual(self.run_command("leave")[0], 1)
+                        self.assertFalse((self.links / f"{name}.json").exists())
+                    self.assertEqual(self.run_command("leave", "rivet")[0], 0)
+                    code, out, err = self.run_command("join")
+                    self.assertEqual((code, say(f"join_{after}", name="Rivet") in out), (0, True), err)
+                    self.assertEqual(self.powers(name), (after, False, False))
+
+    def test_leave_with_no_server_takes_the_token(self):
+        self.agent("rivet")
+        self.join()
+        self.server.close()
+        code, _, err = self.run_command("leave")
+        self.assertEqual((code, self.record("claude-rivet").path("token").exists()), (0, False), err)
+        self.assertEqual(list(self.links.iterdir()), [])
+
+    def test_named_leave_with_no_helper_file_takes_the_token(self):
+        self.agent("rivet")
+        self.join()
+        record = self.record("claude-rivet")
+        self.tap("allow", record.id, handle="rivet", write=True, wake=True)
+        record.path("helper.json").unlink()
+        code, _, err = self.run_command("leave", "rivet")
+        self.assertEqual((code, record.path("token").exists()), (0, False), err)
 
     def test_another_folder_with_the_same_name_is_another_agent(self):
         first = self.agent("one/rivet")
@@ -402,7 +445,6 @@ class JoinTests(unittest.TestCase):
                 path.write_text(json.dumps({"permissions": {"allow": [*others, join.RULE]}, "other": 1}))
                 self.join()
                 record = self.record("claude-rivet")
-                value = record.path("token").read_text()
                 if noted:
                     # As the helper notes it when it adds the rule.
                     member_files.put(record.path("rule.json"), {"file": str(path), "rule": join.RULE})
@@ -413,7 +455,7 @@ class JoinTests(unittest.TestCase):
                 self.assertEqual([left.name for left in self.links.iterdir()], ["kite.json"])
                 self.assertEqual(join.helpers(record.id), [])
                 self.assertIsNotNone(member_files.read_stat(agent.pid))
-                self.assertTrue(record.path("token").read_text() == value, "the value of the agent went")
+                self.assertFalse(record.path("token").exists())
 
     def test_a_plain_terminal_is_only_read(self):
         self.agent("rivet", plain=True)
