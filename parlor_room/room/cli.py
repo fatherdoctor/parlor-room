@@ -31,7 +31,8 @@ from pathlib import Path
 
 from ..local_socket import peer_uid
 from ..messages import MAX_JSON, MAX_MESSAGE
-from ..onboard.paths import image_folder, owner_folder
+from ..onboard import member_files
+from ..onboard.paths import image_folder
 
 
 BUILT = True
@@ -156,16 +157,20 @@ def read_token(path):
 
 
 def load_member(path=None, shared=False):
-    """Find and check the member file and its token file: `path`, else the variable, else the default path. With `shared`
-    the file may leave out `id` and `room`. A runner needs both, so it does not ask for that."""
+    """Find and check the member file and its token file: `path`, else the variable, else the file of the agent that runs
+    this command, else the default path. With `shared` the file may leave out `id` and `room`. A runner needs both, so it
+    does not ask for that."""
     path = path or os.environ.get(MEMBER_VARIABLE)
-    path = os.path.expanduser(path) if path else str(owner_folder() / "member.json")
+    path = os.path.expanduser(path) if path else member_files.member_file()
     try:
         fields = json.loads(_owner_file(path, "member file"))
     except (json.JSONDecodeError, RecursionError):
         raise ValueError(f"The member file {path} is not JSON") from None
     if not isinstance(fields, dict):
         raise ValueError(f"The member file {path} must hold one JSON object")
+    # `join` notes the process of the agent, by which the file is found. Nothing else here uses it.
+    if "owner_process" in fields and member_files.checked_process(fields.pop("owner_process")) is None:
+        raise ValueError(f"The member file {path} needs a PID and its start ticks as owner_process")
     missing = [key for key in MEMBER_KEYS if key not in fields and not (shared and key in SHARED_KEYS)]
     unknown = sorted(set(fields) - {*MEMBER_KEYS, *OPTIONAL_MEMBER_KEYS})
     if missing or unknown:
@@ -865,7 +870,8 @@ def _run_token(args):
 
 def add_arguments(commands):
     member = commands.add_parser("member", help="as a room member, read the room, acknowledge or post a reply")
-    file_help = f"the member file; else ${MEMBER_VARIABLE}, else {DEFAULT_MEMBER_FILE}"
+    file_help = (f"the member file; else ${MEMBER_VARIABLE}, else the file that `parlor-room join` made for the agent that "
+                 f"runs this, else {DEFAULT_MEMBER_FILE}")
     member.add_argument("--member", metavar="FILE", help=file_help)
     verbs = member.add_subparsers(dest="verb", required=True)
 
