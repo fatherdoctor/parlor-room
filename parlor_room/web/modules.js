@@ -13,7 +13,8 @@ import * as rooms from "./rooms/index.js";
 import * as access from "./access/index.js";
 import * as mail from "./mail/index.js";
 import * as usage from "./usage/index.js";
+import * as onboard from "./onboard/index.js";
 
 export const modules = Object.freeze([
-  settings, menu, messages, approvals, shell, composer, sessions, roomFeed, rooms, access, mail, usage,
+  settings, menu, messages, approvals, shell, composer, sessions, roomFeed, rooms, access, mail, usage, onboard,
 ]);

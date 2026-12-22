@@ -3,11 +3,15 @@
 // in a test without a page; index.js connects it.
 import { can } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
+import { PowerSwitch, agentsState } from "../onboard/join-card.js";
 import { Face, memberName, text, useMembers } from "../room-feed/members.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { beginRoom } from "./first-line.js";
 
 const DOCS = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/linking-agents.md";
 const MAX_LABEL = 60;
+// The limit of the server for one room.
+const MAX_AGENTS = 8;
 export const FAILED = "This did not work. Try again.";
 
 // --- What the server says about its rooms ---
@@ -141,8 +145,9 @@ export function RoomsDialog({ dialog, title, onClose, children }) {
 const isLinked = row => row.state !== "not_linked";
 
 // One row for each agent. `ticked` and `locked` are sets of IDs, and `notes` has for an ID { words, refused }. An agent that
-// is not linked has no box, but one that is in the room keeps it, so that it can be taken out.
-export function AgentList({ rows, ticked, locked, notes = {}, onTick }) {
+// is not linked has no box, but one that is in the room keeps it, so that it can be taken out. `extra(row)` draws more below
+// a row, outside its label.
+export function AgentList({ rows, ticked, locked, notes = {}, onTick, extra }) {
   if (!rows.some(row => isLinked(row) || ticked.has(row.id))) {
     return html`<p>No agent is linked yet. <a href=${DOCS} target="_blank" rel="noopener noreferrer">How to link an agent</a></p>`;
   }
@@ -161,6 +166,7 @@ export function AgentList({ rows, ticked, locked, notes = {}, onTick }) {
             <input type="checkbox" checked=${on} disabled=${Boolean(locked?.has(row.id))}
               onChange=${event => onTick(row, event.currentTarget.checked)} /></label>`
           : html`<div class="member agent-row" data-state="not_linked">${words}</div>`}
+        ${extra?.(row)}
         <p class="agent-note" role="status" data-refused=${note?.refused ? "true" : undefined}>${note?.words}</p>
       </div>`;
   })}</div>`;
@@ -174,20 +180,46 @@ function NewRoomDialog() {
   const dialog = useRef(null);
   const sent = useRef(false);
   const [name, setName] = useState("");
-  const [ticked, setTicked] = useState(() => new Set());
+  // What the person ticked or cleared, by ID. The others have the tick that the page gives them.
+  const [choices, setChoices] = useState({});
   const [note, setNote] = useState("");
   useLayoutEffect(() => { void loadRooms(); }, []);
 
+  const { state: tapState, agents } = useStore(agentsState);
+  const entries = useStore(({ sessions: list }) => list) ?? [];
+  const taps = new Map(agents.filter(agent => agent.state === "allowed").map(agent => [agent.id, agent]));
+
+  // Ticked already: an agent that can be written to and woken. A server without the switches ticks nobody.
+  const answers = ({ id, state: word }) => {
+    if (tapState !== "ready" || word !== "ready") return false;
+    const tap = taps.get(id);
+    return tap ? tap.write && tap.wake : entries.some(entry => entry.id === id && entry.send === true);
+  };
+  const given = new Set(rows.filter(answers).slice(0, MAX_AGENTS).map(({ id }) => id));
   // An agent can lose its link while its tick stands.
-  const chosen = rows.filter(row => ticked.has(row.id) && isLinked(row)).map(({ id }) => id);
+  const chosen = rows.filter(row => (choices[row.id] ?? given.has(row.id)) && isLinked(row)).map(({ id }) => id);
   const label = name.trim();
 
-  function tick({ id }, on) {
-    const next = new Set(ticked);
-    if (on) next.add(id);
-    else next.delete(id);
-    setTicked(next);
-  }
+  const tick = ({ id }, on) => setChoices(current => ({ ...current, [id]: on }));
+
+  const shown = rows.map(row => {
+    const tap = taps.get(row.id);
+    if (!tap || (tap.write && tap.wake)) return row;
+    return { ...row, line: tap.write ? null : "Reads only: the page cannot write to it." };
+  });
+  // An agent that can only read has its line. A second one about waking, with a switch that cannot move, would say nothing.
+  const wakeSwitch = row => {
+    const tap = taps.get(row.id);
+    if (!tap || tap.wake || (!tap.write && !tap.can_wake)) return null;
+    return html`<div class="room-power">
+      <p>${memberName(row)} is not woken in team chats</p>
+      <${PowerSwitch} agent=${tap} power="wake" onDone=${() => {
+        // The switch goes now, and the focus must not go with it.
+        dialog.current?.querySelector(`[data-agent="${CSS.escape(row.id)}"] .agent-row input`)?.focus();
+        void loadRooms();
+      }} />
+    </div>`;
+  };
 
   async function create(event) {
     event.preventDefault();
@@ -206,7 +238,8 @@ function NewRoomDialog() {
       if (error.status === 409) void loadRooms();
       return;
     }
-    const listed = await refreshUntil(entries => entries.some(({ id }) => id === room?.id));
+    if (tapState === "ready" && room?.id) beginRoom(room.id, chosen.length);
+    const listed = await refreshUntil(list => list.some(({ id }) => id === room?.id));
     dialog.current?.close();
     if (listed) location.hash = `s=${encodeURIComponent(room.id)}`;
   }
@@ -219,7 +252,7 @@ function NewRoomDialog() {
           onInput=${event => setName(event.currentTarget.value)} />
         <div role="group" aria-labelledby="new-room-agents">
           <h3 id="new-room-agents">Agents</h3>
-          ${read ? html`<${AgentList} rows=${rows} ticked=${new Set(chosen)} onTick=${tick} />`
+          ${read ? html`<${AgentList} rows=${shown} ticked=${new Set(chosen)} onTick=${tick} extra=${wakeSwitch} />`
             : state === "ready" && html`<p>The agents could not be read. Close this and try again.</p>`}
         </div>
         <p class="refusal" role="alert">${note || (state === "off" ? line : "")}</p>
