@@ -10,9 +10,10 @@ import unittest
 from unittest.mock import patch
 
 from parlor_room import room as rooms_package
+from parlor_room.main import main
 from parlor_room.room import agents, catalog, endpoint, members, pipeline, service, wake, wake_ledger
 from parlor_room.room.endpoint import Answer
-from parlor_room.server import Server, main
+from parlor_room.server import Server
 from parlor_room.site_config import load_site_config
 from test_room_catalog import LINKED, NAMES, RoomsCase, row_of
 

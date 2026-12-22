@@ -244,6 +244,34 @@ class StartAgentTests(unittest.TestCase):
         self.assertEqual(lines[-4], start_agent.WORDS["inside"])
         self.assertEqual((self.tap(), len(member_files.records())), (("allowed", True, True), 1))
 
+    def test_after_leave_start_agent_and_setup_ask_anew(self):
+        def new_start():
+            os.kill(find.agents()[0].pid, signal.SIGKILL)
+            self.until(lambda: not find.agents(), "the agent did not end")
+            start()
+
+        def start():
+            code, lines, err = self.quiet("claude")
+            self.assertEqual((code, lines[-1:]), (0, [start_agent.WORDS["waits"]]), err)
+
+        def setup():
+            record, = wizard.Setup(SimpleNamespace(yes=True)).link_agents()
+            self.assertEqual(record.name, "Garden")
+
+        start()
+        # The new start comes last: it can get another ID than the agent that left.
+        for name, link in (("start-agent, it still runs", start), ("setup", setup), ("start-agent, a new start", new_start)):
+            with self.subTest(name):
+                self.allow()
+                self.assertEqual(self.tap(), ("allowed", True, True))
+                done = subprocess.run(command("leave", "garden"), cwd=self.garden, stdin=subprocess.DEVNULL,
+                                      capture_output=True, text=True, timeout=WAIT)
+                self.assertEqual((done.returncode, list(self.links.iterdir())), (0, []), done.stderr)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    link()
+                linked, = self.links.glob("*.json")
+                self.assertEqual(self.tap(linked.stem), ("asks", False, False))
+
     def test_an_agent_that_asks_first_is_linked_after_its_questions(self):
         terminal = self.person("claude", "--", "--late")
         self.until(lambda: start_agent.WORDS["enter"] in terminal.text, "no question for Enter")

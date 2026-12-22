@@ -158,16 +158,17 @@ class LogoutTests(ServedCase):
         self.assertTrue(self.access.allows(self.other))
 
     def test_a_send_that_waits_for_a_lock_is_refused(self):
-        allows = self.access.allows
+        # The cookie check of the server asks for the principal, and `allows` asks there too.
+        principal = self.access.principal
         checked = threading.Event()
 
-        def allows_and_tell(token):
-            answer = allows(token)
+        def principal_and_tell(token):
+            answer = principal(token)
             checked.set()
             return answer
 
         draft = {"session": "demo", "text": "Fixture", "generation": GENERATION}
-        with patch.object(self.access, "allows", allows_and_tell):
+        with patch.object(self.access, "principal", principal_and_tell):
             with self.settings.sessions["demo"].lock:
                 send = self.in_thread(lambda: self.call("POST", "/api/send", self.token, draft))
                 self.assertTrue(checked.wait(5))
@@ -213,15 +214,20 @@ class LogoutTests(ServedCase):
         self.assertEqual(self.path.read_bytes(), before)
 
     def test_every_call_leaves_one_audit_line_without_the_session(self):
-        for token, origin, result in ((self.token, None, "origin_refused"), (None, ORIGIN, "unauthorized"),
-                                      (self.token, ORIGIN, "accepted")):
+        # Who signed out is named by the IDs of the account and of the device, once the cookie was looked at.
+        known = {"actor_id", "device_id"}
+        for token, origin, result, who in ((self.token, None, "origin_refused", set()),
+                                           (None, ORIGIN, "unauthorized", set()),
+                                           (self.token, ORIGIN, "accepted", known)):
             with self.subTest(result=result):
                 self.log.seek(0)
                 self.log.truncate()
                 self.logout(token, origin=origin)
                 record = json.loads(self.log.getvalue())
-                self.assertEqual(record.keys(), {"time", "action", "result"})
+                self.assertEqual(record.keys(), {"time", "action", "result"} | who)
                 self.assertEqual((record["action"], record["result"]), ("sign_out", result))
+                self.assertNotIn(self.token, self.log.getvalue())
+                self.assertNotIn(digest(self.token), self.log.getvalue())
 
     def test_no_other_module_can_take_the_route(self):
         with (patch("parlor_room.server.load_table", return_value=dict(logout_api.ROUTES)),

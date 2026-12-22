@@ -24,12 +24,11 @@ from v03_fakes import FakeAccess, FakeReader
 ORIGIN = "http://parlor-room.test"
 GENERATION = "a" * 32
 PAGE = {"events": [], "earlier": None}
-# The routes of the people and of mail, with their action words. None of them is built yet.
+# The routes of the people, with their action words. None of them is built yet.
 NOT_BUILT = {
     ("GET", "/api/me"): None, ("POST", "/api/devices/revoke"): "device_revoke",
     ("GET", "/api/accounts"): None, ("POST", "/api/accounts"): "account_create",
-    ("POST", "/api/accounts/update"): "account_change",
-    ("GET", "/api/mail"): None, ("GET", "/api/mail/list"): None, ("GET", "/api/mail/item"): None}
+    ("POST", "/api/accounts/update"): "account_change"}
 
 
 class FakeAdapter:
@@ -80,7 +79,10 @@ class TableTests(unittest.TestCase):
             ("GET", "/api/agents"): None, ("POST", "/api/agents/allow"): "agent_allow",
             ("POST", "/api/agents/not-now"): "agent_not_now", ("POST", "/api/agents/powers"): "agent_powers",
             ("POST", "/api/agents/take-back"): "agent_take_back",
-            ("GET", "/api/picture"): None, ("POST", "/api/picture"): "picture", **NOT_BUILT})
+            ("GET", "/api/picture"): None, ("POST", "/api/picture"): "picture",
+            # The mail of the people it was granted to: tests/test_mail_api.py has what they answer.
+            ("GET", "/api/mail"): None, ("GET", "/api/mail/list"): None, ("GET", "/api/mail/item"): None,
+            **NOT_BUILT})
 
     def test_the_table_is_built_from_the_room_modules_too(self):
         for name in ("api", "settings_api", "api_images", "rooms_api"):
