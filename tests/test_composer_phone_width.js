@@ -61,7 +61,7 @@ async function mount(page, { kind, viewId = "demo", draft = "", controls = {}, m
     const actions = menu ? html`<button type="button" class="icon-button" aria-label="Add">+</button>` : null;
     window.drawBox = extra => render(html`<${ComposerBox} viewId=${viewId} kind=${kind} onSubmit=${note("submit")}
       controls=${{
-        text: draft, ...controls, actions, onStop: note("stop"), onVoice: note("voice"), onInput: note("input"),
+        text: draft, ...controls, actions, onStop: note("stop"), onInput: note("input"),
         onRefusedLine: note("refused"),
       }} ...${extra ?? {}} />`, host);
     window.drawBox();
@@ -100,23 +100,22 @@ async function checkLayout(page, form, name) {
   return buttons.map(button => button.name);
 }
 
-const voice = { listening: false, disabled: false };
 const stop = { disabled: false };
 const states = [
-  ["session, idle, empty", { kind: "session", controls: { voice } }, ["Voice"]],
-  ["session, idle, draft", { kind: "session", draft: "A draft", controls: { voice } }, ["Send"]],
-  ["session, busy, empty", { kind: "session", controls: { voice, stop, working: true } }, ["Stop", "Voice"]],
-  ["session, busy, draft", { kind: "session", draft: "A draft", controls: { voice, stop, working: true } },
+  ["session, idle, empty", { kind: "session", }, ["Send"]],
+  ["session, idle, draft", { kind: "session", draft: "A draft" }, ["Send"]],
+  ["session, busy, empty", { kind: "session", controls: { stop, working: true } }, ["Stop", "Send"]],
+  ["session, busy, draft", { kind: "session", draft: "A draft", controls: { stop, working: true } },
     ["Stop", "Send"]],
   ["session, sending", { kind: "session", controls: {
-    voice: { ...voice, disabled: true }, stop, working: true, reason: "Sending…", placeholder: "Sending…" } },
-  ["Stop", "Voice"]],
+    stop, working: true, reason: "Sending…", placeholder: "Sending…" } },
+  ["Stop", "Send"]],
   ["session, read only", { kind: "session", controls: { disabled: true } }, []],
-  ["session, long draft", { kind: "session", draft: "Line\n".repeat(20), controls: { voice, stop, working: true } },
+  ["session, long draft", { kind: "session", draft: "Line\n".repeat(20), controls: { stop, working: true } },
     ["Stop", "Send"]],
   ["room, idle, empty", { kind: "room" }, ["Send"]],
   ["room, idle, draft", { kind: "room", draft: "A draft" }, ["Send"]],
-  ["room, busy", { kind: "room", draft: "A draft", controls: { voice, stop } }, ["Send"]],
+  ["room, busy", { kind: "room", draft: "A draft", controls: { stop } }, ["Send"]],
   ["room, sending", { kind: "room", draft: "A draft", controls: { reason: "Sending…" } }, ["Send"]],
   ["room, with a menu", { kind: "room", draft: "A draft", menu: true }, ["Add", "Send"]],
 ];
@@ -141,18 +140,18 @@ test("the page's own session box keeps the phone layout while idle, busy and sen
     const form = page.locator("#composer");
     const input = page.locator("#message");
     await emit({});
-    assert.deepEqual(await checkLayout(page, form, "idle"), ["Voice"]);
+    assert.deepEqual(await checkLayout(page, form, "idle"), ["Send"]);
     assert.ok((await form.boundingBox()).width >= 360 * 0.85, "the box of a one-on-one chat, as in a room (test_room_feed.js)");
     const row = (await input.boundingBox()).y;
     await emit({ status: "Working", controls: { active: true, stop: "demo-stop" } });
-    assert.deepEqual(await checkLayout(page, form, "busy"), ["Stop", "Voice"]);
+    assert.deepEqual(await checkLayout(page, form, "busy"), ["Stop", "Send"]);
     assert.equal((await input.boundingBox()).y, row, "the text does not move when a turn starts");
     await input.fill("A message");
     assert.deepEqual(await checkLayout(page, form, "busy with a draft"), ["Stop", "Send"]);
     await input.press("Enter");
     await page.waitForFunction(() => document.querySelector("#message").placeholder === "Sending…");
-    assert.deepEqual(await checkLayout(page, form, "sending"), ["Stop", "Voice"]);
-    assert.equal(await page.locator("#voice").isDisabled(), true);
+    assert.deepEqual(await checkLayout(page, form, "sending"), ["Stop", "Send"]);
+    assert.equal(await page.locator("#send").getAttribute("aria-disabled"), "true");
     while (!sends.length) await new Promise(resolve => setTimeout(resolve, 10));
     await sends[0].fulfill({ status: 204 });
     await page.waitForFunction(() => document.querySelector("#message").placeholder !== "Sending…");
@@ -166,7 +165,7 @@ test("ComposerBox passes on what the person does, and a blocked Send still answe
     const field = page.locator("#box-host textarea");
     const send = page.locator("#box-host .send-button");
 
-    await mount(page, { kind: "session", draft: "Hello", controls: { voice, stop, multiline: false } });
+    await mount(page, { kind: "session", draft: "Hello", controls: { stop, multiline: false } });
     assert.equal(await send.getAttribute("title"), "Send");
     assert.equal(await send.getAttribute("aria-disabled"), null);
     await field.press("Enter");
@@ -178,9 +177,11 @@ test("ComposerBox passes on what the person does, and a blocked Send still answe
     await page.locator("#box-host .stop-turn").tap();
     assert.deepEqual(await calls(), [["stop"]]);
 
-    await mount(page, { kind: "session", controls: { voice } });
-    await page.locator("#box-host .secondary").tap();
-    assert.deepEqual(await calls(), [["voice"]]);
+    // An empty box keeps its Send, in gray.
+    await mount(page, { kind: "session" });
+    assert.equal(await send.isVisible(), true);
+    assert.equal(await send.getAttribute("aria-disabled"), "true");
+    assert.equal(await send.getAttribute("title"), "Type a message to send.");
 
     const reason = "The terminal has a draft.";
     await mount(page, { kind: "session", draft: "Hello", controls: { reason } });
@@ -196,12 +197,12 @@ test("ComposerBox passes on what the person does, and a blocked Send still answe
   });
 });
 
-test("a room keeps one text for each view in the store, and shows no Stop or Voice", async () => {
+test("a room keeps one text for each view in the store, and shows no Stop", async () => {
   await withPage([], async page => {
     const drafts = () => page.evaluate(async () => (await import("/core/store.js")).getState().drafts);
     const field = page.locator("#box-host textarea");
-    await mount(page, { kind: "room", viewId: "side table", controls: { voice, stop } });
-    assert.equal(await page.locator("#box-host .stop-turn, #box-host .secondary").count(), 0);
+    await mount(page, { kind: "room", viewId: "side table", controls: { stop } });
+    assert.equal(await page.locator("#box-host .stop-turn").count(), 0);
     assert.equal(await page.locator("#message").count(), 1, "a room's field does not repeat the id of the session's");
     await field.fill("For the side table");
     await field.press("Shift+Enter");

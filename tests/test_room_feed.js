@@ -502,11 +502,13 @@ test("in full screen the controls stay clear of the round corners of a phone, an
       await emit(snapshotOf(span(1, 9), { room: { ...fixture.room, label: "Signal Lab" }, members: agents(5), offers: ["nudge", "mute"] }));
       await waitForSeq(page, 9);
       await lookLoaded(page);
-      const corners = ["#open-sessions", "#open-menu", ".room .composer"];
+      // The icon has to stay clear, not the space for the finger around it.
+      const corners = ["#open-sessions > span", "#open-menu > span", ".room .composer"];
       const boxes = () => Promise.all(corners.map(name => boxOf(page, name)));
       const [menu, more, box] = await boxes();
-      assert.deepEqual([menu.left, width - more.right, box.left, width - box.right], [12, 12, 12, 12], "a tab");
-      assert.ok(menu.top < 16 && height - box.bottom === 8, `a tab: ${menu.top}, ${height - box.bottom}`);
+      assert.deepEqual([box.left, width - box.right], [12, 12], "a tab");
+      assert.ok(Math.abs(menu.left - 12) <= 1 && width - more.right < 24, `a tab: ${menu.left}, ${width - more.right}`);
+      assert.ok(menu.top < 28 && height - box.bottom === 8, `a tab: ${menu.top}, ${height - box.bottom}`);
 
       // The browser allows full screen only after a press.
       await page.evaluate(() => document.addEventListener("click", () => document.documentElement.requestFullscreen(), { once: true }));
@@ -524,7 +526,7 @@ test("in full screen the controls stay clear of the round corners of a phone, an
       const full = await boxes();
       const lines = await page.locator(".room-title h1").evaluate(node => node.offsetHeight / parseFloat(getComputedStyle(node).lineHeight));
       assert.ok(lines < 1.5, "the title keeps one line");
-      assert.ok(full[0].top <= 21 && height - full[2].bottom <= 20, "no more space than that");
+      assert.ok(full[0].top <= 44 && height - full[2].bottom <= 20, "no more space than that");
       assert.ok(full[2].right - full[2].left >= width * 0.85, "the box keeps its width");
 
       await page.locator(".open-members").click();

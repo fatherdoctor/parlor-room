@@ -55,7 +55,6 @@ export function accessRequired(text = "Ask the console administrator for a new a
   active = null;
   sessions = [];
   quickLinks = [];
-  for (const state of states.values()) state.recognition?.abort();
   states.clear();
   if (typeof publishSessions === "function") publishSessions();
   message.value = "";
@@ -100,8 +99,6 @@ export function selectSession(id) {
     stopPlayback();
     const previous = states.get(active.id);
     previous.draft = message.value;
-    previous.recognition?.abort();
-    previous.recognition = null;
   }
   source?.close();
   active = sessions.find(session => session.id === id);
@@ -188,11 +185,7 @@ function mergeSessionList(rows) {
     closeStream();
     active = null;
   }
-  for (const id of [...states.keys()]) {
-    if (listed.has(id)) continue;
-    states.get(id).recognition?.abort();
-    states.delete(id);
-  }
+  for (const id of [...states.keys()]) if (!listed.has(id)) states.delete(id);
   if (typeof publishSessions === "function") publishSessions();
   if (!active && sessions.length) selectSession(sessions[0].id);
   else if (!sessions.length) showNoSessions();

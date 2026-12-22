@@ -281,7 +281,8 @@ function RoomDialog({ title, onClose, children }) {
     <dialog class="room-dialog" ref=${dialog} aria-labelledby="room-dialog-title" onClose=${onClose}>
       <div class="dialog-head">
         <h2 id="room-dialog-title">${title}</h2>
-        <button type="button" class="secondary" onClick=${() => dialog.current.close()}>Close</button>
+        <button type="button" class="icon-button" title="Close" aria-label="Close"
+          onClick=${() => dialog.current.close()}><span class="close-cross" aria-hidden="true"></span></button>
       </div>
       ${children}
     </dialog>
@@ -289,9 +290,9 @@ function RoomDialog({ title, onClose, children }) {
 }
 
 // The faces in the head: each one is a button that opens the menu of its member at once. A phone has room for a few full
-// targets beside the title: four, or three on a narrow one. With more members the last place is the button "+2", which
+// targets beside the title: four, or three below 352 px. With more members the last place is the button "+2", which
 // opens the list.
-const NARROW = "(max-width: 24.99rem)";
+const NARROW = "(max-width: 21.99rem)";
 const PHONE = "(max-width: 49.99rem)";
 const places = () => (matchMedia(NARROW).matches ? 3 : matchMedia(PHONE).matches ? 4 : Infinity);
 function usePlaces() {

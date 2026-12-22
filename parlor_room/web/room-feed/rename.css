@@ -27,6 +27,8 @@
 .rename .face-choices button:disabled { opacity: .3; }
 .rename .colors { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 0; }
 .rename .colors button { display: grid; place-items: center; min-inline-size: 0; padding: 0; }
+/* A choice shows the frame of the chosen one, so its border is narrow. */
+.rename :is(.face-choices, .colors) button { border-width: 2px; }
 .rename .colors button::before { content: ""; inline-size: 26px; block-size: 26px; background: var(--muted); }
 .rename :is(.face-choices, .colors) [aria-pressed="true"] { border: 2px solid var(--accent); background: var(--current); }
 @media (max-width: 26rem) { .rename .colors { grid-template-columns: repeat(4, minmax(0, 1fr)); } }

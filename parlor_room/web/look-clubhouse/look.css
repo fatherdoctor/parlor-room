@@ -101,14 +101,13 @@
 [data-look="clubhouse"] .wordmark { font-weight: 800; letter-spacing: -.02em; }
 [data-look="clubhouse"] .topbar { border-block-end: 1px solid var(--line); }
 [data-look="clubhouse"] .topbar h1 { font-weight: 800; letter-spacing: -.02em; }
-[data-look="clubhouse"] .icon-button { border: 1px solid var(--edge); border-radius: 12px; }
 [data-look="clubhouse"] .session-button { border-inline-start-width: 4px; border-radius: 12px; }
 [data-look="clubhouse"] .session-button[aria-current="true"] { border-inline-start-color: var(--signal); }
 [data-look="clubhouse"] .session-button strong { font-weight: 700; }
 [data-look="clubhouse"] .composer { border-color: var(--edge); border-radius: 14px; background: var(--panel); }
 [data-look="clubhouse"] .composer:focus-within { border-color: var(--main); }
-[data-look="clubhouse"] .composer .icon-button { border-color: transparent; background-color: transparent; color: var(--muted); font-size: 1.25rem; font-weight: 700; }
-[data-look="clubhouse"] .composer .send-button { border-radius: 50%; background-color: var(--send); color: var(--on-send); }
+[data-look="clubhouse"] .composer .icon-button { color: var(--muted); font-size: 1.25rem; font-weight: 700; }
+[data-look="clubhouse"] .composer .send-button { background-color: var(--send); color: var(--on-send); }
 [data-look="clubhouse"] .composer .send-button[aria-disabled="true"] { background-color: var(--raised); color: var(--muted); }
 [data-look="clubhouse"] dialog { border-radius: 12px; }
 [data-look="clubhouse"] #session-drawer { border-width: 0; border-inline-end-width: 1px; border-radius: 0; }
@@ -203,23 +202,18 @@
 [data-look="clubhouse"] .room,
 [data-look="clubhouse"] .room-side { background: var(--page); color: var(--text); }
 [data-look="clubhouse"] :is(.room, .room-side, .room-dialog) :where(button:not(.name, .session-button)) {
-  border: 1px solid var(--edge);
-  border-radius: 12px;
-  background: var(--raised);
-  color: var(--text);
-  font-weight: 500;
+  font-weight: 600;
 }
 [data-look="clubhouse"] .room-head { border-block-end: 1px solid var(--line); background: var(--panel); }
 [data-look="clubhouse"] .room-title h1 {
   /* At a very large text size the name still has to fit between two buttons. */
   font-size: min(1.25rem, 8.5vw);
   font-weight: 900;
-  letter-spacing: -.035em;
-  line-height: 1.15;
+  letter-spacing: -.03em;
+  line-height: 1.1;
 }
 [data-look="clubhouse"] .face-row .face { --face: 34px; }
 [data-look="clubhouse"] .room .open-members { color: var(--muted); font-weight: 700; }
-[data-look="clubhouse"] .room .face-row button { border-color: transparent; background: none; }
 /* The line under the head goes on over the members. */
 [data-look="clubhouse"] .room-side {
   border-inline-start: 1px solid var(--line);
@@ -305,8 +299,6 @@
 [data-look="clubhouse"] .message[data-kind] .copy a { color: inherit; font-weight: 700; }
 [data-look="clubhouse"] .message[data-folded] .copy { mask: linear-gradient(#000 80%, transparent); }
 [data-look="clubhouse"] .room .fold {
-  border-color: transparent;
-  background: none;
   color: var(--who, var(--text));
   font-weight: 700;
 }
@@ -346,8 +338,7 @@
   [data-look="clubhouse"] .member-menu { border-width: 1px 0 0; border-radius: 18px 18px 0 0; }
 }
 [data-look="clubhouse"] .room .menu-items button {
-  border-radius: 0;
-  border-block-start-color: var(--line);
+  border-block-start: 1px solid var(--line);
   color: var(--text);
 }
 [data-look="clubhouse"] .menu-note { font-size: .8125rem; }
@@ -412,16 +403,11 @@
 [data-look="clubhouse"] .empty-room h2 { font-size: 1.375rem; font-weight: 900; letter-spacing: -.035em; }
 [data-look="clubhouse"] .empty-room .choices button { font-weight: 700; }
 [data-look="clubhouse"] :is(.room, .room-dialog) .primary {
-  border-color: transparent;
-  background: var(--send);
+  background-color: var(--send);
   color: var(--on-send);
   font-weight: 800;
 }
-[data-look="clubhouse"] :is(.room, .room-dialog) .quiet {
-  border-color: transparent;
-  background: none;
-  color: var(--muted);
-}
+[data-look="clubhouse"] :is(.room, .room-dialog) .quiet { color: var(--muted); }
 
 @keyframes clubhouse-breathe { 50% { opacity: .7; } }
 @media (prefers-reduced-motion: reduce) {

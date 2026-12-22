@@ -7,6 +7,8 @@
    of a phone comes from shell/layout.css, the same as for a one-to-one chat. */
 .conversation {
   --room-side: max(.75rem, var(--corner-side));
+  /* The icon, and not the space for the finger around it, stands on the line of the messages. */
+  --head-side: calc(var(--room-side) - .7rem);
   --room-top: var(--corner-top);
   --room-bottom: calc(.5rem + env(safe-area-inset-bottom, 0px));
   --room-typing: max(.3rem, var(--corner-typing));
@@ -20,7 +22,7 @@
   grid-area: 1 / 1;
   z-index: 1;
   min-height: calc(var(--bar-height) + var(--room-top));
-  padding: calc(.65rem + var(--room-top)) var(--room-side) .65rem;
+  padding: calc(.2rem + var(--room-top)) var(--head-side) .2rem;
   /* The head can be taller than this bar, so only the head draws the line below. */
   border: 0;
   background: none;
@@ -50,7 +52,7 @@
 }
 .room > * { flex: none; }
 /* A small text size makes no target smaller. */
-:is(.room, .room-side, .room-dialog) :where(button) { min-height: max(2.75rem, 44px); }
+:is(.room, .room-side, .room-dialog) :where(button) { min-height: var(--tap); }
 
 /* A look draws the face. Without one it is a plain square, so that the button with the faces is never empty. */
 .face { display: block; flex: none; inline-size: 1.5rem; block-size: 1.5rem; background: var(--muted); }
@@ -63,7 +65,7 @@
   align-content: center;
   gap: 0 .5rem;
   min-height: calc(var(--bar-height) + var(--room-top));
-  padding: calc(.3rem + var(--room-top)) calc(var(--room-side) + max(2.75rem, 44px) + .5rem) .3rem;
+  padding: calc(.2rem + var(--room-top)) calc(var(--head-side) + var(--tap) + .25rem) .2rem;
   background: var(--panel);
 }
 .room-title { flex: 1 1 4.5rem; min-width: 0; }
@@ -86,9 +88,10 @@
 }
 .room-state { margin-inline-start: .5rem; }
 
-/* The faces keep their size at a large text size, and so do their targets. */
+/* The faces keep their size at a large text size, and so do their targets. On a phone these stand close, so that four of
+   them fit beside the title. */
 .face-row { display: flex; flex-wrap: wrap; justify-content: end; margin-inline-start: auto; }
-.face-row button { display: grid; place-items: center; min-width: 44px; min-height: 44px; padding: 0; }
+.face-row button { display: grid; place-items: center; min-width: 40px; min-height: 44px; padding: 0; border: 0; background-color: transparent; }
 
 /* The view keeps the reader's place itself (feed.js). The browser's own anchoring would move it a second time. */
 .room > .feed {
@@ -139,7 +142,7 @@
 
 :is(.room, .room-side) .name { min-width: 0; padding: 0; border: 0; line-height: 1.5rem; text-align: start; overflow-wrap: anywhere; }
 :is(.room, .room-side) button.name { min-height: 1.5rem; background: none; color: inherit; }
-.room .quiet { background: none; color: var(--accent); }
+.room .quiet { background-color: transparent; color: var(--accent); }
 @media (pointer: coarse) {
   /* The target reaches over the space around the line and takes none of its own. */
   :is(.room, .room-side) button.name { min-height: 44px; min-width: 44px; margin-block: min(0px, (1.5rem - 44px) / 2); }
@@ -185,7 +188,7 @@
 .member-menu::backdrop { background: none; }
 .menu-body { padding: .5rem .75rem; }
 .menu-items { display: grid; }
-.menu-items > button { padding-inline: 0; text-align: start; }
+.menu-items > button { padding-inline: 0; border: 0; border-radius: 0; text-align: start; }
 /* On a phone the menu is a sheet at the lower edge, near the thumb. A tap beside it closes it. */
 @media (max-width: 44rem) {
   .member-menu { inset: auto 0 0; width: 100%; max-width: none; margin: 0; }
@@ -225,6 +228,7 @@
     padding: calc(var(--bar-height) + var(--room-top) + .5rem) 1rem max(1rem, var(--room-bottom));
     border-inline-start: 1px solid var(--line);
   }
+  .face-row button { min-width: 44px; }
   /* More lies on the member column here. */
   .room-head { padding-inline-end: 1rem; }
   /* The kind stands beside the title here. */

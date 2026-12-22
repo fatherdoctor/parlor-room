@@ -76,6 +76,8 @@ A member has the color that the room's configuration gives it. `colorWords` in `
 - **The words.** No text from CSS, and no part hidden that has no other place.
 - **The order** on the page and the order of the focus.
 - **The targets.** Every control stays at least 44 by 44 pixels on a phone, and the focus outline stays visible.
+  The eye sees less: a button has an invisible border of `--tap-edge`, and its ground stops there. So a look sets
+  `background-color` on a button and never the `background` shorthand, and it draws no `border` on one.
 - **The states.** A busy face has a sign with a form of its own, not only a color. A person and an agent differ by a word too.
 - **Readable text.** 4.5:1 for text and 3:1 for the edge of a control, in every scheme. Text sizes follow the reader's text size, so use `rem`.
 - **The edge of a phone.** In full screen the round corners of a phone cut into the page, so a room keeps a least space there: `--room-side`, `--room-top`, `--room-bottom` and `--room-gap` of `room-feed/room-feed.css`. A look draws nothing across a corner.

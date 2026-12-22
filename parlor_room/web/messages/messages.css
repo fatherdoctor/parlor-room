@@ -141,10 +141,9 @@
 .message-actions { display: flex; gap: .25rem; }
 .message-actions button {
   padding: .2rem .35rem;
-  background: var(--panel);
+  background-color: transparent;
   color: var(--muted);
   font-size: .8rem;
-  border-radius: .4rem;
 }
 .message-actions button:is(:hover, :focus-visible), .message-actions button[data-done] { color: var(--accent); }
 .row-time { user-select: none; }

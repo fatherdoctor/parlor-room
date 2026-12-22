@@ -2,7 +2,7 @@
 //
 // ComposerBox({ viewId, kind, onSubmit, controls })
 //   viewId    the entry the text belongs to
-//   kind      "session" or "room". A room has no Stop and no Voice, whatever `controls` says.
+//   kind      "session" or "room". A room has no Stop, whatever `controls` says.
 //   onSubmit  called with the text on Enter and on Send, also while Send is blocked: the view then says why. The box
 //             never clears the text, because only the view knows whether the message went out.
 //   controls  what the view decides:
@@ -12,7 +12,6 @@
 //     multiline               false: Shift+Enter adds no line and calls onRefusedLine()
 //     text, working           session: the text in the field; a turn runs, so Send reads "Send now" on a desktop
 //     stop, onStop            session: { disabled } while a turn can be stopped, else null
-//     voice, onVoice          session: { listening, disabled } where voice entry is allowed, else null
 //     actions                 room: more buttons for the row of Send
 //
 // The text of a room is `drafts[viewId]` in the store. The text of a session stays in the field itself, because the
@@ -34,7 +33,7 @@ export function writeDraft(viewId, change) {
 
 // The v0.1 modules and styles find the session's box by these ids. A room's box can be in the page at the same time,
 // so its field gets an id of its own.
-const SESSION_IDS = { form: "composer", field: "message", stop: "stop-turn", voice: "voice", send: "send" };
+const SESSION_IDS = { form: "composer", field: "message", stop: "stop-turn", send: "send" };
 
 export function ComposerBox({ viewId, kind, onSubmit, controls }) {
   const room = kind === "room";
@@ -45,7 +44,7 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
   const text = room ? draft : controls.text ?? "";
   const empty = !text.trim();
   const reason = controls.reason || (empty ? "Type a message to send." : "");
-  const { stop, voice } = controls;
+  const { stop } = controls;
 
   function submit(event) {
     event.preventDefault();
@@ -67,6 +66,7 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
     }
   }
 
+  // Send is gray while the box is empty, and gone only where nobody can write.
   // Send never gets the native `disabled`: a press on a blocked Send must still say why. Its mouse press is stopped so
   // that the field keeps its focus and the phone keyboard stays open.
   return html`
@@ -83,14 +83,10 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
           <button type="button" id=${ids.stop} class="icon-button stop-turn" title="Stop current reply" aria-label="Stop"
             hidden=${!stop} disabled=${Boolean(stop?.disabled)} onClick=${() => controls.onStop?.()}>
             <span class="stop-symbol" aria-hidden="true"></span>
-          </button>
-          <button type="button" id=${ids.voice} class="secondary" hidden=${!empty || !voice}
-            disabled=${Boolean(voice?.disabled)} onClick=${() => controls.onVoice?.()}>
-            ${voice?.listening ? "Cancel" : "Voice"}
           </button>`}
         <button type="submit" id=${ids.send} class="icon-button send-button" title=${reason || "Send"} aria-label="Send"
           aria-disabled=${reason ? "true" : null} data-reason=${reason || null} data-turn=${String(Boolean(controls.working))}
-          hidden=${!room && empty} onMouseDown=${event => event.preventDefault()}>
+          hidden=${!room && Boolean(controls.disabled)} onMouseDown=${event => event.preventDefault()}>
           <span class="send-arrow" aria-hidden="true"></span>
         </button>
       </div>
