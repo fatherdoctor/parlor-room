@@ -2493,8 +2493,8 @@ files that exist here or that the task creates.
 1. Confirm the proposed defaults of section 7 and the pruning rule of section 3.3.
 2. Confirm that members under one account are allowed with a warning, or are refused at start.
 3. Confirm that a Codex session may be a member in v0.2. Without task 14 it can read and post when the operator
-   asks it in its own chat, and it cannot be woken. Whether a queued line starts a turn in an idle Codex thread
-   is not shown by this snapshot; task 14 settles it on a scratch thread (section 4.4).
+   asks it in its own chat, and it cannot be woken. (12-22) Settled: a queued line starts one turn in a loaded, idle Codex
+   thread, seen on a scratch thread with app-server 0.179.0 (section 4.4).
 4. The wording of the fixed wake line and of the feed header. Both are constants reviewed in tasks 12 and 13.
 5. **(12-21)** Confirm the numbers of 12-21 in section 7: for automatic wakes two in 300 seconds and 6 plus the
    member count; 60 and 180 seconds for a turn step; 20 seconds and 30 calls an hour for a runner; the image

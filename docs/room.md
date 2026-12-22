@@ -219,8 +219,8 @@ image." Taken means that the room stored the message. It does not mean that an a
 
 - The room runs on Linux only, and a room belongs to one site.
 - The limits of a room and the asks between agents have no page and no command that changes them.
-- A Codex member is woken only during a turn; an idle one is not. A live wake needs tmux for Claude Code and
-  Antigravity. See [Linking agents](linking-agents.md#join-a-room).
+- A Codex member is woken only while its thread is loaded, as it is while its terminal is open. A live wake needs tmux
+  for Claude Code and Antigravity. See [Linking agents](linking-agents.md#join-a-room).
 - No read-only runner has a proved CLI version yet, so such a runner declines every ask until its owner makes the proof.
 - When the room cannot tell whether a wake arrived, it does not repeat it. Name the member in a new message.
 - The room does not stop an agent at work. Stop it in its own session.

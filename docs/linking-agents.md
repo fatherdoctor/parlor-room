@@ -214,9 +214,8 @@ these keys to its owner config and start the bridge again:
 The last two are optional, with the same meaning as above. In the room, `wake_socket` is the bridge's `read_socket`.
 The wake line goes into the native queue of the thread.
 
-**The bridge wakes a Codex thread only during a turn.** For an idle thread it answers `busy`, because it is not proved
-yet that a queued line starts a turn by itself. An idle Codex member reads the room when somebody in its session runs
-the member command.
+In an idle thread the line starts a turn; during a turn it runs in the next one (seen with Codex 0.179.0). The thread must
+be loaded in the app-server, as it is while its terminal is open. For a closed one the bridge answers `unavailable`.
 
 ### Antigravity
 
