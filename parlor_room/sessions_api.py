@@ -1,5 +1,7 @@
 """The routes of the one-to-one sessions: the chat list, the stream, earlier pages, send and stop."""
 
+import re
+
 from .person import read_person
 from .room.catalog import open_rooms
 from .routes import Response, Route, Stream, on_session
@@ -69,9 +71,12 @@ def send(request):
         message, generation = request.body.get("text"), request.body.get("generation")
         if not isinstance(generation, str) or len(generation) != 32:
             raise ValueError("The draft needs a current session")
+        message_id = request.body.get("id")
+        if not isinstance(message_id, str) or not re.fullmatch(r"[a-f0-9]{32}", message_id):
+            message_id = None
         # "confirmed" when the agent has the message, "pending" while its record does not show it yet. Codex keeps a message
         # from its answer on, also one that waits in its queue for the next turn.
-        word = session.send(message, generation)
+        word = session.send(message, generation, message_id)
         delivery = "confirmed" if word in ("turn", "queue") else word
         return {**({"delivery": delivery} if delivery else {}), **({"queued": True} if word == "queue" else {})}
 

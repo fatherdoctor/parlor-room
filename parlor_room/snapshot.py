@@ -20,6 +20,16 @@ class Event(TypedDict):
     direction: NotRequired[Literal["sent", "received"]]
 
 
+# The last line of a text that is not whole here: the page, a bridge or the agent's own log cut it.
+SHORTENED = "[shortened]"
+
+
+def shown_answer(value, limit, cut=False):
+    """The text of an agent's message, with the mark when this limit or an earlier one (`cut`) took a part of it."""
+    body = display_text(value, limit)
+    return f"{body}\n\n{SHORTENED}" if body and (cut or len(value) > limit) else body
+
+
 def transcript_detail(value, block_type="text"):
     """Keep recorded text blocks in order after the provider's bounded read."""
     if isinstance(value, str):
@@ -81,6 +91,12 @@ class Snapshot(TypedDict):
     send: bool
     generation: str | None
     delivery: str | None
+    # Which message `delivery` is about: the `id` that the page gave it.
+    delivery_id: NotRequired[str | None]
+    # Messages of the page that left the queue of the agent and never became a prompt.
+    taken_back: NotRequired[list[str]]
+    # The `id` that the page gave the message which an event shows, by the ID of the event.
+    sent_as: NotRequired[dict[str, str]]
     controls: NotRequired[TurnControls]
     turn_started_at: NotRequired[int]
     # The provider's own phase, from its send gate: "idle", "busy" or absent when unknown.
@@ -97,6 +113,6 @@ class Adapter(Protocol):
     supports_approvals: bool
 
     def snapshot(self) -> Snapshot: ...
-    def send(self, message: str, generation: str) -> str | None: ...
+    def send(self, message: str, generation: str, message_id: str | None = None) -> str | None: ...
     def decide(self, approval_id: str, decision: str) -> None: ...
     def control(self, action: str, token: str, generation: str, message: str | None = None) -> None: ...

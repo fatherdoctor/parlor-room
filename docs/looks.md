@@ -42,11 +42,11 @@ The markup is the same for every look.
 | In `.room`, in this order | `.room-head` (`.room-title` with `h1` and, in a shared or a paused room, `.room-about` (`.room-kind` with `.short` for a wide page and `.brief` for a phone), then the faces), `.feed`, `.draft-place` (`.draft-image`), `.composer` (`.picker`, `textarea`, `.at-button`, `.add-button`, `.send-line`, `.send-button`), the same box as in a one-on-one chat |
 | The faces in the head | `.face-row` with one button for each member; on a phone only the first ones, and then `.open-members`, the button for the list |
 | The menu of a face | `.member-menu` with `.menu-body`: `.member`, `.menu-items`, `.actions`, `.menu-note` |
-| A message | `.message[data-kind]` with `.face` and `.body`; in the body `.by` (`.name`, `.handle`, `.provider`, `time`), `.copy`, `.image`, `.fold`. A notice has no `.face` and no `.by`: its `time` follows the text |
+| A message | `.message[data-kind]` with `.face` and `.body`; in the body `.by` (`.name`, `.handle` and `.provider` of a member without a chat name, `time`), `.copy`, `.image`, `.fold`. A notice has no `.face` and no `.by`: its `time` follows the text |
 | Members and dialogs | `.member` with `.face`, `.name` and `small` (`.handle`, `.provider`), `.room-dialog`, `.dialog-head`, `.facts`, `.pitch`, `.name-form`, `.colors`, `.actions`, `.primary`, `.quiet` |
-| Lists and text | `.session-button`, `.unread`, `.empty-room` (`.faces`, `.choices`), `.new-line`, `.mention`, `.table-scroll` |
+| Lists and text | `.session-button`, `.unread`, `.empty-room` (`.faces`, `.choices`), `.new-line`, `.mention` (with `.at-person` when it names the person; the message then has `data-to-person`), `.table-scroll` |
 
-A one-on-one chat uses `.message.user` and `.message.assistant` with `.copy`, and no `data-kind`. Name `[data-kind]` in the rules for a room, so that they leave those chats alone.
+A one-on-one chat draws the same `.message[data-kind]` with `.body` and `.copy`, without a face and without `.by`, so one rule for the bubble serves both. Its time is `.stamp`, at the end of the last line. Put `.room` before a rule that places the face or its column.
 
 States are attributes:
 
@@ -54,6 +54,7 @@ States are attributes:
 |---|---|---|
 | `data-kind` | a message | `message` or `notice` |
 | `data-role` | a message or a member | `operator` (a person) or `agent`. The sender of a person's message is a button as well, and its look can fill the message: `--mine` is the ground and `--on-mine` all the text on it |
+| `data-colors` | the root element | the name of the ready color set that the person chose, or none for a color of their own. A set can also give `--header`, `--theirs` (the ground of the agents' messages) and `--busy`; read them with `var(--header, var(--panel))`, because most sets have none |
 | `data-color` | a message, a member or a face | the member's color, one of the eight names |
 | `data-busy` | a face | the member's session works now. The look draws a small sign; the word "busy" stands beside it for a screen reader |
 | `data-away` | a face | no message reaches the member: it is offline, paused or muted. The word stands beside it for a screen reader |

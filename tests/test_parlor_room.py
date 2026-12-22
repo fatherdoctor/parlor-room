@@ -27,7 +27,7 @@ from parlor_room.main import main
 from parlor_room.server import Handler as WebHandler
 from parlor_room.server import Server
 from parlor_room.sessions import Session, Settings
-from parlor_room.transcript import MAX_HISTORY_SCAN, Receipt, TranscriptAdapter, matches_receipt
+from parlor_room.transcript import MAX_HISTORY_SCAN, Receipt, TranscriptAdapter, display, matches_receipt
 
 
 def event(role, content):
@@ -502,7 +502,8 @@ class TranscriptTests(unittest.TestCase):
         for row in (queued("mid-turn"), queued("mid-turn", commandMode="prompt"),
                     queued([{"type": "text", "text": "mid-turn"}])):
             self.assertTrue(matches_receipt(row, "claude", "mid-turn", 0))
-        for row in (queued("mid-turn", commandMode="bash"), {**queued("mid-turn"), "isSidechain": True},
+        for row in (queued("mid-turn", origin={"kind": "peer", "from": "uds:/invented.sock"}, isMeta=True),
+                    queued("mid-turn", commandMode="bash"), {**queued("mid-turn"), "isSidechain": True},
                     {**queued("mid-turn"), "isMeta": True}, queued(["mid-turn"]),
                     queued([{"type": "text", "text": "mid-turn"}, {"type": "text", "text": "more"}]),
                     {"type": "attachment", "attachment": {"type": "silent_turn_reminder", "text": "mid-turn"}},
@@ -551,6 +552,25 @@ class TranscriptTests(unittest.TestCase):
                 requests = [call.args[0] for call in exchange.call_args_list]
                 self.assertEqual([r["text"] for r in requests if r["type"] == "send"], ["first", "second"])
 
+    def test_what_a_running_turn_took_in_belongs_to_the_one_who_wrote_it(self):
+        def shown(prompt, **extra):
+            row = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": prompt, "commandMode": "prompt", **extra}}
+            return [(entry.kind, entry.role, entry.text) for entry in display(row)]
+
+        words, block = "Second thought", [{"type": "text", "text": "Second thought"}]
+        his = [("message", "user", words)]
+        # The forms of Claude Code 2.1.355: from its app, from the terminal, and from an older version that names nobody.
+        self.assertEqual(shown(block, origin={"kind": "human"}, humanTurn=True), his)
+        self.assertEqual(shown(words, origin={"kind": "human"}), his)
+        self.assertEqual(shown(words), his)
+        # A colleague's message is never the person's, also when the turn takes it in.
+        peer = shown(words, origin={"kind": "peer", "from": "uds:/invented.sock", "name": "Moss"}, isMeta=True)
+        self.assertEqual([entry[:2] for entry in peer], [("peer", "system")])
+        for extra in ({"origin": {"kind": "task-notification"}}, {"origin": {"kind": "something new"}}, {"isMeta": True},
+                      {"origin": {"kind": "human"}, "commandMode": "task-notification"}):
+            with self.subTest(extra=extra):
+                self.assertEqual(shown(words, **extra), [])
+
     def test_mid_turn_send_confirms_from_queued_command(self):
         busy = {"generation": "owner", "ready": True, "phase": "busy"}
         with tempfile.TemporaryDirectory() as directory:
@@ -561,6 +581,137 @@ class TranscriptTests(unittest.TestCase):
                 self.append(path, {"type": "attachment", "attachment": {
                     "type": "queued_command", "prompt": "mid-turn note", "commandMode": "prompt"}})
                 self.assertEqual(adapter.snapshot()["delivery"], "confirmed")
+
+    def test_the_word_on_a_delivery_names_the_message_of_the_page(self):
+        from parlor_room import sessions
+        adapter = Mock(supports_approvals=False, multiline=False)
+        with patch.dict(sessions.ADAPTERS, {"sample": lambda config: adapter}):
+            session = sessions.Session({"id": "one", "label": "One", "provider": "sample", "send": True})
+        session.adapter.snapshot.side_effect = lambda: {**Session.unavailable(), "delivery": "confirmed"}
+        session.adapter.send.return_value = "confirmed"
+        self.assertIsNone(session.read()["delivery_id"], "a message from before this server, or from a terminal")
+        session.send("Hello", "g", "ab" * 16)
+        self.assertEqual(session.read()["delivery_id"], "ab" * 16)
+        session.adapter.send.side_effect = ValueError
+        with self.assertRaises(ValueError):
+            session.send("Refused", "g", "cd" * 16)
+        self.assertEqual(session.read()["delivery_id"], "ab" * 16, "a refused message has no delivery")
+        session.adapter.snapshot.side_effect = Session.unavailable
+        self.assertNotIn("delivery_id", session.read())
+
+    def test_a_message_in_the_queue_of_claude_code_is_confirmed_while_the_turn_runs(self):
+        # The rows of Claude Code 2.1.355: the queue at Enter, and the prompt when the turn before it ends.
+        busy = {"generation": "owner", "ready": True, "phase": "busy"}
+        text = "A long line about the tides. " * 40 + "End"
+        marked = f'<pasted_content id="d616">\n{text}\n</pasted_content id="d616">'
+        with tempfile.TemporaryDirectory() as directory:
+            path, adapter, gate = self.receipt_session(directory, [busy, {"reason": "unconfirmed"}] + [busy] * 5)
+            with gate:
+                adapter.send(text, adapter.snapshot()["generation"])
+                self.append(path, {"type": "queue-operation", "operation": "enqueue", "content": "another text"})
+                self.append(path, {"type": "queue-operation", "operation": "remove", "content": text})
+                self.assertEqual(adapter.snapshot()["delivery"], "pending")
+                self.append(path, {"type": "queue-operation", "operation": "enqueue", "content": marked})
+                snapshot = adapter.snapshot()
+                self.assertEqual(snapshot["delivery"], "confirmed")
+                self.assertEqual([event["text"] for event in snapshot["events"]], ["start"], "the queue is no part of the conversation")
+                self.append(path, {"type": "queue-operation", "operation": "dequeue"})
+                self.append(path, {"type": "user", "message": {"role": "user", "content": marked}})
+                self.assertEqual([event["text"] for event in adapter.snapshot()["events"]], ["start", text])
+
+    def queue_session(self, directory, looks):
+        """A busy session whose gate confirms each message, with the rows of Claude Code 2.1.355 for its queue."""
+        busy = {"generation": "owner", "ready": True, "phase": "busy", "owner_process": {"pid": 1, "start_ticks": 2}}
+        path, adapter, gate = self.receipt_session(directory, looks(busy, {"accepted": True}))
+        self.enterContext(gate)
+        return path, adapter
+
+    def test_a_message_that_leaves_the_queue_unread_is_taken_back(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path, adapter = self.queue_session(directory, lambda busy, yes: [busy, yes, yes, busy, busy, busy, busy, busy])
+            generation = adapter.snapshot()["generation"]
+            for name, message in (("a" * 32, "First"), ("b" * 32, "Second")):
+                adapter.send(message, generation, name)
+                self.append(path, {"type": "queue-operation", "operation": "enqueue", "content": message})
+            self.assertNotIn("taken_back", adapter.snapshot())
+            # A turn takes one in: the queue loses it, and the entry shows it.
+            self.append(path, {"type": "queue-operation", "operation": "remove", "content": "First", "reason": "absorbed_mid_turn"})
+            taken_in = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "First", "commandMode": "prompt",
+                                                             "source_uuid": "9a67e2eb-2d74-46a3-bb5d-6e6f515c12e5"}}
+            self.append(path, taken_in)
+            self.append(path, taken_in)
+            snapshot = adapter.snapshot()
+            self.assertNotIn("taken_back", snapshot)
+            [shown] = [event for event in snapshot["events"] if event["role"] == "user"]
+            self.assertEqual((shown["kind"], shown["text"]), ("message", "First"), "once, at the place where the turn took it in")
+            self.assertEqual(snapshot["sent_as"], {shown["id"]: "a" * 32})
+            # The person takes the other one back into the box of the terminal, and sends it from there.
+            self.append(path, {"type": "queue-operation", "operation": "popAll", "content": "Second"})
+            self.assertEqual(adapter.snapshot()["taken_back"], ["b" * 32])
+            self.append(path, {"type": "queue-operation", "operation": "enqueue", "content": "Second"})
+            self.assertNotIn("taken_back", adapter.snapshot())
+            self.append(path, {"type": "user", "message": {"role": "user", "content": "Second"}})
+            snapshot = adapter.snapshot()
+            self.assertEqual(sorted(snapshot["sent_as"].values()), ["a" * 32, "b" * 32])
+
+    def test_the_rows_after_a_second_send_are_about_the_second_message(self):
+        first, second = "a" * 32, "b" * 32
+        with tempfile.TemporaryDirectory() as directory:
+            path, adapter = self.queue_session(directory, lambda busy, yes: [busy, yes, busy, yes, busy, busy, busy])
+            generation = adapter.snapshot()["generation"]
+            adapter.send("Ship it", generation, first)
+            self.append(path, {"type": "queue-operation", "operation": "enqueue", "content": "Ship it"})
+            self.append(path, {"type": "queue-operation", "operation": "popAll", "content": "Ship it"})
+            self.assertEqual(adapter.snapshot()["taken_back"], [first])
+            adapter.send("Ship it", generation, second)
+            self.append(path, {"type": "queue-operation", "operation": "enqueue", "content": "Ship it"})
+            self.assertEqual(adapter.snapshot()["taken_back"], [first], "the queue has the second one")
+            self.append(path, {"type": "queue-operation", "operation": "dequeue"})
+            self.append(path, {"type": "user", "message": {"role": "user", "content": "Ship it"}})
+            self.assertEqual(list(adapter.snapshot()["sent_as"].values()), [second])
+            self.append(path, {"type": "queue-operation", "operation": "popAll"})
+            self.assertEqual(adapter.snapshot()["taken_back"], [first], "a message that was read is not taken back")
+
+    def test_an_emptied_queue_takes_back_what_it_held_in_each_form(self):
+        a, b, c = "a" * 32, "b" * 32, "c" * 32
+        for content, taken in ((None, [a, b, c]), ("First\nSecond", [a, b]), ("Second", [b]), ("First Second", []), ("Firstly", [])):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as directory:
+                path, adapter = self.queue_session(directory, lambda busy, yes: [busy, yes, yes, yes, busy, busy])
+                generation = adapter.snapshot()["generation"]
+                for name, message in ((a, "First"), (b, "Second"), (c, "Third")):
+                    adapter.send(message, generation, name)
+                    self.append(path, {"type": "queue-operation", "operation": "enqueue", "content": message})
+                self.append(path, {"type": "queue-operation", "operation": "popAll", **({"content": content} if content else {})})
+                self.assertEqual(adapter.snapshot().get("taken_back", []), taken)
+
+    def test_a_session_that_ends_or_changes_takes_its_queue_back(self):
+        for end in ("process", "conversation"):
+            with self.subTest(end=end), tempfile.TemporaryDirectory() as directory:
+                path, adapter = self.queue_session(directory, lambda busy, yes: [busy, yes, busy] + [busy] * 3)
+                adapter.send("Waits", adapter.snapshot()["generation"], "a" * 32)
+                self.append(path, {"type": "queue-operation", "operation": "enqueue", "content": "Waits"})
+                self.assertNotIn("taken_back", adapter.snapshot())
+                if end == "process":
+                    with patch.object(adapter, "owner_current", return_value=False), patch.object(adapter, "refresh_owner"):
+                        self.assertEqual(adapter.snapshot()["taken_back"], ["a" * 32])
+                else:
+                    path.rename(path.with_suffix(".old"))
+                    path.write_text(event("assistant", "new"), encoding="utf-8")
+                    self.assertEqual(adapter.snapshot()["taken_back"], ["a" * 32])
+
+    def test_a_message_that_holds_the_marks_of_a_paste_itself_is_confirmed(self):
+        now = datetime.now(timezone.utc).isoformat()
+        message = 'What is <pasted_content id="x">\none\n</pasted_content id="x"> in the log?'
+        row = {"type": "user", "timestamp": now, "message": {"role": "user", "content": message}}
+        self.assertTrue(matches_receipt(row, "claude", message, 0))
+        self.assertFalse(matches_receipt(row, "claude", message + "!", 0))
+
+    def test_the_marks_of_a_paste_are_no_part_of_a_message(self):
+        from parlor_room.transcript import claude_typed
+        self.assertEqual(claude_typed('See <pasted_content id="a1">\none\ntwo\n</pasted_content id="a1"> and '
+                                      '<pasted_content id="a2">\nthree\n</pasted_content id="a2">'), "See one\ntwo and three")
+        for text in ('<pasted_content id="a1">\none\n</pasted_content id="a2">', "<pasted_content> in a question", None, [1]):
+            self.assertEqual(claude_typed(text), text)
 
     def timed_out(self, directory, clock):
         """A send whose receipt ran out while the session sat idle; returns the transcript and adapter."""
@@ -650,11 +801,12 @@ class TranscriptTests(unittest.TestCase):
                 {"step_index": 1, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "internal"},
                 {"step_index": 2, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Hello"},
                 {"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "Hi", "thinking": "private"},
-                {"step_index": 4, "source": "MODEL", "type": "GENERIC", "status": "ERROR", "content": "internal error"},
+                {"step_index": 4, "source": "MODEL", "type": "GENERIC", "status": "ERROR", "content": "No such file"},
             ]
             path.write_text("".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
             result = TranscriptAdapter(path, provider="gemini").snapshot()["events"]
-            self.assertEqual([row["text"] for row in result], ["Hello", "Hi", "Tool step failed"])
+            self.assertEqual([row["text"] for row in result], ["Hello", "Hi", "No such file"])
+            self.assertTrue(result[2]["failed"])
             self.assertEqual([row["role"] for row in result], ["user", "assistant", "system"])
 
     @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.geteuid() != 0,
@@ -1085,7 +1237,9 @@ class WebTests(unittest.TestCase):
         args = ["key", str(config)]
         origin = "http://parlor-room.test"
         stdout = io.StringIO()
+        # An agent may run these tests, so what is above this process does not count here.
         with (contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()),
+              patch("parlor_room.onboard.person.agent_above", return_value=False),
               patch("parlor_room.access.Access.issue", return_value="synthetic-link") as issue):
             with patch("parlor_room.main.os.geteuid", return_value=1000):
                 with self.assertRaises(SystemExit):

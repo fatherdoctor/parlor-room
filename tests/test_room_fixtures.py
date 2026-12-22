@@ -16,6 +16,7 @@ MEMBER_KEYS = {
 }
 READ_KEYS = {
     "room", "room_generation", "you", "acked_through", "unread", "policy", "items", "triggers", "more",
+    "notes",
 }
 MESSAGE_KEYS = ("id", "kind", "role", "text")
 
@@ -68,9 +69,9 @@ class ReadFixture(unittest.TestCase):
     def setUp(self):
         self.read = load("room_read.json")
 
-    def test_nine_keys(self):
+    def test_ten_keys(self):
         self.assertEqual(set(self.read), READ_KEYS)
-        self.assertEqual(len(self.read), 9)
+        self.assertEqual(len(self.read), 10)
 
     def test_you(self):
         self.assertEqual(self.read["you"], {"id": "planner-b", "handle": "planner-b"})
@@ -94,6 +95,11 @@ class ReadFixture(unittest.TestCase):
         self.assertEqual(reply["ref"], {"kind": "mail", "id": "t-4821a"})
         self.assertEqual(reply["outcome"]["state"], "uncertain")
         self.assertTrue(re.match(r"^k-[a-f0-9]{32}$", reply["outcome"]["key"]))
+
+    def test_a_note_is_no_item_and_asks_nothing(self):
+        (note,) = self.read["notes"]
+        self.assertEqual(set(note), {"seq", "from", "to", "time", "body"})
+        self.assertNotIn(note["seq"], [item["seq"] for item in self.read["items"] + self.read["triggers"]])
 
     def test_items_come_from_the_stored_sender(self):
         # A member's feed holds the messages of others only (section 6.1).

@@ -181,6 +181,14 @@ class Rows:
     REFUSALS = {"cancelled": "trigger_cancelled", "expired": "trigger_expired"}
 
     @staticmethod
+    def asked_by_agents(tx, trigger_ids):
+        """Those of the triggers that only an agent asked with, as a set. A row that is gone is not in it."""
+        marks = ", ".join("?" * len(trigger_ids))
+        return {row["trigger_id"] for row in tx.execute(
+            f"SELECT trigger_id FROM reply_triggers WHERE source = 'handoff' AND asked_seq IS NULL AND trigger_id IN ({marks})",
+            tuple(trigger_ids))}
+
+    @staticmethod
     def close(tx, trigger_ids, state, reason=None, closed_by="room", outcome=None, outcome_key=None):
         """End open triggers, and the wake work for them."""
         for trigger_id in trigger_ids:
@@ -510,8 +518,10 @@ def expire(tx):
 
 
 def prune(tx, below_seq):
-    """Delete the rows of the messages below `below_seq`; `store.prune` calls this."""
-    tx.execute("DELETE FROM reply_triggers WHERE trigger_seq < ?", (below_seq,))
+    """Delete the rows of the messages below `below_seq`; `store.prune` calls this. The row of an ask stays as long as its
+    answer: `Rows.asked_by_agents` says from it who asked."""
+    tx.execute("DELETE FROM reply_triggers WHERE trigger_seq < ? AND trigger_id NOT IN"
+               " (SELECT trigger_id FROM messages WHERE seq >= ? AND trigger_id IS NOT NULL)", (below_seq, below_seq))
 
 
 def summary(tx):

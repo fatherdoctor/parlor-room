@@ -29,7 +29,7 @@
   pointer-events: none;
 }
 .conversation:has(> .active-view > .active-view-body > .room) > .topbar > * { pointer-events: auto; }
-.conversation:has(> .active-view > .active-view-body > .room) > .topbar > :is(h1, .status-dot) { display: none; }
+.conversation:has(> .active-view > .active-view-body > .room) > .topbar > :is(h1, .status-dot, #usage) { display: none; }
 .conversation:has(> .active-view > .active-view-body > .room) > .topbar > .menu-anchor { margin-inline-start: auto; }
 .active-view:has(> .active-view-body > .room) {
   grid-area: 1 / 1 / -1 / -1;
@@ -108,7 +108,6 @@
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
   column-gap: .5rem;
-  padding-inline-start: 0;
 }
 .room .message > .body { grid-column: 2; min-width: 0; }
 /* The mark of the person's own message lies on the lower edge of its body (messages/messages.css). */
@@ -123,14 +122,11 @@
   column-gap: .5rem;
 }
 .room .message[data-kind="notice"] time { font-size: .75rem; }
-.room .message[data-role="operator"] .copy { padding: .625rem .75rem; border: 1px solid var(--line); background: var(--bubble); }
 .room .message[data-folded] .copy { max-height: 12lh; overflow: hidden; }
 .room .copy > p { white-space: pre-line; }
 .room time { white-space: nowrap; }
 .room .by { display: flex; flex-wrap: wrap; align-items: center; column-gap: .35rem; min-width: 0; overflow-wrap: anywhere; }
 .room .message[data-kind="message"] .by time { margin-inline-start: auto; }
-/* In a cell, a word that breaks anywhere would make the column one letter wide. The table scrolls instead. */
-.room .table-scroll :is(th, td) { overflow-wrap: normal; }
 .room .by :is(.handle, .provider, time) { color: var(--muted); }
 .room .mention, .room .reference a { color: var(--accent); }
 .room .reference { overflow-wrap: anywhere; }
@@ -152,8 +148,19 @@
 .room > .composer { margin: .3rem var(--room-edge) var(--room-bottom); }
 .room .send-line { flex: 1 1 0; min-width: 0; padding-inline: .25rem; color: var(--muted); font-size: .8125rem; line-height: 1.3; overflow-wrap: anywhere; }
 .room .send-button { margin-inline-start: auto; }
+/* Whom the text asks (asks.js). On a phone it has the space of the line about the send: only one of the two holds words. On a
+   wide page its place has one width, with and without words, so that the text beside it never changes its own. */
+.room .asks { flex: 1 1 0; min-inline-size: 0; }
+.room .asks:not(:empty) ~ .send-line { flex: none; padding-inline: 0; }
+.room .asks > button { display: block; max-inline-size: 100%; padding: 0 .25rem; color: var(--muted); font-size: .8125rem; font-weight: 400; line-height: 1.3; text-align: start; }
+.room .asks > button > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 44rem) {
+  .room .asks:empty { display: none; }
+}
 @media (min-width: 44.0625rem) {
   .room > .composer { grid-template-columns: minmax(0, 1fr) repeat(3, auto); }
+  .room > .composer:has(.asks) { grid-template-columns: minmax(0, 1fr) repeat(4, auto); }
+  .room .asks { inline-size: clamp(6rem, 12vw, 10rem); }
   .room > .composer > .composer-actions { display: contents; }
   .room > .composer > textarea { grid-column: 1; }
   .room .send-line { grid-row: 1; grid-column: 1 / -1; padding-inline: .7rem; }
@@ -186,7 +193,7 @@
 .menu-items > button { padding-inline: 0; border: 0; text-align: start; }
 /* On a phone the menu is a sheet at the lower edge, near the thumb. A tap beside it closes it. */
 @media (max-width: 44rem) {
-  .member-menu { inset: auto 0 0; width: 100%; max-width: none; margin: 0; }
+  .member-menu { inset: auto 0 calc(100% - var(--visible-top, 0px) - var(--visible-height, 100%)); width: 100%; max-width: none; margin: 0; }
   .member-menu::backdrop { background: var(--backdrop); }
   .menu-body { padding: .75rem max(1rem, var(--corner-side)) max(.75rem, var(--corner-bottom)); }
   .menu-items > button { min-height: 3.25rem; }
@@ -196,9 +203,9 @@
 .menu-note { color: var(--muted); overflow-wrap: anywhere; }
 
 .room-dialog {
-  --gaps: calc(2 * max(1rem, var(--room-gap)));
+  --gaps: calc(2 * max(1rem, var(--room-gap, 0px)));
   width: min(28rem, calc(100% - var(--gaps)));
-  max-height: calc(100% - var(--gaps));
+  max-height: calc(var(--visible-height, 100%) - var(--gaps));
   padding: 1rem;
   overflow: auto;
 }
@@ -238,5 +245,6 @@
 
 /* The room's row in the chat list, and the headings of the list. */
 .session-button .unread { grid-column: 2; grid-row: 1; color: var(--accent); white-space: nowrap; }
+.session-button .new-notes { grid-column: 2; grid-row: 1; align-self: center; inline-size: .45rem; block-size: .45rem; background: var(--muted); clip-path: circle(); }
 .list-heading { padding-inline: .65rem; color: var(--muted); font-size: .77rem; }
 .session-button ~ .list-heading { margin-block-start: .6rem; }

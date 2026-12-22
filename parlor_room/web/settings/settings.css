@@ -1,5 +1,14 @@
 /* Dialogs: text size, theme, settings, connection details, and the first-setup panel with Add an agent. */
 dialog { color: inherit; border: 1px solid var(--line); background: var(--panel); }
+/* A dialog has only the part of the page that the keyboard of a phone leaves free (fitVisibleViewport in ui-settings.js).
+   Its middle scrolls, and its buttons stay in sight. A rule with any selector of its own wins over this one. */
+:where(dialog:modal) {
+  inset-block: var(--visible-top, 0px) calc(100% - var(--visible-top, 0px) - var(--visible-height, 100%));
+  max-block-size: calc(var(--visible-height, 100%) - 2rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 1rem 5rem;
+}
 dialog::backdrop { background: var(--backdrop); }
 .text-size-dialog {
   width: min(20rem, calc(100% - 2rem));
@@ -31,7 +40,7 @@ dialog::backdrop { background: var(--backdrop); }
 /* The words, and not the space for the finger around them, stand on the line of the text above. */
 .settings-section > .secondary:first-of-type { margin-inline-start: calc(-.8rem - var(--tap-edge)); }
 .settings-section h3 { margin: 0; font-size: 1rem; }
-.settings-close { text-align: end; }
+.settings-close { position: sticky; inset-block-end: -1rem; margin: 0 -1rem -1rem; padding: .25rem 1rem .75rem; background: var(--panel); text-align: end; }
 /* With no section to show, the menu does not offer an empty dialog. */
 body:not(:has(.settings-section:not(:empty))) #open-settings { display: none; }
 .first-setup { margin-top: 1.75rem; }

@@ -22,6 +22,56 @@ Links appear in the order listed, and each opens in a new tab. A `label` is 1 to
 
 Each session `id` is its stable identifier for links, drafts, history, receipts and queues. Use 1 to 64 printable characters with no leading or trailing spaces. IDs must be unique. An upgrade never renames an ID. Fix a refused ID in the configuration file.
 
+## Usage
+
+The page can show how much of its limits an agent's family has used: a ring with a number in the head of a one-on-one chat, and
+behind it the sheet **Limits**. Parlor Room asks no provider and reads no sign-in. A program of your own writes the
+numbers into one JSON file, and `usage_file` names it:
+
+```json
+"usage_file": "/var/lib/parlor-room/usage.json"
+```
+
+The path is absolute. The file has this shape:
+
+```json
+{
+  "version": 1,
+  "families": {
+    "claude": {
+      "read_at": 1798000000,
+      "meters": [
+        {"label": "All models", "window": "week", "used": 76, "resets_at": 1798340400},
+        {"label": "Fable", "window": "week", "used": 58, "resets_at": 1798340400}
+      ]
+    },
+    "codex": {
+      "read_at": 1798000000,
+      "meters": [
+        {"label": "Week", "window": "week", "used": 40, "resets_at": 1798322280},
+        {"label": "5 hours", "window": "5h", "used": 12, "resets_at": null}
+      ]
+    }
+  }
+}
+```
+
+| Field | Value |
+|---|---|
+| `families` | The key is the provider of a session: `claude`, `codex` or `gemini`. Another one is left out |
+| `read_at` | When the numbers were read, in seconds since 1970. After two hours the page says their age |
+| `meters` | At most 8, in the order of the sheet. The first one with the window `week` fills the ring, so put the limit first that matters most |
+| `label` | 1 to 40 printable characters |
+| `window` | `week` or `5h` |
+| `used` | A whole number from 0 to 100. The ring is amber above 80 and red above 95. It is also red when a `5h` meter is above 95 |
+| `resets_at` | In seconds since 1970, or null |
+
+Write a new file and rename it over the old one, so that no reader meets half of it. The account of the server needs to read
+it. The server reads the file at most once a minute, follows no link, and passes on only the fields above. A meter with a
+wrong value, such as a number over 100, is left out, and the others still show. Without the family of a chat in the file
+there is no ring. A file that is missing, larger than 16 KiB or of another shape gives no ring either, and one line in the
+log says why.
+
 ## Session registration
 
 | Provider | Local config | Verification |
@@ -44,9 +94,11 @@ Claude and Gemini sessions take input through an owner-side gate; its settings (
 
 ## The room
 
+You make a room on the page, and it needs no block here: see "The rooms of the page" below. A block is for a direct
+room, for a runner, and for a room that a configuration had before.
+
 A room block names one room and its agent members. `room` holds one block, and `rooms` holds a list of them. Both
-sit next to `sessions` and `registrations`, and a configuration has one or the other, never both. A configuration
-without either runs exactly as before.
+sit next to `sessions` and `registrations`, and a configuration has one or the other, never both.
 
 `example.config.json` holds a room to show its form. Its hashes are invented: replace them, or take `registrations`,
 `rooms`, `wake_ledger` and `//` out of your copy when you want no room. On a Windows host a room is always refused:
@@ -93,9 +145,38 @@ These keys stand in the configuration itself:
 | --- | --- | --- | --- | --- |
 | `rooms` | list of room blocks | no room | Never beside `room`. | `[{"id": "desk", ...}]` |
 | `room` | one room block | no room | The short form of a list with one room. | `{"id": "room", ...}` |
-| `wake_ledger` | text | `wake-ledger.jsonl` beside the first room's database | See "The wake ledger" below. | `"/var/lib/parlor-room/wake-ledger.jsonl"` |
+| `wake_ledger` | text | `wake-ledger.jsonl` beside the first room's database, or in `room_data` when no room is configured | See "The wake ledger" below. | `"/var/lib/parlor-room/wake-ledger.jsonl"` |
+| `agent_socket` | text | the `member_socket` of the configured group room, else `agents.sock` in `room_data` | See "The rooms of the page" below. | `"/run/parlor-room/agents.sock"` |
+| `room_data` | text | the folder `rooms` beside `access_file` | See "The rooms of the page" below. | `"/var/lib/parlor-room/rooms"` |
 
-A room block holds the five required keys and may hold the other four. Any other key is refused.
+### The rooms of the page
+
+`agent_socket` is the absolute path of the one socket on which the agents of every group room read and answer. A direct
+room keeps its own `member_socket`.
+
+- Without the key, and without a configured group room, the socket lies in `room_data`. That folder is private, so only
+  agents of the account that runs Parlor Room can reach it. **Set `agent_socket` when an agent runs as another account.**
+  `parlor-room check` prints a line when a configuration has `registrations` and neither the key nor a group room.
+- Its folder must be there before the start. It belongs to the account that runs Parlor Room, the agents' accounts may
+  enter it, and no other account may write in it (mode `0750`, or `2750` to pass its group on to the socket).
+- It is a path of its own: not the database, the ledger or the socket of a direct room, and not inside `room_data`.
+- The member files of the agents name this path. When you change it, each owner changes `socket` there.
+
+`room_data` is the absolute path of the folder for what the page makes: the list of the rooms (`catalog.sqlite`), a
+database `<room ID>.sqlite` for each room, their images, and `deleted/` for the rooms that you deleted. The server makes
+the folder with mode `0700` when it needs it; the folder above it must be there. A folder that another account can read
+is refused: the configured rooms still open, and the page says why no room can be made. No other path of the
+configuration may be `catalog.sqlite` or lie in `deleted/`.
+
+At the first start that finds a group room block, the room enters this list with its messages and its agents. Its
+database stays where it is. From then on the page owns the room: a later change of `label`, or a member that you add to
+the block, does nothing. The block still gives the rows of its agents (token hash, wake socket, runner), its `waker` and
+its `links`. Keep it while the room has such an agent. After you delete the room on the page, the block does not bring it
+back. `parlor-room check` says that the page owns a configured group room.
+
+### The keys of a block
+
+A room block holds the five required keys and may hold the other five. Any other key is refused.
 
 | Key | Type | Default | Rule | Example |
 | --- | --- | --- | --- | --- |
@@ -107,6 +188,7 @@ A room block holds the five required keys and may hold the other four. Any other
 | `kind` | word | `"local"` | `local` or `shared`. v0.2 opens local rooms only and refuses `shared`. | `"local"` |
 | `form` | word | `"group"` | `group` or `direct`. A direct room has exactly one member and is a one-on-one chat with it. | `"direct"` |
 | `waker` | word | `"room"` | What wakes a member when another agent asks it: `room`, or `outside` for a mailbox of your site. The room wakes a member for your own message with both. | `"outside"` |
+| `notes` | true or false | `true` | Whether the members can write notes to each other. See [The room](room.md#notes-between-members). | `false` |
 | `links` | object | `{}` | Where a reference on a message points: at most 4 kinds, each 2 to 16 characters of `a-z`. | `{"mail": {"label": "Mail thread", "url": "https://mail.example.org/threads/{id}"}}` |
 
 Each kind in `links` holds exactly two keys:
@@ -119,7 +201,8 @@ Each kind in `links` holds exactly two keys:
 A link `url` starts with `https://` or `http://`, has no user name or password, and holds `{id}` exactly once, after
 the host. An agent chooses the ID and never the address.
 
-A configuration has at most one group room and at most 8 direct rooms. No two rooms share an `id`, a `database` or a
+A configuration has at most one group room and at most 8 direct rooms; the page makes up to 8 group rooms, the
+configured one included. No two rooms share an `id`, a `database` or a
 `member_socket`.
 
 ### Members
@@ -165,8 +248,8 @@ room or the chat name of another one. Upper and lower case, wide letter forms an
 ### The wake ledger
 
 `wake_ledger` is a field of the configuration itself, not of a room block: the absolute path of the file that counts
-the wakes of every member. The default is `wake-ledger.jsonl` in the folder of the first room's database. It cannot
-be the database or the member socket of a room. Its folder must belong to the console account with mode `0700`.
+the wakes of every member. The default is `wake-ledger.jsonl` in the folder of the first room's database, or in
+`room_data` when no room is configured. It cannot be the database or the member socket of a room. Its folder must belong to the console account with mode `0700`.
 
 ### The session of a live member
 
@@ -181,6 +264,6 @@ A live member's session must be one the room can tie to one account:
 
 ## Tool steps
 
-Tool groups are collapsed by default and can be opened from the transcript. To start tool groups expanded,
+The line of steps between two messages is closed by default and can be opened in the transcript. To start with open lines,
 set `showToolSteps` to `true` in `parlor_room/web/settings.js`. Historical tool steps with a turn-start timestamp
-are marked approximate. A step with no timestamp remains available in its group.
+are marked approximate. A step with no timestamp remains available in its line.

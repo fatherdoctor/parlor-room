@@ -4,7 +4,7 @@ import { request } from "../core/api.js";
 import { conversationHistory, element, events, followSessions, setNotice, textElement, upcalls } from "../core/legacy-dom.js";
 import { eventRows } from "./rows.js";
 import { outboxRows } from "./ui-outbox.js";
-import { elapsedLabel, hasPeerResultChanges, isToolStep } from "./transcript-view.js";
+import { elapsedLabel, hasPeerResultChanges, isStep } from "./transcript-view.js";
 import { stopPlayback } from "./ui-actions.js";
 
 export { stopPlayback };
@@ -29,25 +29,41 @@ function showWorkingTime(startedAt) {
   workingClock = null;
   const timer = element("working-time");
   timer.hidden = startedAt === null;
-  if (timer.hidden) return;
+  if (timer.hidden) {
+    timer.textContent = "";
+    return;
+  }
   const tick = () => {
     const seconds = Math.max(0, Math.floor(Date.now() / 1000) - startedAt);
     const text = `· ${elapsedLabel(seconds)}`;
     if (timer.textContent !== text) timer.textContent = text;
+    const line = events.querySelector(".activity[data-live] .activity-clock");
+    if (line) line.textContent = text;
   };
   tick();
   workingClock = setInterval(tick, 1000);
 }
 
-// Counts the tool steps since the last user message. Only the count is shown, so the
-// working row never repeats command text or output.
-function turnSteps(items) {
-  let count = 0;
-  for (let index = items.length - 1; index >= 0; index--) {
-    if (items[index].role === "user" && items[index].kind !== "peer") break;
-    if (isToolStep(items[index])) count++;
+// The seconds of the working line count from the last bubble, as those of the finished one do, or from the start of the turn.
+function workSince(state) {
+  const bubble = (state.events ?? []).findLast(item => !isStep(item));
+  const start = state.turnStartedAt;
+  if (!Number.isSafeInteger(start) || start <= 0) return null;
+  return Number.isSafeInteger(bubble?.timestamp) ? Math.max(start, bubble.timestamp) : start;
+}
+
+// While the agent works there is one working line: the last line of steps, or the row under the last bubble when no step
+// followed it yet. Both have the same place and height, so nothing moves when one takes over from the other.
+function showWork() {
+  const working = element("session-status").dataset.state === "working";
+  const last = events.lastElementChild;
+  const line = working && last?.classList.contains("activity") ? last : null;
+  for (const old of events.querySelectorAll(".activity[data-live]")) if (old !== line) delete old.dataset.live;
+  if (line) {
+    line.dataset.live = "true";
+    line.querySelector(".activity-clock").textContent = element("working-time").textContent;
   }
-  return count;
+  element("session-status").classList.toggle("visually-hidden", line !== null);
 }
 
 export function sessionStatus(state, label) {
@@ -68,14 +84,15 @@ export function sessionStatus(state, label) {
 
 export function renderSessionStatus(state, label) {
   const [kind, text] = sessionStatus(state, label);
-  setSessionStatus(kind, text, state.turnStartedAt, kind === "working" ? turnSteps(state.events ?? []) : 0,
-    kind === "working" ? `${label} is working` : text);
+  setSessionStatus(kind, text, workSince(state), kind === "working" ? `${label} is working` : text);
 }
 
 // The header dot carries the state at a glance. The row under the last message says it in
 // words, and shows only while the agent works or the connection is not live.
-export function setSessionStatus(kind, text, startedAt = null, steps = 0, title = text) {
+export function setSessionStatus(kind, text, startedAt = null, title = text) {
   const row = element("session-status");
+  // Who reads the end stays there when the row comes or goes.
+  const atEnd = conversationHistory.scrollHeight - conversationHistory.scrollTop - conversationHistory.clientHeight < 4;
   const statusText = element("session-status-text");
   const dot = element("status-dot");
   if (statusText.textContent !== text) statusText.textContent = text;
@@ -84,17 +101,15 @@ export function setSessionStatus(kind, text, startedAt = null, steps = 0, title 
   if (dot.dataset.state !== kind) dot.dataset.state = kind;
   if (dot.title !== title) dot.title = title;
   element("working-dots").hidden = kind !== "working";
-  const stepText = steps === 1 ? "· 1 step" : `· ${steps} steps`;
-  const stepLabel = element("working-steps");
-  stepLabel.hidden = steps === 0;
-  if (steps && stepLabel.textContent !== stepText) stepLabel.textContent = stepText;
-  showWorkingTime(kind === "working" && Number.isSafeInteger(startedAt) && startedAt > 0 ? startedAt : null);
+  showWorkingTime(kind === "working" ? startedAt : null);
+  showWork();
+  if (atEnd) conversationHistory.scrollTop = conversationHistory.scrollHeight;
 }
 
 function saveMessageSelection(selection, next) {
   const endpoint = node => {
     if (node.nodeType !== Node.TEXT_NODE) return null;
-    const copy = node.parentElement.closest(":is(.message, .marked) > .copy");
+    const copy = node.parentElement.closest(".body > .copy");
     if (!copy || node.parentElement.closest(".code-bar")) return null;
     const { messageId, rawText } = copy.closest(".message").dataset;
     if (!messageId) return null;
@@ -129,16 +144,19 @@ export function renderEvents(state, resetScroll = false) {
   const previous = sameView ? displayedActivity.rows : [];
   const append = !resetScroll && previous.length > 0 && previous.length <= rows.length
     && previous.every((item, index) => sameTranscriptEvent(item, rows[index]))
-    && !(rows.length > previous.length && isToolStep(previous.at(-1)) && isToolStep(rows[previous.length]))
     && !hasPeerResultChanges(previous, rows.slice(previous.length));
   const nearBottom = conversationHistory.scrollHeight - conversationHistory.scrollTop - conversationHistory.clientHeight < 100;
   const previousScroll = conversationHistory.scrollTop;
   const selection = globalThis.getSelection?.();
   const selecting = sameView && selection?.anchorNode && !selection.isCollapsed && events.contains(selection.anchorNode);
+  // New rows after a line of steps belong to that line, or end it. Only this line is built again.
+  let from = previous.length;
+  if (append && rows.length > from) while (from > 0 && isStep(previous[from - 1])) from--;
+  const tail = append && from < previous.length && events.lastElementChild.classList.contains("activity") ? events.lastElementChild : null;
   const activityStates = new Map();
   let focusedActivityId;
-  if (sameView && !append) {
-    for (const disclosure of events.querySelectorAll("details.activity")) {
+  if (tail || (sameView && !append)) {
+    for (const disclosure of tail ? [tail] : events.querySelectorAll("details.activity")) {
       const items = disclosure.querySelectorAll("[data-activity-id]");
       for (const item of items) activityStates.set(item.dataset.activityId, disclosure.open);
       if (document.activeElement === disclosure.firstElementChild) {
@@ -159,7 +177,8 @@ export function renderEvents(state, resetScroll = false) {
         row.dataset.currentTurn = "false";
       }
     }
-    events.append(...eventRows(added));
+    tail?.remove();
+    events.append(...eventRows(rows, activityStates, from));
   } else if (rows.length) {
     const next = eventRows(rows, activityStates);
     // A regrouped tool or reconciled send can rebuild the list around a selected reply.
@@ -178,6 +197,8 @@ export function renderEvents(state, resetScroll = false) {
     button.addEventListener("click", () => loadEarlier(state));
     events.prepend(button);
   }
+  // The page tests run this function without the working line.
+  if (typeof showWork === "function") showWork();
   conversationHistory.scrollTop = resetScroll || (nearBottom && !selecting) ? conversationHistory.scrollHeight : previousScroll;
   if (focusedActivityId !== undefined) {
     for (const item of events.querySelectorAll("[data-activity-id]")) {

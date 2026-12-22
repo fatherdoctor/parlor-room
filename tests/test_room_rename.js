@@ -12,9 +12,16 @@ const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_s
 const desk = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" };
 const [reviewer, planner] = fixture.members;
 const NONE = { name: null, look: null, face: null };
-const members = [{ ...reviewer, profile: { name: "Reviewer", look: "teal", face: null } }, { ...planner, profile: NONE }];
+// As a server sends them that cannot change it.
+const members = [{ ...reviewer, profile: { name: "Reviewer", look: "teal", face: null } }, { ...planner, profile: NONE }]
+  .map(({ handles, ...member }) => member);
 // As a server sends them that can change the word after the "@".
 const withHandles = members.map(member => ({ ...member, handles: [member.handle] }));
+// Noon, so that it is this day in the time zone of the test.
+const LAST_DAY = Date.UTC(2027, 0, 21, 12) / 1000;
+// Juniper was @kite and @scout before.
+const juniper = { ...withHandles[0], handle: "juniper", handles: ["juniper", "kite", "scout"],
+  reserved: ["kite", "scout"].map(handle => ({ handle, until: LAST_DAY })), profile: { name: "Juniper", look: "teal", face: null } };
 
 async function withRoom(run, { list = members, removed = [], answer = () => ({ json: { profile: NONE } }),
   viewport = { width: 1280, height: 720 } } = {}) {
@@ -144,8 +151,8 @@ test("a typed name offers its short form, and a tap only fills the field", async
     ["Juniper the Gardener", "juniper"], ["Critic", "critic"], ["J the Gardener", "j-the-gardener"],
     ["Fern the Gardener", "fern-the-gardener"], ["Fern", null], ["Moss", null], ["Café owner", "cafe"], ["?! …", null],
     ["Planner-B", null], ["Room keeper", null], [`${"x".repeat(21)} y`, null],
-    // An old handle of another member is free.
-    ["Claude-A", "claude-a"],
+    // An old handle of another member is free only when it is not reserved.
+    ["Claude-A", "claude-a"], ["Kite", null], ["Kite the Builder", "kite-the-builder"],
   ];
   await withRoom(async ({ page, sends, open, face, field, at, offer }) => {
     await open(face(1));
@@ -161,7 +168,8 @@ test("a typed name offers its short form, and a tap only fills the field", async
     await offer.waitFor({ state: "detached" });
     assert.equal(await at.inputValue(), "juniper");
     assert.deepEqual(sends, []);
-  }, { list: [{ ...withHandles[0], handle: "fern", handles: ["fern", "claude-a"] }, withHandles[1]],
+  }, { list: [{ ...withHandles[0], handle: "fern", handles: ["fern", "kite", "claude-a"], reserved: [{ handle: "kite", until: LAST_DAY }] },
+    withHandles[1]],
     removed: [{ id: "agy-c", handle: "moss", label: "Critic", provider: "gemini" }] });
 });
 
@@ -190,6 +198,85 @@ test("a refusal shows at its field, keeps the edit and frees Save again", async 
     await dialog.waitFor({ state: "detached" });
   }, { list: withHandles, answer: count => cases[count - 1] ? { status: cases[count - 1][0], json: { error: cases[count - 1][1] } }
     : { json: { profile: NONE } } });
+});
+
+for (const width of [360, 1280]) {
+  test(`an old @ name is freed in its line at ${width} px, by keyboard, after one question`, async () => {
+    await withRoom(async ({ page, emit, sends, dialog, open, face, field, button, hasFocus }) => {
+      const lines = dialog.locator(".old-name");
+      await open(face(0));
+      assert.equal(await lines.count(), 2);
+      for (const [index, handle] of ["kite", "scout"].entries()) {
+        const words = await lines.nth(index).textContent();
+        for (const part of [`@${handle}`, "Juniper", "January 21"]) assert.ok(words.includes(part), words);
+      }
+      await field.fill("An edit");
+
+      const kite = lines.first();
+      await kite.getByRole("button", { name: "Free it now" }).press("Enter");
+      assert.equal(await hasFocus(button("Keep it")), true);
+      for (const control of await kite.locator("button").all()) {
+        const box = await control.boundingBox();
+        assert.ok(box.width >= 44 && box.height >= 44 && box.x >= 0 && box.x + box.width <= width, JSON.stringify(box));
+      }
+      assert.equal(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), true, "nothing scrolls sideways");
+      await page.keyboard.press("Enter");
+      assert.equal(await hasFocus(kite.getByRole("button", { name: "Free it now" })), true);
+      await kite.getByRole("button", { name: "Free it now" }).dblclick();
+      assert.deepEqual(sends, [], "the question alone and a double click send nothing");
+
+      // The first answer is a failure: the line stays, and the same button tries again.
+      await button("Keep it").focus();
+      await page.keyboard.press("Shift+Tab");
+      assert.equal(await hasFocus(button("Free it")), true);
+      await page.keyboard.press("Enter");
+      await kite.locator("[role=alert]").filter({ hasText: /\S/ }).waitFor();
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => document.querySelectorAll(".old-name").length === 1);
+      const sent = ["/api/room/profile", { room: "desk", member: "claude-a", name: "Juniper", look: "teal", face: null, free: "kite" }];
+      assert.deepEqual(sends, [sent, sent], "the present values, and not the edit");
+      assert.match(await lines.textContent(), /@scout/);
+      assert.equal(await field.inputValue(), "An edit");
+      assert.equal(await dialog.evaluate(node => node.contains(document.activeElement)), true);
+      await emit([{ ...juniper, reserved: juniper.reserved.slice(1) }, withHandles[1]]);
+      assert.equal(await lines.count(), 1);
+    }, { list: [juniper, withHandles[1]], viewport: { width, height: 740 },
+      answer: count => count === 1 ? { status: 503, json: { error: "policy_unavailable" } } : { json: { profile: NONE, handle: "juniper" } } });
+  });
+}
+
+test("a reserved @ name is refused with its agent and its day, and a bad form is not sent", async () => {
+  await withRoom(async ({ sends, dialog, open, face, at, button }) => {
+    const refused = dialog.locator('[data-part="handle"] > [role=alert]').filter({ hasText: /\S/ });
+    await open(face(1));
+    for (const word of ["-kite", "kite-"]) {
+      await at.fill(word);
+      await button("Save").press("Enter");
+      await refused.waitFor();
+    }
+    assert.deepEqual(sends, []);
+    await at.fill("kite");
+    await button("Save").press("Enter");
+    await refused.filter({ hasText: "January 21" }).waitFor();
+    const words = await refused.textContent();
+    for (const part of ["@kite", "Juniper"]) assert.ok(words.includes(part), words);
+    assert.equal(sends[0][1].handle, "kite");
+    // One that the page knows no holder of, such as an agent that was taken out.
+    await at.fill("pebble");
+    await button("Save").press("Enter");
+    await refused.filter({ hasNotText: "January 21" }).waitFor();
+    assert.equal(sends.length, 2);
+  }, { list: [juniper, withHandles[1]], answer: () => ({ status: 409, json: { error: "handle_reserved" } }) });
+});
+
+test("without the key reserved the dialog says nothing of old @ names", async () => {
+  const { reserved: _, ...older } = juniper;
+  await withRoom(async ({ dialog, open, face, at }) => {
+    await open(face(0));
+    assert.equal(await at.count(), 1);
+    assert.equal(await dialog.locator(".old-names").count(), 0);
+    assert.equal(await dialog.getByText("30 days").count(), 0);
+  }, { list: [older, withHandles[1]] });
 });
 
 test("the dialog works by keyboard, and Escape and Cancel send nothing and give the focus back", async () => {
@@ -230,6 +317,8 @@ test("the offer and the @ name work by keyboard", async () => {
     await page.keyboard.press("Control+A");
     await page.keyboard.type("Juniper the Gardener");
     await offer.waitFor();
+    // "Standard" stands at the end of the line of the name.
+    await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");
     assert.equal(await hasFocus(offer), true);
     await page.keyboard.press("Enter");
@@ -239,7 +328,7 @@ test("the offer and the @ name work by keyboard", async () => {
     await page.keyboard.press("End");
     await page.keyboard.type("-2");
     await page.keyboard.press("Tab");
-    assert.equal(await hasFocus(button("Cancel")), true);
+    assert.equal(await hasFocus(dialog.locator('[data-part="face"]').getByRole("button", { name: "Standard" })), true);
     await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Enter");
     await dialog.waitFor({ state: "detached" });
@@ -262,7 +351,7 @@ test("with eight members on a phone every control is a full target on the page, 
     assert.deepEqual(await dialog.locator(".colors button").evaluateAll(nodes => nodes.map(node => node.title)),
       ["Teal", "Blue", "Violet", "Rose", "Amber", "Green", "Slate", "Brown"]);
     const order = await dialog.locator("[data-part]").evaluateAll(nodes => nodes.map(node => node.dataset.part));
-    assert.deepEqual(order, ["face", "look", "name", "handle"], "the faces come first");
+    assert.deepEqual(order, ["name", "handle", "face", "look"], "the fields come first, away from the keyboard");
     assert.ok(await dialog.locator(".face-choices button").count() >= 24);
     for (const control of await dialog.locator("button, input").all()) {
       const { width, height } = await control.boundingBox();

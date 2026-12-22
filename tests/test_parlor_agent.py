@@ -71,7 +71,7 @@ class FirstInstallTests(unittest.TestCase):
         """What `link` prints in a terminal, as "link for DEVICE. ADDRESS"."""
         main, terminal = os.openpty()
         self.addCleanup(os.close, main)
-        done = subprocess.run([sys.executable, str(HELPER), "link", *words], env=self.env, stdout=terminal,
+        done = subprocess.run([sys.executable, str(HELPER), "link", *words], env=self.env, stdin=terminal, stdout=terminal,
                               stderr=subprocess.PIPE, text=True, timeout=60)
         os.close(terminal)
         self.assertEqual(done.returncode, 0, done.stderr)

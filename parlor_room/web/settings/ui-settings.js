@@ -5,22 +5,33 @@ import { createSlice, getState } from "../core/store.js";
 import { DEVICE_PREFS, browserStorage, readDevicePref, saveDevicePref } from "../lib/device-prefs.js";
 import { BAR_COLORS, resolveScheme } from "../lib/theme.js";
 
+function showField(node) {
+  if (node?.matches?.("dialog[open] :is(input, textarea, select)")) node.scrollIntoView({ block: "nearest" });
+}
+
 // A phone keyboard can shrink and pan the visible area without resizing the layout viewport.
 export function fitVisibleViewport() {
   const viewport = window.visualViewport;
   if (!viewport) return;
   let previousHeight = viewport.height;
   function update() {
-    if (viewport.scale !== 1) return; // Let pinch zoom magnify and pan the existing layout.
-    const height = viewport.height;
+    // Pinch zoom magnifies and pans the layout and does not change it. The height without the zoom says whether the keyboard
+    // is open, also while the page is zoomed.
+    const zoomed = viewport.scale !== 1;
+    const height = zoomed ? Math.round(viewport.height * viewport.scale) : viewport.height;
+    if (zoomed && Math.abs(height - previousHeight) <= 2) return;
     const keepNewestVisible = height < previousHeight && document.activeElement === message;
     const style = document.documentElement.style;
     style.setProperty("--visible-height", height + "px");
-    style.setProperty("--visible-top", viewport.offsetTop + "px");
+    if (!zoomed) style.setProperty("--visible-top", viewport.offsetTop + "px");
     previousHeight = height;
     if (keepNewestVisible) conversationHistory.scrollTop = conversationHistory.scrollHeight;
+    // The keyboard comes after the focus, and the dialog is lower from now on.
+    showField(document.activeElement);
   }
   update();
+  // The next field of a dialog, while the keyboard stays open.
+  document.addEventListener?.("focusin", event => showField(event.target));
   viewport.addEventListener("resize", update);
   viewport.addEventListener("scroll", update);
 }

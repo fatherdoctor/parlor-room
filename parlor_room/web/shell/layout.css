@@ -58,8 +58,7 @@
 @media (max-width: 44rem) {
   .workspace { grid-template-columns: minmax(0, 1fr); }
   .rail { display: none; }
-  .events { padding-block-end: .4rem; }
-  .status-row { margin-block-start: 0; padding-block-end: .35rem; }
+  .history { --events-end: .4rem; }
   .conversation-footer { gap: .15rem; padding-bottom: var(--corner-bottom); }
   .conversation-footer:has(#message:focus) { padding-bottom: var(--corner-typing); }
   .conversation-footer .notice { padding-block-start: 0; }

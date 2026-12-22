@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="/sessions/sessions.css">
   <link rel="stylesheet" href="/menu/menu.css">
   <link rel="stylesheet" href="/messages/messages.css">
+  <link rel="stylesheet" href="/messages/bubble.css">
   <link rel="stylesheet" href="/composer/queue.css">
   <link rel="stylesheet" href="/composer/composer.css">
   <link rel="stylesheet" href="/approvals/approvals.css">
@@ -21,6 +22,7 @@
   <link rel="stylesheet" href="/shell/layout.css">
   <link rel="stylesheet" href="/messages/markdown.css">
   <link rel="stylesheet" href="/room-feed/room-feed.css">
+  <link rel="stylesheet" href="/usage/usage.css">
   <link rel="stylesheet" href="/rooms/rooms.css">
   <link rel="stylesheet" href="/access/people.css">
   <link rel="stylesheet" href="/access/devices.css">
@@ -41,8 +43,9 @@
       <header class="topbar">
         <button type="button" id="open-sessions" class="icon-button" title="Chats" aria-label="Chats"
                 aria-expanded="false" aria-controls="session-drawer"><span class="menu-bars" aria-hidden="true"></span></button>
-        <h1 id="session-title">Parlor Room</h1>
         <span id="status-dot" class="status-dot" data-state="connecting" role="img" title="Connecting…"></span>
+        <h1 id="session-title">Parlor Room</h1>
+        <span id="usage"></span>
         <div class="menu-anchor">
           <button type="button" id="open-menu" class="icon-button" title="More" aria-label="More" aria-haspopup="menu"
                   aria-expanded="false" aria-controls="app-menu"><span class="menu-dots" aria-hidden="true"></span></button>
@@ -62,10 +65,9 @@
         </div>
         <p id="session-status" class="status-row" data-state="connecting">
           <span id="working-dots" class="working-dots" aria-hidden="true" hidden>
-            <span></span><span></span><span></span>
+            <span></span>
           </span>
           <span id="session-status-text" role="status">Connecting…</span>
-          <span id="working-steps" class="working-detail" hidden></span>
           <span id="working-time" class="working-detail" hidden></span>
         </p>
       </section>

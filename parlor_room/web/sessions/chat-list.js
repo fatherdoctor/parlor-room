@@ -2,7 +2,7 @@
 // drawer. They get everything as props, because a chat's state is still changed in place (see ui-sessions.js) and a
 // store hook would miss such a change.
 import { useSlot } from "../core/slots.js";
-import { listClock, rowDate } from "../messages/transcript-view.js";
+import { rowClock, rowDate } from "../messages/transcript-view.js";
 import { sessionStatus } from "../messages/ui-messages.js";
 import { Face } from "../room-feed/members.js";
 import { html } from "../vendor/preact-htm.js";
@@ -38,7 +38,7 @@ export function SessionRow({ entry, state, current, agent }) {
     ${agent && html`<${Face} member=${agent} />`}
     <span><strong>${entry.label}</strong></span>
     <time class="session-list-time" hidden=${!date} dateTime=${date?.toISOString()}
-          title=${date ? rowDate.format(date) : undefined}>${date && listClock.format(date)}</time>
+          title=${date ? rowDate.format(date) : undefined}>${date && rowClock.format(date)}</time>
     <span class="session-list-status">
       <span class="status-dot" data-state=${kind} aria-hidden="true"></span>
       <span>${chatStatusLabels[kind]}</span>
