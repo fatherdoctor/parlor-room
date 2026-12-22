@@ -54,7 +54,7 @@ RULE = "Bash(parlor-room member:*)"
 SWITCHES = {"write": "You can write to it", "wake": "The room can wake it"}
 STOPPED = {"write": "messages", "wake": "wakes"}
 UNKNOWN = "unknown"  # beside ANSWERS: the server answers and does not know the link
-REFUSED = "refused"  # the file by which `leave` remembers a "Not now" or a "Take back"
+KEEP_VALUE = "keep-token"
 ASK_SECONDS = 5
 LEAVE_SECONDS = 2
 HELPER_SECONDS = 10
@@ -627,7 +627,7 @@ class Join:
             "asks": {"program": agent.program, "folder": shown_folder(agent.folder), "wake": self.types and place.wake}},
             **where)
         # From here on the server says what holds.
-        record.path(REFUSED).unlink(missing_ok=True)
+        record.path(KEEP_VALUE).unlink(missing_ok=True)
 
 
 # The answer of the page.
@@ -762,14 +762,12 @@ def take_back_rule(record):
 def asks_anew(record):
     """Whether the token goes with the link, so that the next `join` asks again. Only a refusal of the page keeps it: with a
     new token an agent could bring that card back again and again."""
-    if not os.path.lexists(record.path("helper.json")):
-        return False  # The last `leave` came to its end and decided.
+    # Save the keep decision before removing the link, so a repeated leave can use it until join writes a new link.
+    note = record.path(KEEP_VALUE)
     told = record.read("helper.json")
     if told and "page_decides" not in told:
+        make_once(note, "keep\n")
         return False  # The page of another account.
-    # The server knows a refusal only while the link is there. So it is noted before the link goes, a run that finds no link
-    # goes by the note, and the note stays until `join` wrote a new link.
-    note = record.path(REFUSED)
     if record.link is None:
         return not os.path.lexists(note)
     try:
@@ -777,7 +775,7 @@ def asks_anew(record):
     except (ValueError, OSError):
         answer = None
     if answer is not None and answer["answer"] in ("not_now", "taken_back"):
-        make_once(note, "refused\n")
+        make_once(note, "keep\n")
         return False
     note.unlink(missing_ok=True)
     return True

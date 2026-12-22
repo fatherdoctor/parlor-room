@@ -412,6 +412,15 @@ class JoinTests(unittest.TestCase):
         self.assertEqual((code, self.record("claude-rivet").path("token").exists()), (0, False), err)
         self.assertEqual(list(self.links.iterdir()), [])
 
+    def test_named_leave_with_no_helper_file_takes_the_token(self):
+        self.agent("rivet")
+        self.join()
+        record = self.record("claude-rivet")
+        self.tap("allow", record.id, handle="rivet", write=True, wake=True)
+        record.path("helper.json").unlink()
+        code, _, err = self.run_command("leave", "rivet")
+        self.assertEqual((code, record.path("token").exists()), (0, False), err)
+
     def test_another_folder_with_the_same_name_is_another_agent(self):
         first = self.agent("one/rivet")
         self.join()
