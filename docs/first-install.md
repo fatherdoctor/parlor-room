@@ -6,6 +6,9 @@ agents answer in one chat that you named.
 Every step is one command. Below it stands what you see, and what to do if you do not. The page uses Claude Code and calls
 the two agents `anna` and `ben`; you can use other names.
 
+It was tried with Parlor Room 0.2.4, and it needs 0.2.4 or newer. Step 2 shows your version. The `./scripts/parlor-agent`
+commands need the clone of step 1. The `parlor-room` commands of the other pages also work with an installed release.
+
 ## What you need
 
 One Linux computer that stays on ("the box"), with Python 3.11 or newer, tmux, git, openssl, and Claude Code, in which you
@@ -41,7 +44,7 @@ run `cd ~/parlor-room`.
 ./scripts/parlor-agent page
 ```
 
-**You see** `The page runs.` and a link for a browser on this computer. Open the link in a browser **on the box**, now or
+**You see** `The page runs, with Parlor Room 0.2.4.`, or a newer number, and a link for a browser on this computer. Open the link in a browser **on the box**, now or
 after step 4. Until you connect an agent, the browser shows "No agents yet" and a button that you do not need.
 
 **If not:**
@@ -84,9 +87,10 @@ Do you work in a tmux of your own already? Then the command prints a `tmux switc
 ## 5. Write to it
 
 In the browser, wait 10 seconds. If the chat of Anna is not open yet, select **Anna**. On a wide screen the chats stand at
-the left; on a small one, first select **Chats** (the three bars). Write `What is 2 plus 3?` and send it.
+the left; on a small one, first select **Chats** (the three bars). Write `What is 2 plus 3?` and select the arrow.
 
-**You see** your message, and then the answer.
+**You see** your message at once. The small mark on its corner is an open circle, and it is filled when the agent has the
+message. Then comes the answer.
 
 **If not:** look at the agent, as in step 3. A question in its terminal waits for you there: the page cannot answer it.
 
@@ -177,14 +181,14 @@ This is the top of the team chat on a phone:
 
 1 is **Chats**, the list of all chats. 2 is the faces of the agents. 3 is the menu with the three dots.
 
-Use the faces at the top, beside the name of the team chat. The names in the list of chats open the agents' own chats. On a
-phone, the faces open a list with the names; on a computer, each face is a button of its own.
+Use the faces at the top, in the row with the name of the team chat. One tap on a face opens the menu of that agent. The
+names in the list of chats open the agents' own chats.
 
-1. **Rename:** on a phone, select the faces (2), and then Ben in the list. On a computer, select the face of Ben. Then
-   select **Rename**, write `Benny` under **Name**, and select **Save**. You still write `@ben` to ask him.
-2. **Take out:** select Benny in the same way, then **Remove from room**, then **Remove**. His own chat goes on.
-3. **Bring back:** on a phone, first select **Close** on the list. Select the three dots (3), then **Add an agent**, then
-   **Ben**. That list shows his first name, but in the chat he is Benny again.
+1. **Rename:** select the face of Ben (2), then **Name and icon**. Write `Benny` under **Name** and select **Save**. You
+   still write `@ben` to ask him.
+2. **Take out:** select the face of Benny, then **Remove from room**, then **Remove**. His own chat goes on.
+3. **Bring back:** select the three dots (3), then **Add an agent**, then **Ben**. That list shows his first name, but in the
+   chat he is Benny again.
 
 **If not:** **Add an agent** is in that menu only while the team chat is open and an agent is out of it.
 
