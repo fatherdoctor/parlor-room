@@ -21,6 +21,8 @@ DEFAULT_MODAL_MARKERS = (
     "upgrade to antigravity cli",
 )
 PROMPT_PREFIXES = ("❯", ">")
+# Claude Code shows its effort level for some seconds after its start, as "◐ medium · /effort".
+EFFORT_SIGN = re.compile(r"[◐◓◑◒]\s+\w+\s+·\s+/effort\b")
 # What `capture-pane -e` adds to the text: SGR, other CSI, strings such as OSC 8 links, short escapes, and the
 # two charset shifts. A sequence that is cut off matches nothing, so its escape character stays.
 SEQUENCE = re.compile(
@@ -101,6 +103,8 @@ def _anchor_matches(actual, expected):
 def has_spinner(line):
     if not isinstance(line, str):
         return False
+    # The effort sign of an idle Claude Code is no sign of work.
+    line = EFFORT_SIGN.sub("", line)
     if any(ch in line for ch in SPINNER_CHARS):
         return True
     stripped = line.lstrip()
@@ -193,6 +197,28 @@ def classify_terminal(rows, cursor_x, cursor_y, *, modal_markers=(), empty_rows=
     if cursor_y + 1 >= len(rows) or not is_rule_line(rows[cursor_y + 1]):
         return "unknown"
     return "ready"
+
+
+def on_empty_prompt(rows, cursor_x, cursor_y, *, empty_rows=None, prompt_cursor_x=None):
+    """True when the cursor stands on a prompt row that is exactly an empty prompt, with a rule line under it.
+
+    `classify_terminal` says `busy` also with the cursor on no prompt row (a pager, a question, an unknown menu),
+    when a turn marker is drawn. So a key that must reach the composer needs this test too. The rules for an empty
+    row are those of `classify_terminal`.
+    """
+    if (not isinstance(rows, (list, tuple)) or type(cursor_x) is not int or cursor_x < 0
+            or type(cursor_y) is not int or not 0 <= cursor_y < len(rows) - 1):
+        return False
+    line = rows[cursor_y]
+    if not _line(line) or not is_rule_line(rows[cursor_y + 1]):
+        return False
+    stripped = line.rstrip()
+    if stripped in PROMPT_PREFIXES:
+        return cursor_x <= len(stripped) + 1
+    if not empty_rows:
+        return False
+    return ((line in empty_rows or stripped in {row.rstrip() for row in empty_rows})
+            and (prompt_cursor_x is None or cursor_x == prompt_cursor_x))
 
 
 def classify(rows, cursor_x, cursor_y, profile, phase="idle", queues_while_busy=False):

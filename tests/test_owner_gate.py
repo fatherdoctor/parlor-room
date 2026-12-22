@@ -13,6 +13,8 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from unittest.mock import patch
 from pathlib import Path
 
@@ -21,6 +23,35 @@ from parlor_room.claude_terminal import ClaudeGate
 from parlor_room.terminal_gate import AgentEnded
 from parlor_room.terminal_owner import pane_descendants, process_stat
 from parlor_room.transcript import TranscriptAdapter, process_start, user_text
+
+
+STOP_TURN = "turn-0001-aaaa"
+STOP_PROMPT = "an invented prompt"
+# A stand-in for an agent at work: a rule, an empty box with the cursor in it, a rule and a busy footer. It reads
+# single bytes and appends each to `<transcript>.keys`. Escape ends its turn and puts the prompt back into the
+# box, as Claude Code does in the first seconds of a turn; Ctrl+U empties the box; any other byte is typed.
+WORKING_AGENT = r'''import os, sys, tty
+box = ""
+def draw(footer):
+    rows = ["Agent ready", "----", "> " + box, "----", footer]
+    sys.stdout.write("\x1b[2J\x1b[H" + "\r\n".join(rows) + "\x1b[3;%dH" % (3 + len(box)))
+    sys.stdout.flush()
+tty.setraw(0)
+draw("Working")
+while True:
+    data = os.read(0, 1)
+    if not data:
+        break
+    with open(sys.argv[1] + ".keys", "ab") as out:
+        out.write(data)
+    if data == b"\x1b":
+        box = "''' + STOP_PROMPT + r'''"
+    elif data == b"\x15":
+        box = ""
+    else:
+        box += data.decode("latin-1")
+    draw("Ready")
+'''
 
 
 @unittest.skipIf(os.getuid() == 0, "requires non-root probe")
@@ -357,17 +388,18 @@ class ShellPaneTests(unittest.TestCase):
     def program(self):
         return self.tmux("display-message", "-p", "-t", self.pane, "#{pane_current_command}")
 
-    def start(self, program="claude", script="agent.py", wrapped=False):
+    def start(self, program="claude", script="agent.py", wrapped=False, source_text=None):
         """Start the agent from the shell; `wrapped` puts a script between them that runs it and waits."""
         # A link gives the interpreter the name that the process then has in tmux.
         command = self.root / program
         command.symlink_to(os.path.realpath(sys.executable))
         source = self.root / script
-        source.write_text('import json, sys\nprint("Agent ready", flush=True)\n'
+        source.write_text(source_text or (
+                          'import json, sys\nprint("Agent ready", flush=True)\n'
                           'for line in sys.stdin:\n'
                           '    with open(sys.argv[1], "a", encoding="utf-8") as out:\n'
                           '        row = {"type": "user", "message": {"role": "user", "content": line.rstrip("\\n")}}\n'
-                          '        out.write(json.dumps(row) + "\\n")\n', encoding="utf-8")
+                          '        out.write(json.dumps(row) + "\\n")\n'), encoding="utf-8")
         self.tmux("new-session", "-d", "-s", "desk", "-x", "200", "-y", "20", "/bin/sh", "-i")
         self.addCleanup(self.tmux_try, "kill-server")
         tag = secrets.token_hex(16)
@@ -475,3 +507,70 @@ class ShellPaneTests(unittest.TestCase):
             self.send(f"touch {wrong}")
         self.assertEqual(pastes, [b"pasted"])
         self.assert_the_shell_ran_nothing(wrong, pasted=True)
+
+    # Stop: a stand-in that draws a turn at work over an empty box and writes down each byte that it gets.
+
+    def start_turn(self):
+        self.start(source_text=WORKING_AGENT)
+        with self.transcript.open("a", encoding="utf-8") as out:
+            out.write(json.dumps({"type": "user", "uuid": STOP_TURN,
+                                  "message": {"role": "user", "content": STOP_PROMPT}}) + "\n")
+        # The pause after the start of the gate is over.
+        self.gate.last_escape -= 5
+
+    def stop(self):
+        info = self.transcript.stat()
+        return self.gate.stop({"type": "stop", "turn": STOP_TURN, "transcript": f"{info.st_dev}:{info.st_ino}",
+                               "owner_generation": self.gate.generation}, os.geteuid())
+
+    def bytes_received(self):
+        log = Path(f"{self.transcript}.keys")
+        return log.read_bytes() if log.exists() else b""
+
+    def test_a_stop_is_one_escape_byte_and_the_returned_message_is_cleared(self):
+        self.start_turn()
+        with redirect_stderr(StringIO()):
+            self.assertEqual(self.stop(), {"accepted": True, "result": "pressed", "text_left": False})
+            self.until(lambda: self.bytes_received() == b"\x1b\x15", "Escape and Ctrl+U")
+            self.until(lambda: ">" in self.tmux("capture-pane", "-p", "-t", self.pane).splitlines(), "the empty box")
+            # The turn is over: a second request sends nothing.
+            self.gate.last_escape -= 5
+            self.assertEqual(self.stop(), {"accepted": False, "reason": "ended"})
+        self.assertEqual(self.bytes_received(), b"\x1b\x15")
+
+    def test_a_key_typed_between_the_second_look_and_ctrl_u_stays(self):
+        self.start_turn()
+        native_call = self.gate.call
+        box = len("> " + STOP_PROMPT)
+
+        def call(command, *args, **kwargs):
+            if command == "if-shell" and " C-u " in args[4]:
+                self.tmux("send-keys", "-l", "-t", self.pane, "x")
+                self.until(lambda: self.tmux("display-message", "-p", "-t", self.pane, "#{cursor_x}") == str(box + 1),
+                           "the typed key")
+            return native_call(command, *args, **kwargs)
+
+        with patch.object(self.gate, "call", side_effect=call), redirect_stderr(StringIO()):
+            self.assertEqual(self.stop(), {"accepted": True, "result": "pressed", "text_left": True})
+        self.assertEqual(self.bytes_received(), b"\x1bx")
+        self.assertIn(f"> {STOP_PROMPT}x", self.tmux("capture-pane", "-p", "-t", self.pane).splitlines())
+
+    def test_an_agent_that_ended_gets_no_escape(self):
+        self.start_turn()
+        native_call = self.gate.call
+        answers = []
+
+        def call(command, *args, **kwargs):
+            if command == "if-shell":
+                # Between the look and the key.
+                self.end_agent()
+                answers.append(native_call(command, *args, **kwargs))
+                return answers[-1]
+            return native_call(command, *args, **kwargs)
+
+        with patch.object(self.gate, "call", side_effect=call), redirect_stderr(StringIO()):
+            self.assertEqual(self.stop(), {"accepted": False, "reason": "ended"})
+            self.assertEqual([answer.strip() for answer in answers], [b"stale"])
+            # Before the look: the shell is in front, and no command with a key goes to tmux.
+            self.assertEqual(self.stop(), {"accepted": False, "reason": "ended"})
+        self.assertEqual((len(answers), self.bytes_received()), (1, b""))
