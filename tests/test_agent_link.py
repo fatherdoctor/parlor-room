@@ -31,11 +31,11 @@ class LinkCase(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"HOME": str(self.home)}))
         self.own = self.home / ".config" / "parlor-room"
 
-    def link(self, name="rivet", *more, first=True, handle=True):
+    def link(self, name="rivet", *more, first=True, handle=True, pinned=True):
         """Run the command; return its exit status and all that it said."""
         out, status = io.StringIO(), 0
         argv = ["link", str(self.room.folder), "--provider", "claude", "--id", name, "--transcript", str(self.room.transcript),
-                "--room", *(["--handle", name] if handle else []),
+                *(["--pid", str(os.getpid())] if pinned else []), "--room", *(["--handle", name] if handle else []),
                 *(["--socket", "/run/parlor-room/agents.sock", "--console-uid", "4200"] if first else []), *more]
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             try:
@@ -110,7 +110,7 @@ class OwnerTests(LinkCase):
         self.assertEqual(self.registration()["token_sha256"], hashlib.sha256(("cd" * 32).encode()).hexdigest())
 
     def test_what_is_missing_is_named_and_nothing_is_made(self):
-        for more, first, handle, words in (((), False, True, "--socket"), ((), True, False, "A handle is"),
+        for more, first, handle, words in (((), False, True, "--socket"), ((), True, False, "--room needs --handle"),
                                            (("--handle", "everyone"), True, False, "A handle is"),
                                            (("--handle", "Rivet"), True, False, "A handle is"),
                                            (("--socket", "agents.sock"), True, True, "absolute path"),
@@ -145,7 +145,39 @@ class OwnerTests(LinkCase):
                   "--room", "--handle", "kite", "--socket", "/run/agents.sock", "--console-uid", "4200"])
         self.assertEqual(self.registration("kite")["wake_socket"], "/srv/kite/read.sock")
         self.assertIn("wake_enable_file", out.getvalue())
+        self.assertIn(f"PARLOR_ROOM_MEMBER={self.own / 'agent-kite.json'}", out.getvalue())
         self.assertNotIn("wake_owner", out.getvalue())
+
+    def test_an_agent_with_no_pinned_process_gets_a_token_of_its_own(self):
+        self.link()
+        (self.own / "wake.enabled").unlink()
+        shared = self.files()
+        status, said = self.link("moss", pinned=False)
+        self.assertEqual(status, 0, said)
+        self.assertIn("PARLOR_ROOM_MEMBER=", said)
+        files = self.files()
+        self.assertEqual({name: files[name] for name in shared}, shared)
+        self.assertEqual(set(files) - set(shared), {"agent-moss.json", "agent-moss.token"}, "and no switch again")
+        self.assertEqual(json.loads(files["agent-moss.json"][0])["id"], "moss")
+        self.assertNotEqual(self.registration("moss")["token_sha256"], self.registration()["token_sha256"])
+        self.link("moss", first=False, pinned=False)
+        self.assertEqual(self.files(), files)
+
+    def test_the_command_says_what_the_site_said(self):
+        cases = ((None, None), (cli.Refused(403, "member_not_active"), None), (cli.NoAnswer("x"), "not checked"),
+                 (cli.Refused(403, "member_auth_refused"), "did not take this link"))
+        self.link()
+        with patch.object(registry, "SCAN_SECONDS", 0):
+            for effect, words in cases:
+                with self.subTest(effect=effect), patch.object(cli, "call", side_effect=effect and [effect] * 9) as call:
+                    status, said = self.link(first=False)
+                    self.assertEqual((status, call.call_args.args[1:], call.call_args.kwargs), (0, ("idle",), {"member": "rivet"}))
+                    self.assertIn(words or "Linked rivet", said)
+                    self.assertEqual("this link" in said, words is not None)
+            with patch.object(cli, "call", side_effect=cli.Refused(409, "handle_taken")):
+                status, said = self.link(first=False)
+        self.assertEqual(status, 2)
+        self.assertIn("The handle rivet belongs to another agent", said)
 
     def test_a_link_without_room_is_as_before(self):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -225,7 +257,10 @@ class ServerTests(LinkCase):
         self.write({**self.row("kite"), "handle": "moss"})
         self.assertEqual(list(self.linked(settings)), ["moss"])
         self.assertEqual([json.loads(line)["result"] for line in self.log.getvalue().splitlines()], ["handle_taken"])
-        self.assertNotIn("kite", current(settings))
+        # The session is shown, and the page says why it can join no room.
+        self.assertIn("kite", current(settings))
+        with patch.object(members.Site, "settings", settings):
+            self.assertEqual(agents.state(settings.sessions["kite"]), {"state": "not_linked", "line": agents.HANDLE_TAKEN})
         (self.room.folder / "moss.json").unlink()
         self.linked(settings)
         self.assertEqual({name: member.handle for name, member in self.linked(settings).items()}, {"kite": "moss"})

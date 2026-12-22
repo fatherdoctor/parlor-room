@@ -22,6 +22,9 @@ LINES = {
 NO_WAKE = ("off", "unavailable")
 
 
+HANDLE_TAKEN = "Its @ name belongs to another agent. Its owner links it again with another --handle."
+
+
 def linked():
     """The linked agents as `RoomMember` records by their ID: the handle, the token hash and the wake socket of each. A row
     of the configuration comes before a registration, and the row of the group room before one of a direct room."""
@@ -37,6 +40,12 @@ def linked():
     return found
 
 
+def taken():
+    """The agents whose registration has the handle of another one. They are not linked, and the socket tells them why."""
+    registry = getattr(members.Site.settings, "registry", None)
+    return {} if registry is None else registry.taken
+
+
 def state(session):
     """`{"state", "line"}` of a session: `ready`, `no_wake`, `not_running` or `not_linked`."""
     member = linked().get(session.id)
@@ -48,4 +57,5 @@ def state(session):
         word = "no_wake"
     else:
         word = "ready"
-    return {"state": word, "line": LINES[word]}
+    line = HANDLE_TAKEN if word == "not_linked" and session.id in taken() else LINES[word]
+    return {"state": word, "line": line}

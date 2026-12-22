@@ -104,10 +104,16 @@ class ConfiguredTests(RoomsCase):
                 key: value for key, value in self.configuration().items() if key not in ("agent_socket", "rooms")}):
             settings = self.configure()
         self.settings = settings
-        self.assertIsNone(settings.site.agent_socket)
+        self.assertEqual(settings.site.agent_socket, str(self.data / "agents.sock"))
         with service.running(settings):
             self.assertIn(garden, self.ids())
-            self.refused(503, "rooms_off", catalog.Catalog.current.create, "Orchard", ["rivet"], line=service.NO_SOCKET)
+            self.assertTrue((self.data / "agents.sock").exists(), "nobody chose a path, so it is in room_data")
+            with patch.object(agents, "linked", lambda: self.links):
+                catalog.Catalog.current.create("Orchard", ["rivet"])
+        # A default that cannot be opened stops no start.
+        with patch.object(service, "default_socket", return_value=None), service.running(settings):
+            self.assertIn(garden, self.ids())
+            self.refused(503, "rooms_off", catalog.Catalog.current.create, "Meadow", ["rivet"], line=service.NO_SOCKET)
 
     def test_the_path_of_the_socket(self):
         def path(**fields):

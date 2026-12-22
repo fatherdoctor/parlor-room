@@ -993,10 +993,14 @@ class SiteListener(Listener):
         self.declined = {}
         self.transfers = set()
         self.others = ()
+        self.taken = {}
 
     def connection(self, channel):
         from . import agents
-        return Connection(channel, None, agents.linked().values())
+        linked = agents.linked()
+        # An agent whose handle is taken is known, so that it can be told. It gets no further.
+        self.taken = {member_id: member for member_id, member in agents.taken().items() if member_id not in linked}
+        return Connection(channel, None, (*linked.values(), *self.taken.values()))
 
     @staticmethod
     def rooms_of(gates, member_id):
@@ -1032,6 +1036,8 @@ class SiteListener(Listener):
         return listener
 
     def for_room(self, gates, caller, verb, fields):
+        if caller.member_id in self.taken:
+            raise Refusal(409, "handle_taken")
         rooms = self.rooms_of(gates, caller.member_id)
         if "room" in fields:
             chosen = next((room for room, _ in rooms if room.id == fields["room"]), None)

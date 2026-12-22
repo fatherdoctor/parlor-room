@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room import terminal_owner
+from parlor_room import registry, terminal_owner
 from parlor_room.room import catalog, cli, endpoint, members, service, store, wake, wake_owner
 from parlor_room.room.endpoint import Answer
 from test_room_catalog import RoomsCase
@@ -155,6 +155,25 @@ class CallerTests(SiteCase):
         self.links["scout"] = replace(self.links["scout"], token_sha256=self.links["rivet"].token_sha256)
         self.assertEqual(self.answer("read"), (403, "member_auth_refused"))
         self.assertIn("You are @rivet.", self.run_in("rivet", "read")[1], "the walk still finds the other one")
+
+
+class TakenTests(SiteCase):
+    def test_an_agent_whose_handle_is_taken_is_told_and_gets_no_further(self):
+        self.rooms.create("Garden", ["scout"])
+        taken = self.links.pop("scout")
+        with patch.object(self.settings.registry, "taken", {"scout": taken}):
+            for verb, fields in (("read", {}), ("idle", {"member": "scout"}), ("ack", {"through": 1, "room": self.ids()[0]})):
+                with self.subTest(verb=verb):
+                    self.assertEqual(self.answer(verb, token=OWN, **fields), (409, "handle_taken"))
+            self.assertEqual(self.answer("read", token="7c" * 32), (403, "member_auth_refused"))
+            # So the link command can say it, over the real socket.
+            own = self.write_member("scout.json", OWN)
+            with self.assertRaisesRegex(ValueError, "The handle scout belongs to another agent"):
+                registry.confirm(own, "scout", "scout")
+        self.assertIsNone(registry.confirm(self.member_file, "rivet", "rivet"), "known, and in no room")
+        with patch.object(registry, "SCAN_SECONDS", 0):
+            self.assertIn("did not take this link", registry.confirm(self.member_file, "nobody", "nobody"))
+        self.assertEqual(self.answer("read", token=OWN), (403, "member_auth_refused"))
 
 
 class IdleTests(SiteCase):

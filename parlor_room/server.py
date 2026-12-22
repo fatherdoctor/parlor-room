@@ -27,7 +27,7 @@ from .config_store import ConfigError, read_served_config, validated
 from .first_setup import add_arguments as add_setup_arguments, run_check, run_setup
 from .logout_api import LOGOUT
 from .messages import MAX_JSON, MessageError
-from .registry import join, link, unlink
+from .registry import confirm, join, link, unlink
 from .room import cli as member_cli
 from .routes import ENROLL, Blob, Device, Request, Response, Stream, build_table, load_table
 from .sessions_api import named_session
@@ -550,14 +550,16 @@ def main(argv=None):
             else:
                 room, lines = None, []
                 if args.room:
-                    room, lines = join(args.folder, args.id, args.handle, wake_socket=args.wake_socket,
-                                       read_socket=args.read_socket, member_socket=args.socket,
-                                       console_uid=args.console_uid, wake=not args.no_wake)
+                    member_file, room, lines = join(args.folder, args.id, args.handle, pinned=args.pid is not None,
+                                                    wake_socket=args.wake_socket, read_socket=args.read_socket,
+                                                    member_socket=args.socket, console_uid=args.console_uid, wake=not args.no_wake)
                 identifier = link(args.folder, args.provider, transcript=args.transcript,
                                   read_socket=args.read_socket, input_socket=args.input_socket, pid=args.pid,
                                   identifier=args.id, label=args.label, send=args.send, room=room)
                 print(f"Linked {identifier}. Parlor Room verifies it and adds it on its next read.")
-                for line in lines:
+                if args.room:
+                    lines.append(confirm(member_file, args.id, args.handle))
+                for line in filter(None, lines):
                     print(line)
         except (OSError, ValueError) as error:
             parser.error(str(error))

@@ -4,6 +4,7 @@
 the start, with a reason: a page that shows a room which no agent can reach would look healthy and be dead.
 """
 
+import os
 import threading
 import time
 from contextlib import contextmanager
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from ..audit import audit
 from ..local_socket import clear_socket
-from ..site_config import WAKE_LEDGER_NAME
+from ..site_config import SOCKET_NAME, WAKE_LEDGER_NAME
 from . import catalog, members, store, wake, wake_ledger
 
 BUILT = True
@@ -71,6 +72,27 @@ class Door:
             self.thread.join(timeout=START_SECONDS)
 
 
+def has_default_socket(settings):
+    """Nobody chose the path of the member socket: it lies in `room_data`."""
+    folder = settings.site.room_data
+    return folder is not None and settings.site.agent_socket == str(Path(folder) / SOCKET_NAME)
+
+
+def default_socket(settings):
+    """The path of the default socket when it can be opened, else None: a path that nobody chose stops no start. The folder
+    is made for a site that has agents. One without any makes no file."""
+    path = Path(settings.site.agent_socket)
+    if not path.parent.exists() and not (settings.registry.grants or settings.static_sessions):
+        return None
+    try:
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        members.Listener.check_folder(path.parent)
+    except (OSError, ValueError):
+        return None
+    # The longest path that a Unix socket takes.
+    return None if len(os.fsencode(path)) > 107 else str(path)
+
+
 def end_wakes(room_id):
     """End the wake thread of one room for good. `wake.Controller.stop` ends those of all rooms.
 
@@ -118,8 +140,8 @@ def running(settings):
         for room in (room for room in rooms if room.member_socket and room.form != "direct"):
             with store.transaction(room.id):
                 pass
-        path = settings.site.agent_socket
-        if path is None:
+        path = default_socket(settings) if has_default_socket(settings) else settings.site.agent_socket
+        if path is None and (settings.registry.grants or settings.static_sessions):
             catalog.Catalog.current.closed = NO_SOCKET
         # The socket of the site opens also while there is no room: the page can make the first one at any time.
         for door in [*([] if path is None else [Door(path)]),

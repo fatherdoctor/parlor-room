@@ -37,6 +37,7 @@ MAX_FILE = 16 * 1024
 MAX_SESSIONS = 16
 MAX_FILES = 64
 SCAN_SECONDS = 1
+CONFIRM_LOOKS = 6
 
 
 class Grant:
@@ -100,10 +101,6 @@ def process_owner(pid):
         return os.stat(f"/proc/{pid}").st_uid
     except OSError:
         return None
-
-
-class HandleTaken(ValueError):
-    """Another agent of the site has this handle."""
 
 
 def room_fields(grant, row):
@@ -245,6 +242,7 @@ class Registry:
         self.fingerprints = {}
         self.reported = {}
         self.links = {}  # session ID -> the RoomMember of a registration for the rooms
+        self.taken = {}  # the same for one whose handle another agent has: its session is shown, and it is not linked
         self.handles = {}  # the handles of the configuration -> member ID; the start of the rooms sets it
 
     def linked(self):
@@ -252,16 +250,15 @@ class Registry:
         self.current()
         return self.links
 
-    def check_free(self, row, rows):
-        """Refuse a handle that another agent has: one of the configuration, one that is linked already, or one that was
-        read before in this scan. The one that has it keeps it, whatever the names of the files are."""
+    def is_free(self, row, rows):
+        """Whether no other agent has the handle of this row: one of the configuration, one that is linked already, or one
+        that was read before in this scan. The one that has it keeps it, whatever the names of the files are."""
         handle = row.get("handle")
         if handle is None:
-            return
+            return True
         holders = {self.handles.get(handle), *(member_id for member_id, member in self.links.items() if member.handle == handle),
-                   *(other["id"] for other in rows if other.get("handle") == handle)}
-        if holders - {None, row["id"]}:
-            raise HandleTaken("Another agent has this handle")
+                   *(other["id"] for other in rows if other.get("handle") == handle and other["id"] not in self.refused)}
+        return not holders - {None, row["id"]}
 
     def current(self):
         if not self.grants:
@@ -274,12 +271,13 @@ class Registry:
 
     def scan(self):
         found, seen = [], set()
+        self.refused = set()  # the session IDs of this scan with a handle of another agent
         for index, grant in enumerate(self.grants):
             found.extend(self.read_grant(index, grant, seen, [row[2] for row in found]))
         self.add_sessions(found)
         folder_keys = {(kind, index) for kind in ("folder", "files") for index in range(len(self.grants))}
         for key in set(self.reported) - seen - folder_keys:
-            if self.reported.pop(key)[0] == "accepted":
+            if self.reported.pop(key)[0] in ("accepted", "handle_taken"):
                 audit("register_agent", "removed")
 
     def read_grant(self, index, grant, seen, before):
@@ -318,16 +316,15 @@ class Registry:
                     row = verify(grant, json.loads(raw))
                 if row["id"] in self.static_ids or row["id"] in ids:
                     raise ValueError("Repeated session ID")
-                self.check_free(row, before + [other for _, _, other, _ in rows])
-            except HandleTaken:
-                self.report(key, "handle_taken", fingerprint)
-                continue
             except (ValueError, TypeError, KeyError, OSError, RecursionError):
                 self.report(key, "refused", fingerprint)
                 continue
+            free = self.is_free(row, before + [other for _, _, other, _ in rows])
+            if not free:
+                self.refused.add(row["id"])
             ids.add(row["id"])
             rows.append((key, fingerprint, row, self.sessions[previous[1]] if known else None))
-            self.report(key, "accepted", fingerprint)
+            self.report(key, "accepted" if free else "handle_taken", fingerprint)
         return rows
 
     def add_sessions(self, found):
@@ -336,7 +333,7 @@ class Registry:
         Kept sessions hold their labels first, so a row that is already on a page never changes its name.
         """
         used = set(self.static_labels) | {kept.label.casefold() for *_, kept in found if kept is not None}
-        sessions, fingerprints, links = {}, {}, {}
+        sessions, fingerprints, links, taken = {}, {}, {}, {}
         for key, fingerprint, row, kept in found:
             verified = dict(row)
             if kept is None:
@@ -345,8 +342,8 @@ class Registry:
             sessions[session.id] = session
             fingerprints[key] = (fingerprint, session.id, verified)
             if "handle" in verified:
-                links[session.id] = RoomMember(session.id, *(verified[key] for key in ROOM_KEYS))
-        self.sessions, self.fingerprints, self.links = sessions, fingerprints, links
+                (taken if session.id in self.refused else links)[session.id] = RoomMember(session.id, *(verified[key] for key in ROOM_KEYS))
+        self.sessions, self.fingerprints, self.links, self.taken = sessions, fingerprints, links, taken
 
     def report(self, key, result, fingerprint=None):
         """Write one audit record when a registration's outcome changes, never one per scan."""
@@ -425,47 +422,82 @@ def own_file(path, text):
     return True
 
 
-def join(folder, identifier, handle, *, wake_socket=None, read_socket=None, member_socket=None, console_uid=None, wake=True):
-    """What `link --room` does as the owner: return the values of ROOM_KEYS and the lines to print.
+def join(folder, identifier, handle, *, pinned=True, wake_socket=None, read_socket=None, member_socket=None, console_uid=None, wake=True):
+    """What `link --room` does as the owner: return the member file, the values of ROOM_KEYS and the lines to print.
 
     The first time, while the account has no member file, it makes three files: the token, the wake switch (not with `wake`
     false) and last the member file. With a member file nothing of the owner is changed. The link runs at every start of a
     session, and an owner who removed the switch has stopped the wakes: no later link starts them again.
+
+    Agents of one account share that file and its token, because the server can walk from a caller to its session. A session
+    with no pinned process (`pinned` false, every Codex session) has nothing to walk to, so it gets a member file and a token
+    of its own.
     """
     from .room import cli
     if not identifier or not LINK_ID.fullmatch(identifier):
         raise ValueError("--room needs --id: a room remembers an agent by it, so it must be the same at each start")
+    if handle is None:
+        raise ValueError("--room needs --handle: the name after the @ in the rooms")
     check_handle(handle)
     home = Path(os.path.expanduser(OWNER_FOLDER))
-    member_file, token_file, switch = home / "member.json", home / "agent.token", home / "wake.enabled"
+    name = ("member", "agent") if pinned else (f"agent-{identifier}",) * 2
+    member_file, token_file, switch = home / f"{name[0]}.json", home / f"{name[1]}.token", home / "wake.enabled"
     lines = []
     if not os.path.lexists(member_file):
         if member_socket is None or console_uid is None:
-            raise ValueError("The first link of this account needs --socket, the member socket of the site, and "
+            raise ValueError("The first link of this account, and of each agent without --pid, needs --socket, the member socket of the site, and "
                              "--console-uid, the number of the account that runs Parlor Room")
         if type(console_uid) is not int or console_uid <= 0:
             raise ValueError("--console-uid is the number of an unprivileged account")
         absolute(member_socket, "The member socket")
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Any member file says that the owner has decided about the wakes before.
+        first = not any(home.glob("*.json"))
         own_file(token_file, secrets.token_hex(32) + "\n")
-        if wake:
+        if wake and first:
             own_file(switch, "enabled\n")
-        own_file(member_file, json.dumps({"kind": "local", "socket": member_socket, "console_uid": console_uid,
+        own_file(member_file, json.dumps({**({} if pinned else {"id": identifier}), "kind": "local", "socket": member_socket, "console_uid": console_uid,
                                           "token_file": str(token_file)}, indent=2) + "\n")
         lines.append(f"Made {member_file} and its token.")
     member = cli.load_member(str(member_file), shared=True)
+    if not pinned:
+        lines.append("This session has no pinned process, so it has a member file of its own. Start it with "
+                     f"PARLOR_ROOM_MEMBER={member_file}")
     if not os.path.lexists(switch):
         lines.append(f"Wakes are off. To turn them on: (umask 077; printf 'enabled\\n' > {switch})")
     if wake_socket is None and read_socket is not None:
         # The bridge of a Codex session answers the wake on its read socket.
         wake_socket = read_socket
-        lines.append(f'Its bridge answers the wakes: give its owner config "wake_enable_file": "{switch}".')
+        lines.append(f'Its bridge answers the wakes: give its owner config "wake_enable_file": "{switch}" '
+                     f'and "member_file": "{member_file}".')
     else:
         wake_socket = wake_socket or str(Path(folder) / f"{identifier}.wake.sock")
         lines.append("Start its wake endpoint with: python3 -m parlor_room.room.wake_owner WAKE_FILE, where the wake file has "
                      f'"wake_socket": "{wake_socket}" and "enable_file": "{switch}".')
     digest = hashlib.sha256(cli.read_token(member.token_file).encode()).hexdigest()
-    return {"handle": handle, "token_sha256": digest, "wake_socket": absolute(wake_socket, "The wake socket")}, lines
+    return member_file, {"handle": handle, "token_sha256": digest, "wake_socket": absolute(wake_socket, "The wake socket")}, lines
+
+
+def confirm(member_file, identifier, handle):
+    """Ask the site whether it took the link, with the one request that needs no session: an `idle` note, which only asks for
+    a look. A handle of another agent is a ValueError. Otherwise return a line for the owner, or None when all is well."""
+    from .room import cli
+    file = cli.load_member(str(member_file), shared=True)
+    for attempt in range(CONFIRM_LOOKS):
+        if attempt:
+            time.sleep(SCAN_SECONDS / 2)
+        try:
+            cli.call(file, "idle", member=identifier)
+            return None
+        except cli.Refused as refusal:
+            if refusal.error == "handle_taken":
+                raise ValueError(f"The handle {handle} belongs to another agent of the site. The session is shown, but it can "
+                                 "join no room: link it again with another --handle") from None
+            if refusal.error == "member_not_active":
+                return None  # Known, and in no room yet.
+        except cli.NoAnswer:
+            return "The site does not answer now, so this link is not checked."
+    return "The site did not take this link for the rooms. Its administrator finds the reason in the audit log."
 
 
 def unlink(folder, identifier):

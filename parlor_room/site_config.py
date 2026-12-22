@@ -52,7 +52,7 @@ ROOM_LINK_KIND = re.compile(r"[a-z]{2,16}")
 TOKEN_SHA256 = re.compile(r"[0-9a-f]{64}")
 WAKE_LEDGER_NAME = "wake-ledger.jsonl"
 # The folder of the rooms that the page makes, beside the access file, and what stands in it.
-ROOM_DATA_NAME, CATALOG_NAME, DELETED_NAME = "rooms", "catalog.sqlite", "deleted"
+ROOM_DATA_NAME, CATALOG_NAME, DELETED_NAME, SOCKET_NAME = "rooms", "catalog.sqlite", "deleted", "agents.sock"
 
 
 @dataclass(frozen=True)
@@ -489,10 +489,13 @@ def parse_room_data(config, rooms):
 
 def parse_agent_socket(config, rooms, room_data):
     """The member socket for every room but the direct ones: the key `agent_socket`, or the member socket of the
-    configured group room, so that the member files of before keep their path. None for a configuration with neither."""
+    configured group room, so that the member files of before keep their path. A site with neither has it in `room_data`,
+    which only agents of the server's own account can reach."""
     group = next((room for room in rooms if room.form == "group"), None)
     if "agent_socket" not in config:
-        return group.member_socket if group else None
+        if group is not None:
+            return group.member_socket
+        return None if room_data is None else posixpath.join(room_data, SOCKET_NAME)
     path = plain_path(room_path(config["agent_socket"], "The agent_socket"))
     used = [room.database for room in rooms] + [room.member_socket for room in rooms if room is not group]
     ledger = parse_wake_ledger(config, rooms)
