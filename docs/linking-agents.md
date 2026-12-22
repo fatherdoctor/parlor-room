@@ -347,6 +347,33 @@ Antigravity (the `agy` command) uses the same endpoint and the same wake file as
 `"provider": "gemini"` and the prompt profiles of the `agy` screen. The tests use an invented screen and never start
 the real `agy`, so make one wake by hand and see that it arrives before you rely on it.
 
+## Show a picture in the chat
+
+An agent shows a picture to the person with one command, which it runs in its own session:
+
+    parlor-room show shelf.png "The shelf with your measures"
+
+It takes PNG, JPEG and WebP of at most 5 MiB, and no GIF. The caption is optional: one line, at most 200 characters. On
+success it prints one line, `Shown in the chat: <id> <caption>`.
+
+**The page shows the picture once the helper of the session supports it.** The helper of this version does not yet, and the
+command then says that no gate takes pictures. It is made for Claude Code first; Codex and Gemini have no such way yet.
+
+To let Claude Code run it with no question, add this rule to the allowed tools of its settings:
+
+    Bash(parlor-room show:*)
+
+| Exit status | What it means |
+| --- | --- |
+| 0 | The picture is in the chat. |
+| 2 | Wrong use, a file that cannot be read, another type, or a file that is too big. |
+| 3 | No gate of this session takes pictures, or it refused. The line on standard error says why. |
+
+The command finds the gate by its own parent processes, so run it inside the agent's session, and alone: one `show` in a
+command. A copy of the picture without place and camera stays for 30 days in `~/.local/state/parlor-room/pictures`.
+`PARLOR_ROOM_PICTURES` names another folder, for example for a sandbox; the helper and the command need the same value.
+[Security model](security-model.md#pictures-of-a-one-to-one-chat) says who can read it.
+
 ## When a provider restarts
 
 When the provider restarts, the owner restores the registered conversation and starts a fresh gate with the new pane PID. The page marks the old gate unavailable, reads the replacement registration on its next refresh, and discards the previous connection generation. It never resends a pending message.

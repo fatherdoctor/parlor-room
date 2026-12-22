@@ -16,11 +16,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
-from . import assets, logout_api
+from . import assets, logout_api, pictures
 from .access import COOKIE, SESSION_SECONDS, Access
 from .audit import audit
 from .logout_api import LOGOUT
 from .messages import MAX_JSON, MessageError
+from .room.pipeline import Refusal
 from .routes import ENROLL, Blob, Device, Request, Response, Stream, build_table, load_table
 from .sessions_api import named_session
 
@@ -154,6 +155,25 @@ class Server(ThreadingHTTPServer):
         self.uploads = uploads or threading.BoundedSemaphore(UPLOADS_AT_ONCE)
         self.reading = threading.local()
         super().__init__((str(self.bind_address), settings.port), Handler)
+        # After the bind: a second server that cannot have the port must not end the open sends of the first.
+        self.swept = time.monotonic()
+        self.keep_pictures(pictures.of(settings.access).start)
+
+    def service_actions(self):
+        """`serve_forever` calls this about twice a second."""
+        super().service_actions()
+        if time.monotonic() - self.swept >= pictures.SWEEP_SECONDS:
+            self.swept = time.monotonic()
+            # On a thread of its own, because this one accepts the connections.
+            threading.Thread(target=self.keep_pictures, args=(pictures.of(self.settings.access).sweep,), daemon=True).start()
+
+    @staticmethod
+    def keep_pictures(step):
+        """A list that cannot be used refuses each picture, and the next request tries again. The chats go on."""
+        try:
+            step()
+        except Refusal:
+            print("Parlor Room cannot use its list of pictures", file=sys.stderr)
 
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)
@@ -312,6 +332,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(blob.data)
 
     def answer(self, response):
+        if isinstance(response, Blob):
+            response = response.instead() or response
         if isinstance(response, Blob):
             self.blob_response(response)
         else:

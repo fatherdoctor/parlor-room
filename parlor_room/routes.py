@@ -15,7 +15,7 @@ from .access import digest
 
 # Names, not modules: an API module imports the types below, so it is loaded only when the table is built.
 MODULES = ("sessions_api", "approvals_api", "settings_api", "usage_api", "room.api", "room.settings_api",
-           "room.api_images", "room.rooms_api", "onboard.allow_api")
+           "room.api_images", "room.rooms_api", "onboard.allow_api", "pictures_api")
 # The one route without a cookie. It stays in server.py, and no module may name it.
 ENROLL = "/api/enroll"
 
@@ -78,6 +78,8 @@ class Blob:
     data: bytes
     content_type: str
     headers: tuple = ()  # (name, value) pairs
+    # Asked last, just before the bytes go: the Response to send in their place, or None.
+    instead: Callable = lambda: None
 
 
 @dataclass(frozen=True)

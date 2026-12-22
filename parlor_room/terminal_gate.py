@@ -17,6 +17,7 @@ from pathlib import Path
 from parlor_room.audit import audit
 from parlor_room.local_socket import clear_socket, peer_uid, unix_server
 from parlor_room.messages import MAX_JSON, MessageError, validate_message
+from .pictures import owner_sweeps
 from .terminal_readiness import classify_terminal, is_rule_line, on_empty_prompt, plain_rows, screen_busy
 from parlor_room.transcript import NEW, TRANSCRIPT_FORMATS, is_written, matches_receipt, new_place
 
@@ -697,6 +698,7 @@ def serve(gate):
     clear_socket(gate.endpoint)
     with unix_server(gate.endpoint, Handler) as server:
         server.gate = gate
+        server.service_actions = owner_sweeps()
         try:
             server.serve_forever()
         finally:

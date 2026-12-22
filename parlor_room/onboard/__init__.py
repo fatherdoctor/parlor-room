@@ -8,4 +8,6 @@ def commands():
     status. Import a module inside this function: `first_setup` uses this package too.
     """
     from . import doctor, join
-    return join, doctor
+    from .. import show
+
+    return join, doctor, show
