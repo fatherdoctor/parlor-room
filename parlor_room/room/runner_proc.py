@@ -87,6 +87,24 @@ def _send(item, sig):
     return False
 
 
+def _launcher_args(path):
+    return "-m", "parlor_room.room.runner_proc", str(path)
+
+
+def _launcher_lives(path):
+    """Whether a launcher of this request runs. One that has only begun is not in `call.pid` yet."""
+    wanted = [os.fsencode(arg) for arg in _launcher_args(path)]
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdecimal():
+            try:
+                args = (entry / "cmdline").read_bytes().split(b"\0")[:-1]
+            except OSError:
+                continue  # It ended during the look.
+            if args[-len(wanted):] == wanted:  # A dead process that nobody has waited for shows no arguments.
+                return True
+    return False
+
+
 def start(call, folder, time_limit):
     """Return only once the launcher has successfully executed the program."""
     folder = Path(folder).resolve()
@@ -100,9 +118,13 @@ def start(call, folder, time_limit):
     data = dict(asdict(call), env=env)
     _write(path, dict(call=data, folder=str(folder), time_limit=time_limit, parent=os.getpid()),
            exclusive=True)
-    launcher = subprocess.Popen([sys.executable, "-m", "parlor_room.room.runner_proc", str(path)],
-                                start_new_session=True, env=env, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        launcher = subprocess.Popen([sys.executable, *_launcher_args(path)],
+                                    start_new_session=True, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except Exception:
+        path.unlink(missing_ok=True)  # no launcher will ever read it
+        raise
     with launcher.stdout:
         line = launcher.stdout.readline()
     if not line:
@@ -132,12 +154,18 @@ def stop(running):
 
 
 def end_recorded(folder):
+    """End the launcher that `call.pid` names; whether one lived. When no launcher of the folder lives, a left
+    `call.json` goes, so that it does not block the next start. The caller holds the lock of the folder."""
+    folder = Path(folder).resolve()
     try:
-        record = json.loads((Path(folder) / "call.pid").read_text())
-        running = Running(record["pid"], record["ticks"])
+        record = json.loads((folder / "call.pid").read_text())
+        ended = stop(Running(record["pid"], record["ticks"]))
     except (OSError, ValueError, KeyError, TypeError):
-        return False
-    return stop(running)
+        ended = False
+    request = folder / "call.json"
+    if not ended and request.exists() and not _launcher_lives(request):
+        request.unlink(missing_ok=True)
+    return ended
 
 
 def _tree():
