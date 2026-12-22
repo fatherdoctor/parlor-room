@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -58,6 +59,10 @@ class FirstInstallTests(unittest.TestCase):
         self.assertEqual(done.returncode, status, done.stdout + done.stderr)
         return done.stdout + done.stderr
 
+    def sign_in(self):
+        access = Access(str(self.base / "access/access.json"))
+        self.cookie = access.redeem(access.issue())
+
     def sessions(self):
         return sorted(self.tmux("list-sessions", "-F", "#{session_name}").split())
 
@@ -103,8 +108,7 @@ class FirstInstallTests(unittest.TestCase):
 
     def test_two_agents_answer_in_a_named_team_chat_also_after_a_restart(self):
         self.helper("page", "--port", str(self.port))
-        access = Access(str(self.base / "access/access.json"))
-        self.cookie = access.redeem(access.issue())
+        self.sign_in()
         for name in ("anna", "ben"):
             self.agent(name)
         self.assertIn("Garden team", self.helper("team", "Garden team", "anna", "ben"))
@@ -137,7 +141,16 @@ class FirstInstallTests(unittest.TestCase):
         self.assertIn("./scripts/parlor-agent phone", self.helper("link", "phone", status=1))
         self.assertIn(f"link for a browser on this computer. http://127.0.0.1:{self.port}/", self.link())
         said = self.helper("phone", "127.0.0.2")
-        self.assertIn(f"old http address stops working. On this computer, use this one: https://127.0.0.1:{self.port}", said)
+        self.assertIn("The old http address stops working", said)
+        self.assertIn(f"the address is https://127.0.0.1:{self.port}. For a link, run ./scripts/parlor-agent link", said)
+        with self.assertRaises(urllib.error.HTTPError) as old:
+            urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=10)
+        self.assertEqual(old.exception.read().decode(), f"This address moved to https://127.0.0.1:{self.port}\n")
+        self.sign_in()
+        said = self.helper("page")
+        self.assertIn(f"still signed in, and needs no new link. On this computer, open https://127.0.0.1:{self.port}", said)
+        self.assertIn(f"On your phone, open https://127.0.0.2:{self.port}", said)
+        self.assertIn("the browser stays signed in", self.helper("phone", "127.0.0.2"))
         self.assertIn(f"link for your phone. https://127.0.0.2:{self.port}/", self.link("phone"))
         self.assertIn(f"link for a browser on this computer. https://127.0.0.1:{self.port}/", self.link())
         # Again for the same address: the phone goes on trusting the file that it has.
@@ -186,6 +199,7 @@ class FirstInstallTests(unittest.TestCase):
         self.assertTrue(list((self.home / ".claude/projects").glob("*/*.jsonl")))
         # A tag that was there before belongs to something else.
         (self.base / "mine.txt").unlink()
+        self.base.rmdir()
         self.tmux("set-option", "-s", "@parlor_room_owner", "a" * 32)
         self.helper("page", "--port", str(self.port))
         for words in (("start", "anna", str(self.home / "anna")), ("connect", "anna")):
@@ -193,9 +207,21 @@ class FirstInstallTests(unittest.TestCase):
         self.tmux("new-session", "-d", "-s", "keep", "sleep 600")
         self.tmux("kill-session", "-t", "anna")
         self.agent("anna")
-        self.helper("remove", answer="yes\n")
+        self.assertIn(".config is empty now. It was there before", self.helper("remove", answer="yes\n"))
         self.assertEqual(self.tmux("show-options", "-s", "-q", "-v", "@parlor_room_owner").strip(), "a" * 32)
-        self.assertFalse(self.base.exists())
+        self.assertTrue(self.base.parent.exists())
+        self.base.parent.rmdir()
+        self.helper("page", "--port", str(self.port))
+        self.helper("remove", answer="yes\n")
+        self.assertFalse(self.base.parent.exists())
+
+    def test_inside_a_tmux_of_the_person_it_says_how_to_come_back(self):
+        self.helper("page", "--port", str(self.port))
+        self.tmux("new-session", "-d", "-s", "own", "sleep 600")
+        self.env["TMUX"] = self.tmux("display-message", "-p", "#{socket_path},#{pid},0").strip()
+        said = self.helper("start", "anna", str(self.home / "anna"))
+        self.assertIn("tmux switch-client -t anna", said)
+        self.assertIn("Ctrl-b and then L", said)
 
 
 if __name__ == "__main__":

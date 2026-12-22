@@ -19,7 +19,7 @@ async function start() {
     } catch (error) {
       // The server gives one answer for a used, an expired and a replaced link, so the words name all three.
       return accessRequired({
-        401: "This sign-in link does not work any more. Each link works once, on one device, for 10 minutes, and a newer link replaces it. Ask for a new link.",
+        401: "This sign-in link does not work any more. Each link works once, on one device, for 10 minutes, and a newer link replaces it. For a new one, run ./scripts/parlor-agent link on the computer of Parlor Room, or ./scripts/parlor-agent link phone for a phone.",
         403: "Parlor Room does not accept this address. Open the link exactly as it was printed.",
       }[error.status] ?? "Parlor Room did not answer. Open the link again.");
     }

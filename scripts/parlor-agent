@@ -32,6 +32,7 @@ if sys.version_info < (3, 11):
 
 HOME, REPO = Path.home(), Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from parlor_room.access import Access  # noqa: E402
 from parlor_room.config_store import read_config, save_config  # noqa: E402
 from parlor_room.sessions import PRIVATE_NETS, Settings  # noqa: E402
 from parlor_room.terminal_owner import (command_matches, pane_descendants, process_command,  # noqa: E402
@@ -141,13 +142,15 @@ def page(*options):
         raise TypeError
     if options and not new:
         raise Stop(f"The page has its port already. To begin again, remove {CONFIG} first.")
+    made_parent = not BASE.parent.exists()
     BASE.mkdir(parents=True, exist_ok=True)
     if new:
         done = subprocess.run([str(REPO / "parlor-room"), "setup", str(CONFIG), *options],
                               capture_output=True, text=True)
         if done.returncode:
             raise Stop(done.stderr.strip())
-        write(MADE, "parlor-agent remove deletes this page.\n")
+        if not MADE.exists():
+            write(MADE, {"made_parent": made_parent})
     LINKS.mkdir(exist_ok=True)
     SOCKETS.mkdir(exist_ok=True)
     CHATS.mkdir(parents=True, exist_ok=True)
@@ -157,15 +160,34 @@ def page(*options):
                                     "roots": [str(CHATS), str(SOCKETS)], "max_sessions": 8, "send": True}]
         save_config(CONFIG, config, Settings)
     try:
-        background("parlor-page", (config["binds"][0], config["port"]), "parlor_room", "serve", str(CONFIG))
+        serve(config)
     except Stop:
         if new:
             CONFIG.unlink()  # So that the same command works again with another port.
         raise
-    print("The page runs.")
-    if new:
+    if signed_in(config):
+        print(f"Your browser is still signed in, and needs no new link. On this computer, open {address_of(config, 0)}")
+        if config.get("certificate"):
+            print(f"On your phone, open {address_of(config, -1)}")
+    else:
         link()
+    if new:
         print(f"Then start an agent: {ME} start anna ~/anna")
+
+
+def serve(config):
+    background("parlor-page", (config["binds"][0], config["port"]), "parlor_room", "serve", str(CONFIG))
+    print("The page runs.")
+
+
+def signed_in(config):
+    access = Access(config["access_file"])
+    return Path(config["access_file"]).exists() and bool(access.valid_sessions(access.read()))
+
+
+def address_of(config, which):
+    """The address of this computer is the first host, and the one of the phone is the last."""
+    return f"{'https' if config.get('certificate') else 'http'}://{config['hosts'][which]}"
 
 
 def link(device="computer"):
@@ -174,7 +196,7 @@ def link(device="computer"):
     config = configuration()
     if device == "phone" and not config.get("certificate"):
         raise Stop(f"The page is not ready for a phone yet. Run: {ME} phone")
-    origin = f"{'https' if config.get('certificate') else 'http'}://{config['hosts'][-1 if device == 'phone' else 0]}"
+    origin = address_of(config, -1 if device == "phone" else 0)
     if not sys.stdout.isatty():
         print(f"For a sign-in link, run in a terminal: {ME} link{' phone' if device == 'phone' else ''}")
         return
@@ -205,10 +227,13 @@ def start(name, work):
              shlex.join(["env", f"PARLOR_ROOM_MEMBER={own / 'member.json'}", f"PATH={REPO}:{os.environ['PATH']}",
                          "claude", "--allowedTools", "Bash(parlor-room member *)",
                          "--resume" if known else "--session-id", chat]))
-    if sys.stdout.isatty() and not os.environ.get("TMUX"):
+    if os.environ.get("TMUX"):
+        print(f"{name} runs. You are in tmux already, so go to it with: tmux switch-client -t {name}\n"
+              "To come back, press Ctrl-b and then L. Not d, which leaves your own tmux.")
+    elif sys.stdout.isatty():
         subprocess.run([TMUX, "attach-session", "-t", f"={name}"])
     else:
-        print(f"{name} runs. To see it: tmux {'switch-client' if os.environ.get('TMUX') else 'attach'} -t {name}")
+        print(f"{name} runs. To see it: tmux attach -t {name}")
     time.sleep(0.5)
     if not runs(name):
         raise Stop(f"{name} has stopped. Run claude by itself to see why, then run this command again.")
@@ -278,7 +303,7 @@ def team(label, *names):
     config["rooms"] = [{"id": "team", "label": label, "database": str(BASE / "data/team.sqlite3"),
                         "member_socket": str(RUN / "team.sock"), "members": members}]
     save_config(CONFIG, config, Settings)
-    page()
+    serve(config)
     print(f'The team chat "{label}" is ready, with {", ".join(names)}. Reload the page and open it.')
 
 
@@ -313,13 +338,17 @@ def phone(address=None):
                   clients=["127.0.0.1/32", str(ipaddress.ip_network(f"{address}/24", strict=False))],
                   certificate=str(KEYS / "page.crt"), private_key=str(KEYS / "page.key"))
     save_config(CONFIG, config, Settings)
-    page()
+    serve(config)
     if moved:
-        print(f"The old http address stops working. On this computer, use this one: https://127.0.0.1:{config['port']}\n"
-              "That browser stays signed in, and warns about the certificate until it trusts the file below.")
-    print(f"For your phone, the address is https://{address}:{config['port']}\n"
-          f"1. Put this file on your phone and let the phone trust it: {KEYS / 'parlor-ca.crt'}\n"
-          f"2. Then make a link for the phone: {ME} link phone")
+        print("The old http address stops working.")
+    here = address_of(config, 0)
+    if signed_in(config):
+        print(f"On this computer: the browser stays signed in. Open {here}, with no new link. If it warns about the "
+              "certificate, go on.")
+    else:
+        print(f"On this computer: the address is {here}. For a link, run {ME} link")
+    print(f"On your phone:\n  1. Put this file on it, and let the phone trust it: {KEYS / 'parlor-ca.crt'}\n"
+          f"  2. Run {ME} link phone, and open that link on the phone.")
 
 
 def certificate_holds(config, address):
@@ -351,6 +380,7 @@ def make_certificate(address):
 def remove():
     if not MADE.exists():
         raise Stop(f"These commands did not make a page here, so nothing was removed. Look at {BASE} yourself.")
+    made_parent = read_config(MADE).get("made_parent")
     agents = sorted(path.name for path in (BASE / "agents").glob("*"))
     print(f"This stops the page and deletes from {BASE}: the settings, the sign-ins, the certificate and the messages of the "
           "team chat.\nYour agents, their conversations and their folders stay.")
@@ -372,6 +402,11 @@ def remove():
         print(f"These files are not ours and stay in {BASE}: {', '.join(left)}")
     else:
         BASE.rmdir()
+        if not any(BASE.parent.iterdir()):
+            if made_parent:
+                BASE.parent.rmdir()
+            else:
+                print(f"{BASE.parent} is empty now. It was there before, so it stays.")
     print("Removed.")
     for name in filter(ours, agents):
         print(f"{name} still runs. To end it: tmux kill-session -t {name}")

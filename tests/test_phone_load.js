@@ -61,7 +61,7 @@ test("a used link says so in plain words", async t => {
     await page.locator("#events").getByText("Fixture message").waitFor({ timeout: 10000 });
     await page.goto("about:blank");
     await page.goto(link, { waitUntil: "domcontentloaded" });
-    await page.locator("#events").getByText("Each link works once, on one device").waitFor({ timeout: 10000 });
+    await page.locator("#events").getByText("run ./scripts/parlor-agent link on the computer").waitFor({ timeout: 10000 });
   });
 });
 
