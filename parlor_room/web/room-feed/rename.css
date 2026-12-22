@@ -30,6 +30,13 @@
 .rename .hint { margin-block: .25rem; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
 /* The line is there before its text, so that a refusal does not move the button under a second press. */
 .rename .field-note { min-block-size: 1lh; color: var(--error); font-size: .8125rem; overflow-wrap: anywhere; }
+/* The old names. The buttons keep the end of the line, so "Keep it", the last one, has the place of "Free it now". */
+.rename .old-names:focus { outline: none; }
+.rename .old-name { display: flex; flex-wrap: wrap; align-items: center; column-gap: .5rem; }
+.rename .old-name > p:first-child { flex: 1 1 11rem; min-inline-size: 0; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
+.rename .old-name > div { display: flex; margin-inline-start: auto; }
+.rename .old-name button { font-size: .8125rem; }
+.rename .old-name > .field-note { flex: 1 0 100%; }
 
 .rename .dialog-head { justify-content: start; margin-block-end: .25rem; }
 .rename .part-head { display: flex; align-items: center; justify-content: space-between; min-block-size: 2.75rem; font-weight: 700; }

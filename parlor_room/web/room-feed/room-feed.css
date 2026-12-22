@@ -152,8 +152,19 @@
 .room > .composer { margin: .3rem var(--room-edge) var(--room-bottom); }
 .room .send-line { flex: 1 1 0; min-width: 0; padding-inline: .25rem; color: var(--muted); font-size: .8125rem; line-height: 1.3; overflow-wrap: anywhere; }
 .room .send-button { margin-inline-start: auto; }
+/* Whom the text asks (asks.js). On a phone it has the space of the line about the send: only one of the two holds words. On a
+   wide page its place has one width, with and without words, so that the text beside it never changes its own. */
+.room .asks { flex: 1 1 0; min-inline-size: 0; }
+.room .asks:not(:empty) ~ .send-line { flex: none; padding-inline: 0; }
+.room .asks > button { display: block; max-inline-size: 100%; padding: 0 .25rem; color: var(--muted); font-size: .8125rem; font-weight: 400; line-height: 1.3; text-align: start; }
+.room .asks > button > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 44rem) {
+  .room .asks:empty { display: none; }
+}
 @media (min-width: 44.0625rem) {
   .room > .composer { grid-template-columns: minmax(0, 1fr) repeat(3, auto); }
+  .room > .composer:has(.asks) { grid-template-columns: minmax(0, 1fr) repeat(4, auto); }
+  .room .asks { inline-size: clamp(6rem, 12vw, 10rem); }
   .room > .composer > .composer-actions { display: contents; }
   .room > .composer > textarea { grid-column: 1; }
   .room .send-line { grid-row: 1; grid-column: 1 / -1; padding-inline: .7rem; }
