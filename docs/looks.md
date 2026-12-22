@@ -63,6 +63,8 @@ States are attributes:
 
 `span.face` is an empty box with the member's face word in `data-face`. The look draws it, for example as a background image. `faceWords` in `web/looks.js` gives each member a word: from its ID, the same on every device, and never the same one twice in a room while faces are left. A look also draws `blank`, for a member with no word. The name beside the face always says who it is.
 
+"Everyone" in the mention picker is no member. A look can give it a sign of three heads: put `group: "group"` in `look.js`, beside `person`, and draw `.face[data-face="group"]` in the folder, in the same style as the other faces. `group` is not in `faces`, so no agent gets it. A look without the word shows the `blank` face there.
+
 ## Colors of members
 
 A member has the color that the room's configuration gives it. `colorWords` in `web/looks.js` gives a color to each other member by the same rule as a face: from its ID, the same on every device, and not one that a member before it has. The strong colors go first, then `brown`, then `slate`. A member that joins at the end changes nobody's color.

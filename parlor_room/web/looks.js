@@ -129,6 +129,12 @@ export function faceWords(members, look) {
 const STRONG = ["teal", "amber", "blue", "rose", "green", "violet"];
 const QUIET = ["brown", "slate"];
 
+// The face word of "Everyone", which is no member. A look gives it the word `group` in its `group` field, beside `person`
+// and `blank`. A look without that word, or none, gets the blank face.
+export function groupFace(look) {
+  return look?.group === "group" ? "group" : "blank";
+}
+
 // The color word of each member, by id, with the rule of faceWords: its own color, else the first free one from a place
 // that its id gives, and a later member never changes an earlier one. Two members can have one color when both chose
 // it, when a later one chose it, or when none is left.

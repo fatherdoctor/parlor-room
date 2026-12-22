@@ -201,7 +201,12 @@ test("a direct room has its member's label, its kind, and needs no handle", asyn
     assert.equal(await page.getByRole("button", { name: "Mention a member" }).count(), 0, "there is nobody to pick");
     assert.equal(await page.locator(".room-title h1").textContent(), "Planner");
     assert.match(await rowOf(page, direct.id).textContent(), /^Planner Local · 1 person · 1 agent/);
-    assert.equal(await kindText(page), "Local room");
+    assert.equal(await kindText(page), "Local chat");
+    await emit({ ...directSnapshot, room: { ...directSnapshot.room, kind: "shared" } });
+    await page.locator(".room-kind", { hasText: "Shared chat" }).waitFor();
+    assert.match(await kindText(page), /^Shared chat/);
+    await emit(directSnapshot);
+    await page.locator(".room-kind", { hasText: "Local chat" }).waitFor();
     assert.equal(await page.locator(".empty-room .room-line").textContent(),
       "Your messages here count as typed in each agent's terminal.");
     assert.equal(await page.getByText("Name a member with @").isVisible(), false);

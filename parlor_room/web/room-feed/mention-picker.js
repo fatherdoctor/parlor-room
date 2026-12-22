@@ -2,6 +2,7 @@
 // decides whom it asks.
 import { writeDraft } from "../composer/box.js";
 import { useStore } from "../core/store.js";
+import { currentLook, groupFace } from "../looks.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { isDirect } from "./direct.js";
 import { Face, memberName, providerWords, roster, stateWords, useMembers } from "./members.js";
@@ -50,11 +51,12 @@ const rowId = row => `mention-${row.handle}`;
 
 function Choice({ row, selected, onChoose }) {
   const { member, handle } = row;
+  const look = useStore(currentLook);
   // The press must not take the focus from the text, or the phone keyboard would close.
   return html`
     <li class="member" role="option" id=${rowId(row)} aria-selected=${String(selected)} data-color=${member?.color}
       onMouseDown=${event => event.preventDefault()} onClick=${() => onChoose(row)}>
-      ${member && html`<${Face} member=${member} state />`}
+      ${member ? html`<${Face} member=${member} state />` : html`<${Face} member=${{ face: groupFace(look) }} />`}
       <span class="name">${member ? memberName(member) : "Everyone"}${member && html`<span
         class="visually-hidden">${stateWords(member)}</span>`}</span>
       <small><span class="handle">@${handle}</span> · <span class="provider">${member ? providerWords(member)

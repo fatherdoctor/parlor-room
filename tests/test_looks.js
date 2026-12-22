@@ -277,6 +277,16 @@ async function checkChoice() {
 async function checkFaces() {
   const { looks, current } = await openTab(memoryStorage());
   const look = current();
+  // "Everyone" has the group sign when the look has the word, else the blank face. The word is no face of an agent.
+  assert.equal(looks.groupFace({ ...look, group: "group" }), "group");
+  assert.equal(looks.groupFace({ ...look, group: undefined }), "blank");
+  assert.equal(looks.groupFace({ faces: [] }), "blank");
+  assert.equal(looks.groupFace(null), "blank");
+  assert(!look.faces.includes("group"));
+  if (look.group !== undefined) {
+    assert.equal(look.group, "group");
+    assert(read(`look-${look.name}/look.css`).includes('[data-face="group"]'), "the look draws its group sign");
+  }
   const agents = Array.from({ length: 8 }, (_, index) => ({ id: `agent-${index}`, role: "agent" }));
   const words = looks.faceWords([{ id: "operator", role: "operator" }, ...agents], look);
   assert.equal(words.get("operator"), look.person);

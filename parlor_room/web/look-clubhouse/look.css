@@ -141,6 +141,25 @@
 [data-look="clubhouse"] .face[data-face="frog"] { background-image: url("face-frog.png"); }
 [data-look="clubhouse"] .face[data-face="dog"] { background-image: url("face-dog.png"); }
 
+/* The sign for a group (three heads) is drawn in this folder from pixel blocks, in the look's own tokens. */
+[data-look="clubhouse"] .face[data-face="group"] {
+  --block: var(--look-slate);
+  --unit: calc(var(--face) / 20);
+  background-image:
+    linear-gradient(var(--block), var(--block)), linear-gradient(var(--block), var(--block)),
+    linear-gradient(var(--block), var(--block)), linear-gradient(var(--block), var(--block)),
+    linear-gradient(var(--block), var(--block)), linear-gradient(var(--block), var(--block));
+  background-repeat: no-repeat;
+  background-position:
+    calc(var(--unit) * 8) calc(var(--unit) * 2), calc(var(--unit) * 6) calc(var(--unit) * 7),
+    calc(var(--unit) * 2) calc(var(--unit) * 10), calc(var(--unit) * 1) calc(var(--unit) * 15),
+    calc(var(--unit) * 14) calc(var(--unit) * 10), calc(var(--unit) * 13) calc(var(--unit) * 15);
+  background-size:
+    calc(var(--unit) * 4) calc(var(--unit) * 4), calc(var(--unit) * 8) calc(var(--unit) * 5),
+    calc(var(--unit) * 4) calc(var(--unit) * 4), calc(var(--unit) * 6) calc(var(--unit) * 4),
+    calc(var(--unit) * 4) calc(var(--unit) * 4), calc(var(--unit) * 6) calc(var(--unit) * 4);
+}
+
 /* The frame of a room */
 [data-look="clubhouse"] .room,
 [data-look="clubhouse"] .room-side { background: var(--page); color: var(--text); }
