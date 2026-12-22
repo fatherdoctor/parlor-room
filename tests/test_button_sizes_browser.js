@@ -58,14 +58,15 @@ const buttonsOf = page => page.evaluate(() => [...document.querySelectorAll("but
     const edge = style.backgroundClip === "padding-box" ? parseFloat(style.borderTopWidth) : 0;
     const drawn = !clear(style.borderTopColor) && parseFloat(style.borderTopWidth) ? height : clear(style.backgroundColor) ? 0 : height - 2 * edge;
     return { name: (node.getAttribute("aria-label") ?? node.textContent).trim().slice(0, 40), width, height: Math.max(height, reach),
-      drawn, row: node.matches(".session-button, [role=menuitem]") };
+      drawn, row: node.matches(".session-button, [role=menuitem]"), face: node.matches(".face-row button") };
   }));
 
 async function check(page, view, names) {
   const buttons = await buttonsOf(page);
   for (const name of names) assert.ok(buttons.some(button => button.name.startsWith(name)), `${view} has ${name}: ${buttons.map(button => button.name)}`);
   for (const button of buttons) {
-    assert.ok(button.width >= 44 && button.height >= 44, `${view}, ${button.name}: a finger has ${button.width} x ${button.height} px`);
+    // The faces in the head stand close, so that four of them fit beside the title.
+    assert.ok(button.width >= (button.face ? 40 : 44) && button.height >= 44, `${view}, ${button.name}: a finger has ${button.width} x ${button.height} px`);
     if (!button.row) assert.ok(button.drawn <= 36.5, `${view}, ${button.name}: the eye sees ${button.drawn} px`);
   }
 }
@@ -99,10 +100,11 @@ for (const width of [360, 412]) {
       await page.locator(".pitch").waitFor();
       const head = await page.locator(".room-head").evaluate(node => node.offsetHeight);
       assert.ok(head >= 48 && head <= 56, `the head of a room has ${head} px`);
-      await check(page, "a room", ["Chats", "More", "Members", "Mention", "Add an image", "Send", "Use Gruff"]);
-      await page.locator(".open-members").click();
+      await check(page, "a room", ["Chats", "More", "Planner", "Mention", "Add an image", "Send", "Use Gruff"]);
+      await page.locator("#open-menu").click();
+      await page.getByRole("menuitem", { name: "Members" }).click();
       await check(page, "the members", ["Close"]);
-      await page.locator(".room-dialog .member button.name").first().click();
+      await page.locator(".room-dialog .member[data-color] button.name").last().click();
       await check(page, "the menu of a member", ["Mute"]);
       await page.getByRole("menuitem", { name: "Remove from room" }).click();
       await check(page, "the question", ["Cancel", "Remove"]);

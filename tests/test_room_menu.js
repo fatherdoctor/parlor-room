@@ -308,7 +308,7 @@ test("the order of the faces is free again 2 seconds after the last event of a p
     await page.waitForTimeout(1200);
     assert.equal(await names(), "S,R,Members", "each event of the pointer starts the time again");
     await waitFor("U,R,Members");
-  }, { viewport: { width: 390, height: 844 } });
+  }, { viewport: { width: 340, height: 844 } });
 });
 
 // A finger on the glass, as the browser of a phone reports it: no hover comes first, and the box can have the focus.

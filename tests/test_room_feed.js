@@ -409,6 +409,28 @@ test("nothing scrolls the page sideways at 320 px or at twice the text size", as
   }, { viewport: { width: 320, height: 640 } });
 });
 
+for (const width of [360, 412]) {
+  test(`at ${width} px the faces of four agents all stand beside the title`, async () => {
+    await withRoom(async ({ page, emit }) => {
+      await emit(snapshotOf(span(1, 3), { room: { ...fixture.room, label: "House" }, members: agents(4) }));
+      await waitForSeq(page, 3);
+      await lookLoaded(page);
+      const targets = await page.locator(".face-row button").evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+      const title = await page.locator(".room-title h1").evaluate(node => ({ ...node.getBoundingClientRect().toJSON(),
+        cut: node.scrollWidth > node.clientWidth || node.offsetHeight > 1.5 * parseFloat(getComputedStyle(node).lineHeight) }));
+      assert.equal(targets.length, 4);
+      assert.equal(await page.locator(".open-members").count(), 0);
+      assert.equal(title.cut, false, "the name is whole and has one line");
+      for (const [index, box] of targets.entries()) {
+        assert.ok(box.width >= 40 && box.height >= 44 && box.left >= (index ? targets[index - 1].right : title.right), JSON.stringify(targets));
+        assert.equal(box.top, targets[0].top, "one row");
+      }
+      assert.ok(targets[3].right <= (await boxOf(page, "#open-menu")).left, "clear of the three dots");
+      assert.ok((await boxOf(page, ".room-head")).height <= 56);
+    }, { viewport: { width, height: 740 }, touch: true });
+  });
+}
+
 test("a member has one face and one color in every place, and no two members share them", async () => {
   await withRoom(async ({ page, emit }) => {
     const members = [{ ...agents(1)[0], profile: { name: "First", face: "owl", look: "rose" } }, ...agents(5).slice(1)];
@@ -424,7 +446,7 @@ test("a member has one face and one color in every place, and no two members sha
     assert.ok(side.every(words => !/blank|slate|undefined/.test(words)), side.join());
     assert.deepEqual(await facesIn(".feed"), side);
     assert.deepEqual(await facesIn(".face-row"), side);
-    for (const [width, count, rest] of [[411, 3, "+2"], [360, 2, "+3"]]) {
+    for (const [width, count, rest] of [[412, 3, "+2"], [360, 3, "+2"], [340, 2, "+3"]]) {
       await page.setViewportSize({ width, height: 740 });
       await page.waitForFunction(text => document.querySelector(".open-members")?.textContent === text, rest);
       assert.deepEqual(await facesIn(".face-row"), side.slice(0, count));
@@ -433,7 +455,7 @@ test("a member has one face and one color in every place, and no two members sha
         return { left, right, wide, height };
       }));
       for (const [index, box] of targets.entries()) {
-        assert.ok(box.wide >= 44 && box.height >= 44 && (!index || box.left >= targets[index - 1].right), JSON.stringify(targets));
+        assert.ok(box.wide >= 40 && box.height >= 44 && (!index || box.left >= targets[index - 1].right), JSON.stringify(targets));
       }
       assert.ok(targets[0].left >= (await boxOf(page, ".room-title")).right, "beside the title");
     }
@@ -491,7 +513,7 @@ test("on a touch screen the heads of all messages are equally high, and each con
     await page.evaluate(() => { document.documentElement.dataset.textSize = "small"; });
     for (const part of [".feed button.name", ".fold", ".face-row button", ".at-button", ".add-button", ".send-button"]) {
       const box = await boxOf(page, `.room ${part}`);
-      assert.ok(box.height >= 44 && box.width >= 44, `${part}: ${box.width} x ${box.height}`);
+      assert.ok(box.height >= 44 && box.width >= (part.startsWith(".face-row") ? 40 : 44), `${part}: ${box.width} x ${box.height}`);
     }
   }, { viewport: { width: 390, height: 844 }, touch: true });
 });
