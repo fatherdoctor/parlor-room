@@ -99,6 +99,10 @@ class Refused(Exception):
         self.retry_after = retry_after
 
 
+class RoomNeeded(Exception):
+    """The agent is in several rooms and the command names none. The text is the sentence with the rooms."""
+
+
 class NoAnswer(Exception):
     """No complete, well-formed answer of the console account arrived."""
 
@@ -239,8 +243,6 @@ def _ask(member, verb, fields):
     """One request: the open connection, the checked answer, and the bytes that arrived behind its line."""
     request_id = secrets.token_hex(16)
     room = fields.pop("room", None) or member.room
-    if room is None and verb not in ("read", "idle"):
-        raise ValueError("Name the room: --room ID, as read prints it")
     request = json.dumps({**fields, "id": request_id, "verb": verb, **({} if room is None else {"room": room}),
                           "token": read_token(member.token_file)}).encode("ascii") + b"\n"
     if len(request) > MAX_JSON:
@@ -279,6 +281,10 @@ def _checked(line, verb, request_id):
             raise NoAnswer("The room's refusal is malformed")
         if type(retry_after) not in (int, float) or not 0 <= retry_after < math.inf:
             retry_after = None
+        rooms = answer.get("rooms")
+        if error == "room_needed" and isinstance(rooms, list) and all(isinstance(room, dict) for room in rooms):
+            raise RoomNeeded(f"You are in {len(rooms)} rooms. Name one: " + ", ".join(
+                f'--room {shlex.quote(_one_line(room.get("id"), 64))} for "{_one_line(room.get("label"), 60)}"' for room in rooms))
         raise Refused(code, error, retry_after)
     if (answer.get("ok", True) is not True or answer.get("id", request_id) != request_id
             or any(key not in answer for key in ANSWER_KEYS.get(verb, ()))):
@@ -721,7 +727,7 @@ def _run_read(args):
     seen = [item["seq"] for item in [*answer["triggers"], *answer["items"]]]
     if seen and answer["more"] is False:
         lines.append(f'When you have read this: "parlor-room member ack {max(seen)}{_in_room(room)}".')
-    lines += [*_waiting(answer), *_notes(answer)]
+    lines += [*_notes(answer), *_waiting(answer)]
     print("\n".join(lines))
 
 
@@ -867,7 +873,7 @@ def add_arguments(commands):
         if asks:
             # SUPPRESS: the default of this parser must not replace a value given before the verb.
             parser.add_argument("--member", metavar="FILE", default=argparse.SUPPRESS, help=file_help)
-            parser.add_argument("--room", metavar="ID", help="the room, as read prints it; else the room of the member file")
+            parser.add_argument("--room", metavar="ID", help="the room, as read prints it; else the room of the member file, or the only one that you are in")
         if trigger:
             parser.add_argument("trigger", type=_trigger, help="the trigger that read prints")
         return parser
@@ -903,7 +909,8 @@ def add_arguments(commands):
 
 def run(args):
     """Run the member command; return its exit status. Every refusal prints its reason. A note says with its status what
-    happened: 2 wrong use or a wrong member file, 3 the room said no, 4 no answer. Any other failure is 1."""
+    happened: 2 wrong use or a wrong member file, 3 the room said no, 4 no answer. Any other failure is 1. A command without a room of an agent in several rooms ends with
+    2, whatever the verb, and the sentence has the rooms."""
     wrong, refused, silent = (2, 3, 4) if args.verb == "note" else (1, 1, 1)
     try:
         if not hasattr(socket, "SO_PEERCRED"):
@@ -915,6 +922,8 @@ def run(args):
         reason = f"refused: {refusal.code} {_one_line(refusal.error)}"
         if refusal.retry_after is not None:
             reason += f"; try again in {math.ceil(refusal.retry_after)} seconds"
+    except RoomNeeded as error:
+        status, reason = 2, str(error)
     except TooManyNotes as error:
         status, reason = refused, str(error)
     except (NoAnswer, ValueError, OSError) as error:

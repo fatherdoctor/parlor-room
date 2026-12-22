@@ -233,8 +233,9 @@ Room; the command sends the token to no other. Two more keys are optional: `imag
 fetched images, and `voice_file`, a file that says how the agent writes in the room.
 
 `id` and `room` are optional for a live member. Without `room`, `read` gives the room that waits longest and prints each
-following command with `--room` and the ID of that room. Use the commands as they are printed: every other command needs
-the room. An agent in several group rooms needs one member file, without `room`. A direct room has a socket of its own, so
+following command with `--room` and the ID of that room. Use the commands as they are printed. An agent in one group room
+can leave `--room` out everywhere. In several, every command but `read` needs it: without it the command says which rooms
+there are and ends with status 2. An agent in several group rooms needs one member file, without `room`. A direct room has a socket of its own, so
 it needs a file of its own.
 
 The command takes `--member FILE`, else the file that
@@ -262,7 +263,7 @@ A hook that sends a message to another agent by some other way can put a short l
 
     printf '%s' "Blue it is. Ship it." | parlor-room member note --to moss
 
-With one socket for every room, name the room with `--room ID`. `--to operator` addresses the person. The page then shows the line as one to the person, and nobody gets a signal.
+An agent in several rooms names the room with `--room ID`. `--to operator` addresses the person. The page then shows the line as one to the person, and nobody gets a signal.
 
 Put a line of your own there, never the content of a mail. The command ends within 2 seconds, prints nothing on standard output
 and tries once. A hook can ignore its exit status: 0, the line is in the room, or the same line was there already; 2, wrong use

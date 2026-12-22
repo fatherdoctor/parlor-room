@@ -21,7 +21,7 @@ from unittest.mock import patch
 from parlor_room import registry, terminal_owner
 from parlor_room.room import catalog, cli, endpoint, members, service, store, wake, wake_owner
 from parlor_room.room.endpoint import Answer
-from test_room_catalog import RoomsCase
+from test_room_catalog import RoomsCase, row_of
 
 ROOT = Path(__file__).resolve().parents[1]
 SHARED, OWN = "5a" * 32, "6b" * 32
@@ -217,10 +217,21 @@ class IdleTests(SiteCase):
 
 
 class RoomTests(SiteCase):
+    def test_a_command_without_a_room_goes_to_the_only_one_and_never_guesses(self):
+        ack = {"through": 0}
+        self.assertEqual(self.answer("ack", token=OWN, **ack), (403, "member_not_active"), "in no room")
+        self.rooms.create("Meadow", ["rivet"])
+        garden = self.rooms.create("Garden", ["scout"]).id
+        self.assertEqual(self.answer("ack", token=OWN, **ack), (200, None))
+        orchard = self.rooms.create("Orchard", ["scout"]).id
+        self.assertEqual(json.loads(self.ask("ack", token=OWN, **ack)), {
+            "id": "a" * 32, "ok": False, "code": 409, "error": "room_needed", "retry_after": None,
+            "rooms": [{"id": garden, "label": "Garden"}, {"id": orchard, "label": "Orchard"}]}, "its own rooms and no other")
+
     def test_a_note_names_its_room_and_goes_nowhere_else(self):
         mine, other = (self.rooms.create(label, ["scout"]).id for label in ("Garden", "Orchard"))
         words = {"client_msg_id": "c" * 32, "body": "The tests are green."}
-        self.assertEqual(self.answer("note", token=OWN, **words), (422, "invalid_message"), "no room is guessed")
+        self.assertEqual(self.answer("note", token=OWN, **words), (409, "room_needed"), "no room is guessed")
         self.answer("note", token=OWN, room=mine, to="operator", **words)
         for room, notes in ((mine, [["operator"]]), (other, [])):
             with store.transaction(room) as tx:
@@ -251,7 +262,7 @@ class RoomTests(SiteCase):
         self.assertEqual(self.answer("read", token=OWN, room=mine), (200, None))
         for room in (None, 7, [mine]):
             self.assertEqual(self.answer("read", token=OWN, room=room), (422, "invalid_message"))
-        self.assertEqual(self.answer("ack", token=OWN, through=1), (422, "invalid_message"), "only read and idle need no room")
+        self.assertEqual(self.answer("ack", token=OWN, through=1), (200, None), "its only room")
 
     def test_the_same_rooms_are_read_whatever_the_request_names(self):
         for label in ("Garden", "Orchard"):
@@ -325,9 +336,11 @@ class CommandTests(SiteCase):
         out = self.run_in("rivet", "read")[1]
         command = re.search(r'"parlor-room member (ack \d+ --room \S+)"', out)[1].split()
         self.assertEqual(self.run_in("rivet", *command)[:2], [0, "Acknowledged through 1; 0 unread.\n"])
+        self.assertEqual(self.run_in("rivet", "ack", 1)[0], 0, "its only room")
+        self.rooms.create("Orchard", ["rivet"])
         status, _, error = self.run_in("rivet", "ack", 1)
-        self.assertEqual(status, 1)
-        self.assertIn("Name the room", error)
+        self.assertEqual(status, 2)
+        self.assertIn(f'--room {room} for "Garden"', error)
 
     def test_a_member_file_of_before_still_works(self):
         room = self.rooms.create("Garden", ["rivet"]).id
@@ -337,6 +350,50 @@ class CommandTests(SiteCase):
         self.assertIn('Room "Garden"', self.run_in("rivet", "read", file=old)[1])
         self.assertEqual(self.run_in("rivet", "ack", 1, file=old)[0], 0)
         self.assertEqual(cli.load_member(str(old)).room, room)
+
+
+class OldCallsTests(SiteCase):
+    """The commands that docs/linking-agents.md of 0.2.8 has, word for word, at a site with one room in its configuration
+    and no `agent_socket`. They work with the member file of 0.2.8 and with the one that the first link makes."""
+
+    blocks = (("desk", [row_of("rivet"), row_of("moss")]),)
+
+    def block(self, name, rows, **fields):
+        tokens = {"rivet": SHARED, "moss": OWN}
+        return super().block(name, [{**row, "token_sha256": hashlib.sha256(tokens[row["session"]].encode()).hexdigest()}
+                                    for row in rows], **fields)
+
+    def configuration(self):
+        return {key: value for key, value in super().configuration().items() if key != "agent_socket"}
+
+    def test_each_call_of_0_2_8_works_without_a_room(self):
+        place = {"socket": str(self.folder / "desk.sock")}
+        files = (self.write_member("old.json", SHARED, id="rivet", room="desk", **place), self.write_member("new.json", SHARED, **place))
+        for file in files:
+            with self.subTest(file=file.name):
+                def call(*args, text=""):
+                    status, out, error = self.run_in("rivet", *args, text=text, file=file)
+                    self.assertEqual((status, error), (0, ""), args)
+                    return out
+
+                def ask():
+                    self.say("desk", "@rivet Which color?")
+                    return re.search(r"asks you: trigger ([0-9a-f]{32})", call("read"))[1]
+
+                trigger = ask()
+                number = self.query("desk", "SELECT MAX(seq) FROM messages")[0][0]
+                self.assertEqual(call("ack", number), f"Acknowledged through {number}; 0 unread.\n")
+                call("working", trigger)
+                call("post", trigger, text="Blue it is.")
+                call("decline", ask())
+                self.assertRegex(call("key", trigger), r"^k-[0-9a-f]{32}\n$")
+                for to in (("--to", "moss"), ("--to", "operator"), ()):
+                    self.assertEqual(call("note", *to, text=f"Ship it, {file.name}."), "")
+                # An image needs a stored one: the room is found, and it says that this message has none.
+                status, _, error = self.run_in("rivet", "image", number, file=file)
+                self.assertEqual(status, 1)
+                self.assertRegex(error, r"^parlor-room: refused: 404 ")
+        self.assertEqual(len(self.query("desk", "SELECT seq FROM messages WHERE kind = 'note'")), 6)
 
 
 del RoomsCase

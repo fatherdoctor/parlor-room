@@ -709,7 +709,7 @@ class Request:
         "note": (("client_msg_id", "body"), ("to",)),
         "idle": ((), ("member",)),
     }
-    # The verbs that work without a room, on the socket of the site only.
+    # The verbs that find their room among several, on the socket of the site only. Every other one needs its name then.
     ROOMLESS = ("read", "idle")
 
     @staticmethod
@@ -806,10 +806,11 @@ class Request:
 
     @classmethod
     def names_room(cls, fields, room):
-        """The request is for this room. With `room` None, on the socket of the site: it names a room, or needs none."""
+        """The request is for this room. With `room` None, on the socket of the site: it names a room or none, and
+        `SiteListener.for_room` finds the one that is meant."""
         if room is not None:
             return isinstance(fields.get("room"), str) and fields["room"] == room.id
-        return isinstance(fields["room"], str) if "room" in fields else fields["verb"] in cls.ROOMLESS
+        return "room" not in fields or isinstance(fields["room"], str)
 
     @classmethod
     def check(cls, fields, room):
@@ -1208,6 +1209,14 @@ class Listener:
         return {}, None
 
 
+class RoomNeeded(Refusal):
+    """The agent is in several rooms and named none. The answer holds its own rooms and says nothing of any other."""
+
+    def __init__(self, rooms):
+        super().__init__(409, "room_needed")
+        self.rooms = [{"id": room.id, "label": room.label} for room in rooms]
+
+
 class Waiting:
     """What waits for one agent in one room, read in one transaction."""
 
@@ -1286,6 +1295,8 @@ class SiteListener(Listener):
         rooms = self.rooms_of(gates, caller.member_id)
         if "room" in fields:
             chosen = next((room for room, _ in rooms if room.id == fields["room"]), None)
+        elif len(rooms) > 1 and verb not in Request.ROOMLESS:
+            raise RoomNeeded([room for room, _ in rooms])
         else:
             chosen = self.longest(rooms) if rooms else None
         if chosen is None:
@@ -1369,4 +1380,4 @@ def summary(tx):
 def refusal_answer(request_id, refusal):
     """The socket answer of a refusal: one shape for every verb."""
     return {"id": request_id, "ok": False, "code": refusal.code, "error": refusal.error,
-            "retry_after": refusal.retry_after}
+            "retry_after": refusal.retry_after, **({"rooms": refusal.rooms} if isinstance(refusal, RoomNeeded) else {})}
