@@ -193,7 +193,6 @@ An empty room shows "No agent is in this room" and the button "Agents".
 | Case | What happens |
 |---|---|
 | Two agents of one account, one member file | Each is itself (section 3). A command outside a session is refused |
-| The server stops between the catalog row and the new database | The next start makes the database; a room with no messages loses nothing |
 | `room_data` is not private, or the catalog cannot be read | Configured rooms open as in v0.2; "New room" is dim with one line that names the folder and the repair |
 | A registration goes away while the agent is in rooms | It shows as `not_linked` there and is neither woken nor let in; its place in the rooms stays |
 | An agent reads with no room and is in none, or is taken out while it writes | `403 member_not_active`; the command prints "You are in no room." or "You are not in this room." |
@@ -221,20 +220,18 @@ without the change, and gets a review by two different models. All tests use inv
    Tests: each limit and refusal; a stale revision; signed out and a foreign Origin; a room made, used and deleted with
    no restart; a stop in the middle of each; `open_asks`; a v0.2 configuration opens; a deleted room stays deleted.
 
-2. **deep: One link and one socket for an agent.**
+2. **deep: One link and one socket for an agent** (sections 2, 3, 5 and 6).
    Files: `parlor_room/room/agents.py` (new), `parlor_room/registry.py`, `parlor_room/server.py` (the flags of
    `link`), `parlor_room/room/members.py`, `parlor_room/room/cli.py`, `parlor_room/room/wake.py`,
    `parlor_room/room/wake_owner.py`, `tests/test_agent_link.py`, `tests/test_room_members_site.py`,
    `tests/test_room_cli_rooms.py`, `tests/test_room_wake_rooms.py`.
-   Sections 2, 3, 5 and 6.
    Tests: two agents of one account with one member file, each as itself, from real processes; a caller outside a
    session, and one under two registrations, refused; `idle` with and without `member`; no word about a room the agent
    is not in; the oldest ask first and `waiting`; two rooms and one agent give one wake; a second link keeps the token.
 
-3. **build: The page.**
+3. **build: The page** (section 11, over a fake of the routes).
    Files: `parlor_room/web/rooms/` (new: `index.js`, `new-room.js`, `room-menu.js`, `rooms.css`),
    `parlor_room/web/modules.js`, `parlor_room/web/index.html`, `tests/test_rooms_page.js`.
-   Section 11, over a fake of the routes.
    Tests: a gray and a warning row; a refusal keeps the text; the sentence after an add; rename; the question before
    a deletion; `409 stale`; a room that another device made appears; an empty room; 360 px wide; keyboard only.
 
