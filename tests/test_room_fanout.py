@@ -421,6 +421,27 @@ class FeedTests(FanoutCase):
         self.assertEqual((item["kind"], item["for_seq"], item["mentions_you"]), ("working", 1, False))
         self.assertNotIn("trigger", item)
 
+    def test_a_final_message_names_its_ask_while_the_ask_is_stored(self):
+        ask = self.post("@codex-c please look")[0]
+        reply = self.seq("Reviewed.", sender="codex-c", for_seq=ask.seq)
+        old = self.seq("From before the link.", sender="codex-c")
+        links = lambda: {item["seq"]: item.get("in_reply_to") for item in self.read()["items"]}
+        self.assertEqual(links(), {ask.seq: None, reply: ask.msg_id, old: None})
+        with store.transaction("desk") as tx:
+            fanout.prune(tx, reply)
+            tx.execute("DELETE FROM messages WHERE seq < ?", (reply,))
+        self.assertEqual(links(), {reply: None, old: None})
+        self.assertFalse({"in_reply_to", "for_seq"} & set(self.read()["items"][0]))
+
+    def test_a_person_is_the_operator_whatever_the_stored_id_is(self):
+        person = Principal("account-7", "operator")
+        with store.transaction("desk") as tx:
+            stored = store.append(tx, Message(person.member_id, person.role, "c7" * 16, "Hello.", standing="local"))
+            fanout.stage(tx, stored, person)
+        answer = self.read()
+        self.assertEqual([(item["from"], item["role"]) for item in answer["items"]], [("operator", "operator")])
+        self.assertNotIn(person.member_id, json.dumps(answer))
+
     def test_a_notice_is_a_notice(self):
         self.post("Wakes stopped.", sender="room", kind="notice")
         self.assertEqual(self.read()["items"][0]["role"], "notice")
