@@ -3,8 +3,8 @@
 The store, the rate counter, the fanout, the triggers, the wake ledger, the pipeline and the controller are the
 real modules. The policy, the members, the mutes, the handoff call and the endpoint are stand-ins that
 a test sets, so these tests hold while those modules are stubs and after they are built. A test makes each pass
-itself (`tick`), except the tests of the thread. No test opens a socket. All members, rooms and messages are
-invented.
+itself (`tick`), except the tests of the thread. Only the test of `reachable` opens a socket, in its own folder.
+All members, rooms and messages are invented.
 """
 
 import json
@@ -44,6 +44,11 @@ BUSY = Answer("refused", "busy", written=True)
 OFF = Answer("refused", "off", written=True)
 UNCONFIRMED = Answer("refused", "unconfirmed", written=True)
 NO_ANSWER = Answer("no_answer", written=True)
+
+
+def automation(state="on", reason=None):
+    """The key of the snapshot while nobody sleeps. These tests serve no socket."""
+    return {"state": state, "reason": reason, "asleep": [], "reachable": False}
 
 
 class Crash(BaseException):
@@ -705,11 +710,11 @@ class ReminderTests(WakeCase):
         self.assertEqual((self.row(trigger_id)["state"], self.cap()), ("repeated", 1))
         self.tick(STOP - 1)
         self.assertEqual((self.row(trigger_id)["state"], self.notices()), ("repeated", []))
-        self.assertEqual(self.summary()["automation"], {"state": "on", "reason": None})
+        self.assertEqual(self.summary()["automation"], automation())
         self.tick(1)
         self.assertEqual(self.row(trigger_id)["state"], "stopped")
         self.assertEqual(self.notices(), ["Wakes stopped for @claude-a: no response."])
-        self.assertEqual(self.summary()["automation"], {"state": "stopped", "reason": "no_response"})
+        self.assertEqual(self.summary()["automation"], automation("stopped", "no_response"))
         self.tick(60)
         self.tick(nudged=("claude-a",))
         self.assertEqual((len(self.asked), len(self.notices())), (2, 1))
@@ -765,7 +770,7 @@ class ReminderTests(WakeCase):
         self.assertEqual((len(self.asked), self.causes()[-1]), (4, "operator"))
         self.assertEqual(self.states()[handed], "sent")
         self.assertEqual(self.states()[mention], "sent")
-        self.assertEqual(self.summary()["automation"], {"state": "on", "reason": None})
+        self.assertEqual(self.summary()["automation"], automation())
 
 
 class RestartTests(WakeCase):
@@ -905,7 +910,7 @@ class HousekeepingTests(WakeCase):
         self.assertEqual(found, {
             "allowance": {"room_auto_left": CAP - 1, "members": {
                 "claude-a": waits, "runner-7": nothing, "codex-c": waits, "gemini-d": nothing}},
-            "automation": {"state": "on", "reason": None}})
+            "automation": automation()})
         # The shape is that of the fixture of the page.
         self.assertEqual(sorted(found), ["allowance", "automation"])
         for key in found:
@@ -1087,6 +1092,99 @@ class UnknownTests(WakeCase):
         self.assertIs(wake.Controller.unrecognized("claude-a"), False)
         self.answers("u")
         self.assertIs(wake.Controller.unrecognized("claude-a"), True)
+
+
+class AsleepTests(WakeCase):
+    """The key `asleep`: the members that only their owner can make wakeable again."""
+
+    def asleep(self, room="desk"):
+        return self.summary(room)["automation"]["asleep"]
+
+    def end_ask(self):
+        with store.transaction("desk") as tx:
+            triggers.cancel(tx, {"member": "claude-a"}, "stopped")
+
+    def test_only_a_no_that_the_owner_has_to_change_is_sleep_and_it_goes_with_the_ask(self):
+        nothing = lambda: None
+        cases = (
+            ("the switch is off", OFF, nothing, ["claude-a"]),
+            ("no endpoint runs", Answer("refused", "unavailable", written=True), nothing, ["claude-a"]),
+            ("busy", BUSY, nothing, []),
+            ("the wake arrives", ACCEPTED, nothing, []),
+            ("nobody knows", UNCONFIRMED, nothing, []),
+            ("paused", OFF, lambda: self.paused.add("claude-a"), []),
+            ("muted", OFF, lambda: self.hidden.add("claude-a"), []),
+            ("outside the window", OFF, lambda: setattr(self, "window_opens", self.now + 600), []),
+            ("no reply left", OFF, lambda: setattr(self, "reply_answer", Decision(False, "reply_limit", 40.0)), []),
+        )
+        for name, answer, before, expected in cases:
+            with self.subTest(name):
+                wake.Controller.stop()
+                self.paused.clear()
+                self.hidden.clear()
+                self.window_opens, self.reply_answer, self.answer = 0, Decision(True), answer
+                self.now += wake.OPEN_SECONDS
+                self.ask()
+                before()
+                self.tick()
+                self.assertEqual(self.asleep(), expected)
+                self.end_ask()
+                self.assertEqual(self.asleep(), [])
+
+    def test_the_next_wake_that_arrives_ends_it(self):
+        self.answer = OFF
+        self.ask()
+        self.tick()
+        self.assertEqual(self.asleep(), ["claude-a"])
+        self.answer = ACCEPTED
+        self.tick(wake.OFF_FIRST_LOOK)
+        self.assertEqual(self.asleep(), [])
+
+    def test_a_member_that_was_not_asked_here_is_not_asleep(self):
+        self.answer = OFF
+        self.ask(room="den")
+        self.tick(room="den")
+        self.assertEqual((self.asleep("den"), self.asleep("desk")), (["claude-a"], []))
+
+    def test_a_member_without_a_wake_socket_sleeps_while_it_has_an_ask(self):
+        self.assertEqual(self.asleep(), [])
+        seq = self.say("@gemini-d please look")
+        self.tick()
+        self.assertEqual(self.asleep(), ["gemini-d"])
+        self.read("gemini-d")
+        self.acknowledge(seq, "gemini-d")
+        self.assertEqual(self.asleep(), [])
+
+
+class ReachableTests(WakeCase):
+    """The key `reachable`, with the real member sockets in the folder of the test."""
+
+    def serve(self, listener):
+        thread = threading.Thread(target=listener.run, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 10)
+        self.assertTrue(ThreadTests.wait_for(lambda: listener.key in members.Listener.serving))
+        # Runs before the join. A listener that has ended returns from `stop` at once.
+        self.addCleanup(listener.stop)
+        return thread
+
+    def test_it_is_false_from_the_end_of_the_socket_of_the_room_to_its_next_start(self):
+        folder = self.ledger.parent
+        solo = RoomConfig("solo", "Solo", str(folder.parent / "rooms" / "solo.sqlite3"), str(folder / "solo.sock"),
+                          ROSTER[:1], form="direct")
+        store.configure((*(entry.room for entry in store.Database.configured.values()), solo))
+        reachable = lambda: {room: self.summary(room)["automation"]["reachable"] for room in ("desk", "solo")}
+        self.assertEqual(reachable(), {"desk": False, "solo": False})
+        for make, room in ((lambda: members.SiteListener(str(folder / "site.sock")), "desk"),
+                           (lambda: members.Listener(solo), "solo")):
+            with self.subTest(room):
+                for _ in range(2):
+                    listener = make()
+                    thread = self.serve(listener)
+                    self.assertEqual(reachable(), {"desk": room == "desk", "solo": room == "solo"})
+                    listener.stop()
+                    thread.join(10)
+                    self.assertEqual(reachable(), {"desk": False, "solo": False})
 
 
 class ThreadTests(WakeCase):

@@ -13,7 +13,7 @@ import { isDirect, roomLabel } from "./direct.js";
 import { Feed, followSnapshots, isShown, roomUi, setRoomUi } from "./feed.js";
 import { DraftImage, openPicker } from "./image.js";
 import { MemberMenu } from "./member-menu.js";
-import { Face, memberName, peopleWords, pressName, providerWords, stateWords, useMembers } from "./members.js";
+import { Face, memberName, peopleWords, pressName, providerWords, stateWords, useMembers, withSleepLine } from "./members.js";
 import { MentionPicker } from "./mention-picker.js";
 import { cleanText, followPosts, postsOf, restorePosts, sendPost } from "./outbox.js";
 import { loadPitchStyle, withRequest } from "./pitch.js";
@@ -51,6 +51,9 @@ function typeMention(field) {
   field.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+const UNREACHED = { margin: ".3rem var(--room-edge) 0", color: "var(--muted)", textAlign: "center" };
+const EMPTY_LINE = { margin: "0" };
+
 // The message bar. It alone reads the draft, so a key in the text draws no message again.
 function MessageBar({ roomId, snapshot, members, mention, field }) {
   const draft = useStore(state => state.drafts[roomId] ?? "");
@@ -87,9 +90,16 @@ function MessageBar({ roomId, snapshot, members, mention, field }) {
     ${hasAsks && html`<${Asks} words=${words} draft=${draft} field=${field} onPress=${() => typeMention(field())} />`}
     <p class="send-line" role="status">${speaks ? reason : ""}</p>
   `;
-  // The place of the image is always there. A part that comes and goes beside the box would take the focus out of it.
+  // Only a server that says so: an older one does not have the key.
+  const unreached = snapshot.automation?.reachable === false;
+  // The place of the image is always there. A part that comes and goes beside the box would take the focus out of it. So the
+  // line about the agents stands in that place too, and is there while it is empty: a screen reader then reads its words.
   return html`
-    <div class="draft-place"><${DraftImage} context=${context} /></div>
+    <div class="draft-place">
+      <p class="unreached" role="status" style=${unreached ? UNREACHED : EMPTY_LINE}>${unreached
+        ? "Agents cannot reach this room now. Your message waits here for them." : ""}</p>
+      <${DraftImage} context=${context} />
+    </div>
     <${ComposerBox} viewId=${roomId} kind="room" onSubmit=${submit}
       controls=${{ reason, actions, placeholder: "Message" }} />
   `;
@@ -146,7 +156,7 @@ function MemberList({ members, opens, onMember, onPerson }) {
           <${Face} member=${member} state onClick=${open ? pressName : undefined} />
           ${open ? html`<button type="button" class="name" aria-haspopup="menu"
             onClick=${event => onMember(member, event.currentTarget)}>${name}</button>` : html`<span class="name">${name}</span>`}
-          <small><span class="handle">@${member.handle}</span> · <span class="provider">${providerWords(member)}</span></small>
+          <small><span class="handle">@${member.handle}</span> · <span class="provider">${providerWords(withSleepLine(member))}</span></small>
         </div>
       `;
     })}
@@ -392,7 +402,7 @@ function Room({ entry }) {
         <${MemberList} members=${members} opens=${opens} onMember=${openMenu} onPerson=${onPerson} /></${RoomDialog}>`}
       ${!direct && administers && html`<${RoomActs} key="acts" roomId=${roomId} label=${label} members=${members} snapshot=${snapshot}
         act=${act} setAct=${setAct} />`}
-      ${chosen && html`<${MemberMenu} key=${`menu ${chosen.id}`} roomId=${roomId} member=${chosen} at=${menu.at}
+      ${chosen && html`<${MemberMenu} key=${`menu ${chosen.id}`} roomId=${roomId} member=${withSleepLine(chosen)} at=${menu.at}
         listName=${listed?.label}
         offers=${offers}
         rename=${canRename ? () => { setMenu(null); setRenaming(chosen.id); } : null}
