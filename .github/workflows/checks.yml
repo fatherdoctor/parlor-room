@@ -13,7 +13,8 @@ permissions:
 
 concurrency:
   group: checks-${{ github.ref }}
-  cancel-in-progress: true
+  # A run may finish; of the merges that come in the meantime only the newest waits. With a cancel, macOS never ended.
+  cancel-in-progress: false
 
 jobs:
   python:
@@ -27,6 +28,8 @@ jobs:
     env:
       PARLOR_NO_TERMS: "1"
       PYTHONUTF8: "1"
+      # The release check installs from Debian's own wheels, and they do not fit this Python. It runs elsewhere.
+      RELEASE_CHECK_WHEELHOUSE: /nonexistent
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
