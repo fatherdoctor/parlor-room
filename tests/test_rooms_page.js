@@ -260,7 +260,8 @@ test("by keyboard only: open, tick, create, close", async () => {
     await page.keyboard.press("Enter");
     await dialog.waitFor();
     await page.keyboard.press("Escape");
-    await dialog.waitFor({ state: "detached" });
+    // The dialog is closed a moment before its close is told, and a key in between would open the one that is going.
+    await page.locator(".rooms-dialog").waitFor({ state: "detached" });
     assert.equal(await hasFocus(button), true);
     await page.keyboard.press("Enter");
     await dialog.waitFor();
