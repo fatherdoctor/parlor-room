@@ -108,17 +108,24 @@ class AccessApiTests(unittest.TestCase):
         for name, change, step in cases:
             with self.subTest(name), patch.object(access_api, "mail_pairs", return_value=[GARDEN]):
                 self.start()
+                moss_device = self.device_id("moss")
                 code, answer = self.call(UPDATE, "kite", {"account": "moss", "revision": 1, **change})
                 self.assertEqual((code, answer["revision"]), (200, 1 + step))
                 self.assertEqual(self.account("moss"), {**person("Moss", "operator"), **change, "revision": 1 + step})
                 self.assertEqual(self.call(ME, "moss")[0], 401 if step else 200)
                 self.assertEqual(self.call(ME, "pebble")[0], 200)
+                listed = self.call(ACCOUNTS, "kite")[1]
+                moss_devices = next(row["devices"] for row in listed["accounts"] if row["id"] == "moss")
+                self.assertEqual([device["id"] for device in moss_devices], [] if step else [moss_device])
+                self.assertEqual(any(device["id"] == moss_device for device in listed["devices"]), not step)
 
     def test_a_grant_shows_only_while_the_host_names_the_pair(self):
         with patch.object(access_api, "mail_pairs", return_value=[GARDEN]):
             self.assertEqual(self.call(UPDATE, "kite", {"account": "moss", "revision": 1, "mail": ["box-1"]})[0], 200)
             self.values["moss"] = self.access.sign_in("moss")
-            self.assertEqual(self.call(ME, "moss")[1]["mail"], [GARDEN])
+            me_answer = self.call(ME, "moss")[1]
+            self.assertEqual(me_answer["mail"], [GARDEN])
+            self.assertEqual([device["id"] for device in me_answer["devices"]], [self.device_id("moss")])
             self.assertEqual(self.call(ACCOUNTS, "kite")[1]["mail"], [GARDEN])
         # The site of today names no pair.
         self.assertEqual(self.call(ME, "moss")[1]["mail"], [])
@@ -154,6 +161,8 @@ class AccessApiTests(unittest.TestCase):
             ("no revision", "kite", {"account": "moss", "role": "viewer"}, 422, None),
             ("an unknown account", "kite", {"account": "scout", "revision": 1, "role": "viewer"}, 404, None),
             ("a body that is no object", "kite", ["moss"], 422, None),
+            ("a signed-out caller with a bad body", "x" * 43, ["moss"], 401, None),
+            ("an operator with a bad body", "moss", ["moss"], 403, None),
         )
         before = copy.deepcopy(self.access.record)
         for name, who, body, code, error in cases:

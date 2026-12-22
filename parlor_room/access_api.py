@@ -101,6 +101,14 @@ def shown(device, here, **more):
             "this": this, "this_device": this, **more}
 
 
+def live_devices(listing, account=None):
+    """Devices whose account is enabled and at the same revision: a revision bump ends all earlier ones."""
+    by_id = {account["id"]: account} if account else {row["id"]: row for row in listing["accounts"]}
+    return [device for device in listing["devices"]
+            if (owner := by_id.get(device["account"]))
+            and owner["enabled"] is True and owner["revision"] == device["revision"]]
+
+
 def me(request, audit):
     listing = request.settings.access.accounts()
     account = caller(listing, request.device, ME)
@@ -109,20 +117,21 @@ def me(request, audit):
         "account": account["id"], "label": account["label"], "role": account["role"],
         "revision": account["revision"], "capabilities": list(capabilities(account["role"])),
         "mail": [pair for pair in mail_pairs(request.settings) if pair["id"] in account["mail"]],
-        "devices": [shown(device, here) for device in listing["devices"] if device["account"] == account["id"]]})
+        "devices": [shown(device, here) for device in live_devices(listing, account)]})
 
 
 def accounts(request, audit):
     listing = request.settings.access.accounts()
     caller(listing, request.device, LIST)
     here = request.device.device_id
+    devices = live_devices(listing)
     return Response(200, {
         "accounts": [{"id": account["id"], "label": account["label"], "role": account["role"],
                       "enabled": account["enabled"], "mail": list(account["mail"]), "revision": account["revision"],
-                      "devices": [shown(device, here) for device in listing["devices"]
+                      "devices": [shown(device, here) for device in devices
                                   if device["account"] == account["id"]]}
                      for account in listing["accounts"]],
-        "devices": [shown(device, here, account=device["account"]) for device in listing["devices"]],
+        "devices": [shown(device, here, account=device["account"]) for device in devices],
         "mail": mail_pairs(request.settings),
         # False while making an account refuses.
         "can_add": ROUTES[CREATE].handler is not not_built})
@@ -145,16 +154,16 @@ def change(request, key, audit, edit):
 
 def update(request, audit):
     body = request.body
-    if not isinstance(body, dict) or not set(body) <= {"account", "revision", *CHANGES} or not set(body) & set(CHANGES):
-        raise Refused(422, "invalid_key")
-    if type(body.get("revision")) is not int:
-        raise Refused(422, "invalid_revision")
-    for key, good in CHECKS.items():
-        if key in body and not good(body[key]):
-            raise Refused(422, f"invalid_{key}")
     named = {pair["id"] for pair in mail_pairs(request.settings)}
 
     def edit(record, actor):
+        if not isinstance(body, dict) or not set(body) <= {"account", "revision", *CHANGES} or not set(body) & set(CHANGES):
+            raise Refused(422, "invalid_key")
+        if type(body.get("revision")) is not int:
+            raise Refused(422, "invalid_revision")
+        for key, good in CHECKS.items():
+            if key in body and not good(body[key]):
+                raise Refused(422, f"invalid_{key}")
         account = one(record["accounts"], body.get("account"))
         if account is None:
             raise Refused(404, "unknown_account")
