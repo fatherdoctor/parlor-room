@@ -46,6 +46,8 @@ BUILT = True
 CLOCK = time.time
 
 CAUSES = ("operator", "auto")
+# The one key more that a request can hold, and only with the value true.
+TURN_FIELD = "turn"
 # The refusals after which nothing was typed. `unconfirmed` is the one other word of an answer.
 CLEAN = ("off", "busy", "unknown", "unavailable", "floor")
 # The words of the screen check that mean "not now": design section 4.4, the idle check and step 3 of the paste.
@@ -371,8 +373,6 @@ class WakeHandler(socketserver.BaseRequestHandler):
     """One request, one answer. Only the exact wake request reaches the gate."""
 
     KEYS = {"type", "id", "cause"}
-    # The one key more that a request can hold, and only with the value true.
-    TURN = "turn"
 
     def handle(self):
         self.request.settimeout(0.5)
@@ -388,7 +388,7 @@ class WakeHandler(socketserver.BaseRequestHandler):
         if request is None:
             audit("gate_request", "invalid")
             reply = {"id": None, "accepted": False}
-        elif self.TURN in request:
+        elif TURN_FIELD in request:
             reply = {"id": request["id"], **gate.wake(request["cause"], turn=True)}
         else:
             reply = {"id": request["id"], **gate.wake(request["cause"])}
@@ -407,9 +407,9 @@ class WakeHandler(socketserver.BaseRequestHandler):
             request = json.loads(line)
         except (OSError, ValueError, RecursionError):
             return None
-        if not isinstance(request, dict) or set(request) - {self.TURN} != self.KEYS:
+        if not isinstance(request, dict) or set(request) - {TURN_FIELD} != self.KEYS:
             return None
-        if self.TURN in request and request[self.TURN] is not True:
+        if TURN_FIELD in request and request[TURN_FIELD] is not True:
             return None
         kind, request_id, cause = request["type"], request["id"], request["cause"]
         if not isinstance(kind, str) or kind != "wake":

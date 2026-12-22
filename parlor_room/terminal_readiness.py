@@ -315,8 +315,10 @@ def open_for_wake(rows, cursor_x, cursor_y, *, modal_markers=(), empty_rows=None
     `classify_terminal` says `busy` for this screen, and also for a permission menu, a plan, a question, a list
     and a pager. So `busy` proves nothing here. This is true only with all of it: the cursor on the prompt row;
     that row exactly an empty prompt; a rule line under it; every row of the band readable; no dialog word in the
-    band; a turn marker drawn; no row of the band that says "compacting". The band starts `band` rows above the
-    cursor (3, as in `classify_terminal`) and ends with the screen.
+    band; a turn marker drawn; no row of the screen that says "compacting" or holds one of `OPEN_DIALOG_WORDS`.
+    The band starts `band` rows above the cursor (3, as in `classify_terminal`) and ends with the screen. The
+    row of the turn marker can stand above the band, with a tip or a list under it, so the last test reads every
+    row. A chat that only names such a word keeps the screen closed until the turn ends, which is the safe side.
 
     It cannot prove that no menu without a known word is open. The caller pastes without Enter and reads the
     composer again before any Enter.
@@ -332,7 +334,8 @@ def open_for_wake(rows, cursor_x, cursor_y, *, modal_markers=(), empty_rows=None
         return False
     if has_dialog_word(controls, modal_markers):
         return False
-    if any("compacting" in row.casefold() for row in controls):
+    drawn = [row.casefold() for row in rows if isinstance(row, str)]
+    if any(word in row for row in drawn for word in ("compacting", *OPEN_DIALOG_WORDS)):
         return False
     return screen_busy(rows, cursor_y=cursor_y)
 

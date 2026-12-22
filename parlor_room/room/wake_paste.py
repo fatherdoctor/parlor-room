@@ -584,8 +584,9 @@ class Wake:
         line and nothing else, with the cursor at the end and a rule line still under the row.
 
         The turn may go on or may have ended: both leave a composer that takes Enter. It raises `Stop` on a
-        dialog word, on "compacting", on a changed pane and at the deadline, and then no Enter follows. The two
-        screens of try T3 that keep an empty box are looked for on the whole screen.
+        dialog word, on "compacting", on a changed pane and at the deadline, and then no Enter follows. The word
+        "compacting" and the two screens of try T3 that keep a box are looked for on the whole screen, as in
+        `open_for_wake`.
         """
         gate = self.gate
         wanted = first.prefix + WAKE_LINE
@@ -614,7 +615,7 @@ class Wake:
                 if ("dialog" in words or has_dialog_word(controls, markers)
                         or any(word in line for line in drawn for word in OPEN_DIALOG_WORDS)):
                     raise Stop("dialog")
-                if any(isinstance(line, str) and "compacting" in line.casefold() for line in controls):
+                if any("compacting" in line for line in drawn):
                     raise Stop("busy")
                 if (pane["cursor_y"] == row and pane["cursor_x"] == cursor_x and row + 1 < len(lines)
                         and lines[row].rstrip() == wanted and is_rule_line(lines[row + 1])
