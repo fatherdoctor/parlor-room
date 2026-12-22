@@ -1,6 +1,7 @@
 // The dialogs of the settings module: Text size, Theme, and Settings, which shows the `settings` slot.
 import { request } from "../core/api.js";
 import { element, upcalls } from "../core/legacy-dom.js";
+import { me } from "../core/me.js";
 import { useSlot } from "../core/slots.js";
 import { useStore } from "../core/store.js";
 import { html, render, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
@@ -110,6 +111,8 @@ function ThisDevice() {
 // One section for each entry of the slot, by order, and the one of this device last. An entry that draws nothing
 // leaves its section empty, and settings.css hides that section.
 function Settings() {
+  // The slot leaves out what the person may not use, and this draws again when that changes.
+  useStore(me);
   const entries = useSlot("settings");
   return html`
     <h2 id="settings-title">Settings</h2>

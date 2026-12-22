@@ -310,8 +310,9 @@ Restart the server after the change. To see what they cost, run this as the cons
 
     parlor-room notes /path/to/local-config.json
 
-It prints one line for each room, for the last 24 hours: the notes, the notes in an hour, the reads of the agents, and the
-average size of a read with and without the notes. The numbers can be a minute behind.
+It prints one line for each open room, also for those that you made on the page, for the last 24 hours: the notes, the
+notes in an hour, the reads of the agents, and the average size of a read with and without the notes. The numbers can
+be a minute behind.
 
 ## Images
 

@@ -26,7 +26,7 @@ class Node {
   addEventListener() {}
 }
 const createTextNode = text => { const node = new Node('#text'); node.textContent = text; return node; };
-const context = vm.createContext({ document: { createElement: tag => new Node(tag), createTextNode } });
+const context = vm.createContext({ URL, document: { createElement: tag => new Node(tag), createTextNode } });
 const web = path.join(__dirname, '../parlor_room/web');
 const script = name => fs.readFileSync(path.join(web, name), 'utf8').replace(/^import .*;$/gm, '').replaceAll('export ', '');
 vm.runInContext(script('lib/markdown.js'), context);
@@ -66,7 +66,62 @@ assert.ok(hostile.textContent.includes('[bad](#section)'));
 assert.equal(descendants(hostile, 'code')[0].textContent, '**literal**');
 const mixedScheme = context.renderMarkdown('[mixed](HtTpS://example.org/path) [plain](HTTP://example.org)');
 assert.deepEqual(descendants(mixedScheme, 'a').map(node => node.href), ['HtTpS://example.org/path', 'HTTP://example.org']);
+// A link opens in a new tab and says its host when its text is not its address. `title` null: no title; no row: plain text.
+const plainAddress = 'https://example.org/path';
+// Joined here, because the whole would look like a mail address.
+const withUser = `https://${['example.org', 'pebble.example'].join('@')}/`;
+for (const [what, words, address, link] of [
+  ['the address as text', plainAddress, plainAddress, { title: null }],
+  ['words as text', 'the guide', plainAddress, { title: 'example.org' }],
+  ['another address as text', plainAddress, 'https://pebble.example:8443/path', { title: 'pebble.example:8443' }],
+  ['a user name before the host', 'example.org', withUser, { title: 'pebble.example' }],
+  ['a port that cannot be', 'wrong', 'https://example.org:99999/', null],
+  ['no host', 'wrong', 'https://:80/', null],
+  ['a script', 'wrong', 'javascript:alert', null],
+]) {
+  const source = `[${words}](${address})`;
+  const drawn = context.renderMarkdown(source);
+  const found = descendants(drawn, 'a').map(node => [node.href, node.target, node.rel, node.title ?? null]);
+  assert.deepEqual(found, link ? [[address, '_blank', 'noreferrer noopener', link.title]] : [], what);
+  assert.equal(drawn.textContent, link ? words : source, what);
+}
 assert.equal(context.renderMarkdown('unclosed **text').textContent, 'unclosed **text');
+// An address in the text is a link, without what closes the sentence around it.
+const page = 'https://example.org/a_b_c?d=1&e=2#f';
+for (const [source, ...addresses] of [
+  [`See ${page}.`, page], [`(${page})`, page], [`"${page}", he said`, page], [`“${page}”!`, page], [`'${page}'?`, page], [`${page}...`, page],
+  [`${page}; ${page}:`, page, page], [`**${page.slice(0, 20)}** and`, page.slice(0, 20)], [`- ${page}`, page], [`| A |\n| --- |\n| ${page} |`, page],
+  ['Look at https://example.org/Tide_(sea).', 'https://example.org/Tide_(sea)'], ['(https://example.org/Tide_(sea))', 'https://example.org/Tide_(sea)'],
+  ['https://example.org/a,b;c is one', 'https://example.org/a,b;c'], ['HTTP://example.org:8080', 'HTTP://example.org:8080'],
+  ['https://[::1]:8443/x]', 'https://[::1]:8443/x'], ['<https://example.org/x>', 'https://example.org/x'],
+  // None of these is one.
+  ['`https://example.org`'], ['```\nhttps://example.org\n```'], ['xhttps://example.org'], ['https://'], ['https://...'], ['https:example.org'],
+  ['ftp://example.org javascript:alert file:///etc www.example.org'], ['https://example.org:99999/'], ['\\https://example.org/x'],
+]) {
+  const drawn = context.renderMarkdown(source);
+  assert.deepEqual(descendants(drawn, 'a').map(node => [node.href, node.textContent, node.target, node.rel, node.className]),
+    addresses.map(address => [address, address, '_blank', 'noreferrer noopener', 'address']), source);
+}
+// Inside a link an address is only its text, and the address of the link counts.
+const inside = context.renderMarkdown('[see https://example.org/x](https://pebble.example/y) [**https://example.org/x**](https://pebble.example/y)');
+assert.deepEqual(descendants(inside, 'a').map(node => node.href), ['https://pebble.example/y', 'https://pebble.example/y']);
+// Joined here, because the whole would look like a mail address.
+const user = `https://${['example.org', 'pebble.example'].join('@')}/`;
+assert.deepEqual(descendants(context.renderMarkdown(user), 'a').map(node => node.title), ['pebble.example']);
+assert.deepEqual(descendants(context.renderMarkdown(`https://example.org/${'a'.repeat(5000)}`), 'a'), [], 'a very long one stays text');
+// The closing run of backticks is as long as the opening one, or else the next shorter length that closes.
+for (const [source, ...codes] of [['``a`b``', 'a`b'], ['``a`', '`a'], ['```a`` b`', '`a'], ['`a``b`', 'a``b'], ['``` a'], ['` ``']]) {
+  const drawn = context.renderMarkdown(`x ${source}`);
+  assert.deepEqual(descendants(drawn, 'code').map(node => node.textContent), codes, source);
+  if (!codes.length) assert.equal(drawn.textContent, `x ${source}`);
+}
+// A long run of one mark, or of the start of something that never ends, does not keep the page busy.
+for (const part of ['[', '`', '*', '_', '[a', '[a](', '`` ', '*a ', '**a', '_a*', '\\', '(', 'https://a.example/)', 'https://a:99999/-']) {
+  const source = `x ${part.repeat(Math.ceil(100000 / part.length))}`;
+  const start = performance.now();
+  context.renderMarkdown(source);
+  assert.ok(performance.now() - start < 1500, `${part}: ${Math.round(performance.now() - start)} ms`);
+}
 const escapedTable = context.renderMarkdown('| Name \\| Alias | State |\n| --- | --- |\n| left \\| mid \\| end | Ready |');
 assert.deepEqual(descendants(escapedTable, 'th').map(node => node.textContent), ['Name | Alias', 'State']);
 assert.deepEqual(descendants(escapedTable, 'td').map(node => node.textContent), ['left | mid | end', 'Ready']);

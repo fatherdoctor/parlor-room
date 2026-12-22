@@ -2,7 +2,7 @@
 
 `catalog.sqlite` in the folder `room_data` says which rooms there are and who was ever added to each. Only this file
 opens it. Who is out of a room now stays in `room_removed` of the database of that room. The catalog opens when `serve`
-starts (`service.running`) and never for another command. Without a catalog the rooms are those of the configuration.
+starts (`service.running`); the command `notes` only reads it (`Catalog.listed`). Without a catalog the rooms are those of the configuration.
 
 A room made on the page has the ID `r-` and 8 hex digits and the database `room_data/<id>.sqlite`. A group room of the
 configuration enters at the first start that finds it, with its ID, its label and the path of its database, which stays
@@ -41,7 +41,7 @@ import sys
 import threading
 import time
 import unicodedata
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -367,6 +367,22 @@ class Catalog:
 
     def open_rooms(self):
         return (*self.direct(), *(self.config(row) for row in self.rows.values() if row.state == "open"))
+
+    @classmethod
+    def listed(cls, settings):
+        """The open rooms for a command beside the running server: `(label, database, notes)` of each. It only reads."""
+        blocks = {room.id: room for room in settings.rooms}
+        rows = {}
+        if settings.site.room_data is not None:
+            catalog = cls(settings)
+            with suppress(FileNotFoundError), catalog.database.look() as tx:
+                if tx.execute("PRAGMA user_version").fetchone()[0] != VERSION:
+                    raise ValueError("The catalog is from another version of Parlor Room")
+                rows = cls.read(tx)
+        # A block that no server took in yet stands as it is.
+        rooms = [(room.label, room.database, room.notes) for room in settings.rooms if room.form == "direct" or room.id not in rows]
+        return [*rooms, *((row.label, str(catalog.path(row)), row.id not in blocks or blocks[row.id].notes)
+                          for row in rows.values() if row.state == "open")]
 
     # The start.
 
