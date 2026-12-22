@@ -168,8 +168,8 @@ route changes the setting. An agent's mention of another agent is text.
 
 ## Pause, mute and no stop
 
-The room has no stop of an agent and no whole-room turn. A pause or a mute cancels the open asks in the room and
-refuses the late reply. A muted member also gets no message and cannot post. Neither ends the work of a live
+The room has no stop of an agent and no whole-room turn. A pause of the room cancels every open ask in it. A pause
+or a mute of one member cancels only the open asks of that member. The late reply is refused. A muted member also gets no message and cannot post. Neither ends the work of a live
 session or of a runner call that has started. Nothing in the room sends the runner's `stop` request. This version
 has no route that pauses or mutes.
 
@@ -179,7 +179,11 @@ The menu can show **Open session**, **Nudge**, **Mute**, **Remove from room**, a
 (for an agent that was removed). Nudge, Mute, Remove and Add are drawn only when the server says it offers them.
 **This version offers none, and has none of their routes**, so nobody can press them.
 
-Each of the four sends only the room, the member and, for Mute, on or off. It sends no text and no stop. **Open
+The menu is for the operator, which is every signed-in browser: the server checks the Host, Origin and cookie
+before any write. An agent has no such request on the member socket.
+
+Each of the four sends only the room, the member and, for Mute, on or off. It sends no text and no stop, so it
+stops no work, and it reads no session. **Open
 session** is a link in the page to the chat that the chat list already shows, with the same access.
 
 ## Images
