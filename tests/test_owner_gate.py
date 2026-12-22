@@ -342,11 +342,12 @@ class ShellPaneTests(unittest.TestCase):
         return result.stdout.strip()
 
     def until(self, done, what):
-        for _ in range(200):
+        limit = time.monotonic() + 20  # a new shell and a new Python can take seconds on a busy machine
+        while time.monotonic() < limit:
             if done():
                 return
             time.sleep(0.02)
-        self.fail(f"the scratch pane never showed {what}")
+        self.fail(f"the scratch pane never showed {what}: {self.tmux_try('capture-pane', '-p', '-t', self.pane).stdout[-400:]}")
 
     def program(self):
         return self.tmux("display-message", "-p", "-t", self.pane, "#{pane_current_command}")
