@@ -59,9 +59,6 @@ class WatchCase(unittest.TestCase):
 
 
 class LookTests(WatchCase):
-    def test_the_module_is_built(self):
-        self.assertIs(wake_watch.BUILT, True)
-
     def test_each_look_is_one_fstat_and_reads_no_text(self):
         with patch.object(wake_watch.os, "fstat", wraps=os.fstat) as fstat:
             for count in range(1, 11):

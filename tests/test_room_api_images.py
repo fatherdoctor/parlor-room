@@ -73,8 +73,7 @@ class ImageRouteCase(ApiCase):
 
 
 class TableTests(unittest.TestCase):
-    def test_the_module_is_built_and_has_two_routes(self):
-        self.assertIs(api_images.BUILT, True)
+    def test_the_module_has_two_routes(self):
         self.assertEqual({key: route.action for key, route in api_images.ROUTES.items()},
                          {("POST", PATH): "room_image", ("GET", PATH): None})
 

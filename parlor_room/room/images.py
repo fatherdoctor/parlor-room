@@ -26,8 +26,6 @@ from . import image_check, store
 from .pipeline import Refusal
 
 
-BUILT = True
-
 # The stored images of one room, in bytes.
 TOTAL_BYTES = 1024 ** 3
 # An image makes room for a new one only when it is older than this.

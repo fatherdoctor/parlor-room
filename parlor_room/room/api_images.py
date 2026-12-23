@@ -16,8 +16,6 @@ from .api import HEX_ID, queried_room, refusal_response, refusing
 from .pipeline import Refusal
 
 
-BUILT = True
-
 # One upload, in bytes.
 MAX_BYTES = 10 * 1024 * 1024
 # Uploads: 10 per 600 seconds per device owner. `server.py` holds the number of uploads at once.

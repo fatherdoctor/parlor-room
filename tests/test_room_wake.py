@@ -270,9 +270,6 @@ class WakeCase(unittest.TestCase):
 
 
 class AttemptTests(WakeCase):
-    def test_the_module_is_built(self):
-        self.assertIs(wake.BUILT, True)
-
     def test_an_operator_mention_of_an_idle_member_is_sent_at_once(self):
         trigger_id = self.ask()
         # The post only signalled the controller.

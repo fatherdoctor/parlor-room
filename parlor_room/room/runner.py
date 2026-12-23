@@ -30,8 +30,6 @@ from ..terminal_owner import read_registration
 from . import cli, runner_cli, runner_proc, wake_stamp
 
 
-BUILT = True
-
 CLOCK = time.time
 MONOTONIC = time.monotonic
 SLEEP = time.sleep
@@ -1056,11 +1054,6 @@ def main(argv=None):
                                      description="The owner-side endpoint of one per-turn runner member.")
     parser.add_argument("runner_config", metavar="RUNNER_CONFIG", type=Path)
     args = parser.parse_args(argv)
-    unfinished = [part.__name__.rpartition(".")[2] for part in (cli, wake_stamp, runner_proc, runner_cli)
-                  if part.BUILT is not True]
-    if unfinished:
-        raise SystemExit("parlor-room: the runner is not built yet in this version (unfinished: "
-                         + ", ".join(unfinished) + ")")
     if os.geteuid() == 0:
         raise SystemExit("parlor-room: the runner does not start as root")
     try:

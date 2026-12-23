@@ -1103,16 +1103,11 @@ class StartTests(RunnerCase):
 
 
 class MainTests(RunnerCase):
-    def start(self, *parts):
+    def start(self):
         path = self.write("runner.json", json.dumps(self.raw()))
-        with patch.multiple(runner, **dict.fromkeys(("runner_proc", "runner_cli"), SimpleNamespace(
-                __name__="parlor_room.room.part", BUILT=not parts))):
-            with self.assertRaises(SystemExit) as caught:
-                runner.main([str(path)])
+        with self.assertRaises(SystemExit) as caught:
+            runner.main([str(path)])
         return str(caught.exception.code)
-
-    def test_it_does_not_start_over_a_stub(self):
-        self.assertIn("not built yet in this version (unfinished: part, part)", self.start("stub"))
 
     def test_a_folder_in_use_stops_the_start_with_a_reason(self):
         self.assertIn("does not start: Another runner", self.start())
@@ -1121,9 +1116,7 @@ class MainTests(RunnerCase):
         self.runners.pop().close()
         path = self.write("runner.json", json.dumps(self.raw(access="owner")))
         steps = []
-        with patch.multiple(runner, runner_proc=SimpleNamespace(__name__="p", BUILT=True),
-                            runner_cli=SimpleNamespace(__name__="c", BUILT=True)), \
-                patch.object(Runner, "recover", lambda made: steps.append("recover")), \
+        with patch.object(Runner, "recover", lambda made: steps.append("recover")), \
                 patch.object(Runner, "serve", lambda made: (steps.append("serve"), made.close())), \
                 patch("sys.stderr") as errors:
             runner.main([str(path)])

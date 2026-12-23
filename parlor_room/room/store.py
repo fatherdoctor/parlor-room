@@ -28,8 +28,6 @@ from . import MODULES
 from .pipeline import Refusal, Stored
 
 
-BUILT = True
-
 # The clock of this file. Tests replace it.
 CLOCK = time.time
 

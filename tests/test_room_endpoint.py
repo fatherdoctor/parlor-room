@@ -151,8 +151,7 @@ class RequestTests(EndpointCase):
                     endpoint.ask(self.path, OWNER, *args)
         opened.assert_not_called()
 
-    def test_the_module_is_built_and_keeps_the_times_of_the_design(self):
-        self.assertIs(endpoint.BUILT, True)
+    def test_the_module_keeps_the_times_of_the_design(self):
         self.assertEqual((endpoint.CONNECT_SECONDS, endpoint.WAIT_SECONDS), (1, 4))
         self.assertIs(endpoint.MONOTONIC, time.monotonic)
 
