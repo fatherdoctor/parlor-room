@@ -913,7 +913,8 @@ class CodexAdapter:
                 def receipt():
                     for item, proof in self.picture_evidence.items():
                         if (proof["turn"] == turn and proof["names"] == pictures.names(paths)
-                                and proof["hash"] == pictures.digest(text) and proof["time"] >= sent_at - 2):
+                                and proof["hash"] == pictures.digest(text)
+                                and sent_at - 2 <= proof["time"] <= time.time() + 2):
                             return item
 
                 item = receipt()

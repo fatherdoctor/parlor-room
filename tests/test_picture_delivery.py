@@ -424,6 +424,7 @@ class Delivery(unittest.TestCase):
         old, new = -600, 0  # seconds from the send
         for name, turn, item, notice, state in (
                 ("an old item", old, old, None, "unsure"),
+                ("a future item", old, 600, None, "unsure"),
                 ("a new item in a turn that runs for long", old, new, None, "delivered"),
                 ("no clock, an older turn", old, None, None, "unsure"),
                 ("no clock, a turn of this send", new, None, None, "delivered"),
