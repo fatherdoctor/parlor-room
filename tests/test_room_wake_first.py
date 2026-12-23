@@ -2,7 +2,8 @@
 
 Claude Code makes the file of a conversation with its first message. Until then only the registered process in
 front of the registered pane says whose terminal it is. The panes are those of `test_room_wake_paste.py`: a
-synthetic one, and a small composer in a real tmux server. Every session and text is invented.
+synthetic one, and a small composer in a real tmux server; their test cases are in
+`test_room_wake_paste_typing.py`. Every session and text is invented.
 """
 
 import contextlib
@@ -28,8 +29,10 @@ from parlor_room.room.wake_stamp import Limits
 
 try:
     from . import test_room_wake_paste as panes
+    from . import test_room_wake_paste_typing as typing_panes
 except ImportError:  # `discover -s tests` loads each file as a top-level module.
     import test_room_wake_paste as panes
+    import test_room_wake_paste_typing as typing_panes
 
 
 MARKED = re.compile(re.escape(WAKE_LINE) + r" \(wake [0-9a-f]{10}\)")
@@ -58,7 +61,7 @@ class FirstWakeTests(unittest.TestCase):
         self.fresh()
 
     def fresh(self, written=False):
-        self.case = panes.PasteTests()
+        self.case = typing_panes.PasteTests()
         self.case.setUp()
         self.addCleanup(self.case.doCleanups)
         self.root, self.pane, self.transcript = self.case.root, self.case.pane, self.case.transcript
@@ -460,16 +463,16 @@ class FirstWakeTmuxTests(unittest.TestCase):
 
     def setUp(self):
         self.enterContext(contextlib.redirect_stderr(io.StringIO()))
-        self.enterContext(patch.object(panes, "FIXTURE", FIXTURE))
-        self.case = panes.ScratchTmuxTests()
+        self.enterContext(patch.object(typing_panes, "FIXTURE", FIXTURE))
+        self.case = typing_panes.ScratchTmuxTests()
         self.case.setUp()
         self.addCleanup(self.case.doCleanups)
         self.root = Path(self.case.root)
 
     def test_the_first_message_of_a_real_pane_is_the_wake_line(self):
         self.case.transcript.unlink()
-        self.enterContext(patch.object(panes, "ClaudeGate",
-                                       lambda config: endpoint(ClaudeWakeGate, self.root, config)))
+        self.enterContext(patch.object(typing_panes, "ClaudeGate",
+                                              lambda config: endpoint(ClaudeWakeGate, self.root, config)))
         self.case.start()
         self.assertFalse(self.case.transcript.exists())
         self.assertEqual(self.case.gate.wake("auto"), ACCEPTED)
