@@ -364,6 +364,7 @@ refuses them during a step, wait for the step to finish before sending again.
 
 Each press has a submission ID. Asking with the same ID returns its state. An `unsent` message did not go out.
 For `unsure`, look in the conversation before sending again. A later receipt can still mark it `delivered`.
+When Codex records no time for a message in a turn that was already running, its picture send stays `unsure`.
 Neither the server nor the helper tries again on its own.
 
 ## Show a picture in the chat

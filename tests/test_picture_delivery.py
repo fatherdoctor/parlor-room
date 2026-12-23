@@ -410,7 +410,8 @@ class Delivery(unittest.TestCase):
         self.assertNotIn("ignored", json.dumps(view))
         picture = self.store.save("rivet", "kite", value(), PNG, "image/png")
         path = self.owner / (picture["id"] + ".png")
-        item = {"type": "userMessage", "id": "Moss", "content": [{"type": "localImage", "path": str(path)}]}
+        item = {"type": "userMessage", "id": "Moss", "startedAtMs": int(time.time() * 1000),
+                "content": [{"type": "localImage", "path": str(path)}]}
         wire.outcomes["turn/start"] = {"turn": {"id": "Kite", "items": [item]}}
         answer = session.send_pictures(self.store, "kite", "", view["generation"], value(), [picture["id"]])
         self.assertEqual(answer["state"], "delivered")
@@ -418,6 +419,51 @@ class Delivery(unittest.TestCase):
         other = CodexAdapter(self.root / "socket", THREAD, allow_send=True, owner_uid=os.getuid() + 1)
         other._open = lambda: wire
         self.assertNotIn("pictures", other.snapshot())
+
+    def test_codex_receipt_uses_the_time_of_the_message_and_not_of_the_look(self):
+        old, new = -600, 0  # seconds from the send
+        for name, turn, item, notice, state in (
+                ("an old item", old, old, None, "unsure"),
+                ("a new item in a turn that runs for long", old, new, None, "delivered"),
+                ("no clock, an older turn", old, None, None, "unsure"),
+                ("no clock, a turn of this send", new, None, None, "delivered"),
+                ("no clock at all", None, None, None, "unsure"),
+                ("an old notification that is read late", old, None, old, "unsure"),
+                ("a notification of now", old, None, new, "delivered")):
+            # The item is seen for the first time in the send itself, or in a later look.
+            for late in (False, True):
+                with self.subTest(name, late=late):
+                    now = time.time()
+                    session = Session({"id": "rivet", "provider": "codex", "label": "Rivet", "thread": THREAD,
+                                       "socket": str(self.root / "socket"), "send": True}, self.store)
+                    wire = ScriptedWebSocket(None)
+                    wire.turns = [{"id": "Kite", "status": "inProgress",
+                                   "startedAt": None if turn is None else int(now + turn)}]
+                    session.adapter._open = lambda: wire
+                    generation = session.read()["generation"]
+                    picture = self.store.save("rivet", "kite", value(), PNG, "image/png")
+                    row = {"id": value(), "type": "userMessage",
+                           "content": [{"type": "localImage", "path": f"/{picture['id']}.png"}]}
+                    if item is not None:
+                        row["startedAtMs"] = int((now + item) * 1000)
+
+                    def arrive():
+                        if notice is None:
+                            wire.history = [{"turnId": "Kite", "item": row}]
+                        else:
+                            wire.next_read_events = [{"method": "item/completed", "params": {
+                                "threadId": THREAD, "turnId": "Kite", "item": row,
+                                "completedAtMs": int((now + notice) * 1000)}}]
+
+                    if not late:
+                        arrive()
+                    submission = value()
+                    answer = session.send_pictures(self.store, "kite", "", generation, submission, [picture["id"]])
+                    self.assertEqual(answer["state"], "unsure" if late else state)
+                    if late:
+                        arrive()
+                    states = {entry["id"]: entry["state"] for entry in session.read()["submissions"]}
+                    self.assertEqual(states[submission], state)
 
     def test_codex(self):
         for active, outcome, state in ((False, {"turn": {"id": "Kite"}}, "unsure"), (True, "refused", "unsent"),
@@ -470,6 +516,7 @@ class Delivery(unittest.TestCase):
         session.send_pictures(self.store, "kite", "Moss", snap["generation"], value(), [picture["id"]])
         params = next(row["params"] for row in wire.writes if row["method"] == "turn/start")
         wire.history.insert(0, {"turnId": "Kite", "item": {"id": "Pebble", "type": "userMessage",
+                                                          "startedAtMs": int(time.time() * 1000),
                                                           "content": params["input"]}})
         snap = session.read()
         self.assertEqual(snap["events"][-1]["pictures"][0]["id"], picture["id"])
