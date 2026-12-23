@@ -317,6 +317,93 @@ def on_empty_prompt(rows, cursor_x, cursor_y, *, empty_rows=None, prompt_cursor_
             and (prompt_cursor_x is None or cursor_x == prompt_cursor_x))
 
 
+# A question of Claude Code that Stop may answer with Escape (docs/designs/stop-a-turn.md, section 4, step 2, and
+# the results for 2.1.356). The last row names the keys; the choices stand under the question.
+QUESTION_END = "esc to cancel"
+QUESTION_KEYS = ("tab to amend", "enter to confirm", "enter to select")
+QUESTION_HEAD = "Do you want to"
+# A question of the agent itself has free text for its question. Its head row, under the rule line, reads
+# " Ask · Color", and its last row holds this key.
+OWN_QUESTION_KEY = "enter to select"
+OWN_QUESTION_SIGN = " · "
+# The row "Do you want to …" can go over more rows in a narrow pane.
+QUESTION_HEAD_ROWS = 3
+CHOICE_SIGN = "❯"
+# A choice from the column of the sign on: the sign or a blank, a blank, and "N. text".
+CHOICE = re.compile(r"[❯ ] (?P<number>[1-9][0-9]{0,2})\. \S")
+
+
+def on_question(rows, cursor_x, cursor_y):
+    """True when the screen shows a question of Claude Code that one Escape answers with no.
+
+    All of this must hold, and in doubt the answer is False:
+    - the last row that is not blank ends in "esc to cancel" and holds "tab to amend", "enter to confirm" or
+      "enter to select";
+    - the cursor stands on the sign of a row "❯ N. text" above that row. The rows around it are one list: each
+      choice starts in the same column, the numbers go from 1 up with no gap, a further row of a choice has its
+      text right of the numbers, and no other row has the sign. Only blank rows stand between the list and the
+      last row;
+    - right above the first choice stands a row that starts with "Do you want to" (the question can go over
+      `QUESTION_HEAD_ROWS` rows), with a rule line somewhere above it; or, only with "enter to select", the first
+      row under the nearest rule line above holds " · ": the head of a question of the agent itself;
+    - every row from that rule line on can be read.
+
+    The words of a question in a reply, or in a message in the box, do not pass: the cursor of a composer stands
+    on no "❯ N." row, and a rule line and a footer stand under it. A menu that a person opened (`/model`), and
+    the trust question of a new folder, have the list and the last row, but neither head.
+    """
+    if (not isinstance(rows, (list, tuple)) or not all(isinstance(row, str) for row in rows)
+            or type(cursor_x) is not int or cursor_x < 0 or type(cursor_y) is not int or cursor_y < 0):
+        return False
+    end = next((at for at in range(len(rows) - 1, -1, -1) if rows[at].strip()), None)
+    if end is None or cursor_y >= end:
+        return False
+    foot = rows[end].rstrip()
+    if not foot.endswith(QUESTION_END) or not any(key in foot for key in QUESTION_KEYS):
+        return False
+
+    def choice(at):
+        """The number of the choice that starts in row `at`, or None."""
+        row = rows[at]
+        found = None if row[:cursor_x].strip(" ") else CHOICE.match(row, cursor_x)
+        return int(found["number"]) if found else None
+
+    def further(at):
+        """True for a further row of a choice."""
+        row = rows[at]
+        return bool(row.strip()) and not row[:cursor_x + 3].strip(" ")
+
+    if rows[cursor_y][cursor_x:cursor_x + 1] != CHOICE_SIGN or choice(cursor_y) is None:
+        return False
+    first = last = cursor_y
+    while first > 0 and (choice(first - 1) is not None or further(first - 1)):
+        first -= 1
+    while last + 1 < end and (choice(last + 1) is not None or further(last + 1)):
+        last += 1
+    numbers = [number for number in map(choice, range(first, last + 1)) if number is not None]
+    if (choice(first) != 1 or len(numbers) < 2 or numbers != list(range(1, len(numbers) + 1))
+            or [at for at in range(first, last + 1) if rows[at][cursor_x:cursor_x + 1] == CHOICE_SIGN] != [cursor_y]
+            or any(row.strip() for row in rows[last + 1:end])):
+        return False
+
+    rule = None
+    head = first
+    while (head > 0 and first - head < QUESTION_HEAD_ROWS and rows[head - 1].strip()
+           and not is_rule_line(rows[head - 1])):
+        head -= 1
+        if rows[head].lstrip(" ").startswith(QUESTION_HEAD):
+            rule = next((at for at in range(head - 1, -1, -1) if is_rule_line(rows[at])), None)
+            break
+    if rule is None and OWN_QUESTION_KEY in foot:
+        above = next((at for at in range(first - 1, -1, -1) if is_rule_line(rows[at])), None)
+        under = None if above is None else next((at for at in range(above + 1, first) if rows[at].strip()), None)
+        if under is not None and OWN_QUESTION_SIGN in rows[under]:
+            rule = above
+    if rule is None:
+        return False
+    return all(row == "" or _line(row) for row in rows[rule:end + 1])
+
+
 # The words of two screens of Claude Code that still draw an empty box: a menu that lost its keys to a text in
 # the box, and a question of the agent (docs/designs/send-during-a-turn.md, the result of try T3).
 OPEN_DIALOG_WORDS = ("send or clear your message to answer", "claude has a question for you")

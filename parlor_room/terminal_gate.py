@@ -18,7 +18,9 @@ from parlor_room.audit import audit
 from parlor_room.local_socket import clear_socket, peer_uid, unix_server
 from parlor_room.messages import MAX_JSON, MessageError, TERMINAL_MULTILINE, typed_text, validate_message
 from .pictures import owner_sweeps
-from .terminal_readiness import classify_terminal, is_rule_line, on_empty_prompt, plain_rows, screen_busy
+from .terminal_readiness import (
+    classify_terminal, is_rule_line, on_empty_prompt, on_question, plain_rows, screen_busy,
+)
 from parlor_room.transcript import NEW, TRANSCRIPT_FORMATS, is_written, matches_receipt, new_place
 
 
@@ -501,18 +503,41 @@ class Gate:
 
     # Stop
 
+    def at_question(self):
+        """True when the last look shows a question of Claude Code that Escape answers with no (`on_question`).
+
+        The word of the look is `dialog` or `busy` for these screens, by the words that the classifier knows. All
+        pane fields, the cursor too, were equal before and after the capture: `press_stop` names that cursor to
+        tmux.
+        """
+        if self.look is None:
+            return False
+        reason, lines, cursor_x, cursor_y, steady = self.look
+        return reason in ("dialog", "busy") and steady is True and on_question(lines, cursor_x, cursor_y)
+
     def stop_word(self):
         """None when the last look allows one Escape for the turn at work, else the word of the refusal.
 
-        The look must say `busy`, with the cursor on an empty prompt row and a rule line under it: `busy` is
-        also the word of a pager, a question and an unknown menu, where Escape answers something else. The page
-        offers Stop by this same test.
+        Escape is allowed on two screens, and on no other one.
+
+        The first: the look says `busy`, with the cursor on an empty prompt row and a rule line under it. `busy`
+        is also the word of a pager, a question and an unknown menu, where Escape answers something else.
+
+        The second: a question of Claude Code that `at_question` knows, with the word `dialog` or `busy`. Such a
+        question is open only inside a turn, and the turn waits for its answer. Escape there says no: nothing of
+        the asked action runs, and the turn ends (the trial with Claude Code 2.1.356 in
+        docs/designs/stop-a-turn.md, section 6: 10 of 10). It never says yes. A screen that only looks like such
+        a question, and every other menu, refuses as before.
+
+        The page offers Stop by this same test.
         """
         if self.look is None:
             return "unknown"
         reason, lines, cursor_x, cursor_y, _ = self.look
         if reason == "ready":
             return "ended"
+        if self.at_question():
+            return None
         if reason != "busy":
             return reason if reason in ("dialog", "draft") else "unknown"
         _, empty_rows, prompt_cursor_x = self.screen_hints()
@@ -530,20 +555,30 @@ class Gate:
         """Press Escape once: `pressed`, `stale` (tmux saw another pane state, program or tag, and no key left)
         or `unclear` (the key may have left). `state` is `(pane fields, generation, program)` of the look that
         `stop_word` allowed. It types no text and uses no buffer. No other place sends this key, and nothing here
-        sends it twice."""
+        sends it twice.
+
+        At a question the cursor of the look is part of the tmux condition: it stands on the chosen row, and it
+        moves when the question is answered in the terminal or the choice changes. Then the answer is `stale`.
+        A question has no prompt row, and no message comes back after it: `clear_returned` then does nothing."""
         self.pressed = None
         if self.stop_word() is not None:
             return "stale"
         marker, _, name = state
         _, lines, cursor_x, cursor_y, _ = self.look
-        prefix = lines[cursor_y][:cursor_x].ljust(cursor_x)
+        if self.at_question():
+            prefix = None
+            condition = self.pane_condition(CURSOR_FORMAT, f"{marker}:{cursor_x}:{cursor_y}", name)
+        else:
+            # The prefix of the prompt row, for the look at a message that came back.
+            prefix = lines[cursor_y][:cursor_x].ljust(cursor_x)
+            condition = self.pane_condition(INPUT_FORMAT, marker, name)
         try:
             timeout = self.remaining(deadline)
         except TimeoutError:
             return "stale"
         try:
             # One tmux command checks the pane, the program in front and the tag, and presses the key.
-            result = self.call("if-shell", "-F", "-t", self.pane, self.pane_condition(INPUT_FORMAT, marker, name),
+            result = self.call("if-shell", "-F", "-t", self.pane, condition,
                                f"send-keys -t {self.pane} Escape ; display-message -p pressed",
                                "display-message -p stale", timeout=timeout).strip()
         except (OSError, subprocess.SubprocessError):
@@ -564,9 +599,12 @@ class Gate:
         this look is part of the tmux condition, so a key typed after the look leaves everything in place. Any
         other text stays, and the answer is True; so is it for a screen that this look cannot read. There is no
         second try.
+
+        After an Escape at a question there is no prompt row to compare (`press_stop` kept no prefix): no look, no
+        key, and the answer is False.
         """
         pressed, self.pressed = self.pressed, None
-        if pressed is None:
+        if pressed is None or pressed[2] is None:
             return False
         state, deadline, prefix, at = pressed
         try:

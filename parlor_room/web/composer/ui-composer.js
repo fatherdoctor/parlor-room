@@ -197,7 +197,11 @@ export function renderFooter() {
   if (state.feedback) {
     setNotice(state.feedback.text, state.feedback.error);
   } else if (state.connection === "connected" && !active.approvals && hasPermissionPrompt(state)) {
-    setNotice("Answer permission prompts in the terminal.");
+    // A question of a terminal session with a Stop to offer: one Escape says no to it (docs/designs/stop-a-turn.md,
+    // section 4). Stop never says yes. Approvals that wait for a decision (`pending`) keep the old line.
+    setNotice(state.status === "A question is open in the terminal." && typeof state.controls?.stop === "string"
+      ? "Answer in the terminal, or press Stop: it says no and ends the turn."
+      : "Answer permission prompts in the terminal.");
   } else {
     setNotice("");
   }

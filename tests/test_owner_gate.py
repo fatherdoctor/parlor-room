@@ -53,6 +53,30 @@ while True:
     draw("Ready")
 '''
 
+# A stand-in for an agent with a question open: the question for a new file as Claude Code 2.1.356 draws it
+# (docs/designs/stop-a-turn.md, section 6), with the cursor on the sign of the chosen row. It appends each byte
+# that it gets to `<transcript>.keys`. "q" draws the question again; every other byte closes it and draws the
+# empty box, as an answer in the terminal and Escape do. It writes bytes, so the locale plays no part.
+QUESTION_AGENT = r'''import os, sys, tty
+QUESTION = ["Agent ready", "────", " Create file", " chosen.txt", "", " Do you want to create chosen.txt?",
+            " ❯ 1. Yes", "   2. No", "", " tab to amend · esc to cancel"]
+BOX = ["Agent ready", "────", "> ", "────", "Ready"]
+def draw(rows, row, column):
+    os.write(1, ("\x1b[2J\x1b[H" + "\r\n".join(rows) + "\x1b[%d;%dH" % (row, column)).encode("utf-8"))
+tty.setraw(0)
+draw(QUESTION, 7, 2)
+while True:
+    data = os.read(0, 1)
+    if not data:
+        break
+    with open(sys.argv[1] + ".keys", "ab") as out:
+        out.write(data)
+    if data == b"q":
+        draw(QUESTION, 7, 2)
+    else:
+        draw(BOX, 3, 3)
+'''
+
 
 # A stand-in that writes down each byte that it gets, in `<transcript>.keys`. With ASKS it asks the terminal for
 # bracketed paste, as Claude Code and Antigravity CLI do. A carriage return outside the marks of a paste is Enter
@@ -584,8 +608,8 @@ class ShellPaneTests(unittest.TestCase):
 
     # Stop: a stand-in that draws a turn at work over an empty box and writes down each byte that it gets.
 
-    def start_turn(self):
-        self.start(source_text=WORKING_AGENT)
+    def start_turn(self, source_text=WORKING_AGENT):
+        self.start(source_text=source_text)
         with self.transcript.open("a", encoding="utf-8") as out:
             out.write(json.dumps({"type": "user", "uuid": STOP_TURN,
                                   "message": {"role": "user", "content": STOP_PROMPT}}) + "\n")
@@ -628,6 +652,35 @@ class ShellPaneTests(unittest.TestCase):
             self.assertEqual(self.stop(), {"accepted": True, "result": "pressed", "text_left": True})
         self.assertEqual(self.bytes_received(), b"\x1bx")
         self.assertIn(f"> {STOP_PROMPT}x", self.tmux("capture-pane", "-p", "-t", self.pane).splitlines())
+
+    def test_a_stop_at_a_question_is_one_escape_byte_and_none_after_an_answer_in_the_terminal(self):
+        self.start_turn(QUESTION_AGENT)
+        native_call = self.gate.call
+
+        def cursor():
+            return self.tmux("display-message", "-p", "-t", self.pane, "#{cursor_x}:#{cursor_y}")
+
+        def call(command, *args, **kwargs):
+            if command == "if-shell":
+                # Between the look and the key, a person says yes in the terminal.
+                self.tmux("send-keys", "-l", "-t", self.pane, "1")
+                self.until(lambda: cursor() == "2:2", "the empty box")
+            return native_call(command, *args, **kwargs)
+
+        self.until(lambda: cursor() == "1:6", "the question")
+        with redirect_stderr(StringIO()):
+            self.assertTrue(self.gate.status()["controls"]["stop"])
+            with patch.object(self.gate, "call", side_effect=call):
+                self.assertEqual(self.stop(), {"accepted": False, "reason": "unknown"})
+            self.assertEqual(self.bytes_received(), b"1")
+            # The question is open again. The pause stays after a refusal.
+            self.tmux("send-keys", "-l", "-t", self.pane, "q")
+            self.until(lambda: cursor() == "1:6", "the question")
+            self.gate.last_escape -= 5
+            self.assertEqual(self.stop(), {"accepted": True, "result": "pressed", "text_left": False})
+            self.until(lambda: cursor() == "2:2", "the empty box")
+        # One Escape byte, and no Ctrl+U behind it.
+        self.assertEqual(self.bytes_received(), b"1q\x1b")
 
     def test_an_agent_that_ended_gets_no_escape(self):
         self.start_turn()

@@ -8,6 +8,8 @@ turn, so the gate proves what it can: the screen shows a turn at work with the
 cursor on the empty prompt, the transcript's latest turn is the named one, and
 tmux compares the pane, the program and the owner tag in the command that
 presses the key. One turn gets one Escape, and two Escapes are 5 seconds apart.
+A question of Claude Code that the gate knows is the second screen: Escape says
+no to it and the turn ends, and tmux compares the cursor on the chosen row too.
 A turn that starts, or a menu that opens, in the milliseconds between the look
 and the key is not seen (docs/security-model.md, "Input gates").
 """
@@ -237,7 +239,10 @@ class ClaudeGate(RegisteredGate):
         result = super().status()
         result["controls"] = self.controls()
         result["turn"] = None
-        if result["phase"] == "busy":
+        # A question that Stop can answer with no is open (`at_question`). The look gives it no phase when its
+        # word is `dialog`, and its turn is not over: the turn is read for it too. No other `dialog` has this word.
+        question = result["question"] = self.at_question()
+        if result["phase"] == "busy" or question:
             try:
                 source = self.open_transcript(None)
             except OSError:
@@ -249,7 +254,7 @@ class ClaudeGate(RegisteredGate):
         # Escape, is not offered.
         turn = result["turn"]
         result["controls"]["stop"] = bool(
-            self.stop_enabled and result["reason"] == "busy" and turn is not None
+            self.stop_enabled and (result["reason"] == "busy" or question) and turn is not None
             and turn not in self.pressed_turns and self.stop_word() is None)
         return result
 
@@ -258,7 +263,8 @@ class ClaudeGate(RegisteredGate):
     def stop(self, request, uid):
         """One stop request: the answer, and one `gate_stop` record with the turn's ID and the word, and nothing
         of the screen. `{"accepted": True, "result": "pressed", "text_left": bool}` after one Escape, else
-        `{"accepted": False, "reason": word}`: `ended` (the turn is another one or none), `dialog`, `draft`,
+        `{"accepted": False, "reason": word}`: `ended` (the turn is another one or none), `dialog` (a menu or a
+        question that is not one of the known questions; at a known one the Escape says no), `draft`,
         `unknown`, `busy` (a send or a wake holds the lock), `again` (pressed for this turn, or too soon),
         `off`, or `unconfirmed` (the key may have left; the turn counts as pressed)."""
         turn = request.get("turn") if isinstance(request, dict) else None
