@@ -182,13 +182,11 @@ def stage(tx, stored, sender):
     everyone = asks and (Audience.one(tx) or mentions.whole_room(message["body"]) is True)
     deliveries = []
     roster = [member for member in members.roster(tx) if member.member_id != sender.member_id]
-    working = message["kind"] == "working"
-    settings = triggers.Room.settings(tx) if asks or working else {}
-    ordered = in_order.Order.on(settings)
-    turn = ordered and asks and len(roster if everyone else message["mentions"]) > 1
+    settings = triggers.Room.settings(tx) if asks else {}
+    turn = asks and in_order.Order.on(settings) and len(roster if everyone else message["mentions"]) > 1
     if turn:
         roster = in_order.Order.arranged(roster, (settings["order"] or ()) if everyone else message["mentions"])
-    unseen = ordered and working and in_order.Turn.known(tx, message["for_seq"])
+    unseen = message["kind"] == "working" and in_order.Turn.known(tx, message["for_seq"])
     for member in roster:
         member_id = member.member_id
         # An unclear answer hides the message and keeps the member asleep, as in the pipeline.

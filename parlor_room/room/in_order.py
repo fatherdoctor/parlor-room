@@ -4,7 +4,8 @@ The room setting `in_order` turns this on, and `order` holds the order for `@eve
 start, and a message that names one member, a room with one agent, a direct room and the preset "scheduled" never use it.
 
 One message is one **turn**, and each member that it asks is one step. A step is the ordinary reply trigger of that
-member for that message, with 1, 2, 3 ... in its column `round`; an ask outside a turn has 0. No other place holds a turn:
+member for that message, with 1, 2, 3 ... in its column `round`; an ask outside a turn has 0, and so has the step of a
+member that left the room before its turn came. No other place holds a turn:
 
 - **Who is asked, and in which order:** the rows of `deliveries` with `mentioned`. `fanout.stage` writes them in the order
   of the turn, so a change of the setting counts from the next message on.
@@ -21,6 +22,9 @@ BUILT = True
 
 # A member that said "I work on it" has this long from then. Without that, it has `reply_wait` of the room.
 WORKING_WAIT = 60 * 60
+
+# Why a member was passed over, with the end of its notice. A pause of the whole room has none.
+SKIPPED = {"muted": "it was muted.", "member_paused": "it was paused.", "away": "it was offline."}
 
 
 class Order:
@@ -74,12 +78,20 @@ class Turn:
         for turn, _ in cls.unfinished(tx):
             turn.end(reason)
 
+    @classmethod
+    def leave(cls, tx, member_id):
+        """The member is out of the room: it is not asked for any message from before, also when it comes back. These
+        steps have no place in the order, so the last step of each turn stays the last one."""
+        for turn, _ in cls.unfinished(tx):
+            if any(row["member_id"] == member_id for row in turn.left()):
+                triggers.Steps.skip(tx, member_id, turn.seq, turn.sender_id, 0, "removed")
+
     def left(self):
         return self.tx.execute(self.LEFT.format(seq="?") + " ORDER BY d.rowid", (self.seq,)).fetchall()
 
     def ask_next(self, settings):
-        """Ask the next member that can be asked now. One that is muted, paused or offline is passed over for good, and in
-        a paused room everybody is."""
+        """Ask the next member that can be asked now. One that is muted, paused or offline is passed over for good, with
+        one notice, and in a paused room everybody is, without one."""
         for row in self.left():
             member_id, trigger_id, reason = row["member_id"], None, "away"
             if settings.get("paused") is True:
@@ -88,10 +100,15 @@ class Turn:
                 reason = "muted"
             else:
                 trigger_id = triggers.open(self.tx, member_id, self.seq, self.sender_id)
+                if trigger_id is None and triggers.Room.paused(self.tx, member_id):
+                    reason = "member_paused"
             self.round += 1
             if trigger_id is not None:
                 return triggers.Steps.begin(self.tx, trigger_id, self.round)
             triggers.Steps.skip(self.tx, member_id, self.seq, self.sender_id, self.round, reason)
+            if reason in SKIPPED:
+                triggers.Room.notify(self.tx, f"skipped:{self.seq}:{member_id}",
+                                     f"@{triggers.Room.handle(self.tx, member_id)} was skipped: {SKIPPED[reason]}", self.seq)
 
     def end(self, reason):
         """Nobody else is asked for this message. An open step stays open: its member can still answer."""

@@ -254,7 +254,8 @@ the next one when that one is done. Each agent reads the final answers before it
 - **When the next one is asked.** After an answer, after a pass, and after a call that broke off, which has its notice.
   An agent that says nothing for 3 minutes is passed over, or for 60 minutes after "I work on it". The room says so once and
   does not wake it for this message again, and a late answer is still stored.
-- **Who is skipped.** An agent that is offline, muted or paused when its turn comes. It is not asked for this message later.
+- **Who is skipped.** An agent that is offline, muted or paused when its turn comes. The room says who was skipped and why. It
+  is not asked for this message later, and neither is an agent that you take out of the room and bring back.
 - **"I work on it"** is for you alone here: the other agents do not get that line.
 - **A change** counts from your next message on. When you turn the setting off, nobody else is asked for the messages that are
   under way, and the room says so. A pause of the room ends them too.

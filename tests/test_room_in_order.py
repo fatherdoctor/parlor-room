@@ -196,13 +196,12 @@ class StepTests(OrderCase):
                 self.assertEqual((len(self.steps(ask)), self.notices()), (2, notices))
 
     def test_a_member_that_cannot_be_asked_at_its_turn_is_passed_over_for_good(self):
-        away = set()
+        away, said = set(), []
         real = members.active
         self.enterContext(patch.object(members, "active", lambda tx, member_id: member_id not in away and real(tx, member_id)))
         cases = (("offline", lambda on: away.add(SECOND) if on else away.clear(), "away"),
-                 ("paused", lambda on: self.apply(members={SECOND: {"paused": on}}), "away"),
-                 ("muted", lambda on: self.call("mute", member=SECOND, muted=on), "muted"),
-                 ("taken out", lambda on: self.call("remove" if on else "add", member=SECOND), "away"))
+                 ("paused", lambda on: self.apply(members={SECOND: {"paused": on}}), "member_paused"),
+                 ("muted", lambda on: self.call("mute", member=SECOND, muted=on), "muted"))
         self.set_order()
         for name, change, reason in cases:
             for early in (True, False):
@@ -215,13 +214,41 @@ class StepTests(OrderCase):
                     self.tick(20)
                     self.answer(FIRST, ask)
                     self.tick()
-                    skipped = [] if name == "taken out" and early else [(SECOND, 2, "cancelled", reason)]
-                    self.assertEqual(self.steps(ask)[1:], [*skipped, (THIRD, 2 + len(skipped), "open", None)])
+                    self.assertEqual(self.steps(ask)[1:], [(SECOND, 2, "cancelled", reason), (THIRD, 3, "open", None)])
                     change(False)
                     self.answer(THIRD, ask)
                     self.tick(20)
                     self.assertEqual(self.open_for(ask), [], "it is not asked when it is back")
+                    said.append(f"@planner-b was skipped: it was {name}.")
+                    self.assertEqual(self.notices(), said, "one notice for each skipped step")
         self.assertNotIn(RUNNER_SOCKET, self.asked)
+
+    def test_a_member_that_left_is_not_asked_for_what_was_said_before(self):
+        self.set_order()
+        for name, back in (("still out at its turn", False), ("back before its turn", True)):
+            for reads in (True, False):
+                with self.subTest(name, reads=reads):
+                    ask = self.say("@claude-a @planner-b @scout-c please look")
+                    if reads:
+                        self.read(SECOND)
+                        self.acknowledge(SECOND)
+                    self.call("remove", member=SECOND)
+                    if back:
+                        self.call("add", member=SECOND)
+                    self.tick()
+                    self.assertEqual(self.open_for(ask), [FIRST], "the open step is still the last one of the turn")
+                    self.answer(FIRST, ask)
+                    self.tick()
+                    self.assertEqual(self.steps(ask), [(SECOND, 0, "cancelled", "removed"), (FIRST, 1, "consumed", None),
+                                                       (THIRD, 2, "open", None)])
+                    if not back:
+                        self.call("add", member=SECOND)
+                    self.answer(THIRD, ask)
+                    self.tick(20)
+                    self.assertEqual((self.open_for(ask), self.asks(SECOND)), ([], []))
+        self.assertFalse([body for body in self.notices() if "skipped" in body], "the room said that it left")
+        self.assertNotIn(RUNNER_SOCKET, self.asked)
+        self.assertEqual(self.open_for(self.say("@planner-b and @claude-a and now?")), [SECOND], "a new message asks it")
 
     def test_the_first_one_is_passed_over_too_and_a_turn_can_ask_nobody(self):
         self.set_order()
@@ -403,6 +430,7 @@ class SeamTests(OrderCase):
                     end(ask)
                     self.assertEqual(self.rows("SELECT COUNT(*) FROM deliveries WHERE member_id = ?"
                                                " AND state IN ('staged', 'fetched')", SECOND), [(0,)])
+                    self.apply(members={SECOND: {"paused": False}})
 
     def test_an_acknowledged_step_is_not_woken_again(self):
         ask = self.say("@planner-b and @claude-a please look")
@@ -475,6 +503,12 @@ class SeamTests(OrderCase):
         for ask in (single, before):
             self.assertEqual(self.rows("SELECT DISTINCT state FROM deliveries WHERE seq = ?", self.working(FIRST, ask)),
                              [("staged",)])
+
+    def test_the_working_line_of_an_ordered_step_stays_hidden_when_the_setting_goes_off(self):
+        ask = self.say("@everyone please look")
+        self.set_order(False)
+        self.assertEqual(self.rows("SELECT DISTINCT state FROM deliveries WHERE seq = ?", self.working(FIRST, ask)),
+                         [("suppressed",)])
 
     def test_another_message_that_asked_nobody_stays_new(self):
         ask = self.say("@claude-a and @planner-b please look")

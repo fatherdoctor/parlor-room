@@ -54,7 +54,7 @@ from ..audit import audit
 from ..local_socket import peer_identity, unix_server
 from ..messages import MAX_JSON, MAX_MESSAGE
 from ..site_config import chat_name_key, chosen_handle, numbered_handle
-from . import cli, pipeline, triggers
+from . import cli, in_order, pipeline, triggers
 from .pipeline import Decision, PostContext, Principal, Refusal
 
 
@@ -332,8 +332,8 @@ class Removal:
         """Take a member out of the room, or bring it back; return True when the call changed something.
 
         The same call twice changes nothing. A removal cancels the open triggers of the member, and with them the
-        wake work for them, in the caller's transaction. A member that the configuration does not hold is refused
-        with `404 unknown_member`.
+        wake work for them, and ends its steps that are still to come (`in_order.py`), in the caller's transaction. A
+        member that the configuration does not hold is refused with `404 unknown_member`.
         """
         if Roster.find(tx.room, member_id) is None:
             raise Refusal(404, "unknown_member")
@@ -342,6 +342,7 @@ class Removal:
                                  (member_id, tx.now)).rowcount == 1
             # Also on a repeat: it finds nothing then, and no open trigger of a removed member is ever left.
             triggers.cancel(tx, {"member": member_id}, "removed")
+            in_order.Turn.leave(tx, member_id)
             return changed
         if tx.execute("DELETE FROM room_removed WHERE member_id = ?", (member_id,)).rowcount != 1:
             return False
