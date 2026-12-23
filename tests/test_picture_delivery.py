@@ -268,6 +268,9 @@ class Delivery(unittest.TestCase):
             worker.start()
             try:
                 self.assertTrue(paused.wait(2))
+                status = adapter.exchange({"type": "status"}, timeout=1)
+                self.assertEqual((status["ready"], status["pictures"], status["controls"]["stop"]),
+                                 (False, True, False))
                 result = adapter.exchange({**identity, "type": "stop", "turn": value()}, timeout=1)
                 self.assertEqual((result["accepted"], result["reason"], box.keys), (False, "busy", []))
             finally:

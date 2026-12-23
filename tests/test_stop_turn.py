@@ -191,7 +191,7 @@ class RefusalTests(StopCase):
             ("compacting", box(status_line="Compacting conversation"), {}, "unknown", False),
             ("an old generation", None, {"owner_generation": "0" * 32}, "unknown", True),
             ("another caller", None, {"uid": os.geteuid() + 1}, "unknown", True),
-            ("a send or a wake holds the lock", locked, {}, "busy", True),
+            ("a send or a wake holds the lock", locked, {}, "busy", False),
             ("the owner's switch is off", off, {}, "off", False),
         )
         for name, arrange, changes, word, offered in cases:

@@ -249,6 +249,19 @@ class ClaudeGate(RegisteredGate):
         return result
 
     def status(self):
+        # Following the transcript can acquire the input lock itself.
+        if hasattr(self, "helper"):
+            self.helper.keep_up()
+        try:
+            held = self.lock()
+        except BlockingIOError:
+            return {"ready": False, "reason": "busy", "available": True, "generation": self.generation,
+                    "owner_process": {"pid": self.owner_pid, "start_ticks": self.owner_ticks},
+                    "pictures": True, "controls": dict.fromkeys(self.controls(), False)}
+        with held:
+            return self._input_status()
+
+    def _input_status(self):
         result = super().status()
         result["pictures"] = True
         result["controls"] = self.controls()
@@ -692,7 +705,7 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
                     outcome = reply["state"]
                 elif kind == "status":
                     action = None
-                    reply = self.status(gate)
+                    reply = gate.status()
                 elif kind == "send":
                     action = "gate_send"
                     accepted = gate.send(request, uid)
@@ -721,20 +734,6 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
             self.request.sendall(json.dumps({"id": request_id, **reply}).encode() + b"\n" + body)
         except OSError:
             pass
-
-    def status(self, gate):
-        # Following the transcript may itself need the input lock.
-        if hasattr(gate, "helper"):
-            gate.helper.keep_up()
-        # Inspect saves a screen capture on the gate. Leave it alone while an input request uses it.
-        try:
-            held = gate.lock()
-        except BlockingIOError:
-            return {"ready": False, "reason": "busy", "available": True, "generation": gate.generation,
-                    "owner_process": {"pid": gate.owner_pid, "start_ticks": gate.owner_ticks},
-                    "pictures": True, "controls": dict.fromkeys(gate.controls(), False)}
-        with held:
-            return ClaudeGate.status(gate)
 
 
 def serve(gate):
