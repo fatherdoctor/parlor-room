@@ -3,6 +3,8 @@
 import json
 import re
 
+from . import pictures
+from .room.api import refusing
 from .onboard.powers import under_tap
 from .person import read_person
 from .room.catalog import open_rooms
@@ -139,16 +141,23 @@ def history(request):
         with session.lock:
             page = session.adapter.earlier_page(request.query.get("generation", [""])[0],
                                                 request.query.get("before", [""])[0])
+            if hasattr(session, "decorate"):
+                session.decorate(page, history=True)
     except (ValueError, OSError, RuntimeError):
         return Response(409, {"error": "Refresh the conversation"})
     return Response(200, page if sees_all(request) else chosen(page, VIEWER_PAGE))
 
 
+@refusing
 def send(request):
     def act(session):
         message, generation = request.body.get("text"), request.body.get("generation")
         if not isinstance(generation, str) or len(generation) != 32:
             raise ValueError("The draft needs a current session")
+        if "pictures" in request.body:
+            return session.send_pictures(pictures.of(request.settings.access), request.device.id,
+                                         message, generation, request.body.get("submission"),
+                                         request.body["pictures"], request.body.get("again"))
         message_id = request.body.get("id")
         if not isinstance(message_id, str) or not re.fullmatch(r"[a-f0-9]{32}", message_id):
             message_id = None

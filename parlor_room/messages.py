@@ -24,7 +24,9 @@ def typed_text(message):
     return message.replace("\r\n", "\n").replace("\t", "    ")
 
 
-def validate_message(message, *, multiline):
+def validate_message(message, *, multiline, pictures=False):
+    if pictures and message == "":
+        return
     if not isinstance(message, str) or not message.strip() or len(message) > MAX_MESSAGE:
         raise MessageError(f"Enter a plain text message of at most {MAX_MESSAGE:,} characters.")
     if not multiline and any(char in message for char in "\r\n"):

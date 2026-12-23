@@ -3,11 +3,13 @@
 import ipaddress
 import json
 import os
+import re
 import threading
 import time
 from urllib.parse import urlsplit
 
-from . import room
+from . import pictures, room
+from .messages import typed_text, validate_message
 from .access import Access
 from .codex_adapter import CodexAdapter
 from .codex_read_bridge import CodexBridgeAdapter
@@ -78,7 +80,9 @@ class Refresh:
 
 
 class Session:
-    def __init__(self, config):
+    def __init__(self, config, picture_store=None):
+        self.picture_store = picture_store
+        self.failed_pictures = set()
         self.id = config["id"]
         self.label = config["label"]
         self.provider = config["provider"]
@@ -93,6 +97,8 @@ class Session:
         if factory is None:
             raise ValueError("Unknown provider")
         self.adapter: Adapter = factory(config)
+        if isinstance(self.adapter, CodexAdapter) and picture_store is not None:
+            self.adapter.save_generated = self.keep_generated
         self.approvals_enabled = self.adapter.supports_approvals and config.get("approvals") is True
         # Held for every adapter call, so they run one at a time.
         self.lock = AdapterLock()
@@ -162,6 +168,7 @@ class Session:
             result = self.adapter.snapshot()
         except (OSError, RuntimeError, ValueError):
             result = self.unavailable()
+        self.decorate(result)
         if not self.approvals_enabled:
             result["pending"] = []
         if result.get("delivery"):
@@ -169,6 +176,7 @@ class Session:
         result["send"] = self.send_enabled and result.get("send", False)
         if not result["send"]:
             result.pop("controls", None)
+            result.pop("pictures", None)
         elif "controls" in result:
             controls = result["controls"]
             result["controls"] = {key: controls[key] for key in ("active", "stop") if key in controls}
@@ -229,9 +237,119 @@ class Session:
             result.update(status="Provider is slow.", send=False)
             # As in read(): a snapshot that cannot send offers no stop.
             result.pop("controls", None)
+            result.pop("pictures", None)
         else:
             result = {**self.unavailable(), "last_activity": None}
         return json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode()
+
+    def send_pictures(self, store, device, message, generation, submission, ids, again=None):
+        """Only the caller that committed a new claim may cross the socket boundary."""
+        if not self.send_enabled:
+            raise ValueError("Send from the terminal")
+        if self.provider == "claude":
+            message = typed_text(message)
+        validate_message(message, multiline=self.adapter.multiline, pictures=True)
+        claim = store.begin(submission, self.id, device, ids, message, again)
+        if not claim.started:
+            return {"state": claim.state}
+        # As for a text: one adapter call at a time, and a snapshot clears what the adapter knows of its gate.
+        with self.lock:
+            return self.cross(store, device, message, generation, submission, claim)
+
+    def cross(self, store, device, message, generation, submission, claim):
+        answer = {"state": "unsent"}
+        self.refreshed = 0
+        self.picture_store = store
+        try:
+            if getattr(self.adapter, "pictures", False) is True:
+                records = [store.open(self.id, value, device) for value in claim.pictures]
+                answer = {"state": "unsure"}
+                reply = self.adapter.send_pictures(message, generation, submission, records)
+                if reply.get("state") in ("unsent", "unsure", "delivered"):
+                    answer = {"state": reply["state"]}
+                    if reply.get("reason") in ("picture_later", "draft", "busy", "off"):
+                        answer["reason"] = reply["reason"]
+                    if reply.get("aside") is True:
+                        answer["aside"] = True
+                    if answer["state"] == "delivered":
+                        store.end(submission, "delivered", reply.get("message_id"))
+                        return answer
+        except (pictures.Refusal, OSError, RuntimeError, ValueError):
+            if answer["state"] == "delivered":
+                answer = {"state": "unsure"}
+        store.end(submission, answer["state"])
+        return answer
+
+    def keep_generated(self, item, data):
+        receipt = pictures.digest(json.dumps([self.id, item]))[:32]
+        return self.picture_store.save_shown(self.id, item, receipt, data, "")
+
+    def decorate(self, result, history=False):
+        """Attach only server records, keeping the adapter's receipt evidence off the page."""
+        store = self.picture_store
+        if store is None or self.provider not in ("claude", "codex"):
+            return
+        events = result.get("events", [])
+        native = getattr(self.adapter, "picture_messages", {})
+        generated = getattr(self.adapter, "generated", {})
+        calls = {}
+        users = {}
+        for event in events:
+            event.pop("pictures", None)
+            value = event.get("id")
+            if self.provider == "codex":
+                if event.get("role") == "user":
+                    users[value] = value
+                elif value in generated:
+                    calls[value] = (value, generated[value])
+            elif value in native:
+                users[value] = native[value]
+            elif event.get("tool_result") and pictures.is_name(event.get("call_id")):
+                match = re.search(r"^Shown in the chat: ([a-f0-9]{32})(?: [^\n]*)?$", event["text"], re.M)
+                if match:
+                    calls[value] = (event["call_id"], match[1])
+        try:
+            store.reconcile(self.id, getattr(self.adapter, "picture_evidence", {}))
+            recent, attached = store.visible(self.id, set(users.values()) | {call for call, _ in calls.values()})
+        except pictures.Refusal:
+            return
+        if recent and not history:
+            result["submissions"] = recent
+        left = 2
+        shown = []
+        prompts = {users[e["id"]] for e in events if e.get("kind") == "message" and e.get("id") in users}
+        for event in events:
+            value = event.get("id")
+            rows = []
+            if value in users:
+                rows = attached.get(("person", users[value]), [])
+                if rows and event.get("kind") == "notice":
+                    if users[value] in prompts:
+                        continue
+                    event.update(kind="message", role="user", text="")
+                elif rows and event.get("role") == "user" and self.provider == "codex":
+                    event["text"] = event["text"].removesuffix("Image not shown").removesuffix("\n")
+            elif value in calls:
+                call, receipt = calls[value]
+                rows = [row for row in attached.get(("agent", call), [])
+                        if self.provider == "codex" or row["client_id"] == receipt]
+                if not rows and receipt and left and (call, receipt) not in self.failed_pictures:
+                    left -= 1
+                    try:
+                        data, caption = self.adapter.picture(receipt, call)
+                        if self.provider == "codex":
+                            rows = [self.keep_generated(call, data)]
+                        else:
+                            rows = [store.save_shown(self.id, call, receipt, data, caption)]
+                    except (OSError, RuntimeError, ValueError, pictures.Refusal):
+                        self.failed_pictures.add((call, receipt))
+                if rows:
+                    event.update(kind="picture", text=rows[0]["caption"])
+                    event.pop("summary", None)
+            if rows:
+                event["pictures"] = [{key: row[key] for key in ("id", "width", "height", "removed")} for row in rows]
+            shown.append(event)
+        result["events"] = shown
 
     def send(self, message, generation, message_id=None):
         """The adapter's word for the message: from Codex "turn" or "queue" (it waits for the next turn), from a terminal's
@@ -295,11 +413,16 @@ class Settings:
         if self.usage_file is not None and not (isinstance(self.usage_file, str) and os.path.isabs(self.usage_file)
                                                 and "\0" not in self.usage_file):
             raise ValueError("The usage file is an absolute path")
+        picture_store = pictures.of(self.access)
+
+        def make_session(row):
+            return Session(row, picture_store)
+
         self.static_sessions = {}
         for row in config["sessions"]:
-            session = Session(row)
+            session = make_session(row)
             self.static_sessions[session.id] = session
-        self.registry = Registry(parse_grants(config.get("registrations")), self.static_sessions, Session)
+        self.registry = Registry(parse_grants(config.get("registrations")), self.static_sessions, make_session)
         # The answers of the person at the page for the agents that ask to join. No file is opened or made here.
         self.powers = powers.Store(self.site.room_data, self.registry)
         # Every room in the order of the file; `room` is the group room, or None. No room block: no room, and

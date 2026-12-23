@@ -20,7 +20,7 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import client_version
+from . import client_version, pictures
 from .local_socket import peer_uid
 from .snapshot import QueuedEntry, Snapshot, TurnControls, session_context, shown_answer, transcript_detail
 from .messages import MAX_MESSAGE, MAX_TEXT, approval_field, display_text, validate_message
@@ -53,6 +53,17 @@ def turn_timing(turn, *, pending=False):
         else:
             duration = completed - started
     return TurnTiming(started, duration, pending or turn.get("status") == "inProgress")
+
+
+def item_clock(*sources):
+    """The first time that the app-server itself gives for an item, in seconds, or None. An item or its notification
+    has it; an older server and an item whose time was not recorded have none."""
+    for source in sources:
+        for key in ("startedAtMs", "completedAtMs"):
+            stamp = source.get(key)
+            if type(stamp) is int and 0 < stamp <= (1 << 53) - 1:
+                return stamp / 1000
+    return None
 
 
 def reply_item(raw):
@@ -226,6 +237,10 @@ class CodexAdapter:
         self.socket_path = str(socket_path)
         self.thread_id = thread_id
         self.allow_send = allow_send
+        self.pictures = allow_send and hasattr(os, "geteuid") and owner_uid in (None, os.geteuid())
+        self.picture_evidence = {}
+        self.generated = {}
+        self.save_generated = None
         self.allow_approvals = allow_approvals
         self.allow_controls = allow_controls and allow_send
         self._targets = {}
@@ -304,7 +319,21 @@ class CodexAdapter:
                 self._disconnect()
             raise
 
-    def _remember(self, raw, events, turn_id=None):
+    def _remember_pictures(self, raw, notice, turn_id, text, names):
+        """Keep what a receipt compares. The time is that of the message, never that of this look: an old item can be
+        read for the first time after a send. Without a clock of its own it counts as old as its turn, so a doubt stays
+        `unsure`. An item with no time at all proves nothing."""
+        clock = item_clock(raw, notice)
+        if clock is None and raw["id"] in self.picture_evidence:
+            return
+        turn = self._turn_times.get(turn_id, TurnTiming()) if isinstance(turn_id, str) else TurnTiming()
+        stamp = turn.started_at if clock is None else clock
+        if stamp is not None:
+            self.picture_evidence[raw["id"]] = {"hash": pictures.digest(text), "names": names, "time": stamp,
+                                                "turn": turn_id}
+
+    def _remember(self, raw, events, turn_id=None, notice=None):
+        """Keep one item. `notice` is the notification that brought it, if one did."""
         if not isinstance(raw, dict):
             return
         item_id, item_type = raw.get("id"), raw.get("type")
@@ -321,6 +350,26 @@ class CodexAdapter:
             text = "\n".join(part["text"] for part in content
                              if isinstance(part, dict) and part.get("type") == "text"
                              and isinstance(part.get("text"), str))
+            images = [part for part in content if isinstance(part, dict) and part.get("type") in ("localImage", "image")]
+            if images:
+                names = pictures.names([part.get("path") if part["type"] == "localImage" else None for part in images])
+                if names:
+                    self._remember_pictures(raw, notice or {}, turn_id, text, names)
+                text = (text + "\n" if text else "") + "Image not shown"
+        elif item_type == "imageGeneration":
+            text = "Picture made"
+            encoded = raw.get("result")
+            if isinstance(encoded, str) and encoded and item_id not in self.generated:
+                try:
+                    data = base64.b64decode(encoded, validate=True)
+                    _, clean = pictures.cleaned(data, pictures.SHOW_BYTES, "image/png")
+                    if self.save_generated is not None:
+                        self.save_generated(item_id, clean)
+                        self.generated[item_id] = None
+                    else:
+                        self.generated[item_id] = pictures.issue(clean, "", self.thread_id, item_id)
+                except (ValueError, OSError, pictures.Refusal):
+                    pass
         elif item_type == "agentMessage":
             role, kind, text = "assistant", "message", raw.get("text")
         elif item_type in TOOLS:
@@ -361,8 +410,8 @@ class CodexAdapter:
                 events.popitem(last=False)
 
     def _event_time(self, item_id, turn_id, events):
-        # Codex items carry no time of their own. A live item is stamped once, when the bridge first receives it,
-        # and that stamp outlives snapshots and reconnects; otherwise every step of a long turn would show the turn
+        # This is for the page only, never for a receipt (`item_clock`).
+        # A live item is stamped once, when the bridge first receives it, and that stamp outlives snapshots and reconnects; otherwise every step of a long turn would show the turn
         # start. Only a row known from history alone falls back to its turn start.
         if events is self._live and item_id not in self._received:
             self._received[item_id] = int(time.time())
@@ -458,7 +507,7 @@ class CodexAdapter:
                     self._turn_id = turn["id"]
         elif method in {"item/started", "item/completed"}:
             item = params.get("item")
-            self._remember(item, self._live, params.get("turnId"))
+            self._remember(item, self._live, params.get("turnId"), params)
             if (method == "item/started" and self._turn_id and params.get("turnId") == self._turn_id
                     and isinstance(item, dict) and item.get("type") == "fileChange" and isinstance(item.get("id"), str)):
                 self._remember_changes((self._turn_id, item["id"]), item.get("changes"))
@@ -803,6 +852,8 @@ class CodexAdapter:
                 "generation": self._generation,
                 "delivery": None,
             }
+            if self.pictures and result["send"]:
+                result["pictures"] = True
             if self._context:
                 result["context"] = self._context
             if earlier is not None:
@@ -816,6 +867,66 @@ class CodexAdapter:
                     self._targets.clear()
                     self._queue_targets.clear()
             return result
+
+    def send_pictures(self, text, generation, submission, records, enabled=lambda: True):
+        def submit(attempt):
+            validate_message(text, multiline=True, pictures=True)
+            with self._lock:
+                if not self.pictures or not self.allow_send or not generation or generation != self._generation:
+                    return
+                status = self._status()
+                active = status == "active"
+                turn = self._current_turn() if active else None
+                if status not in ("idle", "active") or (active and not turn) or generation != self._generation:
+                    attempt.reason = "picture_later"
+                    return
+                params = {"threadId": self.thread_id, "clientUserMessageId": str(uuid.UUID(submission))}
+                if active:
+                    params["expectedTurnId"] = turn
+                if not enabled():
+                    return
+                paths = pictures.checked_paths(attempt)
+                parts = [{"type": "localImage", "path": path} for path in paths]
+                if text:
+                    parts.append({"type": "text", "text": text, "text_elements": []})
+                params["input"] = parts
+                sent_at = time.time()
+                attempt.state = "unsure"
+                try:
+                    result = self._call("turn/steer" if active else "turn/start", params)
+                except CodexRejected:
+                    attempt.state, attempt.reason = "unsent", "picture_later"
+                    return
+                if active:
+                    if result.get("turnId") != turn:
+                        return
+                else:
+                    started = result.get("turn")
+                    if not isinstance(started, dict) or not pictures.is_name(started.get("id")):
+                        return
+                    turn = started["id"]
+                    self._remember_turn_time(started, pending=True)
+                    for item in started.get("items") or []:
+                        self._remember(item, self._live, turn)
+                # An acknowledgement alone proves no attachment. The notification can precede it,
+                # otherwise look once at the newest thread items. Later snapshots also match them.
+                def receipt():
+                    for item, proof in self.picture_evidence.items():
+                        if (proof["turn"] == turn and proof["names"] == pictures.names(paths)
+                                and proof["hash"] == pictures.digest(text)
+                                and sent_at - 2 <= proof["time"] <= time.time() + 2):
+                            return item
+
+                item = receipt()
+                if not item:
+                    for row in next(self._pages("thread/items/list")):
+                        if isinstance(row, dict) and row.get("turnId") == turn:
+                            self._remember(row.get("item"), {}, turn)
+                    item = receipt()
+                if item:
+                    attempt.state, attempt.message = "delivered", item
+
+        return pictures.attempt(submission, records, submit)
 
     def send(self, text, generation, message_id=None):
         """Send one message: "turn" when a turn reads it now, "queue" when it waits for the next turn.

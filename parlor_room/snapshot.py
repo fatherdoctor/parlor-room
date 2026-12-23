@@ -10,6 +10,7 @@ class Event(TypedDict):
     kind: str
     role: str
     text: str
+    pictures: NotRequired[list[dict]]
     timestamp: NotRequired[int]
     time_source: NotRequired[str]
     summary: NotRequired[str]
@@ -90,6 +91,8 @@ class Snapshot(TypedDict):
     status: str
     send: bool
     generation: str | None
+    pictures: NotRequired[bool]
+    submissions: NotRequired[list[dict]]
     delivery: str | None
     # Which message `delivery` is about: the `id` that the page gave it.
     delivery_id: NotRequired[str | None]

@@ -662,7 +662,7 @@ class WhoMayTests(StopCase):
                     # can see a reset in place of the end of the stream. Both are no answer.
                     return b""
 
-        with patch("parlor_room.claude_terminal.peer_uid", return_value=os.geteuid() + 1):
+        with patch("parlor_room.claude_terminal.peer_identity", return_value=(os.getpid(), os.geteuid() + 1)):
             self.assertEqual(ask(), b"")
         self.assertEqual((self.terminal.keys, self.records()), ([], []))
         self.assertIn('"result":"peer_refused"', self.log.getvalue())

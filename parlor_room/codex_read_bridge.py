@@ -33,6 +33,7 @@ import uuid
 from bisect import bisect_right
 from pathlib import Path
 
+from . import pictures
 from .audit import audit
 from .codex_adapter import CodexAdapter, CodexRejected
 from .local_socket import clear_socket, peer_uid, unix_server
@@ -407,6 +408,9 @@ class CodexBridgeAdapter:
         check_endpoint(path, owner_uid)
         self.path = str(path)
         self.owner_uid = owner_uid
+        self.pictures = False
+        self.picture_evidence = {}
+        self.generated = {}
 
     def round_trip(self, request, limit):
         """Send one request and return at most `limit` bytes of the reply line."""
@@ -432,6 +436,7 @@ class CodexBridgeAdapter:
         return data
 
     def snapshot(self) -> Snapshot:
+        self.pictures = False
         data = self.exchange(REQUEST, MAX_SNAPSHOT)
         if (not isinstance(data.get("events"), list)
                 or not isinstance(data.get("status"), str)
@@ -439,6 +444,10 @@ class CodexBridgeAdapter:
             raise ValueError("The Codex snapshot is invalid")
         result = Snapshot(events=data["events"], pending=[], status=data["status"], send=data.get("send") is True,
                           generation=data.get("generation"), delivery=None)
+        self.pictures = data.get("pictures") is True and result["send"] and hasattr(self, "owner_uid")
+        if self.pictures:
+            result["pictures"] = True
+        self.read_pictures(data)
         if isinstance(data.get("earlier"), str):
             result["earlier"] = data["earlier"]
         if type(data.get("turn_started_at")) is int and data["turn_started_at"] > 0:
@@ -455,7 +464,46 @@ class CodexBridgeAdapter:
         page = self.exchange(wire_json(request) + b"\n", MAX_SNAPSHOT)
         if not isinstance(page.get("events"), list):
             raise ValueError("History unavailable")
+        self.read_pictures(page)
         return page
+
+    def read_pictures(self, data):
+        self.picture_evidence = data.pop("picture_evidence", {})
+        self.generated = data.pop("generated", {})
+        if not isinstance(self.picture_evidence, dict) or not isinstance(self.generated, dict):
+            raise ValueError
+        self.generated = {k: v for k, v in self.generated.items() if pictures.is_id(v)}
+
+    def picture(self, receipt, call):
+        value = uuid.uuid4().hex
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            channel.settimeout(3)
+            channel.connect(self.path)
+            if peer_uid(channel) != self.owner_uid:
+                raise ValueError
+            channel.sendall(wire_json({"type": "picture", "id": value, "picture": receipt, "call": call}) + b"\n")
+            reply = pictures.read_reply(channel, value)
+            return reply["data"], reply["caption"]
+
+    def send_pictures(self, message, generation, submission, records):
+        if not self.pictures:
+            return {"state": "unsent"}
+        headers, body = pictures.packet(records)
+        request = {"type": "send_pictures", "generation": generation, "text": message,
+                   "submission": submission, "pictures": headers}
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            channel.settimeout(10)
+            try:
+                channel.connect(self.path)
+                if peer_uid(channel) != self.owner_uid:
+                    return {"state": "unsent"}
+            except OSError:
+                return {"state": "unsent"}
+            channel.sendall(wire_json(request) + b"\n" + body)
+            channel.shutdown(socket.SHUT_WR)
+            with channel.makefile("rb") as stream:
+                reply = json.loads(stream.readline(1024))
+            return reply if isinstance(reply, dict) else {"state": "unsure"}
 
     def send(self, message, generation, message_id=None):
         """The word of `CodexAdapter.send`. An older bridge does not say that a message waits, so its word is "turn"."""
@@ -497,14 +545,17 @@ def input_enabled(path):
 
 class SnapshotRequest(socketserver.BaseRequestHandler):
     def handle(self):
+        with self.request.makefile("rb") as stream:
+            self.respond(stream)
+
+    def respond(self, stream):
         self.request.settimeout(1)
         page = False
         try:
             caller = peer_uid(self.request)
             if caller not in {0, self.server.caller_uid}:
                 return
-            with self.request.makefile("rb") as stream:
-                request = stream.readline(MAX_JSON + 1 if caller == self.server.caller_uid else len(HEALTH_REQUEST) + 1)
+            request = stream.readline(MAX_JSON + 1 if caller == self.server.caller_uid else len(HEALTH_REQUEST) + 1)
             if request == HEALTH_REQUEST:
                 data = self.health_state()
             elif caller != self.server.caller_uid:
@@ -519,6 +570,8 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                 if "context" in state:
                     data["context"] = state["context"]
                 data["send"] = state["send"] is True and self.send_on()
+                if data["send"] and state.get("pictures") is True:
+                    data["pictures"] = True
                 if data["send"] and "controls" in state:
                     data["controls"] = state["controls"]
             elif len(request) <= MAX_JSON and request.endswith(b"\n"):
@@ -526,6 +579,21 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                 if isinstance(payload, dict) and payload.get("type") == "history" and set(payload) == {"type", "generation", "before"}:
                     data = self.server.adapter.earlier_page(payload["generation"], payload["before"])
                     page = True
+                elif isinstance(payload, dict) and payload.get("type") == "send_pictures":
+                    records = pictures.receive(stream, payload.get("pictures"))
+                    data = {"state": "unsent"}
+                    if self.send_on() and pictures.is_id(payload.get("generation")):
+                        data = self.server.adapter.send_pictures(payload.get("text"), payload["generation"],
+                                                                 payload.get("submission"), records, self.send_on)
+                elif isinstance(payload, dict) and payload.get("type") == "picture":
+                    adapter = self.server.adapter
+                    value, call = payload.get("picture"), payload.get("call")
+                    if not pictures.is_id(value) or not pictures.is_name(call) or adapter.generated.get(call) != value:
+                        return
+                    body, caption = pictures.redeem(value, adapter.thread_id, call)
+                    head = {"id": payload.get("id"), "accepted": True, "caption": caption, "size": len(body)}
+                    self.request.sendall(wire_json(head) + b"\n" + body)
+                    return
                 elif isinstance(payload, dict) and payload.get("type") == "wake":
                     # Never `submit`: that path takes a text, and it follows the send switch.
                     data = self.wake(payload)
@@ -534,11 +602,15 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
             else:
                 return
             if page or request == REQUEST:
+                for field in ("picture_evidence", "generated"):
+                    known = getattr(self.server.adapter, field, None)
+                    if isinstance(known, dict) and known:
+                        data[field] = {row["id"]: known[row["id"]] for row in data["events"] if row.get("id") in known}
                 raw = snapshot_bytes(data, MAX_SNAPSHOT, page)
             else:
                 raw = wire_json(data) + b"\n"
             self.request.sendall(raw)
-        except (OSError, RuntimeError, ValueError, RecursionError):
+        except (OSError, RuntimeError, ValueError, RecursionError, pictures.Refusal):
             return
 
     def health_state(self):

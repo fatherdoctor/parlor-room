@@ -19,7 +19,8 @@ from unittest.mock import patch
 from pathlib import Path
 
 from probes.owner_gate import DeliveryUnconfirmed, Gate, Handler, PANE_FORMAT
-from parlor_room.claude_terminal import ClaudeGate
+from parlor_room.claude_terminal import ClaudeGate, PictureSend
+from parlor_room.pictures import Attempt
 from parlor_room.terminal_gate import AgentEnded
 from parlor_room.terminal_owner import pane_descendants, process_stat
 from parlor_room.transcript import TranscriptAdapter, process_start, user_text
@@ -500,6 +501,90 @@ class ShellPaneTests(unittest.TestCase):
             self.assertNotIn(str(wrong), self.tmux("capture-pane", "-p", "-t", self.pane))
         self.assertEqual(self.transcript.read_text(), "")
         self.assertEqual(self.tmux_try("list-buffers").stdout, "")
+
+    def picture_guard(self):
+        self.start(source_text=WORKING_AGENT.replace('box = ""', 'box = "[Image #1]"', 1))
+        delivery = PictureSend(self.gate, self.gate.verify_submission(), time.monotonic() + 8, Attempt([]))
+        delivery.ours = "[Image #1]"
+        return delivery
+
+    def test_picture_enter_excludes_a_local_edit(self):
+        delivery = self.picture_guard()
+        original = self.gate.call
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        client = subprocess.Popen(["/usr/bin/tmux", "-S", str(self.socket), "attach-session", "-t", "desk"],
+                                  stdin=slave, stdout=slave, stderr=slave, env={**os.environ, "TERM": "xterm"})
+        self.addCleanup(client.wait, 3)
+        self.addCleanup(client.terminate)
+        self.until(lambda: self.gate.attached(), "attached")
+        time.sleep(0.1)
+
+        def call(command, *args, **kwargs):
+            freeze = command == "if-shell" and "select-pane -d" in args[4]
+            if freeze and before:
+                os.write(master, b"K")
+                self.until(lambda: self.bytes_received() == b"K", "local edit")
+            result = original(command, *args, **kwargs)
+            if freeze and not before:
+                os.write(master, b"M")
+            return result
+
+        self.gate.call = call
+        before = True
+        self.assertFalse(delivery.guarded("Enter"))
+        self.assertEqual(self.bytes_received(), b"K")
+        before = False
+        # The person removes the local edit and types the original box again.
+        os.write(master, b"\x15[Image #1]")
+        self.until(lambda: self.bytes_received().endswith(b"]"), "restored box")
+        time.sleep(0.05)
+        self.assertTrue(delivery.guarded("Enter"))
+        os.write(master, b"P")
+        self.until(lambda: self.bytes_received().endswith(b"P"), "edit after Enter")
+        self.assertEqual(self.bytes_received(), b"K\x15[Image #1]\rP")
+
+    def test_picture_cleanup_restores_two_lines_after_a_guarded_clear(self):
+        agent = WORKING_AGENT.replace('box = ""', 'box = "[Image #1]"', 1)
+        agent = agent.replace('    if data == b"\\x1b":', r'''    if data == b"\x13" and not box:
+        box = "Moss\r\n  Kite"
+    elif data == b"\x1b":''')
+        self.start(source_text=agent)
+        current = Attempt([], aside=True)
+        delivery = PictureSend(self.gate, self.gate.verify_submission(), time.monotonic() + 8, current)
+        delivery.ours = "[Image #1]"
+        delivery.cleanup()
+        self.until(lambda: "Moss\n  Kite" in self.tmux("capture-pane", "-p", "-t", self.pane), "the draft")
+        self.assertEqual(self.bytes_received(), b"\x15\x13")
+        self.assertFalse(current.aside)
+
+    def test_the_pane_recovers_when_the_picture_gate_exits(self):
+        delivery = self.picture_guard()
+        original = self.gate.call
+
+        def call(command, *args, **kwargs):
+            answer = original(command, *args, **kwargs)
+            if answer.strip() == b"frozen":
+                os._exit(0)
+            return answer
+
+        child = os.fork()
+        if not child:
+            try:
+                self.gate.call = call
+                delivery.guarded("Enter")
+            finally:
+                os._exit(1)
+        self.assertEqual(os.waitpid(child, 0)[1], 0)
+
+        def disabled():
+            return self.tmux("display-message", "-p", "-t", self.pane, "#{pane_input_off}")
+
+        self.assertEqual(disabled(), "1")
+        time.sleep(2.15)
+        self.assertEqual(disabled(), "0")
+        self.assertEqual(self.bytes_received(), b"")
 
     def test_the_agent_takes_a_message_under_its_own_name(self):
         self.start()

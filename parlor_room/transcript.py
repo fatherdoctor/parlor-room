@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable, Literal, NamedTuple
 from uuid import UUID
 
+from . import pictures as media
 from .local_socket import peer_uid
 from .snapshot import SHORTENED, Snapshot, session_context, shown_answer, transcript_detail
 from .messages import TERMINAL_MULTILINE, MessageError, display_text, typed_text, validate_message
@@ -188,7 +189,92 @@ def claude_text_event(role, body):
     return []
 
 
+def picture_prompt(row):
+    queued = claude_queued(row)
+    if queued and queued[0] == "human" and row["attachment"].get("inlinedImagePaths"):
+        content = queued[1]
+        paths = row["attachment"]["inlinedImagePaths"]
+    elif (row.get("type") == "user" and not claude_peer(row) and isinstance(row.get("message"), dict)
+          and row["message"].get("role") == "user"):
+        content = row["message"].get("content")
+        paths = None
+    else:
+        return None
+    blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
+    if not all(isinstance(b, dict) and b.get("type") in ("text", "image") for b in blocks):
+        return None
+    count = sum(b["type"] == "image" for b in blocks)
+    if not count and not paths:
+        return None
+    body = "\n".join(b["text"] for b in blocks if b["type"] == "text" and isinstance(b.get("text"), str))
+    signs = PICTURE_SIGNS.match(body)
+    numbers = re.findall(r"\[Image #\d+\]", signs[0]) if signs else []
+    body = claude_typed(body[signs.end():] if signs else body)
+    if not count and isinstance(paths, list):
+        count = len(numbers) or len(paths)
+    if numbers and len(numbers) != count:
+        count = -1
+    return body, count, paths
+
+
+class HiddenPaths(NamedTuple):
+    prompt: str
+    names: list
+
+
+class PicturePrompt(NamedTuple):
+    prompt: str | None
+    names: list | None
+    message: str
+    hashed: str
+    count: int
+    recorded: float | None
+
+
+def picture_record(row):
+    """Keep only matching fields, even in the cache of parsed records."""
+    prompt = row.get("promptId")
+    prompt = prompt if media.is_name(prompt) else None
+    if row.get("isSidechain") or row.get("isCompactSummary"):
+        return None
+    if row.get("isMeta") and prompt:
+        message = row.get("message")
+        body = transcript_detail(message.get("content")) if isinstance(message, dict) else ""
+        paths = row.get("inlinedImagePaths")
+        if paths is None:
+            paths = re.findall(r"\[Image(?: #\d+)?: (?:source: )?([^\]\n]+)\]", body)
+        return HiddenPaths(prompt, media.names(paths))
+    data = picture_prompt(row)
+    if data is None or claude_hidden(row):
+        return None
+    body, count, paths = data
+    attachment = row.get("attachment")
+    value = attachment.get("source_uuid") if isinstance(attachment, dict) else None
+    value = value or row.get("uuid")
+    if media.is_name(value):
+        return PicturePrompt(prompt, None if paths is None else media.names(paths), value, media.digest(body), count,
+                             recorded_time(row.get("timestamp")))
+
+
+def proofs(records):
+    """The hidden path record can be on either side of its visible prompt."""
+    hidden = {}
+    for record in records:
+        if isinstance(record, HiddenPaths):
+            hidden.setdefault(record.prompt, []).extend(record.names)
+    result = {}
+    for record in records:
+        if isinstance(record, PicturePrompt):
+            paths = hidden.get(record.prompt, []) if record.names is None else record.names
+            if paths and len(paths) == record.count and record.recorded is not None:
+                result[record.message] = {"names": paths, "hash": record.hashed, "time": record.recorded}
+    return result
+
+
 def display(row):
+    if not claude_hidden(row) and claude_queued(row) and (data := picture_prompt(row)):
+        return [*claude_text_event("user", data[0]), DisplayRow("notice", "system", PICTURE_NOTICE)]
+
     message = row.get("message", row)
     if claude_peer(row) and not (row.get("isSidechain") or row.get("isCompactSummary")):
         content = message.get("content", message.get("text")) if isinstance(message, dict) else None
@@ -752,6 +838,9 @@ class TranscriptAdapter:
         # This adapter has opened the file of its path. A file that was there and is gone has moved; one that was
         # never there is a conversation with no message yet.
         self.existed = False
+        self.pictures = False
+        self.picture_messages = {}
+        self.picture_evidence = {}
         self.input_socket = input_socket
         self.input_uid = input_uid
         self.provider = provider
@@ -903,6 +992,9 @@ class TranscriptAdapter:
         return {key: value for key, value in words.items() if value}
 
     def snapshot(self) -> Snapshot:
+        self.pictures = False
+        self.picture_evidence = {}
+        self.picture_messages = {}
         self.adopt()
         self.expire_warning()
         prefetched_gate = None
@@ -998,6 +1090,7 @@ class TranscriptAdapter:
                     # Its transcript does not hold these fields.
                     self.context = session_context(gate.get("context"))
                 can_send = gate.get("ready") is True
+                self.pictures = self.provider == "claude" and gate.get("pictures") is True
                 phase = gate.get("phase") if gate.get("phase") in ("idle", "busy") else None
                 stop = self.stop_token(gate, phase) if self.registered_input else None
                 self.check_receipt_deadline(phase)
@@ -1035,6 +1128,8 @@ class TranscriptAdapter:
         result = {"events": events, "pending": [], "status": status,
                   "send": can_send and (self.receipt is None or self.registered_input), "generation": self.view,
                   "delivery": self.delivery, "earlier": earlier, "phase": phase, **self.followed_words()}
+        if self.pictures:
+            result["pictures"] = True
         if self.context:
             result["context"] = dict(self.context)
         if self.stop_shown and stop:
@@ -1044,7 +1139,7 @@ class TranscriptAdapter:
         return result
 
     def parsed(self, line, offset):
-        """The time, the step, the display rows and the session fields of one record; for the record of a turn's
+        """The time, step, display rows, session fields and picture receipt fields of one record; for the record of a turn's
         length the mark TURN_DURATION and the seconds in place of step and rows; None for a line that is no record."""
         try:
             row = json.loads(line)
@@ -1058,13 +1153,16 @@ class TranscriptAdapter:
                 and row.get("subtype") == "turn_duration" and not claude_hidden(row)):
             milliseconds = row.get("durationMs")
             known = type(milliseconds) in (int, float) and 0 <= milliseconds <= 2**53 - 1
-            return recorded, TURN_DURATION, milliseconds / 1000 if known else None, context
-        return recorded, self.format.step(row, offset), self.format.display(row), context
+            return recorded, TURN_DURATION, milliseconds / 1000 if known else None, context, None
+        proof = picture_record(row) if self.provider == "claude" else None
+        return recorded, self.format.step(row, offset), self.format.display(row), context, proof
 
     def history(self, source, info, end, *, paging=False, before=None):
         cutoff = time.time() - 2 * 60 * 60
         week = time.time() - 7 * 86400
         newest_first = []
+        self.picture_messages = {}
+        records = []
         seen = set()
         met = set()  # The session fields that a newer row of this read has settled.
         earlier = None
@@ -1082,7 +1180,9 @@ class TranscriptAdapter:
                 known.records[place] = record
             if record is None:
                 continue
-            recorded, step, entries, context = record
+            recorded, step, entries, context, proof = record
+            if proof:
+                records.append(proof)
             if not paging:
                 for key, value in context.items():
                     if key in met:
@@ -1118,11 +1218,14 @@ class TranscriptAdapter:
             for index, entry in reversed(display):
                 if len(newest_first) >= MAX_EVENTS and (paging or (recorded is not None and recorded < cutoff)):
                     cursor = f"row:{stop + 1}:{index + 1}"
+                    self.picture_evidence = proofs(records[::-1])
                     newest_first.reverse()
                     return newest_first, cursor if recorded is not None and recorded >= week else None
                 seen.add((step, index))
                 event = {"id": f"{info.st_ino}:{step}:{index}", "kind": entry.kind,
                          "role": entry.role, "text": entry.text}
+                if isinstance(proof, PicturePrompt) and (entry.role == "user" or entry.text == PICTURE_NOTICE):
+                    self.picture_messages[event["id"]] = proof.message
                 if entry.summary:
                     event["summary"] = entry.summary
                 if entry.direction:
@@ -1140,6 +1243,7 @@ class TranscriptAdapter:
                 if recorded is not None and recorded >= 1:
                     event["timestamp"] = int(recorded)
                 newest_first.append(event)
+        self.picture_evidence = proofs(records[::-1])
         newest_first.reverse()
         return newest_first, earlier if earlier is not None else scan.earlier
 
@@ -1211,10 +1315,24 @@ class TranscriptAdapter:
         if now - self.receipt.idle_since >= RECEIPT_MARGIN:
             self.finish_receipt("unconfirmed", late=True)
 
-    def send(self, message, generation, message_id=None):
+    def picture(self, receipt, call):
+        if not self.input_socket or self.provider != "claude":
+            raise ValueError
+        reply = self.exchange({"type": "picture", "picture": receipt, "call": call}, timeout=2)
+        return reply["data"], reply["caption"]
+
+    def send_pictures(self, message, generation, submission, records):
+        if not self.pictures:
+            return {"state": "unsent"}
+        try:
+            return self.send(message, generation, batch=(submission, records))
+        except (GateUnreachable, ValueError):
+            return {"state": "unsent"}
+
+    def send(self, message, generation, message_id=None, *, batch=None):
         # The page, this server and the gate agree on the text: the gate does the same before its own check.
         message = typed_text(message)
-        validate_message(message, multiline=self.multiline)
+        validate_message(message, multiline=self.multiline, pictures=batch is not None)
         if not self.input_socket:
             raise ValueError("This session accepts input in the terminal")
         self.adopt()
@@ -1232,6 +1350,17 @@ class TranscriptAdapter:
         if (not self.view or generation != self.view or self.generation != current
                 or (info is not None and not stat.S_ISREG(info.st_mode))):
             raise ValueError("The transcript changed. Wait for the live view to refresh.")
+        if batch:
+            submission, records = batch
+            headers, body = media.packet(records)
+            try:
+                return self.exchange({"type": "send_pictures", "transcript": self.generation, "text": message,
+                                      "owner_generation": self.owner_generation, "submission": submission,
+                                      "pictures": headers}, timeout=9, body=body)
+            except GateUnreachable:
+                return {"state": "unsent"}
+            except (OSError, RuntimeError, ValueError):
+                return {"state": "unsure"}
         sent_at = time.time()
         try:
             result = self.exchange({"type": "send", "transcript": self.generation, "text": message,
@@ -1299,7 +1428,7 @@ class TranscriptAdapter:
         raise MessageError(STOP_REFUSALS.get(reason if isinstance(reason, str) else None,
                                              "Could not stop: the terminal did not accept it."))
 
-    def exchange(self, request, *, timeout):
+    def exchange(self, request, *, timeout, body=None):
         request_id = secrets.token_hex(16)
         request = {**request, "id": request_id}
         deadline = time.monotonic() + timeout
@@ -1318,6 +1447,11 @@ class TranscriptAdapter:
                 raise TimeoutError("The operator input gate did not reply")
             channel.settimeout(remaining)
             channel.sendall(json.dumps(request).encode() + b"\n")
+            if body is not None:
+                channel.sendall(body)
+                channel.shutdown(socket.SHUT_WR)
+            if request["type"] == "picture":
+                return media.read_reply(channel, request_id)
             receipt = bytearray()
             while b"\n" not in receipt and len(receipt) < 1024:
                 remaining = deadline - time.monotonic()

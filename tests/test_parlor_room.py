@@ -62,7 +62,7 @@ class ConsoleUserReachTests(unittest.TestCase):
             for caller_uid in (uid, uid + 1):
                 for action in ("status", "send"):
                     with self.subTest(handler=handler.__name__, caller_uid=caller_uid, action=action):
-                        gate = Mock(caller_uid=caller_uid)
+                        gate = Mock(caller_uid=caller_uid, uid=caller_uid, turnstile=threading.RLock())
                         gate.status.return_value = {"ready": True, "generation": "fixture"}
                         gate.send.return_value = True
                         request = {"type": action, "id": "a" * 32, "text": "Fixture"}
