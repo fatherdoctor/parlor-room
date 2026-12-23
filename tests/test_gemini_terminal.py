@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler
+from parlor_room.messages import TERMINAL_MULTILINE, MessageError
 from parlor_room.terminal_gate import FIELDS, DeliveryUnconfirmed
 from parlor_room.terminal_readiness import queued_messages
 from parlor_room.transcript import TranscriptAdapter, process_start, user_text
@@ -302,6 +303,7 @@ class GeminiGateTests(unittest.TestCase):
         ("a tab", "one\ttwo"),
         ("command signs on later lines", "one\n/help\n!ls\n# note\n@file"),
         ("a blank first line", "\none\ntwo"),
+        ("the end mark of the record's own frame", "one\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntwo"),
     )
 
     def fresh(self):
@@ -334,6 +336,8 @@ class GeminiGateTests(unittest.TestCase):
                 # Other blanks can be another message, so these are not sure.
                 ("the ends of the lines cut", lambda typed: "\n".join(line.rstrip(" ") for line in typed.split("\n")), False),
                 ("spaces are recorded as a tab", lambda typed: typed.replace("    ", "\t"), False),
+                ("a longer message with an end mark after this text",
+                 lambda typed: typed + "\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nfive", False),
                 ("a line is missing", lambda typed: typed.replace("\nfour", ""), False),
                 ("only the first line", lambda typed: typed.split("\n")[0], False)):
             with self.subTest(name):
@@ -346,6 +350,17 @@ class GeminiGateTests(unittest.TestCase):
                     with self.assertRaises(DeliveryUnconfirmed):
                         self.send(text)
                 self.assertEqual(self.terminal.pasted, [text.replace("\t", "    ")])
+
+    def test_one_switch_takes_gemini_back_to_one_line(self):
+        with patch.dict(TERMINAL_MULTILINE, gemini=False):
+            adapter = TranscriptAdapter(self.transcript, "synthetic", provider="gemini", input_uid=os.geteuid())
+            self.assertIs(adapter.multiline, False, "what the page reads")
+            with self.assertRaises(MessageError):
+                adapter.send("one\ntwo", "0" * 32)
+            self.assertFalse(self.send("one\ntwo"))
+            self.assertTrue(self.send("one line"))
+            self.assertIs(TranscriptAdapter(self.transcript, provider="claude").multiline, True)
+        self.assertEqual(self.terminal.pasted, ["one line"])
 
     def test_several_lines_in_the_queue_wait_for_the_record(self):
         # A folded row can also be the message `other`, so the queue never confirms; the record does, later.

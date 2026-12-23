@@ -256,6 +256,7 @@ class ClaudeGateTests(unittest.TestCase):
         ("command signs on later lines", "one\n/help\n!ls\n# note\n@file"),
         ("a blank first line", "\none\ntwo"),
     )
+    MARKS = '<pasted_content id="{0}">\n{1}\n</pasted_content id="{0}">'
 
     def fresh(self):
         self.terminal = FakeTerminal(os.getpid(), self.tag, self.transcript)
@@ -282,8 +283,14 @@ class ClaudeGateTests(unittest.TestCase):
     def test_the_receipt_of_several_lines_is_the_record_of_that_text(self):
         text = "one  \n\n\ttwo three\nfour"
         long = "\n".join(f"line {number}  " for number in range(40))
-        marks = '<pasted_content id="{0}">\n{1}\n</pasted_content id="{0}">'
+        marks = self.MARKS
         for name, sent, recorded, matches in (
+                # The paste of "one\ntwo" has the same record, so it does not prove the text with the marks.
+                ("the paste of the text inside the marks", marks.format("a1", "one\ntwo"), lambda typed: typed, False),
+                ("a text with marks of its own, in the marks of its paste", marks.format("a1", "one\ntwo"),
+                 lambda typed: marks.format("b2", typed), True),
+                ("the paste of a text with marks of its own", "one\ntwo",
+                 lambda typed: marks.format("b2", marks.format("a1", typed)), False),
                 ("as it was typed", text, lambda typed: typed, True),
                 # Other blanks can be another message, so these are not sure.
                 ("the ends of the lines cut", text,
@@ -308,6 +315,20 @@ class ClaudeGateTests(unittest.TestCase):
                     with self.assertRaises(DeliveryUnconfirmed):
                         self.send(sent)
                 self.assertEqual(self.terminal.entered, [sent.replace("\t", "    ")])
+
+    def test_several_lines_sent_during_a_turn_are_confirmed_by_the_queue_in_the_record(self):
+        self.start_turn()
+        text = "one\n\ntwo  \n/three"
+
+        def queue(typed, uuid=None):
+            row = {"type": "queue-operation", "operation": "enqueue", "timestamp": datetime.now(timezone.utc).isoformat(),
+                   "content": self.MARKS.format("a1", typed)}
+            with self.transcript.open("a", encoding="utf-8") as out:
+                out.write(json.dumps(row) + "\n")
+
+        self.terminal.record = queue
+        self.assertTrue(self.send(text))
+        self.assertEqual((self.terminal.pasted, self.terminal.entered), ([text], [text]))
 
     def test_several_lines_get_no_enter_when_the_program_ends_after_the_paste(self):
         self.terminal.after_paste = lambda: setattr(self.terminal, "program", "vim")

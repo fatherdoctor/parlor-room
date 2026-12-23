@@ -279,7 +279,9 @@ def gemini_user_text(row):
     prefix = "<USER_REQUEST>\n"
     if not content.startswith(prefix):
         return content
-    request, boundary, envelope = content[len(prefix):].partition("\n</USER_REQUEST>\n")
+    # The last end mark is the program's own. An earlier one is a line of the message, and a text cut there would be the
+    # receipt of another, shorter message.
+    request, boundary, envelope = content[len(prefix):].rpartition("\n</USER_REQUEST>\n")
     if not boundary or not envelope.startswith("<ADDITIONAL_METADATA>"):
         return None
     _, end, rest = envelope.partition("</ADDITIONAL_METADATA>")
@@ -506,14 +508,15 @@ def line_feeds(found):
 
 
 def same_text(found, message, provider):
-    """Compare a record without changing the submitted text."""
+    """Compare a record without changing the submitted text.
+
+    A record of Claude that is one text in paste marks has one reading: the paste of the text inside. It never proves
+    a message that holds those marks itself, because the paste of the inner text looks the same."""
     if not isinstance(found, str):
         return False
     found = line_feeds(found)
-    if found == message:
-        return True
     wrapped = CLAUDE_PASTE.fullmatch(found) if provider == "claude" else None
-    return wrapped is not None and wrapped[2] == message
+    return (wrapped[2] if wrapped else found) == message
 
 
 def matches_receipt(row, provider, message, sent_at):
