@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -65,16 +66,22 @@ class LinkedHouse(House):
     # The page.
 
     def events(self, path):
-        """The data of each event of a stream. Close it: the server has a limit of open streams."""
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=WAIT)
-        with closing(connection):
-            connection.request("GET", path, headers={"Cookie": f"{COOKIE}={self.cookie}"})
-            with connection.getresponse() as stream:
-                if stream.status != 200:
-                    raise AssertionError(f"{path}: {stream.status}")
-                while line := stream.readline():
-                    if line.startswith(b"data: "):
-                        yield json.loads(line.removeprefix(b"data: "))
+        """The data of each event of a stream. Close it: the server has a limit of open streams for each person. It
+        sees at its next write that a stream was closed, so a new one can find no place for a moment and tries again."""
+        deadline = time.monotonic() + WAIT
+        while True:
+            with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=WAIT)) as connection:
+                connection.request("GET", path, headers={"Cookie": f"{COOKIE}={self.cookie}"})
+                with connection.getresponse() as stream:
+                    if stream.status == 200:
+                        while line := stream.readline():
+                            if line.startswith(b"data: "):
+                                yield json.loads(line.removeprefix(b"data: "))
+                        return
+                    refused = f"{path}: {stream.status} {stream.read()}"
+            if "Too many streams" not in refused or time.monotonic() > deadline:
+                raise AssertionError(refused)
+            time.sleep(0.1)
 
     def sessions(self):
         """The chat list as an open page asks for it. The server reads the state of the sessions for it."""
