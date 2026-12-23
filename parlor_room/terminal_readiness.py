@@ -1,6 +1,7 @@
 """Classify a single tmux capture for safe terminal input without width or footer matching."""
 
 import re
+import unicodedata
 
 
 # Horizontal divider lines drawn by terminal composers at any pane width.
@@ -501,6 +502,16 @@ def classify(rows, cursor_x, cursor_y, profile, phase="idle", queues_while_busy=
     return "ready"
 
 
+def cells(row):
+    return len(row) + sum(unicodedata.east_asian_width(char) in "WF" for char in row)
+
+
+def shows(box, wanted):
+    """Whether the box holds `wanted`: a row break of the screen stands for nothing, a space or a line break."""
+    pattern = "[ \n]?".join(map(re.escape, box.split("\n")))
+    return re.fullmatch(pattern, wanted) is not None
+
+
 def picture_box(rows, x, y, *, empty_rows=None, prompt_cursor_x=None):
     """Read the whole ruled composer. Refuse a clipped prompt or a cursor inside the text."""
     if not 0 < y < len(rows) - 1 or not is_rule_line(rows[y + 1]):
@@ -514,12 +525,12 @@ def picture_box(rows, x, y, *, empty_rows=None, prompt_cursor_x=None):
     if top == y - 1 and on_empty_prompt(rows, x, y, empty_rows=empty_rows, prompt_cursor_x=prompt_cursor_x):
         return ""
     # A terminal capture trims spaces. The cursor proves a single space after an attachment.
-    space = x == len(rows[y]) + 1 and rows[y].endswith("]")
-    if not first.startswith(("❯ ", "> ")) or (not space and x != len(rows[y])):
+    space = x == cells(rows[y]) + 1 and rows[y].endswith("]")
+    if not first.startswith(("❯ ", "❯\u00a0", "> ")) or (not space and x != cells(rows[y])):
         return None
     lines = [first[2:]]
     for line in rows[top + 2:y + 1]:
-        if not line.startswith("  "):
+        if line and not line.startswith("  "):
             return None
         lines.append(line[2:])
     return "\n".join(lines) + (" " if space else "")

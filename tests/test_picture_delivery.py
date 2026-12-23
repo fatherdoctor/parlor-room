@@ -28,6 +28,7 @@ from parlor_room.codex_adapter import CodexAdapter
 from parlor_room.codex_read_bridge import SnapshotRequest
 from parlor_room.local_socket import unix_server
 from parlor_room.sessions import Session
+from parlor_room.terminal_readiness import picture_box, shows
 from parlor_room.transcript import process_start
 
 
@@ -215,6 +216,13 @@ class Delivery(unittest.TestCase):
                 if mode == "edit":
                     self.assertTrue(answer["aside"])
                     self.assertEqual(box.aside, draft)
+
+    def test_box_as_claude_draws_it(self):
+        rule = "─" * 12
+        for rows, x, wanted in ((["❯\u00a0[Image #1] Moss and", "  Kite"], 6, "[Image #1] Moss and Kite"),
+                                (["❯\u00a0Moss", "", "  Kite"], 6, "Moss\n\nKite"),
+                                (["❯\u00a0Moss 👍"], 9, "Moss 👍")):
+            self.assertTrue(shows(picture_box([rule, *rows, rule], x, len(rows)), wanted))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_send_route_and_two_restarts(self):

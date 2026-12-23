@@ -252,6 +252,11 @@ class Session:
         claim = store.begin(submission, self.id, device, ids, message, again)
         if not claim.started:
             return {"state": claim.state}
+        # As for a text: one adapter call at a time, and a snapshot clears what the adapter knows of its gate.
+        with self.lock:
+            return self.cross(store, device, message, generation, submission, claim)
+
+    def cross(self, store, device, message, generation, submission, claim):
         answer = {"state": "unsent"}
         self.refreshed = 0
         self.picture_store = store

@@ -23,6 +23,7 @@ import secrets
 import socketserver
 import stat
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -33,7 +34,7 @@ from .messages import MAX_JSON, typed_text, validate_message
 from .pictures import owner_sweeps
 from .terminal_gate import AgentEnded, CURSOR_FORMAT, DeliveryUnconfirmed, VIM_BADGES
 from .terminal_owner import RegisteredGate, read_registration
-from .terminal_readiness import picture_box
+from .terminal_readiness import picture_box, shows
 from .transcript import (
     CLAUDE_INTERRUPTS, HistoryScan, MAX_HISTORY_SCAN, MAX_RECORD, MAX_TAIL, NEW, claude_hidden, claude_user_text,
     complete_lines_backwards, is_written, new_place, picture_record, proofs,
@@ -117,6 +118,8 @@ class ClaudeGate(RegisteredGate):
         if root is not None and (not isinstance(root, str) or not Path(root).is_absolute()):
             raise ValueError("The transcript root must be an absolute path")
         self.transcript_root = Path(root) if root is not None else self.transcript.parent
+        # Requests of the send socket pass one at a time; only a running picture send lets others go by.
+        self.turnstile, self.picturing = threading.RLock(), False
 
         # An attended gate starts through the helper instead of serve(). Its wake socket is separate.
         if hasattr(self, "helper") and not hasattr(self, "wake"):
@@ -249,19 +252,11 @@ class ClaudeGate(RegisteredGate):
         return result
 
     def status(self):
-        # Following the transcript can acquire the input lock itself.
-        if hasattr(self, "helper"):
-            self.helper.keep_up()
-        try:
-            held = self.lock()
-        except BlockingIOError:
+        # Only this gate's own picture send hides the screen. A wake in another thread does not, as before.
+        if self.picturing:
             return {"ready": False, "reason": "busy", "available": True, "generation": self.generation,
                     "owner_process": {"pid": self.owner_pid, "start_ticks": self.owner_ticks},
                     "pictures": True, "controls": dict.fromkeys(self.controls(), False)}
-        with held:
-            return self._input_status()
-
-    def _input_status(self):
         result = super().status()
         result["pictures"] = True
         result["controls"] = self.controls()
@@ -314,7 +309,8 @@ class ClaudeGate(RegisteredGate):
         if len(data) != size:
             return {"accepted": False}
         if hasattr(self, "helper"):
-            self.helper.keep_up()
+            with self.turnstile:
+                self.helper.keep_up()
         calls = {}
         with self.open_transcript(None) as source:
             # A partial tail cannot exclude a second open call.
@@ -355,14 +351,17 @@ class ClaudeGate(RegisteredGate):
         def submit(attempt):
             message = typed_text(request.get("text"))
             validate_message(message, multiline=True, pictures=True)
-            if hasattr(self, "helper"):
-                self.helper.keep_up()
             try:
-                held = self.lock()
+                with self.turnstile:
+                    if hasattr(self, "helper"):
+                        self.helper.keep_up()
+                    held = self.lock()
+                    self.picturing = True
             except BlockingIOError:
                 attempt.reason = "busy"
                 return
-            with held:
+            with held, contextlib.ExitStack() as stack:
+                stack.callback(setattr, self, "picturing", False)
                 state = self.verify_submission()
                 if state is None or request.get("owner_generation") != self.generation:
                     return
@@ -521,10 +520,10 @@ class PictureSend:
             box = self.look()[0]
             if time.monotonic() >= until:
                 break
-            if box in wanted:
+            if any(shows(box, value) for value in wanted):
                 self.ours = box
                 return
-            if box not in previous:
+            if not any(shows(box, value) for value in previous):
                 break
             time.sleep(0.025)
         raise ValueError
@@ -552,8 +551,9 @@ class PictureSend:
             self.expect(wanted, (self.ours, plain))
         except ValueError:
             # A path may remain literal instead of becoming a sign. Clear it only on an exact match.
-            if self.look()[0] == plain:
-                self.ours = plain
+            seen = self.look()[0]
+            if shows(seen, plain):
+                self.ours = seen
             raise
 
     def guarded(self, key):
@@ -672,6 +672,7 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
         pid, uid = peer_identity(self.request)
         body = b""
         gate = self.server.gate
+        turn = getattr(gate, "turnstile", None) or contextlib.nullcontext()
         if uid not in (gate.caller_uid, gate.uid):
             audit("gate_request", "peer_refused")
             return
@@ -705,16 +706,19 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
                     outcome = reply["state"]
                 elif kind == "status":
                     action = None
-                    reply = gate.status()
+                    with turn:
+                        reply = gate.status()
                 elif kind == "send":
                     action = "gate_send"
-                    accepted = gate.send(request, uid)
+                    with turn:
+                        accepted = gate.send(request, uid)
                     reply = {"accepted": accepted}
                     outcome = "confirmed" if accepted else "refused"
                 elif kind == "stop":
                     # The gate writes the one `gate_stop` record itself, with the turn and the word.
                     action = None
-                    reply = gate.stop(request, uid)
+                    with turn:
+                        reply = gate.stop(request, uid)
                 elif kind in UNSUPPORTED:
                     action = f"gate_{kind}"
                     reply = {"accepted": False, "reason": "unsupported"}
