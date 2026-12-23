@@ -161,6 +161,90 @@ test("a phone has the line in the message box beside the arrow, a wide page has 
     }
   });
 
+test("a value with an offer opens its choices, and changes only with the next snapshot",
+  { skip: chromium ? false : "Playwright is not installed" }, async () => {
+    const { serveApp } = require("./web_source.js");
+    const origin = "http://localhost";
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+    const offers = {
+      model: { id: "m", choices: [{ id: "example-1", label: "Example 1" }, { id: "example-2", label: "<b>Example 2</b>" }] },
+      permission_mode: { id: "p", choices: [{ id: "default", label: "Asks first", full_access: false },
+        { id: "open", label: "Everything", full_access: true }] },
+    };
+    try {
+      for (const width of [390, 1280]) {
+        const page = await browser.newPage({ viewport: { width, height: 844 } });
+        await page.addInitScript(() => {
+          window.EventSource = class extends EventTarget {
+            constructor() {
+              super();
+              window.testStream = this;
+            }
+
+            close() {}
+          };
+        });
+        await page.route(`${origin}/**`, route => {
+          const file = new URL(route.request().url()).pathname;
+          if (file !== "/api/sessions") return serveApp(route, file);
+          return route.fulfill({ json: { sessions: [{ id: "demo", label: "Demo", provider: "codex", send: true }] } });
+        });
+        await page.goto(origin);
+        await page.waitForFunction(() => window.testStream);
+        const emit = extra => page.evaluate(data => window.testStream.dispatchEvent(
+          new MessageEvent("snapshot", { data: JSON.stringify(data) })),
+        { status: "Connected", send: true, generation: "demo-generation", events: [], pending: [], ...extra });
+        const context = { model: "example-1", permission_mode: "default" };
+        await emit({ context, setting_offers: offers });
+        const details = page.locator("#connection-details");
+        assert.equal(await page.locator("#composer-context button").count(), 0, "nothing asks a server yet");
+        await page.evaluate(async () => {
+          window.asked = [];
+          (await import("/menu/live-settings.js")).connectSettings(async change => {
+            window.asked.push(change);
+            return "sent";
+          });
+        });
+        await emit({ context, setting_offers: offers });
+        const chip = page.locator('#composer-context [data-key="model"] button');
+        const value = details.getByRole("button", { name: /^Model: / });
+        if (width === 390) {
+          await page.locator(".phone-context button").click();
+          await value.click();
+        } else await chip.click();
+        assert.equal(await value.getAttribute("aria-expanded"), "true");
+        const sizes = await details.locator("button").evaluateAll(list => list.map(node => node.offsetHeight));
+        assert.ok(Math.min(...sizes) >= 44, `a finger can tap each one: ${sizes}`);
+        assert.ok(await page.locator("#details-dialog").evaluate(node => node.scrollWidth <= node.clientWidth));
+        await details.getByRole("button", { name: "<b>Example 2</b>" }).click();
+        await details.getByText("Asked the session.").waitFor();
+        assert.deepEqual(await page.evaluate(() => window.asked),
+          [{ session: "demo", field: "model", offer: "m", choice: "example-2", confirmed: false }]);
+        assert.equal(await value.textContent(), "example-1", "the session has not said it");
+        await emit({ context: { ...context, model: "example-2" }, setting_offers: offers });
+        await details.getByText("Now: example-2").waitFor();
+        assert.equal(await value.evaluate(node => node === document.activeElement), true);
+        await details.getByRole("button", { name: /^Permissions: / }).click();
+        await details.getByRole("button", { name: "Everything" }).click();
+        await details.getByText("Full access:").waitFor();
+        await page.keyboard.press("Escape");
+        assert.equal(await page.locator("#details-dialog").evaluate(node => node.open), true, "Escape closes the question");
+        assert.equal((await page.evaluate(() => window.asked)).length, 1);
+        await page.keyboard.press("Escape");
+        if (width === 1280) {
+          assert.equal(await chip.evaluate(node => node === document.activeElement), true);
+          await emit({ context: { ...context, branch: "main" }, setting_offers: offers });
+          assert.equal(await chip.evaluate(node => node === document.activeElement), true, "a new chip keeps the focus");
+          await emit({ context });
+          assert.equal(await page.evaluate(() => document.activeElement.id), "open-menu", "the offers are gone");
+        }
+        await page.close();
+      }
+    } finally {
+      await browser.close();
+    }
+  });
+
 test("the details dialog lists the same provider details as the chips", async () => {
   const { detailRows } = await load();
   const rows = detailRows({ id: "s", label: "Chat A", provider: "codex", send: false, approvals: false },

@@ -6,6 +6,7 @@ import { useSlot } from "../core/slots.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { sessionStatus } from "../messages/ui-messages.js";
 import { html, render, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
+import { SettingValue, startSettingsDetails } from "./live-settings.js";
 import { detailRows } from "./session-details.js";
 
 const menuSlice = createSlice("ui.menu", { open: false });
@@ -24,18 +25,28 @@ function menuKind(state) {
   return selectedEntry(state)?.kind === "room" ? "room" : "session";
 }
 
-function DetailRows({ rows }) {
-  return rows.map(([term, value]) => html`<dt>${term}</dt><dd>${String(value)}</dd>`);
+const settingFields = new Map([["Model", "model"], ["Permissions", "permission_mode"]]);
+
+function DetailRows({ rows, session }) {
+  return rows.map(([term, value]) => {
+    const field = settingFields.get(term);
+    const content = field ? html`<${SettingValue} key=${session} session=${session} field=${field} value=${value} />`
+      : String(value);
+    return html`<dt>${term}</dt><dd>${content}</dd>`;
+  });
 }
 
-// The rows are those of the moment the dialog opens; they do not change while a person reads them.
+// The rows are those of the moment the dialog opens. Only a value that the session lets a user change follows it.
 function showDetails() {
   const active = selectedEntry(getState());
   const state = active && getState().chats?.[active.id];
   const rows = active ? detailRows(active, state, sessionStatus(state, active.label)[1])
     : [["Status", element("session-status-text").textContent]];
-  render(html`<${DetailRows} rows=${rows} />`, element("connection-details"));
+  startSettingsDetails(active, state);
+  render(html`<${DetailRows} rows=${rows} session=${active?.id} />`, element("connection-details"));
   element("details-dialog").showModal();
+  // A chip was pressed: its list is open.
+  element("connection-details").querySelector('[aria-expanded="true"]')?.focus();
 }
 
 // The part above the page's own entries: the entries of the open room (rooms/room-menu.js). It draws nothing without such a
