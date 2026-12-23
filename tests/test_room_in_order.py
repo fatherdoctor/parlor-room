@@ -9,7 +9,8 @@ import json
 import unittest
 from unittest.mock import patch
 
-from parlor_room.room import members, pipeline, policy, store
+from parlor_room.room import endpoint, in_order, members, pipeline, policy, store, wake
+from parlor_room.room.endpoint import Answer
 from parlor_room.room.pipeline import PostContext, Principal
 from parlor_room.routes import Device
 
@@ -338,6 +339,152 @@ class ChangeTests(OrderCase):
                 self.assertEqual([(row[0], row[2]) for row in self.steps(ask)],
                                  [(FIRST, state), (SECOND, "cancelled"), (THIRD, "cancelled")])
         self.assertEqual(self.notices(), [])
+
+
+class SeamTests(OrderCase):
+    """Where a turn meets the pause, the acknowledgement, the handoff and the wakes."""
+
+    def setUp(self):
+        super().setUp()
+        self.set_order()
+
+    def test_a_pause_that_no_look_saw_ends_the_turn(self):
+        def second_answered(ask):
+            self.tick(180)
+            self.answer(SECOND, ask)
+
+        for name, before in (("in a step", lambda ask: None), ("after a reply", lambda ask: self.answer(FIRST, ask)),
+                             ("after a pass", lambda ask: self.decline(FIRST, ask)),
+                             ("after the second, with the first still open", second_answered)):
+            with self.subTest(name):
+                ask = self.say("@everyone please look")
+                before(ask)
+                self.apply(room={"preset": "paused"})
+                self.apply(room={"preset": None})
+                self.tick()
+                self.assertEqual((self.open_for(ask), len(self.steps(ask))), ([], 3))
+
+    def test_only_an_acknowledgement_after_the_step_opened_ends_its_wake_work(self):
+        for name, acknowledged in (("the ask was read", False), ("the ask was acknowledged", True)):
+            with self.subTest(name):
+                self.asked.clear()
+                ask = self.say("@claude-a and @planner-b please look")
+                self.tick(20)
+                self.read(SECOND)
+                if acknowledged:
+                    self.acknowledge(SECOND)
+                self.answer(FIRST, ask)
+                self.read(SECOND)
+                with store.transaction("desk") as tx:
+                    pipeline.real_gates().triggers.expire(tx)
+                    in_order.advance(tx)
+                # It acknowledges what it read before its step opened.
+                self.acknowledge(SECOND)
+                self.tick()
+                self.assertEqual(self.asked, [LIVE_SOCKET, RUNNER_SOCKET])
+                self.assertEqual(self.asks(SECOND), [ask])
+                self.acknowledge(SECOND)
+                self.assertEqual(self.read(SECOND)["unread"], 0)
+                self.assertEqual(self.call("nudge", member=SECOND), (200, {"state": "nothing"}))
+                self.decline(SECOND, ask)
+
+    def test_a_step_that_ended_leaves_no_unread_ask(self):
+        for name, end in (("reply", lambda ask: self.answer(SECOND, ask)), ("pass", lambda ask: self.decline(SECOND, ask)),
+                          ("pause", lambda ask: self.apply(members={SECOND: {"paused": True}}))):
+            for reads in (False, True):
+                with self.subTest(name, reads=reads):
+                    ask = self.say("@claude-a and @planner-b please look")
+                    self.read(SECOND)
+                    self.acknowledge(SECOND)
+                    self.decline(FIRST, ask)
+                    self.tick(20)
+                    if reads:
+                        self.read(SECOND)
+                    end(ask)
+                    self.assertEqual(self.rows("SELECT COUNT(*) FROM deliveries WHERE member_id = ?"
+                                               " AND state IN ('staged', 'fetched')", SECOND), [(0,)])
+
+    def test_an_acknowledged_step_is_not_woken_again(self):
+        ask = self.say("@planner-b and @claude-a please look")
+        self.read()
+        self.acknowledge(FIRST)
+        self.decline(SECOND, ask)
+        self.tick()
+        self.read()
+        self.acknowledge(FIRST)
+        self.assertEqual(self.waiting(), [])
+
+    def waiting(self):
+        with store.transaction("desk") as tx:
+            return sorted(wake.Pass(pipeline.real_gates(), tx).waiting())
+
+    def test_two_steps_of_one_member_within_a_minute_are_one_wake(self):
+        one, two = self.say("@claude-a and @planner-b first"), self.say("@scout-c and @planner-b second")
+        self.tick()
+        self.read(SECOND)
+        self.answer(FIRST, one)
+        self.tick(15)
+        self.answer(THIRD, two)
+        self.tick(15)
+        self.assertEqual((self.asked.count(RUNNER_SOCKET), self.asks(SECOND)), (1, [one, two]))
+
+    def test_a_handoff_neither_jumps_the_turn_nor_asks_twice(self):
+        self.apply(room={"handoffs": 5})
+        ask = self.say("@everyone please look")
+        self.answer(FIRST, ask, "@scout-c what do you think?")
+        self.tick()
+        self.assertEqual((self.open_for(ask), self.asks(THIRD)), ([SECOND], []))
+        self.answer(SECOND, ask, "@claude-a please check this.")
+        self.tick()
+        # The first one had its step, so it can take a handoff as before.
+        self.assertEqual((self.asks(THIRD), len(self.asks(FIRST))), ([ask], 1))
+        # A message that is no turn blocks nobody.
+        self.set_order(False)
+        self.call("mute", member=THIRD)
+        ask = self.say("@everyone and this?")
+        self.call("mute", member=THIRD, muted=False)
+        self.now += 60
+        reply = self.answer(FIRST, ask, "@scout-c you were muted.")
+        self.assertEqual(self.asks(THIRD), [reply])
+
+    def test_a_member_that_was_passed_over_is_not_woken_later_and_has_one_notice(self):
+        self.enterContext(patch.object(endpoint, "ask", self.busy_first))
+        self.busy = True
+        ask = self.say("@everyone please look")
+        self.tick()
+        self.tick(180)
+        self.busy = False
+        self.asked.clear()
+        self.tick(30)
+        self.tick(1800)
+        self.assertNotIn(LIVE_SOCKET, self.asked)
+        self.decline(FIRST, ask, "failed")
+        self.tick()
+        self.assertEqual([body for body in self.notices() if FIRST in body], [LATE])
+
+    def busy_first(self, socket_path, *args, **fields):
+        if self.busy and socket_path == LIVE_SOCKET:
+            return Answer("refused", "busy", written=True)
+        return self.endpoint(socket_path, *args, **fields)
+
+    def test_the_working_line_of_an_ask_outside_a_turn_goes_to_the_others(self):
+        single = self.say("@claude-a please look")
+        self.set_order(False)
+        before = self.say("@everyone please look")
+        self.set_order()
+        for ask in (single, before):
+            self.assertEqual(self.rows("SELECT DISTINCT state FROM deliveries WHERE seq = ?", self.working(FIRST, ask)),
+                             [("staged",)])
+
+    def test_another_message_that_asked_nobody_stays_new(self):
+        ask = self.say("@claude-a and @planner-b please look")
+        self.apply(members={SECOND: {"paused": True}})
+        side = self.say("@planner-b a side note")
+        self.apply(members={SECOND: {"paused": False}})
+        self.answer(FIRST, ask)
+        self.tick()
+        feed = self.read(SECOND)
+        self.assertEqual(([item["seq"] for item in feed["triggers"]], feed.get("person_new")), ([ask], [side]))
 
 
 class RouteTests(OrderCase):

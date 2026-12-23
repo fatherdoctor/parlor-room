@@ -217,6 +217,7 @@ class Rows:
             tx.execute("UPDATE reply_triggers SET state = ?, reason = ?, closed_by = ?, outcome = ?,"
                        " outcome_key = ?, closed_at = ? WHERE trigger_id = ? AND state = 'open'",
                        (state, reason, closed_by, outcome, outcome_key, tx.now, trigger_id))
+            Steps.over(tx, trigger_id)
         Wake.cancel(tx, trigger_ids)
 
     @classmethod
@@ -320,13 +321,25 @@ class Steps:
 
     @staticmethod
     def begin(tx, trigger_id, round_):
-        """Make an open trigger a step that is due for a wake now.
+        """Make an open trigger a step. Its member can have read and acknowledged the ask long ago, so the ask is unread
+        again: only a `read` and an `ack` from now on count for the wake."""
+        tx.execute('UPDATE reply_triggers SET "round" = ? WHERE trigger_id = ?', (round_, trigger_id))
+        tx.execute("UPDATE deliveries SET state = 'staged' WHERE (member_id, seq) ="
+                   " (SELECT member_id, trigger_seq FROM reply_triggers WHERE trigger_id = ?)", (trigger_id,))
 
-        The member can have acknowledged the ask long ago, and an acknowledgement that covers `asked_seq` ends the wake
-        work. So `asked_seq` is the newest message, or the number after it when the member acknowledged that one too."""
-        tx.execute('UPDATE reply_triggers SET "round" = :round, asked_seq = MAX((SELECT MAX(seq) FROM messages), COALESCE('
-                   "(SELECT acked_through + 1 FROM delivery_marks AS mark WHERE mark.member_id = reply_triggers.member_id),"
-                   " 0)) WHERE trigger_id = :trigger", {"round": round_, "trigger": trigger_id})
+    @staticmethod
+    def over(tx, trigger_id):
+        """The step ended. An ask that `begin` made unread below the mark of its member is acknowledged as before: no
+        `read` would bring it any more."""
+        tx.execute("UPDATE deliveries SET state = 'acked' WHERE state IN ('staged', 'fetched') AND (member_id, seq) ="
+                   ' (SELECT member_id, trigger_seq FROM reply_triggers WHERE trigger_id = ? AND "round" > 0) AND seq <='
+                   " (SELECT acked_through FROM delivery_marks AS mark WHERE mark.member_id = deliveries.member_id)",
+                   (trigger_id,))
+
+    @staticmethod
+    def late(tx, trigger_id):
+        """The turn goes on without this member: no wake for it any more. The trigger stays open for a late answer."""
+        tx.execute("UPDATE reply_triggers SET wake_due = 0 WHERE trigger_id = ?", (trigger_id,))
 
     @staticmethod
     def skip(tx, member_id, trigger_seq, source_sender_id, round_, reason):
@@ -378,7 +391,9 @@ class Handoff:
         return (member_id != used["member_id"]
                 and delivery is not None and delivery.mentioned is True and delivery.state == "staged"
                 and Room.active(tx, member_id) and not Room.paused(tx, member_id)
-                and not cls.closed_to(tx, member_id, used["root_seq"]))
+                and not cls.closed_to(tx, member_id, used["root_seq"])
+                # It is asked anyway, in its turn.
+                and not Room.module("in_order").Turn.awaits(tx, used["root_seq"], member_id))
 
     @classmethod
     def notify_limit(cls, tx, root_seq):
@@ -487,6 +502,7 @@ def consume(tx, trigger_id, member_id, client_msg_id):
                       (client_msg_id, tx.now, row["trigger_id"]))
     if used.rowcount != 1:
         raise Refusal(409, "trigger_consumed")
+    Steps.over(tx, row["trigger_id"])
     return row["trigger_seq"]
 
 
@@ -542,6 +558,9 @@ def cancel(tx, where, reason):
         f"SELECT trigger_id, member_id FROM reply_triggers WHERE state = 'open' AND {condition} ORDER BY rowid",
         (value,))]
     Rows.close(tx, [trigger_id for trigger_id, _ in found], "cancelled", reason)
+    if "all" in where:
+        # A turn between two steps has no open trigger, and it ends too.
+        Room.module("in_order").Turn.end_all(tx, reason)
     return found
 
 

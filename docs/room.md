@@ -252,8 +252,8 @@ the next one when that one is done. Each agent reads the final answers before it
 - **The order.** `@everyone` takes the order that you set with **Up** and **Down**. An agent that comes into the room later is
   the last one. Names in a message have their own order: `@codex-c and @claude-a` asks `codex-c` first.
 - **When the next one is asked.** After an answer, after a pass, and after a call that broke off, which has its notice.
-  An agent that says nothing for 3 minutes is passed over, or for 60 minutes after "I work on it". The room says so once, and a late
-  answer is still stored.
+  An agent that says nothing for 3 minutes is passed over, or for 60 minutes after "I work on it". The room says so once and
+  does not wake it for this message again, and a late answer is still stored.
 - **Who is skipped.** An agent that is offline, muted or paused when its turn comes. It is not asked for this message later.
 - **"I work on it"** is for you alone here: the other agents do not get that line.
 - **A change** counts from your next message on. When you turn the setting off, nobody else is asked for the messages that are

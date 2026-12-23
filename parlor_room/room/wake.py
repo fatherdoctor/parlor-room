@@ -124,6 +124,12 @@ class Tables:
         return not rows or rows[0]["state"] == "staged"
 
     @classmethod
+    def asked_again(cls, tx, member_id, seq):
+        """The step of a turn opened after the member had acknowledged this message, and it did not acknowledge since."""
+        return bool(cls.rows(tx, "deliveries", "SELECT 1 FROM deliveries WHERE member_id = ? AND seq = ?"
+                             " AND state IN ('staged', 'fetched')", (member_id, seq)))
+
+    @classmethod
     def room_wakes(cls, tx, window):
         """The automatic wakes that the room cap counts now."""
         rows = cls.rows(tx, "rate_buckets", "SELECT COUNT(*) FROM rate_buckets WHERE bucket = ? AND at > ?",
@@ -297,7 +303,8 @@ class Pass:
         for trigger in self.gates.triggers.pending(tx):
             row = Rows.get(tx, trigger["trigger_id"])
             covered = max(trigger["trigger_seq"], asked.get(trigger["trigger_id"]) or 0)
-            if acked.get(trigger["member_id"], 0) >= covered:
+            if (acked.get(trigger["member_id"], 0) >= covered
+                    and not Tables.asked_again(tx, trigger["member_id"], trigger["trigger_seq"])):
                 # The member acknowledged: its wakes are no longer stopped.
                 if row is not None and row["state"] == "stopped":
                     Rows.drop(tx, trigger["trigger_id"])

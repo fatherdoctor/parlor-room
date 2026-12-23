@@ -477,6 +477,34 @@ test("a refused save of the order keeps it, and a change of a second device show
   }, { rooms: [trio], refuse: what => what === "/api/room/order" ? answers.shift() : null });
 });
 
+test("while the order is saved nothing in the dialog changes, and after a refusal it can change again", async () => {
+  let answer;
+  const answered = new Promise(resolve => { answer = resolve; });
+  await withPage(async ({ page, server, emit, dialog, choose, hasFocus }) => {
+    const box = dialog.getByRole("switch"), up = dialog.getByRole("button", { name: "Up: Kite" });
+    await page.route(`${origin}/api/room/order`, async route => {
+      server.posts.push(route.request().postDataJSON());
+      await answered;
+      await route.fulfill({ status: 503, json: { error: "policy_unavailable" } });
+    });
+    await emit(withPolicy({}));
+    await choose("Answers in order");
+    await up.click();
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await until(() => server.posts.length === 1, "the save is on its way");
+    await up.evaluate(node => node.click());
+    await box.evaluate(node => node.click());
+    assert.deepEqual([await box.isChecked(), await namesOf(dialog), await up.getAttribute("aria-disabled")],
+      [false, ["Rivet", "Kite", "Moss"], "true"]);
+    assert.equal(await hasFocus(dialog.getByRole("button", { name: "Save" })), true);
+    answer();
+    await dialog.getByRole("alert").filter({ hasText: "This did not work." }).waitFor();
+    await up.click();
+    await box.click();
+    assert.deepEqual([await box.isChecked(), await namesOf(dialog)], [true, ["Kite", "Rivet", "Moss"]]);
+  }, { rooms: [trio] });
+});
+
 test("a server without the order has no entry for it", async () => {
   await withPage(async ({ emit, dots, entries }) => {
     await emit(withPolicy({ in_order: undefined }));

@@ -287,10 +287,13 @@ function AnswersInOrder({ roomId, members, snapshot, onClose }) {
   // What the person changed, with the revision that it is a change of. Until then the stream decides.
   const [draft, setDraft] = useState(null);
   const [note, setNote] = useState("");
+  const [saving, setSaving] = useState(false);
   const { revision, in_order: on, order } = snapshot.policy;
   const shown = draft ?? { revision, on, order };
   const rows = inOrder(members, shown.order);
   const edit = part => {
+    // The box flips by itself, so the draw puts it back. A change now would go with the dialog.
+    if (sent.current) return setDraft(current => ({ ...current }));
     setNote("");
     setDraft({ ...shown, ...part });
   };
@@ -311,6 +314,7 @@ function AnswersInOrder({ roomId, members, snapshot, onClose }) {
     if (sent.current) return;
     if (!draft) return dialog.current.close();
     sent.current = true;
+    setSaving(true);
     setNote("");
     try {
       await ask("/api/room/order", { room: roomId, revision: draft.revision, in_order: draft.on, order: draft.order });
@@ -321,18 +325,19 @@ function AnswersInOrder({ roomId, members, snapshot, onClose }) {
       setNote(stale ? "Another device changed this room. This is how it is now." : refusal(error));
     }
     sent.current = false;
+    setSaving(false);
   }
 
   // An end of the list keeps its button, so that the focus stays on it.
   const button = (row, place, step, word) => {
     const end = !rows[place + step];
-    return html`<button type="button" class="secondary" aria-label=${`${word}: ${memberName(row)}`} aria-disabled=${String(end)}
-      onClick=${event => { if (!end) move(event, place, step); }}>${word}</button>`;
+    return html`<button type="button" class="secondary" aria-label=${`${word}: ${memberName(row)}`} aria-disabled=${String(end || saving)}
+      onClick=${event => { if (!end && !sent.current) move(event, place, step); }}>${word}</button>`;
   };
   return html`
     <${RoomsDialog} dialog=${dialog} title="Answers in order" onClose=${onClose}>
       <form noValidate onSubmit=${save}>
-        <label class="erase"><input type="checkbox" role="switch" checked=${shown.on}
+        <label class="erase"><input type="checkbox" role="switch" checked=${shown.on} aria-disabled=${String(saving)}
           onChange=${event => edit({ on: event.currentTarget.checked })} /> One agent after another</label>
         <p>Each agent is asked when the one before it is done, and reads its answer first. @everyone takes this order. Names in a
           message have their own.</p>

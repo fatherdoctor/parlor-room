@@ -52,6 +52,28 @@ class Turn:
     def __init__(self, tx, seq, sender_id, round_=0):
         self.tx, self.seq, self.sender_id, self.round = tx, seq, sender_id, round_
 
+    @staticmethod
+    def known(tx, seq):
+        """The message is asked in order, whatever the setting says now."""
+        return tx.execute("SELECT 1 FROM reply_triggers WHERE trigger_seq = ? AND source = 'mention' AND \"round\" > 0"
+                          " LIMIT 1", (seq,)).fetchone() is not None
+
+    @classmethod
+    def awaits(cls, tx, seq, member_id):
+        """The member has its step of this message still before it."""
+        return cls.known(tx, seq) and any(row["member_id"] == member_id for row in cls(tx, seq, None).left())
+
+    @classmethod
+    def unfinished(cls, tx):
+        """Each turn that is not over, with its last step."""
+        return [(cls(tx, step["trigger_seq"], step["source_sender_id"], step["round"]), step)
+                for step in tx.execute(cls.LAST).fetchall()]
+
+    @classmethod
+    def end_all(cls, tx, reason):
+        for turn, _ in cls.unfinished(tx):
+            turn.end(reason)
+
     def left(self):
         return self.tx.execute(self.LEFT.format(seq="?") + " ORDER BY d.rowid", (self.seq,)).fetchall()
 
@@ -93,19 +115,17 @@ def advance(tx):
     if not settings:
         # The rules cannot be read now. The next look finds the same turns.
         return
-    for step in tx.execute(Turn.LAST).fetchall():
-        turn = Turn(tx, step["trigger_seq"], step["source_sender_id"], step["round"])
-        if step["reason"] == "paused":
-            # The pause of the room ended the step, and the turn with it, also when the pause is over by now.
-            turn.end("paused")
-        elif not Order.on(settings):
+    for turn, step in Turn.unfinished(tx):
+        if not Order.on(settings):
             if turn.left():
                 turn.end("off")
                 triggers.Room.notify(tx, f"order-off:{turn.seq}",
                                      "Answers in order was turned off. Nobody else is asked for this message.", turn.seq)
         elif Turn.is_silent(step, settings, tx.now):
-            triggers.Room.notify(tx, f"silent:{step['trigger_id']}",
+            # The cause of `triggers.decline`: a call that breaks off after this writes no second notice.
+            triggers.Room.notify(tx, f"broke-off:{step['trigger_id']}",
                                  f"@{triggers.Room.handle(tx, step['member_id'])} did not answer in time.", turn.seq)
+            triggers.Steps.late(tx, step["trigger_id"])
             turn.ask_next(settings)
         elif step["state"] != "open":
             turn.ask_next(settings)

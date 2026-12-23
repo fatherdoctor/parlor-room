@@ -173,8 +173,8 @@ def stage(tx, stored, sender):
     An offline member gets its row too. A mention by the operator opens a trigger for a member that is active and
     not muted. `@everyone` of the operator mentions every member, as a message that names each of them; from an
     agent it is text. With the answers in order (`in_order.py`) a message that asks two or more members opens the
-    trigger of the first one only, the rows stand in the order of the turn, and a `working` line is for the page alone:
-    its row is suppressed. Whether the room or the member is paused is for `triggers.open` to check; this module has no
+    trigger of the first one only, the rows stand in the order of the turn, and a `working` line for it is for the page
+    alone: its row is suppressed. Whether the room or the member is paused is for `triggers.open` to check; this module has no
     call that tells it.
     """
     message = store.get(tx, stored.seq)
@@ -182,16 +182,18 @@ def stage(tx, stored, sender):
     everyone = asks and (Audience.one(tx) or mentions.whole_room(message["body"]) is True)
     deliveries = []
     roster = [member for member in members.roster(tx) if member.member_id != sender.member_id]
-    settings = triggers.Room.settings(tx) if asks or message["kind"] == "working" else {}
+    working = message["kind"] == "working"
+    settings = triggers.Room.settings(tx) if asks or working else {}
     ordered = in_order.Order.on(settings)
     turn = ordered and asks and len(roster if everyone else message["mentions"]) > 1
     if turn:
         roster = in_order.Order.arranged(roster, (settings["order"] or ()) if everyone else message["mentions"])
+    unseen = ordered and working and in_order.Turn.known(tx, message["for_seq"])
     for member in roster:
         member_id = member.member_id
         # An unclear answer hides the message and keeps the member asleep, as in the pipeline.
         state = "staged" if mutes.hides(tx, member_id, message) is False else "suppressed"
-        if ordered and message["kind"] == "working":
+        if unseen:
             state = "suppressed"
         offline = members.active(tx, member_id) is not True
         mentioned = everyone or member_id in message["mentions"]
@@ -240,16 +242,17 @@ def feed(tx, member_id, after_seq, limit):
 
 def ack(tx, member_id, through_seq):
     """Move the member's acknowledgement forward, at most to the end of the unbroken run of fetched rows; return
-    `acked_through` and `unread`. A row that was never fetched stops the run; a hidden or pruned one does not."""
+    `acked_through` and `unread`. A row that was never fetched stops the run; a hidden or pruned one does not.
+    An ask below the mark that its turn made unread again (`triggers.Steps.begin`) is acknowledged too."""
     mark = Cursor.acked_through(tx, member_id)
     reach = tx.execute(
         "SELECT MAX(seq) FROM deliveries WHERE member_id = :member AND state = 'fetched' AND seq > :mark"
         " AND seq <= :through AND NOT EXISTS (SELECT 1 FROM deliveries AS missed WHERE missed.member_id = :member"
         " AND missed.state = 'staged' AND missed.seq > :mark AND missed.seq < deliveries.seq)",
         {"member": member_id, "mark": mark, "through": through_seq}).fetchone()[0]
+    tx.execute("UPDATE deliveries SET state = 'acked' WHERE member_id = ? AND state = 'fetched' AND seq <= ?",
+               (member_id, min(mark, through_seq) if reach is None else reach))
     if reach is not None:
-        tx.execute("UPDATE deliveries SET state = 'acked' WHERE member_id = ? AND state = 'fetched' AND seq <= ?",
-                   (member_id, reach))
         tx.execute("INSERT OR REPLACE INTO delivery_marks (member_id, acked_through) VALUES (?, ?)",
                    (member_id, reach))
     return Cursor.state(tx, member_id)
