@@ -782,7 +782,13 @@ const ownMark = (page, text, word) => page.locator('.feed .message[data-role="op
   .locator(`.receipt[data-word="${word}"]`).waitFor({ state: "attached" });
 const again = page => page.locator(".receipt .again");
 const stored = (seq, body) => message(seq, { role: "user", sender_id: "operator", text: body.text, client_msg_id: body.client_msg_id });
-const sendsReach = async (sends, count) => { while (sends.length < count) await new Promise(resolve => setTimeout(resolve, 10)); };
+const sendsReach = async (sends, count) => {
+  const end = Date.now() + 10000;
+  while (sends.length < count) {
+    assert.ok(Date.now() < end, `${sends.length} of ${count} posts went out`);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+};
 
 test("a post stands in the feed at once, is filled when the room has it, and never shows twice", async () => {
   let answer = null;
@@ -793,7 +799,7 @@ test("a post stands in the feed at once, is filled when the room has it, and nev
     await scrollTo(page, 200);
     const field = page.locator(".room .composer textarea");
     await field.fill("@claude-a\u00a0please look\u200d");
-    await field.press("Enter");
+    await page.locator(".room .composer").getByRole("button", { name: "Send" }).tap(); // Enter makes a line under a finger.
     await ownMark(page, "please look", "Sent");
     assert.equal(await draftOf(page), "", "the box is empty and ready");
     assert.equal(await field.evaluate(node => node === document.activeElement), true);
@@ -858,7 +864,7 @@ for (const [width, touch] of [[360, true], [390, true], [900, false], [1024, tru
       const field = page.locator(".room .composer textarea");
       for (const text of ["Yes", "No", "Later"]) {
         await field.fill(text);
-        await field.press("Enter");
+        await field.press(touch ? "Control+Enter" : "Enter"); // Enter makes a line under a finger.
       }
       await sendsReach(sends, 1);
       await answers[0].fulfill({ json: { ok: true } });

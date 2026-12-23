@@ -16,7 +16,7 @@ from uuid import UUID
 
 from .local_socket import peer_uid
 from .snapshot import SHORTENED, Snapshot, session_context, shown_answer, transcript_detail
-from .messages import MessageError, display_text, validate_message
+from .messages import TERMINAL_MULTILINE, MessageError, display_text, typed_text, validate_message
 
 
 MAX_TAIL = 256 * 1024
@@ -279,7 +279,9 @@ def gemini_user_text(row):
     prefix = "<USER_REQUEST>\n"
     if not content.startswith(prefix):
         return content
-    request, boundary, envelope = content[len(prefix):].partition("\n</USER_REQUEST>\n")
+    # The last end mark is the program's own. An earlier one is a line of the message, and a text cut there would be the
+    # receipt of another, shorter message.
+    request, boundary, envelope = content[len(prefix):].rpartition("\n</USER_REQUEST>\n")
     if not boundary or not envelope.startswith("<ADDITIONAL_METADATA>"):
         return None
     _, end, rest = envelope.partition("</ADDITIONAL_METADATA>")
@@ -291,7 +293,7 @@ def gemini_user_text(row):
     return request
 
 
-def claude_user_text(row):
+def claude_user_text(row, *, raw=False):
     if claude_hidden(row) or claude_peer(row) or row.get("type") != "user":
         return None
     message = row.get("message")
@@ -301,25 +303,27 @@ def claude_user_text(row):
     if (isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict)
             and content[0].get("type") == "text" and not content[0].get("thought")):
         content = content[0].get("text")
-    content = claude_typed(content)
-    return content if claude_operator_text(content) else None
+    decoded = claude_typed(content)
+    return (content if raw else decoded) if claude_operator_text(decoded) else None
 
 
-def claude_queued_text(row):
+def claude_queued_text(row, *, raw=False):
     """Text typed while a Claude turn runs: Claude Code records it as a queued_command attachment."""
     queued = None if claude_hidden(row) else claude_queued(row)
     if not queued or queued[0] != "human":
         return None
-    prompt = claude_typed(queued[1])
-    return prompt if claude_operator_text(prompt) else None
+    prompt = queued[1]
+    decoded = claude_typed(prompt)
+    return (prompt if raw else decoded) if claude_operator_text(decoded) else None
 
 
-def claude_waiting_text(row):
+def claude_waiting_text(row, *, raw=False):
     """Text that waits in the queue of Claude Code: recorded at Enter, long before the turn that takes it."""
     if row.get("type") != "queue-operation" or row.get("operation") != "enqueue":
         return None
-    content = claude_typed(row.get("content"))
-    return content if claude_operator_text(content) else None
+    content = row.get("content")
+    decoded = claude_typed(content)
+    return (content if raw else decoded) if claude_operator_text(decoded) else None
 
 
 def claude_prompt_text(row):
@@ -330,8 +334,11 @@ def claude_prompt_text(row):
 
 def claude_receipt_text(row):
     """Operator text that proves a send arrived in the session, also while it only waits in the queue."""
-    prompt = claude_prompt_text(row)
-    return prompt if prompt is not None else claude_waiting_text(row)
+    for read in (claude_user_text, claude_queued_text, claude_waiting_text):
+        value = read(row, raw=True)
+        if value is not None:
+            return value
+    return None
 
 
 # The rows of Antigravity that hold the answer of a tool. Newer versions write GENERIC for all of them. Other kinds are its own
@@ -495,9 +502,21 @@ def recorded_time(value):
         return None
 
 
+def line_feeds(found):
+    """Normalize line endings in a provider record."""
+    return found.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def same_text(found, message, provider):
-    """A row of Claude Code is read without the marks of a paste, so a message that holds such marks itself is too."""
-    return found is not None and (found == message or (provider == "claude" and found == claude_typed(message)))
+    """Compare a record without changing the submitted text.
+
+    A record of Claude that is one text in paste marks has one reading: the paste of the text inside. It never proves
+    a message that holds those marks itself, because the paste of the inner text looks the same."""
+    if not isinstance(found, str):
+        return False
+    found = line_feeds(found)
+    wrapped = CLAUDE_PASTE.fullmatch(found) if provider == "claude" else None
+    return (wrapped[2] if wrapped else found) == message
 
 
 def matches_receipt(row, provider, message, sent_at):
@@ -568,20 +587,22 @@ class SentMessage:
     def is_part_of(self, content, provider):
         """True when the message is the text, or whole lines of it."""
         texts = {self.message, claude_typed(self.message)} if provider == "claude" else {self.message}
-        return isinstance(content, str) and any(f"\n{text}\n" in f"\n{content}\n" for text in texts)
+        if not isinstance(content, str):
+            return False
+        return any(f"\n{text}\n" in f"\n{line_feeds(content)}\n" for text in texts)
 
-    def replaced_by(self, younger, provider):
+    def replaced_by(self, younger):
         """True when the person sent the text again after it was taken back. The new rows are about the younger message."""
-        return self.taken_back and any(same_text(sent.message, self.message, provider) for sent in younger)
+        return self.taken_back and any(sent.message == self.message for sent in younger)
 
     def see(self, row, provider, entry):
         if self.entry is not None or self.over:
             return
         if provider == "claude" and row.get("type") == "queue-operation":
-            operation, content = row.get("operation"), claude_typed(row.get("content"))
+            operation, content = row.get("operation"), row.get("content")
             if operation == "popAll":
                 # The whole queue went back into the box: a row for each message, one row for all of them, or no text.
-                if self.queued and (content is None or self.is_part_of(content, provider)):
+                if self.queued and (content is None or self.is_part_of(claude_typed(content), provider)):
                     self.taken_back = True
             elif not same_text(content, self.message, provider):
                 return
@@ -713,7 +734,6 @@ class GateUnreachable(OSError, RuntimeError):
 
 
 class TranscriptAdapter:
-    multiline = False
     queued_input = False
     supports_approvals = False
 
@@ -735,6 +755,7 @@ class TranscriptAdapter:
         self.input_socket = input_socket
         self.input_uid = input_uid
         self.provider = provider
+        self.multiline = TERMINAL_MULTILINE[provider]
         self.receipt = None
         self.delivery = None
         # After a receipt times out: the same receipt keeps looking (late), and the warning ends at warn_until.
@@ -864,7 +885,7 @@ class TranscriptAdapter:
                 step = self.format.step(row, start)
                 # One entry shows one message: of two with the same text, the older one that is not taken back.
                 for index, sent in enumerate(self.followed):
-                    if sent.replaced_by(self.followed[index + 1:], self.provider):
+                    if sent.replaced_by(self.followed[index + 1:]):
                         continue
                     before = sent.entry, sent.queued, sent.taken_back
                     sent.see(row, self.provider, f"{info.st_ino}:{step}:0")
@@ -1185,6 +1206,8 @@ class TranscriptAdapter:
             self.finish_receipt("unconfirmed", late=True)
 
     def send(self, message, generation, message_id=None):
+        # The page, this server and the gate agree on the text: the gate does the same before its own check.
+        message = typed_text(message)
         validate_message(message, multiline=self.multiline)
         if not self.input_socket:
             raise ValueError("This session accepts input in the terminal")

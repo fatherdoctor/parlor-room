@@ -245,6 +245,97 @@ class ClaudeGateTests(unittest.TestCase):
         self.assertEqual([row["message"]["content"] for row in self.rows()], ["check ; literal $value"])
         self.assertNotIn("queued", self.gate.status())
 
+    # A text of several lines
+
+    SEVERAL = (
+        ("two lines", "one\ntwo"),
+        ("forty lines", "\n".join(f"line {number}" for number in range(40))),
+        ("a blank line in the middle", "one\n\ntwo"),
+        ("spaces at the end of a line", "one  \ntwo \nthree"),
+        ("a tab", "one\ttwo"),
+        ("command signs on later lines", "one\n/help\n!ls\n# note\n@file"),
+        ("a blank first line", "\none\ntwo"),
+    )
+    MARKS = '<pasted_content id="{0}">\n{1}\n</pasted_content id="{0}">'
+
+    def fresh(self):
+        self.terminal = FakeTerminal(os.getpid(), self.tag, self.transcript)
+        self.gate = self.make_gate()
+        self.transcript.write_text("")
+
+    def test_a_text_of_several_lines_is_one_paste_one_enter_and_one_record(self):
+        for name, text in (*self.SEVERAL, ("CR LF from the page", "one\r\ntwo\r\n")):
+            with self.subTest(name):
+                self.fresh()
+                typed = text.replace("\r\n", "\n").replace("\t", "    ")
+                self.assertTrue(self.send(text))
+                self.assertEqual((self.terminal.pasted, self.terminal.entered), ([typed], [typed]))
+                self.assertEqual([row["message"]["content"] for row in self.rows()], [typed])
+
+    def test_no_text_holds_escape_or_the_end_mark_of_a_paste(self):
+        end_mark = "[201~"
+        for text in (f"one\n\x1b{end_mark}two", f"one\x1b{end_mark}", f"one\n\u009b{end_mark[1:]}two", "one\rtwo",
+                     "one\n\x03two"):
+            with self.subTest(text=ascii(text)):
+                self.assertFalse(self.send(text))
+        self.assertEqual((self.terminal.pasted, self.terminal.entered, self.rows()), ([], [], []))
+
+    def test_the_receipt_of_several_lines_is_the_record_of_that_text(self):
+        text = "one  \n\n\ttwo three\nfour"
+        long = "\n".join(f"line {number}  " for number in range(40))
+        marks = self.MARKS
+        for name, sent, recorded, matches in (
+                # The paste of "one\ntwo" has the same record, so it does not prove the text with the marks.
+                ("the paste of the text inside the marks", marks.format("a1", "one\ntwo"), lambda typed: typed, False),
+                ("a text with marks of its own, in the marks of its paste", marks.format("a1", "one\ntwo"),
+                 lambda typed: marks.format("b2", typed), True),
+                ("the paste of a text with marks of its own", "one\ntwo",
+                 lambda typed: marks.format("b2", marks.format("a1", typed)), False),
+                ("as it was typed", text, lambda typed: typed, True),
+                # Other blanks can be another message, so these are not sure.
+                ("the ends of the lines cut", text,
+                 lambda typed: "\n".join(line.rstrip(" ") for line in typed.split("\n")), False),
+                ("spaces are recorded as a tab", text, lambda typed: typed.replace("    ", "\t"), False),
+                ("another indent", "one\n    two", lambda typed: "one\n  two", False),
+                ("a carriage return for each line feed", text, lambda typed: typed.replace("\n", "\r"), True),
+                ("a long text that the box showed as pasted text", long, lambda typed: marks.format("a1", typed), True),
+                ("a line is missing", text, lambda typed: typed.replace("\nfour", ""), False),
+                ("the blank line is missing", text, lambda typed: typed.replace("\n\n", "\n"), False),
+                ("only the first line", text, lambda typed: typed.split("\n")[0], False),
+                ("another text", text, lambda typed: typed.replace("four", "five"), False)):
+            with self.subTest(name):
+                self.fresh()
+                write = self.terminal.record
+                self.terminal.record = lambda typed, uuid=None: write(recorded(typed), uuid)
+                self.gate.send_seconds = 0.5
+                if matches:
+                    self.assertTrue(self.send(sent))
+                else:
+                    # It is typed, and nobody knows: never "sent".
+                    with self.assertRaises(DeliveryUnconfirmed):
+                        self.send(sent)
+                self.assertEqual(self.terminal.entered, [sent.replace("\t", "    ")])
+
+    def test_several_lines_sent_during_a_turn_are_confirmed_by_the_queue_in_the_record(self):
+        self.start_turn()
+        text = "one\n\ntwo  \n/three"
+
+        def queue(typed, uuid=None):
+            row = {"type": "queue-operation", "operation": "enqueue", "timestamp": datetime.now(timezone.utc).isoformat(),
+                   "content": self.MARKS.format("a1", typed)}
+            with self.transcript.open("a", encoding="utf-8") as out:
+                out.write(json.dumps(row) + "\n")
+
+        self.terminal.record = queue
+        self.assertTrue(self.send(text))
+        self.assertEqual((self.terminal.pasted, self.terminal.entered), ([text], [text]))
+
+    def test_several_lines_get_no_enter_when_the_program_ends_after_the_paste(self):
+        self.terminal.after_paste = lambda: setattr(self.terminal, "program", "vim")
+        with redirect_stderr(StringIO()), self.assertRaises(AgentEnded):
+            self.send("one\ntwo")
+        self.assertEqual((self.terminal.pasted, self.terminal.entered, self.rows()), (["one\ntwo"], [], []))
+
     def test_a_send_names_the_file_that_is_there(self):
         # The rule for a file that exists is the one of before: its own device and inode, and no other word.
         other = self.root / "other.jsonl"

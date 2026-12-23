@@ -60,7 +60,11 @@ async function field(page) {
 }
 
 async function waitForSends(sends, count) {
-  while (sends.length < count) await new Promise(resolve => setTimeout(resolve, 10));
+  const end = Date.now() + 10000;
+  while (sends.length < count) {
+    assert.ok(Date.now() < end, `${sends.length} of ${count} messages went out`);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
 }
 
 test("a tap types while connecting, and connection changes and refreshes keep text, focus and selection", async () => {
@@ -137,7 +141,7 @@ test("text typed during a delayed send survives the reply and a failed delivery,
     await page.evaluate(snapshot => window.testEmit("snapshot", snapshot), ready);
     await input.tap();
     await page.keyboard.type("First message");
-    await input.press("Enter");
+    await page.locator("#send").tap(); // Enter makes a line under a finger.
     await waitForSends(sends, 1);
     assert.deepEqual(sends[0].body, { session: session.id, text: "First message", generation: ready.generation });
 
@@ -163,7 +167,7 @@ test("text typed during a delayed send survives the reply and a failed delivery,
     await page.waitForSelector("text=A delayed reply");
     assert.deepEqual(await field(page), next);
 
-    await input.press("Enter");
+    await page.locator("#send").tap();
     await waitForSends(sends, 2);
     await page.keyboard.type("Third");
     await sends[1].route.fulfill({ status: 503 });
@@ -171,7 +175,7 @@ test("text typed during a delayed send survives the reply and a failed delivery,
     assert.equal((await field(page)).value, "Third");
     assert.equal(await page.locator("#draft-recovery").isVisible(), false);
 
-    await input.press("Enter");
+    await page.locator("#send").tap();
     await waitForSends(sends, 3);
     await page.keyboard.type("Fourth");
     await sends[2].route.fulfill({ status: 409 });
@@ -199,8 +203,8 @@ for (const width of [390, 1280]) {
       };
       const submit = async (selector, file, status, text) => {
         const index = sends.length;
-        if (selector === "Enter") await input.press("Enter");
-        else await press(selector);
+        if (selector === "Enter" && width !== 390) await input.press("Enter");
+        else await press(selector === "Enter" ? "#send" : selector); // Enter makes a line under a finger.
         await waitForSends(sends, index + 1);
         assert.equal(sends[index].file, file);
         assert.deepEqual(sends[index].body, { session: session.id, text, generation: ready.generation });

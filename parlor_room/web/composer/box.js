@@ -3,13 +3,20 @@
 // ComposerBox({ viewId, kind, onSubmit, controls })
 //   viewId    the entry the text belongs to
 //   kind      "session" or "room". A room has no Stop, whatever `controls` says.
-//   onSubmit  called with the text on Enter and on Send, also while Send is blocked: the view then says why. The box
-//             never clears the text, because only the view knows whether the message went out.
+//   onSubmit  called with the text on the sending key and on Send, also while Send is blocked: the view then says
+//             why. The box never clears the text, because only the view knows whether the message went out.
+//
+// The keys. With a mouse as the main pointer, Enter sends and Shift+Enter makes a line. With a finger as the main
+// pointer (`(pointer: coarse)`, as in core/stream.js) the keyboard on the screen has no Shift+Enter, so Enter makes a
+// line and the arrow sends. A phone or a tablet with a real keyboard cannot be told apart safely, so Ctrl+Enter and
+// Cmd+Enter send on every device. A key that the mention picker took, and one in the middle of an input method's
+// word, is left alone.
 //   controls  what the view decides:
 //     disabled, placeholder   the text field
 //     reason                  why Send is blocked, or ""
 //     onInput(text)           after each edit
-//     multiline               false: Shift+Enter adds no line and calls onRefusedLine()
+//     multiline               false: no key adds a line. Shift+Enter calls onRefusedLine(), and Enter sends also
+//                             under a finger
 //     text                    session: the text in the field
 //     stop, onStop            session: { disabled } while a turn can be stopped, else null. Stop then has the place of
 //                             Send for as long as the text is blank
@@ -19,9 +26,25 @@
 // v0.1 modules still read and write it there (core/legacy-dom.js).
 import { useSlot } from "../core/slots.js";
 import { createSlice, useStore } from "../core/store.js";
-import { html, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
+import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 
 const draftsSlice = createSlice("drafts", {});
+
+const FINGER = "(pointer: coarse)";
+
+// Whether a finger is the main pointer now. A tablet can get a mouse, or lose it, while the page is open, so a key
+// press asks this again; the state here is only for the label of the Enter key on the screen.
+function useFinger() {
+  const [finger, setFinger] = useState(() => window.matchMedia(FINGER).matches);
+  useEffect(() => {
+    const query = window.matchMedia(FINGER);
+    const changed = () => setFinger(query.matches);
+    query.addEventListener("change", changed);
+    changed();
+    return () => query.removeEventListener("change", changed);
+  }, []);
+  return finger;
+}
 
 // The one way to change a room's text from outside the box: `change` is the new text, or a function of the current one.
 export function writeDraft(viewId, change) {
@@ -101,11 +124,18 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
     controls.onInput?.(event.target.value);
   }
 
+  const lines = controls.multiline !== false;
+  // What the Enter key of a keyboard on the screen says: a new line where it makes one.
+  const enterKey = useFinger() && lines ? "enter" : "send";
+
   // The mention picker handles a key first and marks it with preventDefault.
   function press(event) {
     if (event.defaultPrevented || event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
-    if (!event.shiftKey) return submit(event);
-    if (controls.multiline === false) {
+    if (event.ctrlKey || event.metaKey) return submit(event);
+    // Asked at the press, not at the start of the page.
+    const makesLine = event.shiftKey || (lines && window.matchMedia(FINGER).matches);
+    if (!makesLine) return submit(event);
+    if (!lines) {
       event.preventDefault();
       controls.onRefusedLine?.();
     }
@@ -122,7 +152,8 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
         ${extras.map(Extra => html`<${Extra} viewId=${viewId} text=${text} field=${field} />`)}
       </div>`}
       <textarea id=${ids.field} name="message" rows="1" placeholder=${controls.placeholder ?? "Message"}
-        autocorrect="on" autocapitalize="sentences" spellcheck="true" disabled=${Boolean(controls.disabled)}
+        autocorrect="on" autocapitalize="sentences" spellcheck="true" enterkeyhint=${enterKey}
+        disabled=${Boolean(controls.disabled)}
         ref=${field} onInput=${edit} onKeyDown=${press} ...${room ? { value: text } : {}} />
       <div class="composer-actions">
         ${room ? controls.actions : html`

@@ -16,7 +16,7 @@ from pathlib import Path
 
 from parlor_room.audit import audit
 from parlor_room.local_socket import clear_socket, peer_uid, unix_server
-from parlor_room.messages import MAX_JSON, MessageError, validate_message
+from parlor_room.messages import MAX_JSON, MessageError, TERMINAL_MULTILINE, typed_text, validate_message
 from .pictures import owner_sweeps
 from .terminal_readiness import classify_terminal, is_rule_line, on_empty_prompt, plain_rows, screen_busy
 from parlor_room.transcript import NEW, TRANSCRIPT_FORMATS, is_written, matches_receipt, new_place
@@ -41,8 +41,6 @@ PANE_FORMAT = ":".join(f"#{{{name}}}" for name in FIELDS)
 PROGRAM_FORMAT = "#{pane_current_command}"
 # The name goes back into a tmux condition, so it holds no character with a meaning there.
 PROGRAM_NAME = re.compile(r"[A-Za-z0-9_.+-]+")
-
-
 class DeliveryUnconfirmed(RuntimeError):
     """The terminal may have received input before receipt could be verified."""
 
@@ -312,8 +310,9 @@ class Gate:
                 reason, state = self.inspect()
             except (OSError, subprocess.SubprocessError):
                 reason = "unavailable"
-            return {"ready": state is not None, "reason": reason, "phase": self.phase,
-                    "generation": self.generation, "available": reason != "unavailable"}
+            result = {"ready": state is not None, "reason": reason, "phase": self.phase,
+                      "generation": self.generation, "available": reason != "unavailable"}
+            return result
         if self.attached():
             return {"ready": False, "reason": "terminal_attached"}
         try:
@@ -356,9 +355,9 @@ class Gate:
         if (uid != self.caller_uid or request.get("type") != "send"
                 or (self.automatic is not None and request.get("owner_generation") != self.generation)):
             return False
-        message = request.get("text")
+        message = typed_text(request.get("text"))
         try:
-            validate_message(message, multiline=False)
+            validate_message(message, multiline=TERMINAL_MULTILINE[self.provider])
         except MessageError:
             return False
         deadline = time.monotonic() + self.send_seconds
@@ -430,7 +429,6 @@ class Gate:
         return source
 
     def pane_condition(self, pane_format, marker, name):
-        """True in tmux while the pane fields, the program in front and the owner tag are the given ones."""
         return (f"#{{&&:#{{==:{pane_format}:{PROGRAM_FORMAT},{marker}:{name}}},"
                 f"#{{==:#{{{self.tag_option}}},{self.probe_tag}}}}}")
 
@@ -449,7 +447,11 @@ class Gate:
     def paste(self, message, state, deadline):
         """Paste the text, look at the program and its process again, then press Enter. False or `AgentEnded`
         before the paste means that nothing was typed. After it, a failure sends no key and tries nothing again.
-        The text on the screen of a registered pane is never a reason to stop."""
+        The text on the screen of a registered pane is never a reason to stop.
+
+        Raw paste (`-r`) preserves LF even when tmux emits no bracketed paste marks. A text of one line has no LF
+        and keeps the plain command. Enter stays a separate key after the program check."""
+        flags = "-p -r" if "\n" in message else "-p"
         marker = state[0]
         pane_format = INPUT_FORMAT if self.registered else PANE_FORMAT
         # The state of a registered pane holds the accepted name. A scratch probe has no provider process: its
@@ -463,8 +465,9 @@ class Gate:
             timeout = self.remaining(deadline)
             try:
                 # One tmux command checks the program in front and pastes, with no wait between the two.
-                result = self.call("if-shell", "-F", "-t", self.pane, self.pane_condition(pane_format, marker, name),
-                                   f"paste-buffer -p -b {buffer} -t {self.pane} ; display-message -p pasted",
+                condition = self.pane_condition(pane_format, marker, name)
+                result = self.call("if-shell", "-F", "-t", self.pane, condition,
+                                   f"paste-buffer {flags} -b {buffer} -t {self.pane} ; display-message -p pasted",
                                    "display-message -p stale", timeout=timeout).strip()
             except (OSError, subprocess.SubprocessError) as exc:
                 raise DeliveryUnconfirmed from exc

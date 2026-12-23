@@ -1,7 +1,8 @@
 """Live input for one registered Gemini session.
 
-Send pastes one literal line into the verified foreground session. The
-transcript confirms delivery, which may happen after the current reply.
+Send pastes the literal text into the verified foreground session, also a
+text of several lines with raw paste. The transcript confirms delivery, which
+may happen after the current reply.
 Browser Stop is unsupported because Escape cannot target a specific turn.
 """
 
@@ -12,6 +13,7 @@ import re
 import socketserver
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 from .audit import audit
@@ -22,7 +24,7 @@ from .snapshot import session_context
 from .terminal_gate import AgentEnded, DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate, read_registration
 from .terminal_readiness import plain_rows, queued_messages
-from .transcript import MAX_TAIL, gemini_user_text
+from .transcript import MAX_FOLLOWED, MAX_TAIL, NEW, Receipt, gemini_user_text
 
 
 # Controls whose target the Gemini terminal cannot identify stably.
@@ -82,6 +84,8 @@ class GeminiGate(RegisteredGate):
         super().__init__(config)
         self.queued = False
         self.queued_before = 0
+        self.folded_pending = []
+        self.queue_uncertain = False
         self.last_row = ""  # The last row with text of the screen that `status` read.
         stop = self.automatic.get("stop")
         if stop is not None:
@@ -163,19 +167,71 @@ class GeminiGate(RegisteredGate):
     # The queue. The record gets a message only at the turn that takes it, so the screen is the only sign before that.
 
     def shown_in_queue(self, message):
+        """How many rows of the queue show the whole message. The queue has one row for a message, so it folds a
+        text of several lines, and that row is also the row of another message with the same words on one line. It
+        proves nothing: the answer of such a send is `unconfirmed`, and the record confirms the message later."""
+        if "\n" in message:
+            return 0
         try:
             rows = plain_rows(self.call("capture-pane", "-e", "-p", "-t", self.pane))
         except (OSError, subprocess.SubprocessError):
             return 0
         return queued_messages(rows).count(message)
 
+    def refresh_folded_pending(self):
+        """Keep ambiguous sends open until their transcript records arrive."""
+        try:
+            source = self.open_transcript(None)
+        except OSError:
+            return NEW, 0
+        if source is None:
+            return NEW, 0
+        with source:
+            info = os.fstat(source.fileno())
+            generation = f"{info.st_dev}:{info.st_ino}"
+            pending = []
+            matched = {}
+            waiting = set()
+            for receipt in self.folded_pending:
+                if receipt.generation not in (NEW, generation):
+                    continue
+                receipt.generation = generation
+                if receipt.message in matched:
+                    receipt.offset = max(receipt.offset, matched[receipt.message])
+                if receipt.message not in waiting and receipt.find(source, "gemini"):
+                    matched[receipt.message] = receipt.offset
+                else:
+                    waiting.add(receipt.message)
+                    pending.append(receipt)
+            self.folded_pending = pending
+            return generation, info.st_size
+
     def paste(self, message, state, deadline):
-        # An equal text from before is not this message.
+        generation, offset = self.refresh_folded_pending()
         self.queued_before = self.shown_in_queue(message)
         self.queued = False
-        return super().paste(message, state, deadline)
+        watch = Receipt(message, generation, offset, time.time()) if "\n" in message else None
+        # An uncertain paste can still be in the provider's queue.
+        try:
+            pasted = super().paste(message, state, deadline)
+        except DeliveryUnconfirmed:
+            self.watch_folded(watch)
+            raise
+        if pasted:
+            self.watch_folded(watch)
+        return pasted
+
+    def watch_folded(self, watch):
+        if watch is not None:
+            if len(self.folded_pending) >= MAX_FOLLOWED:
+                self.queue_uncertain = True
+            else:
+                self.folded_pending.append(watch)
 
     def waits_in_queue(self, message):
+        folded = " ".join(message.split())
+        if self.queue_uncertain or any(" ".join(watch.message.split()) == folded for watch in self.folded_pending):
+            return False
         self.queued = self.shown_in_queue(message) > self.queued_before
         return self.queued
 

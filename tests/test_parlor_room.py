@@ -604,7 +604,7 @@ class TranscriptTests(unittest.TestCase):
     def test_a_message_in_the_queue_of_claude_code_is_confirmed_while_the_turn_runs(self):
         # The rows of Claude Code 2.1.355: the queue at Enter, and the prompt when the turn before it ends.
         busy = {"generation": "owner", "ready": True, "phase": "busy"}
-        text = "A long line about the tides. " * 40 + "End"
+        text = "A note about the tides.  \n\nCheck it again when the turn ends."
         marked = f'<pasted_content id="d616">\n{text}\n</pasted_content id="d616">'
         with tempfile.TemporaryDirectory() as directory:
             path, adapter, gate = self.receipt_session(directory, [busy, {"reason": "unconfirmed"}] + [busy] * 5)
@@ -707,6 +707,8 @@ class TranscriptTests(unittest.TestCase):
         row = {"type": "user", "timestamp": now, "message": {"role": "user", "content": message}}
         self.assertTrue(matches_receipt(row, "claude", message, 0))
         self.assertFalse(matches_receipt(row, "claude", message + "!", 0))
+        row["message"]["content"] = "What is one in the log?"
+        self.assertFalse(matches_receipt(row, "claude", message, 0))
 
     def test_the_marks_of_a_paste_are_no_part_of_a_message(self):
         from parlor_room.transcript import claude_typed
@@ -1335,18 +1337,25 @@ class WebTests(unittest.TestCase):
         self.assertEqual(record["action"], "enroll")
         self.assertEqual(record["result"], "accepted")
 
-    def test_terminal_provider_rejects_multiline_with_clear_error(self):
+    def test_terminal_provider_takes_several_lines_and_refuses_other_controls(self):
+        # Before #307 a line break was refused here with "accepts one line". Now the text rule takes a line feed
+        # (CR LF as one) and a tab, and keeps refusing every other control with a sentence (422). The session of
+        # this test has no gate, so a text that passes the rule ends as "not current" (409).
+        self.assertIs(self.settings.sessions["demo"].description()["multiline"], True)
         self.settings.sessions["demo"].send_enabled = True
         key = self.access.rotate()
         cookie = self.check(200, "POST", "/api/enroll", data={"key": key}).split(";", 1)[0]
-        connection, response = self.request("POST", "/api/send", cookie=cookie,
-                                            data={"session": "demo", "generation": "0" * 32,
-                                                  "text": "Line one\nLine two"})
-        try:
-            self.assertEqual(response.status, 422)
-            self.assertIn("accepts one line", json.load(response)["error"])
-        finally:
-            connection.close()
+        end_mark = "[201~"
+        for text, status in (("Line one\nLine two", 409), ("Line one\r\nLine two", 409), ("One\ttwo", 409),
+                             ("Line one\rLine two", 422), (f"Line one\n\x1b{end_mark}Line two", 422)):
+            with self.subTest(text=ascii(text)):
+                connection, response = self.request("POST", "/api/send", cookie=cookie,
+                                                    data={"session": "demo", "generation": "0" * 32, "text": text})
+                try:
+                    self.assertEqual(response.status, status)
+                    self.assertTrue(json.load(response)["error"])
+                finally:
+                    connection.close()
 
     def test_event_stream_delivers_snapshot_and_ends_on_reset(self):
         cookie = self.check(200, "POST", "/api/enroll", data={"key": self.access.rotate()}).split(";", 1)[0]

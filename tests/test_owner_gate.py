@@ -54,6 +54,31 @@ while True:
 '''
 
 
+# A stand-in that writes down each byte that it gets, in `<transcript>.keys`. With ASKS it asks the terminal for
+# bracketed paste, as Claude Code and Antigravity CLI do. A carriage return outside the marks of a paste is Enter
+# and ends a message: the text before it goes into the record, with a line feed for each carriage return of the paste.
+RECORDING_AGENT = r'''import json, os, sys, tty
+START, END = b"\x1b[200~", b"\x1b[201~"
+tty.setraw(0)
+sys.stdout.write(("\x1b[?2004h" if ASKS else "") + "Agent ready\r\n")
+sys.stdout.flush()
+got = b""
+while True:
+    data = os.read(0, 1)
+    if not data:
+        break
+    with open(sys.argv[1] + ".keys", "ab") as out:
+        out.write(data)
+    got += data
+    if data == b"\r" and got.count(START) == got.count(END):
+        text = got[:-1].replace(START, b"").replace(END, b"").replace(b"\r", b"\n").decode()
+        with open(sys.argv[1], "a", encoding="utf-8") as out:
+            out.write(json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n")
+        got = b""
+'''
+PASTE_START, PASTE_END = b"\x1b[200~", b"\x1b[201~"
+
+
 @unittest.skipIf(os.getuid() == 0, "requires non-root probe")
 class ScratchScreenTests(unittest.TestCase):
     def test_scratch_gate_still_checks_the_prompt_and_cursor(self):
@@ -129,7 +154,7 @@ class OwnerGateTests(unittest.TestCase):
                 self.gate.send(self.request("fixture"), os.getuid())
 
     def test_gate_refuses_terminal_controls_and_command_prefixes(self):
-        messages = ("\x1b[201~probe", "two\nlines", "two\tparts",
+        messages = ("\x1b[201~probe", "two\rlines", "two\x03parts",
                     " /example", " !example", " #example", " @example")
         for message in messages:
             self.assertFalse(self.gate.send(self.request(message), os.getuid()), repr(message))
@@ -507,6 +532,55 @@ class ShellPaneTests(unittest.TestCase):
             self.send(f"touch {wrong}")
         self.assertEqual(pastes, [b"pasted"])
         self.assert_the_shell_ran_nothing(wrong, pasted=True)
+
+    # Several lines: a stand-in that writes down each byte, in a real tmux.
+
+    def tmux_pastes(self, asks):
+        """What tmux itself writes for a buffer of two lines, with no gate: the bytes for each form of the paste."""
+        self.start(source_text=RECORDING_AGENT.replace("ASKS", str(asks)))
+        log = Path(f"{self.transcript}.keys")
+        self.tmux("set-buffer", "-b", "lines", "one\ntwo")
+        got = {}
+        for flags in (("-p",), ("-p", "-r")):
+            log.unlink(missing_ok=True)
+            self.tmux("paste-buffer", *flags, "-b", "lines", "-t", self.pane)
+            # The shortest form has the seven bytes of the text.
+            self.until(lambda: len(self.bytes_received()) >= (19 if asks else 7), "the paste")
+            got[flags] = self.bytes_received()
+        return got
+
+    def test_tmux_marks_the_paste_for_a_program_that_asked(self):
+        # One message: the marks around it, and a carriage return for the line feed unless `-r` keeps it.
+        self.assertEqual(self.tmux_pastes(True), {("-p",): PASTE_START + b"one\rtwo" + PASTE_END,
+                                                  ("-p", "-r"): PASTE_START + b"one\ntwo" + PASTE_END})
+
+    def test_tmux_writes_no_marks_for_a_program_that_did_not_ask(self):
+        # Without marks, only raw paste keeps the line feed separate from Enter.
+        self.assertEqual(self.tmux_pastes(False), {("-p",): b"one\rtwo", ("-p", "-r"): b"one\ntwo"})
+
+    def lines_through_the_gate(self, asks):
+        """Texts of one and of several lines through the real gate and the real tmux. Returns the bytes that the
+        program got and the bytes that it may have got: every accepted text as one paste and one Enter."""
+        self.start(source_text=RECORDING_AGENT.replace("ASKS", str(asks)))
+        marks = (PASTE_START, PASTE_END) if asks else (b"", b"")
+        expected, recorded = b"", []
+        for text in ("one line", "one\ntwo\nthree", "\none  \n\n\ttwo\n/three", "\n".join(f"line {number}" for number in range(40)),
+                     "the last line"):
+            with self.subTest(asks=asks, text=text[:12]):
+                self.assertTrue(self.send(text))
+                typed = text.replace("\t", "    ")
+                expected += marks[0] + typed.encode() + marks[1] + b"\r"
+                recorded.append(typed)
+        rows = [json.loads(line)["message"]["content"] for line in self.transcript.read_text().splitlines()]
+        # The bytes arrive in their order: the last line would stand behind a byte of a refused text.
+        self.assertEqual((self.bytes_received(), rows), (expected, recorded))
+        self.assertEqual(self.tmux_try("list-buffers").stdout, "")
+
+    def test_a_program_with_bracketed_paste_gets_several_lines_as_one_paste_and_one_enter(self):
+        self.lines_through_the_gate(True)
+
+    def test_a_program_without_bracketed_paste_gets_several_lines_before_one_enter(self):
+        self.lines_through_the_gate(False)
 
     # Stop: a stand-in that draws a turn at work over an empty box and writes down each byte that it gets.
 

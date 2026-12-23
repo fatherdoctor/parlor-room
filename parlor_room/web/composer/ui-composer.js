@@ -298,6 +298,7 @@ async function put(session, state, copy) {
   } catch (error) {
     // The server refuses a message before anything is typed. After every other failure nobody knows.
     const refused = error.status >= 400 && error.status < 500;
+    if (error.status === 422 && /[\n\t]/.test(copy.text) && backToBox(session, state, copy, error.message)) return;
     settle(copy, refused ? "unsent" : "unsure", error.status === 422 ? `Not sent. ${error.message} Tap to try again` : "");
     if (error.status === 401) {
       const texts = state.outbox.filter(item => item.delivery !== "delivered").map(item => item.text);
@@ -305,6 +306,20 @@ async function put(session, state, copy) {
       accessRequired(undefined, [...state.recoveredDrafts, ...texts, state.draft].filter(Boolean));
     }
   }
+}
+
+// A text with a line break or a tab that the server refused with a sentence: nothing of it was typed, and the person
+// may want it as one line. It goes back into the box with that sentence, and its row goes.
+// A box that already holds a new draft keeps it, and the message then stays a row that was not sent.
+function backToBox(session, state, copy, sentence) {
+  const shown = active?.id === session.id;
+  if ((shown ? message.value : state.draft ?? "").trim()) return false;
+  state.outbox = state.outbox.filter(item => item !== copy);
+  state.draft = copy.text;
+  state.draftGeneration = state.generation ?? state.lastGeneration;
+  if (shown) message.value = copy.text;
+  state.feedback = { text: sentence, error: true };
+  return true;
 }
 
 function sendAgain(state, copy) {

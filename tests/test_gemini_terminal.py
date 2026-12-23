@@ -14,9 +14,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler
+from parlor_room.messages import TERMINAL_MULTILINE, MessageError
 from parlor_room.terminal_gate import FIELDS, DeliveryUnconfirmed
 from parlor_room.terminal_readiness import queued_messages
-from parlor_room.transcript import TranscriptAdapter, process_start
+from parlor_room.transcript import TranscriptAdapter, process_start, user_text
 from parlor_room import sessions
 
 
@@ -64,6 +65,8 @@ class FakeGeminiTerminal:
         self.waiting = None       # a list: a pasted message waits in it, as Antigravity CLI 1.5.30 shows it
         self.before_paste = None  # runs between the last look and the paste
         self.step = 0
+        self.recorded = lambda text: text  # what the program writes into its record for a typed text
+        self.queue_row = lambda text: " ".join(text.split()) if "\n" in text else text  # one row for a message
 
     def record(self, text, step=None):
         if step is None:
@@ -166,10 +169,11 @@ class FakeGeminiTerminal:
                 return b"pasted\n"
             if self.waiting is not None:
                 limit = self.width - len("▸  (alt+m to send immediately)")
-                self.waiting.append(self.typed if len(self.typed) <= limit else self.typed[:limit - 3] + "...")
+                shown = self.queue_row(self.typed)
+                self.waiting.append(shown if len(shown) <= limit else shown[:limit - 3] + "...")
                 self.typed = ""
                 return b"sent\n"
-            self.record(self.typed)
+            self.record(self.recorded(self.typed))
             self.typed = ""
             self.status_line = ("esc to cancel · auto · Gemini 4 Neon · high"
                                 if self.status_line == "auto · Gemini 4 Neon · high" else
@@ -289,13 +293,133 @@ class GeminiGateTests(unittest.TestCase):
                     self.send(text)
                 self.assertFalse(self.gate.queued)
 
+    # A text of several lines
+
+    SEVERAL = (
+        ("two lines", "one\ntwo"),
+        ("forty lines", "\n".join(f"line {number}" for number in range(40))),
+        ("a blank line in the middle", "one\n\ntwo"),
+        ("spaces at the end of a line", "one  \ntwo \nthree"),
+        ("a tab", "one\ttwo"),
+        ("command signs on later lines", "one\n/help\n!ls\n# note\n@file"),
+        ("a blank first line", "\none\ntwo"),
+        ("the end mark of the record's own frame", "one\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntwo"),
+    )
+
+    def fresh(self):
+        self.terminal = FakeGeminiTerminal(os.getpid(), self.tag, self.transcript)
+        self.gate = self.make_gate()
+        self.transcript.write_text("")
+
+    def test_a_text_of_several_lines_is_one_paste_and_one_record(self):
+        for name, text in (*self.SEVERAL, ("CR LF from the page", "one\r\ntwo\r\n")):
+            with self.subTest(name):
+                self.fresh()
+                typed = text.replace("\r\n", "\n").replace("\t", "    ")
+                self.assertTrue(self.send(text))
+                self.assertEqual(self.terminal.pasted, [typed])
+                self.assertEqual([user_text(row, "gemini") for row in self.rows()], [typed])
+
+    def test_no_text_holds_escape_or_the_end_mark_of_a_paste(self):
+        end_mark = "[201~"
+        self.fresh()
+        for text in (f"one\n\x1b{end_mark}two", f"one\n\u009b{end_mark[1:]}two", "one\rtwo"):
+            with self.subTest(text=ascii(text)):
+                self.assertFalse(self.send(text))
+        self.assertEqual((self.terminal.pasted, self.rows()), ([], []))
+
+    def test_the_receipt_of_several_lines_is_the_record_of_that_text(self):
+        text = "one  \n\n\ttwo three\nfour"
+        for name, recorded, matches in (
+                ("as it was typed", lambda typed: typed, True),
+                ("CR LF in the record", lambda typed: typed.replace("\n", "\r\n"), True),
+                # Other blanks can be another message, so these are not sure.
+                ("the ends of the lines cut", lambda typed: "\n".join(line.rstrip(" ") for line in typed.split("\n")), False),
+                ("spaces are recorded as a tab", lambda typed: typed.replace("    ", "\t"), False),
+                ("a longer message with an end mark after this text",
+                 lambda typed: typed + "\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nfive", False),
+                ("a line is missing", lambda typed: typed.replace("\nfour", ""), False),
+                ("only the first line", lambda typed: typed.split("\n")[0], False)):
+            with self.subTest(name):
+                self.fresh()
+                self.terminal.recorded = recorded
+                self.gate.send_seconds = 0.5
+                if matches:
+                    self.assertTrue(self.send(text))
+                else:
+                    with self.assertRaises(DeliveryUnconfirmed):
+                        self.send(text)
+                self.assertEqual(self.terminal.pasted, [text.replace("\t", "    ")])
+
+    def test_one_switch_takes_gemini_back_to_one_line(self):
+        with patch.dict(TERMINAL_MULTILINE, gemini=False):
+            adapter = TranscriptAdapter(self.transcript, "synthetic", provider="gemini", input_uid=os.geteuid())
+            self.assertIs(adapter.multiline, False, "what the page reads")
+            with self.assertRaises(MessageError):
+                adapter.send("one\ntwo", "0" * 32)
+            self.assertFalse(self.send("one\ntwo"))
+            self.assertTrue(self.send("one line"))
+            self.assertIs(TranscriptAdapter(self.transcript, provider="claude").multiline, True)
+        self.assertEqual(self.terminal.pasted, ["one line"])
+
+    def test_several_lines_in_the_queue_wait_for_the_record(self):
+        # A folded row can also be the message `other`, so the queue never confirms; the record does, later.
+        text = "Say the word blue.  \n\nThen say green."
+        other = "Say the word blue. Then say green."
+        for name, width, queue_row in (
+                ("the whole text on one row", 100, lambda typed: other),
+                ("a row that is cut", 40, lambda typed: other),
+                ("a row with only the first line", 100, lambda typed: typed.split("\n")[0])):
+            with self.subTest(name):
+                self.fresh()
+                self.gate.send_seconds = 0.4
+                adapter = TranscriptAdapter(self.transcript, "synthetic", provider="gemini", input_uid=os.geteuid())
+                adapter.exchange = lambda request, **kwargs: (
+                    self.gate.status() if request["type"] == "status" else
+                    {"accepted": self.gate.send(request, os.geteuid())})
+                generation = adapter.snapshot()["generation"]
+                self.terminal.waiting, self.terminal.width, self.terminal.queue_row = [], width, queue_row
+                self.assertEqual(adapter.send(text, generation), "pending")
+                self.assertEqual((self.gate.queued, self.terminal.pasted, self.rows()), (False, [text], []))
+                self.terminal.record(other)
+                self.assertEqual(adapter.snapshot()["delivery"], "pending")
+                self.terminal.record(text)
+                self.assertEqual(adapter.snapshot()["delivery"], "confirmed")
+
+    def test_a_folded_row_from_an_open_send_cannot_confirm_another_message(self):
+        multiline, single = "one\ntwo", "one two"
+        self.terminal.waiting = []
+        self.terminal.width = 100
+        self.gate.send_seconds = 0.4
+        with self.assertRaises(DeliveryUnconfirmed):
+            self.send(multiline)
+
+        # The old row comes into view during the new send. The queue accepts no new entry.
+        self.terminal.waiting = Stubborn()
+        self.terminal.before_paste = lambda: list.append(self.terminal.waiting, single)
+        adapter = TranscriptAdapter(self.transcript, "synthetic", provider="gemini", input_uid=os.geteuid())
+        adapter.exchange = lambda request, **kwargs: (
+            self.gate.status() if request["type"] == "status" else
+            {"accepted": self.gate.send(request, os.geteuid())})
+        generation = adapter.snapshot()["generation"]
+        self.assertEqual(adapter.send(single, generation), "pending")
+        self.assertFalse(self.gate.queued)
+
+        self.terminal.record(multiline)
+        self.assertEqual(adapter.snapshot()["delivery"], "pending")
+        self.terminal.record(single)
+        self.assertEqual(adapter.snapshot()["delivery"], "confirmed")
+        self.terminal.waiting = []
+        self.terminal.before_paste = None
+        self.assertTrue(self.send(single))
+
     def test_only_the_box_of_the_queue_is_read(self):
         rule = "─" * 40
         queue = ["▸ First (alt+m to send immediately)", "▸ Second (alt+m to send immediately)"]
         hint = "  Press up to edit queued messages     auto"
         self.assertEqual(queued_messages(["talk", *queue, rule, ">", rule, hint, ""]), ["Second", "First"])
         for rows in ([*queue, rule, ">", rule, "  esc to cancel"], [*queue, "talk", rule, ">", rule, hint], [*queue, ">", rule, hint],
-                     [*queue, rule, "text", rule, hint], [hint], [], ["▸ Cut...", rule, ">", rule, hint]):
+                     [*queue, rule, "text", rule, hint], [hint], [], ["▸ Cut... (alt+m to send immediately)", rule, ">", rule, hint]):
             self.assertEqual(queued_messages(rows), [], rows)
 
     def test_busy_spinner_and_markers_allow_send(self):

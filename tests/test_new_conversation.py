@@ -110,6 +110,15 @@ class FirstMessageTests(NewConversationCase):
         self.assertTrue(shown["events"][0]["id"].startswith(next(iter(shown["sent_as"]))))
         self.assertNotIn("taken_back", shown)
 
+    def test_a_first_message_of_several_lines_is_one_entry(self):
+        text = "Hello, Rivet  \n\nAnd a line for Moss"
+        empty = self.adapter.snapshot()
+        self.assertEqual(self.adapter.send(text, empty["generation"], message_id="first"), "confirmed")
+        self.assertEqual((self.terminal.entered, self.texts()), ([text], [text]))
+        shown = self.adapter.snapshot()
+        self.assertEqual(list(shown["sent_as"].values()), ["first"])
+        self.assertEqual(len(shown["events"]), 1)
+
     def test_the_file_that_the_first_message_makes(self):
         text = "Hello, Moss"
 

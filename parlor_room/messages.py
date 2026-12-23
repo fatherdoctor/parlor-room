@@ -9,8 +9,19 @@ COMMAND_PREFIXES = ("/", "!", "#", "@")
 JOINERS = ("\u200c", "\u200d")
 
 
+PASTE_ONLY = "\n\t"
+TERMINAL_MULTILINE = {"claude": True, "gemini": True}
+
+
 class MessageError(ValueError):
     """An input error safe to show directly to the operator."""
+
+
+def typed_text(message):
+    """Normalize CR LF and expand tabs for terminal sends. Validation still sees a standalone CR."""
+    if not isinstance(message, str):
+        return message
+    return message.replace("\r\n", "\n").replace("\t", "    ")
 
 
 def validate_message(message, *, multiline):
@@ -18,7 +29,9 @@ def validate_message(message, *, multiline):
         raise MessageError(f"Enter a plain text message of at most {MAX_MESSAGE:,} characters.")
     if not multiline and any(char in message for char in "\r\n"):
         raise MessageError("This provider accepts one line. Send multiple lines from the terminal.")
-    if not all(char.isprintable() or (multiline and char in "\n\t") for char in message):
+    # Escape and the C1 controls are among the refused ones, so the end mark of a bracketed paste (ESC [ 201 ~, or
+    # U+009B 201 ~) can never stand in a text: the rest of that text would be keys.
+    if not all(char.isprintable() or (multiline and char in PASTE_ONLY) for char in message):
         raise MessageError("Remove control characters from the message.")
     if message.lstrip().startswith(COMMAND_PREFIXES):
         raise MessageError("Send provider commands from the terminal.")

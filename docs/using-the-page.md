@@ -6,6 +6,8 @@ What the browser page does once a session is listed.
 
 Send types the message into the agent's session at once, also during a turn: the agent's own program decides when it reads it. Parlor Room keeps no queue. The message shows as delivered when the session's own record holds it. For Claude and Gemini the gate types also when the terminal shows an open question or a draft, so look at the session first when it waits for an answer.
 
+On a phone or tablet, Enter starts a new line and the arrow sends, while with a mouse, Enter sends and Shift+Enter starts a new line. Ctrl+Enter and Cmd+Enter send on every device, and Claude and Gemini accept messages with several lines and expand each tab to four spaces.
+
 Codex also reads the message in the turn that runs, with the model and the permissions of that turn. When Codex cannot take it there, for example during a review or a compaction, the message waits in Codex's own queue for the next turn. The message then has the line "Queued: Codex reads it after this step" until the conversation shows it. The page does not show that queue and cannot change it.
 
 ## When Send is blocked
@@ -154,7 +156,7 @@ messages that no longer meet the newest ones. It then shows only the newest, and
 The **@** button puts an "@" into the text and opens the list of members, with **Everyone**. The **+** button adds an
 image. On a wide page both stand directly before Send. A direct room has no **@**: every message is for its one agent.
 
-Enter or Send posts the message; Shift+Enter starts a new line. The message stands in the
+Send posts the message, and the keys are those of a chat with one agent. The message stands in the
 conversation at once, with the same mark as in a chat with one agent; [the room](room.md#the-mark-on-your-message) lists
 what the line below it can say. A reload loses a picture that was on its way, and the page says so. Unusual spaces become plain spaces, and invisible characters are
 removed before the send.
