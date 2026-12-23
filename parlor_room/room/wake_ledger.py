@@ -20,6 +20,7 @@ import stat
 import time
 from contextlib import contextmanager
 
+from .. import private
 from ..config_store import write_atomic
 from .pipeline import Decision
 
@@ -47,12 +48,16 @@ class Ledger:
         self.path = path
 
     @staticmethod
-    def opened(path, flags, is_type=stat.S_ISREG, mode=0o600):
+    def opened(path, flags):
         """Open without following a link; return the descriptor of a file with this type, owner and exact mode."""
-        descriptor = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, mode)
+        descriptor = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         try:
             info = os.fstat(descriptor)
-            if not is_type(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != mode:
+            if flags & os.O_DIRECTORY:
+                valid = private.folder(info) and stat.S_IMODE(info.st_mode) == 0o700
+            else:
+                valid = private.file(info)
+            if not valid:
                 raise ValueError("The wake ledger must be owner-only")
         except BaseException:
             os.close(descriptor)
@@ -64,7 +69,7 @@ class Ledger:
         """Hold the lock for one read-change-write. Closing the descriptor lets it go."""
         if self.path is None:
             raise ValueError("The wake ledger has no path")
-        os.close(self.opened(os.path.dirname(self.path), os.O_RDONLY | os.O_DIRECTORY, stat.S_ISDIR, 0o700))
+        os.close(self.opened(os.path.dirname(self.path), os.O_RDONLY | os.O_DIRECTORY))
         descriptor = self.opened(f"{self.path}.lock", os.O_RDWR | os.O_CREAT)
         try:
             deadline = MONOTONIC() + LOCK_WAIT
