@@ -268,11 +268,19 @@ async function test() {
   assert.equal(question.notice.textContent, "");
 
   // The line names Stop only for a question in the terminal that has a Stop to offer. Approvals that wait for a
-  // decision keep their line, also beside a Stop.
+  // decision keep their line, also beside a Stop. A draft puts Send in the place of Stop, so the line does not name it.
   const stopLine = /press Stop/;
   const open = "A question is open in the terminal.";
-  for (const [name, overrides, offersStop] of [
+  for (const [name, overrides, offersStop, draft = ""] of [
     ["a question with a Stop", { status: open, controls: { active: true, stop: "one" } }, true],
+    ["a question with a Stop, and blanks in the box", { status: open, controls: { active: true, stop: "one" } }, true,
+      " \n"],
+    ["a question with a Stop, and a draft in the box", { status: open, controls: { active: true, stop: "one" } }, false,
+      "Hi"],
+    ["a question, and its Stop was pressed", { status: open, controls: { active: true, stop: "one" },
+      stopPress: { token: "one" } }, false],
+    ["a question with a new Stop after a press", { status: open, controls: { active: true, stop: "two" },
+      stopPress: { token: "one" } }, true],
     ["a question without a Stop", { status: open }, false],
     ["a question, and the turn got its Stop", { status: open, controls: { active: true, stop: null } }, false],
     ["another dialog", { canSend: false, status: "Respond to the dialog in the terminal.",
@@ -280,7 +288,7 @@ async function test() {
     ["an approval that waits, beside a Stop", { status: "Working", pending: [{ id: "1", summary: "Run command" }],
       controls: { active: true, stop: "one" } }, false],
   ]) {
-    const h = makeHarness({}, overrides, "");
+    const h = makeHarness({}, overrides, draft);
     h.env.renderFooter();
     assert.equal(h.notice.hidden, false, `${name}: a line is shown`);
     assert.equal(stopLine.test(h.notice.textContent), offersStop, `${name}: ${h.notice.textContent}`);

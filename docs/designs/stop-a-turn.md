@@ -92,7 +92,8 @@ row is the footer.
 turn's ID and offers Stop also when the word of the screen is `dialog`, which has no phase. The adapter gives a token for
 phase `busy` or for `question`, so no other `dialog` gets one, and `controls.active` is true while Stop is offered. The
 page keeps the Stop button and writes under the chat: "Answer in the terminal, or press Stop: it says no and ends the
-turn." Without a Stop to offer the line is the one of before. A "yes" from the page does not exist.
+turn." Without a Stop to press the line is the one of before: none is offered, a draft in the page's box has put Send in
+its place, or it was pressed already. A "yes" from the page does not exist.
 
 **Who may.** Only `POST /api/control`, with the sign-in cookie and the Origin check, for a session whose send switch is on. The gate
 takes it only from the server's account. No verb of the member socket, no room route, no wake and no message can cause a stop.
