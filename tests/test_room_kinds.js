@@ -83,10 +83,12 @@ async function withPage(sessions, run, { hash = "", viewport = { width: 1280, he
   }
 }
 
-// The list from top to bottom: a heading by its level and words, a row by its ID.
+// The list from top to bottom: a heading by its level and words, a row by its ID. The note of the order is in the list
+// too: while it says nothing, a person sees and hears nothing of it, and it is no part of the order.
 const waitForList = (page, expected, list = "#session-list") => page.waitForFunction(([selector, wanted]) => {
-  const found = Array.from(document.querySelector(selector).children,
-    node => node.dataset.session ?? `${node.localName} ${node.textContent}`);
+  const found = Array.from(document.querySelector(selector).children)
+    .filter(node => node.getAttribute("role") !== "status" || node.textContent)
+    .map(node => node.dataset.session ?? `${node.localName} ${node.textContent}`);
   return JSON.stringify(found) === JSON.stringify(wanted);
 }, [list, expected], { timeout: 5000 });
 const rowOf = (page, id) => page.locator(`#session-list [data-session="${id}"]`);
