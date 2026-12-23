@@ -45,10 +45,10 @@ export function saveOutbox(state) {
   try {
     if (!copies.length) browserSession()?.removeItem(outboxKey(state.id));
     else {
-      browserSession()?.setItem(outboxKey(state.id), JSON.stringify(copies.map(({ text, mark, at, generation, delivery, stage, before,
-        pictures, repeats }) => ({ text, mark, at, generation, delivery, stage, before: [...before],
+      browserSession()?.setItem(outboxKey(state.id), JSON.stringify(copies.map(({ text, mark, at, generation, delivery, stage, line, before,
+        pictures, repeats, messageId }) => ({ text, mark, at, generation, delivery, stage, line, before: [...before],
         // The file itself is too large for this storage.
-        ...(pictures.length ? { repeats, pictures: pictures.map(({ clientId, id, at: since, width, height }) =>
+        ...(pictures.length ? { repeats, messageId, pictures: pictures.map(({ clientId, id, at: since, width, height }) =>
           ({ clientId, id, at: since, width, height })) } : {}) }))));
     }
   } catch {
@@ -56,20 +56,12 @@ export function saveOutbox(state) {
   }
 }
 
-// Two keys of the snapshot that core/stream.js does not hand on: whether the session takes pictures now, and the last
-// submissions with their states. It calls restoreOutbox for each snapshot, inside its listener, so the event is at hand.
-function readPictureKeys(state) {
-  const event = globalThis.event;
-  if (event?.type !== "snapshot" || typeof event.data !== "string") return;
-  const snapshot = JSON.parse(event.data);
-  state.pictures = snapshot.send === true && snapshot.pictures === true;
-  state.submissions = Array.isArray(snapshot.submissions) ? snapshot.submissions : [];
-}
-
-// Called for each snapshot, before its events are drawn. The first call brings the saved messages back. They wait until the
-// events show whether it is still the same conversation (reconcileOutbox).
-export function restoreOutbox(state) {
-  if (state) readPictureKeys(state);
+// Each snapshot updates the capability and submission status. Only the first restores the tab's copy.
+export function restoreOutbox(state, snapshot) {
+  if (state && snapshot) {
+    state.pictures = snapshot.send === true && snapshot.pictures === true;
+    state.submissions = Array.isArray(snapshot.submissions) ? snapshot.submissions : [];
+  }
   if (!state?.id || state.restored) return;
   state.restored = true;
   let saved = null;
@@ -83,11 +75,11 @@ export function restoreOutbox(state) {
     const copy = newCopy(state, item.text, item.generation, new Set(item.before),
       Array.isArray(item.pictures) ? item.pictures.map(picture => ({ ...picture, file: null })) : [], item.repeats ?? null);
     // The reload ended the request, so its answer is lost. A message that had to wait for it never left.
-    Object.assign(copy, { mark: item.mark, at: item.at });
+    Object.assign(copy, { mark: item.mark, at: item.at, messageId: item.messageId });
     if (picturesLost(copy)) settle(copy, "unsent", PICTURE_LOST);
     else if (item.stage === "queued" || item.stage === "uploading") settle(copy, "unsent");
     else if (item.stage === "asked") settle(copy, "unsure");
-    else settle(copy, ["sent", "delivered", "unsent"].includes(item.delivery) ? item.delivery : "unsure");
+    else settle(copy, ["sent", "delivered", "unsent"].includes(item.delivery) ? item.delivery : "unsure", item.line);
     return copy;
   });
   if (!copies.length) return;
@@ -128,6 +120,7 @@ export function askFor(state, copy) {
 
 export function settle(copy, delivery, line = "") {
   copy.stage = "answered";
+  copy.asked = null;
   copy.delivery = delivery;
   copy.line = { unsent: line || UNSENT, unsure: UNSURE, delivered: line }[delivery] ?? "";
 }
@@ -151,13 +144,15 @@ export function pressedAgain(copy, now = Date.now()) {
   return false;
 }
 
-// Puts the message at the end of the list, as a new one with the text and the pictures it had. The pictures of an uncertain
-// submission stay bound to it, so the new one names it and the server makes copies. A third try names the first one too:
-// the page knows the IDs of its pictures and not those of the copies.
+// An uncertain picture submission keeps its row while the server makes copies for the new one.
 export function sendOnceMore(state, copy, generation) {
-  state.outbox = (state.outbox ?? []).filter(item => item !== copy);
-  const repeats = copy.pictures.length && copy.delivery === "unsure" ? copy.repeats ?? copy.mark : copy.repeats;
-  return addToOutbox(state, copy.text, generation, copy.pictures, repeats);
+  const uncertain = copy.pictures.length && copy.delivery === "unsure";
+  if (!uncertain) state.outbox = (state.outbox ?? []).filter(item => item !== copy);
+  const repeats = uncertain ? copy.mark : copy.repeats;
+  const ids = uncertain && state.submissions?.find(row => row?.id === copy.mark)?.picture_ids;
+  const pictures = copy.pictures.map((picture, index) => ({ ...picture, id: ids?.[index] ?? picture.id }));
+  if (uncertain) settle(copy, "unsure");
+  return addToOutbox(state, copy.text, generation, pictures, repeats);
 }
 
 // The view got a new generation. A terminal that drops out for a moment causes that too, so the messages are held until
@@ -177,13 +172,13 @@ export function holdOutbox(state) {
 function release(state) {
   const { ids, copies } = state.heldMessages;
   state.heldMessages = undefined;
-  // With nothing to compare it counts as the same: the text then stays in sight.
-  if (!ids.size || state.events.some(item => ids.has(item.id))) state.outbox = [...copies, ...(state.outbox ?? [])];
-  else {
-    // Another conversation. Its row would be wrong here, and the text must not be lost.
-    const lost = copies.filter(copy => copy.delivery !== "delivered").map(copy => copy.text).filter(Boolean);
-    if (lost.length) state.recoveredDrafts = [...(state.recoveredDrafts ?? []), ...lost];
-  }
+  // A submission recorded by this session still belongs here after its terminal reconnects.
+  const known = new Set((state.submissions ?? []).map(row => row?.id));
+  const same = !ids.size || state.events.some(item => ids.has(item.id));
+  const kept = copies.filter(copy => same || (copy.pictures.length && known.has(copy.mark)));
+  state.outbox = [...kept, ...(state.outbox ?? [])];
+  const lost = copies.filter(copy => !kept.includes(copy) && copy.delivery !== "delivered").map(copy => copy.text).filter(Boolean);
+  if (lost.length) state.recoveredDrafts = [...(state.recoveredDrafts ?? []), ...lost];
 }
 
 // One entry of the transcript can bring several messages, joined with a line break.
@@ -199,37 +194,35 @@ function broughtBy(item, copies) {
   return null;
 }
 
-const idsOf = pictures => pictures.map(picture => picture.id).join(" ");
-const sizesOf = pictures => pictures.map(({ width, height }) => `${width}x${height}`).join(" ");
-
-// The messages with pictures. The page asks for the state of a submission here, by its ID in the list of the snapshot, and
-// sends nothing for it. An entry has pictures only when the server bound a submission to the ID of its message, so its
-// pictures say which submission it is. The text plays no part. Returns true when a row changed.
+// The snapshot names each submission and the recorded message it belongs to.
 function reconcilePictures(state, matched) {
   if (!state?.outbox?.some(copy => copy.pictures.length)) return false;
   let changed = false;
-  const states = new Map((state.submissions ?? []).map(row => [row?.id, row?.state]));
-  for (const copy of state.outbox) {
-    const now = states.get(copy.mark);
-    if (!copy.pictures.length || copy.stage !== "answered" || !["sent", "unsure"].includes(copy.delivery)
-      || now === copy.delivery || !["delivered", "unsent", "unsure"].includes(now)) continue;
-    settle(copy, now, now === "unsent" ? pictureLine() : "");
-    changed = true;
-  }
-  for (const item of state.events ?? []) {
-    if (!isUserTranscriptEntry(item) || !item.pictures?.length || matched.has(item.id)) continue;
-    const ids = idsOf(item.pictures);
-    const same = state.outbox.filter(copy => copy.pictures.length && idsOf(copy.pictures) === ids);
-    // The server made the copies of a second send, and the page does not know their IDs. They have the sizes of the first ones.
-    const own = same.find(copy => !copy.repeats) ?? (same.length ? null : state.outbox.find(copy => copy.repeats
-      && (copy.delivery === "delivered" || states.get(copy.mark) === "delivered") && !copy.before.has(item.id)
-      && sizesOf(copy.pictures) === sizesOf(item.pictures)));
-    if (!own && !same.length) continue;
-    // With no row of its own it is the first one, which arrived after it was sent once more. Both bubbles stay.
-    matched.add(item.id);
-    if (own) state.outbox = state.outbox.filter(copy => copy !== own);
-    changed = true;
-  }
+  const submissions = new Map((state.submissions ?? []).map(row => [row?.id, row]));
+  const entries = new Map([...(state.older ?? []), ...(state.events ?? [])]
+    .filter(item => isUserTranscriptEntry(item) && item.pictures?.length)
+    .map(item => [item.message_id ?? item.id, item]));
+  state.outbox = state.outbox.filter(copy => {
+    if (!copy.pictures.length) return true;
+    const submission = submissions.get(copy.mark);
+    if (submission?.message_id && copy.messageId !== submission.message_id) {
+      copy.messageId = submission.message_id;
+      changed = true;
+    }
+    const item = entries.get(copy.messageId);
+    if (item) {
+      matched.add(item.id);
+      changed = true;
+      return false;
+    }
+    const now = submission?.state;
+    if (copy.stage === "answered" && ["sent", "unsure"].includes(copy.delivery)
+      && now !== copy.delivery && ["delivered", "unsent", "unsure"].includes(now)) {
+      settle(copy, now, now === "unsent" ? pictureLine() : "");
+      changed = true;
+    }
+    return true;
+  });
   return changed;
 }
 
@@ -238,7 +231,7 @@ function reconcilePictures(state, matched) {
 // it (`state.deliveryId`). Returns true when a row changed.
 export function reconcileOutbox(state) {
   let changed = false;
-  if (state?.heldMessages && state.events?.length) {
+  if (state?.heldMessages && (state.events?.length || !state.heldMessages.ids.size)) {
     release(state);
     changed = true;
   }

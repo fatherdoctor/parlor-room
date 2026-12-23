@@ -353,6 +353,7 @@ async function emptyOutbox(session, state) {
   try {
     for (let copy; mayTakeNext(state) && (copy = state.outbox?.find(item => item.stage === "queued"));) {
       await put(session, state, copy);
+      if (states.get(session.id) !== state) return;
       saveOutbox(state);
       if (active?.id === session.id) {
         renderEvents(state);
@@ -400,28 +401,33 @@ async function putPictures(session, state, copy) {
     if (!copy.repeats) {
       copy.stage = "uploading";
       saveOutbox(state);
-      for (const picture of copy.pictures) await upload(session, state, picture);
+      for (const picture of copy.pictures) {
+        if (states.get(session.id) !== state) return;
+        await upload(session, state, picture);
+      }
     }
   } catch (error) {
     if ([409, 410].includes(error.status)) uploadAfresh(copy);
     settle(copy, "unsent", picturesLost(copy) ? PICTURE_LOST : pictureLine());
-    if (error.status === 401) signInEnded(state);
+    if (error.status === 401 && states.get(session.id) === state) signInEnded(state);
     return;
   }
   // The conversation or the sign-in can have ended during the upload, and the text is then with the recovered drafts.
-  if (![...(state.outbox ?? []), ...(state.heldMessages?.copies ?? [])].includes(copy)) return;
+  if (states.get(session.id) !== state || ![...(state.outbox ?? []), ...(state.heldMessages?.copies ?? [])].includes(copy)) return;
   askFor(state, copy);
   try {
     const answer = await answered(request("/api/send", {
       session: session.id, text: copy.text, generation: copy.generation, submission: copy.mark,
       pictures: copy.pictures.map(picture => picture.id), ...(copy.repeats ? { again: copy.repeats } : {}),
     }), SEND_ANSWER_MS);
+    if (states.get(session.id) !== state) return;
     const known = ["delivered", "unsent"].includes(answer?.state) ? answer.state : "unsure";
     settle(copy, known, known === "unsent" ? pictureLine(answer) : "");
     // The row goes when the conversation has the message, so these words stand under it.
     if (answer?.aside === true && known !== "unsent") state.feedback = { text: PICTURE_ASIDE, error: false };
   } catch (error) {
-    pictureSendFailed(state, copy, error);
+    if (states.get(session.id) !== state) return;
+    pictureSendFailed(copy, error);
     if (error.status === 401) return signInEnded(state);
   }
   // A snapshot can have brought the message, or its state, before this answer.
@@ -435,6 +441,7 @@ async function upload(session, state, picture) {
   if (picture.id) Object.assign(picture, { clientId: newPictureId(), id: null });
   const query = new URLSearchParams({ session: session.id, client_id: picture.clientId });
   const record = await postPicture(`/api/picture?${query}`, picture.file);
+  if (states.get(session.id) !== state) return;
   if (!/^[0-9a-f]{32}$/.test(record?.id ?? "")) throw new Error("The picture has no ID");
   Object.assign(picture, { id: record.id, at: Date.now() });
   saveOutbox(state);
@@ -447,15 +454,9 @@ function uploadAfresh(copy) {
 }
 
 // A refusal comes before anything is typed. After every other failure nobody knows.
-function pictureSendFailed(state, copy, error) {
+function pictureSendFailed(copy, error) {
   if (!(error.status >= 400 && error.status < 500)) return settle(copy, "unsure");
-  if (error.error === "not_unsure") {
-    // The server takes a second send only while the first one is uncertain. While it still works on that one, two presses
-    // are needed again.
-    const first = state.submissions?.find(row => row?.id === copy.repeats)?.state;
-    if (!["delivered", "unsent"].includes(first)) return settle(copy, "unsure");
-  }
-  if (["not_unsure", "picture_unavailable", "picture_gone"].includes(error.error)) uploadAfresh(copy);
+  if (!copy.repeats && ["picture_unavailable", "picture_gone"].includes(error.error)) uploadAfresh(copy);
   const sentence = error.status === 422 && /\s/.test(error.error ?? "") ? `Not sent. ${error.error} Tap to try again` : pictureLine();
   settle(copy, "unsent", picturesLost(copy) ? PICTURE_LOST : sentence);
 }
@@ -463,6 +464,8 @@ function pictureSendFailed(state, copy, error) {
 function signInEnded(state) {
   const texts = (state.outbox ?? []).filter(item => item.delivery !== "delivered").map(item => item.text);
   state.outbox = [];
+  state.heldMessages = undefined;
+  saveOutbox(state);
   accessRequired(undefined, [...state.recoveredDrafts, ...texts, state.draft].filter(Boolean));
 }
 
@@ -485,8 +488,11 @@ function sendAgain(state, copy) {
   // The draft in the box plays no part, so the reason is asked for the text of the message, or for its pictures alone.
   const reason = sendBlockReason(active, { ...state, draftGeneration: state.generation, draftPictures: [] },
     copy.text.trim() ? copy.text : "Pictures") || (copy.pictures?.length && !state.pictures ? "This session takes no pictures now." : "");
+  const status = state.submissions?.find(row => row?.id === copy.mark);
   if (reason) setNotice(reason, true);
-  else if (pressedAgain(copy)) {
+  else if (copy.repeats && copy.delivery === "unsure" && status?.picture_ids?.length !== copy.pictures.length) {
+    setNotice("Waiting for the state of this submission.", false);
+  } else if (pressedAgain(copy)) {
     sendOnceMore(state, copy, state.generation);
     showOwnMessage(state);
     return void emptyOutbox(active, state);
@@ -529,7 +535,7 @@ function refuseLine() {
 // The box needs no start here: index.html holds it locked and empty, and the first syncComposer draws over it.
 export function initComposer() {
   const chosen = () => active && states.get(active.id);
-  followPictures(composer, {
+  if (composer) followPictures(composer, {
     wants: () => Boolean(chosen()) && takesPictures(active, chosen()), take: files => void addPictures(chosen(), files),
   });
   element("clear-recovered-drafts").addEventListener("click", () => {

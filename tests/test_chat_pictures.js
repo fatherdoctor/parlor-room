@@ -227,8 +227,8 @@ for (const width of [360, 1280]) {
 
         // The message of the transcript takes the place of the row, and a picture that arrives moves nothing.
         const before = await rows(page);
-        await emit(snapshot({ submissions: [{ id: body.submission, state: "delivered" }], events: [first,
-          event("e2", "user", "Look at these", { pictures: [1, 2, 3, 4].map(count => shown(count, 60 + count * 20)) })] }));
+        await emit(snapshot({ submissions: [{ id: body.submission, state: "delivered", message_id: "prompt-two" }], events: [first,
+          event("e2", "user", "Look at these", { message_id: "prompt-two", pictures: [1, 2, 3, 4].map(count => shown(count, 60 + count * 20)) })] }));
         await until(() => held.length === 4, "the four requests");
         assert.equal(await mine(page).count(), 1);
         assert.deepEqual((await rows(page)).slice(1).map(row => row.slice(1)), before.slice(1).map(row => row.slice(1)));
@@ -366,13 +366,16 @@ test("a lost answer is uncertain, and only two presses send the message once mor
     assert.equal(count("upload"), 1, "no picture goes up twice");
 
     // The first one arrived after all. The copies of the second one have IDs of their own.
-    const states = [{ id: submission, state: "delivered" }, { id: second.submission, state: "delivered" }];
-    const early = event("e2", "user", "Look at this", { pictures: [shown(1)] });
-    await emit(snapshot({ submissions: states, events: [first, early] }));
-    assert.equal(await mine(page).count(), 2, "the second one keeps its row");
-    await emit(snapshot({ submissions: states, events: [first, early, event("e3", "user", "Look at this", { pictures: [shown(9)] })] }));
-    await until(async () => await mine(page).locator("img").count() === 2, "both bubbles have their pictures");
-    assert.equal(await mine(page).count(), 2);
+    const states = [{ id: submission, state: "delivered", message_id: "prompt-two" },
+      { id: second.submission, state: "delivered", message_id: "prompt-three" }];
+    const unrelated = event("e4", "user", "Look at this", { message_id: "prompt-four", pictures: [shown(8)] });
+    const early = event("e2", "user", "Look at this", { message_id: "prompt-two", pictures: [shown(1)] });
+    await emit(snapshot({ submissions: states, events: [first, early, unrelated] }));
+    assert.equal(await mine(page).count(), 3, "a similar picture from another submission leaves the pending row in place");
+    const late = event("e3", "user", "Look at this", { message_id: "prompt-three", pictures: [shown(9)] });
+    await emit(snapshot({ submissions: states, events: [first, early, unrelated, late] }));
+    await until(async () => await mine(page).locator("img").count() === 3, "each bubble has its picture");
+    assert.equal(await mine(page).count(), 3);
   }, { send: (route, count) => count === 1 ? route.abort() : delivered(route) });
 });
 
@@ -398,9 +401,9 @@ test("after a reload or a new start of the server the page looks the submission 
       assert.equal(await mine(page).locator(".copy").textContent(), "Look at this");
       await emit(snapshot({ submissions: [{ id: submission, state: "delivered" }] }));
       await word(page, "Received").waitFor({ state: "attached" });
-      // The words can differ: the pictures say which message it is.
-      await emit(snapshot({ submissions: [{ id: submission, state: "delivered" }],
-        events: [first, event("e2", "user", "Look at  this", { pictures: [shown(1)] })] }));
+      // The transcript's row ID and text can differ from the receipt.
+      await emit(snapshot({ submissions: [{ id: submission, state: "delivered", message_id: "prompt-two" }],
+        events: [first, event("e2", "user", "Look at  this", { message_id: "prompt-two", pictures: [shown(1)] })] }));
       await mine(page).locator("img").waitFor();
       assert.equal(await mine(page).count(), 1);
       await pause(300);

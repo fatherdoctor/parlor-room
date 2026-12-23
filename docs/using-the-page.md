@@ -114,8 +114,9 @@ was not sent gives the reason:
 
 When it says "Your draft is put aside there. Ctrl+S brings it back.", the text that stood in the terminal is safe, and that
 key in the terminal shows it again. When nobody knows whether the message arrived, sending it once more takes two presses, as
-for a text. If the first one arrived after all, both stand in the conversation. After a reload, a message whose pictures had
-not reached the server gives only its text back.
+for a text. The page checks the original submission after a reload or a server restart. Sending it once more uses the
+pictures already uploaded. If both submissions arrive, each has its own bubble and pictures. After a reload, a message
+whose pictures had yet to reach the server gives only its text back.
 
 The pictures stand over the text of a message. A picture that the agent shows is a message of its own, with its caption. Tap
 a picture for the large view; the close button, Escape and the back key close it. The server removes a picture after 30 days

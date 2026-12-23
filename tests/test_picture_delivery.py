@@ -374,10 +374,16 @@ class Delivery(unittest.TestCase):
                         for row in prompt([f"{item}.png" for item in group], "Moss", queued=n == 2):
                             print(json.dumps(row), file=out)
                     snap = session.read()
-                    sent = {row["id"] for row in snap["submissions"] if row["state"] == "delivered"}
-                    self.assertEqual(sent & {first.id, second.id}, {pairs[i].id for i in order[:max(n - 1, 0)]})
-                    attached = [[r["id"] for r in e["pictures"]] for e in snap["events"] if "pictures" in e]
-                    self.assertEqual(attached, [list(pairs[i].pictures) for i in order[:max(n - 1, 0)]])
+                    statuses = {row["id"]: row for row in snap["submissions"]}
+                    arrived = order[:max(n - 1, 0)]
+                    sent = {i for i, pair in enumerate(pairs) if statuses[pair.id]["state"] == "delivered"}
+                    self.assertEqual(sent, set(arrived))
+                    attached = {e["message_id"]: [r["id"] for r in e["pictures"]]
+                                for e in snap["events"] if "pictures" in e}
+                    self.assertEqual(attached, {statuses[pairs[i].id]["message_id"]: list(pairs[i].pictures)
+                                                for i in arrived})
+                    for i in set(order) - sent:
+                        self.assertEqual(statuses[pairs[i].id]["picture_ids"], pairs[i].pictures)
                     self.assertNotIn(".png", json.dumps(snap))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")

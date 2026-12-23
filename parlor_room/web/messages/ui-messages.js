@@ -3,7 +3,7 @@
 import { request } from "../core/api.js";
 import { conversationHistory, element, events, followSessions, setNotice, textElement, upcalls } from "../core/legacy-dom.js";
 import { eventRows } from "./rows.js";
-import { outboxRows } from "./ui-outbox.js";
+import { outboxRows, reconcileOutbox } from "./ui-outbox.js";
 import { elapsedLabel, hasPeerResultChanges, isStep } from "./transcript-view.js";
 import { stopPlayback } from "./ui-actions.js";
 
@@ -251,6 +251,7 @@ async function loadEarlier(state) {
     const known = new Set([...(state.older ?? []), ...state.events].map(item => item.id));
     state.older = [...page.events.filter(item => !known.has(item.id)), ...(state.older ?? [])];
     state.earlier = page.earlier;
+    reconcileOutbox(state);
     if (active?.id === id) {
       const height = conversationHistory.scrollHeight;
       const top = conversationHistory.scrollTop;
