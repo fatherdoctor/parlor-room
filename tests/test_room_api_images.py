@@ -170,21 +170,24 @@ class RateTests(ImageRouteCase):
                                          "member_id": "operator", "code": "rate_limited",
                                          "actor_id": "operator", "device_id": digest(self.token)[:12]})
         self.assertEqual((len(self.image_rows()), len(list(self.files.iterdir()))), (10, 10))
-        # A repeat is no new upload, and another device owner has a count of its own.
-        self.assertEqual(self.upload(10), (200, records[9]))
         with self.other_device():
-            self.uploaded(11)
+            self.assertEqual(self.upload(10), (200, records[9]))
+            self.assertEqual(self.upload(11), refused(429, "rate_limited", 500))
         self.now += 500
         self.uploaded(11)
 
     def test_a_refused_upload_is_not_charged(self):
-        self.uploaded(1)
-        for _ in range(11):
-            self.assertEqual(self.upload(2, data=png()[:-1])[0], 422)
-            self.assertEqual(self.upload(1, data=png(2))[0], 409)
-        for number in range(2, 11):
-            self.uploaded(number)
-        self.assertEqual(self.upload(11)[0], 429)
+        self.use_accounts()
+        with self.as_person("moss"):
+            self.uploaded(1)
+            for _ in range(11):
+                self.assertEqual(self.upload(2, data=png()[:-1])[0], 422)
+                self.assertEqual(self.upload(1, data=png(2))[0], 409)
+            for number in range(2, 11):
+                self.uploaded(number)
+            self.assertEqual(self.upload(11)[0], 429)
+        with self.as_person("kite"):
+            self.uploaded(11)
 
     def test_an_upload_takes_nothing_from_the_posts(self):
         for number in range(1, 11):
@@ -204,13 +207,28 @@ class SendTests(ImageRouteCase):
         self.assertEqual(self.send(image=IMAGE), refused(422, "invalid_image"))
         self.assertEqual(self.stored(), [])
 
-    def test_an_image_of_another_device_owner_stores_nothing(self):
-        image_id = self.uploaded()["image_id"]
-        with self.other_device():
+    def test_only_devices_of_the_uploader_can_attach_an_image(self):
+        self.use_accounts()
+        with self.as_person("moss"):
+            image_id = self.uploaded()["image_id"]
+            record = self.record()
+            self.assertEqual((record["actor_id"], record["member_id"]), ("moss", "operator"))
+        with self.as_person("kite"):
             self.assertEqual(self.send(image=image_id), refused(422, "invalid_image"))
-        self.assertEqual(self.stored(), [])
-        self.assertEqual(self.image_rows(), [(image_id, None)])
-        self.assertEqual(self.send(image=image_id)[0], 200)
+            self.assertEqual(self.stored(), [])
+            self.assertEqual(self.image_rows(), [(image_id, None)])
+        with self.as_person("moss"):
+            self.assertEqual(self.send(image=image_id)[0], 200)
+
+    def test_a_matching_post_id_does_not_grant_access_to_another_persons_image(self):
+        self.use_accounts()
+        with self.as_person("moss"):
+            image_id = self.uploaded()["image_id"]
+            self.assertEqual(self.send()[0], 200)
+        with self.as_person("kite"):
+            self.assertEqual(self.send(image=image_id), refused(422, "invalid_image"))
+            self.assertNotEqual(self.uploaded()["image_id"], image_id)
+        self.assertEqual(len(self.stored()), 1)
 
     def test_an_image_of_another_message_stores_nothing(self):
         image_id = self.uploaded()["image_id"]
