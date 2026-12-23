@@ -232,9 +232,12 @@ test("a value with an offer opens its choices, and changes only with the next sn
         assert.equal((await page.evaluate(() => window.asked)).length, 1);
         await page.keyboard.press("Escape");
         if (width === 1280) {
-          assert.equal(await chip.evaluate(node => node === document.activeElement), true);
+          // The dialog says that it closed a moment after it did.
+          await page.waitForFunction(() => document.activeElement.closest('#composer-context [data-key="model"]'), null,
+            { timeout: 5000 });
           await emit({ context: { ...context, branch: "main" }, setting_offers: offers });
-          assert.equal(await chip.evaluate(node => node === document.activeElement), true, "a new chip keeps the focus");
+          assert.equal(await chip.evaluate(node => node === document.activeElement), true,
+            "a new chip keeps the focus");
           await emit({ context });
           assert.equal(await page.evaluate(() => document.activeElement.id), "open-menu", "the offers are gone");
         }
