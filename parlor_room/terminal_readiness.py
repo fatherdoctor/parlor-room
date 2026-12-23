@@ -499,3 +499,27 @@ def classify(rows, cursor_x, cursor_y, profile, phase="idle", queues_while_busy=
     if phase == "busy" or screen_busy(rows, cursor_y=cursor_y):
         return "busy"
     return "ready"
+
+
+def picture_box(rows, x, y, *, empty_rows=None, prompt_cursor_x=None):
+    """Read the whole ruled composer. Refuse a clipped prompt or a cursor inside the text."""
+    if not 0 < y < len(rows) - 1 or not is_rule_line(rows[y + 1]):
+        return None
+    top = y - 1
+    while top >= 0 and not is_rule_line(rows[top]):
+        top -= 1
+    if top < 0:
+        return None
+    first = rows[top + 1]
+    if top == y - 1 and on_empty_prompt(rows, x, y, empty_rows=empty_rows, prompt_cursor_x=prompt_cursor_x):
+        return ""
+    # A terminal capture trims spaces. The cursor proves a single space after an attachment.
+    space = x == len(rows[y]) + 1 and rows[y].endswith("]")
+    if not first.startswith(("❯ ", "> ")) or (not space and x != len(rows[y])):
+        return None
+    lines = [first[2:]]
+    for line in rows[top + 2:y + 1]:
+        if not line.startswith("  "):
+            return None
+        lines.append(line[2:])
+    return "\n".join(lines) + (" " if space else "")

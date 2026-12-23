@@ -20,7 +20,7 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import client_version
+from . import client_version, pictures
 from .local_socket import peer_uid
 from .snapshot import QueuedEntry, Snapshot, TurnControls, session_context, shown_answer, transcript_detail
 from .messages import MAX_MESSAGE, MAX_TEXT, approval_field, display_text, validate_message
@@ -226,6 +226,10 @@ class CodexAdapter:
         self.socket_path = str(socket_path)
         self.thread_id = thread_id
         self.allow_send = allow_send
+        self.pictures = allow_send and hasattr(os, "geteuid") and owner_uid in (None, os.geteuid())
+        self.picture_evidence = {}
+        self.generated = {}
+        self.save_generated = None
         self.allow_approvals = allow_approvals
         self.allow_controls = allow_controls and allow_send
         self._targets = {}
@@ -321,6 +325,28 @@ class CodexAdapter:
             text = "\n".join(part["text"] for part in content
                              if isinstance(part, dict) and part.get("type") == "text"
                              and isinstance(part.get("text"), str))
+            images = [part for part in content if isinstance(part, dict) and part.get("type") in ("localImage", "image")]
+            if images:
+                names = pictures.names([part.get("path") if part["type"] == "localImage" else None for part in images])
+                if names:
+                    # A steer can be much newer than its turn. The item has no clock of its own.
+                    self.picture_evidence.setdefault(item_id, {"hash": pictures.digest(text), "names": names,
+                                                               "time": time.time(), "turn": turn_id})
+                text = (text + "\n" if text else "") + "Image not shown"
+        elif item_type == "imageGeneration":
+            text = "Picture made"
+            encoded = raw.get("result")
+            if isinstance(encoded, str) and encoded and item_id not in self.generated:
+                try:
+                    data = base64.b64decode(encoded, validate=True)
+                    _, clean = pictures.cleaned(data, pictures.SHOW_BYTES, "image/png")
+                    if self.save_generated is not None:
+                        self.save_generated(item_id, clean)
+                        self.generated[item_id] = None
+                    else:
+                        self.generated[item_id] = pictures.issue(clean, "", self.thread_id, item_id)
+                except (ValueError, OSError, pictures.Refusal):
+                    pass
         elif item_type == "agentMessage":
             role, kind, text = "assistant", "message", raw.get("text")
         elif item_type in TOOLS:
@@ -803,6 +829,8 @@ class CodexAdapter:
                 "generation": self._generation,
                 "delivery": None,
             }
+            if self.pictures and result["send"]:
+                result["pictures"] = True
             if self._context:
                 result["context"] = self._context
             if earlier is not None:
@@ -816,6 +844,64 @@ class CodexAdapter:
                     self._targets.clear()
                     self._queue_targets.clear()
             return result
+
+    def send_pictures(self, text, generation, submission, records, enabled=lambda: True):
+        def submit(attempt):
+            validate_message(text, multiline=True, pictures=True)
+            with self._lock:
+                if not self.pictures or not self.allow_send or not generation or generation != self._generation:
+                    return
+                status = self._status()
+                active = status == "active"
+                turn = self._current_turn() if active else None
+                if status not in ("idle", "active") or (active and not turn) or generation != self._generation:
+                    attempt.reason = "picture_later"
+                    return
+                params = {"threadId": self.thread_id, "clientUserMessageId": str(uuid.UUID(submission))}
+                if active:
+                    params["expectedTurnId"] = turn
+                if not enabled():
+                    return
+                paths = pictures.checked_paths(attempt)
+                parts = [{"type": "localImage", "path": path} for path in paths]
+                if text:
+                    parts.append({"type": "text", "text": text, "text_elements": []})
+                params["input"] = parts
+                sent_at = time.time()
+                attempt.state = "unsure"
+                try:
+                    result = self._call("turn/steer" if active else "turn/start", params)
+                except CodexRejected:
+                    attempt.state, attempt.reason = "unsent", "picture_later"
+                    return
+                if active:
+                    if result.get("turnId") != turn:
+                        return
+                else:
+                    started = result.get("turn")
+                    if not isinstance(started, dict) or not pictures.is_name(started.get("id")):
+                        return
+                    turn = started["id"]
+                    for item in started.get("items") or []:
+                        self._remember(item, self._live, turn)
+                # An acknowledgement alone proves no attachment. The notification can precede it,
+                # otherwise look once at the newest thread items. Later snapshots also match them.
+                def receipt():
+                    for item, proof in self.picture_evidence.items():
+                        if (proof["turn"] == turn and proof["names"] == pictures.names(paths)
+                                and proof["hash"] == pictures.digest(text) and proof["time"] >= sent_at - 2):
+                            return item
+
+                item = receipt()
+                if not item:
+                    for row in next(self._pages("thread/items/list")):
+                        if isinstance(row, dict) and row.get("turnId") == turn:
+                            self._remember(row.get("item"), {}, turn)
+                    item = receipt()
+                if item:
+                    attempt.state, attempt.message = "delivered", item
+
+        return pictures.attempt(submission, records, submit)
 
     def send(self, text, generation, message_id=None):
         """Send one message: "turn" when a turn reads it now, "queue" when it waits for the next turn.
