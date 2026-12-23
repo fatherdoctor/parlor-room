@@ -146,6 +146,8 @@ const another = sees({ controls: { active: true, stop: "two" } });
 const slow = sees({ status: "Provider is slow.", canSend: false, controls: null });
 const breaks = page => page.see({ connection: "disconnected" });
 const waits = page => page.wait?.();
+// A question is open in the turn, and Stop is still offered: the words after the press are the same.
+const asked = sees({ status: "A question is open in the terminal." });
 const sentences = ["The turn ended.", "Could not stop: a menu is open.", "Stopped. There is text in the terminal's box."];
 const verdicts = [
   ["no answer yet", [], /^Stopping/],
@@ -153,6 +155,9 @@ const verdicts = [
   ["the turn goes before the answer", [over, taken], /^Stopped/],
   ["another turn at once", [taken, another], /^Stopped/],
   ["the same turn after the wait", [taken, same, waits], /still works/],
+  ["a question is open, no answer yet", [asked], /^Stopping/],
+  ["a question is open, and the turn goes", [asked, taken, over], /^Stopped/],
+  ["a question is open, and it stays", [asked, taken, same, waits], /still works/],
   ["the turn ends by itself after that", [taken, waits, over], /^$/],
   ["a slow provider says nothing about the turn", [taken, slow, waits], /^Stopping/],
   ["the stream breaks", [taken, breaks, waits], /^Stopping/],

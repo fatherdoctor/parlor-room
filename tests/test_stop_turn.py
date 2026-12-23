@@ -37,10 +37,20 @@ PROMPT = "the current prompt"
 PRESSED = {"accepted": True, "result": "pressed", "text_left": False}
 TEXT_LEFT = {**PRESSED, "text_left": True}
 
+QUESTIONS, chosen = test_claude_terminal.QUESTIONS, test_claude_terminal.chosen
+MODEL_MENU, OTHER_MENU, TRUST = (test_claude_terminal.MODEL_MENU, test_claude_terminal.OTHER_MENU,
+                                 test_claude_terminal.TRUST)
+# What the page reads to name an open question (`hasPermissionPrompt` in web/composer/ui-composer.js).
+QUESTION_OPEN = "A question is open in the terminal."
+TOOL_INTERRUPT = "[Request interrupted by user for tool use]"
+
 # Screens of the trial where the word is `busy` and the cursor is on no empty prompt: `(rows, cursor)`.
 PAGER = (["  Rivet asked for a list of colors.",
           "  Showing detailed transcript · ctrl+o to toggle",
           "✶ Pondering… (esc to interrupt)"], (0, 2))
+# A pager of another program, with no word that the classifier knows.
+PAGER_END = (["  Rivet asked for a list of colors.", "  One row of the list", "(END)"], (5, 2))
+# Two questions as an older version drew them, without the last row of the known questions: they still refuse.
 QUESTION = (["✶ Pondering… (esc to interrupt)", "────", " Blue or green?", "❯ 1. Blue", "  2. Green", "────",
              " Enter to select"], (0, 6))
 FILE_MENU = (["⠋ Working", "────", " Create file notes.txt", " ❯ 1. Yes", "   2. No", "────"], (0, 5))
@@ -113,6 +123,15 @@ class StopCase(unittest.TestCase):
 
         self.terminal.on_escape = returned
 
+    def closes(self):
+        """What Claude Code does when a question gets its answer: the empty box is back, and the turn is over."""
+        def closed():
+            self.terminal.rows = self.terminal.cursor = None
+            self.terminal.finish_turn()
+            self.terminal.record(TOOL_INTERRUPT)
+
+        return closed
+
 
 class RefusalTests(StopCase):
     def test_each_refusal_sends_no_key_and_leaves_its_record(self):
@@ -139,6 +158,8 @@ class RefusalTests(StopCase):
 
         screen = lambda rows: lambda self: self.show(rows)  # noqa: E731
         box = lambda **values: lambda self: [setattr(self.terminal, *item) for item in values.items()]  # noqa: E731
+        both = lambda *steps: lambda self: [step(self) for step in steps]  # noqa: E731
+        known = screen(QUESTIONS["a new file"][1])
         # name, what happens before the request, the request's changes, the word, whether the page was offered Stop.
         cases = (
             ("the turn ended before the look", ended, {}, "ended", False),
@@ -147,11 +168,22 @@ class RefusalTests(StopCase):
             ("another transcript", None, {"transcript": "0:0"}, "ended", True),
             ("the agent ended, and a shell is in front", shell, {}, "ended", True),
             ("the idle screen with the effort sign", effort, {}, "ended", False),
-            ("a known question", box(dialog=True), {}, "dialog", False),
+            # A known question does not refuse (QuestionTests). These are its words on other screens.
+            ("the word of a question beside the empty box", box(dialog=True), {}, "dialog", False),
             ("the transcript viewer", screen(PAGER), {}, "dialog", False),
-            ("a question of the agent", screen(QUESTION), {}, "dialog", False),
-            ("a permission for a file", screen(FILE_MENU), {}, "dialog", False),
+            ("a pager", screen(PAGER_END), {}, "unknown", False),
+            ("a question of the agent without the known last row", screen(QUESTION), {}, "dialog", False),
+            ("a permission for a file without the known last row", screen(FILE_MENU), {}, "dialog", False),
             ("a menu row without a rule line", screen(BARE_MENU), {}, "dialog", False),
+            ("the /model menu", screen(MODEL_MENU), {}, "dialog", False),
+            ("another menu that a person opened", screen(OTHER_MENU), {}, "dialog", False),
+            ("the trust question of a new folder", screen(TRUST), {}, "dialog", False),
+            # A known question is open, and the request still names the wrong turn or file.
+            ("a question, and another turn is the latest", both(known, another_turn), {}, "ended", True),
+            ("a question, and another transcript", known, {"transcript": "0:0"}, "ended", True),
+            ("a question, and the turn was interrupted", both(known, interrupted), {}, "ended", False),
+            ("a question, and an old generation", known, {"owner_generation": "0" * 32}, "unknown", True),
+            ("a question, and the owner's switch is off", both(known, off), {}, "off", False),
             ("text in the box", box(draft="half a"), {}, "draft", False),
             ("the stopped message, typed before", box(draft=PROMPT), {}, "draft", False),
             ("vim, INSERT", box(status_line="-- INSERT -- · esc to interrupt"), {}, "unknown", False),
@@ -316,6 +348,88 @@ class PressTests(StopCase):
                          (["Escape"], ["after the stop"], ["after the stop"]))
 
 
+class QuestionTests(StopCase):
+    """Stop while a question of Claude Code is open: one Escape says no to it, and the turn ends."""
+
+    def test_one_escape_says_no_to_each_known_question(self):
+        for name, (word, screen) in QUESTIONS.items():
+            for number in (1, 3):
+                with self.subTest(name, chosen=number):
+                    self.fresh()
+                    self.show(chosen(screen, number))
+                    self.terminal.on_escape = self.closes()
+                    status = self.gate.status()
+                    self.assertEqual((status["reason"], status["question"], status["turn"]), (word, True, self.turn))
+                    self.assertIs(status["controls"]["stop"], True)
+                    self.assertEqual(self.stop(), PRESSED)
+                    # One key and no text: nothing here can say yes.
+                    self.assertEqual((self.terminal.keys, self.terminal.pasted, self.terminal.entered),
+                                     (["Escape"], [], []))
+                    self.assertEqual(self.records(), [self.record("pressed", "pressed")])
+                    status = self.gate.status()
+                    self.assertEqual((status["question"], status["controls"]["stop"]), (False, False))
+
+    def test_a_question_gets_one_escape_for_its_turn_and_the_pause_holds(self):
+        self.show(QUESTIONS["a new file"][1])
+        self.assertEqual(self.stop(), PRESSED)
+        # The question stays on the screen: the turn is not offered again, and no wait opens a second try.
+        self.assertFalse(self.gate.status()["controls"]["stop"])
+        self.assertEqual(self.stop(), refusal("again"))
+        self.later()
+        self.assertEqual((self.stop(), self.terminal.keys), (refusal("again"), ["Escape"]))
+        # The question of another turn, inside the pause and after it.
+        self.fresh()
+        self.assertEqual(self.stop(), PRESSED)
+        self.terminal.record("a newer prompt", "turn-0003-cccc")
+        self.turn = "turn-0003-cccc"
+        self.show(QUESTIONS["a command"][1])
+        self.assertTrue(self.gate.status()["controls"]["stop"])
+        self.assertEqual((self.stop(), self.terminal.keys), (refusal("again"), ["Escape"]))
+        self.later()
+        self.assertEqual((self.stop(), self.terminal.keys), (PRESSED, ["Escape", "Escape"]))
+
+    def test_a_question_that_changed_between_the_look_and_the_key_gets_no_key(self):
+        screen = QUESTIONS["a web page"][1]
+        for name, change in (("it was answered in the terminal", self.closes()),
+                             ("another choice was chosen", lambda: self.show(chosen(screen, 2))),
+                             ("another pane state", lambda: setattr(self.terminal, "stale", True))):
+            with self.subTest(name):
+                self.fresh()
+                self.show(screen)
+                self.terminal.before_escape = change
+                self.assertEqual((self.stop(), self.terminal.keys), (refusal("unknown"), []))
+                self.assertEqual(self.records(), [self.record("refused", "unknown")])
+        # No key left, so the turn is free again after the pause.
+        self.terminal.before_escape, self.terminal.stale = None, False
+        self.later()
+        self.assertEqual((self.stop(), self.terminal.keys), (PRESSED, ["Escape"]))
+
+    def test_nothing_is_cleared_after_a_question(self):
+        # A text in the box after the Escape is not the message of a stopped prompt: no second key.
+        self.show(QUESTIONS["a question of the agent"][1])
+
+        def closed():
+            self.terminal.rows = self.terminal.cursor = None
+            self.terminal.status_line, self.terminal.draft = "Ready", PROMPT
+
+        self.terminal.on_escape = closed
+        self.assertEqual(self.stop(), PRESSED)
+        self.assertEqual((self.terminal.keys, self.terminal.draft), (["Escape"], PROMPT))
+
+    def test_the_words_of_a_question_in_a_reply_are_no_question(self):
+        self.show(test_claude_terminal.QUOTED_QUESTION)
+
+        def returned():
+            self.terminal.rows = self.terminal.cursor = None
+            self.terminal.status_line, self.terminal.draft = "Ready", PROMPT
+
+        self.terminal.on_escape = returned
+        status = self.gate.status()
+        self.assertEqual((status["question"], status["controls"]["stop"]), (False, True))
+        # It is the Stop of a turn at work, with its look for the message that came back.
+        self.assertEqual((self.stop(), self.terminal.keys, self.terminal.draft), (PRESSED, ["Escape", "C-u"], ""))
+
+
 class AdapterTests(StopCase):
     """The page's side: the token in the snapshot and `control`, with the gate behind `exchange`."""
 
@@ -380,9 +494,30 @@ class AdapterTests(StopCase):
             self.press(second)
         self.assertEqual(len(self.requests), 1)
 
+    def test_a_known_question_keeps_the_token_and_the_turn_counts_as_at_work(self):
+        # The word of the first screen is `dialog`, which has no phase; that of the second is `busy`.
+        for name in ("a command", "a new file"):
+            with self.subTest(name):
+                self.fresh()
+                self.wire()
+                before = self.snapshot()
+                self.show(QUESTIONS[name][1])
+                self.terminal.on_escape = self.closes()
+                shown = self.snapshot()
+                self.assertEqual(shown["controls"], {"active": True, "stop": before["controls"]["stop"]})
+                self.assertEqual((shown["status"], shown["send"]), (QUESTION_OPEN, True))
+                self.assertTrue(sessions.Session.is_working(shown))
+                self.press(shown)
+                self.assertEqual((self.terminal.keys, self.terminal.pasted), (["Escape"], []))
+                after = self.snapshot()
+                self.assertNotIn("controls", after)
+                self.assertFalse(sessions.Session.is_working(after))
+
     def test_no_stop_to_offer_means_no_controls(self):
         for name, change in (("idle", lambda: self.terminal.finish_turn()),
-                             ("a question", lambda: self.show(QUESTION)),
+                             ("a question that is not a known one", lambda: self.show(QUESTION)),
+                             ("the /model menu", lambda: self.show(MODEL_MENU)),
+                             ("the trust question of a new folder", lambda: self.show(TRUST)),
                              ("a draft", lambda: setattr(self.terminal, "draft", "half a")),
                              ("the switch is off", lambda: self.case.switch.write_text("disabled\n"))):
             with self.subTest(name):

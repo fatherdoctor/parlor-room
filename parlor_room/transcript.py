@@ -778,9 +778,13 @@ class TranscriptAdapter:
 
     def stop_token(self, gate, phase):
         """The token of the turn that the gate offers to stop, or None. One token for one pair of turn and owner
-        generation; the turn's ID itself stays here."""
+        generation; the turn's ID itself stays here.
+
+        The turn is at work (phase `busy`), or the gate says `question`: a question that Stop answers with no is
+        open in it. The word of such a screen can be `dialog`, which has no phase; no other `dialog` passes."""
         controls, turn = gate.get("controls"), gate.get("turn")
-        self.stop_shown = (phase == "busy" and isinstance(controls, dict) and controls.get("stop") is True
+        at_work = phase == "busy" or gate.get("question") is True
+        self.stop_shown = (at_work and isinstance(controls, dict) and controls.get("stop") is True
                            and isinstance(turn, str) and bool(turn) and bool(self.owner_generation))
         if not self.stop_shown:
             return None
@@ -998,8 +1002,9 @@ class TranscriptAdapter:
                 stop = self.stop_token(gate, phase) if self.registered_input else None
                 self.check_receipt_deadline(phase)
                 if can_send:
-                    if gate.get("reason") == "dialog":
-                        # It blocks nothing: a message still sends, and the question stays open.
+                    if gate.get("reason") == "dialog" or (stop and gate.get("question") is True):
+                        # It blocks nothing: a message still sends, and the question stays open. A question
+                        # with a Stop to offer is named also when the word of its screen is `busy`.
                         status = "A question is open in the terminal."
                     else:
                         status = "Working" if phase == "busy" else "Connected"
@@ -1033,8 +1038,9 @@ class TranscriptAdapter:
         if self.context:
             result["context"] = dict(self.context)
         if self.stop_shown and stop:
-            # Only with a stop to offer; the other keys of `TurnControls` stay empty for a terminal.
-            result["controls"] = {"active": phase == "busy", "queued": [], "more": False, "stop": stop, "run": None}
+            # Only with a stop to offer; the other keys of `TurnControls` stay empty for a terminal. A turn that
+            # can be stopped is not over, also while a question is open in it and the look gives no phase.
+            result["controls"] = {"active": True, "queued": [], "more": False, "stop": stop, "run": None}
         return result
 
     def parsed(self, line, offset):

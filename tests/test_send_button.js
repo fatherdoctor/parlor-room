@@ -267,6 +267,37 @@ async function test() {
   question.env.renderFooter();
   assert.equal(question.notice.textContent, "");
 
+  // The line names Stop only for a question in the terminal that has a Stop to offer. Approvals that wait for a
+  // decision keep their line, also beside a Stop. A draft puts Send in the place of Stop, so the line does not name it.
+  const stopLine = /press Stop/;
+  const open = "A question is open in the terminal.";
+  for (const [name, overrides, offersStop, draft = ""] of [
+    ["a question with a Stop", { status: open, controls: { active: true, stop: "one" } }, true],
+    ["a question with a Stop, and blanks in the box", { status: open, controls: { active: true, stop: "one" } }, true,
+      " \n"],
+    ["a question with a Stop, and a draft in the box", { status: open, controls: { active: true, stop: "one" } }, false,
+      "Hi"],
+    ["a question, and its Stop was pressed", { status: open, controls: { active: true, stop: "one" },
+      stopPress: { token: "one" } }, false],
+    ["a question with a new Stop after a press", { status: open, controls: { active: true, stop: "two" },
+      stopPress: { token: "one" } }, true],
+    ["a question without a Stop", { status: open }, false],
+    ["a question, and the turn got its Stop", { status: open, controls: { active: true, stop: null } }, false],
+    ["another dialog", { canSend: false, status: "Respond to the dialog in the terminal.",
+      controls: { active: true, stop: "one" } }, false],
+    ["an approval that waits, beside a Stop", { status: "Working", pending: [{ id: "1", summary: "Run command" }],
+      controls: { active: true, stop: "one" } }, false],
+  ]) {
+    const h = makeHarness({}, overrides, draft);
+    h.env.renderFooter();
+    assert.equal(h.notice.hidden, false, `${name}: a line is shown`);
+    assert.equal(stopLine.test(h.notice.textContent), offersStop, `${name}: ${h.notice.textContent}`);
+    assert.match(h.notice.textContent, /terminal/, name);
+  }
+  const working = makeHarness({}, { status: "Working", controls: { active: true, stop: "one" } }, "");
+  working.env.renderFooter();
+  assert.equal(working.notice.textContent, "", "a turn at work with a Stop and no question has no line");
+
   // A send to an agent that has ended: the text stands in its row with the reason, and nothing else says it too.
   const ended = makeHarness({}, {}, "Keep me");
   ended.env.request = async () => { throw Object.assign(new Error("The agent has ended."), { status: 422 }); };

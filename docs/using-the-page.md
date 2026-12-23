@@ -10,6 +10,12 @@ On a phone or tablet, Enter starts a new line and the arrow sends, while with a 
 
 Codex also reads the message in the turn that runs, with the model and the permissions of that turn. When Codex cannot take it there, for example during a review or a compaction, the message waits in Codex's own queue for the next turn. The message then has the line "Queued: Codex reads it after this step" until the conversation shows it. The page does not show that queue and cannot change it.
 
+## Stop while a question is open
+
+While an agent works and the box is empty, the round button is Stop. In a Claude session it stays there also while Claude Code asks a question in the terminal: "Do you want to proceed?" for a command or a tool, the question for a new file or a web page, or a question of the agent itself. The line under the chat then reads "Answer in the terminal, or press Stop: it says no and ends the turn." With text in the box the button is Send; clear the text to get Stop back.
+
+One press of Stop answers the question with **no**. Nothing of what was asked runs, and the turn ends: the page says "Stopping…" and then "Stopped." Stop never says yes; to allow the action, answer in the terminal. For every other menu or question in the terminal the page offers no Stop, and the line reads "Answer permission prompts in the terminal." Codex shows its approvals on the page, and Gemini sessions have no Stop.
+
 ## When Send is blocked
 
 Send is gray while the box is empty. A blocked Send shows its reason as text above the composer whenever the field holds a draft, because a phone never shows a button's tooltip. The browser console also logs each change of the reason (`Parlor Room: Send blocked for <session>: <reason>`).

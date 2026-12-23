@@ -26,6 +26,71 @@ COMPOSER = {"cursor_x": 2, "empty_rows": ["> "], "above": ["────"], "bel
             "band": [-1, 2], "modal_markers": ["Do you want to proceed?"]}
 INTERRUPT = "[Request interrupted by user]"
 
+# The questions of Claude Code 2.1.356 that Stop answers with no, as the trial drew them at 120 and 44 columns
+# (docs/designs/stop-a-turn.md, section 6), with invented text: the word of `classify_terminal`, and the screen as
+# `(rows, cursor)`. The cursor stands on the sign of the chosen row.
+WIDE, NARROW, DOTS = "─" * 120, "─" * 44, "╌" * 44
+
+
+def asked(word, cursor_x, *bottom):
+    rows = ["  Rivet asked for a file.", "", *bottom]
+    cursor_y = next(at for at, row in enumerate(rows) if row[cursor_x:cursor_x + 1] == "❯")
+    return word, (rows, (cursor_x, cursor_y))
+
+
+def chosen(screen, number):
+    """The same question with the choice `number` chosen, as after the arrow keys."""
+    rows, (cursor_x, cursor_y) = screen
+    rows = list(rows)
+    at = next(at for at, row in enumerate(rows)
+              if row[cursor_x + 2:].startswith(f"{number}. ") and not row[:cursor_x].strip())
+    rows[cursor_y] = rows[cursor_y].replace("❯", " ", 1)
+    rows[at] = rows[at][:cursor_x] + "❯" + rows[at][cursor_x + 1:]
+    return rows, (cursor_x, at)
+
+
+QUESTIONS = {
+    "a command": asked(
+        "dialog", 1, WIDE, " Bash command", "", "   touch chosen.txt", "   Make an empty file", "",
+        " Do you want to proceed?", " ❯ 1. Yes", "   2. Yes, and don't ask again for: touch *", "   3. No", "",
+        " tab to amend · esc to cancel"),
+    "a new file": asked(
+        "busy", 1, NARROW, " Create file", " chosen.txt", "", DOTS, "  1 blue", DOTS, "",
+        " Do you want to create chosen.txt?", " ❯ 1. Yes", "   2. Yes, and switch to accept edits",
+        "      (auto-approve file edits and common", "      file commands) for this session", "      (shift+tab)",
+        "   3. No", "", " tab to amend · esc to cancel"),
+    "a tool of a connector": asked(
+        "dialog", 1, WIDE, " Tool use", "", '   notes - list_notes(folder: "desk") (MCP)', "   List the notes", "",
+        " Do you want to proceed?", " ❯ 1. Yes", "   2. Yes, and don't ask again for notes - list_notes commands",
+        "   3. No", "", " tab to amend · esc to cancel"),
+    "a web page": asked(
+        "busy", 1, NARROW, " example.com", "", DOTS, " url: https://example.com/", " prompt: Title?", DOTS, "",
+        " Do you want to allow Claude to fetch this", " content?", " ❯ 1. Yes",
+        "   2. Yes, and don't ask again for", "      example.com", "   3. No, and tell Claude what to do",
+        "      differently", "", " enter to confirm · esc to cancel"),
+    "a question of the agent": asked(
+        "busy", 2, NARROW, "  Ask · Color", "", "  Blue or green?", "  ❯ 1. Blue", "       The first",
+        "    2. Green", "       The second", "    3. Type something else", "",
+        "  enter to select · esc to cancel"),
+    "a question of the agent, at 120 columns": asked(
+        "busy", 2, WIDE, "  Ask · Color", "", "  Blue or green?", "  ❯ 1. Blue", "       The first",
+        "    2. Green", "       The second", "    3. Type something else", "",
+        "  ↑/↓ to navigate · enter to select · esc to cancel"),
+}
+# Screens with a list and the same last row that are no such question. The trial did not capture these two; they
+# are built from the rule: no row "Do you want to", and no turn.
+MODEL_MENU = ([NARROW, " Select model", " Switch between models for this session.", "", " ❯ 1. Default",
+               "   2. Smaller and faster", "", " enter to confirm · esc to cancel"], (1, 4))
+TRUST = ([NARROW, " Accessing workspace:", "", " Claude Code may read and change the files here.",
+          " Do you trust the files in this folder?", " ❯ 1. Yes, proceed", "   2. No, exit", "",
+          " enter to confirm · esc to cancel"], (1, 5))
+# Another menu that a person opened, with the key row of the agent's own question.
+OTHER_MENU = ([NARROW, " Pick a theme", "", " ❯ 1. Dark · the default", "   2. Light", "",
+               " enter to select · esc to cancel"], (1, 3))
+# A reply that quotes a question, over a turn at work with the cursor in the empty box.
+QUOTED_QUESTION = ([" Do you want to proceed?", " ❯ 1. Yes", "   2. No", "", " tab to amend · esc to cancel",
+                    "✶ Pondering… (esc to interrupt)", "", "────", "> ", "────", "  ? for shortcuts"], (2, 8))
+
 
 class FakeTerminal:
     """A synthetic tagged tmux pane in front of a synthetic Claude transcript."""

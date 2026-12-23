@@ -1,7 +1,14 @@
 import unittest
 
 from probes.readiness import classify
-from parlor_room.terminal_readiness import classify_terminal, on_empty_prompt, open_for_wake, plain_rows
+from parlor_room.terminal_readiness import (
+    classify_terminal, on_empty_prompt, on_question, open_for_wake, plain_rows,
+)
+
+try:
+    from .test_claude_terminal import MODEL_MENU, OTHER_MENU, QUESTIONS, QUOTED_QUESTION, TRUST, chosen
+except ImportError:  # `discover -s tests` loads each file as a top-level module.
+    from test_claude_terminal import MODEL_MENU, OTHER_MENU, QUESTIONS, QUOTED_QUESTION, TRUST, chosen
 
 
 RULE = "\x1b[38;5;244m────────"
@@ -152,6 +159,74 @@ class EmptyPromptTests(unittest.TestCase):
         self.assertFalse(on_empty_prompt(rows, 2, 1))
         for bad in ((None, 2, 1), (rows, True, 1), (rows, 2, "1"), (rows, -1, 1), (rows, 2, -1)):
             self.assertFalse(on_empty_prompt(*bad))
+
+
+class QuestionTests(unittest.TestCase):
+    """The questions of the Stop trial with Claude Code 2.1.356 (docs/designs/stop-a-turn.md, section 6)."""
+
+    def test_each_known_question_passes_with_any_row_chosen(self):
+        for name, (word, screen) in QUESTIONS.items():
+            for number in (1, 2, 3):
+                with self.subTest(name, chosen=number):
+                    rows, (cursor_x, cursor_y) = chosen(screen, number)
+                    self.assertIs(on_question(rows, cursor_x, cursor_y), True)
+            # The word of the classifier is the one of today, and it does not tell a question from a menu.
+            rows, (cursor_x, cursor_y) = screen
+            self.assertEqual(classify_terminal(rows, cursor_x, cursor_y), word, name)
+
+    def test_every_other_screen_does_not_pass(self):
+        rows, (x, y) = QUESTIONS["a new file"][1]
+        own, (own_x, own_y) = QUESTIONS["a question of the agent"][1]
+        end = len(rows) - 1
+
+        def with_row(at, row, source=rows):
+            return [*source[:at], row, *source[at + 1:]]
+
+        def changed(old, new, source=rows):
+            self.assertTrue(any(old in row for row in source))
+            return [row.replace(old, new) for row in source]
+
+        quoted, quoted_cursor = QUOTED_QUESTION
+        # name, rows, cursor.
+        cases = (
+            ("the /model menu", *MODEL_MENU),
+            ("another menu, with enter to select", *OTHER_MENU),
+            ("the trust question of a new folder", *TRUST),
+            ("a reply that quotes a question, the cursor in the box", quoted, quoted_cursor),
+            ("a reply that quotes a question, the cursor on the quoted row", quoted, (1, 1)),
+            ("the cursor beside the sign", rows, (x + 1, y)),
+            ("the cursor on a choice without the sign", rows, (x, y + 1)),
+            ("the cursor on the last row", rows, (x, end)),
+            ("the cursor under the rows", rows, (x, end + 5)),
+            ("no last row", rows[:end], (x, y)),
+            ("another last row", changed("esc to cancel", "esc to exit"), (x, y)),
+            ("a last row without a key that is known", changed("tab to amend", "tab to change"), (x, y)),
+            ("a row under the last row", [*rows, "  ? for shortcuts"], (x, y)),
+            ("a text between the list and the last row", with_row(end - 1, " Kite waits for an answer"), (x, y)),
+            ("a gap in the numbers", changed("3. No", "4. No"), (x, y)),
+            ("the numbers start at 2", changed("3. No", "2. No", changed("1. Yes", "2. Yes")), (x, y)),
+            ("one choice", rows[:y + 1] + rows[end - 1:], (x, y)),
+            ("a second sign", changed("   3. No", " ❯ 3. No"), (x, y)),
+            ("a row with the sign and no number", changed("❯ 1. Yes", "❯ Yes"), (x, y)),
+            ("another question above the list", changed("Do you want to", "Would you like to"), (x, y)),
+            ("a blank row between the question and the list", with_row(y - 1, "", with_row(
+                y - 2, rows[y - 1])), (x, y)),
+            ("no rule line above", with_row(2, ""), (x, y)),
+            ("a row that cannot be read", changed("chosen.txt?", "chosen.txt\ufffd"), (x, y)),
+            ("the agent's question with another key", changed("enter to select", "enter to confirm", own),
+             (own_x, own_y)),
+            ("the agent's question without its head row", [*changed(" · ", " ", own[:-1]), own[-1]],
+             (own_x, own_y)),
+            ("the agent's question with a rule line under its head", with_row(own_y - 2, "────", own),
+             (own_x, own_y)),
+            ("rows that are no list", None, (x, y)),
+            ("a cursor that is no number", rows, (True, y)),
+            ("a cursor row that is no number", rows, (x, str(y))),
+            ("a cursor left of the screen", rows, (-1, y)),
+        )
+        for name, shown, (cursor_x, cursor_y) in cases:
+            with self.subTest(name):
+                self.assertIs(on_question(shown, cursor_x, cursor_y), False)
 
 
 class PlainRowsTests(unittest.TestCase):

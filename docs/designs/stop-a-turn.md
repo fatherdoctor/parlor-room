@@ -45,11 +45,18 @@ The owner asked for it: no voice button in a chat, and a Stop button while an ag
 The request names the transcript, the owner generation and the turn that the page showed. Under `input_lock`:
 
 1. The owner's switch is on, the pane, the program and the process are the registered ones, as for a send.
-2. One look at the screen: the reason is `busy`, **and** the cursor stands on a prompt row that is exactly an empty prompt, with
-   a rule line under it. Every other screen refuses. The four pane fields and the program are equal before and after the
-   capture. A row with a vim badge or the word "compacting" refuses. Stop is offered on the page by the same test.
+2. One look at the screen. Escape is allowed on two screens, and every other screen refuses:
+   - **A turn at work:** the reason is `busy`, **and** the cursor stands on a prompt row that is exactly an empty prompt, with
+     a rule line under it. A row with a vim badge or the word "compacting" refuses.
+   - **A question that we know** (Claude only; the rule is below, the trial in section 6): the reason is `dialog` or `busy`, and
+     `on_question` says yes. Escape says **no** to the question, nothing of the asked action runs, and the turn ends. Stop
+     never says yes. For this screen all pane fields, the cursor too, are equal before and after the capture.
+
+   The four pane fields and the program are equal before and after the capture. Stop is offered on the page by the same test.
 3. The transcript is the named file, and its latest turn is the named turn. No ID means no Stop.
 4. `if-shell -F` with the pane fields, the program and the owner tag, then `send-keys Escape`: one key, one command.
+   At a question the cursor of the look is in the condition too. It stands on the chosen row, so an answer in the
+   terminal, or another choice, between the look and the key gives `stale`, and no key leaves.
 5. **Once.** The gate remembers the turn that it pressed for and refuses it for good. Between any two Escapes, and after the
    start of the gate, 5 seconds pass: Escape twice can open the history of Claude Code. A failure is never pressed again.
    The memory ends with the gate. What holds after a restart: the pause of 5 seconds, a new look, and a new generation, so an old
@@ -58,9 +65,35 @@ The request names the transcript, the owner generation and the turn that the pag
    terminal's box (section 6, S1c). The next message would be glued to it. So the gate looks once more after half a second. When
    the box was empty before, and now holds exactly the text of the stopped prompt on one row, it presses Ctrl+U once: Claude Code
    keeps a cleared text for Ctrl+Y. Any other text stays, and the page says "Stopped. There is text in the
-   terminal's box." This is the only other key.
+   terminal's box." This is the only other key. After an Escape at a question no message comes back: no second look, and
+   no key.
 7. It answers and presses nothing more. **The page judges the result** from the stream: after `pressed`, no turn or another
    one is "Stopped."; the same turn after 8 seconds is "Could not stop". The refusal `ended` is "The turn ended." So the session is not locked while it waits.
+
+**The rule for a question that we know** (`on_question` in `parlor_room/terminal_readiness.py`). All of it must hold; in
+doubt the answer is no:
+
+- The last row that is not blank ends in `esc to cancel` and also holds `tab to amend`, `enter to confirm` or
+  `enter to select`.
+- The cursor stands on the `❯` of a row `❯ N. text` above that row. The choices of the list start in one column and are
+  numbered from 1 up without a gap; a choice can go over more rows, with its text right of the numbers. No other row of the
+  list has the sign, and only blank rows stand between the list and the last row.
+- Right above the first choice stands a row that starts with `Do you want to` (the question can go over three rows in a
+  narrow pane). Or, only with `enter to select`, the first row under the nearest rule line above holds ` · `: the head
+  row of a question of the agent itself, such as ` Ask · Color`.
+- A rule line (`is_rule_line`) stands above that, and every row from it on can be read.
+
+So the chosen row can be any choice. The `/model` menu, each other menu that a person opened and the trust question of a
+new folder have a list and such a last row, but neither head: they refuse with `dialog`, as before. The words of a
+question in a reply or in a message are no question: there the cursor stands in the box, on no `❯ N.` row, and the last
+row is the footer.
+
+**What the gate says to the page.** `status()` has `question`: true while such a question is open. It then gives the
+turn's ID and offers Stop also when the word of the screen is `dialog`, which has no phase. The adapter gives a token for
+phase `busy` or for `question`, so no other `dialog` gets one, and `controls.active` is true while Stop is offered. The
+page keeps the Stop button and writes under the chat: "Answer in the terminal, or press Stop: it says no and ends the
+turn." Without a Stop to press the line is the one of before: none is offered, a draft in the page's box has put Send in
+its place, or it was pressed already. A "yes" from the page does not exist.
 
 **Who may.** Only `POST /api/control`, with the sign-in cookie and the Origin check, for a session whose send switch is on. The gate
 takes it only from the server's account. No verb of the member socket, no room route, no wake and no message can cause a stop.
@@ -73,7 +106,9 @@ takes it only from the server's account. No verb of the member socket, no room r
 |---|---|
 | The turn ended before the look | Refused: "The turn ended." |
 | It ends between the look and the key | One Escape reaches an idle, empty prompt. Nothing happens (S2) |
-| A question, a pager or an unknown menu is open | Refused: the cursor is on no empty prompt row |
+| A question that we know is open (section 4, step 2) | One Escape says no to it; nothing of the asked action runs, and the turn ends |
+| That question is answered in the terminal between the look and the key | The cursor moved: tmux answers `stale`, no key leaves, and the turn is free again |
+| Another question, a pager or an unknown menu is open | Refused: the cursor is on no empty prompt row |
 | A permission menu opens between the look and the key | Escape says no to it, and the turn ends (S3) |
 | A new turn starts between | It is stopped instead. The look and the key are milliseconds apart; tmux cannot compare the turn. This rest stays and is written in the security page |
 | The owner presses Escape at the same moment | Two Escapes. Within about half a second the history opens; it changes nothing by itself (S4). The gate sends no key to close it |
@@ -155,6 +190,30 @@ out. And the trust question of a new folder reads `busy` too; its cursor is on n
 
 **The verdict for Claude:** Stop may press Escape once, under step 2 and with step 6 of section 4. The pause can stay 5 seconds; 1 was enough here.
 Not tried: a subagent, a very narrow pane, another version.
+
+### Results: an open question, Claude Code 2.1.356, 2026-12-22
+
+Public issue 318. Manual mode, tmux, each question at 120 and at 44 columns. Five kinds of question and two widths: 10 of
+10 times one Escape said no, nothing ran, the turn ended, the box was empty after 1.5 seconds, and the record got
+"[Request interrupted by user for tool use]". The word is that of `classify_terminal` before the key.
+
+| Question | Word | The question row | The last row |
+|---|---|---|---|
+| a command | `dialog` | `Do you want to proceed?` | `tab to amend · esc to cancel` |
+| a new file | `busy` | `Do you want to create chosen.txt?` | `tab to amend · esc to cancel` |
+| a tool of a connector (MCP) | `dialog` | `Do you want to proceed?` | `tab to amend · esc to cancel` |
+| a web page | `busy` | `Do you want to allow Claude to fetch this content?` (two rows at 44 columns) | `enter to confirm · esc to cancel` |
+| a question of the agent itself | `busy` | free text under a row ` Ask · Color` | `↑/↓ to navigate · enter to select · esc to cancel`; at 44 columns `enter to select · esc to cancel` |
+
+The terminal cursor stands on the `❯` of the chosen row: column 1 for the new file and the web page, column 2 for the
+question of the agent. The rule takes the column from the cursor. A person can move it to any choice with the arrow keys. `busy` is the word here only because "esc to cancel" is in the last row, so
+neither word tells a question from a menu: the rule of section 4 does.
+
+**Not captured:** the `/model` menu and the trust question of a new folder. The test screens for them are built from the
+rule: a list and such a last row, no row `Do you want to`, no head row with ` · ` under the rule line. Both refuse.
+
+**The verdict:** at these five questions Stop may press Escape once, under the rule of section 4. A question of another
+kind, another version that draws them in another way, and a "yes" from the page are not part of it: they refuse.
 
 ## 7. What is built
 

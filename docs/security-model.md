@@ -28,9 +28,11 @@ Sends and approvals default to off. Claude and Gemini accept browser input only 
 
 - the request came through `POST /api/control` (Host, Origin and cookie) for a session whose send switch is on, and from the server's account at the gate's socket. The page holds a token for one pair of turn and owner generation; the turn's ID stays on the server. A caller chooses neither the key nor the turn. No verb of the member socket, no room route, no wake and no message causes a stop;
 - the owner's switch is on, `"stop": false` is not in `automatic`, and the pane, the program and the process are the registered ones;
-- one look at the screen shows a turn at work with the cursor on a prompt row that is exactly an empty prompt, with a rule line under it. A question, a permission menu, a pager, a draft, a vim badge and a compacting screen refuse, also when the screen's word is `busy`. The page offers Stop by this same test;
+- one look at the screen shows a turn at work with the cursor on a prompt row that is exactly an empty prompt, with a rule line under it, or one of the questions of Claude Code that the gate knows (a permission for a command, a file, a tool of a connector or a web page, and a question of the agent itself; the rule is in `docs/designs/stop-a-turn.md`, section 4). Every other question or menu, a pager, a draft, a vim badge and a compacting screen refuse, also when the screen's word is `busy`. The page offers Stop by this same test;
 - the transcript is the named file, and its latest turn is the named one;
-- one tmux command compares the four pane fields, the program in front and the owner tag, and presses the key. No other code sends Escape.
+- one tmux command compares the four pane fields, the program in front and the owner tag, and presses the key. At a known question it compares the cursor on the chosen row too, so a question that was answered in the terminal since the look gets no key. No other code sends Escape.
+
+Stop can answer a known question with no, never with yes: its one key is Escape, which declines the question and ends the turn, so nothing of the asked action runs.
 
 One turn gets one Escape for the life of the gate. Any two Escapes, and the start of the gate and the first one, are 5 seconds apart, because Escape twice can open a list in Claude Code. The memory is taken before the key goes out, so a tmux error counts as pressed and nothing is pressed again. A gate that was started again has no memory: its new generation makes the old tokens invalid, and the same turn can get a second Escape only when it still works and the person presses again.
 
