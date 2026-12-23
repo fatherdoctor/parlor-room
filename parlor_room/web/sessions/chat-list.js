@@ -7,7 +7,8 @@ import { rowClock, rowDate } from "../messages/transcript-view.js";
 import { sessionStatus } from "../messages/ui-messages.js";
 import { Face } from "../room-feed/members.js";
 import { html } from "../vendor/preact-htm.js";
-import { canName, openNames, useAgents, useLongPress, useRoomPictures } from "./names.js";
+import { adjacentMove, roomGroup, useRowGesture } from "./arrange.js";
+import { canName, openNames, useAgents, useRoomPictures } from "./names.js";
 
 const chatStatusLabels = {
   ready: "Connected", working: "Working", approval: "Waiting for approval",
@@ -51,13 +52,22 @@ export function SessionRow({ entry, state, current, agent }) {
 // `list-row:*` slot draw all of its content, the label included. Each one gets `entry` (from /api/sessions), `state`
 // (the entry's value in the `chats` slice), `current` (true for the selected entry), `agent` (the icon and the names of
 // the one agent that the entry stands for; a room of several has none) and `picture` (what a room of several has instead).
-function ListRow({ entry, state, current, agent, picture, onSelect }) {
+function ListRow({ entry, state, current, agent, picture, entries, onSelect, onMove }) {
   const parts = useSlot(entry.kind === "room" ? "list-row:room" : "list-row:session");
-  const names = useStore(canName) && agent;
-  const { handlers, ended } = useLongPress(names && (() => openNames(entry.id)));
+  const canArrange = useStore(canName);
+  const names = canArrange && agent;
+  const move = canArrange ? before => onMove(entry.id, before) : null;
+  const handlers = useRowGesture(names ? () => openNames(entry.id) : null, move);
+  const keyMove = event => {
+    if (!move || !event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+    event.preventDefault();
+    const before = adjacentMove(entries, entry.id, event.key === "ArrowUp" ? -1 : 1);
+    if (before !== undefined) move(before);
+  };
   return html`
     <button type="button" class="session-button" data-session=${entry.id} aria-current=${String(current)}
-            title=${names ? "Hold for name and icon" : undefined} onClick=${() => ended() || onSelect(entry.id)} ...${handlers}>
+            data-order-group=${String(roomGroup(entry))} aria-keyshortcuts=${move ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+            onKeyDown=${keyMove} onClick=${() => onSelect(entry.id)} ...${handlers}>
       ${parts.map(Part => html`<${Part} entry=${entry} state=${state} current=${current} agent=${agent}
         picture=${picture} />`)}
     </button>
@@ -66,15 +76,18 @@ function ListRow({ entry, state, current, agent, picture, onSelect }) {
 
 // The key keeps the button of an entry, and so the focus on it, when the list changes around it. The heading of the rooms is
 // put in its place by rooms/index.js (room-feed/row.js, placeHeading). A heading without a row below it is not there.
-export function ChatList({ entries, states, activeId, onSelect }) {
+export function ChatList({ entries, states, activeId, onSelect, onMove }) {
   const { byEntry } = useAgents(entries);
   const pictures = useRoomPictures(entries);
-  const hasAgents = entries.some(entry => entry.kind !== "room" || entry.form === "direct");
-  return [hasAgents && html`<h2 key="agents-heading" class="list-heading" data-group="agents">Agents</h2>`,
-    ...entries.map(entry => html`
+  const notice = useStore(state => state["ui.orderNotice"]);
+  const hasAgents = entries.some(entry => !roomGroup(entry));
+  const grouped = [...entries.filter(entry => !roomGroup(entry)), ...entries.filter(roomGroup)];
+  return [html`<p key="order-note" role="status" class=${notice.failed ? "order-note" : "visually-hidden"}>${notice.text}</p>`,
+    hasAgents && html`<h2 key="agents-heading" class="list-heading" data-group="agents">Agents</h2>`,
+    ...grouped.map(entry => html`
       <${ListRow} key=${`chat ${entry.id}`} entry=${entry} state=${states.get(entry.id)} current=${entry.id === activeId}
                   agent=${byEntry.get(entry.id)} picture=${pictures.get(entry.id)}
-                  onSelect=${onSelect} />
+                  entries=${grouped} onSelect=${onSelect} onMove=${onMove} />
     `)];
 }
 

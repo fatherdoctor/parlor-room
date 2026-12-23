@@ -113,8 +113,9 @@ async function main() {
     await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     assert.equal(await dialog(phone).count(), 0);
     await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at });
-    await dialog(phone).waitFor();
+    await phone.waitForTimeout(600);
     await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await dialog(phone).waitFor();
     await phone.waitForTimeout(200);
     assert.equal(new URL(phone.url()).hash, "#s=moss", "the row was not selected");
     assert.equal(await dialog(phone).count(), 1, "the end of the press closes nothing");
