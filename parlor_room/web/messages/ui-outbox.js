@@ -85,8 +85,9 @@ function knownEntries(state) {
   return new Set([...(state.older ?? []), ...(state.events ?? [])].filter(isUserTranscriptEntry).map(item => item.id));
 }
 
+// Gemini records a message without the empty lines at its start, and the server compares the whole text (transcript.py).
 export function addToOutbox(state, text, generation) {
-  const copy = newCopy(state, text, generation, knownEntries(state));
+  const copy = newCopy(state, text.replace(/^(?:[ \t]*\n)+/, ""), generation, knownEntries(state));
   state.outbox = [...(state.outbox ?? []), copy];
   saveOutbox(state);
   return copy;
