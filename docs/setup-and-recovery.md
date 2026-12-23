@@ -5,6 +5,29 @@ loads. The [README](../README.md) has the short version.
 
 ## Start the room
 
+Run `./parlor-room setup` in a terminal as your normal Linux user. Accept the start prompt to run the site on
+loopback. Setup prints a one-use link for your browser, or first gives you an SSH forwarding command if your
+browser is on another computer. Open the link and press **Sign in**. Keep the link out of logs and shell history.
+
+When user services are available, setup arranges to start Parlor Room when you sign in to the computer. Otherwise
+it starts the server in the background and prints the command to run it again. Run `parlor-room doctor` to check
+the site and linked agents. Run `parlor-room key` from your own terminal to replace access if you lose a device.
+
+On Windows, use WSL 2 for the room. On native Windows the named-pipe modules and read-only Codex link can show
+one Codex conversation. See [Linking agents](linking-agents.md) for that setup.
+
+## Get a newer version
+
+From the checkout, run `git pull` if you are on a branch. If you checked out a release tag, `git pull` stops with
+“You are not currently on a branch.” From that checkout run `git fetch --tags`, then `git checkout vX.Y.Z`,
+substituting the release tag you want. Run the new version using your existing site configuration.
+
+## Start the room by hand
+
+For an explicit configuration path, first run `./parlor-room setup /path/to/local-config.json`, then
+`./parlor-room serve /path/to/local-config.json`. With the server running, open a second terminal for the
+sign-in command below.
+
 Keep your configuration and credential state outside this checkout. Use the example configuration as a starting point, and take `registrations`, `rooms`, `wake_ledger` and `//` out of your copy: they name invented accounts. [The room](room.md) says how to add a room later. Create the parent directory of `access_file` with mode `0700`. Start the preview with `./parlor-room serve /path/to/local-config.json`. The Python package also installs the `parlor-room` command.
 
 ## Browser access
@@ -29,8 +52,8 @@ Run `./parlor-room check /path/to/local-config.json` to validate a file. The che
 
 ## What a restart of a room keeps
 
-Parlor Room reads the room's configuration once, at the start. A new member, handle, chat name or room needs a restart.
-[The room](room.md) lists its known limits.
+Rooms made on the page and changes made there take effect while the server runs. For rooms defined in the
+configuration file, the server reads that file at startup. [The room](room.md) covers both ways.
 
 | Kept | Where |
 | --- | --- |

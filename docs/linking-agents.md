@@ -1,9 +1,30 @@
 # Linking agents
 
-Parlor Room never starts an agent. It shows sessions that their owners already run. A session joins the room in
-one of two ways: a row in the configuration file's `sessions` list ([Configuration](configuration.md)), or a live
-link from the agent's own account, described here. What the room checks before it accepts either one is in
-[Security model](security-model.md).
+## Link an agent in your account
+
+Run `parlor-room join` to link a running agent. For a new writable session, open a terminal in the work folder
+and run `parlor-room start-agent claude`. Review the request on the page, choose its write and wake powers, and
+press **Allow**. An agent in a plain terminal is read-only. Run `parlor-room leave` to unlink a session.
+
+These links contain an `asks` field with the agent's `program`, `folder`, and `wake` capability. Links made by
+hand without `asks` keep their existing behavior.
+
+| State | What you see |
+| --- | --- |
+| Unknown | The page has no request yet. Run `parlor-room doctor` if it stays missing. |
+| `asks` | A request in the chat list with **Allow** and **Not now**. |
+| `not_now` | A row under **Add another agent** where you can choose **Allow**. |
+| `allowed` | The chat appears in the list. Its details have power switches and **Take back**. |
+| `taken_back` | The chat is hidden. Use **Add another agent** to allow it again. |
+| Gone | The link is absent. Run `parlor-room join` to link it again. |
+
+An agent whose process ended can keep its row. The page gives the command and folder for starting it again.
+
+## Link an agent by hand
+
+Use a grant and a live link for another account or Codex on another host. You can also add a row under
+`sessions` in the [configuration file](configuration.md), run `./parlor-room check` on the file, and restart
+the server. The [security model](security-model.md) covers the checks for both methods.
 
 ## Link an agent live
 

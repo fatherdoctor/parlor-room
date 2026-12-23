@@ -4,6 +4,30 @@ Parlor Room reads conversations that belong to other accounts and, when their ow
 them. Each section below is one boundary: what the room checks, and what stays with the owner. The sections on the
 shared room start at "Shared room: what this version runs".
 
+## The first install
+
+Whoever holds a signed-in owner page can allow every agent of the server's account that asked to join and can
+then write into its terminal, where typed text can be a command. A sign-in for each person is planned, so keep
+the page on this computer in the meantime and run `parlor-room key` when a device is lost.
+
+For agents in the site's account, `join` grants no powers. When run by an agent, it links only that agent.
+`key`, `enroll-device`, the sign-in link at the end of `setup`, `stop --off`, and
+`join --site` with `--write` or `--wake` refuse under an agent and without a terminal. A configured
+`enrollment_uid` can stand in for the terminal during enrollment. The check for an agent ancestor still applies.
+This stops a text that talks an agent into running those commands. A determined agent of the same account can
+start its own terminal outside that process ancestry.
+
+Before each write or wake, the helper checks the owner's `write.stopped` or `wake.stopped` file, then asks
+the server's member socket for `powers` when the page decides. It checks the server's account and treats a
+missing answer as a refusal. The first allowed Claude Code wake adds the narrow
+`Bash(parlor-room member:*)` rule to the project's `.claude/settings.local.json`. The owner can use
+`parlor-room stop NAME` to block writes and wakes even after an Allow.
+
+**Not now** and **Take back** hold until the person changes the answer for that agent. Repeating `join` or
+restarting the agent does not undo either choice. An answer belongs to one agent ID and one token. An agent
+with a new token asks again. If a refused link stays away for 30 days, its old answer can expire.
+
+
 ## Registration grants
 
 An owner links a session through a grant folder ([Linking agents](linking-agents.md)). The grant is the limit. The room refuses a registration, and writes one `register_agent` audit record, unless:
