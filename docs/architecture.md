@@ -186,7 +186,8 @@ The owner of the project decided this rule. A change of it needs the owner's dec
 
 1. **Send types the message into the agent's own session at once, and presses Enter.** It is the same as text that
    the owner types in that terminal (`terminal_gate.py`, `Gate.send` and `Gate.paste`). The server converts CR LF to LF and expands tabs to four spaces.
-   Raw paste (`paste-buffer -p -r`) preserves LF with or without bracketed paste marks. The gate checks the program again before sending Enter
+   A text with a line break uses raw paste (`paste-buffer -p -r`), which preserves LF with or without bracketed paste
+   marks; a text of one line uses `paste-buffer -p`. The gate checks the program again before sending Enter
    as a separate key.
 2. **The state of the agent is no reason to wait or refuse.** The message is typed during a turn, over a draft and at
    an open question. The agent's own program decides when it reads it. Parlor Room keeps no queue, and nothing is sent

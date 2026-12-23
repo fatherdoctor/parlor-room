@@ -449,8 +449,9 @@ class Gate:
         before the paste means that nothing was typed. After it, a failure sends no key and tries nothing again.
         The text on the screen of a registered pane is never a reason to stop.
 
-        Raw paste preserves LF even when tmux emits no bracketed paste marks.
-        Enter stays a separate key after the program check."""
+        Raw paste (`-r`) preserves LF even when tmux emits no bracketed paste marks. A text of one line has no LF
+        and keeps the plain command. Enter stays a separate key after the program check."""
+        flags = "-p -r" if "\n" in message else "-p"
         marker = state[0]
         pane_format = INPUT_FORMAT if self.registered else PANE_FORMAT
         # The state of a registered pane holds the accepted name. A scratch probe has no provider process: its
@@ -466,7 +467,7 @@ class Gate:
                 # One tmux command checks the program in front and pastes, with no wait between the two.
                 condition = self.pane_condition(pane_format, marker, name)
                 result = self.call("if-shell", "-F", "-t", self.pane, condition,
-                                   f"paste-buffer -p -r -b {buffer} -t {self.pane} ; display-message -p pasted",
+                                   f"paste-buffer {flags} -b {buffer} -t {self.pane} ; display-message -p pasted",
                                    "display-message -p stale", timeout=timeout).strip()
             except (OSError, subprocess.SubprocessError) as exc:
                 raise DeliveryUnconfirmed from exc
