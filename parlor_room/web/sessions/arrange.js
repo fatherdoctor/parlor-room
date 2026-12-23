@@ -91,12 +91,9 @@ function scrollAlong(press) {
 // A drop can move the original button before the browser sends its click.
 function suppressClick() {
   const listeners = new AbortController();
-  const stop = () => {
-    listeners.abort();
-    clearTimeout(timer);
-  };
+  const stop = () => listeners.abort();
   const options = { capture: true, signal: listeners.signal };
-  const timer = setTimeout(stop, 500);
+  // A canceled press can stay down until the user releases it or starts another press.
   window.addEventListener("pointerdown", stop, options);
   window.addEventListener("click", event => {
     if (!event.detail) return;

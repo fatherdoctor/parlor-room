@@ -206,7 +206,9 @@ def set_order(request):
         place = order.index(before)
     order.insert(place, chat)
     write_order(settings.access, order, away)
-    return {"order": order}
+    # Match the list's group order while keeping the saved positions of absent chats.
+    visible = iter(ordered_rows(rows, order))
+    return {"order": [next(visible)["id"] if item in groups else item for item in order]}
 
 
 def set_color(request):

@@ -39,9 +39,10 @@ class OrderTests(ServedCase):
             ("same chat", ("kite", "kite", self.token), (422, "invalid_order"), "rivet moss pebble kite juniper"),
             ("other group", ("kite", "juniper", self.token), (422, "invalid_order"), "rivet moss pebble kite juniper"),
             ("new chat", lambda: rows.update(scout=scout), None, "rivet moss pebble kite scout juniper"),
-            ("away", lambda: rows.pop("moss"), None, "rivet pebble kite scout juniper"),
-            ("move while away", ("scout", "kite", self.other), 200, "rivet pebble scout kite juniper"),
-            ("back", lambda: rows.update(moss=sample_moss), None, "rivet moss pebble scout kite juniper"),
+            ("move after joining", ("kite", "moss", self.token), 200, "rivet kite moss pebble scout juniper"),
+            ("away", lambda: rows.pop("moss"), None, "rivet kite pebble scout juniper"),
+            ("move while away", ("scout", "kite", self.other), 200, "rivet scout kite pebble juniper"),
+            ("back", lambda: rows.update(moss=sample_moss), None, "rivet scout kite moss pebble juniper"),
         ]
         sample_moss = rows["moss"]
         self.assertEqual(move("kite", None, None), UNAUTHORIZED)
@@ -79,4 +80,4 @@ class OrderTests(ServedCase):
         code, answer = self.call("GET", "/api/sessions", self.other)
         self.assertEqual(code, 200)
         shown = [row["id"] for row in answer["sessions"]]
-        self.assertEqual(shown, "rivet moss pebble scout moss-1 kite moss-0 juniper".split())
+        self.assertEqual(shown, "rivet scout moss-1 kite moss pebble moss-0 juniper".split())

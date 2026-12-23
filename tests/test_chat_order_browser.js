@@ -132,6 +132,8 @@ async function exercise(browser, touch) {
       const rivet = await point("rivet");
       await drag("rivet", { x: rivet.x, y: heading.y + heading.height / 2 });
       await page.keyboard.press("Escape");
+      await page.waitForTimeout(600);
+      await page.mouse.move(rivet.x, rivet.y);
       await page.mouse.up();
       await check(gather, 0);
       assert.equal(hash(), "#s=kite");
