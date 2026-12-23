@@ -15,8 +15,6 @@ from ..local_socket import clear_socket
 from ..site_config import SOCKET_NAME, WAKE_LEDGER_NAME
 from . import catalog, members, store, wake, wake_ledger
 
-BUILT = True
-
 START_SECONDS = 10
 NO_SOCKET = "Rooms cannot be made yet: set agent_socket in the configuration once, and restart the server."
 AGAIN_SECONDS = 5  # the wait before a member socket that ended by an error is opened again

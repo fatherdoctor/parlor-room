@@ -65,8 +65,6 @@ from ..terminal_readiness import (OPEN_DIALOG_WORDS, classify, has_dialog_word, 
 from ..transcript import RECEIPT_CLOCK_MARGIN, claude_user_text, matches_receipt, recorded_time
 
 
-BUILT = True
-
 CLOCK = time.time
 MONOTONIC = time.monotonic
 

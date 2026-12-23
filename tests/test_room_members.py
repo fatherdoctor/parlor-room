@@ -305,9 +305,6 @@ class KernelTests(unittest.TestCase):
 
 
 class ModuleTests(unittest.TestCase):
-    def test_the_module_is_built(self):
-        self.assertIs(members.BUILT, True)
-
     def test_the_request_limits(self):
         self.assertEqual((members.CONNECTIONS, members.READ_SECONDS, members.REQUEST_LIMIT, members.REQUEST_WINDOW,
                           members.Identity.WALK_STEPS), (4, 0.5, 30, 60, 32))

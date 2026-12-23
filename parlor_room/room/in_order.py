@@ -18,8 +18,6 @@ member that left the room before its turn came. No other place holds a turn:
 from . import mutes, triggers
 
 
-BUILT = True
-
 # A member that said "I work on it" has this long from then. Without that, it has `reply_wait` of the room.
 WORKING_WAIT = 60 * 60
 

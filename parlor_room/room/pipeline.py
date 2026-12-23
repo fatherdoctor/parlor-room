@@ -18,9 +18,6 @@ from types import SimpleNamespace
 from ..site_config import OPERATOR_ID
 
 
-# Complete at A1 and frozen after it (architecture, section 4.1).
-BUILT = True
-
 # The clock of this file. Tests replace it.
 CLOCK = time.time
 

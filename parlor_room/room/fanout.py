@@ -14,8 +14,6 @@ from . import images, in_order, members, mentions, mutes, store, triggers
 from .pipeline import Delivery
 
 
-BUILT = True
-
 # One `read` answer: at most this many `items`, and this many bytes of JSON for `triggers` and `items` together.
 MAX_ITEMS = 50
 MAX_BYTES = 256 * 1024

@@ -16,8 +16,6 @@ from . import catalog, pipeline
 from .pipeline import PostContext, Principal, Refusal
 
 
-BUILT = True
-
 # The number of messages in one page of `/history`, as in the snapshot.
 HISTORY_MESSAGES = 80
 

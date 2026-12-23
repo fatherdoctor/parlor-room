@@ -34,9 +34,6 @@ class RateTests(unittest.TestCase):
         with store.transaction("desk") as tx:
             return rate.retry_after(tx, BUCKET, limit, window_s)
 
-    def test_the_module_is_built(self):
-        self.assertIs(rate.BUILT, True)
-
     def test_a_full_window_refuses_until_the_oldest_charge_leaves_it(self):
         self.assertIs(self.charge("a"), True)
         self.now += 20

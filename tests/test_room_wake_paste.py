@@ -341,9 +341,6 @@ class PaneCase(unittest.TestCase):
 
 
 class LineTests(unittest.TestCase):
-    def test_the_module_is_built(self):
-        self.assertIs(wake_paste.BUILT, True)
-
     def test_the_line_is_one_short_plain_line(self):
         self.assertIsNone(validate_message(WAKE_LINE, multiline=False))
         self.assertLessEqual(len(WAKE_LINE), 60)

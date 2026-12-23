@@ -72,7 +72,7 @@ class ApiCase(unittest.TestCase):
         self.gates.store, self.gates.rate = RealStore(), rate
         self.now = NOW
         for owner, name, value in (
-                (room, "WINDOWS", False), (room, "ALLOW_STUBS", True), (store, "CLOCK", lambda: self.now),
+                (room, "WINDOWS", False),(store, "CLOCK", lambda: self.now),
                 (members, "roster", lambda tx: tx.room.members), (audit, "_STRICT_FIELDS", True),
                 (pipeline, "real_gates", lambda: self.gates), (server, "STREAM_POLL_SECONDS", 0.01)):
             self.enterContext(patch.object(owner, name, value))
@@ -150,8 +150,7 @@ class ApiCase(unittest.TestCase):
 
 
 class RouteTests(ApiCase):
-    def test_the_module_is_built_and_has_four_routes(self):
-        self.assertIs(api.BUILT, True)
+    def test_the_module_has_four_routes(self):
         self.assertEqual({key: route.action for key, route in api.ROUTES.items()}, {
             ("GET", "/api/room/events"): None, ("GET", "/api/room/history"): None,
             ("POST", "/api/room/send"): "room_send", ("GET", "/api/room/summary"): None})

@@ -58,7 +58,6 @@ from . import cli, in_order, pipeline, triggers
 from .pipeline import Decision, PostContext, Principal, Refusal
 
 
-BUILT = True
 SECTION = None
 
 # The clock of the waits of this file. Tests replace it.

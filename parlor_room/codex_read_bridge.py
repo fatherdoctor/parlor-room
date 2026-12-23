@@ -354,7 +354,7 @@ class CodexWake:
         """
         if not self.on() or getattr(adapter, "allow_wake", None) is not True:
             return "off", None
-        if wake_stamp is None or wake_stamp.BUILT is not True:
+        if wake_stamp is None:
             return "unavailable", None
         cause = "operator" if cause == "operator" and self.honors_operator() else "auto"
 

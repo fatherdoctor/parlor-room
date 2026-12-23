@@ -127,8 +127,6 @@ class WakeCase(unittest.TestCase):
         self.wake_file = self.root / "wake.json"
 
         self.stamp, self.paste, self.watches, self.audits, self.tmux = FakeStamp(), FakePaste(), [], [], []
-        for part in (wake_owner.wake_stamp, wake_owner.wake_watch, wake_owner.wake_paste):
-            self.enterContext(patch.object(part, "BUILT", True))
         self.enterContext(patch.object(wake_owner.wake_stamp, "take", self.stamp.take))
         self.enterContext(patch.object(wake_owner.wake_stamp, "give_back", self.stamp.give_back))
         self.enterContext(patch.object(wake_owner.wake_paste, "paste", self.paste.paste))
@@ -526,7 +524,7 @@ class WakeTests(WakeCase):
         self.assertEqual(self.gate.wake("auto"), {"accepted": False, "reason": "unavailable"})
         self.stamp.answer = True
         self.assertEqual(self.gate.wake("auto"), {"accepted": False, "reason": "unavailable"})
-        for error in (OSError("invented"), ValueError("invented"), RuntimeError("not built")):
+        for error in (OSError("invented"), ValueError("invented"), RuntimeError("invented")):
             with self.subTest(error=type(error).__name__):
                 self.stamp.error = error
                 self.assertEqual(self.gate.wake("auto"), {"accepted": False, "reason": "unavailable"})
@@ -676,13 +674,6 @@ class WakeTests(WakeCase):
                 patch.object(RegisteredGate, "rediscover", return_value=True):
             self.assertEqual(self.gate.wake("auto"), {"accepted": True})
 
-    def test_a_part_that_is_a_stub_answers_unavailable(self):
-        for part in (wake_owner.wake_stamp, wake_owner.wake_watch, wake_owner.wake_paste):
-            with self.subTest(part=part.__name__), patch.object(part, "BUILT", False):
-                self.assertEqual(self.gate.wake("operator"), {"accepted": False, "reason": "unavailable"})
-        self.assert_nothing_typed()
-        self.assertEqual(self.watches, [])
-
     def test_every_attempt_writes_one_record_with_its_word_and_no_text(self):
         self.gate.wake("operator")
         self.paste.before_stamp = Pasted("refused", "unknown")
@@ -748,7 +739,7 @@ class WatchTests(WakeCase):
 
     def test_a_watch_that_does_not_start_leaves_the_answer(self):
         def broken(transcript_fd, is_idle, signal, clock=time.monotonic):
-            raise RuntimeError("not built")
+            raise RuntimeError("invented")
 
         with patch.object(wake_owner.wake_watch, "Watch", broken):
             self.busy()
@@ -1043,8 +1034,7 @@ class TurnTests(WakeCase):
 
 
 class MainTests(WakeCase):
-    def test_the_module_is_built_and_main_is_its_one_function(self):
-        self.assertIs(wake_owner.BUILT, True)
+    def test_main_is_the_one_function_of_the_module(self):
         own = [name for name, value in inspect.getmembers(wake_owner, inspect.isfunction)
                if value.__module__ == wake_owner.__name__]
         self.assertEqual(own, ["main"])
@@ -1058,17 +1048,6 @@ class MainTests(WakeCase):
         self.assertEqual(len(served), 1)
         self.assertEqual((served[0].endpoint, served[0].enable_path), (self.root / "wake.sock", self.wake_switch))
         self.assertFalse((self.root / "wake.sock").exists())
-
-    def test_main_does_not_start_while_a_part_is_a_stub(self):
-        for part in (wake_owner.wake_stamp, wake_owner.wake_watch, wake_owner.wake_paste):
-            name = part.__name__.rpartition(".")[2]
-            with self.subTest(part=name), patch.object(part, "BUILT", False), \
-                    patch.object(wake_owner, "read_registration") as read, \
-                    self.assertRaises(SystemExit) as caught:
-                wake_owner.main([str(self.wake_file)])
-            self.assertIn("not built", str(caught.exception.code))
-            self.assertIn(name, str(caught.exception.code))
-            read.assert_not_called()
 
     def test_main_stops_with_a_reason_for_a_bad_file(self):
         with patch.object(WakeGate, "serve") as serve:

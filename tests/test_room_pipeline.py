@@ -8,19 +8,17 @@ import contextlib
 import inspect
 import io
 import json
-import re
 import tempfile
 import tomllib
 import unittest
-from contextlib import ExitStack
 from fnmatch import fnmatchcase
 from importlib import import_module
 from pathlib import Path
 from unittest.mock import patch
 
-from parlor_room import config_store, room, sessions
+from parlor_room import room, sessions
 from parlor_room.__main__ import main
-from parlor_room.room import api, cli, members, mutes, pipeline
+from parlor_room.room import api, cli, members, pipeline
 from parlor_room.room.pipeline import (Decision, Message, PostContext, Principal, Refusal, Stored, WakeAnswer,
                                        WakeContext)
 from parlor_room.server import Server
@@ -725,19 +723,7 @@ class RefusalTests(unittest.TestCase):
 
 
 class ModuleTests(unittest.TestCase):
-    """The module files of the room, their marks and their fakes."""
-
-    def test_the_marks_decide_what_is_built(self):
-        marks = {}
-        for name in room.MODULES:
-            with self.subTest(module=name):
-                marks[name] = import_module(f"parlor_room.room.{name}").BUILT
-                self.assertIs(type(marks[name]), bool)
-        self.assertEqual(room.BUILT, tuple(name for name in room.MODULES if marks[name] is True))
-        self.assertEqual(room.stubs(), tuple(name for name in room.MODULES if marks[name] is not True))
-        self.assertEqual(room.built(), room.BUILT)
-        # The pipeline was complete at the first skeleton step.
-        self.assertIn("pipeline", room.BUILT)
+    """The module files of the room and their fakes."""
 
     def test_every_module_file_of_the_design_exists(self):
         folder = ROOT / "parlor_room" / "room"
@@ -809,19 +795,6 @@ class ConfiguredRoomCase(unittest.TestCase):
                 "access_file": str(self.folder / "access.json"), "sessions": list(rows or [session_row()]),
                 **fields}
 
-    def build_all(self, stack, unfinished=()):
-        """Mark every module finished, except the named ones."""
-        for name in room.MODULES:
-            module = import_module(f"parlor_room.room.{name}")
-            stack.enter_context(patch.object(module, "BUILT", name not in unfinished))
-
-    def half_built(self):
-        """Mark one module a stub for the rest of the test, whatever the marks of this version say. So a test of
-        the refusal holds after the last module is built."""
-        mark = patch.object(mutes, "BUILT", False)
-        mark.start()
-        self.addCleanup(mark.stop)
-
 
 class StartCheckTests(ConfiguredRoomCase):
     def test_a_configuration_without_a_room_runs_as_before(self):
@@ -836,79 +809,21 @@ class StartCheckTests(ConfiguredRoomCase):
             self.assertEqual(run("serve", path), (0, "", ""))
         serve.assert_called_once()
 
-    def test_a_room_block_refuses_to_start_while_the_room_is_half_built(self):
-        self.half_built()
-        # The refusal names every module whose mark is not true, in the order of MODULES.
-        self.assertIn("mutes", room.stubs())
-        unfinished = "unfinished: " + ", ".join(room.stubs()) + ")"
-        with self.assertRaisesRegex(ValueError, "not built yet.*" + re.escape(unfinished)):
-            Settings(self.config(room=room_block()))
-        path = self.folder / "config.json"
-        path.write_text(json.dumps(self.config(room=room_block())))
-        with patch.object(Server, "serve_forever") as serve:
-            code, _, err = run("serve", path)
-        self.assertEqual(code, 1)
-        self.assertIn("Refused: The room is not built yet", err)
-        serve.assert_not_called()
-
-    def test_one_stub_is_enough_to_refuse(self):
-        for name in room.MODULES:
-            with self.subTest(stub=name), ExitStack() as stack:
-                self.build_all(stack, unfinished=(name,))
-                with self.assertRaisesRegex(ValueError, rf"unfinished: {name}\)"):
-                    Settings(self.config(room=room_block()))
-
     def test_a_finished_room_starts(self):
-        with ExitStack() as stack:
-            self.build_all(stack)
-            self.assertEqual(room.BUILT, room.MODULES)
-            settings = Settings(self.config(room=room_block()))
+        settings = Settings(self.config(room=room_block()))
         self.assertEqual(settings.room.members[0], RoomMember("claude-a", "claude-a", TOKEN,
                                                              "/srv/parlor-links/claude-a/wake.sock"))
 
     def test_a_room_block_refuses_to_start_on_windows(self):
-        # Neither a finished room nor the test flag lifts this.
-        with ExitStack() as stack:
-            self.build_all(stack)
-            stack.enter_context(patch.object(room, "ALLOW_STUBS", True))
-            stack.enter_context(patch.object(room, "WINDOWS", True))
+        with patch.object(room, "WINDOWS", True):
             with self.assertRaisesRegex(ValueError, "Windows host"):
                 Settings(self.config(room=room_block()))
             # Without a room block the same host loads as before.
             self.assertIsNone(Settings(self.config()).room)
 
-    def test_the_test_flag_runs_a_half_built_room_and_is_off_by_default(self):
-        self.half_built()
-        self.assertIs(room.ALLOW_STUBS, False)
-        with patch.object(room, "ALLOW_STUBS", True):
-            self.assertEqual(Settings(self.config(room=room_block())).room.id, "room")
-
-    def test_a_save_with_a_room_block_is_refused_and_the_file_stays(self):
-        self.half_built()
-        path = self.folder / "config.json"
-        path.write_text(json.dumps(self.config()))
-        before = path.read_text()
-        with self.assertRaisesRegex(config_store.ConfigError, "not built yet"):
-            config_store.save_config(path, self.config(room=room_block()), Settings)
-        self.assertEqual(path.read_text(), before)
-
-    def test_the_check_command_refuses_a_room_block(self):
-        self.half_built()
-        path = self.folder / "config.json"
-        path.write_text(json.dumps(self.config(room=room_block())))
-        code, _, err = run("check", path)
-        self.assertEqual(code, 1)
-        self.assertIn("The room is not built yet", err)
-
 
 class RoomMemberSessionTests(ConfiguredRoomCase):
-    """Which sessions a room block may name. The test flag stands in for the modules that are not built."""
-
-    def setUp(self):
-        super().setUp()
-        flag = patch.object(room, "ALLOW_STUBS", True)
-        flag.start()
-        self.addCleanup(flag.stop)
+    """Which sessions a room block may name."""
 
     def test_a_member_must_name_a_configured_session(self):
         with self.assertRaisesRegex(ValueError, "not configured"):

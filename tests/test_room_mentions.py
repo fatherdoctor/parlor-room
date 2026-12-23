@@ -146,9 +146,6 @@ class WholeRoomTests(unittest.TestCase):
                 with self.subTest(body=body):
                     self.assertIs(mentions.whole_room(body), expected)
 
-    def test_the_module_is_built(self):
-        self.assertIs(mentions.BUILT, True)
-
     def test_each_word_in_a_paragraph_asks_the_room(self):
         self.asks(True, "{}", "{} please answer", "What do you think, {}?", "one\n{}\ntwo", "one\r\n\r\n{}", "({})",
                   "**{}**", "- {}", "# For {}", "@claude-a and {}", "@nobody-z, {}")
