@@ -220,6 +220,7 @@ The owner of the project decided this rule. A change of it needs the owner's dec
 | `api.py` | `/api/room/events`, `/api/room/history`, `/api/room/send` and `/api/room/summary` for the operator (section 10, point 6) | none | R1 |
 | `fanout.py` | one delivery row per member per message, the member feed, `ack` | `deliveries` | R2 |
 | `triggers.py` | a reply trigger: open, attach, consume once, cancel, expire | `reply_triggers` | R2 |
+| `in_order.py` | the answers in order: which member of a message is asked next. Its state is the column `round` of `reply_triggers` and the order of the rows of `deliveries` | none | R2 |
 | `wake_owner.py` | the owner-side wake endpoint that runs as each member's own user | none | R2 |
 | `wake_first.py` | the note beside the stamp file of a registration that had no transcript yet: a restart pins no unproven file | none (a file of the owner) | R2 |
 | `wake_stamp.py`, `wake_watch.py`, `wake_paste.py` (2026-12-21, second round) | parts of the owner's side, each its own file: the stamp file with the wake limits by cause (also used by the Codex bridge and the runner), the watch that sends the `idle` note, and the idle check with the 5-step paste | none (files of the owner) | R2 |
@@ -233,7 +234,7 @@ The owner of the project decided this rule. A change of it needs the owner's dec
 | `wake.py` | the wake controller (the room's `waker`): the wake limit of each member by its kind, the room wake cap, one repeat after 30 minutes, then warn and stop, the fixed banner | `wake_state` | R3 |
 | `wake_ledger.py` | the wake ledger, a file that other wake sources on the same host can share | none (a file) | R3 |
 | `policy.py` | the preset, the active window, the reply caps, the handoff number, the values and the pause of one member, the policy revision | `room_policy` | R5 |
-| `settings_api.py` | `POST /api/room/mute`, `/nudge`, `/remove` and `/add` for one member (section 10.6). Not built yet: `GET` and `POST /api/room/settings`: sections, preview, apply with a revision check | none | R5 |
+| `settings_api.py` | `POST /api/room/mute`, `/nudge`, `/remove` and `/add` for one member (section 10.6), and `/order` for the answers in order. Not built yet: `GET` and `POST /api/room/settings`: sections, preview, apply with a revision check | none | R5 |
 | `mutes.py` | mutes: scope, time, the suppressed count, the settings section for mutes | `mutes` | R7 |
 | `service.py` | the start and the end of every room in the server: its member socket and its wakes. `server.py` enters it before the first request; a room that cannot open stops the start | none | R9 |
 

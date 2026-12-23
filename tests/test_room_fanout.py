@@ -67,7 +67,8 @@ class FanoutCase(unittest.TestCase):
     @staticmethod
     def trigger_table(tx):
         tx.execute("CREATE TABLE IF NOT EXISTS reply_triggers (trigger_id TEXT PRIMARY KEY, member_id TEXT,"
-                   " trigger_seq INTEGER, source TEXT, state TEXT, reason TEXT, working_at REAL, outcome TEXT)")
+                   " trigger_seq INTEGER, source TEXT, state TEXT, reason TEXT, working_at REAL, outcome TEXT,"
+                   ' "round" INTEGER DEFAULT 0)')
 
     @staticmethod
     def wake_table(tx):

@@ -13,8 +13,8 @@ outcome. `sending` is committed before the endpoint is asked, so a room that sto
 its next start, records `uncertain` and asks nobody. Idea only, no code taken: agent-outbox, `store.py` (MIT), a
 lease committed before the act and an unclear attempt that is never tried again.
 
-A pass looks at one room: it cancels the triggers that an active mute hides, runs `triggers.expire`, reads the
-open triggers and makes at most one attempt for each member. `consider` and `nudge` only signal
+A pass looks at one room: it cancels the triggers that an active mute hides, runs `triggers.expire`, asks the next
+member of each turn in order (`in_order.advance`), reads the open triggers and makes at most one attempt for each member. `consider` and `nudge` only signal
 the thread of the room, so no post waits for an endpoint; a nudge of the operator (`Nudge`) reads the tables first,
 for its answer. The thread also passes every 5 seconds. It starts with
 the first signal, or with `Controller.start(room_id)` from the start code, and its first pass is the start pass.
@@ -31,7 +31,7 @@ import secrets
 import threading
 import time
 
-from . import endpoint, pipeline
+from . import endpoint, in_order, pipeline
 from .pipeline import Decision, Message, Principal, Refusal, WakeAnswer, WakeContext
 
 
@@ -122,6 +122,12 @@ class Tables:
         rows = cls.rows(tx, "deliveries", "SELECT state FROM deliveries WHERE member_id = ? AND seq = ?",
                         (member_id, seq))
         return not rows or rows[0]["state"] == "staged"
+
+    @classmethod
+    def asked_again(cls, tx, member_id, seq):
+        """The step of a turn opened after the member had acknowledged this message, and it did not acknowledge since."""
+        return bool(cls.rows(tx, "deliveries", "SELECT 1 FROM deliveries WHERE member_id = ? AND seq = ?"
+                             " AND state IN ('staged', 'fetched')", (member_id, seq)))
 
     @classmethod
     def room_wakes(cls, tx, window):
@@ -274,13 +280,15 @@ class Pass:
         self.roster = {member.member_id: member for member in gates.members.roster(tx)}
 
     def clear(self):
-        """Before any wake: a mute that became active cancels what it hides, and a trigger past its life ends."""
+        """Before any wake: a mute that became active cancels what it hides, a trigger past its life ends, and
+        the next member of a turn is asked."""
         gates, tx = self.gates, self.tx
         for trigger in gates.triggers.pending(tx):
             message = gates.store.get(tx, trigger["trigger_seq"])
             if message is not None and gates.mutes.hides(tx, trigger["member_id"], message) is True:
                 gates.triggers.cancel(tx, {"trigger": trigger["trigger_id"]}, "muted")
         gates.triggers.expire(tx)
+        in_order.advance(tx)
 
     def waiting(self):
         """Member ID -> its open triggers that still have wake work, each as `(trigger, row)`.
@@ -295,7 +303,8 @@ class Pass:
         for trigger in self.gates.triggers.pending(tx):
             row = Rows.get(tx, trigger["trigger_id"])
             covered = max(trigger["trigger_seq"], asked.get(trigger["trigger_id"]) or 0)
-            if acked.get(trigger["member_id"], 0) >= covered:
+            if (acked.get(trigger["member_id"], 0) >= covered
+                    and not Tables.asked_again(tx, trigger["member_id"], trigger["trigger_seq"])):
                 # The member acknowledged: its wakes are no longer stopped.
                 if row is not None and row["state"] == "stopped":
                     Rows.drop(tx, trigger["trigger_id"])

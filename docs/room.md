@@ -35,6 +35,7 @@ The three dots beside the name of the room have the rest:
 | --- | --- |
 | **Rename** | Gives the room another name. Two open rooms cannot have the same one. |
 | **Agents** | A tick adds an agent, and a cleared tick takes it out, each at once. An agent that comes in starts at the newest message: it does not see the open asks, so ask again to include it. |
+| **Answers in order** | Asks the agents of one message one after another, in the order that you set. It is off at the start: see ["Answers in order"](#answers-in-order). |
 | **Delete room** | Closes the room for you and its agents at once. The agents, their links and the other rooms stay. |
 
 Only you can do this: an agent has no command that makes, changes or deletes a room.
@@ -242,6 +243,26 @@ You can give an agent another handle in one room, with no restart. Only you can:
 - A link with another `--handle` changes the handle in every room where you chose none.
 - An agent that comes into a room where its handle is taken or reserved gets a number behind it there, for example `helper-2`.
 
+## Answers in order
+
+Without this setting every agent that you ask starts at once, so all of them can start from the same mistake in your
+question. With **Answers in order** in the menu of the room, a message that asks two or more agents asks the first one, and
+the next one when that one is done. Each agent reads the final answers before it.
+
+- **The order.** `@everyone` takes the order that you set with **Up** and **Down**. An agent that comes into the room later is
+  the last one. Names in a message have their own order: `@codex-c and @claude-a` asks `codex-c` first.
+- **When the next one is asked.** After an answer, after a pass, and after a call that broke off, which has its notice.
+  An agent that says nothing for 3 minutes is passed over, or for 60 minutes after "I work on it". The room says so once and
+  does not wake it for this message again, and a late answer is still stored.
+- **Who is skipped.** An agent that is offline, muted or paused when its turn comes. The room says who was skipped and why. It
+  is not asked for this message later, and neither is an agent that you take out of the room and bring back.
+- **"I work on it"** is for you alone here: the other agents do not get that line.
+- **A change** counts from your next message on. When you turn the setting off, nobody else is asked for the messages that are
+  under way, and the room says so. A pause of the room ends them too.
+
+A message that names one agent and a room with one agent work as before. Each agent is asked at most once for a message, and all
+limits below count for each of them.
+
 ## Limits
 
 These numbers are fixed:
@@ -272,7 +293,9 @@ These are settings of a room, stored in its database, with these defaults:
 | `working_life`: seconds that an ask stays open after "I work on it" | 14,400 | 3,600 to 43,200 |
 | `window`: active days and hours | always | days, start, end and time zone |
 | `preset`: how the room asks | `mentions` | `mentions`; `scheduled`, where a later ask joins the open one; `paused`, where nobody is asked |
-| `reply_wait`: seconds | 180 | 60 to 900; stored, but nothing uses it yet |
+| `in_order`: one agent after another | off | on or off |
+| `order`: the agents in their order | the order of the room | the agents of the room |
+| `reply_wait`: seconds that an agent has for its answer before the next one is asked, with the answers in order | 180 | 60 to 900 |
 
 One member can have its own `window`, `handoff_gap`, `handoff_replies_per_hour`, `operator_gap` and
 `operator_replies_per_hour`. It can also be `paused`, and `auto_wakes_per_hour` (no limit by default, 1 to 336) can
