@@ -168,6 +168,8 @@ def write_order(access, order, away):
 
 def kept_order(settings, rows):
     access = settings.access
+    if access is None:
+        return []
     stored = read_order(access)
     order, away = retained_order(*stored, {row["id"] for row in rows})
     if (order, away) != stored:

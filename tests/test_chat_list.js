@@ -19,6 +19,7 @@ class Node {
     return siblings[siblings.indexOf(this) + 1] ?? null;
   }
   get children() { return this.childNodes.filter(node => node.tag !== null); }
+  contains(node) { return node === this || this.childNodes.some(child => child.contains(node)); }
   get textContent() { return this.tag === null ? this.data : this.childNodes.map(node => node.textContent).join(""); }
 
   insertBefore(node, next) {
@@ -74,6 +75,8 @@ let selected;
 const linkSections = { "quick-links": new Node("nav"), "mobile-quick-links": new Node("nav") };
 const env = {
   html, render, ChatList, QuickLinks,
+  document: globalThis.document,
+  moveChat() {},
   quickLinks: [],
   element: id => linkSections[id],
   active: sessions[0],
@@ -89,7 +92,8 @@ vm.runInContext(declarations(["renderQuickLinks", "renderSessions",
 const parts = row => row.children.filter(node => node.attributes.class !== "face");
 // The rows of a list, which stand below the heading of the agents.
 const rowsOf = list => {
-  const [heading, ...rows] = list.children;
+  const [notice, heading, ...rows] = list.children;
+  assert.equal(notice.attributes.role, "status");
   assert.deepEqual([heading.tag, heading.textContent], ["h2", "Agents"]);
   return rows;
 };
@@ -171,7 +175,10 @@ assert.equal(given[0].current, true);
 env.active = sessions[0];
 env.sessions = [];
 env.renderSessions();
-assert.equal(rail.children.length + drawer.children.length, 0);
+for (const list of [rail, drawer]) {
+  assert.equal(list.children.length, 1);
+  assert.equal(list.children[0].attributes.role, "status");
+}
 
 // Quick links: hidden while empty, drawn in both menus from the first answer, and opened outside the app.
 const sections = Object.values(linkSections);
