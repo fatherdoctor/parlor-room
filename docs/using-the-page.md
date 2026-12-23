@@ -95,6 +95,34 @@ next step of the agent. When a message did not arrive, the mark is a "!" with on
 A message that arrives late still gets its filled mark. A reload keeps the messages that did not arrive, in this browser
 tab. Only messages sent since the page was loaded, and those, have a mark.
 
+### Pictures
+
+When the agent of a chat takes pictures, a **+** stands in the message box. Choose up to four pictures there, paste them, or
+drop them onto the box. They wait above the text, each with an **x** to take it out, and they stay with the draft of their
+chat while you look at another one. A message can also be pictures alone.
+
+The page makes each picture small before it leaves the device: at most 2,000 pixels a side and 1 MiB. The new file has no
+place data and nothing else that the camera wrote into the photo. A moving GIF becomes a still. For a file that the browser
+does not know, the page says "This picture cannot be opened here."
+
+Send uploads the pictures first and then sends the message. The marks are those of every message, and the line below one that
+was not sent gives the reason:
+
+- "The picture did not reach the agent. Nothing was sent."
+- "The terminal has a draft."
+- "Codex takes no picture in this step. Send it again in a moment."
+
+When it says "Your draft is put aside there. Ctrl+S brings it back.", the text that stood in the terminal is safe, and that
+key in the terminal shows it again. When nobody knows whether the message arrived, sending it once more takes two presses, as
+for a text. If the first one arrived after all, both stand in the conversation. After a reload, a message whose pictures had
+not reached the server gives only its text back.
+
+The pictures stand over the text of a message. A picture that the agent shows is a message of its own, with its caption. Tap
+a picture for the large view; the close button, Escape and the back key close it. The server removes a picture after 30 days
+at the latest, and its place then says "Picture removed". "Picture not available" means that it did not load; a tap tries again.
+
+### Steps between messages
+
 Everything between two bubbles is one quiet line: "Ran 4 tools · sent 1 · got 2 · 41s". It counts the tool
 calls, the messages sent to and got from other sessions, the notices and the failed calls. The time runs from the bubble before the
 line to the reply after it. A notice that stands alone is shown with its text. While the agent works, the same line says

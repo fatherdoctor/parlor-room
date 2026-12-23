@@ -129,6 +129,36 @@
 .receipt .says { display: block; padding: 3px calc(.75rem + 26px) 0 0; color: var(--muted); font-size: .8125rem; line-height: 1.35; text-align: end; }
 .receipt .again::after { content: ""; position: absolute; inset: min(0px, (100% - 44px) / 2) 0; }
 .copy { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
+/* The pictures of a message, over its text: one in its own shape, two to four as squares in a grid. row.js sets the ratio and
+   the width from the stored size, so the place is there before the picture is and stays when it does not come. */
+/* A bubble is as wide as what is in it, and a picture lies in its place without a width of its own. So the place has a fixed
+   width, and only its limit is a part of the bubble. */
+.pictures { max-inline-size: 100%; }
+.pictures:not([data-count="1"]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; inline-size: 26rem; }
+.pictures:not(:has(+ .copy:empty)) { margin-block-end: .4rem; }
+.picture-open {
+  display: block;
+  position: relative;
+  min-width: 44px;
+  min-height: 44px;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: .5rem;
+  background-color: color-mix(in srgb, currentColor 10%, transparent);
+  color: inherit;
+  aspect-ratio: 1;
+}
+.pictures[data-count="1"] > .picture-open {
+  inline-size: min(26rem, var(--picture-width), 22rem * var(--picture-ratio));
+  aspect-ratio: var(--picture-ratio);
+}
+.picture-open > :is(img, canvas) { position: absolute; inset: 0; display: block; inline-size: 100%; block-size: 100%; object-fit: cover; }
+.picture-missing { display: grid; position: absolute; inset: 0; place-items: center; padding: .25rem; font-size: .75rem; font-weight: 500; line-height: 1.3; text-align: center; overflow-wrap: anywhere; }
+.picture-gone { margin: 0; align-self: center; font-size: .8125rem; }
+.image-scroll canvas { display: block; }
 /* One quiet line between two bubbles, 4px from each: the gap of the list is taken back. */
 .activity { min-width: 0; margin-block: calc(4px - .7rem); }
 .activity:first-child, .load-earlier + .activity { margin-block-start: 0; }

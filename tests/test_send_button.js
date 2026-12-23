@@ -230,6 +230,20 @@ async function test() {
     assert.equal(h.env.activityStatus.hidden, true);
   }
 
+  // 4d. Pictures that wait are a draft of their own, also with no text.
+  const ready = { file: {} };
+  for (const [name, overrides, blocked, visible] of [
+    ["a picture alone", { pictures: true, draftPictures: [ready] }, false, false],
+    ["a picture that is not ready", { pictures: true, draftPictures: [ready, { file: null }] }, true, false],
+    ["a session that takes none now", { pictures: false, draftPictures: [ready] }, true, true],
+    ["a new conversation", { pictures: true, draftPictures: [ready], generation: "gen-2" }, true, true],
+  ]) {
+    const h = makeHarness({}, overrides, "");
+    h.env.renderFooter();
+    assert.equal(h.sendButton.getAttribute("aria-disabled"), blocked ? "true" : null, name);
+    assert.equal(h.env.activityStatus.hidden, !visible, `${name}: the reason as text`);
+  }
+
   // 5. Permission-prompt banner shows ONLY when a permission prompt is actually open.
   for (const status of [
     "Connected",

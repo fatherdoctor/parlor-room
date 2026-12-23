@@ -1,12 +1,12 @@
-// The image of a message and of a draft (room design, sections 3.4, 6.5 and 9.3).
+// The image of a message and of a draft (room design, sections 3.4, 6.5 and 9.3). What a chat with one agent needs too is in
+// lib/pictures.js.
 import { createSlice, getState, useStore } from "../core/store.js";
-import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { LargePicture, PictureCanvas, followPictures, pickPictures, postPicture } from "../lib/pictures.js";
+import { html, useEffect, useRef, useState } from "../vendor/preact-htm.js";
 
 const TYPES = ["image/png", "image/jpeg", "image/webp"];
 const MAX_BYTES = 10 * 1024 * 1024;
 const IMAGE_ID = /^[0-9a-f]{32}$/;
-// The server ends the read of a body after 60 seconds.
-const UPLOAD_TIMEOUT_MS = 65000;
 // The server deletes an upload that no message took in 60 minutes. A later try of the same draft uploads again.
 const KEPT_MS = 30 * 60 * 1000;
 
@@ -56,18 +56,8 @@ function chooseImage(context, files) {
   setDraftImage(roomId, { file, note });
 }
 
-// Kept here: a browser may drop an input that nothing holds while its picker is open.
-let picker = null;
-
 export function openPicker(context) {
-  picker = document.createElement("input");
-  picker.type = "file";
-  picker.accept = TYPES.join(",");
-  picker.addEventListener("change", ({ target }) => {
-    if (target.files.length) chooseImage(context, [...target.files]);
-    context.focus();
-  });
-  picker.click();
+  pickPictures({ accept: TYPES.join(","), take: files => chooseImage(context, files), done: () => context.focus() });
 }
 
 const sizeWords = bytes => bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KiB` : `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
@@ -75,33 +65,10 @@ const sizeWords = bytes => bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KiB
 // Twice the size on the page, for a screen with small pixels.
 const PREVIEW_SIDE = 160;
 
-// A canvas and not an <img>: the page's security header allows no blob: and no data: address.
 export function Preview({ file }) {
-  const canvas = useRef(null);
   const [size, setSize] = useState(null);
-  useEffect(() => {
-    let current = true;
-    setSize(null);
-    createImageBitmap(file).then(bitmap => {
-      const { width, height } = bitmap;
-      if (current) {
-        const scale = Math.min(1, PREVIEW_SIDE / Math.max(width, height));
-        const node = canvas.current;
-        node.width = Math.max(1, Math.round(width * scale));
-        node.height = Math.max(1, Math.round(height * scale));
-        const pen = node.getContext("2d");
-        pen.imageSmoothingQuality = "high";
-        pen.drawImage(bitmap, 0, 0, node.width, node.height);
-        setSize({ width, height });
-      }
-      bitmap.close();
-    }).catch(() => {
-      // The browser cannot draw it. The words stay, and the room decides about the file.
-    });
-    return () => { current = false; };
-  }, [file]);
   return html`
-    <canvas ref=${canvas} role="img" aria-label="Preview of the image" hidden=${!size}></canvas>
+    <${PictureCanvas} file=${file} side=${PREVIEW_SIDE} label="Preview of the image" onSize=${setSize} />
     <span class="draft-size">${size && `${size.width} × ${size.height}, `}${sizeWords(file.size)}</span>
   `;
 }
@@ -118,31 +85,10 @@ export function DraftImage({ context }) {
   useEffect(() => {
     const box = latest.current.field()?.closest(".composer");
     if (!box) return undefined;
-    const take = (event, files) => {
-      event.preventDefault();
+    return followPictures(box, { take: files => {
       chooseImage(latest.current, files);
       latest.current.focus();
-    };
-    const paste = event => {
-      const files = [...event.clipboardData?.files ?? []];
-      // Some programs put a picture of the copied text beside the text. The text is meant then.
-      if (files.length && !event.clipboardData.getData("text/plain")) take(event, files);
-    };
-    const over = event => {
-      if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
-    };
-    const drop = event => {
-      const files = [...event.dataTransfer?.files ?? []];
-      if (files.length) take(event, files);
-    };
-    box.addEventListener("paste", paste);
-    box.addEventListener("dragover", over);
-    box.addEventListener("drop", drop);
-    return () => {
-      box.removeEventListener("paste", paste);
-      box.removeEventListener("dragover", over);
-      box.removeEventListener("drop", drop);
-    };
+    } });
   }, []);
 
   if (!image) return null;
@@ -164,41 +110,26 @@ export function DraftImage({ context }) {
   `;
 }
 
-// The one request of the page beside core/api.js: `request` there sends JSON only and gives no answer of a POST, and
-// this one sends a file and needs the record. A refusal throws the same error.
-async function postImage(path, file, signal) {
-  const response = await fetch(path, {
-    method: "POST", cache: "no-store", credentials: "same-origin", headers: { "Content-Type": file.type }, body: file,
-    signal,
-  });
-  if (response.ok) {
-    const record = await response.json();
-    if (!IMAGE_ID.test(record?.image_id)) throw new Error("The upload has no usable answer");
-    return record.image_id;
+async function postImage(path, file) {
+  let record;
+  try {
+    record = await postPicture(path, file);
+  } catch (error) {
+    // outbox.js reads a 5xx as "no answer" and repeats the post. A full store is an answer, so it goes on as a refusal.
+    if (error.status === 507) Object.assign(error, { status: 409, error: error.error ?? "image_store_full" });
+    throw error;
   }
-  const answer = await response.json().catch(() => null);
-  const error = new Error("The image was not stored");
-  // index.js reads a 5xx as "no answer" and repeats the post. A full store is an answer, so it goes on as a refusal.
-  error.status = response.status === 507 ? 409 : response.status;
-  error.error = answer?.error ?? (response.status === 507 ? "image_store_full" : undefined);
-  error.retry_after = answer?.retry_after;
-  error.upload = true;
-  throw error;
+  if (!IMAGE_ID.test(record?.image_id)) throw new Error("The upload has no usable answer");
+  return record.image_id;
 }
 
 // Called before each try of a send. The answer is the `image_id` to send. A refused upload throws the error of core/api.js.
 export async function uploadImage({ roomId, clientMsgId, file }) {
   const known = uploaded.get(clientMsgId);
   if (known && Date.now() - known.at < KEPT_MS) return known.imageId;
-  const stop = new AbortController();
-  const timer = setTimeout(() => stop.abort(), UPLOAD_TIMEOUT_MS);
-  try {
-    const imageId = await postImage(imagePath({ room: roomId, client_msg_id: clientMsgId }), file, stop.signal);
-    uploaded.set(clientMsgId, { imageId, at: Date.now() });
-    return imageId;
-  } finally {
-    clearTimeout(timer);
-  }
+  const imageId = await postImage(imagePath({ room: roomId, client_msg_id: clientMsgId }), file);
+  uploaded.set(clientMsgId, { imageId, at: Date.now() });
+  return imageId;
 }
 
 // What the room has against the image, or undefined when the refusal is about something else.
@@ -220,24 +151,6 @@ export function putBackImage(roomId, file, note) {
 }
 
 // --- The image of a message ---
-
-function FullImage({ src, alt, image, onClose }) {
-  const dialog = useRef(null);
-  useLayoutEffect(() => { dialog.current.showModal(); }, []);
-  // The part that scrolls can take the focus, so the arrow keys move a large image.
-  return html`
-    <dialog class="room-dialog image-view" ref=${dialog} aria-label=${alt} onClose=${onClose}>
-      <div class="dialog-head">
-        <h2>Image</h2>
-        <button type="button" class="icon-button" title="Close" aria-label="Close"
-          onClick=${() => dialog.current.close()}><span class="close-cross" aria-hidden="true"></span></button>
-      </div>
-      <div class="image-scroll" role="region" aria-label="Full size" tabindex="0">
-        <img src=${src} alt=${alt} width=${image.width} height=${image.height} />
-      </div>
-    </dialog>
-  `;
-}
 
 const isSide = value => Number.isSafeInteger(value) && value > 0;
 
@@ -266,7 +179,8 @@ export function MessageImage({ image, roomId, senderName }) {
           setFailed(false);
           setAttempt(attempt + 1);
         }}>Load again</button></figcaption>`}
-      ${open && html`<${FullImage} src=${src} alt=${alt} image=${image} onClose=${() => setOpen(false)} />`}
+      ${open && html`<${LargePicture} src=${src} alt=${alt} width=${image.width} height=${image.height}
+        onClose=${() => setOpen(false)} />`}
     </figure>
   `;
 }

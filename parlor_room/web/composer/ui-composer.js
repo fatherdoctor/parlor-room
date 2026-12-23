@@ -6,9 +6,13 @@ import {
   activityStatus, answerUpcalls, composer, conversationHistory, element, events, followSessions, message, notice, setNotice,
   textElement, upcalls,
 } from "../core/legacy-dom.js";
+import { followPictures, madeSmall, newPictureId, pickPictures, postPicture } from "../lib/pictures.js";
 import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, renderSessionStatus } from "../messages/ui-messages.js";
-import { QUEUED, addToOutbox, askFor, pressedAgain, saveOutbox, sendOnceMore, settle } from "../messages/ui-outbox.js";
+import {
+  PICTURE_ASIDE, PICTURE_LOST, QUEUED, addToOutbox, askFor, pictureLine, picturesLost, pressedAgain, reconcileOutbox, saveOutbox,
+  sendOnceMore, settle,
+} from "../messages/ui-outbox.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { ComposerBox } from "./box.js";
 
@@ -44,7 +48,7 @@ export function sendBlockReason(session, state, draft = "") {
     if (state.connection === "stalled") return "No recent updates. Waiting for connection…";
     return "Connection lost. Reconnecting…";
   }
-  const hasDraft = Boolean(draft.trim());
+  const hasDraft = Boolean(draft.trim() || state.draftPictures?.length);
   if (hasDraft && state.draftGeneration !== state.generation) return STALE_DRAFT;
   // While a session takes one message at a time, the next one waits in the conversation (emptyOutbox).
   if (!state.canSend && state.delivery !== "pending") {
@@ -54,6 +58,8 @@ export function sendBlockReason(session, state, draft = "") {
   if (!hasDraft) {
     return "Type a message to send.";
   }
+  if (state.draftPictures?.length && !state.pictures) return "This session takes no pictures now.";
+  if (state.draftPictures?.some(picture => !picture.file)) return "Preparing the picture…";
   return "";
 }
 
@@ -72,8 +78,9 @@ function logBlockReason(session, state, reason) {
 
 // The phone never shows a button's title: a reason that stops a draft is written under the conversation.
 function visibleBlockReason(session, state, reason) {
-  if (!reason || !session?.send || !message.value.trim()) return "";
-  return reason;
+  if (!reason || !session?.send || !(message.value.trim() || state?.draftPictures?.length)) return "";
+  // It takes a moment, and the empty place of the picture shows it.
+  return reason === "Preparing the picture…" ? "" : reason;
 }
 
 export function syncComposer() {
@@ -102,8 +109,71 @@ export function syncComposer() {
 function drawBox(controls) {
   const stop = active && !stopButton.hidden ? { disabled: stopButton.disabled } : null;
   render(html`<${ComposerBox} viewId=${active?.id ?? ""} kind="session" onSubmit=${sendMessage} controls=${{
-    ...controls, stop, onStop: stopTurn, onInput: editDraft, onRefusedLine: refuseLine,
+    ...controls, stop, onStop: stopTurn, onInput: editDraft, onRefusedLine: refuseLine, pictures: waitingPictures(),
   }} />`, composer.parentNode, composer);
+}
+
+// --- The pictures of a draft ---
+
+const MAX_PICTURES = 4;
+
+// What the box shows of them: the "+" while the session takes pictures, and those that wait. They stay with the state of
+// their chat while another one is open, and go with it when the sign-in ends.
+function waitingPictures() {
+  const session = active;
+  const state = session && states.get(session.id);
+  if (!state) return null;
+  return {
+    offered: takesPictures(session, state), items: state.draftPictures ?? [], note: state.pictureNote ?? "",
+    onAdd: () => pickPictures({
+      accept: "image/*", multiple: true, take: files => addPictures(state, files), done: () => message.focus({ preventScroll: true }),
+    }),
+    onRemove: item => {
+      dropPicture(state, item);
+      state.pictureNote = "";
+      renderFooter();
+      message.focus({ preventScroll: true });
+    },
+  };
+}
+
+const takesPictures = (session, state) => session.send === true && state.pictures === true;
+
+function dropPicture(state, item) {
+  state.draftPictures = (state.draftPictures ?? []).filter(other => other !== item);
+  if (!state.draftPictures.length && !state.draft?.trim()) state.draftGeneration = null;
+}
+
+// `state` is the one of the chat that the person chose the files for: another chat can be open before they are ready.
+async function addPictures(state, files) {
+  const redraw = () => {
+    if (active && states.get(active.id) === state) renderFooter();
+  };
+  const waiting = state.draftPictures ?? [];
+  const free = MAX_PICTURES - waiting.length;
+  // Each has its place in the order at once, and no `file` until it is made small.
+  const added = files.slice(0, free).map(source => ({ source,
+    item: { clientId: newPictureId(), id: null, at: 0, file: null, width: 0, height: 0 } }));
+  if (!waiting.length && !state.draft?.trim()) {
+    state.draftGeneration = state.generation ?? state.lastGeneration;
+    state.feedback = null;
+  }
+  state.draftPictures = [...waiting, ...added.map(({ item }) => item)];
+  state.pictureNote = files.length > free ? "A message holds four pictures." : "";
+  redraw();
+  // One after the other: a phone has no memory for four large photos.
+  for (const { source, item } of added) {
+    if (!state.draftPictures.includes(item)) continue;
+    try {
+      Object.assign(item, await madeSmall(source));
+    } catch {
+      if (state.draftPictures.includes(item)) {
+        dropPicture(state, item);
+        state.pictureNote = "This picture cannot be opened here.";
+      }
+    }
+    redraw();
+  }
 }
 
 function renderActivity(state) {
@@ -202,7 +272,7 @@ export function renderFooter() {
     // a Stop that cannot be pressed: the box shows it only while its text is blank, and one press uses up its token.
     const token = state.controls?.stop;
     setNotice(state.status === "A question is open in the terminal." && typeof token === "string"
-      && !message.value.trim() && state.stopPress?.token !== token
+      && !message.value.trim() && !state.draftPictures?.length && state.stopPress?.token !== token
       ?"Answer in the terminal, or press Stop: it says no and ends the turn."
       : "Answer permission prompts in the terminal.");
   } else {
@@ -254,7 +324,9 @@ function sendMessage() {
     }
     return;
   }
-  addToOutbox(state, message.value, state.draftGeneration);
+  addToOutbox(state, message.value, state.draftGeneration, state.draftPictures);
+  state.draftPictures = [];
+  state.pictureNote = "";
   state.feedback = null;
   state.draft = message.value = "";
   state.draftGeneration = null;
@@ -296,6 +368,7 @@ async function emptyOutbox(session, state) {
 const SEND_ANSWER_MS = 15000;
 
 async function put(session, state, copy) {
+  if (copy.pictures?.length) return putPictures(session, state, copy);
   if (globalThis.navigator?.onLine === false) return settle(copy, "unsent");
   askFor(state, copy);
   try {
@@ -315,6 +388,84 @@ async function put(session, state, copy) {
   }
 }
 
+// The server drops an upload that no message used after an hour. Before that a second try needs no new upload.
+const UPLOAD_KEPT_MS = 30 * 60 * 1000;
+
+// First the pictures, then the message that names them. Until its one request goes out the agent can have nothing. After
+// that the page only looks for the submission in the snapshots (reconcileOutbox) and never sends it again by itself.
+async function putPictures(session, state, copy) {
+  if (globalThis.navigator?.onLine === false) return settle(copy, "unsent", pictureLine());
+  try {
+    // The pictures of a message that is sent once more are at the server.
+    if (!copy.repeats) {
+      copy.stage = "uploading";
+      saveOutbox(state);
+      for (const picture of copy.pictures) await upload(session, state, picture);
+    }
+  } catch (error) {
+    if ([409, 410].includes(error.status)) uploadAfresh(copy);
+    settle(copy, "unsent", picturesLost(copy) ? PICTURE_LOST : pictureLine());
+    if (error.status === 401) signInEnded(state);
+    return;
+  }
+  // The conversation or the sign-in can have ended during the upload, and the text is then with the recovered drafts.
+  if (![...(state.outbox ?? []), ...(state.heldMessages?.copies ?? [])].includes(copy)) return;
+  askFor(state, copy);
+  try {
+    const answer = await answered(request("/api/send", {
+      session: session.id, text: copy.text, generation: copy.generation, submission: copy.mark,
+      pictures: copy.pictures.map(picture => picture.id), ...(copy.repeats ? { again: copy.repeats } : {}),
+    }), SEND_ANSWER_MS);
+    const known = ["delivered", "unsent"].includes(answer?.state) ? answer.state : "unsure";
+    settle(copy, known, known === "unsent" ? pictureLine(answer) : "");
+    // The row goes when the conversation has the message, so these words stand under it.
+    if (answer?.aside === true && known !== "unsent") state.feedback = { text: PICTURE_ASIDE, error: false };
+  } catch (error) {
+    pictureSendFailed(state, copy, error);
+    if (error.status === 401) return signInEnded(state);
+  }
+  // A snapshot can have brought the message, or its state, before this answer.
+  reconcileOutbox(state);
+}
+
+async function upload(session, state, picture) {
+  const fresh = picture.id && Date.now() - picture.at < UPLOAD_KEPT_MS;
+  // After a reload the page has no file. The server says whether it still has the upload.
+  if (fresh || !picture.file) return;
+  if (picture.id) Object.assign(picture, { clientId: newPictureId(), id: null });
+  const query = new URLSearchParams({ session: session.id, client_id: picture.clientId });
+  const record = await postPicture(`/api/picture?${query}`, picture.file);
+  if (!/^[0-9a-f]{32}$/.test(record?.id ?? "")) throw new Error("The picture has no ID");
+  Object.assign(picture, { id: record.id, at: Date.now() });
+  saveOutbox(state);
+}
+
+// The server does not have these uploads for this message, so the next press sends the files again, when they are here.
+function uploadAfresh(copy) {
+  copy.repeats = null;
+  copy.pictures = copy.pictures.map(picture => ({ ...picture, clientId: newPictureId(), id: null, at: 0 }));
+}
+
+// A refusal comes before anything is typed. After every other failure nobody knows.
+function pictureSendFailed(state, copy, error) {
+  if (!(error.status >= 400 && error.status < 500)) return settle(copy, "unsure");
+  if (error.error === "not_unsure") {
+    // The server takes a second send only while the first one is uncertain. While it still works on that one, two presses
+    // are needed again.
+    const first = state.submissions?.find(row => row?.id === copy.repeats)?.state;
+    if (!["delivered", "unsent"].includes(first)) return settle(copy, "unsure");
+  }
+  if (["not_unsure", "picture_unavailable", "picture_gone"].includes(error.error)) uploadAfresh(copy);
+  const sentence = error.status === 422 && /\s/.test(error.error ?? "") ? `Not sent. ${error.error} Tap to try again` : pictureLine();
+  settle(copy, "unsent", picturesLost(copy) ? PICTURE_LOST : sentence);
+}
+
+function signInEnded(state) {
+  const texts = (state.outbox ?? []).filter(item => item.delivery !== "delivered").map(item => item.text);
+  state.outbox = [];
+  accessRequired(undefined, [...state.recoveredDrafts, ...texts, state.draft].filter(Boolean));
+}
+
 // A text with a line break or a tab that the server refused with a sentence: nothing of it was typed, and the person
 // may want it as one line. It goes back into the box with that sentence, and its row goes.
 // A box that already holds a new draft keeps it, and the message then stays a row that was not sent.
@@ -330,8 +481,10 @@ function backToBox(session, state, copy, sentence) {
 }
 
 function sendAgain(state, copy) {
-  // The draft in the box plays no part, so the reason is asked for the text of the message.
-  const reason = sendBlockReason(active, { ...state, draftGeneration: state.generation }, copy.text);
+  if (copy.pictures?.length && picturesLost(copy)) return bringTextBack(state, copy);
+  // The draft in the box plays no part, so the reason is asked for the text of the message, or for its pictures alone.
+  const reason = sendBlockReason(active, { ...state, draftGeneration: state.generation, draftPictures: [] },
+    copy.text.trim() ? copy.text : "Pictures") || (copy.pictures?.length && !state.pictures ? "This session takes no pictures now." : "");
   if (reason) setNotice(reason, true);
   else if (pressedAgain(copy)) {
     sendOnceMore(state, copy, state.generation);
@@ -341,14 +494,27 @@ function sendAgain(state, copy) {
   renderEvents(state);
 }
 
+// Neither the page nor the server has the pictures of this message, so only its text can go on.
+function bringTextBack(state, copy) {
+  if (!backToBox(active, state, copy, copy.text.trim() ? "The picture is lost. Add it again." : "The picture is lost.")) {
+    return setNotice("Send or clear the text in the box first. Then this one comes back to it.", true);
+  }
+  saveOutbox(state);
+  renderEvents(state);
+  renderFooter();
+  message.focus({ preventScroll: true });
+}
+
 // After each edit of the field: typing, a paste, or the dictation of the keyboard.
 function editDraft() {
   if (!active) return;
   const state = states.get(active.id);
   if (!state.draft?.trim() || !message.value) {
-    state.draftGeneration = message.value ? (state.generation ?? state.lastGeneration) : null;
+    // Pictures that wait are a draft already, and it belongs to the conversation they were added in.
+    if (!state.draftPictures?.length) state.draftGeneration = message.value ? (state.generation ?? state.lastGeneration) : null;
     state.feedback = null;
   }
+  state.pictureNote = "";
   state.draft = message.value;
   renderFooter();
 }
@@ -362,6 +528,10 @@ function refuseLine() {
 
 // The box needs no start here: index.html holds it locked and empty, and the first syncComposer draws over it.
 export function initComposer() {
+  const chosen = () => active && states.get(active.id);
+  followPictures(composer, {
+    wants: () => Boolean(chosen()) && takesPictures(active, chosen()), take: files => void addPictures(chosen(), files),
+  });
   element("clear-recovered-drafts").addEventListener("click", () => {
     if (!active) {
       showDraftRecovery();
