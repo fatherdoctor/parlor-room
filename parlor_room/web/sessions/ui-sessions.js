@@ -15,6 +15,7 @@ import { applySiteColor } from "../settings/colors.js";
 import { applySitePerson } from "../settings/person.js";
 import { applySiteDisplay } from "../settings/ui-settings.js";
 import { html, render } from "../vendor/preact-htm.js";
+import { afterDrag, orderNotice, orderRows, roomGroup } from "./arrange.js";
 import { ChatList, QuickLinks } from "./chat-list.js";
 
 let sessions = [];
@@ -24,6 +25,10 @@ const states = new Map();
 let refreshingSessions = false;
 let namedAt = -Infinity; // A list that was asked for before the last new name is old.
 let quickLinks = [];
+let moves = [];
+let savedOrder = [];
+let orderVersion = 0;
+let refreshAfterMove = false;
 
 // The slices of docs/architecture.md, section 5.3, that the v0.1 page has. This module creates them, so it holds
 // their only writers. `chats[id]` is the v0.1 state of one session: the modules still change its fields in place
@@ -56,15 +61,20 @@ function markChoice(choosing) {
   if (!choosing && rail.contains(document.activeElement) && rail.offsetWidth === 0) sessionsButton.focus();
 }
 
-answerUpcalls({ accessRequired, chatNamed, refreshSessionSummaries, renderSessions });
+answerUpcalls({ accessRequired, chatNamed, moveChat, refreshSessionSummaries, renderSessions });
 
 export function accessRequired(text = "Ask the console administrator for a new access link.", recoveredDrafts = displayedRecovery) {
   stopPlayback();
   closeStream();
   active = null;
   sessions = [];
+  moves = [];
+  savedOrder = [];
+  if (typeof orderVersion === "number") orderVersion += 1;
+  refreshAfterMove = false;
   quickLinks = [];
   states.clear();
+  if (typeof orderNotice === "object") orderNotice.update(() => ({ text: "", failed: false }));
   if (typeof publishSessions === "function") publishSessions();
   message.value = "";
   showDraftRecovery({ recoveredDrafts });
@@ -92,8 +102,11 @@ function renderQuickLinks() {
 // Draws at once, so a caller that changed a state's fields in place sees them on the page when this returns.
 export function renderSessions() {
   for (const list of lists) {
+    const focused = document.activeElement;
+    const keepFocus = list.contains(focused);
     render(html`<${ChatList} entries=${sessions} states=${states} activeId=${active?.id ?? null}
-                             onSelect=${selectSession} />`, list);
+                             onSelect=${selectSession} onMove=${moveChat} />`, list);
+    if (keepFocus && focused.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
   }
   renderQuickLinks();
 }
@@ -213,6 +226,67 @@ function chatNamed(id, { look, face }, { given, agent }) {
   renderSessions();
 }
 
+function showOrder() {
+  const order = [...savedOrder];
+  for (const { chat, before } of moves) {
+    const index = order.indexOf(chat);
+    if (index !== -1) order.splice(index, 1);
+    const target = order.indexOf(before);
+    order.splice(target === -1 ? order.length : target, 0, chat);
+  }
+  sessions = orderRows(sessions, order);
+  publishSessions();
+  renderSessions();
+}
+
+function moveChat(chat, before) {
+  const move = { chat, before };
+  const start = !moves.length;
+  if (start) savedOrder = sessions.map(row => row.id);
+  moves.push(move);
+  orderVersion += 1;
+  showOrder();
+  const entry = sessions.find(row => row.id === chat);
+  const group = sessions.filter(row => roomGroup(row) === roomGroup(entry));
+  orderNotice.update(() => ({ text: `${entry.label}, ${group.indexOf(entry) + 1} of ${group.length}`, failed: false }));
+  if (start) void saveMoves();
+}
+
+function refreshMovedList() {
+  if (!refreshAfterMove || refreshingSessions || moves.length) return;
+  refreshAfterMove = false;
+  void refreshSessionSummaries();
+}
+
+async function saveMoves() {
+  while (moves.length) {
+    const move = moves[0];
+    let order;
+    try {
+      ({ order } = await request("/api/settings/order", move));
+      if (!Array.isArray(order)) throw new TypeError("Missing chat order");
+    } catch (error) {
+      if (error?.status === 401) {
+        await afterDrag();
+        if (moves[0] !== move) return;
+        const state = active && states.get(active.id);
+        return accessRequired(undefined, state && [...state.recoveredDrafts, state.draft].filter(Boolean));
+      }
+      order = null;
+    }
+    await afterDrag();
+    if (moves[0] !== move) return;
+    moves.shift();
+    if (order) {
+      const known = new Set(order);
+      savedOrder = [...order, ...savedOrder.filter(id => !known.has(id))];
+    }
+    showOrder();
+    if (!order) orderNotice.update(() => ({ text: "Could not save the chat order.", failed: true }));
+  }
+  refreshMovedList();
+}
+
 // An owner can link or remove an agent while the page is open: the list follows the server, keeping the state
 // (draft, events) of every session that stays. The first chat of an empty list opens by itself, and no other one does: when
 // the open one goes the person chooses, also when only one is left.
@@ -239,12 +313,19 @@ function mergeSessionList(rows) {
 }
 
 export async function refreshSessionSummaries() {
-  if (refreshingSessions || document.hidden) return;
+  if (refreshingSessions || moves.length || document.hidden) return;
   refreshingSessions = true;
   const current = sessions;
+  const askedOrder = orderVersion;
   try {
     const askedAt = performance.now();
     const response = await request("/api/sessions?summary=1");
+    await afterDrag();
+    if (askedOrder !== orderVersion) {
+      // A list held through a drop can have both an older order and new rows. Ask again after saving.
+      if (sessions.length) refreshAfterMove = true;
+      return;
+    }
     if (sessions !== current || !Array.isArray(response.sessions)) return;
     // Another device can have chosen a color or another face since.
     applySiteColor(response.site, askedAt);
@@ -255,17 +336,22 @@ export async function refreshSessionSummaries() {
     if (active) element("session-title").textContent = active.label;
     renderSessions();
   } catch (error) {
-    if (sessions !== current) return;
+    await afterDrag();
     if (error.status === 401) {
-      const state = active && states.get(active.id);
-      return accessRequired(undefined, state && [...state.recoveredDrafts, state.draft].filter(Boolean));
+      if (sessions === current || sessions.length) {
+        const state = active && states.get(active.id);
+        return accessRequired(undefined, state && [...state.recoveredDrafts, state.draft].filter(Boolean));
+      }
+      return;
     }
+    if (sessions !== current) return;
     for (const session of sessions) {
       session.summary = { status: "Provider unavailable", lastActivity: session.summary?.lastActivity };
     }
     renderSessions();
   } finally {
     refreshingSessions = false;
+    refreshMovedList();
   }
 }
 

@@ -7,7 +7,7 @@ from .onboard.powers import under_tap
 from .person import read_person
 from .room.catalog import open_rooms
 from .routes import Response, Route, Stream, on_session, permitted
-from .settings_api import described
+from .settings_api import described, kept_order, ordered_rows
 
 
 # What a viewer gets of a session, by key (docs/designs/card-172.md, section 5.3). A key that is not named here does
@@ -74,6 +74,7 @@ def list_sessions(request):
                  **({"given": given[room.id]} if room.id in given else {}),
                  **({"members": members[room.id]} if room.id in members else {})}
                 for room in open_rooms(request.settings))
+    rows = ordered_rows(rows, kept_order(request.settings, rows))
     site = request.settings.site.description()
     # Only a choice that was made: a site without one answers as it always did.
     if color:

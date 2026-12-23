@@ -193,3 +193,22 @@ h2 { font-size: 1.02rem; }
 .status-dot[data-state="ready"] { background: var(--ok); }
 .status-dot:is([data-state="working"], [data-state="approval"]) { background: var(--amber); }
 .status-dot[data-state="offline"] { background: var(--error); }
+
+[data-arranging] .session-button { transition: transform 140ms ease-out; }
+.session-button[data-lifted] {
+  position: relative;
+  z-index: 1;
+  background: var(--raised);
+  outline: 1px solid var(--current-line);
+  transition: none;
+  cursor: grabbing;
+}
+.order-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+.order-actions [aria-disabled="true"] { opacity: .55; }
+.order-note { color: var(--muted); font-size: .8rem; margin: .25rem .65rem; }
+
+@media (prefers-reduced-motion: reduce) {
+  [data-arranging] .session-button { transform: none !important; transition: none; }
+  .session-button[data-drop-at="before"] { box-shadow: inset 0 2px var(--current-line); }
+  .session-button[data-drop-at="after"] { box-shadow: inset 0 -2px var(--current-line); }
+}

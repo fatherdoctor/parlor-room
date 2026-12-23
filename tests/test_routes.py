@@ -72,7 +72,8 @@ class TableTests(unittest.TestCase):
             ("GET", "/api/sessions"): None, ("GET", "/api/events"): None, ("GET", "/api/history"): None,
             ("POST", "/api/send"): "send", ("POST", "/api/control"): "turn_control",
             ("POST", "/api/decision"): "decision", ("POST", "/api/settings/color"): "set_color",
-            ("POST", "/api/settings/chat"): "set_chat", ("GET", "/api/usage"): None,
+            ("POST", "/api/settings/chat"): "set_chat", ("POST", "/api/settings/order"): "set_order",
+            ("GET", "/api/usage"): None,
             ("GET", "/api/rooms"): None, ("POST", "/api/rooms"): "room_create",
             ("POST", "/api/rooms/rename"): "room_rename", ("POST", "/api/rooms/delete"): "room_delete",
             # The tap of the person at the page (design first-install.md, sections 4.1 and 4.2).

@@ -1,4 +1,4 @@
-"""The settings that the person changes on the page: `POST /api/settings/color` and `POST /api/settings/chat`.
+"""The settings that the person changes on the page: color, chat names and icons, and chat order.
 
 `color` takes `{"color": VALUE}`: the name of a ready set, a color of the person's own as `#rrggbb`, or null for the
 standard.
@@ -23,7 +23,7 @@ from .person import KEYS, wrong_field
 from .room.catalog import is_deleted, open_rooms
 from .room.pipeline import Refusal
 from .room.settings_api import icons, set_icon
-from .routes import Response, Route
+from .routes import PERMISSIONS, Response, Route
 from .site_config import MAX_SESSION_ID
 
 
@@ -120,6 +120,97 @@ def saving(act):
     return handler
 
 
+def read_order(access):
+    stored = read_beside(access, "order", 4_000_000)
+    if not isinstance(stored, dict):
+        return [], []
+
+    def ids(field):
+        values = stored.get(field)
+        if not isinstance(values, list):
+            return []
+        return list(dict.fromkeys(value for value in values
+                                  if isinstance(value, str) and 0 < len(value) <= MAX_SESSION_ID
+                                  and value.isprintable()))
+
+    return ids("order"), ids("away")
+
+
+def chat_group(row):
+    return row["kind"] == "room" and row.get("form") != "direct"
+
+
+def ordered_rows(rows, order):
+    if not order:
+        return rows
+    places = {chat: index for index, chat in enumerate(order)}
+    return sorted(rows, key=lambda row: (chat_group(row), places.get(row["id"], len(places))))
+
+
+def listed_chats(settings):
+    return ([{"id": item.id, "kind": "session"} for item in settings.sessions.values()]
+            + [{"id": room.id, "kind": "room", "form": room.form} for room in open_rooms(settings)])
+
+
+def retained_order(order, away, listed):
+    # Remember absences in the order we see them, independently of their positions in the menu.
+    missing = set(order) - listed
+    away = [item for item in away if item in missing]
+    seen = set(away)
+    away.extend(item for item in order if item in missing and item not in seen)
+    expired = set(away[:-MAX_CHATS])
+    return [item for item in order if item not in expired], away[-MAX_CHATS:]
+
+
+def write_order(access, order, away):
+    write_atomic(beside(access, "order"), json.dumps({"order": order, "away": away}) + "\n")
+
+
+def kept_order(settings, rows):
+    access = settings.access
+    if access is None:
+        return []
+    stored = read_order(access)
+    order, away = retained_order(*stored, {row["id"] for row in rows})
+    if (order, away) != stored:
+        with suppress(OSError), access.locked():
+            # A move or a link can have arrived while this list was being built.
+            stored = read_order(access)
+            order, away = retained_order(*stored, {row["id"] for row in listed_chats(settings)})
+            if (order, away) != stored:
+                write_order(access, order, away)
+    return order
+
+
+def set_order(request):
+    settings, body = request.settings, request.body
+    chat, before = body.get("chat"), body.get("before")
+    rows = listed_chats(settings)
+    groups = {row["id"]: chat_group(row) for row in rows}
+    for value in (chat,) if before is None else (chat, before):
+        if not isinstance(value, str) or value not in groups:
+            raise Refusal(404, "unknown_chat")
+    if "before" not in body or (before is not None and (before == chat or groups[before] != groups[chat])):
+        raise Refusal(422, "invalid_order")
+
+    order, away = retained_order(*read_order(settings.access), groups.keys())
+    known = set(order)
+    order.extend(row["id"] for row in sorted(rows, key=chat_group) if row["id"] not in known)
+    original = order.index(chat)
+    order.remove(chat)
+    if before is None:
+        # The end belongs to this group, even if the other group follows it.
+        peers = [index for index, item in enumerate(order) if groups.get(item) == groups[chat]]
+        place = peers[-1] + 1 if peers else original
+    else:
+        place = order.index(before)
+    order.insert(place, chat)
+    write_order(settings.access, order, away)
+    # Match the list's group order while keeping the saved positions of absent chats.
+    visible = iter(ordered_rows(rows, order))
+    return {"order": [next(visible)["id"] if item in groups else item for item in order]}
+
+
 def set_color(request):
     value = request.body.get("color", "")
     if value is not None and not valid_color(value):
@@ -177,7 +268,13 @@ def set_chat(request):
     return {"chat": chat, "agent": agent, "given": given}
 
 
+ORDER_ROUTE = ("POST", "/api/settings/order")
+# Like the other shared settings, order is changed by the owner.
+PERMISSIONS[ORDER_ROUTE] = "owner"
+
+
 ROUTES = {
+    ORDER_ROUTE: Route(handler=saving(set_order), action="set_order"),
     ("POST", "/api/settings/color"): Route(handler=saving(set_color), action="set_color"),
     ("POST", "/api/settings/chat"): Route(handler=saving(set_chat), action="set_chat"),
 }
