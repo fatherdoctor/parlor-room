@@ -22,8 +22,6 @@ one without them is answered as before. A member cannot call this route, and its
 
 `POST /api/room/person` takes the same three values for the person who runs the rooms, and no room and no member
 (`person.py`). Two chat names in the rooms never look like one: a member cannot get the person's name either.
-
-`GET` and `POST /api/room/settings` (sections, preview, apply with a revision check) are not built yet.
 """
 
 import secrets
