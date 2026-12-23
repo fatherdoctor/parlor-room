@@ -13,8 +13,8 @@ outcome. `sending` is committed before the endpoint is asked, so a room that sto
 its next start, records `uncertain` and asks nobody. Idea only, no code taken: agent-outbox, `store.py` (MIT), a
 lease committed before the act and an unclear attempt that is never tried again.
 
-A pass looks at one room: it cancels the triggers that an active mute hides, runs `triggers.expire`, reads the
-open triggers and makes at most one attempt for each member. `consider` and `nudge` only signal
+A pass looks at one room: it cancels the triggers that an active mute hides, runs `triggers.expire`, asks the next
+member of each turn in order (`in_order.advance`), reads the open triggers and makes at most one attempt for each member. `consider` and `nudge` only signal
 the thread of the room, so no post waits for an endpoint; a nudge of the operator (`Nudge`) reads the tables first,
 for its answer. The thread also passes every 5 seconds. It starts with
 the first signal, or with `Controller.start(room_id)` from the start code, and its first pass is the start pass.
@@ -31,7 +31,7 @@ import secrets
 import threading
 import time
 
-from . import endpoint, pipeline
+from . import endpoint, in_order, pipeline
 from .pipeline import Decision, Message, Principal, Refusal, WakeAnswer, WakeContext
 
 
@@ -274,13 +274,15 @@ class Pass:
         self.roster = {member.member_id: member for member in gates.members.roster(tx)}
 
     def clear(self):
-        """Before any wake: a mute that became active cancels what it hides, and a trigger past its life ends."""
+        """Before any wake: a mute that became active cancels what it hides, a trigger past its life ends, and
+        the next member of a turn is asked."""
         gates, tx = self.gates, self.tx
         for trigger in gates.triggers.pending(tx):
             message = gates.store.get(tx, trigger["trigger_seq"])
             if message is not None and gates.mutes.hides(tx, trigger["member_id"], message) is True:
                 gates.triggers.cancel(tx, {"trigger": trigger["trigger_id"]}, "muted")
         gates.triggers.expire(tx)
+        in_order.advance(tx)
 
     def waiting(self):
         """Member ID -> its open triggers that still have wake work, each as `(trigger, row)`.

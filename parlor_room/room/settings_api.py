@@ -1,4 +1,4 @@
-"""The operator's routes for one member: `POST /api/room/mute`, `/nudge`, `/remove`, `/add` and `/profile`.
+"""The operator's routes for the members: `POST /api/room/mute`, `/nudge`, `/remove`, `/add` and `/profile`.
 
 Each takes `{"room": ID, "member": ID}`, and `mute` also `"muted": true or false`. The checks are those of
 `/api/room/send`: `server.py` checks the origin and the cookie, and the device is asked again under the access lock.
@@ -23,6 +23,10 @@ one without them is answered as before. A member cannot call this route, and its
 `POST /api/room/person` takes the same three values for the person who runs the rooms, and no room and no member
 (`person.py`). Two chat names in the rooms never look like one: a member cannot get the person's name either.
 
+`POST /api/room/order` takes `room`, `revision`, `in_order` (true or false) and `order` (a list of member IDs, or null
+for the order of the room), and answers with the `policy` of the snapshot. `409 stale_revision`: another device changed
+the policy since `revision`. A one-to-one chat has no order (`409 not_offered`). No agent can reach it.
+
 `GET` and `POST /api/room/settings` (sections, preview, apply with a revision check) are not built yet.
 """
 
@@ -32,7 +36,7 @@ from dataclasses import replace
 from ..person import KEYS, read_person, write_person, wrong_field
 from ..routes import Response, Route
 from ..site_config import chat_name_key
-from . import catalog, members, pipeline
+from . import catalog, in_order, members, pipeline
 from .api import configured_room, offers, refusal_response, refusing
 from .pipeline import Message, Principal, Refusal
 
@@ -156,6 +160,34 @@ def person(request):
     return Response(200, {"person": values})
 
 
+@refusing
+def order(request):
+    """Turn the answers in order on or off, and keep the order of the members."""
+    room = configured_room(request, request.body.get("room"))
+    audit = {"room_id": room.id}
+    try:
+        if room.form == "direct":
+            raise Refusal(409, "not_offered")
+        # Null and a key that is not there would both take the default, and no page means that.
+        if type(request.body.get("in_order")) is not bool or "order" not in request.body:
+            raise Refusal(422, "invalid_setting")
+        change = {"room": {key: request.body[key] for key in ("in_order", "order")}}
+        gates = pipeline.real_gates()
+        # As for a send: the device can be revoked while the request waits, and nothing changes then.
+        with request.settings.access.locked():
+            if not request.device.allowed():
+                return Response(401, {"error": "Open a one-time Parlor Room link"}, audit=audit)
+            with gates.store.transaction(room.id) as tx:
+                gates.policy.SECTION.apply(tx, change, request.body.get("revision"))
+                # A turn ends with the switch, also when the switch is on again before the next look.
+                in_order.advance(tx)
+                answer = {"policy": gates.policy.summary(tx)}
+    except Refusal as refusal:
+        response = refusal_response(refusal)
+        return replace(response, audit={**audit, **response.audit})
+    return Response(200, answer, audit=audit)
+
+
 def icons(room):
     """The members of a room with their colors and faces for the chat list, or None when the room cannot be read: the
     list then shows the rest."""
@@ -223,3 +255,4 @@ def member_route(word, act):
 ROUTES = {("POST", f"/api/room/{act.__name__}"): member_route(act.__name__, act)
           for act in (mute, nudge, remove, add, profile)}
 ROUTES["POST", "/api/room/person"] = Route(handler=person, action="room_person")
+ROUTES["POST", "/api/room/order"] = Route(handler=order, action="room_order")

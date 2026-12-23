@@ -10,7 +10,7 @@ has no call. This file only reads it, and it counts as empty while its module do
 import json
 
 from ..site_config import OPERATOR_ID
-from . import images, members, mentions, mutes, store, triggers
+from . import images, in_order, members, mentions, mutes, store, triggers
 from .pipeline import Delivery
 
 
@@ -172,26 +172,36 @@ def stage(tx, stored, sender):
 
     An offline member gets its row too. A mention by the operator opens a trigger for a member that is active and
     not muted. `@everyone` of the operator mentions every member, as a message that names each of them; from an
-    agent it is text. Whether the room or the member is paused is for `triggers.open` to check; this module has no
+    agent it is text. With the answers in order (`in_order.py`) a message that asks two or more members opens the
+    trigger of the first one only, the rows stand in the order of the turn, and a `working` line is for the page alone:
+    its row is suppressed. Whether the room or the member is paused is for `triggers.open` to check; this module has no
     call that tells it.
     """
     message = store.get(tx, stored.seq)
     asks = sender.role == "operator" and message["kind"] == "message"
     everyone = asks and (Audience.one(tx) or mentions.whole_room(message["body"]) is True)
     deliveries = []
-    for member in members.roster(tx):
+    roster = [member for member in members.roster(tx) if member.member_id != sender.member_id]
+    settings = triggers.Room.settings(tx) if asks or message["kind"] == "working" else {}
+    ordered = in_order.Order.on(settings)
+    turn = ordered and asks and len(roster if everyone else message["mentions"]) > 1
+    if turn:
+        roster = in_order.Order.arranged(roster, (settings["order"] or ()) if everyone else message["mentions"])
+    for member in roster:
         member_id = member.member_id
-        if member_id == sender.member_id:
-            continue
         # An unclear answer hides the message and keeps the member asleep, as in the pipeline.
         state = "staged" if mutes.hides(tx, member_id, message) is False else "suppressed"
+        if ordered and message["kind"] == "working":
+            state = "suppressed"
         offline = members.active(tx, member_id) is not True
         mentioned = everyone or member_id in message["mentions"]
         tx.execute("INSERT INTO deliveries (seq, member_id, state, offline, mentioned) VALUES (?, ?, ?, ?, ?)",
                    (stored.seq, member_id, state, int(offline), int(mentioned)))
         deliveries.append(Delivery(member_id, state, offline, mentioned))
-        if asks and mentioned and state == "staged" and not offline:
+        if asks and mentioned and state == "staged" and not offline and not turn:
             triggers.open(tx, member_id, stored.seq, sender.member_id)
+    if turn:
+        in_order.Turn(tx, stored.seq, sender.member_id).ask_next(settings)
     return deliveries
 
 

@@ -155,10 +155,14 @@ class Room:
     @classmethod
     def notify(cls, tx, cause, text, for_seq=None):
         """Write one notice of the room to every member. Its ID comes from `cause`, so a second one for the same cause
-        is a repeat and writes nothing."""
+        is a repeat and writes nothing, also when its text has another handle by now."""
         store = cls.module("store")
         notice_id = hashlib.sha256(cause.encode()).hexdigest()[:32]
-        if store.find_duplicate(tx, "room", notice_id, text) is None:
+        try:
+            known = store.find_duplicate(tx, "room", notice_id, text) is not None
+        except Refusal:
+            known = True
+        if not known:
             stored = store.append(tx, Message("room", "system", notice_id, text, kind="notice", for_seq=for_seq))
             cls.module("fanout").stage(tx, stored, Principal("room", "system"))
 
@@ -309,6 +313,29 @@ class Rows:
         if key == "all" and value is True:
             return "1 = ?", 1
         raise ValueError(f"triggers.cancel does not know {where!r}")
+
+
+class Steps:
+    """The steps of a turn (`in_order.py`): triggers of one message with 1, 2, 3 ... in `round`."""
+
+    @staticmethod
+    def begin(tx, trigger_id, round_):
+        """Make an open trigger a step that is due for a wake now.
+
+        The member can have acknowledged the ask long ago, and an acknowledgement that covers `asked_seq` ends the wake
+        work. So `asked_seq` is the newest message, or the number after it when the member acknowledged that one too."""
+        tx.execute('UPDATE reply_triggers SET "round" = :round, asked_seq = MAX((SELECT MAX(seq) FROM messages), COALESCE('
+                   "(SELECT acked_through + 1 FROM delivery_marks AS mark WHERE mark.member_id = reply_triggers.member_id),"
+                   " 0)) WHERE trigger_id = :trigger", {"round": round_, "trigger": trigger_id})
+
+    @staticmethod
+    def skip(tx, member_id, trigger_seq, source_sender_id, round_, reason):
+        """Write the step of a member that is not asked: a trigger that was never open, so nothing opens it later."""
+        tx.execute("INSERT INTO reply_triggers (trigger_id, member_id, trigger_seq, source_sender_id, source, root_seq,"
+                   ' "round", state, reason, closed_by, opened_at, expires_at, life, wake_due, closed_at)'
+                   " VALUES (?, ?, ?, ?, 'mention', ?, ?, 'cancelled', ?, 'room', ?, ?, 0, 0, ?)",
+                   (secrets.token_hex(16), member_id, trigger_seq, source_sender_id, trigger_seq, round_, reason, tx.now,
+                    tx.now, tx.now))
 
 
 class Handoff:
