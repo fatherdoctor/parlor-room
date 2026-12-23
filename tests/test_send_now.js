@@ -74,6 +74,22 @@ async function test() {
   state.events = [{ id: "row-1", role: "user", kind: "message", text: "First" }];
   env.reconcileOutbox(state);
   assert.equal(env.outboxRows(state).length, 0);
+
+  // Only whole empty lines at the start go. The row in the page has the text of the request.
+  for (const [name, typed, sent] of [
+    ["empty lines at the start", "\n \t\n  one\n\ntwo ", "  one\n\ntwo "],
+    ["no empty line at the start", "  one\n\n \ntwo \n\n", "  one\n\n \ntwo \n\n"],
+  ]) {
+    state.outbox = [];
+    env.message.value = state.draft = typed;
+    state.draftGeneration = state.generation;
+    const before = attempts.length;
+    env.sendMessage();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts.length, before + 1, name);
+    assert.equal(attempts.at(-1)[1].text, sent, name);
+    assert.deepEqual(Array.from(env.outboxRows(state), item => item.text), [sent], name);
+  }
 }
 
 test().catch(error => { console.error(error); process.exitCode = 1; });
