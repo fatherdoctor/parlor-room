@@ -384,6 +384,8 @@ async function put(session, state, copy) {
     if (error.status === 401) {
       const texts = state.outbox.filter(item => item.delivery !== "delivered").map(item => item.text);
       state.outbox = [];
+      // Now: accessRequired drops this state, and emptyOutbox saves nothing of a dropped one.
+      saveOutbox(state);
       accessRequired(undefined, [...state.recoveredDrafts, ...texts, state.draft].filter(Boolean));
     }
   }

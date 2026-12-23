@@ -556,3 +556,14 @@ test("no picture stays in sight when the sign-in has ended", async () => {
     assert.equal(count("send"), 0);
   }, { upload: route => route.fulfill({ status: 401, json: { error: "unauthorized" } }) });
 });
+
+test("a text that was refused because the sign-in has ended leaves no copy in the browser tab", async () => {
+  await withChat(async ({ page, emit }) => {
+    await emit(snapshot());
+    await field(page).fill("Only words");
+    await press(page);
+    await page.locator("#events").getByText("access link").waitFor();
+    assert.equal(await page.locator("#recovered-drafts li").textContent(), "Only words");
+    assert.equal(await page.evaluate(() => sessionStorage.getItem("parlor-room:outbox:rivet")), null);
+  }, { send: route => route.fulfill({ status: 401, json: { error: "unauthorized" } }) });
+});
