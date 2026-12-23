@@ -309,7 +309,7 @@ async function put(session, state, copy) {
 }
 
 // A text with a line break or a tab that the server refused with a sentence: nothing of it was typed, and the person
-// may want it as one line (transcript.py, LINES_REFUSED). It goes back into the box with that sentence, and its row goes.
+// may want it as one line. It goes back into the box with that sentence, and its row goes.
 // A box that already holds a new draft keeps it, and the message then stays a row that was not sent.
 function backToBox(session, state, copy, sentence) {
   const shown = active?.id === session.id;

@@ -9,9 +9,8 @@ COMMAND_PREFIXES = ("/", "!", "#", "@")
 JOINERS = ("\u200c", "\u200d")
 
 
-# What a terminal program takes as text only inside a bracketed paste. As a key, a line break sends and a tab
-# completes a word.
 PASTE_ONLY = "\n\t"
+TERMINAL_MULTILINE = {"claude": True, "gemini": True}
 
 
 class MessageError(ValueError):
@@ -19,17 +18,10 @@ class MessageError(ValueError):
 
 
 def typed_text(message):
-    """The text that a terminal gate types for a message of the page: CR LF is one line feed, and the line feeds
-    before and after the text are gone. A CR that stands alone stays, and `validate_message` refuses it. Anything
-    that is no text comes back as it is."""
+    """Normalize CR LF and expand tabs for terminal sends. Validation still sees a standalone CR."""
     if not isinstance(message, str):
         return message
-    return message.replace("\r\n", "\n").strip("\n")
-
-
-def needs_paste(message):
-    """True for a text that a terminal program must get as one bracketed paste."""
-    return any(char in message for char in PASTE_ONLY)
+    return message.replace("\r\n", "\n").replace("\t", "    ")
 
 
 def validate_message(message, *, multiline):

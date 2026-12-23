@@ -154,7 +154,7 @@ class OwnerGateTests(unittest.TestCase):
                 self.gate.send(self.request("fixture"), os.getuid())
 
     def test_gate_refuses_terminal_controls_and_command_prefixes(self):
-        messages = ("\x1b[201~probe", "two\nlines", "two\tparts",
+        messages = ("\x1b[201~probe", "two\rlines", "two\x03parts",
                     " /example", " !example", " #example", " @example")
         for message in messages:
             self.assertFalse(self.gate.send(self.request(message), os.getuid()), repr(message))
@@ -555,27 +555,22 @@ class ShellPaneTests(unittest.TestCase):
                                                   ("-p", "-r"): PASTE_START + b"one\ntwo" + PASTE_END})
 
     def test_tmux_writes_no_marks_for_a_program_that_did_not_ask(self):
-        # Here the carriage return is the byte of Enter: half a message. So the gate never pastes such a text.
+        # Without marks, only raw paste keeps the line feed separate from Enter.
         self.assertEqual(self.tmux_pastes(False), {("-p",): b"one\rtwo", ("-p", "-r"): b"one\ntwo"})
 
     def lines_through_the_gate(self, asks):
         """Texts of one and of several lines through the real gate and the real tmux. Returns the bytes that the
         program got and the bytes that it may have got: every accepted text as one paste and one Enter."""
         self.start(source_text=RECORDING_AGENT.replace("ASKS", str(asks)))
-        flag = self.tmux("display-message", "-p", "-t", self.pane, "#{bracket_paste_flag}")
-        self.assertEqual(flag, {True: "1", False: "0"}[asks] if flag else "")  # A tmux before 3.7 has no such format.
         marks = (PASTE_START, PASTE_END) if asks else (b"", b"")
         expected, recorded = b"", []
-        for text in ("one line", "one\ntwo", "one  \n\n\ttwo\n/three", "\n".join(f"line {number}" for number in range(40)),
+        for text in ("one line", "one\ntwo\nthree", "\none  \n\n\ttwo\n/three", "\n".join(f"line {number}" for number in range(40)),
                      "the last line"):
             with self.subTest(asks=asks, text=text[:12]):
-                if ("\n" in text or "\t" in text) and flag != "1":
-                    self.assertFalse(self.send(text))
-                    self.assertEqual(self.gate.status()["lines"], "no" if flag else "tmux")
-                else:
-                    self.assertTrue(self.send(text))
-                    expected += marks[0] + text.replace("\n", "\r").encode() + marks[1] + b"\r"
-                    recorded.append(text)
+                self.assertTrue(self.send(text))
+                typed = text.replace("\t", "    ")
+                expected += marks[0] + typed.encode() + marks[1] + b"\r"
+                recorded.append(typed)
         rows = [json.loads(line)["message"]["content"] for line in self.transcript.read_text().splitlines()]
         # The bytes arrive in their order: the last line would stand behind a byte of a refused text.
         self.assertEqual((self.bytes_received(), rows), (expected, recorded))
@@ -584,7 +579,7 @@ class ShellPaneTests(unittest.TestCase):
     def test_a_program_with_bracketed_paste_gets_several_lines_as_one_paste_and_one_enter(self):
         self.lines_through_the_gate(True)
 
-    def test_a_program_without_bracketed_paste_gets_no_byte_of_several_lines(self):
+    def test_a_program_without_bracketed_paste_gets_several_lines_before_one_enter(self):
         self.lines_through_the_gate(False)
 
     # Stop: a stand-in that draws a turn at work over an empty box and writes down each byte that it gets.

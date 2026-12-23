@@ -6,7 +6,7 @@ What the browser page does once a session is listed.
 
 Send types the message into the agent's session at once, also during a turn: the agent's own program decides when it reads it. Parlor Room keeps no queue. The message shows as delivered when the session's own record holds it. For Claude and Gemini the gate types also when the terminal shows an open question or a draft, so look at the session first when it waits for an answer.
 
-On a phone or a tablet Enter starts a new line and the arrow sends; with a mouse Enter sends and Shift+Enter starts a new line, and Ctrl+Enter or Cmd+Enter sends on every device. A message of several lines reaches Claude and Gemini as one paste when the owner's tmux (3.7 or newer) confirms that the program takes it; otherwise nothing is typed, the page says why, and the text comes back into the box.
+On a phone or tablet, Enter starts a new line and the arrow sends, while with a mouse, Enter sends and Shift+Enter starts a new line. Ctrl+Enter and Cmd+Enter send on every device, and Claude and Gemini accept messages with several lines and expand each tab to four spaces.
 
 Codex also reads the message in the turn that runs, with the model and the permissions of that turn. When Codex cannot take it there, for example during a review or a compaction, the message waits in Codex's own queue for the next turn. The message then has the line "Queued: Codex reads it after this step" until the conversation shows it. The page does not show that queue and cannot change it.
 

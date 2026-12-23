@@ -344,6 +344,9 @@ test("Enter makes a line under a finger and sends with a mouse; Ctrl+Enter and C
           assert.deepEqual(await calls(), sends ? sent : [], name);
           assert.equal(await field.inputValue(), sends ? "Hello" : "Hello\n", name);
         }
+        await mount(page, { kind, viewId: `arrow ${finger} ${kind}`, draft: "Hello\nRivet" });
+        await page.locator("#box-host button[type=submit]").click();
+        assert.deepEqual(await calls(), [["submit", "Hello\nRivet"]]);
       }
     }
 
@@ -368,6 +371,7 @@ test("Enter makes a line under a finger and sends with a mouse; Ctrl+Enter and C
       await setFinger(finger);
       // An input method in the middle of a word: its Enter takes the word, and the box does nothing.
       await mount(page, { kind: "room", viewId: `word ${finger}`, draft: "Hello" });
+      await field.evaluate(node => { node.focus(); node.setSelectionRange(2, 2); });
       for (const extra of [{ isComposing: true }, { keyCode: 229 }, { isComposing: true, ctrlKey: true }]) {
         const stopped = await field.evaluate((node, init) => {
           const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init });

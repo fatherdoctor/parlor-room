@@ -3,8 +3,8 @@
 import unittest
 
 from parlor_room.messages import (
-    COMMAND_PREFIXES, MAX_MESSAGE, MAX_TEXT, MessageError, approval_field, display_text, needs_paste,
-    typed_text, validate_message,
+    COMMAND_PREFIXES, MAX_MESSAGE, MAX_TEXT, MessageError, approval_field, display_text,
+    validate_message,
 )
 
 FAMILY = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
@@ -110,13 +110,6 @@ class ValidateMessageTests(unittest.TestCase):
                         "one\x0btwo", "one\u2028two", "\n/one\ntwo", "\n!one"):
             self.assert_refused(message, multiline=True)
 
-    def test_the_typed_text_has_one_line_feed_for_cr_lf_and_none_around_it(self):
-        for message, typed in (("one\r\ntwo", "one\ntwo"), ("\none\n\ntwo\r\n\n", "one\n\ntwo"), ("one", "one"),
-                               ("one  \ntwo ", "one  \ntwo "), ("one\rtwo", "one\rtwo"), (None, None), (7, 7)):
-            with self.subTest(message=ascii(message)):
-                self.assertEqual(typed_text(message), typed)
-        self.assertEqual([needs_paste(text) for text in ("one", "one\ntwo", "one\ttwo", "one two")],
-                         [False, True, True, False])
 
 
 if __name__ == "__main__":

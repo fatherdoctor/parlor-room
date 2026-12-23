@@ -57,9 +57,6 @@ class FakeTerminal:
         self.before_escape = None  # runs between the look and Escape
         self.on_escape = None     # what the program does with Escape
         self.before_clear = None  # runs between the second look and Ctrl+U
-        # What tmux says for `#{bracket_paste_flag}`: "1" while the program asked for bracketed paste, "0" while
-        # it did not, and "" from a tmux that does not know the format (3.4 and 3.5).
-        self.paste_flag = "1"
 
     def record(self, text, uuid=None):
         row = {"type": "user", "uuid": uuid or secrets.token_hex(8) + "-0000",
@@ -102,7 +99,7 @@ class FakeTerminal:
                              condition)
         if not found:
             return False
-        values = {**self.values(), "pane_current_command": self.program, "bracket_paste_flag": self.paste_flag}
+        values = {**self.values(), "pane_current_command": self.program}
         shown = re.sub(r"#\{(\w+)\}", lambda name: str(values[name[1]]), found[1])
         return shown == found[2] and found[3] == self.tag
 
@@ -121,8 +118,6 @@ class FakeTerminal:
                 raise OSError("can't find pane")
             if args[-1] == "#{pane_current_command}":
                 return (self.program + "\n").encode()
-            if args[-1] == "#{bracket_paste_flag}":
-                return (self.paste_flag + "\n").encode()
             return (self.marker() + "\n").encode()
         if command == "capture-pane":
             if "-t" in args and args[args.index("-t") + 1] != self.pane_id:
@@ -138,11 +133,6 @@ class FakeTerminal:
         if command == "if-shell":
             submit = args[4]
             pastes = "paste-buffer" in submit
-            # As the real tmux: the marks of a paste only for a program that asked, so with no marks each line
-            # break of the buffer is an Enter. No test may reach that.
-            if (pastes and self.paste_flag != "1" and (b"\n" in self.buffer or b"\t" in self.buffer)
-                    and "bracket_paste_flag" not in args[3]):
-                raise AssertionError("a line break with no bracketed paste")
             key = re.match(rf"send-keys -t {self.pane_id} (\S+) ; display-message -p \w+$", submit)
             key = key[1] if key else None
             if pastes == (key is not None) or key not in (None, "Enter", "Escape", "C-u"):
@@ -263,7 +253,8 @@ class ClaudeGateTests(unittest.TestCase):
         ("a blank line in the middle", "one\n\ntwo"),
         ("spaces at the end of a line", "one  \ntwo \nthree"),
         ("a tab", "one\ttwo"),
-        ("command signs on later lines", "one\n/two\n!three\n#four"),
+        ("command signs on later lines", "one\n/help\n!ls\n# note\n@file"),
+        ("a blank first line", "\none\ntwo"),
     )
 
     def fresh(self):
@@ -275,32 +266,10 @@ class ClaudeGateTests(unittest.TestCase):
         for name, text in (*self.SEVERAL, ("CR LF from the page", "one\r\ntwo\r\n")):
             with self.subTest(name):
                 self.fresh()
-                typed = text.replace("\r\n", "\n").strip("\n")
+                typed = text.replace("\r\n", "\n").replace("\t", "    ")
                 self.assertTrue(self.send(text))
                 self.assertEqual((self.terminal.pasted, self.terminal.entered), ([typed], [typed]))
                 self.assertEqual([row["message"]["content"] for row in self.rows()], [typed])
-
-    def test_a_line_break_is_typed_only_into_a_bracketed_paste(self):
-        def turned_off():
-            self.terminal.paste_flag = "0"
-
-        for name, flag, before_paste, word in (
-                ("a program that did not ask for it", "0", None, "no"),
-                ("a tmux that cannot say", "", None, "tmux"),
-                ("turned off after the first look", "1", turned_off, "no")):
-            for label, text in self.SEVERAL:
-                with self.subTest(name, text=label):
-                    self.fresh()
-                    self.terminal.paste_flag, self.terminal.before_paste = flag, before_paste
-                    self.assertFalse(self.send(text))
-                    self.assertEqual((self.terminal.pasted, self.terminal.entered, self.rows()), ([], [], []))
-                    self.assertEqual(self.gate.status().get("lines"), word)
-            with self.subTest(name, text="one line, as before"):
-                self.fresh()
-                self.terminal.paste_flag = flag if before_paste is None else "0"
-                self.assertTrue(self.send("one line"))
-                self.assertEqual(self.terminal.entered, ["one line"])
-                self.assertNotIn("lines", self.gate.status())
 
     def test_no_text_holds_escape_or_the_end_mark_of_a_paste(self):
         end_mark = "[201~"
@@ -319,7 +288,7 @@ class ClaudeGateTests(unittest.TestCase):
                 # Other blanks can be another message, so these are not sure.
                 ("the ends of the lines cut", text,
                  lambda typed: "\n".join(line.rstrip(" ") for line in typed.split("\n")), False),
-                ("a tab as spaces", text, lambda typed: typed.replace("\t", "    "), False),
+                ("spaces are recorded as a tab", text, lambda typed: typed.replace("    ", "\t"), False),
                 ("another indent", "one\n    two", lambda typed: "one\n  two", False),
                 ("a carriage return for each line feed", text, lambda typed: typed.replace("\n", "\r"), True),
                 ("a long text that the box showed as pasted text", long, lambda typed: marks.format("a1", typed), True),
@@ -338,38 +307,13 @@ class ClaudeGateTests(unittest.TestCase):
                     # It is typed, and nobody knows: never "sent".
                     with self.assertRaises(DeliveryUnconfirmed):
                         self.send(sent)
-                self.assertEqual(self.terminal.entered, [sent])
+                self.assertEqual(self.terminal.entered, [sent.replace("\t", "    ")])
 
     def test_several_lines_get_no_enter_when_the_program_ends_after_the_paste(self):
         self.terminal.after_paste = lambda: setattr(self.terminal, "program", "vim")
         with redirect_stderr(StringIO()), self.assertRaises(AgentEnded):
             self.send("one\ntwo")
         self.assertEqual((self.terminal.pasted, self.terminal.entered, self.rows()), (["one\ntwo"], [], []))
-
-    def test_the_page_gets_the_reason_for_refused_lines_and_nothing_is_typed(self):
-        server = socketserver.UnixStreamServer(str(self.gate.endpoint), ClaudeHandler)
-        server.gate = self.gate
-        self.addCleanup(server.server_close)
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-        thread.start()
-        self.addCleanup(server.shutdown)
-        adapter = TranscriptAdapter(self.transcript, str(self.gate.endpoint), provider="claude",
-                                    input_uid=os.geteuid())
-        self.assertIs(adapter.multiline, True)
-        generation = adapter.snapshot()["generation"]
-        sentences = set()
-        with redirect_stderr(StringIO()):
-            for flag in ("0", ""):
-                self.terminal.paste_flag = flag
-                # A MessageError: the server answers with its words, and the page puts the text back into the box.
-                with self.assertRaises(MessageError) as refusal:
-                    adapter.send("one\ntwo", generation)
-                sentences.add(str(refusal.exception))
-                self.assertIsNone(adapter.receipt)
-            self.assertEqual((len(sentences), self.terminal.pasted), (2, []))
-            self.terminal.paste_flag = "1"
-            self.assertEqual(adapter.send("one\r\ntwo", generation), "confirmed")
-        self.assertEqual(self.terminal.entered, ["one\ntwo"])
 
     def test_a_send_names_the_file_that_is_there(self):
         # The rule for a file that exists is the one of before: its own device and inode, and no other word.

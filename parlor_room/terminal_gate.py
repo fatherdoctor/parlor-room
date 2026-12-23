@@ -16,7 +16,7 @@ from pathlib import Path
 
 from parlor_room.audit import audit
 from parlor_room.local_socket import clear_socket, peer_uid, unix_server
-from parlor_room.messages import MAX_JSON, MessageError, needs_paste, typed_text, validate_message
+from parlor_room.messages import MAX_JSON, MessageError, TERMINAL_MULTILINE, typed_text, validate_message
 from .pictures import owner_sweeps
 from .terminal_readiness import classify_terminal, is_rule_line, on_empty_prompt, plain_rows, screen_busy
 from parlor_room.transcript import NEW, TRANSCRIPT_FORMATS, is_written, matches_receipt, new_place
@@ -41,12 +41,6 @@ PANE_FORMAT = ":".join(f"#{{{name}}}" for name in FIELDS)
 PROGRAM_FORMAT = "#{pane_current_command}"
 # The name goes back into a tmux condition, so it holds no character with a meaning there.
 PROGRAM_NAME = re.compile(r"[A-Za-z0-9_.+-]+")
-# 1 while the program in front has asked for bracketed paste, else 0. It is the bit that `paste-buffer -p` reads
-# (tmux, format.c and cmd-paste-buffer.c: `wp->screen->mode & MODE_BRACKETPASTE`). tmux has this format from
-# version 3.7 on. An older tmux, 3.4 and 3.5 among them, gives an empty text for it and has no other way to say it.
-PASTE_FLAG = "#{bracket_paste_flag}"
-
-
 class DeliveryUnconfirmed(RuntimeError):
     """The terminal may have received input before receipt could be verified."""
 
@@ -87,8 +81,6 @@ class Gate:
         # After an Escape: what `clear_returned` compares, once.
         self.pressed = None
         self.clear_wait = CLEAR_WAIT
-        # What the last send found for its text with a line break (`lines_word`), or None when it did not look.
-        self.lines = None
         paths =(self.tmux_socket, self.endpoint, self.transcript, self.lock_path)
         if self.automatic is None:
             self.prompt_row = config["prompt_row"]
@@ -320,9 +312,6 @@ class Gate:
                 reason = "unavailable"
             result = {"ready": state is not None, "reason": reason, "phase": self.phase,
                       "generation": self.generation, "available": reason != "unavailable"}
-            if self.lines is not None:
-                # Why the last send refused a text with a line break. The page's server asks after a refusal.
-                result["lines"] = self.lines
             return result
         if self.attached():
             return {"ready": False, "reason": "terminal_attached"}
@@ -363,21 +352,14 @@ class Gate:
         return state
 
     def send(self, request, uid):
-        # The word of an earlier send says nothing about this one.
-        self.lines = None
         if (uid != self.caller_uid or request.get("type") != "send"
                 or (self.automatic is not None and request.get("owner_generation") != self.generation)):
             return False
         message = typed_text(request.get("text"))
         try:
-            validate_message(message, multiline=True)
+            validate_message(message, multiline=TERMINAL_MULTILINE[self.provider])
         except MessageError:
             return False
-        if needs_paste(message):
-            # A first look, before the ticket and before any byte. The paste itself asks tmux again.
-            self.lines = self.lines_word()
-            if self.lines != "yes":
-                return self.refused()
         deadline = time.monotonic() + self.send_seconds
         sent_at = time.time()
         with self.lock():
@@ -446,24 +428,9 @@ class Gate:
             raise RuntimeError("The new transcript is not a regular file of the owner")
         return source
 
-    def pane_condition(self, pane_format, marker, name, pasted=False):
-        """True in tmux while the pane fields, the program in front and the owner tag are the given ones. With
-        `pasted`, also only while that program has bracketed paste on: an older tmux gives an empty text for the
-        flag, which is never the 1 that is asked for."""
-        if pasted:
-            pane_format, marker = f"{pane_format}:{PASTE_FLAG}", f"{marker}:1"
+    def pane_condition(self, pane_format, marker, name):
         return (f"#{{&&:#{{==:{pane_format}:{PROGRAM_FORMAT},{marker}:{name}}},"
                 f"#{{==:#{{{self.tag_option}}},{self.probe_tag}}}}}")
-
-    def lines_word(self):
-        """Whether the program in front takes a text with a line break or a tab now: `yes` while it has bracketed
-        paste on, `no` while it has not, `tmux` when this tmux cannot say which (older than 3.7), and None when
-        tmux did not answer. Only `yes` lets such a text go on."""
-        try:
-            flag = self.call("display-message", "-p", "-t", self.pane, PASTE_FLAG).decode("utf-8", "replace").strip()
-        except (OSError, subprocess.SubprocessError):
-            return None
-        return {"1": "yes", "0": "no"}.get(flag, "tmux")
 
     def unchanged(self, state, deadline):
         """True when a new look finds the pane, the program and the living process of `state`."""
@@ -482,15 +449,8 @@ class Gate:
         before the paste means that nothing was typed. After it, a failure sends no key and tries nothing again.
         The text on the screen of a registered pane is never a reason to stop.
 
-        A text with a line break or a tab is one message only inside the marks of a bracketed paste, and tmux
-        writes those marks only for a program that asked for them: with no marks, each line break would be an
-        Enter. So the same tmux command that pastes such a text also checks that the program has bracketed paste
-        on, and with any other answer nothing is typed. The marks themselves come from tmux alone: no text holds
-        Escape (`validate_message`). `paste-buffer` has no `-r`, so each line feed arrives as a carriage return, the
-        form that a terminal gives a paste of a person. That the real programs read it as a line of the text is not
-        proven here; if one does not, its record differs and the send is `unconfirmed`. Enter stays a key of its
-        own, after the end mark."""
-        lines = needs_paste(message)
+        Raw paste preserves LF even when tmux emits no bracketed paste marks.
+        Enter stays a separate key after the program check."""
         marker = state[0]
         pane_format = INPUT_FORMAT if self.registered else PANE_FORMAT
         # The state of a registered pane holds the accepted name. A scratch probe has no provider process: its
@@ -504,16 +464,13 @@ class Gate:
             timeout = self.remaining(deadline)
             try:
                 # One tmux command checks the program in front and pastes, with no wait between the two.
-                condition = self.pane_condition(pane_format, marker, name, pasted=lines)
+                condition = self.pane_condition(pane_format, marker, name)
                 result = self.call("if-shell", "-F", "-t", self.pane, condition,
-                                   f"paste-buffer -p -b {buffer} -t {self.pane} ; display-message -p pasted",
+                                   f"paste-buffer -p -r -b {buffer} -t {self.pane} ; display-message -p pasted",
                                    "display-message -p stale", timeout=timeout).strip()
             except (OSError, subprocess.SubprocessError) as exc:
                 raise DeliveryUnconfirmed from exc
             if result == b"stale":
-                if lines:
-                    # The program can have turned bracketed paste off since the first look.
-                    self.lines = self.lines_word()
                 return self.refused()
             if result != b"pasted":
                 raise DeliveryUnconfirmed

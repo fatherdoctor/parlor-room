@@ -604,7 +604,7 @@ class TranscriptTests(unittest.TestCase):
     def test_a_message_in_the_queue_of_claude_code_is_confirmed_while_the_turn_runs(self):
         # The rows of Claude Code 2.1.355: the queue at Enter, and the prompt when the turn before it ends.
         busy = {"generation": "owner", "ready": True, "phase": "busy"}
-        text = "A long line about the tides. " * 40 + "End"
+        text = "A note about the tides.  \n\nCheck it again when the turn ends."
         marked = f'<pasted_content id="d616">\n{text}\n</pasted_content id="d616">'
         with tempfile.TemporaryDirectory() as directory:
             path, adapter, gate = self.receipt_session(directory, [busy, {"reason": "unconfirmed"}] + [busy] * 5)
@@ -707,6 +707,8 @@ class TranscriptTests(unittest.TestCase):
         row = {"type": "user", "timestamp": now, "message": {"role": "user", "content": message}}
         self.assertTrue(matches_receipt(row, "claude", message, 0))
         self.assertFalse(matches_receipt(row, "claude", message + "!", 0))
+        row["message"]["content"] = "What is one in the log?"
+        self.assertFalse(matches_receipt(row, "claude", message, 0))
 
     def test_the_marks_of_a_paste_are_no_part_of_a_message(self):
         from parlor_room.transcript import claude_typed

@@ -164,7 +164,8 @@ def queued_messages(rows):
         found = QUEUED_ROW.match(row)
         if not found:
             break
-        texts.append(found[1])
+        if not found[1].endswith(("...", "…")):
+            texts.append(found[1])
     return texts
 
 

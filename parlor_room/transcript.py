@@ -16,7 +16,7 @@ from uuid import UUID
 
 from .local_socket import peer_uid
 from .snapshot import SHORTENED, Snapshot, session_context, shown_answer, transcript_detail
-from .messages import MessageError, display_text, needs_paste, typed_text, validate_message
+from .messages import TERMINAL_MULTILINE, MessageError, display_text, typed_text, validate_message
 
 
 MAX_TAIL = 256 * 1024
@@ -45,12 +45,6 @@ RECEIPT_CLOCK_MARGIN = 2
 # the watch: a later send, or the terminal, is the place to check after that.
 LATE_RECEIPT_SECONDS = 120
 ENDED = "The agent has ended."
-# Why a gate typed nothing of a text with a line break or a tab, by its word (`Gate.lines_word`).
-LINES_REFUSED = {
-    "no": "The agent's program takes no pasted line break now. Send one line, or type the text in the terminal.",
-    "tmux": ("This tmux cannot say whether the agent takes a pasted line break; tmux 3.7 can. "
-             "Send one line, or type the text in the terminal."),
-}
 # In the place of a transcript's device and inode: the conversation has no file yet. Claude Code makes the file with
 # the first message, and after `/clear` the same process starts another one.
 NEW = "new"
@@ -297,7 +291,7 @@ def gemini_user_text(row):
     return request
 
 
-def claude_user_text(row):
+def claude_user_text(row, *, raw=False):
     if claude_hidden(row) or claude_peer(row) or row.get("type") != "user":
         return None
     message = row.get("message")
@@ -307,25 +301,27 @@ def claude_user_text(row):
     if (isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict)
             and content[0].get("type") == "text" and not content[0].get("thought")):
         content = content[0].get("text")
-    content = claude_typed(content)
-    return content if claude_operator_text(content) else None
+    decoded = claude_typed(content)
+    return (content if raw else decoded) if claude_operator_text(decoded) else None
 
 
-def claude_queued_text(row):
+def claude_queued_text(row, *, raw=False):
     """Text typed while a Claude turn runs: Claude Code records it as a queued_command attachment."""
     queued = None if claude_hidden(row) else claude_queued(row)
     if not queued or queued[0] != "human":
         return None
-    prompt = claude_typed(queued[1])
-    return prompt if claude_operator_text(prompt) else None
+    prompt = queued[1]
+    decoded = claude_typed(prompt)
+    return (prompt if raw else decoded) if claude_operator_text(decoded) else None
 
 
-def claude_waiting_text(row):
+def claude_waiting_text(row, *, raw=False):
     """Text that waits in the queue of Claude Code: recorded at Enter, long before the turn that takes it."""
     if row.get("type") != "queue-operation" or row.get("operation") != "enqueue":
         return None
-    content = claude_typed(row.get("content"))
-    return content if claude_operator_text(content) else None
+    content = row.get("content")
+    decoded = claude_typed(content)
+    return (content if raw else decoded) if claude_operator_text(decoded) else None
 
 
 def claude_prompt_text(row):
@@ -336,8 +332,11 @@ def claude_prompt_text(row):
 
 def claude_receipt_text(row):
     """Operator text that proves a send arrived in the session, also while it only waits in the queue."""
-    prompt = claude_prompt_text(row)
-    return prompt if prompt is not None else claude_waiting_text(row)
+    for read in (claude_user_text, claude_queued_text, claude_waiting_text):
+        value = read(row, raw=True)
+        if value is not None:
+            return value
+    return None
 
 
 # The rows of Antigravity that hold the answer of a tool. Newer versions write GENERIC for all of them. Other kinds are its own
@@ -502,20 +501,19 @@ def recorded_time(value):
 
 
 def line_feeds(found):
-    """A recorded text with each line break as a line feed: tmux pastes a line feed as a carriage return."""
+    """Normalize line endings in a provider record."""
     return found.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def same_text(found, message, provider):
-    """A row of Claude Code is read without the marks of a paste, so a message that holds such marks itself is too.
-
-    The recorded text is the message, character for character; only the form of a line break does not count. A text
-    with other blanks (another indent, a line end that is cut, spaces for a tab) can be another message of the
-    person, so it confirms nothing and the send stays `unconfirmed`."""
+    """Compare a record without changing the submitted text."""
     if not isinstance(found, str):
         return False
-    sent = (message, claude_typed(message)) if provider == "claude" else (message,)
-    return found in sent or line_feeds(found) in sent
+    found = line_feeds(found)
+    if found == message:
+        return True
+    wrapped = CLAUDE_PASTE.fullmatch(found) if provider == "claude" else None
+    return wrapped is not None and wrapped[2] == message
 
 
 def matches_receipt(row, provider, message, sent_at):
@@ -590,18 +588,18 @@ class SentMessage:
             return False
         return any(f"\n{text}\n" in f"\n{line_feeds(content)}\n" for text in texts)
 
-    def replaced_by(self, younger, provider):
+    def replaced_by(self, younger):
         """True when the person sent the text again after it was taken back. The new rows are about the younger message."""
-        return self.taken_back and any(same_text(sent.message, self.message, provider) for sent in younger)
+        return self.taken_back and any(sent.message == self.message for sent in younger)
 
     def see(self, row, provider, entry):
         if self.entry is not None or self.over:
             return
         if provider == "claude" and row.get("type") == "queue-operation":
-            operation, content = row.get("operation"), claude_typed(row.get("content"))
+            operation, content = row.get("operation"), row.get("content")
             if operation == "popAll":
                 # The whole queue went back into the box: a row for each message, one row for all of them, or no text.
-                if self.queued and (content is None or self.is_part_of(content, provider)):
+                if self.queued and (content is None or self.is_part_of(claude_typed(content), provider)):
                     self.taken_back = True
             elif not same_text(content, self.message, provider):
                 return
@@ -733,8 +731,6 @@ class GateUnreachable(OSError, RuntimeError):
 
 
 class TranscriptAdapter:
-    # The gate types a text of several lines as one bracketed paste, or nothing of it (`Gate.paste`).
-    multiline = True
     queued_input = False
     supports_approvals = False
 
@@ -756,6 +752,7 @@ class TranscriptAdapter:
         self.input_socket = input_socket
         self.input_uid = input_uid
         self.provider = provider
+        self.multiline = TERMINAL_MULTILINE[provider]
         self.receipt = None
         self.delivery = None
         # After a receipt times out: the same receipt keeps looking (late), and the warning ends at warn_until.
@@ -885,7 +882,7 @@ class TranscriptAdapter:
                 step = self.format.step(row, start)
                 # One entry shows one message: of two with the same text, the older one that is not taken back.
                 for index, sent in enumerate(self.followed):
-                    if sent.replaced_by(self.followed[index + 1:], self.provider):
+                    if sent.replaced_by(self.followed[index + 1:]):
                         continue
                     before = sent.entry, sent.queued, sent.taken_back
                     sent.see(row, self.provider, f"{info.st_ino}:{step}:0")
@@ -1205,15 +1202,6 @@ class TranscriptAdapter:
         if now - self.receipt.idle_since >= RECEIPT_MARGIN:
             self.finish_receipt("unconfirmed", late=True)
 
-    def lines_refused(self):
-        """The sentence for a text with a line break that the gate did not type, or None when the gate names no
-        such reason. The gate remembers the word of its last send, and its status holds it."""
-        try:
-            word = self.exchange({"type": "status"}, timeout=0.7).get("lines")
-        except (OSError, RuntimeError, ValueError):
-            return None
-        return LINES_REFUSED.get(word) if isinstance(word, str) else None
-
     def send(self, message, generation, message_id=None):
         # The page, this server and the gate agree on the text: the gate does the same before its own check.
         message = typed_text(message)
@@ -1255,10 +1243,6 @@ class TranscriptAdapter:
             # The page shows the words of a MessageError and puts the text back into the field.
             raise MessageError(ENDED)
         else:
-            # A refusal with no word typed nothing. For a text with a line break the gate can say why.
-            sentence = self.lines_refused() if needs_paste(message) else None
-            if sentence:
-                raise MessageError(sentence)
             raise ValueError("The operator input gate did not accept the message")
         if message_id:
             if all(sent.over for sent in self.followed):

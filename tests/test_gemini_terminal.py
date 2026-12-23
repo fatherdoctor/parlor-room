@@ -64,8 +64,6 @@ class FakeGeminiTerminal:
         self.waiting = None       # a list: a pasted message waits in it, as Antigravity CLI 1.5.30 shows it
         self.before_paste = None  # runs between the last look and the paste
         self.step = 0
-        # What tmux says for `#{bracket_paste_flag}`: "1", "0", or "" from a tmux that does not know the format.
-        self.paste_flag = "1"
         self.recorded = lambda text: text  # what the program writes into its record for a typed text
         self.queue_row = lambda text: " ".join(text.split()) if "\n" in text else text  # one row for a message
 
@@ -141,8 +139,6 @@ class FakeGeminiTerminal:
                 raise OSError("can't find pane")
             if args[-1] == "#{pane_current_command}":
                 return (self.program + "\n").encode()
-            if args[-1] == "#{bracket_paste_flag}":
-                return (self.paste_flag + "\n").encode()
             return (self.marker() + "\n").encode()
         if command == "capture-pane":
             if "-t" in args and args[args.index("-t") + 1] != self.pane_id:
@@ -166,13 +162,6 @@ class FakeGeminiTerminal:
             if (self.stale or ":#{pane_current_command}," not in args[3]
                     or f":{self.program}}}," not in args[3]):
                 return b"stale\n"
-            # The condition of a text with a line break also compares the flag with 1, as the real tmux does.
-            asks = ":#{bracket_paste_flag}:" in args[3] and f":1:{self.program}}}," in args[3]
-            if pastes and (b"\n" in self.buffer or b"\t" in self.buffer):
-                if not asks:
-                    raise AssertionError("a line break with no check of bracketed paste")
-                if self.paste_flag != "1":
-                    return b"stale\n"
             if pastes:
                 self.typed = self.buffer.decode()
                 self.pasted.append(self.typed)
@@ -311,7 +300,8 @@ class GeminiGateTests(unittest.TestCase):
         ("a blank line in the middle", "one\n\ntwo"),
         ("spaces at the end of a line", "one  \ntwo \nthree"),
         ("a tab", "one\ttwo"),
-        ("command signs on later lines", "one\n/two\n!three\n#four"),
+        ("command signs on later lines", "one\n/help\n!ls\n# note\n@file"),
+        ("a blank first line", "\none\ntwo"),
     )
 
     def fresh(self):
@@ -323,31 +313,12 @@ class GeminiGateTests(unittest.TestCase):
         for name, text in (*self.SEVERAL, ("CR LF from the page", "one\r\ntwo\r\n")):
             with self.subTest(name):
                 self.fresh()
-                typed = text.replace("\r\n", "\n").strip("\n")
+                typed = text.replace("\r\n", "\n").replace("\t", "    ")
                 self.assertTrue(self.send(text))
                 self.assertEqual(self.terminal.pasted, [typed])
                 self.assertEqual([user_text(row, "gemini") for row in self.rows()], [typed])
 
-    def test_a_line_break_is_typed_only_into_a_bracketed_paste(self):
-        def turned_off():
-            self.terminal.paste_flag = "0"
-
-        for name, flag, before_paste, word in (
-                ("a program that did not ask for it", "0", None, "no"),
-                ("a tmux that cannot say", "", None, "tmux"),
-                ("turned off after the first look", "1", turned_off, "no")):
-            for label, text in self.SEVERAL:
-                with self.subTest(name, text=label):
-                    self.fresh()
-                    self.terminal.paste_flag, self.terminal.before_paste = flag, before_paste
-                    self.assertFalse(self.send(text))
-                    self.assertEqual((self.terminal.pasted, self.rows()), ([], []))
-                    self.assertEqual(self.gate.status().get("lines"), word)
-            with self.subTest(name, text="one line, as before"):
-                self.fresh()
-                self.terminal.paste_flag = flag if before_paste is None else "0"
-                self.assertTrue(self.send("one line"))
-                self.assertEqual(self.terminal.pasted, ["one line"])
+    def test_no_text_holds_escape_or_the_end_mark_of_a_paste(self):
         end_mark = "[201~"
         self.fresh()
         for text in (f"one\n\x1b{end_mark}two", f"one\n\u009b{end_mark[1:]}two", "one\rtwo"):
@@ -359,10 +330,10 @@ class GeminiGateTests(unittest.TestCase):
         text = "one  \n\n\ttwo three\nfour"
         for name, recorded, matches in (
                 ("as it was typed", lambda typed: typed, True),
-                ("a carriage return for each line feed", lambda typed: typed.replace("\n", "\r"), True),
+                ("CR LF in the record", lambda typed: typed.replace("\n", "\r\n"), True),
                 # Other blanks can be another message, so these are not sure.
                 ("the ends of the lines cut", lambda typed: "\n".join(line.rstrip(" ") for line in typed.split("\n")), False),
-                ("a tab as spaces", lambda typed: typed.replace("\t", "    "), False),
+                ("spaces are recorded as a tab", lambda typed: typed.replace("    ", "\t"), False),
                 ("a line is missing", lambda typed: typed.replace("\nfour", ""), False),
                 ("only the first line", lambda typed: typed.split("\n")[0], False)):
             with self.subTest(name):
@@ -374,7 +345,7 @@ class GeminiGateTests(unittest.TestCase):
                 else:
                     with self.assertRaises(DeliveryUnconfirmed):
                         self.send(text)
-                self.assertEqual(self.terminal.pasted, [text])
+                self.assertEqual(self.terminal.pasted, [text.replace("\t", "    ")])
 
     def test_several_lines_in_the_queue_wait_for_the_record(self):
         # A folded row can also be the message `other`, so the queue never confirms; the record does, later.
@@ -400,13 +371,40 @@ class GeminiGateTests(unittest.TestCase):
                 self.terminal.record(text)
                 self.assertEqual(adapter.snapshot()["delivery"], "confirmed")
 
+    def test_a_folded_row_from_an_open_send_cannot_confirm_another_message(self):
+        multiline, single = "one\ntwo", "one two"
+        self.terminal.waiting = []
+        self.terminal.width = 100
+        self.gate.send_seconds = 0.4
+        with self.assertRaises(DeliveryUnconfirmed):
+            self.send(multiline)
+
+        # The old row comes into view during the new send. The queue accepts no new entry.
+        self.terminal.waiting = Stubborn()
+        self.terminal.before_paste = lambda: list.append(self.terminal.waiting, single)
+        adapter = TranscriptAdapter(self.transcript, "synthetic", provider="gemini", input_uid=os.geteuid())
+        adapter.exchange = lambda request, **kwargs: (
+            self.gate.status() if request["type"] == "status" else
+            {"accepted": self.gate.send(request, os.geteuid())})
+        generation = adapter.snapshot()["generation"]
+        self.assertEqual(adapter.send(single, generation), "pending")
+        self.assertFalse(self.gate.queued)
+
+        self.terminal.record(multiline)
+        self.assertEqual(adapter.snapshot()["delivery"], "pending")
+        self.terminal.record(single)
+        self.assertEqual(adapter.snapshot()["delivery"], "confirmed")
+        self.terminal.waiting = []
+        self.terminal.before_paste = None
+        self.assertTrue(self.send(single))
+
     def test_only_the_box_of_the_queue_is_read(self):
         rule = "─" * 40
         queue = ["▸ First (alt+m to send immediately)", "▸ Second (alt+m to send immediately)"]
         hint = "  Press up to edit queued messages     auto"
         self.assertEqual(queued_messages(["talk", *queue, rule, ">", rule, hint, ""]), ["Second", "First"])
         for rows in ([*queue, rule, ">", rule, "  esc to cancel"], [*queue, "talk", rule, ">", rule, hint], [*queue, ">", rule, hint],
-                     [*queue, rule, "text", rule, hint], [hint], [], ["▸ Cut...", rule, ">", rule, hint]):
+                     [*queue, rule, "text", rule, hint], [hint], [], ["▸ Cut... (alt+m to send immediately)", rule, ">", rule, hint]):
             self.assertEqual(queued_messages(rows), [], rows)
 
     def test_busy_spinner_and_markers_allow_send(self):

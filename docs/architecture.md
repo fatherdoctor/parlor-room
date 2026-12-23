@@ -177,7 +177,7 @@ the request payload. On Windows, `windows_pipe.py` achieves the same kernel-enfo
 | Off by default | Grants default to `send: false`; every gate also requires an explicit owner-only regular enable file (`enabled\n`, owner ACL, no reparse point) and refuses when missing or changed. |
 | Idle / state check | Section 3.6 holds here too. The idle check is for a wake. A send checks the pane or console, the process (`PID`, start time, user SID) and the conversation (generation token, bound transcript identity). `unavailable` and `off` fail closed. |
 | One message | Acquires an exclusive non-blocking file lock, validates one bounded JSON request (`MAX_JSON`, `validate_message`), consumes any one-shot ticket, and dispatches at most one submission. |
-| Receipt checked | Records transcript byte offset and UTC timestamp before dispatch, then tails only newly appended lines (`MAX_TRANSCRIPT_DELTA`) for exact text and timestamp match before answering `accepted: true`. Only the form of a line break (CR or LF) does not count (`transcript.same_text`); a record with other blanks can be another message, so the send stays `unconfirmed`. The queue on Gemini's screen folds lines, so it confirms only a text of one line. |
+| Receipt checked | Records transcript byte offset and UTC timestamp before dispatch, then tails only newly appended lines (`MAX_TRANSCRIPT_DELTA`) for exact text and timestamp match before answering `accepted: true`. Only the form of a line break (CR or LF) does not count (`transcript.same_text`); a record with other blanks can be another message, so the send stays `unconfirmed`. Gemini's screen queue can confirm a single line when no unresolved multiline send has the same folded text. |
 | No blind retry | Any timeout or unclear send outcome returns `{accepted: false, reason: "unconfirmed"}`, logs a payload-free audit record (`gate_send`), keeps the passive watch bounded (`LATE_RECEIPT_SECONDS`), and never replays automatically. |
 
 ### 3.6 How a message reaches an agent
@@ -185,11 +185,9 @@ the request payload. On Windows, `windows_pipe.py` achieves the same kernel-enfo
 The owner of the project decided this rule. A change of it needs the owner's decision first.
 
 1. **Send types the message into the agent's own session at once, and presses Enter.** It is the same as text that
-   the owner types in that terminal (`terminal_gate.py`, `Gate.send` and `Gate.paste`). A text with a line break or a
-   tab is one message only inside the marks of a bracketed paste, and tmux writes those marks only for a program that
-   asked for them. So such a text is pasted only while tmux says that the program has bracketed paste on
-   (`#{bracket_paste_flag}`, tmux 3.7 or newer), in the same tmux command as the check; with an older tmux, or a
-   program that did not ask, nothing is typed and the page says why. Enter stays a key of its own.
+   the owner types in that terminal (`terminal_gate.py`, `Gate.send` and `Gate.paste`). The server converts CR LF to LF and expands tabs to four spaces.
+   Raw paste (`paste-buffer -p -r`) preserves LF with or without bracketed paste marks. The gate checks the program again before sending Enter
+   as a separate key.
 2. **The state of the agent is no reason to wait or refuse.** The message is typed during a turn, over a draft and at
    an open question. The agent's own program decides when it reads it. Parlor Room keeps no queue, and nothing is sent
    later.
