@@ -158,6 +158,42 @@ class FirstSetupTests(unittest.TestCase):
         os.chmod(Path(config["access_file"]).parent, 0o755)
         self.assertIn("Owner access: not ready", run("check", self.path)[1])
 
+    @unittest.skipIf(os.name == "nt", "a Windows host has no file modes to open")
+    def test_check_warns_when_another_account_can_write_the_configuration(self):
+        """One table of modes: the check still says Valid and exits 0, and names the path that closes the opening."""
+        self.existing()
+        shared = self.root / "shared"
+        shared.mkdir()
+        in_shared = shared / "config.json"
+        in_shared.write_text(self.path.read_text())
+        # (what, the file, the mode of the file, the mode of its folder, the exit status, the path the line names)
+        table = (("a file of 0600", self.path, 0o600, 0o700, 0, None),
+                 ("a file of 0644", self.path, 0o644, 0o700, 0, None),
+                 ("a file of 0664", self.path, 0o664, 0o700, 0, str(self.path)),
+                 ("a file of 0666", self.path, 0o666, 0o700, 1, None),
+                 ("an open folder", in_shared, 0o600, 0o777, 0, str(shared)),
+                 ("an open folder with the sticky bit", in_shared, 0o600, 0o1777, 0, None))
+        for name, path, file_mode, folder_mode, status, named in table:
+            with self.subTest(name):
+                os.chmod(path, file_mode)
+                os.chmod(path.parent, folder_mode)
+                code, out, err = run("check", path)
+                self.assertEqual(code, status, err)
+                if status:
+                    # A file that every account can write is refused before any warning: `serve` refuses it too.
+                    self.assertIn("chmod o-w", err)
+                    self.assertEqual(out, "")
+                    continue
+                self.assertIn("Valid", out.splitlines()[0])
+                warning = [line for line in out.splitlines() if line.startswith("Warning")]
+                self.assertEqual(len(warning), 0 if named is None else 1, out)
+                if named is not None:
+                    self.assertIn(named, warning[0])
+                    self.assertIn("chmod", warning[0])
+                    self.assertNotIn("access.json", warning[0], "the line holds no secret of the file")
+                    self.assertNotIn("helper-one", warning[0])
+        os.chmod(shared, 0o700)
+
     def test_failed_edit_is_recovered_from_the_last_good_copy(self):
         self.existing()
         self.assertEqual(run("setup", self.path, "--name", "Good edit")[0], 0)

@@ -105,6 +105,44 @@ def run_setup(args, settings_type):
     report(settings_type(config), config, "Saved")
 
 
+def account_name():
+    """The name of this account, for the command that gives a file back to it."""
+    import pwd  # Not on Windows, where the warning line is never printed.
+    try:
+        return pwd.getpwuid(os.geteuid()).pw_name
+    except KeyError:  # An account of a container can have no name.
+        return str(os.geteuid())
+
+
+def config_openness(path):
+    """One line about a configuration that another account can change, or None when only this account can.
+
+    The line names the path as it was typed and nothing of the file. A folder with the sticky bit counts as closed:
+    there nobody can rename a file over this one, so nobody can put their own in its place.
+    """
+    if os.name == "nt":
+        return None
+    typed = Path(path)
+    folder_path = typed.parent
+    try:
+        info, folder = typed.stat(), folder_path.stat()
+    except OSError:
+        return None
+    open_writes, closes = [], []
+    if info.st_uid not in (os.geteuid(), 0):
+        open_writes.append(f"{typed} belongs to another account")
+        closes.append(f"chown {account_name()} {typed}")
+    elif info.st_mode & 0o022:
+        open_writes.append(f"{typed} can be written by another account")
+        closes.append(f"chmod 600 {typed}")
+    if folder.st_mode & 0o022 and not folder.st_mode & stat.S_ISVTX:
+        open_writes.append(f"{folder_path} can be written by another account")
+        closes.append(f"chmod 700 {folder_path}")
+    if not open_writes:
+        return None
+    return f"Warning: {'; '.join(open_writes)}. Close it: {'; '.join(closes)}."
+
+
 def run_check(args, settings_type):
     if args.restore:
         # The recovery copy is older than a valid file, so restoring over one would undo the owner's last change.
@@ -123,6 +161,10 @@ def run_check(args, settings_type):
                 if last_good_path(args.config).exists() else "")
         raise ConfigError(f"Refused: {exc}.{hint}") from exc
     report(settings, config, "Valid")
+    # A warning only: a site that runs today must run after the update, so `serve` starts as before.
+    warning = config_openness(args.config)
+    if warning:
+        print(warning)
     report_rooms(settings, config)
 
 
