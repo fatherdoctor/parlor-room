@@ -456,7 +456,9 @@ function uploadAfresh(copy) {
 // A refusal comes before anything is typed. After every other failure nobody knows.
 function pictureSendFailed(copy, error) {
   if (!(error.status >= 400 && error.status < 500)) return settle(copy, "unsure");
-  if (!copy.repeats && ["picture_unavailable", "picture_gone"].includes(error.error)) uploadAfresh(copy);
+  // The named submission is not uncertain there, or never arrived: the next press sends without naming it.
+  if (error.error === "not_unsure") copy.repeats = null;
+  if (!copy.repeats &&["picture_unavailable", "picture_gone"].includes(error.error)) uploadAfresh(copy);
   const sentence = error.status === 422 && /\s/.test(error.error ?? "") ? `Not sent. ${error.error} Tap to try again` : pictureLine();
   settle(copy, "unsent", picturesLost(copy) ? PICTURE_LOST : sentence);
 }
@@ -490,7 +492,7 @@ function sendAgain(state, copy) {
     copy.text.trim() ? copy.text : "Pictures") || (copy.pictures?.length && !state.pictures ? "This session takes no pictures now." : "");
   const status = state.submissions?.find(row => row?.id === copy.mark);
   if (reason) setNotice(reason, true);
-  else if (copy.repeats && copy.delivery === "unsure" && status?.picture_ids?.length !== copy.pictures.length) {
+  else if (copy.repeats && copy.delivery === "unsure" && status && status.picture_ids?.length !== copy.pictures.length) {
     setNotice("Waiting for the state of this submission.", false);
   } else if (pressedAgain(copy)) {
     sendOnceMore(state, copy, state.generation);

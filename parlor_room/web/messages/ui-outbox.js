@@ -148,8 +148,10 @@ export function pressedAgain(copy, now = Date.now()) {
 export function sendOnceMore(state, copy, generation) {
   const uncertain = copy.pictures.length && copy.delivery === "unsure";
   if (!uncertain) state.outbox = (state.outbox ?? []).filter(item => item !== copy);
-  const repeats = uncertain ? copy.mark : copy.repeats;
-  const ids = uncertain && state.submissions?.find(row => row?.id === copy.mark)?.picture_ids;
+  const status = uncertain ? state.submissions?.find(row => row?.id === copy.mark) : undefined;
+  // A second send that the server does not know cannot be named. Its pictures are still those of the one before.
+  const repeats = uncertain && (status || !copy.repeats) ? copy.mark : copy.repeats;
+  const ids = status?.picture_ids;
   const pictures = copy.pictures.map((picture, index) => ({ ...picture, id: ids?.[index] ?? picture.id }));
   if (uncertain) settle(copy, "unsure");
   return addToOutbox(state, copy.text, generation, pictures, repeats);
