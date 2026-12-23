@@ -296,7 +296,7 @@ test("an old handle is marked as it was written, and only for a member that the 
 test("the list of the @ picker has no old handle", async () => {
   const { choicesFor, mentionAt } = await load("mention-picker.js");
   const found = words => choicesFor(mentionAt(words, words.length), snapshotOf([], { members: renamed })).map(row => row.handle);
-  assert.deepEqual(found("@"), ["everyone", "juniper", "scout"]);
+  assert.deepEqual(found("@"), ["juniper", "scout", "everyone"], "Everyone stands at the end");
   assert.deepEqual(found("@claude-a"), []);
 });
 

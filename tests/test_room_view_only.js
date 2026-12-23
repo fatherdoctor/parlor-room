@@ -72,13 +72,14 @@ async function withRoom(role, run, { width = 1280, kept = null } = {}) {
   }
 }
 
-// For each role: what is there.
+// For each role: what is there. `arrange` counts the rows of the list that say the keys which move them, and `holds` the
+// rows that open "Name and icon": the room of several agents has no such name.
 const EXPECTED = {
-  viewer: { newRoom: 0, holds: 0, viewOnly: 1, box: 0, roomMenu: 0, headFaces: 0, agentName: 0, ownName: 0, pitch: 0, entries: null,
+  viewer: { newRoom: 0, arrange: 0, holds: 0, viewOnly: 1, box: 0, roomMenu: 0, headFaces: 0, agentName: 0, ownName: 0, pitch: 0, entries: null,
     empty: [], noAgents: [] },
-  operator: { newRoom: 0, holds: 0, viewOnly: 0, box: 1, roomMenu: 0, headFaces: 2, agentName: 1, ownName: 1, pitch: 0, entries: ["Nudge"],
+  operator: { newRoom: 0, arrange: 0, holds: 0, viewOnly: 0, box: 1, roomMenu: 0, headFaces: 2, agentName: 1, ownName: 1, pitch: 0, entries: ["Nudge"],
     empty: ["Write to Claude desk", "Write to Planner"], noAgents: [] },
-  owner: { newRoom: 1, holds: 1, viewOnly: 0, box: 1, roomMenu: 1, headFaces: 2, agentName: 1, ownName: 1, pitch: 1,
+  owner: { newRoom: 1, arrange: 2, holds: 1, viewOnly: 0, box: 1, roomMenu: 1, headFaces: 2, agentName: 1, ownName: 1, pitch: 1,
     entries: ["Nudge", "Mute", "Name and icon", "Remove from room"],
     empty: ["Ask them to pitch", "Name them yourself", "Skip"], noAgents: ["Agents"] },
 };
@@ -93,7 +94,8 @@ for (const width of [360, 1280]) {
         if (role === "owner") await page.locator("#session-list .new-room").waitFor({ state: "attached" });
         else await page.waitForTimeout(200);
         const found = {
-          newRoom: await count("#session-list .new-room"), holds: await count('#session-list [title^="Hold for"]'),
+          newRoom: await count("#session-list .new-room"), arrange: await count("#session-list [aria-keyshortcuts]"),
+          holds: await namedFromList(page),
           viewOnly: await page.getByText("View only", { exact: true }).count(), box: await count(".room .composer"),
           roomMenu: await roomGroup(page), headFaces: await count(".face-row button"),
           agentName: await count('.feed [data-seq="2"] button.name'), ownName: await count('.feed [data-seq="1"] button.name'),
@@ -143,6 +145,20 @@ const roomGroup = async page => {
 };
 const faceMenu = page => page.locator(".face-row button").first().click();
 const NAMING = "dialog.rename[open]";
+// How many rows of the list open "Name and icon" from their context menu. No row says this in a title any more, so the
+// test does what the person does. The event goes to the row itself, because a phone has the list behind a button.
+const namedFromList = async page => {
+  const dialog = page.locator(NAMING);
+  let opened = 0;
+  for (const id of ["desk", "moss"]) {
+    await page.locator(`#session-list [data-session="${id}"]`).dispatchEvent("contextmenu");
+    if (!await dialog.waitFor({ timeout: 1000 }).then(() => true, () => false)) continue;
+    opened += 1;
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await dialog.waitFor({ state: "detached" });
+  }
+  return opened;
+};
 const CONTROLS = [
   ["New room", page => page.locator("#session-list .new-room").click(), ".rooms-dialog[open]"],
   ["the menu of the room", page => page.locator("#open-menu").click(), '[role=group][aria-label="Room"]'],
