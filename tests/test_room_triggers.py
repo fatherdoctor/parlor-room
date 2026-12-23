@@ -168,8 +168,7 @@ class TriggerCase(unittest.TestCase):
 
 
 class OpenTests(TriggerCase):
-    def test_the_module_is_built_and_reads_its_table(self):
-        self.assertIs(triggers.BUILT, True)
+    def test_the_module_reads_its_table(self):
         self.assertIs(self.call(triggers.healthy), True)
         self.assertEqual(self.rows("SELECT version FROM schema_versions WHERE module = 'triggers'"),
                          [{"version": 1}])

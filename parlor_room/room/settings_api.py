@@ -26,8 +26,6 @@ one without them is answered as before. A member cannot call this route, and its
 `POST /api/room/order` takes `room`, `revision`, `in_order` (true or false) and `order` (a list of member IDs, or null
 for the order of the room), and answers with the `policy` of the snapshot. `409 stale_revision`: another device changed
 the policy since `revision`. A one-to-one chat has no order (`409 not_offered`). No agent can reach it.
-
-`GET` and `POST /api/room/settings` (sections, preview, apply with a revision check) are not built yet.
 """
 
 import secrets
@@ -39,9 +37,6 @@ from ..site_config import chat_name_key
 from . import catalog, in_order, members, pipeline
 from .api import configured_room, offers, refusal_response, refusing
 from .pipeline import Message, Principal, Refusal
-
-
-BUILT = True
 
 
 def mute(gates, room_id, member_id, body):

@@ -191,8 +191,7 @@ class PolicyCase(unittest.TestCase):
 
 
 class ModuleTests(PolicyCase):
-    def test_the_module_is_built_and_has_its_settings_section(self):
-        self.assertIs(policy.BUILT, True)
+    def test_the_module_has_its_settings_section(self):
         for call in ("describe", "preview", "apply"):
             with self.subTest(call=call):
                 self.assertTrue(callable(getattr(policy.SECTION, call)))

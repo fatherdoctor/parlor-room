@@ -88,9 +88,6 @@ class StoreCase(unittest.TestCase):
 
 
 class FileTests(StoreCase):
-    def test_the_module_is_built(self):
-        self.assertIs(store.BUILT, True)
-
     def test_only_the_store_imports_sqlite3(self):
         found = []
         for path in (ROOT / "parlor_room").rglob("*.py"):

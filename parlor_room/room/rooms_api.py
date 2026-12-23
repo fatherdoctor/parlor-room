@@ -22,9 +22,6 @@ from .api import refusal_response, refusing
 from .pipeline import Refusal
 
 
-BUILT = True
-
-
 def described(owner, row):
     return {"id": row.id, "label": row.label, "revision": row.revision, "agents": owner.present(row)}
 

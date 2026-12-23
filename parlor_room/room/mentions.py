@@ -15,8 +15,6 @@ from bisect import bisect_left
 from ..site_config import RoomMember
 
 
-BUILT = True
-
 MAX_MENTIONS = 8
 
 # The words that ask every member, in lower case. The configuration refuses both as handles.

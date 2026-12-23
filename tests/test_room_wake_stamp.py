@@ -15,7 +15,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from parlor_room import room
 from parlor_room.room import wake_stamp
 from parlor_room.room.wake_stamp import Limits, Taken, give_back, take
 
@@ -429,10 +428,6 @@ class LockTests(StampCase):
 
 
 class ModuleTests(unittest.TestCase):
-    def test_the_module_is_marked_built(self):
-        self.assertIs(wake_stamp.BUILT, True)
-        self.assertIn("wake_stamp", room.BUILT)
-
     def test_it_imports_the_standard_library_only(self):
         tree = ast.parse(Path(wake_stamp.__file__).read_text(encoding="utf-8"))
         names = set()

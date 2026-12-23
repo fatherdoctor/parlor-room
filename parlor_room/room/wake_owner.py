@@ -44,8 +44,6 @@ from . import cli, wake_first, wake_paste, wake_stamp, wake_watch
 from .wake_paste import WAKE_LINE
 
 
-BUILT = True
-
 CLOCK = time.time
 
 CAUSES = ("operator", "auto")
@@ -135,14 +133,6 @@ class WakeGate:
     def paste_turn(self, take_stamp, give_back_stamp):
         """The same 5 steps for a session at work. It types the same fixed line and takes no text either."""
         return wake_paste.paste_turn(self, take_stamp, give_back_stamp)
-
-    # The parts
-
-    @staticmethod
-    def unfinished():
-        """The parts of the owner's side that are still stubs."""
-        return tuple(part.__name__.rpartition(".")[2] for part in (wake_stamp, wake_watch, wake_paste)
-                     if part.BUILT is not True)
 
     # The transcript
 
@@ -303,8 +293,6 @@ class WakeGate:
         return reply
 
     def attempt(self, cause, turn=False):
-        if self.unfinished():
-            return "unavailable", None
         if not self.enabled():
             return "off", None
         try:
@@ -435,7 +423,7 @@ class WakeGate:
             file = cli.load_member(self.member_file, shared=True)
             member = self.member or file.id
             cli.call(file, "idle", **({} if member is None else {"member": member}))
-        except Exception:  # A refusal, no answer, or a member command that is not built.
+        except Exception:  # A refusal or no answer.
             audit("wake_idle", "failed")
             return
         audit("wake_idle", "sent")
@@ -600,10 +588,6 @@ def main(argv=None):
                                      description="The owner-side wake endpoint of one room member.")
     parser.add_argument("wake_config", metavar="WAKE_CONFIG", type=Path)
     args = parser.parse_args(argv)
-    unfinished = WakeGate.unfinished()
-    if unfinished:
-        raise SystemExit("parlor-room: the wake endpoint is not built yet in this version (unfinished: "
-                         + ", ".join(unfinished) + ")")
     try:
         gate = WakeConfig.read(args.wake_config).gate()
     except (OSError, ValueError, KeyError, TypeError) as error:

@@ -19,8 +19,6 @@ import tempfile
 from ..transcript import recorded_time
 
 
-BUILT = True
-
 # How much of a transcript is read for its first time. Claude Code writes some rows without one before it.
 FIRST_ROWS = 1024 * 1024
 MAX_NOTE = 8192
