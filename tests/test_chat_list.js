@@ -73,11 +73,14 @@ const activeState = { connection: "connected", status: "Connected", lastActivity
 const states = new Map([["a", activeState]]);
 let selected;
 const linkSections = { "quick-links": new Node("nav"), "mobile-quick-links": new Node("nav") };
+let own = [];
 const env = {
   html, render, ChatList, QuickLinks,
   document: globalThis.document,
   moveChat() {},
   quickLinks: [],
+  ownLinks: () => own,
+  applySiteLinks: site => { own = site?.quickLinks ?? []; },
   element: id => linkSections[id],
   active: sessions[0],
   lists: [rail, drawer],
@@ -218,8 +221,7 @@ Object.assign(env, {
 });
 env.loadSessions({ sessions: [], site: { links: [
   { label: "Team handbook", url: "https://handbook.example.com/" },
-  { label: "<b>Builds</b>", url: "http://builds.example.com/status" },
-] } });
+], quickLinks: [{ label: "<b>Builds</b>", url: "http://builds.example.com/status" }] } });
 for (const section of sections) {
   assert.equal(section.hidden, false);
   const [heading, ...links] = section.children;

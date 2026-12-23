@@ -1,4 +1,4 @@
-"""The settings that the person changes on the page: color, chat names and icons, and chat order.
+"""The settings that the person changes on the page: color, chat names and icons, chat order, and quick links.
 
 `color` takes `{"color": VALUE}`: the name of a ready set, a color of the person's own as `#rrggbb`, or null for the
 standard.
@@ -11,6 +11,9 @@ picture in the list: a name (`/api/rooms/rename` changes it) and a color are ref
 
 `hidden` takes `{"chat": ID, "hidden": true}` or false. An owner can hide an agent row or restore it, even while
 it is absent. Hiding changes the list only; it does not change access to the agent or its conversation.
+
+`links` takes `{"links": [{"label": NAME, "url": ADDRESS}]}`: the whole list of the quick links that were added on the
+page, in its order. The links of the configuration are not in it and stay as they are.
 
 Each choice belongs to the person and not to a device, so it is in a small file beside the access file, and
 `GET /api/sessions` applies them to every signed-in device. Only an owner gets hidden-row metadata. All other
@@ -28,7 +31,7 @@ from .room.catalog import is_deleted, open_rooms
 from .room.pipeline import Refusal
 from .room.settings_api import icons, set_icon
 from .routes import PERMISSIONS, Response, Route
-from .site_config import MAX_SESSION_ID
+from .site_config import MAX_LINK_LABEL, MAX_LINK_URL, MAX_SESSION_ID, parse_links
 
 
 # The names of web/lib/colors.js without the standard one, which is stored as no choice.
@@ -36,6 +39,7 @@ COLOR_SETS = ("warm", "green", "violet", "gray", "lime", "charcoal")
 OWN_COLOR = re.compile(r"#[0-9a-f]{6}")
 # An agent that is not linked now can come back, so its choice stays. The oldest ones go.
 MAX_CHATS = 200
+MAX_LINKS = 20
 
 
 def beside(access, name):
@@ -64,6 +68,35 @@ def read_color(access):
     stored = read_beside(access, "color", 100)
     value = stored.get("color") if isinstance(stored, dict) else None
     return value if valid_color(value) else None
+
+
+def checked_links(raw):
+    """The list by the rule for the links of the configuration, with a limit. ValueError when one link is bad."""
+    if isinstance(raw, list) and len(raw) > MAX_LINKS:
+        raise ValueError("Too many quick links")
+    return [{"label": link.label, "url": link.url} for link in parse_links(raw)]
+
+
+def read_links(access):
+    """The links that the person added, in their order. A file with one bad link gives none of them."""
+    if access is None:
+        return []
+    # An escaped character outside the basic multilingual plane takes twelve bytes in the file.
+    limit = MAX_LINKS * (12 * (MAX_LINK_LABEL + MAX_LINK_URL) + 40) + 20
+    stored = read_beside(access, "links", limit)
+    try:
+        return checked_links(stored.get("links") if isinstance(stored, dict) else None)
+    except ValueError:
+        return []
+
+
+def set_links(request):
+    try:
+        answer = {"links": checked_links(request.body.get("links"))}
+    except ValueError:
+        raise Refusal(422, "invalid_links") from None
+    write_atomic(beside(request.settings.access, "links"), json.dumps(answer) + "\n")
+    return answer
 
 
 def good_values(row):
@@ -323,4 +356,5 @@ ROUTES = {
     HIDDEN_ROUTE: Route(handler=saving(set_hidden), action="set_hidden"),
     ("POST", "/api/settings/color"): Route(handler=saving(set_color), action="set_color"),
     ("POST", "/api/settings/chat"): Route(handler=saving(set_chat), action="set_chat"),
+    ("POST", "/api/settings/links"): Route(handler=saving(set_links), action="set_links"),
 }
