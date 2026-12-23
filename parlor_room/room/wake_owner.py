@@ -32,6 +32,7 @@ import threading
 import time
 from pathlib import Path
 
+from .. import private
 from ..audit import audit
 from ..claude_terminal import ClaudeGate
 from ..gemini_terminal import GeminiGate
@@ -573,9 +574,7 @@ class WakeConfig:
             raise ValueError("The wake switch must be its own file, not the send switch of the session")
         if self.same(registration.get("gate_socket"), self.wake_socket):
             raise ValueError("The wake socket must be its own socket, not the send socket of the session")
-        folder = os.lstat(Path(self.stamp_file).parent)
-        if (not stat.S_ISDIR(folder.st_mode) or folder.st_uid != os.geteuid()
-                or stat.S_IMODE(folder.st_mode) & 0o077):
+        if not private.folder(os.lstat(Path(self.stamp_file).parent)):
             raise ValueError("The stamp file must lie in an owner-only folder")
         config = {**registration, "gate_socket": self.wake_socket, "caller_uid": self.caller_uid,
                   "automatic": {**registration["automatic"], "enable_file": self.enable_file}}

@@ -70,6 +70,16 @@ async function exercise(browser, touch) {
     const { x, y, width, height } = await row(id).boundingBox();
     return { x: x + width / 2, y: y + height / 2 };
   };
+  // The words of each status of the list that a person can read, or null without one. The status that is only spoken is a
+  // box of one pixel, and the browser calls that visible.
+  const listId = touch ? "mobile-session-list" : "session-list";
+  const readableNotes = id => {
+    const texts = [...document.getElementById(id).querySelectorAll('[role="status"]')].filter(node => {
+      const { width, height } = node.getBoundingClientRect();
+      return width > 1 && height > 1 && getComputedStyle(node).visibility !== "hidden" && node.textContent.trim();
+    }).map(node => node.textContent);
+    return texts.length ? texts : null;
+  };
   const hash = () => new URL(page.url()).hash;
   const gather = ["rivet", "moss", "kite", "scout", "juniper", "pebble"];
 
@@ -174,7 +184,7 @@ async function exercise(browser, touch) {
       assert.deepEqual((await read()).slice(0, 4), ["moss", "kite", "rivet", "scout"]);
       allowRefusal();
       await refused;
-      await list.locator('[role="status"]:visible').waitFor();
+      await page.waitForFunction(readableNotes, listId);
       await check(moved, 2);
       assert(await row("rivet").evaluate(node => node === document.activeElement));
       refuse = null;
@@ -201,13 +211,13 @@ async function exercise(browser, touch) {
       await page.keyboard.press("Alt+ArrowUp");
       expire();
       await refused;
-      await list.locator('[role="status"]:visible').waitFor();
+      await page.waitForFunction(readableNotes, listId);
       refuse = null;
       refresh = async route => route.fulfill({ status: 401, json: { error: "Open a one-time Parlor Room link" } });
       await page.evaluate(() => { void window.refreshChats(); });
       await page.waitForFunction(() => !document.querySelector("#session-list .session-button"));
       assert.equal(await list.locator('[role="status"]').textContent(), "");
-      assert.equal(await list.locator('[role="status"]:visible').count(), 0);
+      assert.equal(await page.evaluate(readableNotes, listId), null);
     }
     assert.deepEqual(errors, []);
   } finally {

@@ -27,7 +27,7 @@ from room_fakes import AGENT_A, FAKES, NOW, OPERATOR, FakeRoom, FakeTransaction
 
 ROOT = Path(__file__).resolve().parents[1]
 
-MODULES = ("pipeline", "store", "image_check", "images", "rate", "members", "api", "api_images", "fanout",
+MODULES = ("pipeline", "store", "image_check", "images", "rate", "members", "roster", "api", "api_images", "fanout",
            "triggers", "in_order", "wake_owner", "wake_stamp", "wake_watch", "wake_paste", "wake_first", "cli", "runner", "runner_proc",
            "runner_cli", "mentions", "endpoint", "wake", "wake_ledger", "policy", "settings_api", "mutes",
            "service", "agents", "catalog", "rooms_api")

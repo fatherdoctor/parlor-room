@@ -173,7 +173,9 @@ test("a chat and a room that come leave the button its focus, and the order is r
     server.chats = [chat, { ...chat, id: "late", label: "Late chat" }];
     server.rooms = [garden];
     await refresh();
+    // The note of the order says nothing here, so a person sees and hears nothing of it.
     await page.waitForFunction(() => [...document.querySelector("#session-list").children]
+      .filter(node => node.getAttribute("role") !== "status" || node.textContent)
       .map(node => node.dataset.session ?? node.dataset.group).join() === "agents,demo,late,rooms,r-1a2b3c4d");
     assert.equal(await hasFocus(button), true);
   });
