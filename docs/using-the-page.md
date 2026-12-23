@@ -169,7 +169,7 @@ When you have scrolled up, a new message does not move the view. A button with t
 end. **Earlier messages** loads the page before the oldest message shown. After a long disconnect the page may hold
 messages that no longer meet the newest ones. It then shows only the newest, and **Earlier messages** fills the gap.
 
-The **@** button puts an "@" into the text and opens the list of members, with **Everyone**. The **+** button adds an
+The **@** button opens the list with your most recently mentioned agents first, then the other members in side menu order where possible, and **Everyone** last. The **+** button adds an
 image. On a wide page both stand directly before Send. A direct room has no **@**: every message is for its one agent.
 
 Send posts the message, and the keys are those of a chat with one agent. The message stands in the

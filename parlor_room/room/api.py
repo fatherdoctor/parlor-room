@@ -18,6 +18,7 @@ from .pipeline import PostContext, Principal, Refusal
 
 # The number of messages in one page of `/history`, as in the snapshot.
 HISTORY_MESSAGES = 80
+CALL_HISTORY_MESSAGES = 200
 
 HEX_ID = re.compile(r"[0-9a-f]{32}")
 # A `seq`, short enough for an integer of the database.
@@ -72,6 +73,13 @@ def offers(room):
     return ["nudge", "mute"] if room.form == "direct" else ["nudge", "mute", "remove", "add"]
 
 
+def called_members(tx):
+    """Member IDs from the latest operator messages, in message and mention order."""
+    rows = tx.execute("SELECT mentions FROM messages WHERE sender_role = 'operator' AND kind = 'message'"
+                      " ORDER BY seq DESC LIMIT ?", (CALL_HISTORY_MESSAGES,))
+    return list(dict.fromkeys(member for row in rows for member in json.loads(row["mentions"])))
+
+
 def snapshot(gates, room_id):
     """One stream snapshot in bytes."""
     from . import fanout
@@ -79,7 +87,7 @@ def snapshot(gates, room_id):
         wakes = gates.wake.summary(tx) or {}
         data = {**gates.store.summary(tx), "room": {**describe_room(tx.room), "needs_mention": not fanout.Audience.one(tx)},
                 "allowance": wakes.get("allowance") or {}, "automation": wakes.get("automation") or {},
-                "removed": gates.members.removed(tx), "offers": offers(tx.room)}
+                "removed": gates.members.removed(tx), "offers": offers(tx.room), "called": called_members(tx)}
         for key, module, empty in SUMMARY_KEYS:
             value = getattr(gates, module).summary(tx)
             data[key] = empty() if value is None else value
