@@ -15,8 +15,6 @@ from dataclasses import dataclass
 from zlib import crc32
 
 
-BUILT = True
-
 MAX_SIDE = 8192
 MAX_PIXELS = 32_000_000
 

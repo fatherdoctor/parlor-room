@@ -10,8 +10,6 @@ import threading
 import time
 
 
-BUILT = True
-
 LOOK_SECONDS = 2
 CHECK_SECONDS = 10
 LIFE_SECONDS = 60 * 60

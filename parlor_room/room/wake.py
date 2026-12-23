@@ -35,8 +35,6 @@ from . import endpoint, pipeline
 from .pipeline import Decision, Message, Principal, Refusal, WakeAnswer, WakeContext
 
 
-BUILT = True
-
 # The clock of the waits of the controller thread. A time in a table comes from `tx.now`. Tests replace it.
 MONOTONIC = time.monotonic
 

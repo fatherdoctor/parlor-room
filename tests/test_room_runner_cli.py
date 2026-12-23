@@ -48,8 +48,7 @@ def make_config(provider="codex", **overrides):
 
 
 class SchemaAndProvenTests(unittest.TestCase):
-    def test_built_mark_and_empty_proven_table(self):
-        self.assertIs(runner_cli.BUILT, True)
+    def test_empty_proven_table(self):
         self.assertEqual(runner_cli.READ_ONLY_PROVEN, {"claude": (), "codex": (), "gemini": ()})
 
     def test_schema_parses_and_matches_section_4_7(self):

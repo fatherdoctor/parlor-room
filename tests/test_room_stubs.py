@@ -1,7 +1,7 @@
 """The interfaces of the design, section 4.7, written down as records and fakes.
 
-Every record has its fields and defaults, every fake has the parameter names of its module, and a room does not
-start while a mark is false. No test lists the functions of a module, so a new function edits nothing here.
+Every record has its fields and defaults, and every fake has the parameter names of its module. No test lists the
+functions of a module, so a new function edits nothing here.
 
 All members, rooms and messages are invented. No test opens a file, a socket or a database.
 """
@@ -12,7 +12,6 @@ import json
 import re
 import time
 import unittest
-from contextlib import ExitStack
 from importlib import import_module
 from pathlib import Path
 from unittest.mock import patch
@@ -107,12 +106,11 @@ class InterfaceTests(unittest.TestCase):
         self.assertEqual(pipeline.GATE_MODULES, GATE_MODULES)
         self.assertEqual(tuple(fake.name for fake in FAKES), GATE_MODULES)
 
-    def test_every_new_file_is_a_module_with_a_mark(self):
+    def test_every_new_file_is_a_module(self):
         for name in NEW_FILES:
             with self.subTest(module=name):
                 self.assertIn(name, room.MODULES)
                 self.assertTrue((ROOT / "parlor_room" / "room" / f"{name}.py").is_file())
-                self.assertIs(type(module(name).BUILT), bool)
 
     def test_the_watch_has_the_calls_of_the_design(self):
         parameters = inspect.signature(wake_watch.Watch).parameters
@@ -190,32 +188,6 @@ class InterfaceTests(unittest.TestCase):
         keep.assert_called_once_with(rooms)
         name.assert_called_once_with("/nonexistent/wake-ledger.jsonl")
         self.assertEqual(str(inspect.signature(room.configure)), "(rooms, wake_ledger_path)")
-
-
-class StartCheckTests(unittest.TestCase):
-    def setUp(self):
-        # The Windows refusal has its own test; these must not depend on the host that runs them.
-        host = patch.object(room, "WINDOWS", False)
-        host.start()
-        self.addCleanup(host.stop)
-
-    def mark_all(self, stack, false=()):
-        for name in room.MODULES:
-            stack.enter_context(patch.object(module(name), "BUILT", name not in false))
-
-    def test_a_room_does_not_start_while_one_mark_is_false(self):
-        for name in room.MODULES:
-            with self.subTest(stub=name), ExitStack() as stack:
-                self.mark_all(stack, false=(name,))
-                self.assertEqual(room.stubs(), (name,))
-                with self.assertRaisesRegex(ValueError, rf"not built yet.*unfinished: {name}\)"):
-                    room.start_check()
-
-    def test_a_room_starts_when_every_mark_is_true(self):
-        with ExitStack() as stack:
-            self.mark_all(stack)
-            self.assertEqual(room.stubs(), ())
-            self.assertIsNone(room.start_check())
 
 
 class FakeTests(unittest.TestCase):

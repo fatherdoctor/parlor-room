@@ -366,17 +366,16 @@ class WakeLedgerTests(RefusalCase):
 
 
 class SettingsTests(unittest.TestCase):
-    """The settings of a server. The test flag stands in for the modules that are not built, and a mock for
-    `room.configure`, so no store and no ledger keeps an invented room."""
+    """The settings of a server. A mock stands in for `room.configure`, so no store and no ledger keeps an
+    invented room."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
-        for name, value in (("WINDOWS", False), ("ALLOW_STUBS", True)):
-            changed = patch.object(room, name, value)
-            changed.start()
-            self.addCleanup(changed.stop)
+        host = patch.object(room, "WINDOWS", False)
+        host.start()
+        self.addCleanup(host.stop)
         configure = patch.object(room, "configure")
         self.configure = configure.start()
         self.addCleanup(configure.stop)
@@ -419,14 +418,12 @@ class SettingsTests(unittest.TestCase):
 
     def test_a_refused_configuration_configures_nothing(self):
         cases = {
-            "not built yet": ({"rooms": [block()]}, False),
-            LOCAL_ONLY: ({"rooms": [block(kind="shared")]}, True),
-            "not configured": ({"rooms": [block(members=[live_row("claude-z")])]}, True),
-            "absolute path": ({"rooms": [block()], "wake_ledger": "wakes.jsonl"}, True),
+            LOCAL_ONLY: {"rooms": [block(kind="shared")]},
+            "not configured": {"rooms": [block(members=[live_row("claude-z")])]},
+            "absolute path": {"rooms": [block()], "wake_ledger": "wakes.jsonl"},
         }
-        for reason, (fields, allowed) in cases.items():
-            with self.subTest(reason=reason), patch.object(room, "ALLOW_STUBS", allowed), \
-                    patch.object(room, "stubs", return_value=("mutes",)):
+        for reason, fields in cases.items():
+            with self.subTest(reason=reason):
                 with self.assertRaisesRegex(ValueError, reason):
                     Settings(self.config(**fields))
         self.configure.assert_not_called()

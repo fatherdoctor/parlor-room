@@ -24,8 +24,6 @@ from ..config_store import write_atomic
 from .pipeline import Decision
 
 
-BUILT = True
-
 # The clock of the wait for the lock. The time of a wake is always the `now` of the caller. Tests replace it.
 MONOTONIC = time.monotonic
 

@@ -17,8 +17,6 @@ import time
 from dataclasses import dataclass
 
 
-BUILT = True
-
 MONOTONIC = time.monotonic
 
 HOUR = 3600

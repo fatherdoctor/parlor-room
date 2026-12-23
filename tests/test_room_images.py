@@ -107,9 +107,6 @@ class ImageCase(unittest.TestCase):
 
 
 class SaveTests(ImageCase):
-    def test_the_module_is_built(self):
-        self.assertIs(images.BUILT, True)
-
     def test_the_file_is_private_and_has_a_name_of_the_server(self):
         record = self.upload()
         self.assertRegex(record["image_id"], r"\A[0-9a-f]{32}\Z")

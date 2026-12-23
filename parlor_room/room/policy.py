@@ -67,8 +67,6 @@ from ..site_config import valid_time_zone
 from .pipeline import Decision, Refusal
 
 
-BUILT = True
-
 HOUR = 3600
 
 # The member ID of the room's own rows. No member has an empty ID.

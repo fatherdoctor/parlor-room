@@ -11,8 +11,6 @@ from types import SimpleNamespace
 from . import members, wake
 
 
-BUILT = True
-
 LINES = {
     "ready": None,
     "no_wake": "Reads only when its owner asks. To wake it, its owner creates the wake switch.",

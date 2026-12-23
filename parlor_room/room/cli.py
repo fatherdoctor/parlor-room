@@ -35,7 +35,6 @@ from ..onboard import member_files
 from ..onboard.paths import image_folder
 
 
-BUILT = True
 CLOCK = time.time
 MONOTONIC = time.monotonic
 

@@ -70,9 +70,6 @@ class LedgerCase(unittest.TestCase):
 
 
 class RuleTests(LedgerCase):
-    def test_the_module_is_built(self):
-        self.assertIs(wake_ledger.BUILT, True)
-
     def test_the_line_has_the_written_form(self):
         self.assertEqual(self.charge(cause="operator"), YES)
         self.assertEqual(self.path.read_text(),

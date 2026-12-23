@@ -21,8 +21,6 @@ from dataclasses import dataclass
 from ..local_socket import peer_uid
 
 
-BUILT = True
-
 MONOTONIC = time.monotonic
 
 CONNECT_SECONDS = 1.0

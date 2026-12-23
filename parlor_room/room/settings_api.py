@@ -37,9 +37,6 @@ from .api import configured_room, offers, refusal_response, refusing
 from .pipeline import Message, Principal, Refusal
 
 
-BUILT = True
-
-
 def mute(gates, room_id, member_id, body):
     muted = body.get("muted")
     if type(muted) is not bool:

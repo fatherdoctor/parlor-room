@@ -16,8 +16,6 @@ from . import cli
 from .runner_proc import Call
 
 
-BUILT = True
-
 # For each provider, the CLI versions for which the owner's canary proof passed (design, section 4.6). Empty: a
 # read-only runner starts no call until a proof is recorded here with its version.
 READ_ONLY_PROVEN = {"claude": (), "codex": (), "gemini": ()}

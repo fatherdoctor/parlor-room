@@ -124,9 +124,6 @@ class FanoutCase(unittest.TestCase):
 
 
 class StageTests(FanoutCase):
-    def test_the_module_is_built(self):
-        self.assertIs(fanout.BUILT, True)
-
     def test_every_other_member_gets_one_row_an_offline_one_too(self):
         self.active.discard("codex-c")
         stored, deliveries = self.post("@claude-a and @codex-c please look")

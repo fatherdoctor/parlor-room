@@ -34,8 +34,6 @@ from importlib import import_module
 from .pipeline import Message, PostContext, Principal, Refusal
 
 
-BUILT = True
-
 # The life of a trigger: 60 minutes from the mention that opened or refreshed it.
 CHAT_LIFE = 60 * 60
 # With an acknowledgement: 4 hours from the acknowledgement, 1 to 12 by the room's setting.

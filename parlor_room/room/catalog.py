@@ -53,8 +53,6 @@ from . import store
 from .pipeline import Refusal
 
 
-BUILT = True
-
 CLOCK = time.time
 
 MAX_ROOMS, MAX_AGENTS, MAX_ROOMS_OF_AGENT = 8, MAX_ROOM_MEMBERS, 8
