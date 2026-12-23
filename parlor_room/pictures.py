@@ -91,6 +91,7 @@ SCHEMA = (
         message_id TEXT,
         created_at REAL NOT NULL,
         UNIQUE (session, message_id))""",
+    "CREATE INDEX IF NOT EXISTS picture_messages ON pictures(session, message_id)",
 )
 
 
@@ -414,6 +415,47 @@ class Pictures:
             return [self.record(row) for row in work.execute(
                 "SELECT * FROM pictures WHERE session = ? AND message_id = ? ORDER BY origin, place", (session, message_id))]
 
+    def reconcile(self, session, evidence):
+        """Match a receipt by every bound name, including copies made by an explicit second send."""
+        if not evidence or not self.exists():
+            return
+        with self.transaction() as work:
+            pending = {}
+            rows = work.execute("""SELECT p.*, s.created_at AS asked, s.text_hash FROM pictures p
+                JOIN submissions s ON s.id = p.submission WHERE s.session = ? AND s.state = 'unsure'
+                ORDER BY s.id, p.place""", (session,))
+            for row in rows:
+                pending.setdefault(row["submission"], []).append(row)
+        if not pending:
+            return
+        for message, proof in evidence.items():
+            if not is_name(message) or not isinstance(proof, dict):
+                continue
+            stamp = proof.get("time")
+            if type(stamp) not in (int, float) or stamp > self.clock() + 2:
+                continue
+            for submission, group in pending.items():
+                if (group[0]["asked"] - 2 <= stamp and proof.get("hash") == group[0]["text_hash"]
+                        and proof.get("names") == [self.file_name(row) for row in group]):
+                    with suppress(Refusal):
+                        self.end(submission, "delivered", message)
+                    break
+
+    def visible(self, session, messages):
+        if not self.exists():
+            return [], {}
+        with self.transaction() as work:
+            recent = [dict(row) for row in work.execute(
+                "SELECT id,state FROM submissions WHERE session = ? ORDER BY rowid DESC LIMIT 256", (session,))]
+            attached = {}
+            for message in messages:
+                rows = work.execute("SELECT * FROM pictures WHERE session = ? AND message_id = ? ORDER BY place",
+                                    (session, message))
+                for row in rows:
+                    visible = {**self.record(row), "client_id": row["client_id"]}
+                    attached.setdefault((row["origin"], message), []).append(visible)
+        return recent, attached
+
     def sweep(self):
         """Remove what is too old, and the files that no row has."""
         if self.exists():
@@ -443,7 +485,7 @@ class Pictures:
         if not self.exists():
             raise Refusal(409, "picture_unavailable")
         request = {"session": session, "device": device, "pictures": " ".join(picture_ids), "again": again,
-                   "text_hash": hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()}
+                   "text_hash": digest(text)}
         with self.transaction() as work:
             row = work.execute("SELECT * FROM submissions WHERE id = ?", (submission_id,)).fetchone()
             if row is not None:
@@ -655,3 +697,162 @@ def issue(data, caption, session, call):
 
 def redeem(picture_id, session, call):
     return Owner().redeem(picture_id, session, call)
+
+
+def digest(text):
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def names(paths):
+    """Compare only basenames. A transcript is never a source of file paths to open."""
+    if not isinstance(paths, list) or not 1 <= len(paths) <= MAX_PICTURES:
+        return []
+    result = []
+    for path in paths:
+        if not isinstance(path, str):
+            return []
+        name = path.rsplit("/", 1)[-1]
+        if not re.fullmatch(r"[0-9a-f]{32}\.(png|jpg|webp)", name):
+            return []
+        result.append(name)
+    return result
+
+
+def packet(records):
+    return ([{key: row[key] for key in ("id", "type", "size")} for row, _ in records],
+            b"".join(data for _, data in records))
+
+
+def validate_headers(headers):
+    if not isinstance(headers, list) or not 1 <= len(headers) <= MAX_PICTURES:
+        raise ValueError
+    seen = set()
+    for row in headers:
+        if (not isinstance(row, dict) or not is_id(row.get("id")) or row["id"] in seen
+                or type(row.get("size")) is not int or not 0 < row["size"] <= PAGE_BYTES
+                or row.get("type") not in tuple(images.EXTENSIONS)):
+            raise ValueError
+        seen.add(row["id"])
+
+
+def receive(stream, headers):
+    """The sender half-closes its socket so even one extra byte refuses the entire batch."""
+    validate_headers(headers)
+    records = []
+    for row in headers:
+        data = stream.read(row["size"])
+        if len(data) != row["size"]:
+            raise ValueError
+        records.append((row, data))
+    if stream.read(1):
+        raise ValueError
+    return records
+
+
+@dataclass
+class Attempt:
+    files: list
+    state: str = "unsent"
+    reason: str = ""
+    aside: bool = False
+    message: str | None = None
+
+    def result(self):
+        result = {"state": self.state}
+        if self.reason:
+            result["reason"] = self.reason
+        if self.aside:
+            result["aside"] = True
+        if self.message:
+            result["message_id"] = self.message
+        return result
+
+
+def journal(owner, submission, result=None):
+    """Serialize claims across processes. An unfinished claim always reads as unsure."""
+    import fcntl
+
+    folder = OwnPlace(owner.place.path / "submissions", owner.place.path)
+    folder.check(create=True)
+    with folder.opened() as descriptor:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        name = "0.json"
+        entries = {}
+        try:
+            os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raw = folder.read(name, MIB)
+            if raw is None:
+                raise ValueError
+            entries = json.loads(raw)
+            if not isinstance(entries, dict) or not all(
+                    is_id(value) and isinstance(entry, dict) and entry.get("state") in MOVES["asked"]
+                    for value, entry in entries.items()):
+                raise ValueError
+        if result is None:
+            if submission in entries:
+                return entries[submission]
+            entries[submission] = {"state": "unsure"}
+            if len(entries) > 256:
+                del entries[next(iter(entries))]
+        elif submission in entries:
+            entries[submission] = result
+        folder.write(name, json.dumps(entries).encode())
+
+
+def attempt(submission, records, send):
+    """Claim before writing any file used for input. Only the callback can cross the submission boundary."""
+    if not is_id(submission):
+        return {"state": "unsent"}
+    try:
+        owner = Owner()
+        owner.place.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        known = journal(owner, submission)
+        if known is not None:
+            return known
+    except (OSError, ValueError):
+        return {"state": "unsent"}
+    current = Attempt([])
+    try:
+        validate_headers([row for row, _ in records])
+        for row, data in records:
+            if len(data) != row["size"]:
+                raise ValueError
+            image, clean = cleaned(data, PAGE_BYTES, row["type"])
+            name = f"{row['id']}.{images.EXTENSIONS[image.type]}"
+            owner.place.write(name, clean)
+            current.files.append((str(owner.place.path / name), hashlib.sha256(clean).digest()))
+        send(current)
+    except (ValueError, OSError, RuntimeError, Refusal):
+        # The callback sets unsure immediately before Enter or the RPC, even when its reply never comes.
+        pass
+    result = current.result()
+    with suppress(OSError, ValueError):
+        journal(owner, submission, result)
+    return result
+
+
+def checked_paths(attempt):
+    owner = Owner()
+    paths = []
+    for path, expected in attempt.files:
+        data = owner.read(Path(path).name, PAGE_BYTES)
+        if data is None or hashlib.sha256(data).digest() != expected:
+            raise no_picture()
+        paths.append(path)
+    return paths
+
+
+def read_reply(channel, request_id):
+    with channel.makefile("rb") as stream:
+        reply = json.loads(stream.readline(MAX_RECORD))
+        if (not isinstance(reply, dict) or reply.get("id") != request_id or reply.get("accepted") is not True
+                or type(reply.get("size")) is not int or not 0 < reply["size"] <= SHOW_BYTES
+                or not isinstance(reply.get("caption"), str)):
+            raise ValueError
+        data = stream.read(reply["size"] + 1)
+        if len(data) != reply["size"]:
+            raise ValueError
+        return {"data": data, "caption": reply["caption"]}

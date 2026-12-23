@@ -15,6 +15,7 @@ and the key is not seen (docs/security-model.md, "Input gates").
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -22,16 +23,22 @@ import secrets
 import socketserver
 import stat
 import subprocess
+import threading
 import time
 from pathlib import Path
 
+from . import pictures
 from .audit import audit
-from .local_socket import clear_socket, peer_uid, unix_server
-from .messages import MAX_JSON
+from .local_socket import clear_socket, peer_identity, unix_server
+from .messages import MAX_JSON, typed_text, validate_message
 from .pictures import owner_sweeps
-from .terminal_gate import AgentEnded, DeliveryUnconfirmed
+from .terminal_gate import AgentEnded, CURSOR_FORMAT, DeliveryUnconfirmed, VIM_BADGES
 from .terminal_owner import RegisteredGate, read_registration
-from .transcript import CLAUDE_INTERRUPTS, MAX_TAIL, claude_hidden, claude_user_text, is_written, new_place
+from .terminal_readiness import is_rule_line, picture_box, shows
+from .transcript import (
+    CLAUDE_INTERRUPTS, HistoryScan, MAX_HISTORY_SCAN, MAX_RECORD, MAX_TAIL, NEW, claude_hidden, claude_user_text,
+    complete_lines_backwards, is_written, new_place, picture_record, proofs,
+)
 
 
 TURN_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
@@ -111,11 +118,20 @@ class ClaudeGate(RegisteredGate):
         if root is not None and (not isinstance(root, str) or not Path(root).is_absolute()):
             raise ValueError("The transcript root must be an absolute path")
         self.transcript_root = Path(root) if root is not None else self.transcript.parent
+        # Requests of the send socket pass one at a time; only a running picture send lets others go by.
+        self.turnstile, self.picturing = threading.RLock(), False
+
+        # An attended gate starts through the helper instead of serve(). Its wake socket is separate.
+        if hasattr(self, "helper") and not hasattr(self, "wake"):
+            self.announce()
 
     def rediscover(self):
         """The start of a gate and a wake call this with no look before it, so the rule of `find_again` is here too:
         with no file, another process in the session is another agent."""
-        return is_written(self.transcript) and super().rediscover()
+        found = is_written(self.transcript) and super().rediscover()
+        if found and getattr(self, "announced", False):
+            self.announce()
+        return found
 
     # The transcript
 
@@ -236,7 +252,13 @@ class ClaudeGate(RegisteredGate):
         return result
 
     def status(self):
+        # Only this gate's own picture send hides the screen. A wake in another thread does not, as before.
+        if self.picturing:
+            return {"ready": False, "reason": "busy", "available": True, "generation": self.generation,
+                    "owner_process": {"pid": self.owner_pid, "start_ticks": self.owner_ticks},
+                    "pictures": True, "controls": dict.fromkeys(self.controls(), False)}
         result = super().status()
+        result["pictures"] = True
         result["controls"] = self.controls()
         result["turn"] = None
         # A question that Stop can answer with no is open (`at_question`). The look gives it no phase when its
@@ -257,6 +279,113 @@ class ClaudeGate(RegisteredGate):
             self.stop_enabled and (result["reason"] == "busy" or question) and turn is not None
             and turn not in self.pressed_turns and self.stop_word() is None)
         return result
+
+    def picture_session(self):
+        # A tmux tag can be shared by several agents. The endpoint belongs to just this gate.
+        member = getattr(getattr(self, "helper", None), "id", None)
+        return pictures.digest(json.dumps([str(self.endpoint), self.session_id, member]))
+
+    def announce(self):
+        self.announced = True
+        with contextlib.suppress(OSError, ValueError):
+            owner = pictures.Owner()
+            owner.place.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            folder = pictures.OwnPlace(owner.place.path / "gates", owner.place.path)
+            name = f"{self.owner_pid}.json"
+            data = json.dumps({"socket": str(self.endpoint)}).encode()
+            if owner.gate(self.owner_pid) != data:
+                folder.write(name, data)
+
+    def show(self, request, stream, pid, uid):
+        from .room.members import Identity
+
+        size = request.get("size")
+        process = {"pid": self.owner_pid, "start_ticks": self.owner_ticks}
+        if (uid != self.uid or not self.owner_current() or not Identity.descends(pid, uid, process)
+                or type(size) is not int or not 0 < size <= pictures.SHOW_BYTES
+                or not isinstance(request.get("caption"), str)):
+            return {"accepted": False}
+        data = stream.read(size)
+        if len(data) != size:
+            return {"accepted": False}
+        if hasattr(self, "helper"):
+            with self.turnstile:
+                self.helper.keep_up()
+        calls = {}
+        with self.open_transcript(None) as source:
+            # A partial tail cannot exclude a second open call.
+            if os.fstat(source.fileno()).st_uid != self.uid:
+                return {"accepted": False}
+            while line := source.readline(MAX_RECORD + 1):
+                if len(line) > MAX_RECORD or not line.endswith(b"\n"):
+                    return {"accepted": False}
+                if b'"tool_use"' not in line and b'"tool_result"' not in line:
+                    continue
+                row = json.loads(line)
+                if not isinstance(row, dict) or claude_hidden(row):
+                    continue
+                message = row.get("message")
+                content = message.get("content") if isinstance(message, dict) else None
+                for block in content if isinstance(content, list) else ():
+                    if not isinstance(block, dict):
+                        continue
+                    if row.get("type") == "user" and block.get("type") == "tool_result":
+                        calls.pop(block.get("tool_use_id"), None)
+                    elif row.get("type") == "assistant" and block.get("type") == "tool_use":
+                        inputs = block.get("input")
+                        command = inputs.get("command") if isinstance(inputs, dict) else None
+                        if (isinstance(command, str) and re.search(r"(?:^|[\s/])parlor-room\s+show(?:\s|$)", command)
+                                and pictures.is_name(block.get("id"))):
+                            calls[block["id"]] = True
+        if len(calls) != 1 or not self.owner_current() or not Identity.descends(pid, uid, process):
+            return {"accepted": False, "reason": "Run it alone"}
+        caption = pictures.one_line(request["caption"])
+        value = pictures.issue(data, caption, self.picture_session(), next(iter(calls)))
+        return {"accepted": True, "picture": value, "caption": caption}
+
+    def send_pictures(self, request, uid, records):
+        if uid != self.caller_uid:
+            return {"state": "unsent"}
+        deadline = time.monotonic() + 8
+
+        def submit(attempt):
+            message = typed_text(request.get("text"))
+            validate_message(message, multiline=True, pictures=True)
+            try:
+                with self.turnstile:
+                    if hasattr(self, "helper"):
+                        self.helper.keep_up()
+                    held = self.lock()
+                    self.picturing = True
+            except BlockingIOError:
+                attempt.reason = "busy"
+                return
+            with held, contextlib.ExitStack() as stack:
+                stack.callback(setattr, self, "picturing", False)
+                state = self.verify_submission()
+                if state is None or request.get("owner_generation") != self.generation:
+                    return
+                try:
+                    source = self.open_transcript(request)
+                except FileNotFoundError:
+                    if request.get("transcript") != NEW or not new_place(self.transcript, self.uid):
+                        return
+                    start = 0
+                else:
+                    if source is None:
+                        return
+                    with source:
+                        info = os.fstat(source.fileno())
+                        if info.st_uid != self.uid:
+                            return
+                        start = info.st_size
+                delivery = PictureSend(self, state, deadline, attempt)
+                sent_at = time.time()
+                with contextlib.suppress(subprocess.SubprocessError):
+                    if delivery.type_message(message):
+                        delivery.receipt(request, start, sent_at, message)
+
+        return pictures.attempt(request.get("submission"), records, submit)
 
     # Stop
 
@@ -352,36 +481,248 @@ class ClaudeGate(RegisteredGate):
                 return "pressed", False
 
 
+class PictureSend:
+    """One locked sequence. Every wait accepts only the previous box or the expected next box."""
+
+    def __init__(self, gate, state, deadline, attempt):
+        self.gate, self.state, self.deadline, self.attempt = gate, state, deadline, attempt
+        self.ours = ""
+        self.pane = gate.pane
+
+    def look(self, off=False):
+        gate = self.gate
+        gate.remaining(self.deadline)
+        if not gate.owner_current() or gate.program() != self.state[2]:
+            raise ValueError
+        reason, seen = gate.inspect(input_off=off)
+        marker = self.state[0].rsplit(":", 1)[0] + f":{int(off)}"
+        if (seen != (marker, self.state[1]) or not gate.look or not gate.look[-1]
+                or gate.pane != self.pane or reason == "dialog" or not gate.program_accepted(self.state[2])
+                or gate.program() != self.state[2] or not gate.owner_current() or not gate.enabled()):
+            raise ValueError
+        _, rows, x, y, _ = gate.look
+        # The rows of the box hold the person's draft or what this send typed: their words are no badge and no hint.
+        top = min(y, len(rows) - 1)
+        while top > 0 and not is_rule_line(rows[top]):
+            top -= 1
+        band = "\n".join(rows[max(0, top - 2):top + 1] + rows[y + 1:])
+        if any(badge in band for badge in VIM_BADGES) or "compacting" in band.casefold():
+            raise ValueError
+        aside = r"stashed|saved prompt|prompt saved|ctrl\+s.*(?:restore|bring back|swap)|draft.*aside"
+        if not self.attempt.aside and re.search(aside, band, re.I):
+            self.attempt.reason = "draft"
+            raise ValueError
+        _, empty, cursor = gate.screen_hints()
+        box = picture_box(rows, x, y, empty_rows=empty, prompt_cursor_x=cursor)
+        if box is None:
+            raise ValueError
+        return box, (marker, *self.state[1:]), x, y
+
+    def expect(self, wanted, previous):
+        until = min(self.deadline, time.monotonic() + 1.5)
+        while time.monotonic() < until:
+            box = self.look()[0]
+            if time.monotonic() >= until:
+                break
+            if any(shows(box, value) for value in wanted):
+                self.ours = box
+                return
+            if not any(shows(box, value) for value in previous):
+                break
+            time.sleep(0.025)
+        raise ValueError
+
+    def paste(self, value, wanted):
+        gate = self.gate
+        name = "parlor-" + secrets.token_hex(8)
+        gate.call("load-buffer", "-b", name, "-", data=value.encode(), timeout=gate.remaining(self.deadline))
+        try:
+            box, state, x, y = self.look()
+            if box != self.ours:
+                raise ValueError
+            condition = gate.pane_condition(CURSOR_FORMAT, f"{state[0]}:{x}:{y}", state[2])
+            flags = "-p -r" if "\n" in value else "-p"
+            result = gate.call("if-shell", "-F", "-t", self.pane, condition,
+                               f"paste-buffer {flags} -b {name} -t {self.pane} ; display-message -p pasted",
+                               "display-message -p stale", timeout=gate.remaining(self.deadline))
+            if result.strip() != b"pasted":
+                raise ValueError
+        finally:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                gate.call("delete-buffer", "-b", name, timeout=0.2)
+        plain = self.ours + value
+        try:
+            self.expect(wanted, (self.ours, plain))
+        except ValueError:
+            # A path may remain literal instead of becoming a sign. Clear it only on an exact match.
+            seen = self.look()[0]
+            if shows(seen, plain):
+                self.ours = seen
+            raise
+
+    def guarded(self, key):
+        gate = self.gate
+        box, state, x, y = self.look()
+        if box != self.ours or not box:
+            return False
+        condition = gate.pane_condition(CURSOR_FORMAT, f"{state[0]}:{x}:{y}", state[2])
+        enable = f"select-pane -e -t {self.pane}"
+        # Arm the independent timer first, in the same tmux command that disables input.
+        freeze = (f'run-shell -b -d 2 -C "{enable}" ; select-pane -d -t {self.pane} ; '
+                  'display-message -p frozen')
+        if gate.call("if-shell", "-F", "-t", self.pane, condition, freeze, "display-message -p stale",
+                     timeout=gate.remaining(self.deadline)).strip() != b"frozen":
+            return False
+        restored = False
+        try:
+            time.sleep(0.1)
+            box, state, x, y = self.look(True)
+            if box != self.ours:
+                return False
+            gate.remaining(self.deadline)
+            if key == "Enter":
+                self.attempt.state = "unsure"
+            result = gate.guarded_key(state, x, y, key, self.deadline, enable=True)
+            restored = result in (b"sent", b"cleared", b"stale")
+            if result == b"stale":
+                self.attempt.state = "unsent"
+            return result == (b"sent" if key == "Enter" else b"cleared")
+        finally:
+            if not restored:
+                gate.call("select-pane", "-e", "-t", self.pane)
+
+    def type_message(self, message):
+        attempt = self.attempt
+        box, state, x, y = self.look()
+        if box:
+            attempt.reason = "draft"
+            if "[Image #" in box or self.gate.guarded_key(state, x, y, "C-s", self.deadline) != b"swapped":
+                return False
+            attempt.aside = True
+            self.expect(("",), (box,))
+            attempt.reason = ""
+        try:
+            for index, path in enumerate(pictures.checked_paths(attempt), 1):
+                if not path.isprintable():
+                    return False
+                sign = f"[Image #{index}]"
+                wanted = {self.ours + sign}
+                if self.ours and not self.ours.endswith(" "):
+                    wanted.add(self.ours + " " + sign)
+                self.paste(path, wanted | {box + " " for box in wanted})
+            if message:
+                self.paste(message, {self.ours + message})
+            sent = self.guarded("Enter")
+            if sent:
+                attempt.aside = False
+            return sent
+        finally:
+            if attempt.state == "unsent":
+                self.cleanup()
+
+    def cleanup(self):
+        if self.ours:
+            if not self.guarded("C-u"):
+                return
+            self.expect(("",), (self.ours,))
+        if self.attempt.aside:
+            box, state, x, y = self.look()
+            if not box and self.gate.guarded_key(state, x, y, "C-s", self.deadline) == b"swapped":
+                self.attempt.aside = False
+
+    def receipt(self, request, start, sent_at, message):
+        expected = [Path(path).name for path, _ in self.attempt.files]
+        last = start
+        while time.monotonic() < self.deadline:
+            try:
+                source = self.gate.open_transcript(None if request["transcript"] == NEW else request)
+            except FileNotFoundError:
+                source = None
+            if source:
+                with source:
+                    info = os.fstat(source.fileno())
+                    if info.st_uid != self.gate.uid:
+                        return
+                    size = info.st_size
+                    if size > last:
+                        last = size
+                        records = []
+                        for offset, _, line in complete_lines_backwards(source, size, HistoryScan(MAX_HISTORY_SCAN)):
+                            if offset < start:
+                                break
+                            row = json.loads(line)
+                            if isinstance(row, dict) and (record := picture_record(row)):
+                                records.append(record)
+                        for value, proof in proofs(records[::-1]).items():
+                            if (proof["names"] == expected and proof["hash"] == pictures.digest(message)
+                                    and sent_at - 2 <= proof["time"] <= time.time() + 2):
+                                self.attempt.state, self.attempt.message = "delivered", value
+                                return
+            if not self.gate.owner_current() or not self.gate.enabled() or self.gate.agent_ended():
+                return
+            time.sleep(0.05)
+
+
 class ClaudeHandler(socketserver.BaseRequestHandler):
+    # A Stop must be able to reach the input lock during a picture send.
+    concurrent = True
+
     def handle(self):
+        with self.request.makefile("rb") as stream:
+            self.respond(stream)
+
+    def respond(self, stream):
         self.request.settimeout(0.5)
-        uid = peer_uid(self.request)
+        pid, uid = peer_identity(self.request)
+        body = b""
         gate = self.server.gate
-        if uid != gate.caller_uid:
+        turn = getattr(gate, "turnstile", None) or contextlib.nullcontext()
+        if uid not in (gate.caller_uid, gate.uid):
             audit("gate_request", "peer_refused")
             return
         action, outcome, request_id = "gate_request", "invalid", None
         reply = {"accepted": False}
         try:
-            with self.request.makefile("rb") as stream:
-                line = stream.readline(MAX_JSON + 1)
+            line = stream.readline(MAX_JSON + 1)
             request = json.loads(line) if len(line) <= MAX_JSON and line.endswith(b"\n") else None
             kind = request.get("type") if isinstance(request, dict) else None
             if (isinstance(request, dict) and isinstance(request.get("id"), str)
                     and re.fullmatch(r"[a-f0-9]{32}", request["id"])):
                 request_id = request["id"]
-                if kind == "status":
+                if kind == "show":
+                    action = "gate_show"
+                    reply = gate.show(request, stream, pid, uid)
+                    outcome = "accepted" if reply["accepted"] else "refused"
+                elif uid != gate.caller_uid:
+                    return
+                elif kind == "picture":
+                    body, caption = pictures.redeem(request.get("picture"), gate.picture_session(), request.get("call"))
+                    reply = {"accepted": True, "size": len(body), "caption": caption}
                     action = None
-                    reply = gate.status()
+                elif kind == "send_pictures":
+                    action = "gate_send"
+                    try:
+                        records = pictures.receive(stream, request.get("pictures"))
+                    except ValueError:
+                        reply = {"state": "unsent"}
+                        raise
+                    reply = gate.send_pictures(request, uid, records)
+                    outcome = reply["state"]
+                elif kind == "status":
+                    action = None
+                    with turn:
+                        reply = gate.status()
                 elif kind == "send":
                     action = "gate_send"
-                    accepted = gate.send(request, uid)
+                    with turn:
+                        accepted = gate.send(request, uid)
                     reply = {"accepted": accepted}
                     outcome = "confirmed" if accepted else "refused"
                 elif kind == "stop":
                     # The gate writes the one `gate_stop` record itself, with the turn and the word.
                     action = None
-                    reply = gate.stop(request, uid)
+                    with turn:
+                        reply = gate.stop(request, uid)
                 elif kind in UNSUPPORTED:
                     action = f"gate_{kind}"
                     reply = {"accepted": False, "reason": "unsupported"}
@@ -392,12 +733,13 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
         except AgentEnded:
             reply = {"accepted": False, "reason": "ended"}
             outcome = "refused"
-        except (OSError, RuntimeError, ValueError, KeyError, RecursionError, subprocess.SubprocessError):
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, pictures.Refusal, RecursionError,
+                subprocess.SubprocessError):
             outcome = "error"
         if action:
             audit(action, outcome)
         try:
-            self.request.sendall(json.dumps({"id": request_id, **reply}).encode() + b"\n")
+            self.request.sendall(json.dumps({"id": request_id, **reply}).encode() + b"\n" + body)
         except OSError:
             pass
 
@@ -406,6 +748,8 @@ def serve(gate):
     clear_socket(gate.endpoint)
     with unix_server(gate.endpoint, ClaudeHandler) as server:
         server.gate = gate
+        if isinstance(gate, ClaudeGate):
+            gate.announce()
         server.service_actions = owner_sweeps()
         try:
             server.serve_forever()

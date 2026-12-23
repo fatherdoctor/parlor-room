@@ -220,7 +220,7 @@ class Gate:
         finds in the same session is another agent, and a first message would be typed into it."""
         return is_written(self.transcript) and self.rediscover()
 
-    def inspect(self, *, for_send=False):
+    def inspect(self, *, for_send=False, input_off=False):
         self.phase = None
         self.look = None
         rediscovered = False
@@ -247,7 +247,7 @@ class Gate:
                     continue
                 return "unavailable", None
             break
-        if pane["pane_in_mode"] or pane["pane_input_off"]:
+        if pane["pane_in_mode"] or pane["pane_input_off"] != int(input_off):
             return "unknown", None
         if self.automatic is None:
             if any(pane[key] != 1 for key in ("server_sessions", "session_windows", "window_panes")):
@@ -354,7 +354,7 @@ class Gate:
         return state
 
     def send(self, request, uid):
-        if (uid != self.caller_uid or request.get("type") != "send"
+        if ("pictures" in request or uid != self.caller_uid or request.get("type") != "send"
                 or (self.automatic is not None and request.get("owner_generation") != self.generation)):
             return False
         message = typed_text(request.get("text"))
@@ -633,14 +633,18 @@ class Gate:
                 or cursor_y + 1 >= len(lines) or not is_rule_line(lines[cursor_y + 1])
                 or screen_busy(lines, cursor_y=cursor_y)):
             return True
-        condition = self.pane_condition(CURSOR_FORMAT, f"{state[0]}:{cursor_x}:{cursor_y}", state[2])
         try:
-            result = self.call("if-shell", "-F", "-t", self.pane, condition,
-                               f"send-keys -t {self.pane} C-u ; display-message -p cleared",
-                               "display-message -p stale", timeout=self.remaining(deadline)).strip()
+            return self.guarded_key(state, cursor_x, cursor_y, "C-u", deadline) != b"cleared"
         except (OSError, subprocess.SubprocessError):
             return True
-        return result != b"cleared"
+
+    def guarded_key(self, state, x, y, key, deadline, *, enable=False):
+        condition = self.pane_condition(CURSOR_FORMAT, f"{state[0]}:{x}:{y}", state[2])
+        restore = f"select-pane -e -t {self.pane} ; " if enable else ""
+        word = {"C-u": "cleared", "Enter": "sent", "C-s": "swapped"}[key]
+        return self.call("if-shell", "-F", "-t", self.pane, condition,
+                         f"{restore}send-keys -t {self.pane} {key} ; display-message -p {word}",
+                         f"{restore}display-message -p stale", timeout=self.remaining(deadline)).strip()
 
     @staticmethod
     def remaining(deadline):
