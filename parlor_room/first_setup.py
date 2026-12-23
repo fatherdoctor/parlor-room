@@ -7,6 +7,7 @@ fields it was given: sessions, labels, grants and listeners stay as they were. B
 
 import copy
 import os
+import shlex
 import stat
 from pathlib import Path
 
@@ -105,42 +106,57 @@ def run_setup(args, settings_type):
     report(settings_type(config), config, "Saved")
 
 
-def account_name():
-    """The name of this account, for the command that gives a file back to it."""
+def account_name(uid=None):
+    """The name of an account, for the command that gives a file back to it and for the owner of a file."""
     import pwd  # Not on Windows, where the warning line is never printed.
+    uid = os.geteuid() if uid is None else uid
     try:
-        return pwd.getpwuid(os.geteuid()).pw_name
+        return pwd.getpwuid(uid).pw_name
     except KeyError:  # An account of a container can have no name.
-        return str(os.geteuid())
+        return str(uid)
+
+
+def openness_of(path, info, opens, closes):
+    """Add what another account can do with `path` to the two lists, and the command that closes it."""
+    if info.st_uid not in (os.geteuid(), 0):
+        opens.append(f"{path} belongs to {account_name(info.st_uid)}")
+        # As root, a chown would take the file from the account that serves it, so the line names the owner only.
+        if os.geteuid():
+            closes.append(f"chown {account_name()} {shlex.quote(str(path))}")
+    # A folder with the sticky bit counts as closed: there nobody can rename a file over this one.
+    if info.st_mode & 0o022 and not (stat.S_ISDIR(info.st_mode) and info.st_mode & stat.S_ISVTX):
+        opens.append(f"{path} can be written by another account")
+        closes.append(f"chmod go-w {shlex.quote(str(path))}")
 
 
 def config_openness(path):
-    """One line about a configuration that another account can change, or None when only this account can.
+    """One line about a configuration that another account can change, or None when only this account and root can.
 
-    The line names the path as it was typed and nothing of the file. A folder with the sticky bit counts as closed:
-    there nobody can rename a file over this one, so nobody can put their own in its place.
+    The line names the paths it looked at and nothing of the file: the file as it was typed, the folder of that path,
+    and the folder of the real file, so a link into an open folder is named too.
     """
     if os.name == "nt":
         return None
     typed = Path(path)
-    folder_path = typed.parent
     try:
-        info, folder = typed.stat(), folder_path.stat()
+        info = typed.stat()
     except OSError:
         return None
-    open_writes, closes = [], []
-    if info.st_uid not in (os.geteuid(), 0):
-        open_writes.append(f"{typed} belongs to another account")
-        closes.append(f"chown {account_name()} {typed}")
-    elif info.st_mode & 0o022:
-        open_writes.append(f"{typed} can be written by another account")
-        closes.append(f"chmod 600 {typed}")
-    if folder.st_mode & 0o022 and not folder.st_mode & stat.S_ISVTX:
-        open_writes.append(f"{folder_path} can be written by another account")
-        closes.append(f"chmod 700 {folder_path}")
-    if not open_writes:
+    opens, closes = [], []
+    openness_of(typed, info, opens, closes)
+    folders = [typed.absolute().parent, Path(os.path.realpath(typed)).parent]
+    for index, folder in enumerate(folders):
+        if any(os.path.realpath(folder) == os.path.realpath(other) for other in folders[:index]):
+            continue
+        try:
+            openness_of(folder, folder.stat(), opens, closes)
+        except OSError:
+            continue
+    if not opens:
         return None
-    return f"Warning: {'; '.join(open_writes)}. Close it: {'; '.join(closes)}."
+    line = f"Warning: {'; '.join(opens)}"
+    # With nothing to close, as when root finds the file of a service account, the line names the owner only.
+    return f"{line}. Close it: {'; '.join(closes)}" if closes else line
 
 
 def run_check(args, settings_type):

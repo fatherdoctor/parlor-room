@@ -25,7 +25,7 @@ Run `setup` again on an existing file to change site fields only. Sessions, labe
 
 Every save passes the same validation as `serve`. A refused change writes nothing. A save writes a private temporary file and renames it over the configuration. Before that rename, the file it replaces is kept as `<name>.last-good`, but only if that file is still valid.
 
-Run `./parlor-room check /path/to/local-config.json` to validate a file. The check reports the site, the access folder and the status of each session. It also warns, and still exits 0, when the configuration file or its folder can be written by another account: keep the file at mode `0600` and its folder at `0700`. If the file is refused, `check --restore` puts the last good copy back and keeps the refused file as `<name>.failed`.
+Run `./parlor-room check /path/to/local-config.json` to validate a file. The check reports the site, the access folder and the status of each session. It also warns, and still exits 0, when the file or its folder belongs to another account or can be written by one, naming the path and the `chmod go-w` that closes it; a file that every account can write (`0666`) is refused instead, as `serve` refuses it. If the file is refused, `check --restore` puts the last good copy back and keeps the refused file as `<name>.failed`.
 
 ## What a restart of a room keeps
 

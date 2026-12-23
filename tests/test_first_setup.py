@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import socket
 import stat
 import tempfile
@@ -25,6 +26,15 @@ def run(*argv):
         except SystemExit as exc:
             code = exc.code
     return code, out.getvalue(), err.getvalue()
+
+
+def name_of(uid):
+    """The name the check prints for an account, as it finds one on this host."""
+    try:
+        import pwd  # Not on Windows, where the warning line is never printed.
+        return pwd.getpwuid(uid).pw_name
+    except (ImportError, KeyError):  # An account of a container can have no name.
+        return str(uid)
 
 
 class FirstSetupTests(unittest.TestCase):
@@ -160,39 +170,81 @@ class FirstSetupTests(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "a Windows host has no file modes to open")
     def test_check_warns_when_another_account_can_write_the_configuration(self):
-        """One table of modes: the check still says Valid and exits 0, and names the path that closes the opening."""
+        """One table of cases: the check still says Valid and exits 0, and the one line gives the exact command."""
         self.existing()
+        text = self.path.read_text()
         shared = self.root / "shared"
         shared.mkdir()
-        in_shared = shared / "config.json"
-        in_shared.write_text(self.path.read_text())
-        # (what, the file, the mode of the file, the mode of its folder, the exit status, the path the line names)
-        table = (("a file of 0600", self.path, 0o600, 0o700, 0, None),
-                 ("a file of 0644", self.path, 0o644, 0o700, 0, None),
-                 ("a file of 0664", self.path, 0o664, 0o700, 0, str(self.path)),
-                 ("a file of 0666", self.path, 0o666, 0o700, 1, None),
-                 ("an open folder", in_shared, 0o600, 0o777, 0, str(shared)),
-                 ("an open folder with the sticky bit", in_shared, 0o600, 0o1777, 0, None))
-        for name, path, file_mode, folder_mode, status, named in table:
-            with self.subTest(name):
-                os.chmod(path, file_mode)
-                os.chmod(path.parent, folder_mode)
-                code, out, err = run("check", path)
-                self.assertEqual(code, status, err)
-                if status:
-                    # A file that every account can write is refused before any warning: `serve` refuses it too.
-                    self.assertIn("chmod o-w", err)
-                    self.assertEqual(out, "")
-                    continue
-                self.assertIn("Valid", out.splitlines()[0])
-                warning = [line for line in out.splitlines() if line.startswith("Warning")]
-                self.assertEqual(len(warning), 0 if named is None else 1, out)
-                if named is not None:
-                    self.assertIn(named, warning[0])
-                    self.assertIn("chmod", warning[0])
-                    self.assertNotIn("access.json", warning[0], "the line holds no secret of the file")
-                    self.assertNotIn("helper-one", warning[0])
-        os.chmod(shared, 0o700)
+        (shared / "config.json").write_text(text)
+        spaced = self.root / "my configs"
+        spaced.mkdir()
+        (spaced / "config.json").write_text(text)
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "config.json").write_text(text)
+        os.chmod(elsewhere, 0o777)
+        links = self.root / "links"
+        links.mkdir()
+        os.symlink(elsewhere / "config.json", links / "config.json")
+
+        def warning(folder):
+            return (f"Warning: {folder} can be written by another account. "
+                    f"Close it: chmod go-w {shlex.quote(str(folder))}")
+
+        before = os.getcwd()
+        os.chdir(shared)
+        try:
+            here = Path(os.getcwd())
+            # (what, the path, the mode of the file, the mode of its folder, the exit status, the one line)
+            table = (("a file of 0600", self.path, 0o600, 0o700, 0, None),
+                     ("a file of 0644", self.path, 0o644, 0o700, 0, None),
+                     ("a file of 0664", self.path, 0o664, 0o700, 0, warning(self.path)),
+                     ("a file of 0666", self.path, 0o666, 0o700, 1, None),
+                     ("a folder of 0775", shared / "config.json", 0o600, 0o775, 0, warning(shared)),
+                     ("an open folder", shared / "config.json", 0o600, 0o777, 0, warning(shared)),
+                     ("an open folder with the sticky bit", shared / "config.json", 0o600, 0o1777, 0, None),
+                     ("a path with a space", spaced / "config.json", 0o600, 0o777, 0, warning(spaced)),
+                     ("a link into an open folder", links / "config.json", 0o600, 0o700, 0,
+                      warning(Path(os.path.realpath(elsewhere)))),
+                     ("a relative path in an open folder", "config.json", 0o600, 0o777, 0, warning(here)))
+            for name, path, file_mode, folder_mode, status, line in table:
+                with self.subTest(name):
+                    os.chmod(path, file_mode)
+                    os.chmod(Path(path).parent, folder_mode)
+                    code, out, err = run("check", path)
+                    self.assertEqual(code, status, err)
+                    if status:
+                        # A file that every account can write is refused before any warning: `serve` refuses it too.
+                        self.assertIn("chmod o-w", err)
+                        self.assertEqual(out, "")
+                        continue
+                    self.assertIn("Valid", out.splitlines()[0])
+                    # The whole line, so a wrong command, a glued period or an unquoted path fails here.
+                    self.assertEqual([found for found in out.splitlines() if found.startswith("Warning")],
+                                     [] if line is None else [line], out)
+        finally:
+            os.chdir(before)
+            os.chmod(shared, 0o700)
+
+    @unittest.skipIf(os.name == "nt" or not os.geteuid(), "an unprivileged account must own the file")
+    def test_check_names_the_owner_of_a_file_of_another_account(self):
+        """As root the line names the owner and gives no chown; as another account it gives the chown and the chmod."""
+        self.existing()
+        os.chmod(self.path, 0o664)
+        owner, other = name_of(self.path.stat().st_uid), os.geteuid() + 1
+        file_command, folder_command = shlex.quote(str(self.path)), shlex.quote(str(self.root))
+        belongs = (f"{self.path} belongs to {owner}; {self.path} can be written by another account; "
+                   f"{self.root} belongs to {owner}")
+        table = ((0, f"chmod go-w {file_command}"),
+                 (other, f"chown {name_of(other)} {file_command}; chmod go-w {file_command}; "
+                         f"chown {name_of(other)} {folder_command}"))
+        for uid, closes in table:
+            with self.subTest(uid=uid):
+                with patch("os.geteuid", return_value=uid):
+                    code, out, err = run("check", self.path)
+                self.assertEqual(code, 0, err)
+                self.assertEqual([line for line in out.splitlines() if line.startswith("Warning")],
+                                 [f"Warning: {belongs}. Close it: {closes}"], out)
 
     def test_failed_edit_is_recovered_from_the_last_good_copy(self):
         self.existing()
