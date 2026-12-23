@@ -90,8 +90,8 @@ class LogoutTests(ServedCase):
         self.assertEqual(self.logout(self.token), DONE)
         self.assertEqual(self.call("GET", "/api/sessions", self.token), UNAUTHORIZED)
         self.assertEqual(self.call("GET", "/api/sessions", self.other)[0], 200)
-        before["sessions"] = [row for row in before["sessions"] if row["session"] != digest(self.token)]
-        self.assertEqual(len(before["sessions"]), 1)
+        before["devices"] = [row for row in before["devices"] if row["digest"] != digest(self.token)]
+        self.assertEqual(len(before["devices"]), 1)
         self.assertEqual(json.loads(self.path.read_text()), before)
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), mode)
         self.assertEqual(mode, 0o600)
