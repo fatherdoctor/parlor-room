@@ -1225,7 +1225,7 @@ class WebTests(unittest.TestCase):
         config.write_text(json.dumps({"binds": ["127.0.0.1"], "port": 0, "hosts": ["parlor-room.test"],
                                      "clients": ["127.0.0.1/32"], "access_file": str(self.access.path),
                                      "sessions": []}))
-        self.access.path.write_text(json.dumps({"sessions": []}))
+        self.access.path.write_text(json.dumps({"schema": 1, "sessions": []}))
         out, err = io.StringIO(), io.StringIO()
         with (contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),
               patch("parlor_room.main.Server"), patch("parlor_room.room.service.running"),

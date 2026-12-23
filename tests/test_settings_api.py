@@ -7,6 +7,7 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from parlor_room import settings_api
+from parlor_room.access import digest
 from parlor_room.settings_api import beside
 from test_logout import REFUSED_ORIGIN, UNAUTHORIZED, ServedCase
 from test_room_menu_api import MenuCase as RoomCase
@@ -46,9 +47,7 @@ class ColorTests(ServedCase):
         self.color("warm", self.token)
         with self.access.locked():
             answer = self.in_thread(lambda: self.color("lime", self.other))
-            record = self.access.read()
-            record["sessions"] = record["sessions"][:1]
-            self.access.write(record)
+            self.access.sign_out(digest(self.other))
         self.assertEqual(answer(), UNAUTHORIZED)
         self.assertEqual(self.site(self.token)["color"], "warm")
 
@@ -104,9 +103,7 @@ class ChatTests(ServedCase):
         self.assertEqual(self.give(self.token, name="Other", origin="http://other.test"), REFUSED_ORIGIN)
         with self.access.locked():
             answer = self.in_thread(lambda: self.give(self.other, name="Other"))
-            record = self.access.read()
-            record["sessions"] = record["sessions"][:1]
-            self.access.write(record)
+            self.access.sign_out(digest(self.other))
         self.assertEqual(answer(), UNAUTHORIZED)
         self.assertEqual(self.row(self.token)["given"], {"name": "Night desk"})
 

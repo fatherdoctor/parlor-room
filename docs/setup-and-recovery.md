@@ -60,6 +60,12 @@ The room closes a connection whose request has not fully arrived within 10 secon
 
 ## First setup and recovery
 
+When upgrading from v0.1 or v0.2, every old browser sign-in and enrollment link stops working.
+After starting the new server, run `parlor-room key CONFIG ORIGIN` from an operator terminal.
+Open the new link to sign in as the first owner.
+Agent registrations, settings and room history stay in place. Earlier room posts still show as “Operator.”
+Held sends are cleared when the server restarts.
+
 Run `./parlor-room setup /path/to/local-config.json` from the operator terminal to create a site with no sessions. It writes a loopback configuration on port 8447 and creates the `access_file` folder with mode `0700`. Use `--name`, `--time-zone`, `--text-size`, `--density` and `--theme` for the site fields, and `--port` or `--access-file` for a new file. A browser with no sessions shows the site name and **Add an agent**.
 
 Run `setup` again on an existing file to change site fields only. Sessions, labels, grants and listeners stay as they are. A file that `serve` would refuse is never replaced: setup stops and names the check.

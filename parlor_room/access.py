@@ -183,10 +183,14 @@ class Access:
     def read(self):
         """Return {} for a missing file and None for any untrusted format."""
         try:
-            source = os.fdopen(os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW), encoding="utf-8")
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            source = os.fdopen(os.open(self.path, flags), encoding="utf-8")
         except FileNotFoundError:
             return {}
         with source:
+            # Check the opened file too, since another process can replace the path after the initial check.
+            if not self._own(os.fstat(source.fileno()), stat.S_ISREG):
+                raise PermissionError(PRIVATE_ERROR)
             try:
                 record = json.load(source, object_pairs_hook=_unique_fields)
                 return record if _valid(record) else None
@@ -236,6 +240,7 @@ class Access:
             return value
 
     def rotate(self):
+        """Keep the reset entry point used by the standalone test servers."""
         return self.issue(reset=True)
 
     def redeem(self, key, previous=None):
