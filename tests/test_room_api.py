@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -29,7 +30,7 @@ FIXTURE = json.loads((Path(__file__).resolve().parent / "fixtures" / "room_snaps
 # Every key of a snapshot, written out and not read from the fixture: a key too many or too few in the fixture
 # cannot loosen the check of what the server sends.
 KEYS = {"room_generation", "room", "messages", "earlier", "allowance", "automation", "policy", "mute", "members",
-        "images", "removed", "offers"}
+        "images", "removed", "offers", "called"}
 IMAGE = "5f" * 16
 RECORD = {"image_id": IMAGE, "type": "image/png", "bytes": 48213, "width": 1280, "height": 720}
 UNKNOWN_ROOM = (404, {"error": "unknown_room", "retry_after": None})
@@ -183,6 +184,38 @@ class RouteTests(ApiCase):
 
 
 class SnapshotTests(ApiCase):
+    def test_recent_calls_follow_the_stored_operator_mentions(self):
+        records = [replace(self.settings.room.members[0], member_id=name, handle=name)
+                   for name in ("rivet", "moss", "kite", "scout", "pebble", "juniper")]
+        cases = [
+            ("operator", "message", "@pebble", ["pebble"]),
+            ("operator", "message", "@rivet", ["rivet", "pebble"]),
+            ("operator", "message", "@moss", ["moss", "rivet", "pebble"]),
+            ("operator", "message", "@rivet @scout", ["rivet", "scout", "moss", "pebble"]),
+            ("operator", "message", "@everyone", ["rivet", "scout", "moss", "pebble"]),
+            ("operator", "message", "`@kite`", ["rivet", "scout", "moss", "pebble"]),
+            ("juniper", "message", "@moss", ["rivet", "scout", "moss", "pebble"]),
+            ("operator", "note", "For Kite", ["rivet", "scout", "moss", "pebble"]),
+        ]
+        with patch.object(members, "roster", lambda tx: records):
+            for number, (sender, kind, body, expected) in enumerate(cases, 1):
+                with self.subTest(body=body):
+                    with store.transaction("desk") as tx:
+                        role = "operator" if sender == "operator" else "agent"
+                        store.append(tx, Message(sender, role, f"{number:032x}", body, kind=kind,
+                                                 to="kite" if kind == "note" else None))
+                    self.assertEqual(self.snapshot()["called"], expected)
+
+            records.remove(next(member for member in records if member.member_id == "scout"))
+            self.gates.members.out = [{"id": "scout"}]
+            with store.transaction("desk") as tx:
+                for number in range(9, 203):
+                    store.append(tx, Message("operator", "operator", f"{number:032x}", "Hello."))
+            self.assertEqual(self.snapshot()["called"], ["rivet", "scout", "moss", "pebble"])
+            with store.transaction("desk") as tx:
+                store.append(tx, Message("operator", "operator", f"{203:032x}", "Hello."))
+            self.assertEqual(self.snapshot()["called"], ["rivet", "scout", "moss"])
+
     def test_the_removed_members_and_the_offers_have_the_form_of_the_fixture(self):
         self.gates.members.out = FIXTURE["removed"]
         snapshot = self.snapshot()
