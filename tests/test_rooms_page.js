@@ -67,6 +67,7 @@ async function withPage(run, { width = 1280, rooms = [], agents = [rivet, moss],
         find(room).agents = find(room).agents.filter(id => id !== member);
         return { json: { in_room: false } };
       },
+      "/api/room/order": ({ in_order, order }) => ({ json: { policy: { ...fixture.policy, in_order, order } } }),
       "/api/settings/chat": ({ chat: id, face }) => {
         find(id).given = face ? { face } : {};
         return { json: { chat: id, agent: null, given: find(id).given } };
@@ -393,6 +394,98 @@ test("a room with no agent offers Agents, with and without messages", async () =
   }, { rooms: [garden] });
 });
 
+// --- Answers in order ---
+
+const trio = { ...garden, agents: ["rivet", "moss", "kite"] };
+const withPolicy = policy => snapshotOf(trio, { policy: { ...fixture.policy, ...policy } });
+const namesOf = dialog => dialog.locator(".agent-order .name").allTextContents();
+
+for (const width of WIDTHS) {
+  test(`at ${width} px the answers in order go on with an order, by keyboard only, and off again`, async () => {
+    await withPage(async ({ page, server, emit, dialog, dots, choose, hasFocus }) => {
+      const box = dialog.getByRole("switch", { name: "One agent after another" });
+      const button = name => dialog.getByRole("button", { name, exact: true });
+      await emit(withPolicy({}));
+      await choose("Answers in order");
+      assert.deepEqual([await box.isChecked(), await namesOf(dialog)], [false, ["Rivet", "Moss", "Kite"]]);
+      assert.equal(await hasFocus(box), true);
+      const around = await dialog.boundingBox();
+      for (const item of await dialog.getByRole("button").all()) {
+        const { x, width: wide, height } = await item.boundingBox();
+        assert.ok(x >= around.x && x + wide <= around.x + around.width && height >= 44 && wide >= 44, "it can be pressed");
+      }
+      assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
+
+      await page.keyboard.press("Space");
+      await button("Up: Kite").focus();
+      for (const names of [["Rivet", "Kite", "Moss"], ["Kite", "Rivet", "Moss"], ["Kite", "Rivet", "Moss"]]) {
+        await page.keyboard.press("Enter");
+        assert.deepEqual(await namesOf(dialog), names);
+        assert.equal(await hasFocus(button("Up: Kite")), true, "the focus goes with the agent, also at the end of the list");
+      }
+      assert.equal(await button("Up: Kite").getAttribute("aria-disabled"), "true");
+      await button("Down: Kite").focus();
+      await page.keyboard.press("Enter");
+      await button("Save").focus();
+      await page.keyboard.press("Enter");
+      await dialog.waitFor({ state: "detached" });
+      await until(() => hasFocus(dots), "the dots have the focus again");
+      const saved = { room: garden.id, revision: 7, in_order: true, order: ["rivet", "kite", "moss"] };
+      assert.deepEqual(server.posts, [["/api/room/order", saved]]);
+
+      // An agent that is not in the list comes after it, and one that left is skipped.
+      await emit(withPolicy({ revision: 8, in_order: true, order: ["gone", "kite"] }));
+      await choose("Answers in order");
+      assert.deepEqual([await box.isChecked(), await namesOf(dialog)], [true, ["Kite", "Rivet", "Moss"]]);
+      await box.click();
+      await button("Save").click();
+      await dialog.waitFor({ state: "detached" });
+      assert.deepEqual(server.posts[1][1], { room: garden.id, revision: 8, in_order: false, order: ["gone", "kite"] });
+
+      await choose("Answers in order");
+      await button("Save").click();
+      await dialog.waitFor({ state: "detached" });
+      assert.equal(server.posts.length, 2, "nothing changed, so nothing is sent");
+    }, { width, rooms: [trio] });
+  });
+}
+
+test("a refused save of the order keeps it, and a change of a second device shows how it is now", async () => {
+  const answers = [{ status: 503, json: { error: "policy_unavailable" } }, { status: 409, json: { error: "stale_revision" } }];
+  await withPage(async ({ server, emit, dialog, choose }) => {
+    const box = dialog.getByRole("switch"), save = dialog.getByRole("button", { name: "Save" });
+    await emit(withPolicy({}));
+    await choose("Answers in order");
+    await emit(withPolicy({ revision: 8, order: ["kite"] }));
+    await until(async () => (await namesOf(dialog))[0] === "Kite", "an untouched dialog follows the stream");
+    await dialog.getByRole("button", { name: "Up: Moss" }).click();
+    await box.click();
+    await save.click();
+    await dialog.getByRole("alert").filter({ hasText: "This did not work. Try again." }).waitFor();
+    assert.deepEqual([await box.isChecked(), await namesOf(dialog)], [true, ["Kite", "Moss", "Rivet"]]);
+
+    await emit(withPolicy({ revision: 9, order: ["moss"] }));
+    assert.deepEqual(await namesOf(dialog), ["Kite", "Moss", "Rivet"], "a change that is not saved stays");
+    await save.click();
+    await dialog.getByRole("alert").filter({ hasText: "Another device changed this room." }).waitFor();
+    assert.deepEqual([await box.isChecked(), await namesOf(dialog)], [false, ["Moss", "Rivet", "Kite"]]);
+    await box.click();
+    await save.click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(server.posts.map(([, { revision, in_order, order }]) => [revision, in_order, order]),
+      [[8, true, ["kite", "moss", "rivet"]], [8, true, ["kite", "moss", "rivet"]], [9, true, ["moss"]]]);
+  }, { rooms: [trio], refuse: what => what === "/api/room/order" ? answers.shift() : null });
+});
+
+test("a server without the order has no entry for it", async () => {
+  await withPage(async ({ emit, dots, entries }) => {
+    await emit(withPolicy({ in_order: undefined }));
+    await dots.click();
+    await entries.first().waitFor();
+    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Delete room"]);
+  }, { rooms: [trio] });
+});
+
 // --- Rename and Delete ---
 
 for (const width of WIDTHS) {
@@ -527,7 +620,7 @@ test("until a new room takes agents nothing offers one, and the rooms that are t
     await list.getByText("Rooms", { exact: true }).waitFor();
     assert.equal(await button.count(), 0);
     await dots.click();
-    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Delete room"]);
+    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Delete room"]);
   }, { rooms: [garden], takes: false });
   await withPage(async ({ page, list }) => {
     await page.waitForTimeout(200);
@@ -615,21 +708,21 @@ for (const width of [360, 768, 1440]) {
       await dots.focus();
       await page.keyboard.press("Enter");
       await entries.first().waitFor();
-      assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Delete room"]);
+      assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Delete room"]);
       const line = await page.getByRole("menu").getByRole("separator").boundingBox();
       const last = await entries.last().boundingBox(), next = await page.locator("#open-text-size").boundingBox();
       assert.ok(last.y + last.height <= line.y && line.height > 0 && line.y + line.height <= next.y, "a line between the two groups");
       // The arrows go through both groups and around.
       assert.equal(await hasFocus(entries.first()), true);
-      for (let step = 0; step < 3; step++) await page.keyboard.press("ArrowDown");
+      for (let step = 0; step < 4; step++) await page.keyboard.press("ArrowDown");
       assert.equal(await hasFocus(page.locator("#open-text-size")), true);
-      for (let step = 0; step < 4; step++) await page.keyboard.press("ArrowUp");
+      for (let step = 0; step < 5; step++) await page.keyboard.press("ArrowUp");
       assert.equal(await hasFocus(page.locator("#app-menu button").last()), true);
       await page.keyboard.press("Escape");
       await entries.first().waitFor({ state: "hidden" });
       assert.equal(await hasFocus(dots), true, "Escape in the menu");
 
-      for (const [name, part] of [["Rename", field], ["Agents", dialog], ["Delete room", dialog]]) {
+      for (const [name, part] of [["Rename", field], ["Agents", dialog], ["Answers in order", dialog], ["Delete room", dialog]]) {
         await choose(name);
         await part.waitFor();
         assert.equal(await entries.first().isVisible(), false, name);

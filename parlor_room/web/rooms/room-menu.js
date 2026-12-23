@@ -1,6 +1,6 @@
-// The entries of a group room in the menu "More": Rename, Agents and Delete room (docs/designs/rooms-from-the-page.md,
-// section 11), and what they open. index.js puts the entries into the menu, and room-feed/index.js draws the open part in the
-// head or in the view of the room. `act` says which one is open: "rename", "agents", "delete" or null.
+// The entries of a group room in the menu "More": Rename, Agents, Answers in order and Delete room
+// (docs/designs/rooms-from-the-page.md, section 11), and what they open. index.js puts the entries into the menu, and room-feed/index.js draws the open part in the
+// head or in the view of the room. `act` says which one is open: "rename", "agents", "order", "delete" or null.
 import { can } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { currentView } from "../core/view.js";
@@ -170,6 +170,9 @@ export function RoomName({ roomId, label, act, setAct }) {
 function Menu({ onChoose }) {
   // Without the routes of the rooms there is nothing to rename or to delete. Agents still brings one back.
   const full = useStore(state => roomsState(state).state === "ready");
+  // An older server says nothing of the order.
+  const ordered = useStore(state => roomsState(state).state !== "none"
+    && typeof state.rooms?.[state.activeId]?.policy?.in_order === "boolean");
   const item = (act, words) => html`<button type="button" role="menuitem" key=${act} onClick=${() => {
     // The entry goes with the menu. "More" has the focus before the next part opens, so that it gives the focus back there.
     focusMore();
@@ -180,6 +183,7 @@ function Menu({ onChoose }) {
       <div role="group" aria-label="Room">
         ${full && item("rename", "Rename")}
         ${item("agents", "Agents")}
+        ${ordered && item("order", "Answers in order")}
         ${full && item("delete", "Delete room")}
       </div>
       <div role="separator"></div>
@@ -267,6 +271,88 @@ function Agents({ roomId, members, snapshot, onClose }) {
   `;
 }
 
+// --- Answers in order ---
+
+// As the server reads it: an agent that is not in the list comes after it, in the order of the room.
+function inOrder(members, order) {
+  const place = ({ id }) => order?.includes(id) ? order.indexOf(id) : Infinity;
+  return [...members].sort((one, other) => place(one) === place(other) ? 0 : place(one) - place(other));
+}
+
+function AnswersInOrder({ roomId, members, snapshot, onClose }) {
+  const dialog = useRef(null);
+  const sent = useRef(false);
+  // The button that moved an agent: a browser takes the focus away with the row.
+  const pressed = useRef(null);
+  // What the person changed, with the revision that it is a change of. Until then the stream decides.
+  const [draft, setDraft] = useState(null);
+  const [note, setNote] = useState("");
+  const { revision, in_order: on, order } = snapshot.policy;
+  const shown = draft ?? { revision, on, order };
+  const rows = inOrder(members, shown.order);
+  const edit = part => {
+    setNote("");
+    setDraft({ ...shown, ...part });
+  };
+  useLayoutEffect(() => {
+    pressed.current?.focus();
+    pressed.current = null;
+  });
+
+  function move(event, place, step) {
+    const ids = rows.map(({ id }) => id);
+    [ids[place], ids[place + step]] = [ids[place + step], ids[place]];
+    pressed.current = event.currentTarget;
+    edit({ order: ids });
+  }
+
+  async function save(event) {
+    event.preventDefault();
+    if (sent.current) return;
+    if (!draft) return dialog.current.close();
+    sent.current = true;
+    setNote("");
+    try {
+      await ask("/api/room/order", { room: roomId, revision: draft.revision, in_order: draft.on, order: draft.order });
+      dialog.current?.close();
+    } catch (error) {
+      const stale = error.answer?.error === "stale_revision";
+      if (stale) setDraft(null);
+      setNote(stale ? "Another device changed this room. This is how it is now." : refusal(error));
+    }
+    sent.current = false;
+  }
+
+  // An end of the list keeps its button, so that the focus stays on it.
+  const button = (row, place, step, word) => {
+    const end = !rows[place + step];
+    return html`<button type="button" class="secondary" aria-label=${`${word}: ${memberName(row)}`} aria-disabled=${String(end)}
+      onClick=${event => { if (!end) move(event, place, step); }}>${word}</button>`;
+  };
+  return html`
+    <${RoomsDialog} dialog=${dialog} title="Answers in order" onClose=${onClose}>
+      <form noValidate onSubmit=${save}>
+        <label class="erase"><input type="checkbox" role="switch" checked=${shown.on}
+          onChange=${event => edit({ on: event.currentTarget.checked })} /> One agent after another</label>
+        <p>Each agent is asked when the one before it is done, and reads its answer first. @everyone takes this order. Names in a
+          message have their own.</p>
+        <ol class="agent-order">${rows.map((row, place) => html`
+          <li key=${row.id} data-agent=${row.id}>
+            <${Face} member=${row} />
+            <span class="name">${memberName(row)}</span>
+            ${button(row, place, -1, "Up")}
+            ${button(row, place, 1, "Down")}
+          </li>`)}</ol>
+        <p class="refusal" role="alert">${note}</p>
+        <div class="actions">
+          <button type="button" class="secondary" onClick=${() => dialog.current.close()}>Cancel</button>
+          <button type="submit" class="primary">Save</button>
+        </div>
+      </form>
+    </${RoomsDialog}>
+  `;
+}
+
 // --- Delete room ---
 
 function DeleteRoom({ roomId, label, onClose }) {
@@ -340,6 +426,10 @@ export function RoomActs({ roomId, label, members, snapshot, act, setAct }) {
   }, [act]);
   if (act === "agents") {
     return html`<${Agents} key="agents" roomId=${roomId} members=${members} snapshot=${snapshot} onClose=${closed("agents")} />`;
+  }
+  // A stream that begins again has no policy for a moment, or none any more.
+  if (act === "order" && typeof snapshot.policy?.in_order === "boolean") {
+    return html`<${AnswersInOrder} key="order" roomId=${roomId} members=${members} snapshot=${snapshot} onClose=${closed("order")} />`;
   }
   if (act === "delete") return html`<${DeleteRoom} key="delete" roomId=${roomId} label=${label} onClose=${closed("delete")} />`;
   return null;

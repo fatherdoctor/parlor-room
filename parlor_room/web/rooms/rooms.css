@@ -71,6 +71,10 @@ label.agent-row, .erase { cursor: pointer; }
 .agent-note:not(:empty) { padding-block-end: .5rem; }
 .agent-note[data-refused] { color: var(--error); }
 .erase { display: flex; align-items: center; gap: .5rem; min-block-size: max(2.75rem, 44px); }
+.agent-order { margin: .5rem 0 0; padding: 0; list-style: none; }
+.agent-order > li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: .5rem; padding-block: .25rem; }
+.agent-order .name { min-width: 0; overflow-wrap: anywhere; }
+.agent-order [aria-disabled="true"] { opacity: .5; cursor: default; }
 
 .room > .no-agents { padding-inline: var(--room-edge); }
 
