@@ -96,7 +96,9 @@ async function exercise(browser, touch) {
       await page.waitForFunction(() => document.querySelector(".drawer-panel").scrollTop === 0);
 
       await finger("touchStart", rivet);
+      await finger("touchMove", { x: rivet.x, y: rivet.y + 8 });
       await page.waitForTimeout(600);
+      await finger("touchMove", { x: rivet.x, y: rivet.y + 11 });
       assert.equal(await dialog.count(), 0);
       await finger("touchEnd");
       await dialog.waitFor();
@@ -191,6 +193,22 @@ async function exercise(browser, touch) {
     if (touch) await page.locator("#open-sessions").click();
     await row("rivet").waitFor();
     assert.deepEqual(await read(), expected);
+    if (!touch) {
+      let expire;
+      refuse = new Promise(resolve => { expire = resolve; });
+      await row("rivet").focus();
+      const refused = page.waitForResponse(response => response.url().endsWith("/api/settings/order"));
+      await page.keyboard.press("Alt+ArrowUp");
+      expire();
+      await refused;
+      await list.locator('[role="status"]:visible').waitFor();
+      refuse = null;
+      refresh = async route => route.fulfill({ status: 401, json: { error: "Open a one-time Parlor Room link" } });
+      await page.evaluate(() => { void window.refreshChats(); });
+      await page.waitForFunction(() => !document.querySelector("#session-list .session-button"));
+      assert.equal(await list.locator('[role="status"]').textContent(), "");
+      assert.equal(await list.locator('[role="status"]:visible').count(), 0);
+    }
     assert.deepEqual(errors, []);
   } finally {
     await context.close();

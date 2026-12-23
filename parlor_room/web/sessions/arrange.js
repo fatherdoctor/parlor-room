@@ -140,22 +140,32 @@ export function useRowGesture(open, move) {
       const pointer = event.pointerId;
       const touch = event.pointerType !== "mouse";
       const listeners = new AbortController();
-      const press = { row, open, move, listeners, startX: event.clientX, startY: event.clientY, y: event.clientY,
-        clear: () => { owned.current = null; } };
+      const press = { row, open, move, listeners, startX: event.clientX, startY: event.clientY,
+        x: event.clientX, y: event.clientY, clear: () => { owned.current = null; } };
       gesture = owned.current = press;
       const listen = (type, handler, options) =>
         window.addEventListener(type, handler, { ...options, signal: listeners.signal });
       const start = () => {
+        if (touch) {
+          press.startX = press.x;
+          press.startY = press.y;
+        }
         lift(press);
         if (touch) listen("touchmove", next => {
           if (next.cancelable) next.preventDefault();
         }, { passive: false, capture: true });
       };
-      if (touch) press.timer = setTimeout(start, 500);
+      if (touch) {
+        press.timer = setTimeout(start, 500);
+        listen("scroll", () => {
+          if (!press.rows) finish(press, false);
+        }, { capture: true, passive: true });
+      }
       listen("pointermove", next => {
         if (next.pointerId !== pointer) return;
+        press.x = next.clientX;
         press.y = next.clientY;
-        const distance = Math.hypot(next.clientX - press.startX, press.y - press.startY);
+        const distance = Math.hypot(press.x - press.startX, press.y - press.startY);
         if (touch && !press.rows && distance > 10) {
           press.cancelClick = true;
           finish(press, false);

@@ -69,9 +69,12 @@ export function accessRequired(text = "Ask the console administrator for a new a
   active = null;
   sessions = [];
   moves = [];
+  savedOrder = [];
+  if (typeof orderVersion === "number") orderVersion += 1;
   refreshAfterMove = false;
   quickLinks = [];
   states.clear();
+  if (typeof orderNotice === "object") orderNotice.update(() => ({ text: "", failed: false }));
   if (typeof publishSessions === "function") publishSessions();
   message.value = "";
   showDraftRecovery({ recoveredDrafts });
@@ -262,7 +265,13 @@ async function saveMoves() {
     try {
       ({ order } = await request("/api/settings/order", move));
       if (!Array.isArray(order)) throw new TypeError("Missing chat order");
-    } catch {
+    } catch (error) {
+      if (error?.status === 401) {
+        await afterDrag();
+        if (moves[0] !== move) return;
+        const state = active && states.get(active.id);
+        return accessRequired(undefined, state && [...state.recoveredDrafts, state.draft].filter(Boolean));
+      }
       order = null;
     }
     await afterDrag();
@@ -314,7 +323,7 @@ export async function refreshSessionSummaries() {
     await afterDrag();
     if (askedOrder !== orderVersion) {
       // A list held through a drop can have both an older order and new rows. Ask again after saving.
-      refreshAfterMove = true;
+      if (sessions.length) refreshAfterMove = true;
       return;
     }
     if (sessions !== current || !Array.isArray(response.sessions)) return;
@@ -328,11 +337,14 @@ export async function refreshSessionSummaries() {
     renderSessions();
   } catch (error) {
     await afterDrag();
-    if (sessions !== current) return;
     if (error.status === 401) {
-      const state = active && states.get(active.id);
-      return accessRequired(undefined, state && [...state.recoveredDrafts, state.draft].filter(Boolean));
+      if (sessions === current || sessions.length) {
+        const state = active && states.get(active.id);
+        return accessRequired(undefined, state && [...state.recoveredDrafts, state.draft].filter(Boolean));
+      }
+      return;
     }
+    if (sessions !== current) return;
     for (const session of sessions) {
       session.summary = { status: "Provider unavailable", lastActivity: session.summary?.lastActivity };
     }
