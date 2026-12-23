@@ -45,6 +45,10 @@ def clear_socket(path):
 _UMASK = threading.Lock()
 
 
+class ConcurrentUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    pass
+
+
 def unix_server(path, handler):
     """Bind a Unix stream server socket with mode 0o660 and no wider-mode window.
 
@@ -56,7 +60,8 @@ def unix_server(path, handler):
     with _UMASK:
         old_umask = os.umask(0o117)
         try:
-            server = socketserver.UnixStreamServer(str(path), handler)
+            server_type = ConcurrentUnixServer if getattr(handler, "concurrent", False) else socketserver.UnixStreamServer
+            server = server_type(str(path), handler)
         finally:
             os.umask(old_umask)
     try:

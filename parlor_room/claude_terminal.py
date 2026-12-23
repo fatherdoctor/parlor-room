@@ -647,6 +647,9 @@ class PictureSend:
 
 
 class ClaudeHandler(socketserver.BaseRequestHandler):
+    # A Stop must be able to reach the input lock during a picture send.
+    concurrent = True
+
     def handle(self):
         with self.request.makefile("rb") as stream:
             self.respond(stream)
@@ -689,7 +692,7 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
                     outcome = reply["state"]
                 elif kind == "status":
                     action = None
-                    reply = gate.status()
+                    reply = self.status(gate)
                 elif kind == "send":
                     action = "gate_send"
                     accepted = gate.send(request, uid)
@@ -718,6 +721,20 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
             self.request.sendall(json.dumps({"id": request_id, **reply}).encode() + b"\n" + body)
         except OSError:
             pass
+
+    def status(self, gate):
+        # Following the transcript may itself need the input lock.
+        if hasattr(gate, "helper"):
+            gate.helper.keep_up()
+        # Inspect saves a screen capture on the gate. Leave it alone while an input request uses it.
+        try:
+            held = gate.lock()
+        except BlockingIOError:
+            return {"ready": False, "reason": "busy", "available": True, "generation": gate.generation,
+                    "owner_process": {"pid": gate.owner_pid, "start_ticks": gate.owner_ticks},
+                    "pictures": True, "controls": dict.fromkeys(gate.controls(), False)}
+        with held:
+            return ClaudeGate.status(gate)
 
 
 def serve(gate):

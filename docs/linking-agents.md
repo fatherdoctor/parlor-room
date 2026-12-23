@@ -356,8 +356,9 @@ Gemini cannot take pictures. Text sends still work as before.
 
 A send can include one to four uploaded pictures, each at most 1 MiB, with or without text. The helper checks the
 bytes and keeps private copies in its own picture folder. Claude Code needs an empty prompt. The helper can put
-a draft aside with Ctrl+S. If the prompt changes during the send, check the terminal before typing more. When the
-answer says a draft is aside, Ctrl+S brings it back. Codex takes pictures directly in a new or running turn. If it
+a draft aside with Ctrl+S. The Claude helper reports Stop as busy while a picture send holds its input lock.
+If the prompt changes during the send, check the terminal before typing more. When the answer says a draft is
+aside, Ctrl+S brings it back. Codex takes pictures directly in a new or running turn. If it
 refuses them during a step, wait for the step to finish before sending again.
 
 Each press has a submission ID. Asking with the same ID returns its state. An `unsent` message did not go out.

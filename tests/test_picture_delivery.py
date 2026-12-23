@@ -6,7 +6,6 @@ import io
 import json
 import os
 import secrets
-import socketserver
 import struct
 import subprocess
 import sys
@@ -27,6 +26,7 @@ from parlor_room import pictures, sessions_api
 from parlor_room.claude_terminal import ClaudeHandler
 from parlor_room.codex_adapter import CodexAdapter
 from parlor_room.codex_read_bridge import SnapshotRequest
+from parlor_room.local_socket import unix_server
 from parlor_room.sessions import Session
 from parlor_room.transcript import process_start
 
@@ -156,7 +156,7 @@ class Delivery(unittest.TestCase):
         self.enterContext(contextlib.redirect_stderr(io.StringIO()))
 
     def serve(self, path, handler, **fields):
-        server = self.enterContext(socketserver.UnixStreamServer(str(path), handler))
+        server = self.enterContext(unix_server(path, handler))
         vars(server).update(fields)
         thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         thread.start()
@@ -239,6 +239,41 @@ class Delivery(unittest.TestCase):
                 self.assertEqual(response.data["state"], "unsure")
         answer = self.send(server.gate, [(record, PNG)], "", submission)
         self.assertEqual((answer["state"], box.keys, other.keys), ("unsure", ["path", "enter"], []))
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_stop_replies_while_picture_send_holds_input(self):
+        gate, box = self.gate()
+        self.serve(gate.endpoint, ClaudeHandler, gate=gate)
+        adapter = self.claude(gate.endpoint).adapter
+        headers, body = pictures.packet(batch())
+        info = self.transcript.stat()
+        identity = {"transcript": f"{info.st_dev}:{info.st_ino}", "owner_generation": gate.generation}
+        paused, resume = threading.Event(), threading.Event()
+        replies = []
+        call = gate.call
+
+        def pause_paste(command, *args, **kwargs):
+            if command == "if-shell" and "paste-buffer" in args[4]:
+                paused.set()
+                if not resume.wait(3):
+                    raise TimeoutError
+            return call(command, *args, **kwargs)
+
+        def send():
+            request = {**identity, "type": "send_pictures", "submission": value(), "text": "", "pictures": headers}
+            replies.append(adapter.exchange(request, timeout=5, body=body))
+
+        with patch.object(gate, "call", side_effect=pause_paste):
+            worker = threading.Thread(target=send)
+            worker.start()
+            try:
+                self.assertTrue(paused.wait(2))
+                result = adapter.exchange({**identity, "type": "stop", "turn": value()}, timeout=1)
+                self.assertEqual((result["accepted"], result["reason"], box.keys), (False, "busy", []))
+            finally:
+                resume.set()
+                worker.join(5)
+        self.assertEqual(([reply["state"] for reply in replies], box.keys), (["delivered"], ["path", "enter"]))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_a_failure_before_and_during_a_request(self):
