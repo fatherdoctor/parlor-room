@@ -40,7 +40,7 @@ The owner asked for it: no voice button in a chat, and a Stop button while an ag
 | Did it stop? | The turn's state | The screen turns idle; Claude also writes "[Request interrupted by user]" |
 | Can it act twice? | No: the ID is used up | Only by the rule of section 4, point 5 |
 
-## 4. The key press (Claude; Gemini when section 6 allows it)
+## 4. The key press (Claude, and Antigravity CLI without the question of step 2 and the Ctrl+U of step 6)
 
 The request names the transcript, the owner generation and the turn that the page showed. Under `input_lock`:
 
@@ -215,11 +215,36 @@ rule: a list and such a last row, no row `Do you want to`, no head row with ` ·
 **The verdict:** at these five questions Stop may press Escape once, under the rule of section 4. A question of another
 kind, another version that draws them in another way, and a "yes" from the page are not part of it: they refuse.
 
+### Results: Antigravity CLI (`agy`) 1.5.30, 2026-12-23
+
+A scratch session, 120 x 40, manual mode (reached from `auto` with Shift+Tab twice), a tmux 3.5a server of its own. "Empty" is the test of
+section 4, step 2. The word is that of `classify_terminal` before the key, with the cursor and the rows that `word` printed.
+
+| Case | Word | Empty | Cursor, its row and the row under it | What one Escape did |
+|---|---|---|---|---|
+| S1a: a command runs (`sleep 60`) | `busy` | yes | `x=2 y=27`, `>`, a rule line | Idle (`ready`) in 0.27 seconds; the command was ended (`pgrep`); the record has a `GENERIC` step with the status `CANCELED` and the text "Step was canceled" |
+| S1b: a long text, before the first token | `busy` | yes | `x=2 y=17`, `>`, a rule line | Idle in 0.28 seconds; **no record of the interruption**, only the `USER_INPUT` with the status `DONE` |
+| S1b: a long text (the numbers 1 to 200), while it writes | `busy` | yes | `x=2 y=37`, `>`, a rule line | Idle in 0.26 seconds; the text so far (1 to 11) stays; the record has a `PLANNER_RESPONSE` with the status `CANCELED` and that text |
+| S2: idle, empty | `ready` | yes | `x=2 y=8`, `>`, a rule line | Nothing opened or changed after 1 second. The message sent 3 seconds later arrived whole |
+| S3: permission for a command (`touch chosen`) | **`busy`** | no | `x=0 y=34`, the footer `esc to cancel ...`, a blank row | Said no; no file `chosen`; idle in 0.27 seconds; the turn ended; the record as in S1a |
+| S3: permission for a file (`Allow access to this file?`) | **`busy`** | no | `x=2 y=11`, `● Running (ls -la ...) (ctrl+o to expand)`, a blank row | Said no; idle in 0.30 seconds; the turn ended; the record as in S1a |
+
+In the three cases of S1 the screen showed `⎿  Interrupted · What should Antigravity CLI do instead?`.
+
+**Two facts for the gate.** In the modes `auto` and `plan` the empty prompt row holds a dim hint (`> Auto mode: ... (shift+tab to cycle)`).
+The reader of the screen takes it away, so both the word and the test for an empty prompt see an empty row. And at the permission for a
+command the cursor stands on the footer, not on `> 1. Yes`: step 2 of section 4 refuses both permission menus.
+
+**The verdict for `agy` 1.5.30:** S1, S2 and S3 passed. Stop may press Escape once, under step 2 of section 4, and never at a question. The
+gate presses no Ctrl+U there: that key was not tried. Not tried: S4 to S11, so a message in the queue refuses.
+
+**The program `gemini` was not tried.** It offers no Stop, and its gate refuses.
+
 ## 7. What is built
 
 1. **build: the page.** One button, no voice, the words of section 1. Codex gets its Stop there at once; Claude and Gemini show a
    gray arrow until their gates offer one. A gate from before gives nothing to stop, so the page never offers it.
 2. **deep: the gate and the adapter, for Claude,** after the trial of Claude. One reader for the gate.
-3. **build: the same for Antigravity and Gemini,** only for the program that passed the trial.
+3. **build: the same for Antigravity and Gemini,** only for the program that passed the trial: `agy`.
 
 Stop follows the owner's send switch. An owner turns it off alone with `"stop": false` in `automatic`.
