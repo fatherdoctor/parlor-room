@@ -15,15 +15,23 @@ const chatStatusLabels = {
   offline: "Unreachable", connecting: "Connecting…",
 };
 
-// Only the current chat has a stream, so only its own state is live. The others show the last summary.
+// The word beside the dot. A session that is away has a word of its own; its reason stands in the conversation.
+function statusWord([kind, text]) {
+  if (kind === "connecting" && text.startsWith("Reconnecting")) return "Reconnecting…";
+  if (kind === "offline" && text.includes("did not come back")) return "Did not come back";
+  return chatStatusLabels[kind];
+}
+
+// The kind and the text of `sessionStatus`. Only the current chat has a stream, so only its own state is live. The
+// others show the last summary.
 function rowStatus(entry, state, current) {
-  if (current) return sessionStatus(state, entry.label)[0];
+  if (current) return sessionStatus(state, entry.label);
   const { summary } = entry;
-  if (!summary) return "connecting";
+  if (!summary) return ["connecting", chatStatusLabels.connecting];
   return sessionStatus({
     connection: "connected", status: summary.status, controls: { active: summary.working },
     pendingCount: summary.pending,
-  }, entry.label)[0];
+  }, entry.label);
 }
 
 function rowTime(entry, state, current) {
@@ -34,7 +42,7 @@ function rowTime(entry, state, current) {
 
 // What a session's row shows. index.js puts it in the slot `list-row:session`.
 export function SessionRow({ entry, state, current, agent }) {
-  const kind = rowStatus(entry, state, current);
+  const status = rowStatus(entry, state, current);
   const date = rowTime(entry, state, current);
   return html`
     ${agent && html`<${Face} member=${agent} />`}
@@ -42,8 +50,8 @@ export function SessionRow({ entry, state, current, agent }) {
     <time class="session-list-time" hidden=${!date} dateTime=${date?.toISOString()}
           title=${date ? rowDate.format(date) : undefined}>${date && rowClock.format(date)}</time>
     <span class="session-list-status">
-      <span class="status-dot" data-state=${kind} aria-hidden="true"></span>
-      <span>${chatStatusLabels[kind]}</span>
+      <span class="status-dot" data-state=${status[0]} aria-hidden="true"></span>
+      <span>${statusWord(status)}</span>
     </span>
   `;
 }

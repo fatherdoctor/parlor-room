@@ -69,6 +69,10 @@ export function sessionStatus(state, label) {
   if (state.connection === "disconnected") return ["offline", "Connection lost. Reconnecting…"];
   if (state.connection === "stalled") return ["offline", "No recent updates. Waiting for connection…"];
   if (state.status === "Terminal status is slow.") return ["connecting", state.status];
+  // The words of parlor_room/link_health.py for a session that is away. The longer one starts with the session's name, so
+  // it is read first: a name can hold any word.
+  if (state.status?.includes("did not come back")) return ["offline", state.status];
+  if (state.status?.startsWith("Reconnecting")) return ["connecting", state.status];
   if (state.status?.includes("unavailable") || state.status?.startsWith("Session moved")) {
     return ["offline", `${label} is unreachable`];
   }

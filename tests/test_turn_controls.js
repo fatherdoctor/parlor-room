@@ -98,8 +98,23 @@ assert.equal(statusElements["working-time"].textContent, "· 1m 06s");
 state.turnStartedAt = 1004;
 env.renderSessionStatus(state, "Codex");
 assert.equal(statusElements["working-time"].textContent, "· 1s");
-assert.equal(env.sessionStatus({ connection: "connected", status: "Codex unavailable" }, "Codex")[1],
-  "Codex is unreachable");
+// The kind and the text for each status of the server. A session that is away keeps the server's own words.
+const lostText = "Codex did not come back. Its session does not run.";
+for (const [change, kind, text] of [
+  [{ status: "Codex unavailable" }, "offline", "Codex is unreachable"],
+  [{ status: "Session moved. Ask the administrator to reconnect it." }, "offline", "Codex is unreachable"],
+  [{ status: "Reconnecting…" }, "connecting", "Reconnecting…"],
+  [{ status: "Reconnecting…", pendingCount: 1, controls: { active: true } }, "connecting", "Reconnecting…"],
+  [{ status: lostText }, "offline", lostText],
+  [{ status: `Reconnecting ${lostText}` }, "offline", `Reconnecting ${lostText}`],
+  [{ status: "Reconnecting…", connection: "disconnected" }, "offline", "Connection lost. Reconnecting…"],
+  [{ status: lostText, connection: "disconnected" }, "offline", "Connection lost. Reconnecting…"],
+  [{ status: "Terminal status is slow." }, "connecting", "Terminal status is slow."],
+  [{ status: "Connected" }, "ready", "Connected"],
+]) {
+  assert.deepEqual(Array.from(env.sessionStatus({ connection: "connected", ...change }, "Codex")), [kind, text],
+    JSON.stringify(change));
+}
 assert.equal(env.stopButton.hidden, false);
 
 const html = fs.readFileSync(path.join(__dirname, "../parlor_room/web/index.html"), "utf8");

@@ -144,6 +144,25 @@ for (const [index, button] of [[0, second], [1, third], [3, fourth]]) assert.equ
 assert.equal(parts(rowsOf(rail)[2])[2].children[1].textContent, "Connecting…", "no summary yet");
 assert.equal(moves, 0);
 
+// A session that is away: its row says so, from the summary and, when it is the current one, from its own state.
+for (const [status, connection, kind, word] of [
+  ["Reconnecting…", "connected", "connecting", "Reconnecting…"],
+  ["Night Desk did not come back. Its session does not run.", "connected", "offline", "Did not come back"],
+  ["Reconnecting…", "disconnected", "offline", "Unreachable"],
+]) {
+  const away = { id: "away", label: "Night Desk", provider: "codex", summary: { status } };
+  states.set("away", { connection, status });
+  env.sessions = [away];
+  for (const active of connection === "connected" ? [sessions[0], away] : [away]) {
+    env.active = active;
+    env.renderSessions();
+    for (const list of [rail, drawer]) {
+      const [dot, text] = parts(rowsOf(list)[0])[2].children;
+      assert.deepEqual([dot.attributes["data-state"], text.textContent], [kind, word], `${status} ${connection}`);
+    }
+  }
+}
+
 // The slots: a row shows every component of its kind's slot, by order, and nothing of the other kind.
 const given = [];
 provide("list-row:session", { id: "test-note", order: 20, component: ({ entry }) => html`<em>Note ${entry.id}</em>` });
