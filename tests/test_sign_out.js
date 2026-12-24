@@ -132,7 +132,7 @@ function checkScreen() {
   assert.equal(env.active, null);
   assert.equal(env.message.value, "");
   assert.deepEqual([...env.approvals.children], []);
-  assert.deepEqual([...env.events.children], ["Ask the console administrator for a new access link."]);
+  assert.deepEqual([...env.events.children], ["This browser is not signed in yet. Each browser signs in once. To get an access link, run parlor-room enroll-device on the computer where Parlor Room runs, then open the link in this browser. If someone else runs Parlor Room, ask them for a link."]);
   assert.deepEqual(recovered, []);
   assert.notEqual(nodes["draft-recovery"]?.open, true);
   console.log("The sign-in screen holds no draft and no transcript.");

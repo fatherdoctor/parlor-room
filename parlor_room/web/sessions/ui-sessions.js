@@ -63,7 +63,7 @@ function markChoice(choosing) {
 
 answerUpcalls({ accessRequired, chatNamed, moveChat, refreshSessionSummaries, renderSessions });
 
-export function accessRequired(text = "Ask the console administrator for a new access link.", recoveredDrafts = displayedRecovery) {
+export function accessRequired(text = "This browser is not signed in yet. Each browser signs in once. To get an access link, run parlor-room enroll-device on the computer where Parlor Room runs, then open the link in this browser. If someone else runs Parlor Room, ask them for a link.", recoveredDrafts = displayedRecovery) {
   stopPlayback();
   closeStream();
   active = null;
