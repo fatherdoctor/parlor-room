@@ -471,8 +471,8 @@ class HelperTests(World):
         self.server.then = YES
         self.assertIs(self.send("Before the clear.").get("accepted"), True)
         before, old, new = self.link(), self.transcript, self.project / "session-b.jsonl"
-        self.clear("session-b")
         with member_files.locked():  # `join` and `leave` write the link now, so the helper waits.
+            self.clear("session-b")
             helper.look()
             self.assertEqual(self.link(), before)
         # The page still shows the old conversation: its message is not typed into the new one.
@@ -811,8 +811,19 @@ class RelinkTests(World):
         helper.look()
         self.assertEqual([row["owner_process"] for row in self.three().values()], [process] * 3)
 
-        self.end_agent()
+        # The process lives while the helper starts again over a copy: no look takes the copy for the pinned file.
         helper.end()
+        before, kept = self.three(), self.transcript.with_suffix(".kept")
+        self.transcript.rename(kept)
+        shutil.copyfile(kept, self.transcript)
+        helper = self.start_helper()
+        helper.look()
+        self.assertEqual((self.wake().get("reason"), self.three(), self.all_typed()), ("unavailable", before, []))
+        helper.end()
+        kept.replace(self.transcript)
+
+        # With the pinned file in its place, the next helper links the session again.
+        self.end_agent()
         helper = self.start_helper()
         process = self.start_again()
         helper.look()

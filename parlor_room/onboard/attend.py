@@ -35,7 +35,8 @@ the three writes of a relink the wake gate sends one `idle` note. The link never
 conversation goes into it only when they name the process.
 
 The note of the first wake (`room/wake_first.py`) names `session.json` by its inode and its time. So the helper takes
-that note along with each write of `session.json` (`put_session`), and the file that was pinned stays the only one.
+that note along with each write of `session.json` (`put_session`), and the file that was pinned stays the only one. A
+helper that starts with another file at that path pins none, also while the process of the session lives.
 
 **The trial** of a relink that no record proved stands as `trial` in `session.json`: `open`, then `used` before the one
 paste, which is refused when that word cannot be written. While the word is there, `member.json` keeps the old process.
@@ -85,7 +86,7 @@ try:
     from ..local_socket import clear_socket, unix_server
     from ..pictures import owner_sweeps
     from ..room import cli
-    from ..room.wake_owner import ClaudeWakeGate, GeminiWakeGate, WakeConfig, WakeHandler
+    from ..room.wake_owner import NO_FILE, ClaudeWakeGate, GeminiWakeGate, WakeConfig, WakeHandler
     from ..terminal_owner import AWAY_LOOK_SECONDS, LOOK_SECONDS, NONE, OPEN, USED, Trial, read_registration
     from . import find
     HOST = True
@@ -832,7 +833,7 @@ class Helper:
         settings = WakeFile(wake_told)
         settings.helper = self
         self.mend_note(f"{settings.stamp_file}.first")
-        wake =settings.gate(switch=self.wake_allowed)
+        wake = settings.gate(switch=self.wake_allowed)
         if send.lock_path != wake.lock_path:
             raise ValueError("the two gates of an agent have one input lock")
         # What the gates cannot know (`RegisteredGate`). Both hold one trial, whose word was on the disk: a `used`
@@ -854,6 +855,11 @@ class Helper:
         wake.look_switch = lambda: self.decide("wake")[1]
         if wake.transcript_identity is None and not wake.no_file_yet():
             wake.tell_unproven()
+            note = None if wake.first is None else wake.first.read()
+            if note is not None and note["state"] == "proven":
+                # The note names another file than the one at the path. Without this pin `follow` would take the file
+                # that is there for a first one that came late, while the process of the session lives.
+                wake.transcript_identity = NO_FILE
         self.clear_buffers(send)
         self.bind(send.endpoint, kinds[1], gate=send, service_actions=owner_sweeps())
         self.bind(wake.endpoint, WakeHandler, gate=wake)
