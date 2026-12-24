@@ -567,24 +567,28 @@ class Helper:
             wake.first.write(**self.proof())
 
     def put_session(self, path, wanted):
-        """Write `session.json`, and let the note of the first wake name the new file. The note is written right before
-        the rename and holds the note from before: a helper that ends between the two takes that one back at its next
-        start (`mend_note`). The caller looked at the pin and holds `files`."""
+        """Write `session.json`, and let the note of the first wake carry the pin to the new file. The note is written
+        right before the rename and holds the note from before: a helper that ends between the two takes that one back
+        at its next start (`mend_note`). The caller looked at the pin and holds `files`."""
         wake = self.gates[1]
         first = wake.first
         note = None if first is None else first.read()
-        if note is None:
+        same = wanted.get("transcript") == str(wake.transcript)
+        if first is None or (note is None and not same):
             member_files.put(path, wanted)
             return
-        note.pop("before", None)
+        if note is not None:
+            note.pop("before", None)
         about = first.about
         # A registration that keeps another conversation than the one of the gate keeps what its note says.
-        moved = {**note, **self.proof(), "transcript": wanted["transcript"]} if (
-            wanted["transcript"] == str(wake.transcript)) else dict(note)
+        moved = {**(note or {}), **self.proof(), "transcript": wanted["transcript"]} if same else dict(note)
 
         def ready(info):
             first.about = {"registration": self.identity(info), "transcript": moved["transcript"]}
-            first.write(**{key: value for key, value in moved.items() if key not in first.about}, before=note)
+            fields = {key: value for key, value in moved.items() if key not in first.about}
+            if note is not None:
+                fields["before"] = note
+            first.write(**fields)
 
         try:
             member_files.put(path, wanted, ready)

@@ -800,6 +800,53 @@ class RelinkTests(World):
                 else:
                     self.assertEqual((self.three(), self.away()), (before, (NONE, NONE)))
 
+    def test_a_relink_keeps_its_transcript_pin_across_a_helper_restart(self):
+        """A relink that rewrites `session.json` carries the pinned file identity across the rewrite, so a restarted
+        helper still relinks with the original file and refuses a copy with the same dated rows."""
+        self.looks_by_hand()
+        helper = self.start_helper()
+        self.end_agent()
+        process = self.start_again()
+        helper.look()
+        self.assertEqual([row["owner_process"] for row in self.three().values()], [process] * 3)
+
+        self.end_agent()
+        helper.end()
+        helper = self.start_helper()
+        process = self.start_again()
+        helper.look()
+        self.assertEqual([row["owner_process"] for row in self.three().values()], [process] * 3)
+
+        self.end_agent()
+        helper.end()
+        other = self.transcript.with_suffix(".new")
+        shutil.copyfile(self.transcript, other)
+        other.replace(self.transcript)
+        before = self.three()
+        helper = self.start_helper()
+        self.start_again()
+        self.not_taken(helper, NONE, before, again_at_start=False)
+
+    def test_a_helper_repairs_a_link_that_was_left_on_the_old_process(self):
+        """A helper that stopped after it renamed `session.json` and `member.json` repairs the link at its next start
+        and sends one `idle` note."""
+        self.looks_by_hand()
+        old = self.process
+        self.end_agent()
+        process = self.start_again()
+        session = self.read("session.json")
+        self.put("session.json", {**session, "owner_process": process, "pane": self.pane,
+                                  "automatic": {**session["automatic"], **self.pane_process}})
+        self.put("member.json", {**self.read("member.json"), "owner_process": process})
+        wanted = {**self.link(), "owner_process": process}
+        self.assertEqual(self.link()["owner_process"], old)
+
+        helper = self.start_helper()
+        self.until(lambda: self.link() == wanted and self.log.getvalue().count("wake_idle") == 1,
+                   "the helper did not repair the link and send one idle note")
+        helper.look()
+        self.assertEqual((self.link(), self.log.getvalue().count("wake_idle"), self.server.asks), (wanted, 1, 1))
+
     def test_the_link_waits_for_the_two_files_of_the_owner(self):
         """`join` or `leave` holds the files while the session comes back and gets another conversation, which has no
         file yet. The link alone is not written; with the file all three are."""
