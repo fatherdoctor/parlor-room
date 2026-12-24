@@ -49,7 +49,7 @@ globalThis.document = {
   createTextNode: text => new Node(null, text),
 };
 
-const { css, declarations, web } = require("./web_source.js");
+const { css, declarations, moduleScript, web } = require("./web_source.js");
 const page = name => import(pathToFileURL(path.join(web, name)).href);
 
 // The body is not indented: it is one script that needs a function only to wait for the imports.
@@ -297,8 +297,10 @@ function makeChatListEnv({ mobile }) {
     querySelector: selector => selector === "dialog[open]" && openDialog ? sessionDrawer : null,
   };
 
+  const PHONE = vm.runInNewContext(moduleScript("shell/phone.js") + "\nPHONE");
   const chatEnv = {
-    window: { matchMedia: query => (assert.equal(query, "(max-width: 44rem)"), media) },
+    PHONE,
+    window: { matchMedia: query => (assert.equal(query, PHONE), media) },
     document: doc,
     drawer: sessionDrawer,
     rail: sessionRail,

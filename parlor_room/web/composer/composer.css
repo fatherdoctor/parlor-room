@@ -112,6 +112,12 @@ textarea::placeholder { color: var(--muted); }
 .add-picture { margin-inline-end: auto; }
 /* Phone: the text takes the full width in every state, and all controls share one row below it. The row is the same
    whether or not a turn runs, so the text does not move when one starts. */
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   .composer { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) and (min-width: 560px) and (orientation: landscape) {
+  .composer { grid-template-columns: minmax(0, 1fr) auto; padding-block: .1rem; }
+  .composer textarea { max-height: var(--composer-control); }
+  .composer-pictures li { inline-size: 46px; block-size: 46px; }
 }

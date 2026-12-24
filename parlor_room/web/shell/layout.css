@@ -58,7 +58,8 @@
 }
 .active-view-body { min-height: 0; }
 
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
+  :root { --sheet-side: max(1rem, var(--corner-x), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)); }
   .workspace { grid-template-columns: minmax(0, 1fr); }
   .rail { display: none; }
   .history { --events-end: .4rem; }
@@ -69,7 +70,7 @@
     margin: 0;
     width: min(84vw, 22rem);
     max-width: none;
-    height: 100dvh;
+    height: var(--visible-height, 100dvh);
     max-height: none;
     padding: 0;
   }
@@ -140,9 +141,8 @@
 /* Desktop: the rail heading sits on the line of the chat title, the composer box grows with the text, and the
    chips show under it. The transcript, the status row and the footer share one 50rem column; a classic
    scrollbar has its place on both sides of the history and of a room (--scrollbar), so it pushes nothing off that column. */
-@media (min-width: 44.0625rem) {
+@media not ((max-width: 44rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   .workspace:has(> .rail[hidden]) { grid-template-columns: minmax(0, 1fr); }
-  /* A phone on its side is this wide too. */
   .conversation-footer { padding-bottom: max(.85rem, var(--corner-bottom)); }
   .rail {
     padding-block: var(--corner-top) max(.9rem, var(--corner-bottom));
@@ -155,3 +155,16 @@
 
 .composer textarea:focus-visible { outline: none; }
 .composer:focus-within { border-color: var(--accent); }
+
+/* Keep the touch targets, but give the space around them to the transcript. */
+@media (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) and (min-width: 560px) and (orientation: landscape) {
+  :root { --bar-height: var(--tap); }
+  .conversation > .topbar { padding-block: var(--corner-top) 0; }
+  .topbar .app-menu {
+    max-height: calc(var(--visible-height, 100dvh) - var(--bar-height) - var(--corner-top) - env(safe-area-inset-top, 0px) - var(--corner-bottom) - 1rem);
+    overflow: auto;
+  }
+  .events { gap: .35rem; padding-block: .25rem; }
+  .events, .conversation-footer, .status-row:not(.visually-hidden) { width: 100%; }
+  .message .copy > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) { max-inline-size: none; }
+}

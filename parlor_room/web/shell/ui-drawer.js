@@ -1,4 +1,5 @@
 // The menu button of the header, with what it opens: the drawer on a phone, the rail on a desktop.
+import { PHONE } from "./phone.js";
 import { drawer, rail, sessionsButton, upcalls } from "../core/legacy-dom.js";
 
 // A call into the module above this one (see core/legacy-dom.js). The name is bound through a pattern because the
@@ -6,7 +7,7 @@ import { drawer, rail, sessionsButton, upcalls } from "../core/legacy-dom.js";
 const { refreshSessionSummaries } = upcalls("refreshSessionSummaries");
 
 export function initSessionDrawer() {
-  const mobile = window.matchMedia("(max-width: 44rem)");
+  const mobile = window.matchMedia(PHONE);
   let pointerDownInside = false;
 
   const syncToggle = () => {

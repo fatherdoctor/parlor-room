@@ -99,9 +99,9 @@ const events = {
 };
 const selection = { isCollapsed: true };
 const phone = { matches: true };
-const { declarations } = require("./web_source.js");
+const { declarations, moduleScript } = require("./web_source.js");
 const messages = fs.readFileSync(path.join(__dirname, "../parlor_room/web/messages/ui-messages.js"), "utf8");
-vm.runInNewContext(declarations(["initReplyActions"], messages) + "\ninitReplyActions();", {
+vm.runInNewContext(moduleScript("shell/phone.js") + "\n" + declarations(["initReplyActions"], messages) + "\ninitReplyActions();", {
   events, window: { matchMedia: () => phone }, getSelection: () => selection,
 });
 const pointer = { pointerId: 7, isPrimary: true, button: 0, clientX: 150, clientY: 40, target: { closest: () => null } };

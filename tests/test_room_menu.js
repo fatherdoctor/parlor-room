@@ -453,13 +453,10 @@ for (const [width, height] of [[844, 390], [667, 375]]) {
           "the browser gives the safe areas");
         await free(HEAD);
         await free(ROW);
-        // Up to 44rem the chats are in the drawer, else in the rail beside the chat.
-        if (width > 704) await free(".rail button");
-        else {
-          await page.locator("#open-sessions").click();
-          await free(DRAWER);
-          await page.locator(".drawer-header button").click();
-        }
+        assert.equal(await page.locator(".rail").isVisible(), false);
+        await page.locator("#open-sessions").click();
+        await free(DRAWER);
+        await page.locator(".drawer-header button").click();
       }
     }, { viewport: { width, height }, touch: true });
   });
