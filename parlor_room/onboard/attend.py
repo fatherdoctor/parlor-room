@@ -16,16 +16,38 @@ Stop needs the power to write: it goes through the send gate, which asks the sam
 any other console the helper refuses the file and does not start: the page of another account decides for no agent of
 this one.
 
-**The conversation.** Before each request of the send gate and before each wake, the helper reads the session ID that
-Claude Code keeps for its process. After `/clear` it names the new file to both gates (`ClaudeGate.follow`) and then
-writes the new path into the link: every other field of the link stays as it was.
+**The conversation.** Before each input, the helper reads the session ID that Claude Code keeps for its process. After
+`/clear` it names the new file to both gates (`ClaudeGate.follow`) and then writes the new path into the link: every
+other field of the link stays as it was. `session.json` gets the path when the file is there and the wake gate pinned it.
+
+**The look** (docs/designs/relink-after-a-restart.md, sections 4 and 7). The helper does not end with the agent: it
+binds its sockets also while the session is away, answers `status` with the word of the last search, and looks. A look
+comes each `LOOK_SECONDS`, each `AWAY_LOOK_SECONDS` in the first 60 seconds away, and before each input. It types
+nothing. When the registered process is gone, both gates search under the input lock (`RegisteredGate.search`); a send
+or a wake that holds the lock leaves the search to the next look. No gate takes another process while the wake gate has
+no pinned transcript. A question `status` never searches and never asks the switch of an input.
+
+**The three files.** Each look compares `session.json`, `member.json` and the link with the process of the gates, and
+writes what differs, each in one rename and in that order. It writes only when both gates name the same process and the
+transcript is the file that the wake gate pinned, and only without a wait for the lock of `join` and `leave`. After
+the three writes of a relink the wake gate sends one `idle` note.
+
+**The trial** of a relink that no record proved stands as `trial` in `session.json`: `open`, then `used` before the one
+paste, which is refused when that word cannot be written. While the word is there, `member.json` keeps the old process.
+A helper that starts with `used` types nothing.
+
+**Codex.** The bridge connects again by itself. When the process of `member.json` ended, the helper writes the process
+of the one agent that `find.agents` gives for this thread and this app-server socket, and else nothing.
 
 **The rule.** Before the first allowed wake of a Claude Code agent the helper adds the one rule of
 `permission_rule.py`.
 
-**The end.** The helper ends when the agent's process ends, and takes its sockets with it. A lock on `helper.lock` in the
-agent's folder lets one helper run for an agent: the second one ends with a sentence. The lock ends with its process,
-and a socket that a killed helper left is cleared at the next start, so a killed helper stops no next one.
+**The end.** A signal ends the helper with status 0, and it takes its sockets with it. So does another version of
+Parlor Room on the disk, after the input lock is free. When one of its sockets stops to serve, the helper ends with an
+error, and what keeps it starts it whole. A lock on `helper.lock` in the agent's folder lets one helper run for an
+agent: the second one ends with a sentence. The lock ends with its process, and a socket that a killed helper left is
+cleared at the next start, so a killed helper stops no next one. At its start the helper deletes the tmux buffers
+`parlor-room-probe-PID` of processes that ended: after a kill such a buffer holds the text of a message.
 
 **The log** holds words and no text: the records of `audit`, with a word and a code. In a file it is a file of mode
 0600 that never grows over 1 MiB; anything else, such as the journal of the user service, takes the lines as they are.
@@ -34,15 +56,20 @@ and a socket that a killed helper left is cleared at the next start, so a killed
 import contextlib
 import json
 import os
+import re
 import signal
 import stat
+import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 from ..audit import audit
+from ..version import version
 from . import ask_server, member_files, permission_rule
+from .paths import socket_folder
 
 try:
     import fcntl
@@ -54,7 +81,7 @@ try:
     from ..pictures import owner_sweeps
     from ..room import cli
     from ..room.wake_owner import ClaudeWakeGate, GeminiWakeGate, WakeConfig, WakeHandler
-    from ..terminal_owner import read_registration
+    from ..terminal_owner import AWAY_LOOK_SECONDS, LOOK_SECONDS, NONE, OPEN, USED, Trial, read_registration
     from . import find
     HOST = True
 except ImportError:
@@ -62,12 +89,15 @@ except ImportError:
     HOST = False
 
 
-WATCH_SECONDS = 0.5
 POLL_SECONDS = 0.2
+# So long after the session went away, the looks come each `AWAY_LOOK_SECONDS`.
+AWAY_SECONDS = 60
 MAX_LOG = 1024 * 1024
 MAX_LINK = 16 * 1024
 LOCK_NAME = "helper.lock"
 POWERS = member_files.POWERS
+# The buffer of a paste (`Gate.paste`), with the number of the process that made it.
+BUFFER = re.compile(r"parlor-room-probe-(\d{1,10})")
 
 NO_HOST = "The helper of an agent needs a Linux host."
 NOT_LINKED = "No agent with the ID {id} is linked here. Run: parlor-room join"
@@ -76,7 +106,6 @@ SECOND = "A helper of {id} runs already. This one ends."
 OTHER_CONSOLE = ("The files of {id} say that the page decides, and the page runs as another account. Only the page of "
                  "this account decides for an agent of this account, so the helper does not start. Run: parlor-room join")
 BAD_FILES = "The files of {id} cannot be used ({reason}). Run: parlor-room join"
-RESTARTED = "The agent {id} does not run as it was linked. Run: parlor-room join (in its terminal)"
 IN_USE = "Another program holds a socket of {id} ({reason}). Run: parlor-room join"
 
 
@@ -127,7 +156,9 @@ class Log:
 if HOST:
     class Attended:
         """Stands before the send gate class of a provider. The switch is the function of the helper, and the helper
-        looks at the conversation before each request."""
+        looks at the session before each input. A question `status` only reads: the helper looks by the clock."""
+
+        status_read_only = True
 
         def __init__(self, config, helper):
             self.helper = helper
@@ -136,9 +167,15 @@ if HOST:
         def enabled(self):
             return self.helper.allowed("write")
 
-        def status(self):
-            self.helper.keep_up()
-            return super().status()
+        def status_switch(self):
+            return self.helper.shown("write")
+
+        def search_guard(self):
+            return super().search_guard() or self.helper.search_guard()
+
+        def before_paste(self):
+            super().before_paste()
+            self.helper.trial_written(self)
 
         def send(self, request, uid):
             self.helper.keep_up()
@@ -160,6 +197,10 @@ if HOST:
             self.helper = wake.helper
             super().__init__(config, wake)
 
+        def before_paste(self):
+            super().before_paste()
+            self.helper.trial_written(self)
+
         def wake(self, cause, turn=False):
             self.helper.keep_up()
             return super().wake(cause, turn)
@@ -180,18 +221,29 @@ if HOST:
 
 
 class Helper:
-    """The helper of the agent `identifier`. `open` binds the sockets, `attend` serves until the agent ends or `ended`
-    is set, and `close` takes the sockets away."""
+    """The helper of the agent `identifier`. `open` binds the sockets, `attend` serves and looks until `ended` is set,
+    and `close` takes the sockets away."""
 
     def __init__(self, identifier, ended=None):
         self.id = identifier
         self.ended = ended or threading.Event()
         self.servers = []  # (server, the path of its socket, whether its thread was started)
-        self.gates = []  # the gates of a terminal; a Codex thread has none
+        self.gates = []  # the send gate and the wake gate of a terminal; a Codex thread has none
         self.adapter = None
         self.lock = None
         self.guard = threading.Lock()
         self.following = threading.Lock()
+        self.writing = threading.Lock()  # one writer of the three files in this process
+        self.version = version()  # the code that this process runs
+        self.closing = False
+        self.broken = False  # a socket stopped to serve
+        self.input = None  # the input lock, held from the look that found another version to the end
+        self.trial = None  # the one trial of both gates
+        self.trial_noted = None  # its word in `session.json`, as far as this process knows
+        self.thread = None  # (the thread, the app-server socket) of a Codex agent
+        self.idle_owed = False  # a relink was written, and its `idle` note is not out
+        self.away_since = None
+        self.words = {}  # gate -> the last word of its search that the log said
         self.said = {}  # power -> what the log said last of its switch
         self.ruled = False
         self.rule_word = None
@@ -265,6 +317,13 @@ class Helper:
             audit("helper_switch", f"{power}_{'on' if yes else 'off'}", code=word)
         return yes is True
 
+    def shown(self, power):
+        """The switch for a question `status`: it only looks, and writes no record."""
+        try:
+            return self.decide(power)[1] is True
+        except Exception:  # Whatever failed: no.
+            return False
+
     def wake_allowed(self):
         """The switch of the wake. A yes comes after the rule for the member command is in its place."""
         if not self.allowed("wake"):
@@ -284,17 +343,244 @@ class Helper:
         if changed:
             audit("helper_rule", word)
 
-    # The conversation.
+    # The look.
 
     def keep_up(self):
-        """Before each input: follow the agent to the conversation that its process has now."""
-        if self.program != "claude" or not self.gates or self.base is None:
+        """Before each input: one look at the session. The version and the `idle` note are the clock's alone."""
+        if self.gates:
+            self.look_session()
+
+    def look(self):
+        """One look by the clock. It types nothing."""
+        if version() != self.version:
+            self.end_for_version()
             return
+        if self.gates:
+            if self.look_session() and self.idle_owed:
+                self.idle_owed = False
+                # A wake that waited for this agent goes out at once.
+                self.gates[1].signal_idle()
+            there = all(gate.owner_current() for gate in self.gates)
+        else:
+            there = self.thread is None or self.look_codex()
+        if there:
+            self.away_since = None
+        elif self.away_since is None:
+            self.away_since = time.monotonic()
+
+    def pause(self):
+        """The seconds to the next look."""
+        away = self.away_since is not None and time.monotonic() - self.away_since < AWAY_SECONDS
+        return AWAY_LOOK_SECONDS if away else LOOK_SECONDS
+
+    def end_for_version(self):
+        """Another version lies on the disk: wait until no input is on its way, then end. What keeps the helper
+        starts the new code."""
+        audit("helper", "other_version", member_id=self.id)
+        while self.gates and not self.ended.is_set():
+            try:
+                self.input = self.gates[0].lock()
+                break
+            except BlockingIOError:
+                self.ended.wait(POLL_SECONDS)
+            except OSError:
+                break
+        self.ended.set()
+
+    def look_session(self):
+        """Search when the registered process is gone, follow `/clear` in the one that is there, and bring the three
+        files up to the gates. True when the files name what the gates name."""
         with self.following:
             try:
-                self.follow()
+                self.search()
+                self.renew()
+                # A relink on trial follows nothing: no record has proven its process. Nor does a session that is away.
+                if (self.program == "claude" and self.base is not None and self.trial.word is None
+                        and all(gate.owner_current() for gate in self.gates)):
+                    self.follow()
             except Exception as error:  # The gates stay where they are, and say no to what does not fit them.
                 audit("helper_follow", "error", code=type(error).__name__)
+            try:
+                return self.sync()
+            except Exception as error:  # The next look writes.
+                audit("helper_relink", "error", code=type(error).__name__)
+                return False
+
+    def search_guard(self):
+        """The word that keeps the send gate from a search, or None. No file is proven while the wake gate has no
+        pin, so nothing says that another process goes on with this conversation: neither gate takes one then."""
+        wake = self.gates[1] if len(self.gates) == 2 else None
+        return NONE if wake is None or wake.transcript_identity is None else None
+
+    def search(self):
+        """The guarded search of both gates, under the input lock. A gate whose process is there asks the record of
+        an open trial again."""
+        if self.trial.word != OPEN and all(gate.owner_current() for gate in self.gates):
+            return
+        try:
+            held = self.gates[0].lock()
+        except OSError:
+            return  # A send or a wake holds the lock. The next look searches.
+        with held:
+            for name, gate in zip(POWERS, self.gates, strict=True):
+                if gate.owner_current():
+                    gate.proven()
+                    continue
+                word = gate.search()
+                if self.words.get(name) != word:
+                    self.words[name] = word
+                    audit("helper_look", word, code=name)
+
+    def same_conversation(self, gate):
+        """The proof of the conversation for one gate, as a function of a process: Claude Code's record of exactly
+        that process, in the folder that the environment of that process names."""
+        def same(pid, start_ticks):
+            return find.same_conversation("/proc", pid, start_ticks, gate.transcript)
+        return same
+
+    def named(self):
+        """What both gates name when they name the same session, else None: the process, its start ticks, the pane,
+        its process, the start ticks of that, and the transcript. A relink that was taken back names the process
+        from before again, so the files go back with it."""
+        def names(gate):
+            return (gate.owner_pid, gate.owner_ticks, gate.pane, gate.pane_pid, gate.pane_ticks, str(gate.transcript))
+
+        send, wake = self.gates
+        found = names(send)
+        # An input in another thread relinks one gate after the other: two equal answers are whole ones. A gate
+        # that took back the process of its own start names start ticks that no process has.
+        if found != names(wake) or found[1] <= 0 or found[4] <= 0:
+            return None
+        return found
+
+    def renew(self):
+        """After a relink the helper asks the new process: its own `process`, `base`, `session` and `path`."""
+        send, wake = self.gates
+        process = {"pid": send.owner_pid, "start_ticks": send.owner_ticks}
+        if process == self.process and (self.base is not None or self.program != "claude"):
+            return
+        if process != {"pid": wake.owner_pid, "start_ticks": wake.owner_ticks} or not send.owner_there():
+            return
+        self.process = process
+        if self.program == "claude":
+            # The environment of the process that is asked about. The one before it is gone.
+            self.base = find.claude_folder("/proc", process["pid"])
+            self.session, self.path = send.transcript.stem, str(send.transcript)
+
+    def pinned(self):
+        """True while the transcript of the wake gate is there and is the file that the gate pinned."""
+        descriptor = self.gates[1].open_pinned()
+        if descriptor is None:
+            return False
+        os.close(descriptor)
+        return True
+
+    # The three files.
+
+    @contextlib.contextmanager
+    def files(self):
+        """The lock of `join` and `leave`, with no wait: they hold it while they end or start this helper. A lock
+        that is held is an OSError, and the next look writes."""
+        with self.writing, member_files.locked(wait=False):
+            yield
+
+    def sync(self):
+        """Compare the three files with the process of the gates and write what differs, each in one rename:
+        `session.json`, `member.json`, the link. True when all three are as the gates are."""
+        try:
+            with self.files():
+                found = self.named()
+                if not self.write_session(found) or found is None:
+                    return False
+                process = {"pid": found[0], "start_ticks": found[1]}
+                # While a trial has its word, the new process has no member file, and reads no room as this agent.
+                proven = self.trial.word is None
+                if proven and not self.write_member(process):
+                    return False
+                return self.renew_link(process=process) and proven
+        except (OSError, ValueError):
+            return False
+
+    def write_session(self, found=None):
+        """Give `session.json` the word of the trial, and with `found` what the gates name, in the form that `join`
+        writes. True when the file holds it after the call. The caller holds `files`.
+
+        Nothing is written without a pinned transcript: the note of the first wake names this file by its time
+        (`room/wake_first.py`), so a write would turn an unproven first file into a proven one at the next start."""
+        if not self.pinned():
+            return False
+        path = self.folder / "session.json"
+        held = member_files.read_private(path)
+        if held is None or not isinstance(held.get("automatic"), dict):
+            return False
+        word = self.trial.word
+        wanted = {key: value for key, value in held.items() if key != "trial"}
+        if word is not None:
+            wanted["trial"] = word
+        if found is not None:
+            pid, ticks, pane, pane_pid, pane_ticks, transcript = found
+            process = {"pid": pid, "start_ticks": ticks}
+            self.idle_owed = self.idle_owed or held.get("owner_process") != process
+            wanted.update(owner_process=process, pane=pane, transcript=transcript,
+                          automatic={**held["automatic"], "pane_pid": pane_pid, "pane_start_ticks": pane_ticks})
+        if wanted != held:
+            member_files.put(path, wanted)
+            audit("helper_relink", "session")
+        self.trial_noted = word
+        return True
+
+    def write_member(self, process):
+        """Name the process in `member.json`. The caller holds `files`."""
+        held = member_files.read_private(self.member_file)
+        if held is None:
+            return False
+        if held.get("owner_process") != process:
+            member_files.put(Path(self.member_file), {**held, "owner_process": process})
+            audit("helper_relink", "member")
+        return True
+
+    def note_trial(self, word=None):
+        """`Trial.changed`: the word of the trial goes to the disk at each change. A write that fails stays for the
+        next look, and `trial_written` refuses the paste that needs it."""
+        try:
+            with self.files():
+                self.write_session()
+        except (OSError, ValueError):
+            pass
+
+    def trial_written(self, gate):
+        """Right before the one paste of a trial: `used` is on the disk, or nothing is pasted."""
+        if gate.tried and self.trial_noted != USED:
+            gate.nothing_pasted()
+            audit("helper_relink", "trial_not_written")
+            raise OSError("The word of the trial could not be written")
+
+    # Codex.
+
+    def look_codex(self):
+        """True while the process of `member.json` lives. When it ended: the one agent that `find.agents` gives for
+        this thread and this app-server socket is the same thread in a new process, and `member.json` gets that
+        process. `find` names a thread only when one process and one thread have the folder. In every other case
+        nothing is written."""
+        held = member_files.read_private(self.member_file) or {}
+        if member_files.is_alive(member_files.checked_process(held.get("owner_process"))):
+            return True
+        found = [agent for agent in find.agents() if agent.program == "codex"
+                 and (agent.conversation, agent.app_socket) == self.thread]
+        if len(found) != 1:
+            return False
+        try:
+            with self.files():
+                held = member_files.read_private(self.member_file)
+                if held is None:
+                    return False
+                member_files.put(Path(self.member_file), {**held, "owner_process": member_files.process_of(found[0])})
+        except (OSError, ValueError):
+            return False
+        audit("helper_relink", "member")
+        return True
+
+    # The conversation.
 
     def follow(self):
         process = SimpleNamespace(pid=self.process["pid"], start_ticks=self.process["start_ticks"])
@@ -322,18 +608,25 @@ class Helper:
             return None
         return row if isinstance(row, dict) and row.get("id") == self.id else None
 
-    def renew_link(self, path):
-        """Name the conversation in the link, in one rename. True when the link names it after the call."""
+    def renew_link(self, path=None, process=None):
+        """Name the conversation, the process or both in the link, in one rename. True when the link names them
+        after the call."""
         target = self.told.get("link")
         if not isinstance(target, str) or os.path.basename(target) != f"{self.id}.json":
             return False
         row = self.read_link(target)
         if row is None or not isinstance(row.get("transcript"), str):
             return False
-        if row["transcript"] == path:
+        # Only these fields: the label, the sockets, `asks` and the hash of the agent's value stay as they were.
+        wanted = dict(row)
+        if path is not None:
+            wanted["transcript"] = path
+        if process is not None:
+            wanted["owner_process"] = dict(process)
+            self.idle_owed = self.idle_owed or row.get("owner_process") != process
+        if wanted == row:
             return True
-        # Only this field: the label, the sockets, `asks` and the hash of the agent's value stay as they were.
-        row["transcript"] = path
+        row = wanted
         temporary = os.path.join(os.path.dirname(target), f".{self.id}.{os.getpid()}.tmp")
         try:
             # The name holds the ID of this agent and this process: what lies there is of an earlier try.
@@ -352,7 +645,7 @@ class Helper:
                     os.unlink(temporary)
         except OSError:
             return False
-        audit("helper_follow", "linked")
+        audit("helper_follow" if process is None else "helper_relink", "linked")
         return True
 
     # The start.
@@ -367,7 +660,8 @@ class Helper:
         return descriptor
 
     def open(self):
-        """Bind what the files name. A `Refused` leaves nothing behind after `close`."""
+        """Bind what the files name, also while the session is away: only files that are wrong refuse. A `Refused`
+        leaves nothing behind after `close`."""
         registration = self.told.get("registration")
         if registration is None:
             raise Refused(NOT_HELPED.format(id=self.id))
@@ -380,8 +674,6 @@ class Helper:
             raise self.bad("the registration")
         noted = (member_files.read_private(self.member_file) or {}).get("owner_process")
         self.process = member_files.checked_process(session.get("owner_process") or noted)
-        if not member_files.is_alive(self.process):
-            raise Refused(RESTARTED.format(id=self.id))
         try:
             if session.get("provider") == "codex":
                 self.open_bridge(session)
@@ -411,8 +703,17 @@ class Helper:
         """In the place of the traceback of `socketserver`: the kind of the failure and no text."""
         audit("helper_request", "error", code=type(sys.exc_info()[1]).__name__)
 
+    @staticmethod
+    def make_socket_folder(*endpoints):
+        """After a reboot the folder of the sockets can be gone: it can lie below `XDG_RUNTIME_DIR`, and only
+        `join` made it. It is made again, for this account alone, when a socket lies in exactly that folder."""
+        folder = socket_folder()
+        if any(isinstance(endpoint, str) and Path(endpoint).parent == folder for endpoint in endpoints):
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+
     def open_gates(self, session):
-        """The send gate and the wake endpoint of a terminal: two sockets, each with its own handler, one input lock."""
+        """The send gate and the wake endpoint of a terminal: two sockets, each with its own handler, one input lock.
+        A session that is away gets its gates too; the looks find it."""
         kinds = SEND_GATES.get(session.get("provider"))
         wake_told = self.told.get("wake")
         if kinds is None or not isinstance(wake_told, dict):
@@ -420,51 +721,93 @@ class Helper:
         automatic = session.get("automatic")
         self.switches = {"write": automatic.get("enable_file") if isinstance(automatic, dict) else None,
                          "wake": wake_told.get("enable_file")}
+        self.make_socket_folder(session.get("gate_socket"), wake_told.get("wake_socket"))
         send = kinds[0](session, self)
         settings = WakeFile(wake_told)
         settings.helper = self
         wake = settings.gate(switch=self.wake_allowed)
         if send.lock_path != wake.lock_path:
             raise ValueError("the two gates of an agent have one input lock")
-        if not send.owner_current() and not send.find_again():
-            raise Refused(RESTARTED.format(id=self.id))
-        if not wake.owner_current() and not wake.rediscover():
-            raise Refused(RESTARTED.format(id=self.id))
+        # What the gates cannot know (`RegisteredGate`). Both hold one trial, whose word was on the disk: a `used`
+        # that is read here is one whose receipt did not come.
+        word = session.get("trial")
+        self.trial = Trial(word if word in (OPEN, USED) else None, self.note_trial)
+        self.trial_noted = self.trial.word
+        tag = member_files.read_private(self.folder / "tag.json") or {}
+        own_tag = (tag.get("made") is True
+                   and (tag.get("tmux_socket"), tag.get("tag")) == (session.get("tmux_socket"), session.get("owner_tag")))
+        self.gates = [send, wake]
+        for gate in self.gates:
+            gate.trial = self.trial
+            gate.work_folder = self.work if isinstance(self.work, str) else None
+            gate.own_tag = own_tag
+            if self.program == "claude":
+                gate.same_conversation = self.same_conversation(gate)
+        # `decide` gives a pair, and a pair is always true: the answer is its second value alone.
+        wake.look_switch = lambda: self.decide("wake")[1]
         if wake.transcript_identity is None and not wake.no_file_yet():
             wake.tell_unproven()
-        self.gates = [send, wake]
-        if self.program == "claude":
-            environ = find.environment("/proc", self.process["pid"])
-            self.base = find.own_folder(environ, "CLAUDE_CONFIG_DIR", Path.home() / ".claude")
-            self.session, self.path = send.transcript.stem, str(send.transcript)
+        self.clear_buffers(send)
         self.bind(send.endpoint, kinds[1], gate=send, service_actions=owner_sweeps())
         self.bind(wake.endpoint, WakeHandler, gate=wake)
 
+    def clear_buffers(self, gate):
+        """Delete the paste buffers of processes that ended. A gate deletes its buffer after each paste; one that
+        was killed in between left the text of a message in the tmux server."""
+        with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+            if gate.socket_identity() is None:
+                return
+            if gate.call("show-options", "-s", "-q", "-v", gate.tag_option).decode().strip() != gate.probe_tag:
+                return
+            for name in gate.call("list-buffers", "-F", "#{buffer_name}").decode("utf-8", "replace").split():
+                found = BUFFER.fullmatch(name)
+                if (found is None or int(found[1]) == os.getpid()
+                        or member_files.read_stat(int(found[1])) is not None):
+                    continue
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    gate.call("delete-buffer", "-b", name)
+                    audit("helper_buffer", "deleted")
+
     def open_bridge(self, session):
         """The read bridge of a Codex thread, in the place of the gate and the wake endpoint. Both of its switches are
-        the function of the helper."""
+        the function of the helper. It connects to the app-server by itself, so it starts with no living process."""
         self.switches = {"write": session.get("send_enable_file"), "wake": session.get("wake_enable_file")}
+        self.make_socket_folder(session.get("read_socket"))
         server = bridge.open_bridge(session, send_switch=lambda: self.allowed("write"), wake_switch=self.wake_allowed)
         self.adapter = server.adapter
+        self.thread = (session.get("thread"), session.get("app_socket"))
         self.add(server, session["read_socket"])
 
     # The work and the end.
 
+    def serve(self, server):
+        """One of the parts. When it ends before the helper does, the helper ends with an error: no part runs alone."""
+        try:
+            server.serve_forever(poll_interval=POLL_SECONDS)
+        finally:
+            if not self.closing:
+                self.broken = True
+                audit("helper", "part_ended", member_id=self.id)
+                self.ended.set()
+
     def attend(self):
-        """Serve until the agent's process ends or `ended` is set."""
+        """Serve and look until `ended` is set. The end of the agent's process ends nothing here."""
         for entry in self.servers:
-            thread = threading.Thread(target=entry[0].serve_forever, kwargs={"poll_interval": POLL_SECONDS},
-                                      daemon=True)
+            thread = threading.Thread(target=self.serve, args=(entry[0],), daemon=True)
             thread.start()
             entry[2] = True
         audit("helper", "started", member_id=self.id)
-        while not self.ended.wait(WATCH_SECONDS):
-            if not member_files.is_alive(self.process):
-                audit("helper", "agent_ended", member_id=self.id)
-                break
+        wait = 0  # The first look comes at once: the session can have come back while the helper started.
+        while not self.ended.wait(wait):
+            try:
+                self.look()
+            except Exception as error:  # A look that failed changes nothing. The next one comes by the clock.
+                audit("helper_look", "error", code=type(error).__name__)
+            wait = self.pause()
 
     def close(self):
         """Take the sockets away and give the lock back."""
+        self.closing = True
         for server, endpoint, started in self.servers:
             with contextlib.suppress(Exception):
                 if started:
@@ -481,6 +824,10 @@ class Helper:
         if self.adapter is not None:
             with contextlib.suppress(Exception):
                 self.adapter.close()
+        if self.input is not None:
+            with contextlib.suppress(OSError):
+                self.input.close()
+            self.input = None
         if self.lock is not None:
             os.close(self.lock)
             self.lock = None
@@ -497,7 +844,8 @@ def thread_failed(failure):
 
 
 def run(args):
-    """Serve the agent `args.id` until it ends; return the exit status. A refusal prints its sentence."""
+    """Serve the agent `args.id` until a signal or another version ends the helper; return the exit status. A refusal
+    prints its sentence, and a part that ended alone is an error."""
     if not HOST:
         print(NO_HOST, file=sys.stderr)
         return 1
@@ -513,7 +861,7 @@ def run(args):
         helper = Helper(args.id, ended)
         helper.open()
         helper.attend()
-        return 0
+        return 1 if helper.broken else 0
     except Refused as refused:
         print(refused, file=sys.stderr)
         return 1
