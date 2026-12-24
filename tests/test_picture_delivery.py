@@ -32,7 +32,7 @@ from parlor_room.gemini_terminal import GeminiGate, GeminiHandler
 from parlor_room.local_socket import unix_server
 from parlor_room.sessions import Session
 from parlor_room.terminal_readiness import picture_box, shows
-from parlor_room.transcript import process_start
+from parlor_room.transcript import picture_prompt, process_start
 
 
 def value():
@@ -80,6 +80,7 @@ class Box(terminal.FakeTerminal):
         self.paths = []
         self.text = ""
         self.wait = None
+        self.clear_at = None
         self.number = 0  # Claude Code counts the pictures of its whole life, also those that were never sent.
         self.delay = 0.3
 
@@ -90,11 +91,16 @@ class Box(terminal.FakeTerminal):
         if self.wait and time.monotonic() >= self.wait:
             self.wait = None
             self.draft += self.sign()
+        if self.clear_at and time.monotonic() >= self.clear_at:
+            self.clear_at = None
+            head, _, tail = self.draft.rpartition("\n")
+            self.draft = head + ("\n" if head and tail else "")
         rows = self.draft.split("\n")
         return dict(super().values(), pane_input_off=int(self.off), cursor_x=2 + len(rows[-1]), cursor_y=len(rows))
 
     def screen(self):
-        return ["----", *("> " + self.draft.replace("\n", "\n  ")).split("\n"), "----",
+        rows = ("> " + self.draft.replace("\n", "\n  ")).split("\n")
+        return ["----", *(row.rstrip() if self.draft else row for row in rows), "----",
                 "Prompt stashed" if self.aside else "Ready"]
 
     def call(self, command, *args, **kwargs):
@@ -129,6 +135,8 @@ class Box(terminal.FakeTerminal):
                     self.draft = "Kite" + self.draft + self.sign()
                 elif self.mode == "spaced":
                     self.draft += " " + self.sign() + " "
+                elif self.mode == "gap":
+                    self.draft += (" " if second else "") + self.sign()
                 elif self.mode != "never":
                     self.draft += {"double": self.sign() + self.sign(1), "other text": "Kite",
                                    "text beside": self.sign() + "Kite", "long number": "[Image #1234567]",
@@ -137,7 +145,17 @@ class Box(terminal.FakeTerminal):
             else:
                 self.keys.append("text")
                 self.text = data
-                self.draft += data
+                if self.mode == "folded":
+                    breaks = data.count("\n")
+                    lines = f" +{breaks} line{'s' if breaks > 1 else ''}" if breaks else ""
+                    self.draft += f" [Pasted text #{self.number + 1}{lines}]"
+                    self.text = f'\n\n<pasted_content id="fa08">\n{data}\n</pasted_content id="fa08">\n'
+                elif self.mode in ("white space", "rows", "cannot clear"):
+                    self.draft += data.replace(" ", "  ")
+                else:
+                    self.draft += (" " if self.mode == "gap" else "") + data
+                    if self.mode == "foreign":
+                        self.draft += " Kite"
             if self.mode == "ended":
                 self.program = "sh"
             if self.mode == "off":
@@ -150,7 +168,10 @@ class Box(terminal.FakeTerminal):
             return b"swapped"
         if " C-u " in action:
             self.keys.append("clear")
-            self.draft = ""
+            if self.mode == "rows":
+                self.clear_at = time.monotonic() + 0.05
+            elif self.mode != "cannot clear":
+                self.draft = ""
             return b"cleared"
         if " Enter " in action:
             self.keys.append("enter")
@@ -165,7 +186,8 @@ class Box(terminal.FakeTerminal):
                     self.gate.owner_ticks += 1
             else:
                 with self.transcript.open("a") as out:
-                    for row in prompt(self.paths, self.text, first=self.number - len(self.paths) + 1):
+                    body = self.text.strip() if self.mode == "gap" else self.text
+                    for row in prompt(self.paths, body, first=self.number - len(self.paths) + 1):
                         print(json.dumps(row), file=out)
             return b"sent"
         raise AssertionError(command)
@@ -363,6 +385,40 @@ class Delivery(unittest.TestCase):
                 if mode == "edit":
                     self.assertTrue(answer["aside"])
                     self.assertEqual(box.aside, draft)
+                if mode in ("double", "edit", "off", "ended"):
+                    self.assertEqual(answer.get("reason", ""), "" if mode == "ended" else "attached")
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_text_after_pictures(self):
+        for mode, count, text, entered in (
+                ("one", 1, "What color?", "[Image #1]What color?"),
+                ("gap", 1, "What color?", "[Image #1] What color?"),
+                ("gap", 2, "Colors? Two words.", "[Image #1] [Image #2] Colors? Two words."),
+                ("gap", 1, "One\nTwo\nThree", "[Image #1] One\nTwo\nThree"),
+                ("folded", 1, "One\nTwo\nThree\nFour\nFive", "[Image #1] [Pasted text #2 +4 lines]"),
+                ("folded", 1, "Moss" * 250, "[Image #1] [Pasted text #2]"),
+                ("folded", 1, "Moss" * 250 + "\nKite", "[Image #1] [Pasted text #2 +1 line]"),
+                ("gap", 1, "What color? ", "[Image #1] What color? ")):
+            with self.subTest(mode=mode, count=count, entered=entered):
+                gate, box = self.gate(mode)
+                self.assertEqual(self.send(gate, batch(count), text)["state"], "delivered")
+                self.assertEqual(box.entered, [entered])
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_failed_text_after_pictures(self):
+        for mode, initial, text, clears, end, reason in (
+                ("white space", "", "One two", 1, "", ""),
+                ("white space", "Draft", "One two", 1, "Draft", ""),
+                ("foreign", "", "One two", 0, "[Image #1]One two Kite", "attached"),
+                ("rows", "", "One two\nThree\nFour", 5, "", ""),
+                ("cannot clear", "", "One two", 1, "[Image #1]One  two", "attached")):
+            with self.subTest(mode=mode, initial=initial):
+                gate, box = self.gate(mode, initial)
+                answer = self.send(gate, batch(), text)
+                self.assertEqual(answer["state"], "unsent")
+                self.assertEqual(answer.get("reason", ""), reason)
+                self.assertEqual((box.entered, box.keys.count("clear"), box.draft), ([], clears, end))
+                self.assertEqual(box.aside, "")
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_the_number_goes_on_from_message_to_message(self):
@@ -384,6 +440,12 @@ class Delivery(unittest.TestCase):
         box.paths.clear()
         self.assertEqual(self.send(gate, records)["state"], "delivered")
         self.assertEqual((box.entered, box.draft), (["[Image #2]Moss"], "Kite"))
+        # A sign that stands there just after the wait is ours too.
+        box.mode, before = "", len(box.entered)
+        with patch("parlor_room.claude_terminal.SIGN_WAIT", 0):
+            self.assertEqual(self.send(gate, batch())["state"], "unsent")
+        self.assertEqual((len(box.entered), box.draft, box.aside), (before, "Kite", ""))
+        box.mode = "delay"
         # Four slow signs use up the time of the send. What is left of it brings the draft back.
         box.delay = 1.9
         box.paths.clear()
@@ -646,8 +708,20 @@ class Delivery(unittest.TestCase):
         rule = "─" * 12
         for rows, x, wanted in ((["❯\u00a0[Image #1] Moss and", "  Kite"], 6, "[Image #1] Moss and Kite"),
                                 (["❯\u00a0Moss", "", "  Kite"], 6, "Moss\n\nKite"),
+                                (["❯\u00a0Moss", ""], 2, "Moss\n"),
+                                (["❯\u00a0Moss", ""], 3, "Moss\n "),
+                                (["❯\u00a0Moss"], 7, "Moss "),
+                                (["❯\u00a0Moss", "  Kite"], 7, "Moss\nKite "),
                                 (["❯\u00a0Moss 👍"], 9, "Moss 👍")):
-            self.assertTrue(shows(picture_box([rule, *rows, rule], x, len(rows)), wanted))
+            box = picture_box([rule, *rows, rule], x, len(rows))
+            self.assertTrue(shows(box, wanted))
+            if wanted.endswith(("\n", " ")):
+                self.assertTrue(box.endswith(wanted[-1]))
+
+    def test_picture_prompt_with_folded_text(self):
+        wrapper = '<pasted_content id="fa08">\nOne\nTwo\n</pasted_content id="fa08">'
+        self.assertEqual(picture_prompt(prompt(["path"], "\n\n" + wrapper + "\n")[0])[0], "One\nTwo")
+        self.assertEqual(picture_prompt(prompt(["path"], wrapper + "\n\n")[0])[0], "One\nTwo\n\n")
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_send_route_and_two_restarts(self):

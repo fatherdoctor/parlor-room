@@ -57,12 +57,19 @@ SIGN_WAIT = 4
 # The sign of a picture at the end of the box, its row breaks taken out. Claude Code counts the pictures of its whole
 # life, also those that were never sent, so the number says nothing about this message.
 LAST_SIGN = re.compile(r"\[Image ?#([0-9]{1,6})\] ?\Z")
+# The sign of a folded text at the end of the box, its white space taken out. It shares the counter of the pictures.
+PASTED_SIGN = re.compile(r"\[Pastedtext#([0-9]+)(?:\+[0-9]+lines?)?\]\Z")
 
 
 def last_number(box):
     """The number of the picture sign at the end of the box, or None."""
     found = LAST_SIGN.search(box.replace("\n", ""))
     return found[1] if found else None
+
+
+def bare(text):
+    """A text with no white space, to compare what a terminal wrapped or spaced."""
+    return "".join(text.split())
 
 
 def record_text(row):
@@ -507,6 +514,7 @@ class PictureSend:
         self.gate, self.state, self.deadline, self.attempt = gate, state, deadline, attempt
         self.wait_until = deadline - self.cleanup_seconds
         self.ours = ""
+        self.pasted = False
         self.number = None  # The number of the last picture sign of this message.
         self.pane = gate.pane
 
@@ -547,6 +555,22 @@ class PictureSend:
         return any(shows(box, f"{self.ours}{gap}[Image #{number}]{tail}")
                    for gap in ("", " ") for tail in ("", " "))
 
+    def text_fits(self, box, before, message):
+        """True when the box holds `before` and the text, with at most one space between them: Claude Code 2.1.358 puts
+        one there. It folds a long text into a sign with the number of its line breaks."""
+        number = last_number(before)
+        if number is None:
+            return shows(box, before + message)
+        if any(shows(box, before + gap + message) for gap in ("", " ")):
+            return True
+        folded = PASTED_SIGN.search(bare(box))
+        if not folded or int(folded[1]) <= int(number):
+            return False
+        breaks = message.count("\n")
+        lines = f" +{breaks} line{'s' if breaks > 1 else ''}" if breaks else ""
+        sign = f"[Pasted text #{folded[1]}{lines}]"
+        return any(shows(box, before + gap + sign) for gap in ("", " "))
+
     def expect(self, wanted, previous, wait=TEXT_WAIT):
         """Wait for the next box. `wanted` holds the boxes that fit, or is a function that knows one."""
         fits = wanted if callable(wanted) else lambda box: any(shows(box, value) for value in wanted)
@@ -578,17 +602,23 @@ class PictureSend:
                                "display-message -p stale", timeout=gate.remaining(self.deadline))
             if result.strip() != b"pasted":
                 raise ValueError
+            self.pasted = True
         finally:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 gate.call("delete-buffer", "-b", name, timeout=0.2)
         plain = self.ours + value
         try:
-            self.expect(wanted, (self.ours, plain), wait)
-        except ValueError:
-            # A path may remain literal instead of becoming a sign, or its sign may come too late. Clear it only on
-            # an exact match.
-            seen = self.look()[0]
-            if shows(seen, plain) or (callable(wanted) and wanted(seen)):
+            self.expect(wanted, (self.ours, plain, f"{self.ours} {value}"), wait)
+        except (ValueError, OSError, subprocess.SubprocessError):
+            # What stands there now is ours when it is the box from before, with or without what was pasted. Claude Code
+            # can add white space, and a path can stay a path. Any other box is not ours, and `cleanup` leaves it alone.
+            seen = None
+            try:
+                box = self.look()[0]
+                fits = wanted(box) if callable(wanted) else any(shows(box, value) for value in wanted)
+                if fits or bare(box) in (bare(self.ours), bare(plain)):
+                    seen = box
+            finally:
                 self.ours = seen
             raise
 
@@ -640,28 +670,46 @@ class PictureSend:
                 self.paste(path, self.one_more_sign, SIGN_WAIT)
                 self.number = int(last_number(self.ours))
             if message:
-                self.paste(message, {self.ours + message})
+                before = self.ours
+                self.paste(message, lambda box: self.text_fits(box, before, message))
             sent = self.guarded("Enter")
             if sent:
                 attempt.aside = False
             return sent
         finally:
             if attempt.state == "unsent":
-                self.cleanup()
+                try:
+                    self.cleanup()
+                finally:
+                    if self.pasted:
+                        with contextlib.suppress(Exception):
+                            if self.gate.program() == self.state[2]:
+                                attempt.reason = "attached"
 
     def cleanup(self):
         self.wait_until = self.deadline
-        if self.ours:
+        if not self.pasted and not self.attempt.aside:
+            return
+        box, state, x, y = self.look()
+        while box and box == self.ours and time.monotonic() < self.deadline:
             if not self.guarded("C-u"):
                 return
-            self.expect(("",), (self.ours,))
-        if self.attempt.aside:
+            previous = box
+            self.expect(lambda seen: seen != previous, (previous,))
+            box = self.ours
+            if not bare(previous).startswith(bare(box)):
+                self.ours = None
+                return
+        if not box:
+            self.pasted = False
+        if not box and self.attempt.aside:
             box, state, x, y = self.look()
             if not box and self.gate.guarded_key(state, x, y, "C-s", self.deadline) == b"swapped":
                 self.attempt.aside = False
 
     def receipt(self, request, start, sent_at, message):
         expected = [Path(path).name for path, _ in self.attempt.files]
+        hashes = {pictures.digest(message), pictures.digest(message.strip())}
         last = start
         while time.monotonic() < self.deadline:
             try:
@@ -684,7 +732,7 @@ class PictureSend:
                             if isinstance(row, dict) and (record := picture_record(row)):
                                 records.append(record)
                         for value, proof in proofs(records[::-1]).items():
-                            if (proof["names"] == expected and proof["hash"] == pictures.digest(message)
+                            if (proof["names"] == expected and proof["hash"] in hashes
                                     and sent_at - 2 <= proof["time"] <= time.time() + 2):
                                 self.attempt.state, self.attempt.message = "delivered", value
                                 return

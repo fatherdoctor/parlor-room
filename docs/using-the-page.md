@@ -117,6 +117,7 @@ Send uploads the pictures first and then sends the message. The marks are those 
 was not sent gives the reason:
 
 - "The picture did not reach the agent. Nothing was sent."
+- "A picture is still in the box of the terminal. Remove it there."
 - "The terminal has a draft."
 - "Codex takes no picture in this step. Send it again in a moment."
 

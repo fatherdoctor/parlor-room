@@ -524,13 +524,14 @@ def picture_box(rows, x, y, *, empty_rows=None, prompt_cursor_x=None):
     first = rows[top + 1]
     if top == y - 1 and on_empty_prompt(rows, x, y, empty_rows=empty_rows, prompt_cursor_x=prompt_cursor_x):
         return ""
-    # A terminal capture trims spaces. The cursor proves a single space after an attachment.
-    space = x == cells(rows[y]) + 1 and rows[y].endswith("]")
-    if not first.startswith(("❯ ", "❯\u00a0", "> ")) or (not space and x != cells(rows[y])):
+    end = cells(rows[y])
+    if not rows[y] and top + 1 < y:
+        end = 2
+    if not first.startswith(("❯ ", "❯\u00a0", "> ")) or x not in (end, end + 1):
         return None
     lines = [first[2:]]
     for line in rows[top + 2:y + 1]:
         if line and not line.startswith("  "):
             return None
         lines.append(line[2:])
-    return "\n".join(lines) + (" " if space else "")
+    return "\n".join(lines) + (" " if x == end + 1 else "")
