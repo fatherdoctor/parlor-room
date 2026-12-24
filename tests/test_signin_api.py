@@ -170,6 +170,20 @@ class SignInApiTests(unittest.TestCase):
         for private in (link, self.old, first, second, ident, text(self.cose[-2])):
             self.assertNotIn(private, self.log.getvalue())
 
+    def test_registration_with_an_older_cookie_does_not_write_before_proof(self):
+        link = self.access.mode_change_link()
+        offer = self.call(OPTIONS, {"key": link})[1]
+        made = self.device().registration(raw(offer["publicKey"]["challenge"]), ORIGIN, NAME)
+
+        def age_cookie(record):
+            record["devices"][0]["last_used_day"] = "2000-01-01"
+
+        self.access.change(age_cookie)
+        before = self.access.path.read_bytes()
+        status, proof, cookie = self.call(REGISTER, {"key": link, "credential": made}, self.old)
+        self.assertEqual((status, proof["purpose"], cookie), (200, "prove", None))
+        self.assertEqual(self.access.path.read_bytes(), before)
+
     def test_each_route_answers_the_same_signed_out_and_signed_in_in_each_mode(self):
         for mode in ("link", "passkey"):
             cookie = self.old if mode == "link" else self.turn_on(self.device())

@@ -152,14 +152,15 @@ def check_permissions(table):
 class Device:
     """The enrolled device that sent a request. It never shows its cookie to a handler.
 
-    The six fields are those of `access.principal` when the request came, read once. They are all None for a cookie
-    that is gone: a sign-out may arrive with one. `allowed()` asks again, so it is the check before a write."""
+    The six fields are those of `access.principal` when the request came, read once. They are all None for a
+    missing or expired cookie and on a cookie-free ceremony. `allowed()` asks again before a write."""
 
-    def __init__(self, access, token):
+    def __init__(self, access, token, *, identify=True):
         self.id = digest(token)
         self._access = access
         self._token = token
-        principal = access.principal(token)
+        # Cookie-free ceremonies carry the token for session replacement without updating its last-used date.
+        principal = access.principal(token) if identify else None
         self.device_id = principal and principal.device_id
         self.account_id = principal and principal.account_id
         self.role = principal and principal.role

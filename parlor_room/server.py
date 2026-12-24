@@ -649,8 +649,8 @@ class Handler(BaseHTTPRequestHandler):
     def checked_request(self, url, body=None, raw=None, content_type=None, peer=None):
         """What a handler receives, once the Host, the Origin, the cookie and the body have passed."""
         return Request(settings=self.settings, query=parse_qs(url.query), body=body,
-                       device=Device(self.settings.access, self.session_token()), raw=raw, content_type=content_type,
-                       peer=peer)
+                       device=Device(self.settings.access, self.session_token(), identify=peer is None),
+                       raw=raw, content_type=content_type, peer=peer)
 
     def audit_response(self, code, fields=None, result=None):
         """Write the record that this request owes, once. A 403 is a refused role or a refusal of a handler; the
