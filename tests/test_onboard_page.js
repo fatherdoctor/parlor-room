@@ -379,6 +379,11 @@ function laterTests() {
       await page.locator("#session-rail").getByRole("button", { name: "Add another agent" }).click();
       const dialog = page.locator("dialog.rooms-dialog[open]");
       await cardIn(dialog, "Rivet").waitFor();
+      for (const program of ["codex", "agy", "claude"]) {
+        await dialog.getByRole("button", { name: program, exact: true }).click();
+        await dialog.getByText(`parlor-room start-agent ${program}`).waitFor();
+        assert.doesNotMatch((await dialog.locator("code").allTextContents()).join("\n"), /\bjoin\b/);
+      }
       assert.deepEqual(await dialog.locator(".put-off > span").allTextContents(), ["Moss · Not now", "Scout · Taken back"]);
       await dialog.getByRole("button", { name: "Allow Scout" }).click();
       const card = cardIn(dialog, "Scout");

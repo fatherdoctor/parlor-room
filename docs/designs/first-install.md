@@ -223,9 +223,9 @@ one Claude Code is open in a plain terminal, as most people have it.
 
 **The page with no agent.** The heading **Add your first agent**, and three steps. Step 1: "Open a new terminal window
 on the computer where Parlor Room runs, in the folder of your work." Step 2: a dark box with `parlor-room start-agent
-claude` and "Copy"; three small buttons above it change the word to `codex` or `agy`. Under it: "It runs already?
-`parlor-room join`, in any terminal of that computer." Step 3: "It asks here to join.", with a slow pulse. The card
-takes its place within 2 seconds. "Add another agent" under the list opens this view again.
+claude` and "Copy"; three small buttons above it change the word to `codex` or `agy`. Step 3: "It asks here to
+join.", with a slow pulse. The card takes its place within 2 seconds. Below the steps a small link, "Other ways to link
+an agent", opens `docs/linking-agents.md`. "Add another agent" under the list opens this view again.
 
 **The words on the page** are "read", "write" and "wake". A power that is off shows where the person looks, as the
 switch itself: in the dim box of a chat, and in "New room" as "Garden is not woken in team chats" with its switch.
