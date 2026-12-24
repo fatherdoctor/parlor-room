@@ -240,7 +240,8 @@ class FirstInstallTests(unittest.TestCase):
         self.helper("page", "--port", str(self.port))
         self.assertIn("not a private address", self.helper("phone", "192.0.2.1", status=1))
         self.assertIn("./scripts/parlor-agent phone", self.helper("link", "phone", status=1))
-        self.assertIn(f"link for a browser on this computer. http://127.0.0.1:{self.port}/", self.link())
+        # The one canonical origin of the site. `phone` takes the name away, and the addresses count again.
+        self.assertIn(f"link for a browser on this computer. http://parlor.localhost:{self.port}/", self.link())
         said = self.helper("phone", "127.0.0.2")
         self.assertIn("The old http address stops working", said)
         self.assertIn(f"the address is https://127.0.0.1:{self.port}. For a link, run ./scripts/parlor-agent link", said)

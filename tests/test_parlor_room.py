@@ -570,7 +570,7 @@ class WebTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     main([*args, "http://unrelated.test"])
                 main([*args, origin])
-        issue.assert_called_once_with(reset=True, account=None)
+        issue.assert_called_once_with(reset=True, account=None, purpose="session")
         self.assertEqual(stdout.getvalue(), origin + "/#key=synthetic-link\n")
 
     @unittest.skipUnless(hasattr(os, "openpty"), "needs a pseudo terminal")
