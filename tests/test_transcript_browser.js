@@ -61,12 +61,7 @@ test("desktop actions align with the first line, and one click reveals every too
     assert.equal(await tool.locator(".activity-body").isVisible(), false);
     assert.equal(await page.locator("details.activity").count(), 1);
     assert.equal(await page.locator(".activity script").count(), 0);
-    const body = await reply.locator(".body").boundingBox();
-    for (const selector of [".message-copy", ".message-play"]) {
-      const rect = await reply.locator(selector).boundingBox();
-      assert.ok(rect.x > body.x + body.width / 2 && rect.x + rect.width <= body.x + body.width);
-      assert.ok(Math.abs(rect.y - body.y) < 18);
-    }
+    assert.equal(await reply.locator(".message-actions").count(), 0);
     assert.equal(await page.locator(".events").evaluate(node => getComputedStyle(node).rowGap), "11.2px", "the distance of a room");
     await tool.locator("summary").click();
     const samples = tool.locator(".activity-item code");
@@ -275,27 +270,11 @@ test("phone drag reveals times temporarily and taps expose reply and code action
     assert.match(await time.textContent(), /^\d{1,2}:\d{2}(\s[AP]M)?$/);
     await touch("touchEnd");
     await time.waitFor({ state: "hidden" });
-    assert.equal(await row.locator(".message-copy").isVisible(), false);
+    // One icon in the code box, in sight without a tap, and no button beside the message.
+    assert.equal(await row.locator(".code-copy").isVisible(), true);
+    assert.equal(await row.locator(".message-actions").count(), 0);
     await row.tap({ position: { x: 24, y: 10 } });
-    for (const selector of [".message-copy", ".message-play", ".code-copy"]) {
-      assert.equal(await row.locator(selector).isVisible(), true, selector);
-    }
-    await page.evaluate(() => {
-      Object.defineProperty(window, "speechSynthesis", { value: {
-        getVoices: () => [{ localService: true }],
-        speak: speech => { window.spoken = speech.text; },
-        cancel: () => { window.spoken = null; },
-      } });
-      window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
-    });
-    await row.locator(".message-play").tap();
-    assert.match(await page.evaluate(() => window.spoken), /Result/);
-    await row.locator(".message-play").tap();
-    assert.equal(await page.evaluate(() => window.spoken), null);
-    await row.locator(".message-copy").tap();
-    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), text);
     assert.ok(Math.abs(await scroll() - initial) <= 1, "the text does not move"); // a pixel of rounding
-    // The bar of the code came above it, so the browser can scroll to its button.
     await row.locator(".code-copy").tap();
     assert.equal((await page.evaluate(() => navigator.clipboard.readText())).trim(), "example()");
     const still = await scroll();
@@ -314,7 +293,7 @@ test("phone drag reveals times temporarily and taps expose reply and code action
   }
 });
 
-test("the buttons of a message work outside the session's list, and a redraw keeps its text and its playback", async () => {
+test("the code button works outside the session's list, in light and dark, and a redraw keeps the text", async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await openTranscript(browser, { viewport: { width: 1280, height: 800 },
@@ -323,10 +302,6 @@ test("the buttons of a message work outside the session's list, and a redraw kee
     const item = { id: "ab".repeat(16), seq: 7, kind: "message", role: "assistant", text, timestamp,
       sender_id: "planner-b", mentions: [] };
     await page.evaluate(async item => {
-      Object.defineProperty(window, "speechSynthesis", { value: {
-        getVoices: () => [{ localService: true }], speak() {}, cancel() {},
-      } });
-      window.SpeechSynthesisUtterance = class {};
       const { MessageRow } = await import("/messages/row.js");
       const { html, render } = await import("/vendor/preact-htm.js");
       const host = document.createElement("div");
@@ -338,50 +313,21 @@ test("the buttons of a message work outside the session's list, and a redraw kee
       window.drawRow();
     }, item);
     const row = page.locator("#row-fixture .message");
-    await row.locator(".copy").hover();
-    await row.locator(".message-copy").click();
-    await row.locator(".message-copy[data-done]").waitFor();
-    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), text);
     await row.locator(".code-copy").click();
     await row.locator(".code-copy[data-done]").waitFor();
     assert.equal((await page.evaluate(() => navigator.clipboard.readText())).trim(), "example()");
 
-    // A redraw keeps the drawn text and the state of playback.
-    await row.locator(".message-play").click();
-    await row.locator(".message-play", { hasText: "Stop" }).waitFor();
+    for (const colorScheme of ["light", "dark"]) {
+      await page.emulateMedia({ colorScheme });
+      assert.equal(await row.locator(".code-copy").isVisible(), true, colorScheme);
+    }
+    // A redraw keeps the drawn text.
     await page.evaluate(() => {
       window.drawnCode = document.querySelector("#row-fixture code");
       window.drawRow();
     });
-    assert.equal(await row.locator(".message-play").textContent(), "Stop");
     assert.equal(await page.evaluate(() => document.querySelector("#row-fixture code") === window.drawnCode), true);
     assert.equal(await row.locator(".code-bar").count(), 1);
-    await row.locator(".message-play").click();
-    await row.locator(".message-play", { hasText: "Play" }).waitFor();
-  } finally {
-    await browser.close();
-  }
-});
-
-test("removing the last session cancels private playback", async () => {
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
-  try {
-    const page = await openTranscript(browser, { viewport: { width: 1100, height: 800 } });
-    await emit(page, [{ id: "one", role: "assistant", text: "Local reply", timestamp }]);
-    await page.evaluate(() => {
-      Object.defineProperty(window, "speechSynthesis", { value: {
-        getVoices: () => [{ localService: true }],
-        speak() { window.reading = true; },
-        cancel() { window.reading = false; },
-      } });
-      window.SpeechSynthesisUtterance = class {};
-    });
-    await page.locator(".message .copy").hover();
-    await page.locator(".message-play").click();
-    assert.equal(await page.evaluate(() => window.reading), true);
-    await page.route(url => url.pathname === "/api/sessions", route => route.fulfill({ json: { sessions: [] } }));
-    await page.evaluate(async () => (await import("/ui-sessions.js")).refreshSessionSummaries());
-    assert.equal(await page.evaluate(() => window.reading), false);
   } finally {
     await browser.close();
   }

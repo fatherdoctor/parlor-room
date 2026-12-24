@@ -294,7 +294,7 @@ const kindEnv = {
   source: null, active: null, document: { hidden: false }, message: { value: "" }, console: { info() {} },
   sessions: [{ id: "codex", label: "Codex", kind: "session" }, { id: "side table", label: "Side table", kind: "room" }],
   states: new Map([["codex", chatState], ["side table", roomState]]),
-  drawer: { close() {} }, approvals: { replaceChildren() {} }, element: () => ({}), stopPlayback() {},
+  drawer: { close() {} }, approvals: { replaceChildren() {} }, element: () => ({}),
   renderFooter() {}, renderSessions() {}, renderEvents() { drawn += 1; }, request: async () => ({}), rememberSession() {},
   roomsSlice: { update(change) { rooms = change(rooms); } },
   setTimeout(callback) { silence = callback; return 1; },
