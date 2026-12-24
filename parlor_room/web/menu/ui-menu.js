@@ -4,6 +4,7 @@ import { me } from "../core/me.js";
 import { useSlot } from "../core/slots.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { sessionStatus } from "../messages/ui-messages.js";
+import { PHONE } from "../shell/phone.js";
 import { html, render, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 import { detailRows } from "./session-details.js";
 
@@ -28,8 +29,8 @@ function DetailRows({ rows }) {
 }
 
 // The name of the details, in the menu and over the dialog. A phone has no chips under the message box, so there the name
-// says that the model and the rest are here too. The width is that of shell/layout.css.
-const detailsName = () => window.matchMedia("(max-width: 44rem)").matches ? "Chat details" : "Connection details";
+// says that the model and the rest are here too.
+const detailsName = () => window.matchMedia(PHONE).matches ? "Chat details" : "Connection details";
 
 // The rows are those of the moment the dialog opens; they do not change while a person reads them.
 function showDetails() {

@@ -9,8 +9,8 @@ const short = "(pointer: coarse) and (max-height: 30rem) and (max-width: 60rem)"
 const phone = "(max-width: 44rem), " + short;
 const desktop = `not ((max-width: 44rem) or (${short}))`;
 
-test("styles and scripts share the phone boundary", async t => {
-  let definitions = 0, menuTitle = false;
+test("styles and scripts share the phone boundary", () => {
+  let definitions = 0;
   for (const { name } of assets) {
     if (!/\.(css|js)$/.test(name)) continue;
     const source = fs.readFileSync(path.join(web, name), "utf8").replace(/\s+/g, " ");
@@ -24,11 +24,6 @@ test("styles and scripts share the phone boundary", async t => {
     } else {
       for (const [, query] of source.matchAll(/["'`]([^"'`]*(?:min|max)-width[^"'`]*)["'`]/g)) {
         if (!boundary.test(query)) continue;
-        if (!menuTitle && name === "menu/ui-menu.js" && query === "(max-width: 44rem)") {
-          menuTitle = true;
-          await t.test(name, { todo: "Menu title check is outside the permitted files" }, () => assert.equal(query, phone));
-          continue;
-        }
         assert.equal(name, "shell/phone.js");
         assert.equal(query, phone);
         definitions++;
