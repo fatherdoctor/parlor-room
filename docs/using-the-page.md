@@ -231,6 +231,5 @@ permission mode, and it knows only the branch from the start of the thread, so n
 session gives its mode, model and, in newer versions, effort as the last row of its terminal shows them, but no branch,
 and a row that is cut or covered by a menu gives none of them.
 
-On a phone the same values stand in the message box, to the left of the arrow, as one short line such as
-"Opus 5.6 · high · main". The line leaves out the mode **Asks first**, and a long line is cut before the arrow. Tap it
-to open **Connection details**, which lists every value in full.
+On a phone the message box does not show these values. Open the **⋮** menu in the header and select **Chat details**,
+which lists every value in full. On a wide page the same entry is called **Connection details**.

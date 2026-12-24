@@ -1,4 +1,4 @@
-// The session details model behind the chips, the line of a phone and the Connection details dialog, and the menu.
+// The session details model behind the chips and the details dialog, and the menu.
 // One test measures the page and runs only with Playwright and Chromium (CHROMIUM_PATH names a system browser).
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -69,19 +69,6 @@ test("the permission modes have words, and an unknown one stays as it is", async
   }
 });
 
-test("the line for a phone is short and holds only what the session gives", async () => {
-  const { contextChips, phoneLine } = await load();
-  for (const [context, line] of [
-    [{ model: "claude-opus-5-6", effort: "high", permission_mode: "default", branch: "main" }, "Opus 5.6 · high · main"],
-    [{ model: "claude-opus-5-20260101", permission_mode: "plan", branch: "main" }, "Opus 5 · Plan · main"],
-    [{ model: "example-model-1" }, "example-model-1"],
-    [{ project: "demo-project", permission_mode: "default" }, ""],
-    [undefined, ""],
-  ]) {
-    assert.equal(phoneLine(contextChips({ id: "s", label: "S", send: true }, { connection: "connected", context })), line);
-  }
-});
-
 // The rest of this file needs no browser, so a computer without Playwright skips only this test.
 function chromiumOrNull() {
   try {
@@ -93,15 +80,33 @@ function chromiumOrNull() {
 }
 const chromium = chromiumOrNull();
 
-test("a phone has the line in the message box beside the arrow, a wide page has the chips below it",
+// Each visible button of the message box, with every visible element of the footer whose box lies on it. The label for a
+// screen reader is one clipped pixel that nobody sees.
+const coveredButtons = footer => {
+  const visible = node => node.checkVisibility() && node.getClientRects().length > 0 && !node.matches(".visually-hidden");
+  const all = [...footer.querySelectorAll("*")].filter(visible);
+  return all.filter(node => node.matches("#composer button")).map(button => {
+    const own = button.getBoundingClientRect();
+    const over = all.filter(node => {
+      if (node.contains(button) || button.contains(node)) return false;
+      const box = node.getBoundingClientRect();
+      return Math.min(own.right, box.right) - Math.max(own.left, box.left) > 0.5
+        && Math.min(own.bottom, box.bottom) - Math.max(own.top, box.top) > 0.5;
+    });
+    return { name: button.getAttribute("aria-label"), over: over.map(node => node.outerHTML.slice(0, 80)) };
+  });
+};
+
+test("a phone has the details behind the three dots and nothing over the buttons, a wide page has the chips",
   { skip: chromium ? false : "Playwright is not installed" }, async () => {
     const { serveApp } = require("./web_source.js");
     const origin = "http://localhost";
     const branch = `feature/${"long-name-".repeat(9)}`;
     const context = { model: "claude-opus-5-6", effort: "high", permission_mode: "default", branch };
+    const working = { status: "Working", controls: { active: true, stop: "demo-stop" } };
     const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
     try {
-      for (const width of [360, 390, 1280]) {
+      for (const width of [360, 412, 1280]) {
         const page = await browser.newPage({ viewport: { width, height: 740 } });
         await page.addInitScript(() => {
           window.EventSource = class extends EventTarget {
@@ -123,35 +128,31 @@ test("a phone has the line in the message box beside the arrow, a wide page has 
         const emit = extra => page.evaluate(data => window.testStream.dispatchEvent(
           new MessageEvent("snapshot", { data: JSON.stringify(data) })),
         { status: "Connected", send: true, generation: "demo-generation", events: [], pending: [], ...extra });
-        const line = page.locator(".phone-context button");
-        const form = page.locator("#composer");
-        await emit({});
-        const before = await form.boundingBox();
-        assert.equal(await line.count(), 0, `${width} px: no value, no line`);
-        await emit({ context });
-        if (width === 1280) {
-          assert.equal(await line.isVisible(), false);
-          assert.equal(await page.locator("#composer-context").isVisible(), true);
-          await page.close();
-          continue;
-        }
-        assert.deepEqual(await form.boundingBox(), before, `${width} px: the line takes no space of its own`);
-        for (const text of ["", "A text", "Line\n".repeat(8)]) {
+        const wide = width === 1280;
+        const footer = page.locator("#conversation-footer");
+        for (const [name, extra, text, buttons] of [
+          ["pictures", { pictures: true }, "", ["Add a picture", "Send"]],
+          ["pictures, a long text", { pictures: true }, "Line\n".repeat(8), ["Add a picture", "Send"]],
+          ["pictures, a running turn", { pictures: true, ...working }, "", ["Add a picture", "Stop"]],
+          ["no pictures", {}, "", ["Send"]],
+          ["no pictures, a running turn", working, "", ["Stop"]],
+        ]) {
+          await emit({ context, ...extra });
           await page.locator("#message").fill(text);
-          const [box, field, arrow, own] = await Promise.all(
-            [form, page.locator("#message"), page.locator("#send"), line].map(item => item.boundingBox()));
-          assert.ok(own.x >= box.x && own.y >= field.y + field.height && own.y + own.height <= box.y + box.height,
-            `${width} px: the line is in the low row of the box`);
-          assert.ok(Math.abs(own.y - arrow.y) <= 1 && own.x + own.width <= arrow.x, `${width} px: it ends before the arrow`);
-          assert.ok(own.height >= 44, `${width} px: a finger can tap it`);
+          assert.deepEqual(await footer.evaluate(coveredButtons), buttons.map(button => ({ name: button, over: [] })),
+            `${width} px, ${name}`);
+          assert.equal(/opus/i.test(await footer.innerText()), wide, `${width} px, ${name}: the model in the footer`);
         }
-        assert.ok(await line.evaluate(node => node.scrollWidth > node.clientWidth), "the long name is cut");
-        await line.click();
+        assert.equal(await page.locator("#composer-context").isVisible(), wide);
+
+        const entry = page.locator("#open-details");
+        const title = wide ? "Connection details" : "Chat details";
+        await page.locator("#open-menu").click();
+        assert.equal(await entry.innerText(), title);
+        await entry.click();
+        assert.equal(await page.locator("#details-title").innerText(), title);
         const details = await page.locator("#connection-details").innerText();
         for (const value of ["claude-opus-5-6", "high", "Asks first", branch]) assert.ok(details.includes(value), value);
-        await page.locator("#details-dialog button").click();
-        await emit({});
-        assert.equal(await line.isVisible(), false, "the values are gone, and so is the line");
         await page.close();
       }
     } finally {

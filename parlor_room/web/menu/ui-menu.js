@@ -1,5 +1,4 @@
-// The header menu: open and close, its entries with the `menu:*` slots, and the Connection details of the selected
-// session.
+// The header menu: open and close, its entries with the `menu:*` slots, and the details dialog of the selected session.
 import { element } from "../core/legacy-dom.js";
 import { me } from "../core/me.js";
 import { useSlot } from "../core/slots.js";
@@ -28,8 +27,13 @@ function DetailRows({ rows }) {
   return rows.map(([term, value]) => html`<dt>${term}</dt><dd>${String(value)}</dd>`);
 }
 
+// The name of the details, in the menu and over the dialog. A phone has no chips under the message box, so there the name
+// says that the model and the rest are here too. The width is that of shell/layout.css.
+const detailsName = () => matchMedia("(max-width: 44rem)").matches ? "Chat details" : "Connection details";
+
 // The rows are those of the moment the dialog opens; they do not change while a person reads them.
 function showDetails() {
+  element("details-title").textContent = detailsName();
   const active = selectedEntry(getState());
   const state = active && getState().chats?.[active.id];
   const rows = active ? detailRows(active, state, sessionStatus(state, active.label)[1])
@@ -84,7 +88,7 @@ function Menu() {
       <button type="button" id="open-theme" role="menuitem" aria-haspopup="dialog"
               aria-controls="theme-dialog">Theme</button>
       <button type="button" id="open-details" role="menuitem" aria-haspopup="dialog"
-              aria-controls="details-dialog" onClick=${showDetails}>Connection details</button>
+              aria-controls="details-dialog" onClick=${showDetails}>${detailsName()}</button>
       ${entries.map(Entry => html`<${Entry} />`)}
       ${useSlot("menu:all").map(Entry => html`<${Entry} />`)}
     </div>
