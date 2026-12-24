@@ -236,6 +236,9 @@ class LookTests(unittest.TestCase):
         # With no finding of the look, a session that moved says what it said before.
         found.clear()
         self.assertEqual(shown()[:2], ([], None))
+        # The page reads each second and the looks are slower, so such a read can come before the first failed look.
+        found.append(RECONNECTING)
+        self.assertEqual(shown(), (events, view, RECONNECTING, False))
 
 
 if __name__ == "__main__":

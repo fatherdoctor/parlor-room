@@ -161,6 +161,9 @@ class Session:
         # The `id` of the last message that this session took from a page.
         self.sent_id = None
         self.cached = b""
+        # The last snapshot that showed a conversation. `cached` can be a read after it that shows none: a session that
+        # ended says "moved" for some seconds before the first look fails.
+        self.shown = b""
         self.refreshed = 0
         self.last_activity = 0
         # The `working` word of the last read and the time of that read, always replaced as one pair.
@@ -221,10 +224,10 @@ class Session:
         return None if self.health is None else self.health.status(self.id, self.label)
 
     def stay(self, result, status):
-        """The last read with the status of the look, in place of a read that shows no conversation: the session
+        """The last read of a conversation with the status of the look, in place of a read that shows none: the session
         moved, or its provider does not answer. The events and the view stay, so the conversation does not vanish and
         the box keeps its text; send is off. What the read says of the messages of the page still counts."""
-        last = json.loads(self.cached)
+        last = json.loads(self.shown)
         for key in ("controls", "pictures", "phase", "turn_started_at", "taken_back", "sent_as", "delivery_id"):
             last.pop(key, None)
         last.update(status=status, send=False, pending=[], delivery=result.get("delivery"),
@@ -239,7 +242,7 @@ class Session:
             result = self.adapter.snapshot()
         except (OSError, RuntimeError, ValueError):
             result = self.unavailable()
-        if away and result.get("generation") is None and self.cached:
+        if away and result.get("generation") is None and self.shown:
             return self.stay(result, away)
         self.decorate(result)
         if not self.approvals_enabled:
@@ -301,6 +304,8 @@ class Session:
         self.last_activity = max(self.last_activity, max(recent, default=0))
         result["last_activity"] = self.last_activity or None
         self.cached = json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode()
+        if result.get("generation") is not None:
+            self.shown = self.cached
         self.refreshed = time.monotonic()
         # Not `refreshed`: a send sets that to 0, and the word of the last read is still true then.
         self.last_working = (self.is_working(result), self.refreshed)
