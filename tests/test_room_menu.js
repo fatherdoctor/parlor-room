@@ -210,7 +210,7 @@ for (const width of [360, 1280]) {
   test(`at ${width} px a double click on Remove from room asks, and removes nobody`, async () => {
     await withRoom(async ({ page, menu, acts }) => {
       const open = async () => {
-        await page.locator(width <= 704 ? ".face-row button" : '.room-side .member[data-color]:not([data-role]) button.name').last().click();
+        await page.locator(width < 800 ? ".face-row button" : '.room-side .member[data-color]:not([data-role]) button.name').last().click();
       };
       await open();
       const { x, y, width: wide, height } = await menu.getByRole("menuitem", { name: "Remove from room" }).boundingBox();

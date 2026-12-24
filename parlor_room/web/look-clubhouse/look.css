@@ -499,7 +499,7 @@
 @media (prefers-reduced-motion: reduce) {
   [data-look="clubhouse"] .face[data-busy]::after { animation: none; }
 }
-@media not ((max-width: 44rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
+@media not ((max-width: 49.99rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   [data-look="clubhouse"] { --face: 48px; }
   [data-look="clubhouse"] .message[data-kind="message"] .copy { font-size: .9375rem; }
   [data-look="clubhouse"] .room-title h1 { font-size: 1.625rem; }

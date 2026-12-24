@@ -8,9 +8,11 @@ const fixture = require("./fixtures/room_snapshot.json");
 const short = "(pointer: coarse) and (max-height: 30rem) and (max-width: 60rem)";
 const phone = "(max-width: 44rem), " + short;
 const desktop = `not ((max-width: 44rem) or (${short}))`;
+const roomPhone = "(max-width: 49.99rem), " + short;
+const roomDesktop = `not ((max-width: 49.99rem) or (${short}))`;
 
 test("styles and scripts share the phone boundary", () => {
-  let definitions = 0;
+  const defined = [];
   for (const { name } of assets) {
     if (!/\.(css|js)$/.test(name)) continue;
     const source = fs.readFileSync(path.join(web, name), "utf8").replace(/\s+/g, " ");
@@ -18,26 +20,28 @@ test("styles and scripts share the phone boundary", () => {
     if (name.endsWith(".css")) {
       for (const [, query] of source.matchAll(/@media\s+([^{}]+)\{/g)) {
         if (boundary.test(query)) {
-          assert.ok([phone, desktop, short + " and (min-width: 560px) and (orientation: landscape)"].includes(query.trim()), name + query);
+          assert.ok([phone, desktop, roomPhone, roomDesktop,
+            short + " and (min-width: 560px) and (orientation: landscape)"].includes(query.trim()), name + query);
         }
       }
     } else {
       for (const [, query] of source.matchAll(/["'`]([^"'`]*(?:min|max)-width[^"'`]*)["'`]/g)) {
         if (!boundary.test(query)) continue;
         assert.equal(name, "shell/phone.js");
-        assert.equal(query, phone);
-        definitions++;
+        assert.ok([phone, roomPhone].includes(query), query);
+        defined.push(query);
       }
     }
   }
-  assert.equal(definitions, 1);
+  assert.deepEqual(defined, [phone, roomPhone]);
 });
 
 const views = [
-  // width, height, touch, phone
-  [412, 915, true, true], [915, 412, true, true], [780, 360, true, true], [780, 200, true, true],
-  [360, 340, true, true], // upright, with the keyboard: wider than high, and still not sideways
-  [1280, 800, false, false], [1024, 768, false, false], [1180, 820, true, false], [1180, 420, true, false],
+  // width, height, touch, phone, roomSide
+  [412, 915, true, true, false], [915, 412, true, true, false], [780, 360, true, true, false], [780, 200, true, true, false],
+  [360, 340, true, true, false], // upright, with the keyboard: wider than high, and still not sideways
+  [768, 1024, true, false, false], [768, 700, false, false, false], // 705 to 799 px: rail visible, room keeps faces in the head
+  [1280, 800, false, false, true], [1024, 768, false, false, true], [1180, 820, true, false, true], [1180, 420, true, false, true],
 ];
 
 async function open(page, room) {
@@ -70,15 +74,17 @@ async function open(page, room) {
   await page.locator(".message .copy:visible").first().waitFor();
 }
 
-async function check(page, room, mobile) {
+async function check(page, room, mobile, roomSide) {
   const { width, height } = page.viewportSize();
   assert.equal(await page.locator(".rail").isVisible(), !mobile);
   assert.equal(await page.locator("#open-sessions").getAttribute("aria-controls"), mobile ? "session-drawer" : "session-rail");
   if (room) {
-    assert.equal(await page.locator(".room-side").isVisible(), !mobile);
-    assert.equal(await page.locator(".face-row").isVisible(), mobile);
+    assert.equal(await page.locator(".room-side").isVisible(), roomSide);
+    assert.equal(await page.locator(".face-row").isVisible(), !roomSide);
+    assert.equal(await page.locator("#app-menu button", { hasText: /^Members$/ }).count(), roomSide ? 0 : 1);
   } else {
     assert.equal(await page.locator(".composer-context").isVisible(), !mobile);
+    assert.equal(await page.locator("#open-details").textContent(), mobile ? "Chat details" : "Connection details");
   }
   const box = page.locator(".composer:visible");
   const field = box.locator("textarea");
@@ -150,12 +156,12 @@ test("chat and room layout across phone, tablet and mouse screens", async () => 
   const { chromium } = require("playwright");
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
-    for (const [width, height, touch, mobile] of views) {
+    for (const [width, height, touch, mobile, roomSide] of views) {
       for (const room of [false, true]) {
         const page = await browser.newPage({ viewport: { width, height }, isMobile: touch, hasTouch: touch });
         try {
           await open(page, room);
-          await check(page, room, mobile);
+          await check(page, room, mobile, roomSide);
           if (width === 412) await rotate(page, room);
         } catch (error) {
           error.message = `${width}x${height} ${room ? "room" : "chat"}: ${error.message}`;

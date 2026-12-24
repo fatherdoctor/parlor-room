@@ -731,8 +731,8 @@ for (const width of [360, 768, 1440]) {
       const box = selector => page.locator(selector).evaluate(node => ({ ...node.getBoundingClientRect().toJSON(),
         cut: node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === "ellipsis" }));
       const [title, faces, more] = [await box("#room-title"), await box(".face-row"), await box("#open-menu")];
-      // On a desktop the column has the members, and the faces take no room.
-      assert.ok(title.cut && (width <= 704 ? faces.left - title.right <= 9 && faces.right <= more.left
+      // On a wide desktop the column has the members, and the faces take no room.
+      assert.ok(title.cut && (width < 800 ? faces.left - title.right <= 9 && faces.right <= more.left
         : faces.width === 0 && title.right <= more.left), JSON.stringify([title, faces, more]));
 
       // Rename comes with the answer of GET /api/rooms.
