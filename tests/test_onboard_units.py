@@ -15,7 +15,6 @@ import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -31,7 +30,6 @@ from parlor_room.onboard.words import say
 
 FILE = Path(__file__).resolve()
 WAIT = 20
-SILENT = "silent"  # While this file is in the home folder, a helper that starts opens no socket.
 
 
 def commands():
@@ -54,15 +52,12 @@ class Computer:
     def __init__(self, user=False, lingers=False):
         self.user, self.lingers = user, lingers
         self.starts = True  # whether a unit of the account starts
-        self.installed = False  # the unit of the administrator; None: `systemctl` gives no answer
         self.calls = []
 
     def __call__(self, program, *words):
         self.calls.append((program, *words))
         if program == "loginctl":
             return answer(out=f"Linger={'yes' if self.lingers else 'no'}\n")
-        if words[0] == "cat":
-            return {True: answer(), False: answer(1, err=f"No files found for {words[1]}.\n"), None: None}[self.installed]
         if not self.user:
             return answer(1, err="Failed to connect to bus\n")
         verb, identifier = words[1], words[-1].partition("@")[2].removesuffix(".service")
@@ -130,10 +125,10 @@ class UnitTests(unittest.TestCase):
             record = join.Join(agent, [agent], place).run()
         return record, out.getvalue()
 
-    def command(self, *words):
+    def command(self, *words, stderr=None):
         """`(exit code, standard output)` of a command in this process."""
         out, code = io.StringIO(), 0
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(stderr if stderr is not None else io.StringIO()):
             try:
                 main(list(words))
             except SystemExit as end:
@@ -152,36 +147,28 @@ class UnitTests(unittest.TestCase):
 
     # The tests.
 
-    def test_the_text_of_both_units(self):
+    def test_the_text_of_the_unit(self):
         self.account()
         os.environ["LANG"] = "50% of it"
-        record, _ = self.join(self.agent())
-        code, system = self.command("unit", record.id, "--system")
-        self.assertEqual(code, 0)
-        for name, text, identifier in (("user", units.unit_text(units.ANY), units.ANY), ("system", system, record.id)):
-            with self.subTest(name):
-                rows = [line.partition("=")[::2] for line in text.splitlines() if "=" in line]
-                values = dict(rows)
-                self.assertEqual([values[key] for key in ("Restart", "RestartSec", "StartLimitBurst", "StartLimitIntervalSec",
-                                                          "WantedBy")], ["always", "5", "5", "300", "default.target"])
-                self.assertEqual(shlex.split(values["ExecStart"]), join.helper_command(identifier))
-                environ = [shlex.split(value)[0].replace("%%", "%").split("=", 1) for key, value in rows if key == "Environment"]
-                self.assertEqual(dict(environ), join.helper_environment())
-                log = f"append:{member_files.agents_folder()}/{identifier}/helper.log"
-                self.assertEqual((values["StandardOutput"], values["StandardError"]), (log, log))
-                if name == "user":
-                    self.assertTrue({"User", "ExecStartPre"}.isdisjoint(values))
-                else:
-                    self.assertEqual((values["User"], shlex.split(values["ExecStartPre"])[-3:]),
-                                     (units.account(), ["unit", record.id, "--take-over"]))
+        text, identifier = units.unit_text(units.ANY), units.ANY
+        rows = [line.partition("=")[::2] for line in text.splitlines() if "=" in line]
+        values = dict(rows)
+        self.assertEqual([values[key] for key in ("Restart", "RestartSec", "StartLimitBurst", "StartLimitIntervalSec",
+                                                  "WantedBy")], ["always", "5", "5", "300", "default.target"])
+        self.assertEqual(shlex.split(values["ExecStart"]), join.helper_command(identifier))
+        environ = [shlex.split(value)[0].replace("%%", "%").split("=", 1) for key, value in rows if key == "Environment"]
+        self.assertEqual(dict(environ), join.helper_environment())
+        log = f"append:{member_files.agents_folder()}/{identifier}/helper.log"
+        self.assertEqual((values["StandardOutput"], values["StandardError"]), (log, log))
+        self.assertTrue({"User", "ExecStartPre"}.isdisjoint(values))
 
     def test_each_kind_of_computer(self):
         for name, computer, mark, shown in (
-                ("a user manager", {"user": True}, None, "loginctl enable-linger"),
-                ("a user manager that lingers", {"user": True, "lingers": True}, None, None),
-                ("no user manager", {"booted": True}, "nothing", " --system > "),
-                ("no service manager", {}, "nothing", "@reboot ")):
-            with self.subTest(name):
+                ("a user manager", {"user": True}, None, ["loginctl enable-linger\n"]),
+                ("a user manager that lingers", {"user": True, "lingers": True}, None, []),
+                ("no user manager", {"booted": True}, "nothing", ["loginctl enable-linger 'odd name'\n", "@reboot "]),
+                ("no service manager", {}, "nothing", ["@reboot "])):
+            with self.subTest(name), patch.object(units, "account", return_value="odd name"):
                 self.account(**computer)
                 agent = self.agent()
                 record, out = self.join(agent)
@@ -191,10 +178,13 @@ class UnitTests(unittest.TestCase):
                 self.assertEqual((self.mark(record), [len(found) for found in kept]), (mark, [0 if user else 1, 1]))
                 self.assertEqual((units.user_file().exists(), units.is_enabled(identifier)), (user, user))
                 self.assertEqual(say("nothing_keeps") in out, name == "no service manager")
-                if shown is None:
+                if not shown:
                     self.assertEqual(out, "")
-                else:
-                    self.assertIn(shown, out)
+                for text in shown:
+                    self.assertIn(text, out)
+                # Nothing that it prints goes into a folder of the computer, and no one is told to become the account.
+                for text in ("/etc/", "runuser", "--system", "systemctl "):
+                    self.assertNotIn(text, out)
                 if user:
                     verbs = self.computer.verbs()
                     self.assertLess(verbs.index("daemon-reload"), verbs.index("enable"))
@@ -215,13 +205,18 @@ class UnitTests(unittest.TestCase):
                 self.assertEqual("disable" in self.computer.verbs(), user)
 
     def test_a_helper_that_no_unit_keeps_goes_to_the_unit(self):
-        self.account()
+        self.account(booted=True)
         agent = self.agent()
         record, _ = self.join(agent)
-        self.computer.user = True
-        self.join(agent)
+        first = self.running(record.id)
+        self.assertEqual(([len(found) for found in first], self.mark(record)), ([1, 1], "nothing"))
+        # The administrator let the account linger: it has a user manager now.
+        self.computer.user = self.computer.lingers = True
+        _, out = self.join(agent)
         parents, helpers = self.running(record.id)
-        self.assertEqual((parents, len(helpers), self.mark(record)), ([], 1, None))
+        self.assertEqual((parents, len(helpers), self.mark(record), out), ([], 1, None, ""))
+        self.assertNotEqual(helpers, first[1])
+        self.assertTrue(units.is_enabled(record.id))
         # As an earlier version left it: the files are right, and no unit has the helper.
         units.enabled_link(record.id).unlink()
         self.join(agent)
@@ -268,77 +263,16 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(record.path("helper.log").read_text(encoding="utf-8").count(attend.SECOND.format(id=record.id)),
                          units.STARTS)
 
-    def test_take_over_and_the_joins_after_it(self):
+    def test_the_commands_for_a_unit_of_the_computer_are_unknown(self):
         self.account(booted=True)
-        agent = self.agent()
-        record, _ = self.join(agent)
-        other, _ = self.join(self.agent("moss"))
-        others = self.running(other.id)
-        self.assertEqual(self.command("unit", record.id, "--take-over"), (0, ""))
-        self.assertEqual((self.running(record.id), self.running(other.id)), ([[], []], others))
-        self.assertEqual((self.mark(record), self.mark(other)), ("system", "nothing"))
-        before = self.files(record)
-        # `join` holds the lock while it waits for the unit that runs this.
-        with member_files.locked():
-            done = subprocess.run([sys.executable, "-B", str(FILE), "--run", "unit", record.id, "--take-over"],
-                                  capture_output=True, text=True, timeout=WAIT)
-        self.assertEqual((done.returncode, self.files(record)), (0, before), done.stderr)
-
-        self.computer.installed = True
-        unit = start_as_unit(record.id)
-        self.addCleanup(unit.wait)
-        self.addCleanup(unit.kill)
-        for name, installed in (("the unit is there", True), ("no answer", None)):
-            with self.subTest(name):
-                self.computer.installed = installed
-                self.join(agent)
-                self.assertEqual((self.files(record), self.running(record.id)), (before, [[], [unit.pid]]))
-        self.computer.installed = False
-        self.join(agent)
-        self.assertEqual((self.mark(record), [len(found) for found in self.running(record.id)]), ("nothing", [1, 1]))
-
-        self.assertEqual(self.command("leave", record.id)[0], 0)
-        self.assertEqual(self.command("unit", record.id, "--take-over")[0], 1)
-        self.assertFalse(record.path("helper.json").exists(), "a mark alone is no linked agent")
-
-    def test_join_waits_for_the_unit_of_the_administrator(self):
-        self.account(booted=True)
-        agent = self.agent()
-        record, _ = self.join(agent)
-        self.command("unit", record.id, "--take-over")
-        self.computer.installed = True
-        first, started = start_as_unit(record.id), []
-
-        def start_again():
-            first.wait()
-            time.sleep(1)  # In this time there is no helper at all.
-            started.append(start_as_unit(record.id))
-
-        unit = threading.Thread(target=start_again)
-        unit.start()
-        self.join(agent, session="two")
-        unit.join()
-        self.assertEqual((self.running(record.id), self.mark(record)), ([[], [started[0].pid]], "system"))
-
-        # The next one never opens its sockets: `join` says so, and lets the unit go on.
-        started[0].kill()
-        started[0].wait()
-        (self.home / SILENT).touch()
-        silent = start_as_unit(record.id)
-        self.addCleanup(silent.wait)
-        self.addCleanup(silent.kill)
-        with (patch.object(units, "RESTART_SECONDS", 1), patch.object(join, "HELPER_SECONDS", 1),
-              self.assertRaises(join.Stop) as caught):
-            self.join(agent, session="two")
-        for text in ("helper.log", "systemctl reset-failed", "systemctl restart"):
-            self.assertIn(text, str(caught.exception))
-        self.assertEqual(self.running(record.id), [[], [silent.pid]])
-
-        code, out = self.command("leave", record.id)
-        self.assertEqual((code, self.running(record.id), record.path("helper.json").exists()), (0, [[], []], False))
-        for text in ("systemctl disable --now", "rm "):
-            self.assertIn(text, out)
-        self.assertEqual(self.computer.verbs().count("stop"), 0)
+        record, _ = self.join(self.agent())
+        before = self.files(record), self.running(record.id)
+        for words in (["--system"], ["--take-over"], ["--keep", "--system"], ["--keep", "--take-over"]):
+            err = io.StringIO()
+            with self.subTest(words=words):
+                self.assertEqual(self.command("unit", record.id, *words, stderr=err), (2, ""))
+                self.assertIn(f"unrecognized arguments: {words[-1]}", err.getvalue())
+                self.assertEqual((self.files(record), self.running(record.id)), before)
 
 
 def serve(identifier):
@@ -348,8 +282,6 @@ def serve(identifier):
         print(refused, file=sys.stderr)
         sys.exit(1)
     try:
-        while (Path.home() / SILENT).exists():
-            time.sleep(0.05)
         join_tests.serve_as_helper(identifier)
     finally:
         os.close(lock)

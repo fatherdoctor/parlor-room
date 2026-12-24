@@ -346,10 +346,6 @@ def parents(identifier):
     return running(units.parent_command(identifier))
 
 
-def runs(identifier):
-    return bool(parents(identifier) or helpers(identifier))
-
-
 def end_running(identifier):
     """End the small parent and the helper of this agent. The parent first: it would start the helper again."""
     for look in (parents, helpers):
@@ -367,8 +363,7 @@ def end_running(identifier):
 
 
 def end_helper(identifier, for_good=False):
-    """End the helper of this agent. A user unit is stopped, and with `for_good` disabled too. A unit of the administrator
-    starts its helper again after some seconds."""
+    """End the helper of this agent. A user unit is stopped, and with `for_good` disabled too."""
     units.end_user_unit(identifier, for_good)
     end_running(identifier)
 
@@ -448,7 +443,7 @@ class Join:
         self.helped = self.codex or (self.types and (place.write or place.wake))
         self.record = None
         self.sockets = {}
-        self.kind = None  # what the computer has to keep the helper; None: a unit of the administrator has it
+        self.kind = None  # what the computer has to keep the helper; None: this agent has no helper
 
     def run(self):
         with member_files.locked():
@@ -582,13 +577,9 @@ class Join:
 
     def keeper(self):
         """The mark of `units.py` for `helper.json`, as a dictionary with one key or none."""
-        identifier = self.record.id
-        if (self.record.read("helper.json").get(units.MARK) == units.SYSTEM
-                and units.system_unit_exists(identifier) is not False):
-            return {units.MARK: units.SYSTEM}
         if not self.helped:
             return {}
-        self.kind = units.kind(identifier)
+        self.kind = units.kind(self.record.id)
         return {} if self.kind == units.USER else {units.MARK: units.NOTHING}
 
     def mark(self):
@@ -622,13 +613,8 @@ class Join:
     def start(self):
         if not self.helped:
             return
-        failed = say("helper_failed", name=self.record.name, log=self.record.path("helper.log"))
-        if self.kind is None:
-            if not self.comes_back():
-                raise Stop(f"{failed}\n{units.system_start(self.record)}")
-            return
         if not (self.start_unit() if self.kind == units.USER else self.start_in_background()):
-            raise Stop(failed)
+            raise Stop(say("helper_failed", name=self.record.name, log=self.record.path("helper.log")))
         for line in units.advice(self.kind, self.record):
             print(line)
 
@@ -839,7 +825,6 @@ def run_leave(args):
     record = choose_record(args.name, "leave", own_only=True)
     with member_files.locked():
         anew = asks_anew(record)
-        system = record.read("helper.json").get(units.MARK) == units.SYSTEM
         end_helper(record.id, for_good=True)
         take_back_link(record)
         if anew:
@@ -854,8 +839,6 @@ def run_leave(args):
         # A unit can have started the helper again in between. Without `helper.json` the next one does not start.
         end_running(record.id)
     print(say("left", name=record.name))
-    if system and units.system_unit_exists(record.id) is not False:
-        print(units.system_end(record))
     return 0
 
 
