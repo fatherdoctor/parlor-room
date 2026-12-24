@@ -66,11 +66,19 @@ class PasskeysTest(unittest.TestCase):
         self.assertEqual((after["schema"], after["sign_in"]["mode"], after["passkeys"]), (3, "link", []))
         self.assertEqual(after["accounts"], old["accounts"])
 
+        for field, extra in (("invitations", {"purpose": "other"}), ("devices", {"passkey": "cred-0"})):
+            with self.subTest(field=field):
+                record = {**old, field: [{**old[field][0], **extra}]}
+                self.path.write_text(json.dumps(record))
+                self.assertFalse(self.access.allows(token))
+                self.assertIsNone(self.access.redeem(key))
+                self.assertTrue(self.access.needs_recovery())
+
     def test_the_mode_changes_only_with_the_proved_passkey_of_an_owner(self):
         self.add_moss()
         moss = self.access.redeem(self.access.issue(account="moss"))
         waiting = self.access.issue(account="moss")
-        for purpose in ("mode-change", "passkey", "other"):
+        for purpose in ("mode-change", "passkey", "other", ""):
             with self.subTest(purpose=purpose), self.assertRaises(ValueError):
                 self.access.issue(account=self.owner, purpose=purpose)
         with self.assertRaises(ValueError):
@@ -157,6 +165,15 @@ class PasskeysTest(unittest.TestCase):
         self.assertIsNone(self.register(self.access.issue(), "cred-8", previous=cookie))
         self.assertEqual(len(self.access.accounts()["passkeys"]), 8)
         self.assertTrue(self.access.allows(cookie))
+
+    def test_sign_in_preserves_a_different_accounts_session(self):
+        self.add_moss()
+        other = self.access.redeem(self.access.issue(account="moss"))
+        self.turn_on()
+        seen = self.access.passkey("cred-0")
+        cookie = self.access.store_sign_in(seen, {"count": 1, "backed_up": False}, previous=other)
+        self.assertEqual(self.access.principal(cookie).account_id, self.owner)
+        self.assertTrue(self.access.allows(other))
 
     def test_a_link_ends_when_its_by_is_gone(self):
         cookie = self.turn_on()

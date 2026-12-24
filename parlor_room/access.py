@@ -29,6 +29,8 @@ MODES = ("link", "passkey")
 RECORD_FIELDS = {"schema", "sign_in", "accounts", "invitations", "devices", "passkeys"}
 LINK_FIELDS = {"account", "revision", "digest", "expires", "purpose", "by", "failed"}
 DEVICE_FIELDS = {"account", "revision", "digest", "expires", "id", "issued", "last_used_day", "passkey"}
+V2_FIELDS = {"invitations": LINK_FIELDS - {"purpose", "by", "failed"},
+             "devices": DEVICE_FIELDS - {"passkey"}}
 PASSKEY_FIELDS = {"id", "account", "revision", "label", "algorithm", "key", "count", "backup_eligible", "backed_up",
                   "made", "last_used_day", "by"}
 KEY_FIELDS = {-7: {"x", "y"}, -257: {"n", "e"}}  # ES256 and RS256, as `passkey.registration` gives them.
@@ -77,8 +79,9 @@ def _upgraded(record):
     terminal. So the update changes no sign-in, and the first write stores version 3."""
     if (not isinstance(record, dict) or set(record) != {"schema", "accounts", "invitations", "devices"}
             or type(record["schema"]) is not int or record["schema"] != 2
-            or not all(isinstance(record[kind], list) and all(isinstance(row, dict) for row in record[kind])
-                       for kind in ("invitations", "devices"))):
+            or not all(isinstance(record[kind], list)
+                       and all(isinstance(row, dict) and set(row) == fields for row in record[kind])
+                       for kind, fields in V2_FIELDS.items())):
         return record
     return {**record, "schema": 3, "sign_in": {"mode": "link", "changed": time.time(), "by": TERMINAL}, "passkeys": [],
             "invitations": [{**row, "purpose": "session", "by": TERMINAL, "failed": 0} for row in record["invitations"]],
@@ -338,7 +341,8 @@ class Access:
             record["invitations"] = [] if reset else [
                 row for row in _active(record, "invitations", now) if row["account"] != person["id"]]
             value = secrets.token_urlsafe(32)
-            purpose = purpose or {"link": "session", "passkey": "passkey"}[record["sign_in"]["mode"]]
+            if purpose is None:
+                purpose = {"link": "session", "passkey": "passkey"}[record["sign_in"]["mode"]]
             link = new_link(digest(value), person["id"], person["revision"], purpose, by, now)
             record["invitations"].append(link)
             # The rules of a link decide: the purpose fits the mode, and the session and passkey of a touch live.
@@ -438,10 +442,10 @@ class Access:
 
     def _admit(self, record, who, passkey, previous, now):
         """Write the record with a new session of this passkey, 30 days from now, and return its cookie. A live
-        session that the request presents ends in the same write. None, and no write, at the limit of devices."""
+        session of this account that the request presents ends in the same write. Return None at the device limit."""
         devices = _active(record, "devices", now)
         old = _find(devices, digest(previous)) if self.well_formed(previous) else None
-        if old:
+        if old and old["account"] == who:
             devices.remove(old)
         if sum(row["account"] == who for row in devices) >= MAX_DEVICES:
             return None
