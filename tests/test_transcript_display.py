@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from parlor_room.codex_adapter import CodexAdapter
+from parlor_room.masking import MASKED
 from parlor_room.transcript import Receipt, TranscriptAdapter, display, display_gemini
 
 
@@ -198,6 +199,42 @@ class TranscriptDisplayTests(unittest.TestCase):
                 moved = adapter.snapshot()
             self.assertEqual(moved["status"], "Session moved. Ask the administrator to reconnect it.")
             self.assertFalse(moved["send"])
+
+    def test_claude_tool_steps_mask_token_shapes_and_keep_messages(self):
+        now = datetime.now(timezone.utc)
+        value = ("gh" + "p_") + "x" * 40
+        records = [
+            ("user", f"Person wrote {value}"),
+            ("assistant", [
+                {"type": "text", "text": f"Agent wrote {value}"},
+                {"type": "tool_use", "id": "call-bash", "name": "Bash",
+                 "input": {"command": f"curl -H 'Authorization: Bearer {value}' https://example.test"}},
+                {"type": "tool_use", "id": "call-edit", "name": "Edit",
+                 "input": {"path": "cfg.txt", "body": f"line1\n{value}\nline3"}},
+            ]),
+            ("user", [
+                {"type": "tool_result", "tool_use_id": "call-bash", "is_error": False,
+                 "content": [{"type": "text", "text": f"returned {value}"}]},
+            ]),
+        ]
+        payload = "".join(json.dumps({"type": role, "timestamp": now.isoformat(),
+                                      "message": {"role": role, "content": content}}) + "\n"
+                          for role, content in records).encode("utf-8")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "mask.jsonl"
+            path.write_bytes(payload)
+            with path.open("rb") as source:
+                rows, _ = TranscriptAdapter(path).history(source, os.fstat(source.fileno()), len(payload))
+        by_kind = [(row["kind"], row["role"], row.get("summary", ""), row["text"]) for row in rows]
+        self.assertEqual(by_kind[0], ("message", "user", "", f"Person wrote {value}"))
+        self.assertEqual(by_kind[1], ("message", "assistant", "", f"Agent wrote {value}"))
+        self.assertEqual(by_kind[2][0:3], ("tool", "system", "Bash"))
+        self.assertIn(MASKED, by_kind[2][3])
+        self.assertNotIn(value, by_kind[2][3])
+        self.assertEqual(by_kind[3][0:3], ("tool", "system", "Edit"))
+        self.assertIn(f"\\n{MASKED}\\n", by_kind[3][3])
+        self.assertNotIn(value, by_kind[3][3])
+        self.assertEqual(by_kind[4], ("tool", "system", "Tool result", f"returned {MASKED}"))
 
 
 if __name__ == "__main__":

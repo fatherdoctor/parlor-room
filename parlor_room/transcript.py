@@ -17,6 +17,7 @@ from uuid import UUID
 
 from . import pictures as media
 from .local_socket import peer_uid
+from .masking import mask_text
 from .snapshot import SHORTENED, Snapshot, session_context, shown_answer, transcript_detail
 from .messages import TERMINAL_MULTILINE, MessageError, display_text, typed_text, validate_message
 
@@ -1190,7 +1191,9 @@ class TranscriptAdapter:
         if self.provider == "gemini" and info is not None and row.get("media") and (message := gemini_message_id(self.path, row, info)):
             # It names the message and proves nothing: only the gate can compare the copies.
             proof = PicturePrompt(None, None, message, "", 0, None)
-        return recorded, self.format.step(row, offset), self.format.display(row), context, proof
+        rows = [item._replace(text=mask_text(item.text)) if item.kind == "tool" else item
+                for item in self.format.display(row)]
+        return recorded, self.format.step(row, offset), rows, context, proof
 
     def history(self, source, info, end, *, paging=False, before=None):
         cutoff = time.time() - 2 * 60 * 60
