@@ -327,14 +327,14 @@ class Session:
         """Only the caller that committed a new claim may cross the socket boundary."""
         if not self.send_enabled:
             raise ValueError("Send from the terminal")
-        if self.provider == "claude":
-            message = typed_text(message)
-        validate_message(message, multiline=self.adapter.multiline, pictures=True)
-        claim = store.begin(submission, self.id, device, ids, message, again)
-        if not claim.started:
-            return {"state": claim.state}
-        # As for a text: one adapter call at a time, and a snapshot clears what the adapter knows of its gate.
         with self.lock:
+            self.check_send_health()
+            if self.provider == "claude":
+                message = typed_text(message)
+            validate_message(message, multiline=self.adapter.multiline, pictures=True)
+            claim = store.begin(submission, self.id, device, ids, message, again)
+            if not claim.started:
+                return {"state": claim.state}
             return self.cross(store, device, message, generation, submission, claim)
 
     def cross(self, store, device, message, generation, submission, claim):
@@ -344,6 +344,8 @@ class Session:
         try:
             if getattr(self.adapter, "pictures", False) is True:
                 records = [store.open(self.id, value, device) for value in claim.pictures]
+                # A look can fail while the picture records are being opened.
+                self.check_send_health()
                 answer = {"state": "unsure"}
                 reply = self.adapter.send_pictures(message, generation, submission, records)
                 if reply.get("state") in ("unsent", "unsure", "delivered"):
@@ -446,12 +448,17 @@ class Session:
             shown.append(event)
         result["events"] = shown
 
+    def check_send_health(self):
+        if self.away_status() is not None:
+            raise ValueError("The session is away")
+
     def send(self, message, generation, message_id=None):
         """The adapter's word for the message: from Codex "turn" or "queue" (it waits for the next turn), from a terminal's
         gate "confirmed" or "pending" (its record does not show it yet). None says nothing."""
         if not self.send_enabled:
             raise ValueError("Send from the terminal")
         with self.lock:
+            self.check_send_health()
             word = self.adapter.send(message, generation, **({"message_id": message_id} if message_id else {}))
             self.sent_id = message_id
             self.refreshed = 0

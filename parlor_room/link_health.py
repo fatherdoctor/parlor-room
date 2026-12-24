@@ -150,11 +150,11 @@ def helpers(row):
     room alone. The bridge of a Codex session answers the wake on its read socket, which is asked once.
     """
     found = []
-    if row.get("input_socket"):
-        found.append(("gate", row["input_socket"], True))
-    if row.get("read_socket"):
-        found.append(("bridge", row["read_socket"], True))
     wake, asks = row.get("wake_socket"), row.get("asks")
+    if row.get("input_socket"):
+        found.append(("gate", row["input_socket"], asks is not None))
+    if row.get("read_socket"):
+        found.append(("bridge", row["read_socket"], asks is not None))
     if wake and wake != row.get("read_socket") and (asks is None or asks.get("wake") is True):
         found.append(("wake", wake, asks is not None))
     return found
@@ -192,10 +192,10 @@ class Health:
         page on, also before the thread looked at it."""
         seen = self.seen.get(session_id)
         word, since = (None, None) if seen is None else (seen.word, seen.since)
-        if word is None:
-            if not away:
-                return None
-            word, since = NONE, self.started
+        if away:
+            word, since = word or NONE, self.started
+        elif word is None:
+            return None
         if self.lost_seconds is None or self.clock() - since < self.lost_seconds:
             return RECONNECTING
         return f"{name} did not come back. {SENTENCES[word]}"
@@ -232,8 +232,8 @@ class Health:
             since = now if before is None or before.since is None else before.since
         slow = since is not None and now - since >= SLOW_AFTER_SECONDS
         self.seen[session_id] = Seen(word, word or line, since, now + (SLOW_LOOK_SECONDS if slow else self.look_seconds))
-        if word != (None if before is None else before.word):
-            audit("link_health", word or BACK, member_id=session_id)
+        if (word or line) != (None if before is None else before.line):
+            audit("link_health", word or line or BACK, member_id=session_id)
 
     def run(self, ended):
         while not ended.wait(POLL_SECONDS):

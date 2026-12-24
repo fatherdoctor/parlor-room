@@ -12,7 +12,7 @@ import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from parlor_room import link_health
 from parlor_room.link_health import RECONNECTING, SENTENCES, Health, look
@@ -199,12 +199,57 @@ class LookTests(unittest.TestCase):
     def test_an_away_row_did_not_come_back_also_when_the_page_started_meanwhile(self):
         health = self.health({"rivet": {"owner_uid": UID, "away": True}})
         row = AwaySession({"id": "rivet", "label": "Rivet", "provider": "claude"}, health)
-        # Before the first look, and after it.
-        for _ in range(2):
-            self.assertEqual((row.read()["status"], row.read()["send"], row.owner()), (RECONNECTING, False, (None, None)))
-            health.round()
-        self.now += LOST_SECONDS
+        self.assertEqual((row.read()["status"], row.read()["send"], row.owner()), (RECONNECTING, False, (None, None)))
+        self.now += LOST_SECONDS - 1
+        health.round()
+        self.assertEqual(row.read()["status"], RECONNECTING)
+        self.now += 1
         self.assertIn(SENTENCES["none"], json.loads(row.snapshot())["status"])
+
+    def test_failed_helper_looks_affect_only_the_room_line_for_links_without_asks(self):
+        for kind in FIELDS:
+            with self.subTest(kind=kind):
+                row = self.row(kind, self.stand_in(kind, ABSENT))
+                del row["asks"]
+                health = self.health({"rivet": row})
+                config = {"id": "rivet", "label": "Rivet", "provider": "claude", "send": True}
+                adapter = Mock(supports_approvals=False, multiline=False)
+                with patch.dict("parlor_room.sessions.ADAPTERS", {"claude": lambda config: adapter}):
+                    session = Session(config, health=health)
+                adapter.snapshot.return_value = {"status": "Idle", "send": True, "events": []}
+                before = session.read()
+                health.round()
+                self.assertEqual(session.read(), before)
+                self.assertEqual(health.line(session.id), SENTENCES["no_helper"])
+                session.send("Hello", "view")
+                adapter.send.assert_called_once()
+
+    def test_failed_look_refuses_text_and_picture_sends(self):
+        for kind in ("text", "picture", "picture opened after the first check"):
+            with self.subTest(kind=kind):
+                path = self.stand_in("gate", ABSENT)
+                health = self.health({"rivet": self.row("gate", path)})
+                config = {"id": "rivet", "label": "Rivet", "provider": "claude", "send": True}
+                adapter = Mock(supports_approvals=False, multiline=False, pictures=True)
+                with patch.dict("parlor_room.sessions.ADAPTERS", {"claude": lambda config: adapter}):
+                    session = Session(config, health=health)
+                store = Mock()
+                store.begin.return_value = SimpleNamespace(started=True, pictures=["picture"])
+                args = (store, "device", "Hello", "view", "submission", ["picture"])
+                if kind == "picture opened after the first check":
+                    store.open.side_effect = lambda *_: health.round()
+                    self.assertEqual(session.send_pictures(*args)["state"], "unsent")
+                    store.end.assert_called_once_with("submission", "unsent")
+                else:
+                    health.round()
+                    with self.assertRaises(ValueError):
+                        if kind == "text":
+                            session.send("Hello", "view")
+                        else:
+                            session.send_pictures(*args)
+                    store.begin.assert_not_called()
+                adapter.send.assert_not_called()
+                adapter.send_pictures.assert_not_called()
 
     def test_the_conversation_stays_while_a_look_failed_and_send_is_off(self):
         transcript = self.folder / "one.jsonl"
