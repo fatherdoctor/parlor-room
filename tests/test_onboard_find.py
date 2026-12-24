@@ -133,6 +133,39 @@ class FindTests(unittest.TestCase):
                 self.assertEqual(agent.conversation, expected)
                 self.assertEqual(agent.reason is None, expected is not None)
 
+    def test_what_the_record_of_a_process_says_of_a_registered_transcript(self):
+        house = self.house
+        transcript = house.transcript("known")
+        elsewhere = house.root / "elsewhere"
+        moved = elsewhere / "projects" / "some-project" / "known.jsonl"
+        for folder in (moved.parent, elsewhere / "sessions"):
+            folder.mkdir(parents=True)
+        moved.write_text("{}\n")
+
+        def record(pid, session, ticks=None):
+            return {"pid": pid, "procStart": str(ticks or pid * 10), "sessionId": session}
+
+        for pid in (20, 30, 40, 50):
+            house.process(pid, "claude")
+        house.record(20, record(20, "known"))
+        house.record(30, record(30, "other"))
+        house.record(50, record(50, "known", ticks=499))
+        # Its own environment names the folder of its files. The usual folder holds a record of its number too.
+        house.process(60, "claude", environ={"CLAUDE_CONFIG_DIR": str(elsewhere)})
+        house.record(60, record(60, "other"))
+        (elsewhere / "sessions" / "60.json").write_text(json.dumps(record(60, "known")))
+        cases = [
+            ("the same session", 20, transcript, True),
+            ("another session", 30, transcript, False),
+            ("no record", 40, transcript, None),
+            ("the record of an earlier process", 50, transcript, None),
+            ("the folder of its own environment", 60, str(moved), True),
+            ("the same ID in another folder", 60, transcript, False),
+        ]
+        for name, pid, path, expected in cases:
+            with self.subTest(name):
+                self.assertIs(find.same_conversation(house.proc, pid, pid * 10, path, house.home), expected)
+
     def test_two_in_one_folder(self):
         for pid in (20, 30):
             self.house.process(pid, "claude")

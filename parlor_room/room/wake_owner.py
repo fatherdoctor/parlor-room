@@ -2,7 +2,8 @@
 
     python3 -m parlor_room.room.wake_owner WAKE_CONFIG
 
-It answers one request, `{"type": "wake", "id": "<32 hex>", "cause": "operator" or "auto"}`, and nothing else. The
+It answers two requests and nothing else: the wake, `{"type": "wake", "id": "<32 hex>", "cause": "operator" or "auto"}`,
+and the question `{"type": "status", "id": "<32 hex>"}`, which only looks (`WakeGate.wake_status`). A
 request holds no text: the one line a wake types is `wake_paste.WAKE_LINE`, with a random number behind it when it is
 the first message of a session. The endpoint has its own handler, so it never passes a `send` with its text to a
 gate, and the gate subclasses refuse `send` whoever calls it.
@@ -39,7 +40,7 @@ from ..gemini_terminal import GeminiGate
 from ..local_socket import clear_socket, peer_uid, unix_server
 from ..messages import MAX_JSON, MessageError, validate_message
 from ..site_config import session_id
-from ..terminal_owner import read_registration
+from ..terminal_owner import NONE, read_registration
 from ..transcript import new_place
 from . import cli, wake_first, wake_paste, wake_stamp, wake_watch
 from .wake_paste import WAKE_LINE
@@ -50,6 +51,8 @@ CLOCK = time.time
 CAUSES = ("operator", "auto")
 # The one key more that a request can hold, and only with the value true.
 TURN_FIELD = "turn"
+# The keys of the question `status`, which can hold no other.
+STATUS_KEYS = {"type", "id"}
 # The refusals after which nothing was typed. `unconfirmed` is the one other word of an answer.
 CLEAN = ("off", "busy", "unknown", "unavailable", "floor")
 # The words of the screen check that mean "not now": design section 4.4, the idle check and step 3 of the paste.
@@ -78,6 +81,9 @@ class WakeGate:
 
     # Whether the fixed line may go into a running turn. Only a provider whose screens were tried says yes.
     turn_wakes = False
+    # The switch as the question `status` reads it: a function that only looks and gives True or False. A helper whose
+    # switch is a function sets it. With None the enable file is read, and a switch function is not called.
+    look_switch = None
 
     def __init__(self, config, wake):
         super().__init__(config)
@@ -117,6 +123,33 @@ class WakeGate:
         if self.switch is None:
             return super().enabled()
         return self.switch() is True
+
+    def look_enabled(self):
+        """The wake switch without a side effect: True, False, or None when nobody can say."""
+        if self.look_switch is not None:
+            try:
+                answer = self.look_switch()
+            except Exception:  # Whatever failed, the question still gets its answer.
+                return None
+            return answer if answer is True or answer is False else None
+        # The switch function of a helper can write a rule and a record, so a question never calls it.
+        return super().enabled() if self.switch is None else None
+
+    # The question
+
+    def wake_status(self):
+        """The answer to `status`, without its `id`: whether a wake could be tried now, and else one word. It only
+        looks: no lock, no stamp, no search, no key and no record."""
+        enabled = self.look_enabled()
+        if self.away is not None:
+            reason = self.away
+        elif enabled is False:
+            reason = "off"
+        elif enabled is None or not self.owner_current() or not self.transcript_fits():
+            reason = "unavailable"
+        else:
+            reason = None
+        return {"up": True, "available": reason is None, "reason": reason}
 
     # No arbitrary text
 
@@ -228,27 +261,47 @@ class WakeGate:
         self.transcript_identity = identity
         return True
 
-    def transcript_ready(self):
-        """True while the transcript is the pinned file, or while the first message has yet to make it. A first file
-        that no wake of this endpoint made is not proven: it waits for `follow` or for a new registration."""
+    def transcript_fits(self):
+        """True while the transcript is the pinned file, or while the first message has yet to make it."""
         fd = self.open_pinned()
         if fd is None:
-            if self.transcript_identity is None and os.path.lexists(self.transcript):
-                self.tell_unproven()
             return self.no_file_yet()
         os.close(fd)
         return True
+
+    def transcript_ready(self):
+        """`transcript_fits` for a wake, which says in the log why it is refused. A first file that no wake of this
+        endpoint made is not proven: it waits for `follow` or for a new registration."""
+        if self.transcript_fits():
+            return True
+        if self.transcript_identity is None and os.path.lexists(self.transcript):
+            self.tell_unproven()
+        return False
 
     def rediscover(self):
         if self.transcript_identity is None:
             # No file is proven, so nothing says that another process goes on with this conversation.
             return False
         found = super().rediscover()
-        if found and not (self.first is not None and self.first.read() is not None):
+        if found:
+            # `search` did this already for the process that it took. A second time changes nothing.
+            self.pin_again()
+        return found
+
+    def search_guard(self):
+        """The rule of `rediscover` on the path of `search`, for a helper that asks for the word."""
+        # No file is proven, so nothing says that another process goes on with this conversation.
+        return super().search_guard() or (NONE if self.transcript_identity is None else None)
+
+    def relinked(self):
+        super().relinked()
+        self.pin_again()
+
+    def pin_again(self):
+        if not (self.first is not None and self.first.read() is not None):
             # A file with a note stays the one of the note, whatever process goes on with it. Beside the first file and
             # `follow`, this is the only place where the pin changes after the start.
             self.transcript_identity = self.pin() or NO_FILE
-        return found
 
     # The lock
 
@@ -313,12 +366,17 @@ class WakeGate:
     def attempt_locked(self, cause, turn=False):
         if not self.owner_current() and not self.rediscover():
             return "unavailable", None
+        # A relink on trial: the record of the process is asked again, and a no takes the relink back.
+        if not self.proven():
+            return "unavailable", None
         if not self.transcript_ready():
             return "unavailable", None
         cause = "operator" if cause == "operator" and self.honors_operator() else "auto"
         # The running turn is for the operator's own message alone. With any other cause the key of the request
-        # counts for nothing, and the wake is the plain one: it types into an idle session only.
-        may_turn = cause == "operator" and self.turn_wakes is True
+        # counts for nothing, and the wake is the plain one: it types into an idle session only. So does the one
+        # input of a trial: a line in the queue of a turn has no record yet.
+        on_trial = self.trial.word is not None
+        may_turn = cause == "operator" and self.turn_wakes is True and not on_trial
         in_turn = turn is True and may_turn
         taken = []
 
@@ -330,6 +388,9 @@ class WakeGate:
             if not isinstance(found, wake_stamp.Taken):
                 found = wake_stamp.Taken(False, "unavailable")
             taken.append(found)
+            if found.allowed is True:
+                # The paste is the next step.
+                self.before_paste()
             return found
 
         def give_back_stamp(line):
@@ -343,7 +404,11 @@ class WakeGate:
         try:
             pasted = (self.paste_turn if in_turn else self.paste)(take_stamp, give_back_stamp)
         except Exception:  # The paste may have typed before it failed.
+            self.trial_over(False)
             return "unconfirmed", None
+        if isinstance(pasted, wake_paste.Pasted) and pasted.result == "refused":
+            self.nothing_pasted()
+        self.trial_over(isinstance(pasted, wake_paste.Pasted) and pasted.result == "accepted")
         reason, wait = self.answer(pasted, taken[-1] if taken else None)
         # Only a plain attempt offers the turn, and only when its own look found the open composer.
         self.offer = reason == "busy" and may_turn and not in_turn and not taken and self.turn_open is True
@@ -455,7 +520,7 @@ class GeminiWakeGate(WakeGate, GeminiGate):
 
 
 class WakeHandler(socketserver.BaseRequestHandler):
-    """One request, one answer. Only the exact wake request reaches the gate."""
+    """One request, one answer. Only the exact wake request and the exact question `status` reach the gate."""
 
     KEYS = {"type", "id", "cause"}
 
@@ -473,6 +538,8 @@ class WakeHandler(socketserver.BaseRequestHandler):
         if request is None:
             audit("gate_request", "invalid")
             reply = {"id": None, "accepted": False}
+        elif request["type"] == "status":
+            reply = {"id": request["id"], **gate.wake_status()}
         elif TURN_FIELD in request:
             reply = {"id": request["id"], **gate.wake(request["cause"], turn=True)}
         else:
@@ -483,7 +550,7 @@ class WakeHandler(socketserver.BaseRequestHandler):
             pass
 
     def read(self):
-        """The request when it is exactly a wake request, else None."""
+        """The request when it is exactly a wake request or exactly a question `status`, else None."""
         try:
             with self.request.makefile("rb") as stream:
                 line = stream.readline(MAX_JSON + 1)
@@ -492,15 +559,21 @@ class WakeHandler(socketserver.BaseRequestHandler):
             request = json.loads(line)
         except (OSError, ValueError, RecursionError):
             return None
-        if not isinstance(request, dict) or set(request) - {TURN_FIELD} != self.KEYS:
+        if not isinstance(request, dict):
+            return None
+        question = set(request) == STATUS_KEYS
+        if not question and set(request) - {TURN_FIELD} != self.KEYS:
             return None
         if TURN_FIELD in request and request[TURN_FIELD] is not True:
             return None
-        kind, request_id, cause = request["type"], request["id"], request["cause"]
-        if not isinstance(kind, str) or kind != "wake":
+        kind, request_id = request["type"], request["id"]
+        if not isinstance(kind, str) or kind != ("status" if question else "wake"):
             return None
         if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id):
             return None
+        if question:
+            return request
+        cause = request["cause"]
         if not isinstance(cause, str) or cause not in CAUSES:
             return None
         return request

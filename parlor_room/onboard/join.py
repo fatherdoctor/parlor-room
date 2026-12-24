@@ -8,6 +8,7 @@ that broke off goes on from there. `member_files.py` says which files a folder h
 
 **The helper** is `parlor-room attend ID`. It reads `helper.json` in the folder of the agent, looks for the two stop files
 first, and with `"page_decides": true` asks the server before each input. `join` starts it and waits for its sockets.
+`units.py` says what keeps it.
 When it adds the rule for the member command, it notes that in `rule.json` as `{"file", "rule"}`, and only when the rule
 was not there; `leave` takes away a noted rule and no other.
 
@@ -34,12 +35,12 @@ from pathlib import Path
 
 from .. import registry, sessions
 from ..config_store import ConfigError, read_served_config, validated, write_atomic
-from ..registry import at_terminal, folder_tag, suggestion, unique_label
+from ..registry import at_terminal, suggestion, unique_label
 from ..room import cli
 from ..site_config import handle_from
 from ..terminal_owner import RegisteredGate
 from ..transcript import new_place
-from . import find, member_files
+from . import find, member_files, units
 from .member_files import POWERS, Record, as_text, make_once, process_of, processes_above, put, records
 from .paths import own_folder, owner_folder, socket_folder
 from .person import NoPerson, agent_above, need_person
@@ -310,8 +311,7 @@ def with_conversation(agent, found, roots):
 # The helper.
 
 def helper_command(identifier):
-    # -P: a folder with the name of this package in the working folder is not this package.
-    return [sys.executable, "-s", "-P", "-m", "parlor_room", "attend", identifier]
+    return units.own_command("attend", identifier)
 
 
 def helper_environment():
@@ -324,9 +324,10 @@ def helper_environment():
     return environ
 
 
-def helpers(identifier):
-    """The running helpers of this agent. A second copy can have an agent with the same ID; its helper is not ours."""
-    words, environ = tuple(helper_command(identifier)[1:]), helper_environment()
+def running(command):
+    """The processes of this account that run this command for this copy. A second copy can have an agent with the same ID;
+    its helper is not ours."""
+    words, environ = tuple(command[1:]), helper_environment()
     found = []
     for process in find.read_processes("/proc").values():
         if process.uid == os.geteuid() and process.argv[1:] == words:
@@ -336,49 +337,51 @@ def helpers(identifier):
     return found
 
 
-def end_helper(identifier):
-    for word in (signal.SIGTERM, signal.SIGKILL):
-        running = helpers(identifier)
-        for process in running:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(process.pid, word)
-        end = time.monotonic() + END_SECONDS
-        while running and time.monotonic() < end:
-            time.sleep(0.05)
-            running = helpers(identifier)
-        if not running:
-            return
+def helpers(identifier):
+    return running(helper_command(identifier))
 
 
-def start_service(identifier, words, environ, log):
-    """Start the helper as a service of the person's own systemd. False when there is none that answers."""
-    if not shutil.which("systemctl") or not shutil.which("systemd-run"):
-        return False
-    unit = f"parlor-room-attend-{folder_tag(member_files.agents_folder())}-{identifier}"
-    try:
-        for command in (["systemctl", "--user", "show-environment"],
-                        ["systemd-run", "--user", "--quiet", "--collect", f"--unit={unit}",
-                         f"--property=StandardOutput=append:{log}", f"--property=StandardError=append:{log}",
-                         *(f"--setenv={key}={value}" for key, value in environ.items()), *words]):
-            if subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=10).returncode:
-                return False
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return True
+def parents(identifier):
+    """The small parents that keep a helper in the background."""
+    return running(units.parent_command(identifier))
+
+
+def end_running(identifier):
+    """End the small parent and the helper of this agent. The parent first: it would start the helper again."""
+    for look in (parents, helpers):
+        for word in (signal.SIGTERM, signal.SIGKILL):
+            left = look(identifier)
+            for process in left:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(process.pid, word)
+            end = time.monotonic() + END_SECONDS
+            while left and time.monotonic() < end:
+                time.sleep(0.05)
+                left = look(identifier)
+            if not left:
+                break
+
+
+def end_helper(identifier, for_good=False):
+    """End the helper of this agent. A user unit is stopped, and with `for_good` disabled too."""
+    units.end_user_unit(identifier, for_good)
+    end_running(identifier)
+
+
+def open_log(record):
+    """The log of the helper. Made here, so that it is private whoever writes it."""
+    return os.open(record.path("helper.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
 
 
 def start_helper(record):
-    """Start the helper away from this terminal and from the agent that may run this command."""
-    log = record.path("helper.log")
-    # Made here, so that it is private whoever writes it.
-    descriptor = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    """Start the helper in the background under its small parent, away from this terminal and from the agent that may run
+    this command."""
+    log = open_log(record)
     try:
-        words, environ = helper_command(record.id), helper_environment()
-        if not start_service(record.id, words, environ, log):
-            subprocess.Popen(words, cwd="/", env=environ, stdin=subprocess.DEVNULL, stdout=descriptor, stderr=descriptor,
-                             start_new_session=True)
+        subprocess.Popen(units.parent_command(record.id), cwd="/", env=helper_environment(), stdin=subprocess.DEVNULL,
+                         stdout=log, stderr=log, start_new_session=True)
     finally:
-        os.close(descriptor)
+        os.close(log)
 
 
 def listens(path):
@@ -440,6 +443,7 @@ class Join:
         self.helped = self.codex or (self.types and (place.write or place.wake))
         self.record = None
         self.sockets = {}
+        self.kind = None  # what the computer has to keep the helper; None: this agent has no helper
 
     def run(self):
         with member_files.locked():
@@ -492,7 +496,7 @@ class Join:
     def register(self):
         record = self.record
         if not self.helped:
-            end_helper(record.id)
+            end_helper(record.id, for_good=True)
             record.path("session.json").unlink(missing_ok=True)
             # A link for the rooms names a wake socket. Nothing listens there.
             self.sockets = {"wake": str(self.place.links / f"{record.id}-wake")}
@@ -571,6 +575,13 @@ class Join:
         print(say("tagged"))
         return tag
 
+    def keeper(self):
+        """The mark of `units.py` for `helper.json`, as a dictionary with one key or none."""
+        if not self.helped:
+            return {}
+        self.kind = units.kind(self.record.id)
+        return {} if self.kind == units.USER else {units.MARK: units.NOTHING}
+
     def mark(self):
         """Tell the helper what it serves and who decides, and make the switches that the owner of the agent gave. Where the
         page decides there is none."""
@@ -587,7 +598,7 @@ class Join:
             "id": record.id, "link": str(place.links / f"{record.id}.json"),
             "registration": str(path("session.json")) if self.helped else None, "wake": wake,
             "member_file": str(path("member.json")), "stop_files": {power: str(path(f"{power}.stopped")) for power in POWERS},
-            **({"page_decides": True} if place.page_decides else {})}, helper=True)
+            **({"page_decides": True} if place.page_decides else {}), **self.keeper()}, helper=True)
         for power in POWERS:
             switch = path(f"{power}.enabled")
             if getattr(place, power) and not place.page_decides:
@@ -600,21 +611,50 @@ class Join:
         return bool(helpers(self.record.id)) and all(map(listens, set(self.sockets.values())))
 
     def start(self):
-        if not self.helped or self.is_served():
+        if not self.helped:
             return
-        end_helper(self.record.id)
+        if not (self.start_unit() if self.kind == units.USER else self.start_in_background()):
+            raise Stop(say("helper_failed", name=self.record.name, log=self.record.path("helper.log")))
+        for line in units.advice(self.kind, self.record):
+            print(line)
+
+    def comes_back(self):
+        """Wait for the sockets of a helper that a unit keeps. Between two starts there is no helper for some seconds. After
+        the time nothing is ended: the unit goes on by its own numbers."""
+        end = time.monotonic() + units.RESTART_SECONDS + HELPER_SECONDS
+        while not self.is_served():
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.1)
+        return True
+
+    def start_unit(self):
+        identifier = self.record.id
+        if self.is_served() and units.is_kept(identifier):
+            units.write_user_unit()
+            return True
+        # Also a helper that no unit keeps, as an earlier version started it.
+        end_helper(identifier)
+        os.close(open_log(self.record))
+        return units.start_user_unit(identifier) and self.comes_back()
+
+    def start_in_background(self):
+        identifier = self.record.id
+        if parents(identifier) and self.is_served():
+            return True
+        end_helper(identifier)
         start_helper(self.record)
         begun, seen = time.monotonic(), False
         while time.monotonic() - begun < HELPER_SECONDS:
             if self.is_served():
-                return
-            runs = bool(helpers(self.record.id))
-            if seen and not runs:
+                return True
+            there = bool(helpers(identifier))
+            if seen and not there:
                 break  # It ended.
-            seen = seen or runs
+            seen = seen or there
             time.sleep(0.1)
-        end_helper(self.record.id)
-        raise Stop(say("helper_failed", name=self.record.name, log=self.record.path("helper.log")))
+        end_helper(identifier)
+        return False
 
     def write_link(self):
         record, agent, place = self.record, self.agent, self.place
@@ -785,7 +825,7 @@ def run_leave(args):
     record = choose_record(args.name, "leave", own_only=True)
     with member_files.locked():
         anew = asks_anew(record)
-        end_helper(record.id)
+        end_helper(record.id, for_good=True)
         take_back_link(record)
         if anew:
             # After the link, which is known by it.
@@ -796,6 +836,8 @@ def run_leave(args):
         # `helper.json` last: it knows the path of the link, for a run after one that broke off.
         for name in (*(f"{power}.enabled" for power in POWERS), "session.json", "helper.json"):
             record.path(name).unlink(missing_ok=True)
+        # A unit can have started the helper again in between. Without `helper.json` the next one does not start.
+        end_running(record.id)
     print(say("left", name=record.name))
     return 0
 

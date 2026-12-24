@@ -30,8 +30,9 @@ On desktop, show the time, Copy and Play beside the first line without an extra 
 text. On phones, release the drag to hide times. Tap a bubble for Copy, Play and Copy code when available. Keep long
 press for text selection.
 
-Show Voice when the idle composer is empty. Replace it with Send as the user types. During a turn, keep Stop separate
-from Send.
+A one-on-one chat has one round button and no Voice. While the agent works and the box is empty, it is Stop, for an agent
+that can be stopped. With text in the box it is Send, also during a turn. See
+[Using the page](docs/using-the-page.md#stop-a-turn).
 
 ### Configure once, adjust as you go
 

@@ -383,6 +383,29 @@ test("an empty room offers its members", async () => {
   });
 });
 
+test("the members stand once: in the column on a wide screen, as faces in the head on a narrow one", async () => {
+  await withRoom(async ({ page, emit }) => {
+    await emit(fixture);
+    await waitForSeq(page, 415);
+    assert.equal(await page.locator(".face-row").isVisible(), false);
+    assert.equal(await page.locator(".room-side .member[data-color]:not([data-role])").count(), 2);
+    await page.setViewportSize({ width: 390, height: 740 });
+    await page.locator(".face-row").waitFor();
+    assert.equal(await page.locator(".room-side").isVisible(), false);
+  });
+});
+
+test("a code box of an agent in a room has its copy button, and one of a person has none", async () => {
+  await withRoom(async ({ page, emit }) => {
+    const code = "```\nmake test\n```";
+    await emit(snapshotOf([message(1, { sender_id: agents(1)[0].id, text: code }), message(2, { role: "user", sender_id: "operator", text: code })],
+      { members: agents(1) }));
+    await waitForSeq(page, 2);
+    assert.equal(await page.locator('.feed [data-seq="1"] pre button').count(), 1);
+    assert.equal(await page.locator('.feed [data-seq="2"] pre button').count(), 0);
+  });
+});
+
 test("on a phone the members are in the three-dot menu, and their faces in the head", async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(fixture);

@@ -57,12 +57,26 @@ class Gate:
     default_modal_markers = ()
     # One send, from the first look to the receipt in the transcript.
     send_seconds = 2.7
+    # True for a gate whose helper looks for the session by the clock: `status` then only reads. It takes no other
+    # process, and it says `unavailable` when the registered process or pane cannot be verified.
+    status_read_only = False
 
     def owner_current(self):
         return True
 
     def rediscover(self):
         return False
+
+    def status_switch(self):
+        """The switch as `status` reads it. Whoever turns `status_read_only` on gives a function here that only
+        looks; without one it is the switch of an input."""
+        return self.enabled()
+
+    def before_paste(self):
+        """Called right before the tmux command that can paste."""
+
+    def nothing_pasted(self):
+        """Called when that command certainly typed nothing."""
 
     def __init__(self, config):
         self.tmux_socket = Path(config["tmux_socket"])
@@ -220,19 +234,22 @@ class Gate:
         finds in the same session is another agent, and a first message would be typed into it."""
         return is_written(self.transcript) and self.rediscover()
 
-    def inspect(self, *, for_send=False, input_off=False):
+    def inspect(self, *, for_send=False, input_off=False, status=False):
+        """One look at the pane: `(word, state)`. `status` marks the look of `status`, which types nothing: with
+        `status_read_only` it searches for no other process, and it reads the switch through `status_switch`."""
         self.phase = None
         self.look = None
         rediscovered = False
+        find_again = (lambda: False) if status and self.status_read_only else self.find_again
         if not self.owner_current():
-            if not self.find_again():
+            if not find_again():
                 return "unavailable", None
             rediscovered = True
         while True:
             try:
                 error, marker, pane = self._read_pane()
             except (OSError, subprocess.SubprocessError):
-                if not rediscovered and self.find_again():
+                if not rediscovered and find_again():
                     rediscovered = True
                     continue
                 return "unavailable", None
@@ -242,7 +259,7 @@ class Gate:
                 self.automatic is not None and pane["pane_pid"] != self.automatic["pane_pid"]
             )
             if stale_pane:
-                if not rediscovered and self.find_again():
+                if not rediscovered and find_again():
                     rediscovered = True
                     continue
                 return "unavailable", None
@@ -253,7 +270,7 @@ class Gate:
             if any(pane[key] != 1 for key in ("server_sessions", "session_windows", "window_panes")):
                 return "unknown", None
         else:
-            if not self.enabled():
+            if not (self.status_switch() if status else self.enabled()):
                 return "off", None
         if self.registered:
             # Only target identity and input flags belong in the atomic paste guard.
@@ -309,7 +326,7 @@ class Gate:
         if self.automatic is not None:
             state = None
             try:
-                reason, state = self.inspect()
+                reason, state = self.inspect(status=True)
             except (OSError, subprocess.SubprocessError):
                 reason = "unavailable"
             result = {"ready": state is not None, "reason": reason, "phase": self.phase,
@@ -465,6 +482,7 @@ class Gate:
             if self.inspect(for_send=True) != ("ready", state):
                 return self.refused()
             timeout = self.remaining(deadline)
+            self.before_paste()
             try:
                 # One tmux command checks the program in front and pastes, with no wait between the two.
                 condition = self.pane_condition(pane_format, marker, name)
@@ -474,6 +492,7 @@ class Gate:
             except (OSError, subprocess.SubprocessError) as exc:
                 raise DeliveryUnconfirmed from exc
             if result == b"stale":
+                self.nothing_pasted()
                 return self.refused()
             if result != b"pasted":
                 raise DeliveryUnconfirmed

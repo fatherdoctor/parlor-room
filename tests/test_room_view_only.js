@@ -97,11 +97,11 @@ for (const width of [360, 1280]) {
           newRoom: await count("#session-list .new-room"), arrange: await count("#session-list [aria-keyshortcuts]"),
           holds: await namedFromList(page),
           viewOnly: await page.getByText("View only", { exact: true }).count(), box: await count(".room .composer"),
-          roomMenu: await roomGroup(page), headFaces: await count(".face-row button"),
+          roomMenu: await roomGroup(page), headFaces: await count(width < 800 ? ".face-row button" : '.room-side .member[data-color]:not([data-role]) button.name'),
           agentName: await count('.feed [data-seq="2"] button.name'), ownName: await count('.feed [data-seq="1"] button.name'),
           pitch: await count(".pitch"), entries: null,
         };
-        assert.equal(await count(".face-row .face"), 2, "the faces are there for everyone");
+        assert.equal(await count(width < 800 ? ".face-row .face" : ".room-side .member:not([data-role]) .face"), 2, "the faces are there for everyone");
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "nothing scrolls sideways");
         if (role === "viewer") {
           const line = await page.locator(".view-only").boundingBox();
@@ -109,7 +109,7 @@ for (const width of [360, 1280]) {
           await page.locator('.feed [data-seq="2"] .face').click();
           assert.equal(await count("dialog[open]"), 0, "a face without a menu opens nothing");
         } else {
-          await page.locator(".face-row button").first().click();
+          await page.locator(page.viewportSize().width < 800 ? ".face-row button" : '.room-side .member[data-color]:not([data-role]) button.name').first().click();
           found.entries = await page.locator("dialog.member-menu[open] [role=menuitem]").allTextContents();
           await page.keyboard.press("Escape");
         }
@@ -143,7 +143,7 @@ const roomGroup = async page => {
   await page.keyboard.press("Escape");
   return groups;
 };
-const faceMenu = page => page.locator(".face-row button").first().click();
+const faceMenu = page => page.locator(page.viewportSize().width < 800 ? ".face-row button" : '.room-side .member[data-color]:not([data-role]) button.name').first().click();
 const NAMING = "dialog.rename[open]";
 // How many rows of the list open "Name and icon" from their context menu. No row says this in a title any more, so the
 // test does what the person does. The event goes to the row itself, because a phone has the list behind a button.
