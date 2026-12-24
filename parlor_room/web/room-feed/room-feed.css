@@ -232,6 +232,35 @@
 .person-choice { display: flex; align-items: center; gap: .75rem; inline-size: 100%; min-block-size: 3.5rem; margin-block-start: .5rem; text-align: start; }
 .person-choice > :last-child { margin-inline-start: auto; color: var(--accent); }
 .room-side h2 { margin-block-end: .5rem; }
+@media (min-width: 44.0625rem) {
+  /* The bar of the page and the head are lower than the target of a button, which reaches over both edges (shell/layout.css). */
+  .conversation:has(> .active-view > .active-view-body > .room) > .topbar, .room-head { padding-block: var(--room-top) 0; }
+  .face-row { margin-block: calc((var(--bar-height) - 44px) / 2); }
+  .room { --room-edge: max(var(--room-side), calc((100% - 46.25rem) / 2)); }
+  .room > .feed { gap: 1.375rem; }
+  /* The line of the sender: the face, the name and the time. A message without a face and a name sets the --head values. A
+     screen reader still hears its name, and the keyboard shows it. */
+  .room .message[data-kind="message"] > .face { --face: 1.625rem; display: var(--head-face, block); z-index: 1; }
+  .room .message[data-kind="message"] .by {
+    min-block-size: var(--head-height, 1.625rem);
+    margin-block-end: .25rem;
+    padding-inline-start: var(--head-indent, 2.125rem);
+  }
+  .room .message[data-kind="message"] .by time { margin-inline-start: 0; }
+  .room .message[data-kind="message"] .by > :not(time) { position: var(--head-place, static); inset-block-end: 100%; clip-path: var(--head-cut, none); }
+  .room .message[data-kind="message"] .by > button.name:focus-visible { z-index: 1; clip-path: none; background-color: var(--page); white-space: nowrap; }
+  /* The person's own message. Its time stands before it. The name of another person is no button. */
+  .room .message[data-role="operator"]:not(:has(.by > span.name)) {
+    --head-face: none;
+    --head-place: absolute;
+    --head-cut: inset(50%);
+    --head-indent: 0px;
+    --head-height: 0px;
+  }
+  .room .message[data-role="operator"]:not(:has(.by > span.name)) .by { position: absolute; inset-block-start: .625rem; inset-inline-end: 100%; margin: 0; margin-inline-end: .5rem; }
+  /* The ground is as wide as its picture, also when the stored picture is larger than its place. */
+  .room .message[data-role="operator"] .image { max-inline-size: calc(22rem * var(--image-ratio, 1)); }
+}
 @media (min-width: 50rem) {
   .conversation { --room-side: 1.5rem; }
   .active-view-body:has(> .room) { grid-template-columns: minmax(0, 1fr) clamp(12rem, 20vw, 17rem); }
@@ -248,7 +277,6 @@
   .room-head { padding-inline-end: 1rem; }
   /* The kind stands beside the title here. */
   .room-title { flex-basis: 15rem; display: grid; grid-template-columns: fit-content(70%) minmax(0, 1fr); align-items: baseline; column-gap: .75rem; }
-  .room > .feed { gap: .9rem; }
 }
 
 /* In full screen on a phone the space for the corners is enough below the last row, with nothing added to it. */

@@ -71,6 +71,10 @@
   --tap-edge: 4px;
 }
 
+@media (min-width: 44.0625rem) {
+  :root { --bar-height: 2.5rem; }
+}
+
 :root[data-text-size="small"] { font-size: 87.5%; }
 :root[data-text-size="large"] { font-size: 125%; }
 :root[data-text-size="extra-large"] { font-size: 150%; }

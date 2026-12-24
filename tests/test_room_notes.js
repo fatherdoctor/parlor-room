@@ -84,10 +84,12 @@ test("the count of the list leaves the notes out", async () => {
 for (const width of [390, 1280]) {
   test(`a note looks like every other message at ${width} pixels, and begins with the name it goes to`, () => withRoom(async ({ page, emit, sends }) => {
     const words = "Blue it is. Ship it.";
-    await emit(snapshotOf([say(1, "rivet", `@moss ${words}`, { mentions: ["moss"] }), note(2, "rivet", words, "moss"),
-      note(3, "rivet", `@moss ${words}`, "moss"), note(4, "rivet", words)]));
+    // Another member speaks between them: on a wide page a follow-up of the same author has no face and no name.
+    const between = [2, 4, 6].map(seq => say(seq, "kite", "Yes."));
+    await emit(snapshotOf([say(1, "rivet", `@moss ${words}`, { mentions: ["moss"] }), note(3, "rivet", words, "moss"),
+      note(5, "rivet", `@moss ${words}`, "moss"), note(7, "rivet", words), ...between]));
     await notesOf(page).last().waitFor();
-    assert.equal(await page.locator(".feed .message").count(), 4, "each one stands alone");
+    assert.equal(await page.locator(".feed .message").count(), 7, "each one stands alone");
     // Every part, but for the words in the name line: its place in the row, its size and how it is drawn.
     const drawn = seq => page.locator(`.feed [data-seq="${seq}"]`).evaluate(row => {
       const { left, top } = row.getBoundingClientRect();
@@ -99,14 +101,14 @@ for (const width of [390, 1280]) {
       });
     });
     const answer = await drawn(1);
-    assert.deepEqual(await drawn(2), answer);
     assert.deepEqual(await drawn(3), answer);
+    assert.deepEqual(await drawn(5), answer);
     const head = async seq => (await page.locator(`[data-seq="${seq}"] .by`).innerText()).replace(/\s+/g, " ").trim();
-    for (const seq of [1, 2, 3, 4]) assert.match(await head(seq), /^Rivet \d/, "the name is enough");
+    for (const seq of [1, 3, 5, 7]) assert.match(await head(seq), /^Rivet \d/, "the name is enough");
     const copy = seq => page.locator(`[data-seq="${seq}"] .copy`).innerText();
-    assert.equal(await copy(2), `@moss ${words}`);
-    assert.equal(await copy(3), `@moss ${words}`, "the name is not doubled");
-    assert.equal(await copy(4), words);
+    assert.equal(await copy(3), `@moss ${words}`);
+    assert.equal(await copy(5), `@moss ${words}`, "the name is not doubled");
+    assert.equal(await copy(7), words);
 
     await notesOf(page).first().locator(".copy").click();
     assert.equal(await page.locator(".room .composer textarea").inputValue(), "");
@@ -160,16 +162,25 @@ test("a line to the person has the person's name of today, filled, and the edge,
     assert.deepEqual(await look(1), await look(6), "the same bubble");
     const names = await page.locator('.feed [data-color="violet"] .name').evaluateAll(list => list.map(node => getComputedStyle(node).color));
     assert.deepEqual(new Set(names).size, 1, "one color of a name in every row");
-    const accent = await page.locator('[data-seq="1"]').evaluate(row => {
+    const drawn = () => page.locator('[data-seq="1"]').evaluate(row => {
       const probe = document.createElement("i");
-      probe.style.color = "var(--accent)";
       row.append(probe);
-      const color = getComputedStyle(probe).color;
+      const [accent, quiet] = ["accent", "mark"].map(name => {
+        probe.style.color = `var(--${name})`;
+        return getComputedStyle(probe).color;
+      });
       probe.remove();
-      return [color, getComputedStyle(row.querySelector(".at-person")).backgroundColor,
-        getComputedStyle(row.querySelector(".body")).boxShadow.startsWith(color)];
+      const { backgroundColor, color, fontWeight } = getComputedStyle(row.querySelector(".at-person"));
+      return { accent, quiet, backgroundColor, color, fontWeight, edge: getComputedStyle(row.querySelector(".body")).boxShadow };
     });
-    assert.deepEqual(accent.slice(1), [accent[0], true]);
+    // On a wide page the name has a quiet ground and the main color, and no edge. On a phone it is filled, with the edge.
+    const wide = await drawn();
+    assert.deepEqual([wide.backgroundColor, wide.color, wide.fontWeight, wide.edge], [wide.quiet, wide.accent, "500", "none"]);
+    await page.setViewportSize({ width: 390, height: 720 });
+    const phone = await drawn();
+    assert.equal(phone.backgroundColor, phone.accent);
+    assert.ok(phone.edge.startsWith(phone.accent), phone.edge);
+    await page.setViewportSize({ width: 1280, height: 720 });
     assert.deepEqual(sends, []);
 
     // Another name in the profile: the old lines have it, but for what an agent typed.

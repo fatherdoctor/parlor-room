@@ -173,7 +173,11 @@ const CONTROLS = [
   }, NAMING],
   ["the name of an agent in the list", page => page.locator('#session-list [data-session="moss"]').click({ button: "right" }), NAMING],
   ["the colors in Settings", page => menuEntry(page, "Settings"), "#settings-dialog .color-sets"],
-  ["the own name, from the talk", page => page.locator('.feed [data-seq="1"] button.name').click(), NAMING],
+  // On a wide page the name of the own message is there for the keyboard alone.
+  ["the own name, from the talk", async page => {
+    await page.locator('.feed [data-seq="1"] button.name').focus();
+    await page.keyboard.press("Enter");
+  }, NAMING],
   ["the own name in Settings", async page => {
     await menuEntry(page, "Settings");
     await page.locator(".person-choice").click();
