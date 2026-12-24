@@ -334,12 +334,13 @@ class RunnerCase(unittest.TestCase):
     def wake_behind(self, wake_id=WAKE):
         """One accepted wake whose turn runs in a thread, up to its `wait`."""
         self.proc.gate = threading.Event()
-        self.addCleanup(self.proc.gate.set)
         answer, turn = self.runner.wake(wake_id, "operator")
         self.assertEqual(answer, {"accepted": True})
         worker = threading.Thread(target=self.runner.run, args=(turn,))
         worker.start()
         self.addCleanup(worker.join, 10)
+        # The last cleanup runs first: the call is let go, and then the join sees the end of the whole turn.
+        self.addCleanup(self.proc.gate.set)
         self.assertTrue(self.proc.waiting.wait(5))
         return worker
 

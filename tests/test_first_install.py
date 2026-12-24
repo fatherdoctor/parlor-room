@@ -10,6 +10,7 @@ import shlex
 import shutil
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,9 @@ from unittest.mock import patch
 
 from parlor_room.main import main
 from parlor_room.onboard import find, join, person, wizard
+
+# The helpers import each other by their bare names, also when this file is loaded as `tests.test_first_install`.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_onboard_join import own_processes
 from test_room_live import AGENT, ROOT
 from test_start_agent import OWN_VARIABLES, Terminal, end_all, put_program
@@ -48,6 +52,14 @@ sys.argv = ["claude", str(transcript), "/nonexistent", "parlor-room", "member"]
 ENROLL_FIELD = "key"
 TEST_PROCESS = "PARLOR_TEST_PROCESS"
 TEST_PORT = "PARLOR_TEST_PORT"
+# Python loads this at its start from the PYTHONPATH of the test. Setup starts the server as a process of its own, so no
+# patch of this file reaches it. It lets our two servers, and no other one, share the port that `own_port` holds.
+SHARE_PORT = '''
+import sys
+if "serve" in sys.orig_argv:
+    from http.server import HTTPServer
+    HTTPServer.allow_reuse_port = True
+'''
 COMMAND = re.compile(r"(?<![\w./-])(?:[\w./~-]*/)?parlor-room [a-z][a-z-]*(?: claude)?\b")
 PAGES = ("README.md", "docs/first-ten-minutes.md", "docs/setup-and-recovery.md",
          "docs/linking-agents.md", "docs/security-model.md")
@@ -95,6 +107,19 @@ class FirstInstallTests(unittest.TestCase):
                     command[0] == "git" and result.returncode == 129 and "usage: git" in result.stdout),
                     result.stdout + result.stderr)
 
+    @unittest.skipUnless(sys.platform == "linux", "the rules for a shared port are those of Linux")
+    def test_no_other_server_takes_the_port_during_a_restart(self):
+        address = ("127.0.0.1", self.own_port())
+
+        def server(ours):
+            kind = type("Kind", (socketserver.TCPServer,), {"allow_reuse_address": True, "allow_reuse_port": ours})
+            return kind(address, socketserver.BaseRequestHandler)
+
+        for _ in range(2):  # Before the first start, and between the stop and the next start.
+            with self.assertRaises(OSError):
+                server(ours=False).server_close()
+            server(ours=True).server_close()
+
     @unittest.skipUnless(shutil.which("tmux") and hasattr(socket, "SO_PEERCRED")
                          and Path("/proc/self/stat").exists() and os.geteuid(), "requires non-root Linux and tmux")
     def test_first_install(self):
@@ -111,11 +136,14 @@ class FirstInstallTests(unittest.TestCase):
         shell.chmod(0o700)
         put_program(programs / "claude", CLAUDE)
         port = self.own_port()
+        at_start = work / "at-start"
+        at_start.mkdir()
+        (at_start / "sitecustomize.py").write_text(SHARE_PORT)
         environment = {key: value for key, value in os.environ.items() if key not in OWN_VARIABLES}
         environment.update({TEST_PORT: str(port)})
         environment.update(HOME=str(self.home), PATH=str(programs), SHELL=str(shell), TMUX_TMPDIR=str(work),
                            DISPLAY=":0", PYTHONDONTWRITEBYTECODE="1",
-                           PYTHONPATH=str(ROOT), **{TEST_PROCESS: str(os.getpid())})
+                           PYTHONPATH=f"{ROOT}:{at_start}", **{TEST_PROCESS: str(os.getpid())})
         self.enterContext(patch.dict(os.environ, environment, clear=True))
         self.addCleanup(end_all)
         folders = {name: self.home / name.lower() for name in ("Rivet", "Moss", "Kite")}
@@ -213,11 +241,12 @@ class FirstInstallTests(unittest.TestCase):
 
     def own_port(self):
         """A port that stays ours while the server is down. Setup takes the first free one of a few fixed ports, so the
-        setup of another test that runs beside this one would take ours during the restart, and its server would answer
-        our cookie with 401. A socket that is bound and does not listen keeps the port from every other program that asks
-        for a free one, and SO_REUSEADDR on both sides still lets our server bind it and listen."""
+        setup of another test that runs beside this one could take ours during the restart, and its server would answer
+        our cookie with 401. A socket that is bound and does not listen keeps the port. It has no SO_REUSEADDR, so a
+        server that sets only that, as each one of Python does, is refused, also when it names this port. SO_REUSEPORT
+        on both sides lets our own server in (`SHARE_PORT`)."""
         held = self.enterContext(socket.socket())
-        held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
         held.bind(("127.0.0.1", 0))
         return held.getsockname()[1]
 
@@ -322,7 +351,8 @@ def agent_in_test(pid, commands=person.AGENT_COMMANDS):
 
 if __name__ == "__main__":
     own = int(os.environ[TEST_PORT])
-    with (patch.multiple(wizard, DEFAULT_PORT=own, LAST_PORT=own),
+    # The test holds the port for our server, so the look of setup, which would find it taken, is answered here.
+    with (patch.multiple(wizard, DEFAULT_PORT=own, LAST_PORT=own, is_free=lambda port: port == own),
           patch.object(find, "read_processes", own_processes),
           patch.object(person, "agent_above", agent_in_test),
           patch.object(join, "agent_above", agent_in_test)):
