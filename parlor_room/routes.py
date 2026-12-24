@@ -37,6 +37,8 @@ class Route:
     # The limit of a bytes route. A ceremony's JSON body has one too, below the limit of every JSON body.
     max_bytes: int | None = None
     types: tuple = ()  # lower case, without parameters
+    # Optional `(request) -> bool | Response` deciding under the access lock whether a touch is needed.
+    touch: Callable | None = None
 
     def __post_init__(self):
         if self.body not in ("json", "bytes"):
@@ -61,6 +63,7 @@ PERMISSIONS = {
     ("GET", "/api/me"): "viewer",
     ("POST", "/api/logout"): "viewer",
     ("POST", "/api/devices/revoke"): "viewer",  # the handler: the caller's own device, or the caller is an owner
+    ("POST", "/api/devices/link"): ("viewer", "touch"),
     ("GET", "/api/sessions"): "viewer",
     ("GET", "/api/events"): "viewer",
     ("GET", "/api/history"): "viewer",
@@ -124,6 +127,18 @@ def permitted(role, minimum):
     return have is not None and need is not None and have >= need
 
 
+def permission_role(row):
+    """The role word of a PERMISSIONS row, or None when the row has no role."""
+    if isinstance(row, tuple) and len(row) == 2 and row[1] == "touch":
+        return row[0]
+    return row
+
+
+def permission_touch(row):
+    """Whether a PERMISSIONS row names the word `touch`."""
+    return isinstance(row, tuple) and len(row) == 2 and row[1] == "touch"
+
+
 def check_permissions(table):
     """Raise ValueError that names the route when `table` and PERMISSIONS do not hold the same routes, or a row has
     a role that is none of the three words. Only ENROLL has a row and no route. Its row is None, and so are the
@@ -136,17 +151,19 @@ def check_permissions(table):
     for key in (*table, enroll, *ceremonies):
         if key not in PERMISSIONS:
             raise no(key, "has no row in PERMISSIONS")
-    for key, role in PERMISSIONS.items():
+    for key, row in PERMISSIONS.items():
         if key == enroll:
-            if role is not None or key in table:
+            if row is not None or key in table:
                 raise no(key, "is the enrollment without a cookie: its row is None and it is in no table")
         elif key not in table:
             raise no(key, "has a row in PERMISSIONS and is in no module")
         elif key in ceremonies:
-            if role is not None:
+            if row is not None:
                 raise no(key, "is a ceremony without a cookie: its row is None")
-        elif _rank(role) is None:
+        elif _rank(permission_role(row)) is None:
             raise no(key, "has a role in PERMISSIONS that is not viewer, operator or owner")
+        elif permission_touch(row) and key[0] != "POST":
+            raise no(key, "is not a POST route and cannot require a touch")
 
 
 class Device:
@@ -177,6 +194,13 @@ class Device:
         the browser presents in the write of the new one. The handler still never sees the cookie."""
         return commit(self._token)
 
+    def maker(self):
+        """The `by` record of a touch made by this session, or None when it has no passkey."""
+        passkey = self._access.session_passkey(self._token) if hasattr(self._access, "session_passkey") else None
+        if not passkey or not self.account_id or not self.device_id:
+            return None
+        return {"account": self.account_id, "session": self.device_id, "passkey": passkey}
+
 
 @dataclass(frozen=True)
 class Request:
@@ -195,6 +219,8 @@ class Response:
     data: dict
     audit: dict | None = None  # extra audit fields, from the allowed names only
     token: str | None = None  # the value of a new session: server.py sets the cookie, and no body carries it
+    max_age: int | None = None  # cookie Max-Age in seconds when `token` is set; None uses SESSION_SECONDS
+    retry_after: int | None = None  # Retry-After header in seconds, for 429
 
 
 @dataclass(frozen=True)

@@ -6,19 +6,28 @@ import copy
 import io
 import json
 import secrets
+import tempfile
+import time
 import unittest
+from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import parlor_room.audit as records
-from parlor_room import access_api, routes
-from parlor_room.access import digest
+from parlor_room import access_api, passkeys_command, routes
+from parlor_room.access import Access, digest, public_id
+from parlor_room.challenges import Pending
+from parlor_room.passkey_verify import DEFAULT_OPENSSL
+from parlor_room.sessions import Settings
+from parlor_room.site_config import NO_OPENSSL, NO_PASSKEY_NAME
 from v03_fakes import ISSUED, FakeAccess
 
 ME = "/api/me"
 ACCOUNTS = "/api/accounts"
 UPDATE = "/api/accounts/update"
 REVOKE = "/api/devices/revoke"
+LINK = "/api/devices/link"
 SIGNED_OUT = (401, {"error": "Open a one-time Parlor Room link"})
 GARDEN = {"id": "box-1", "label": "Garden"}
 
@@ -71,9 +80,12 @@ class AccessApiTests(unittest.TestCase):
                 second = self.access.sign_in(who)
                 code, answer = self.call(ME, who)
                 self.assertEqual(code, 200)
-                self.assertEqual({key: answer[key] for key in ("account", "label", "role", "capabilities", "mail")},
+                self.assertEqual({key: answer[key] for key in ("account", "label", "role", "capabilities", "mail",
+                                                               "mode", "has_passkey", "passkeys", "passkey_status")},
                                  {"account": who, "label": label, "role": role,
-                                  "capabilities": list(routes.capabilities(role)), "mail": []})
+                                  "capabilities": list(routes.capabilities(role)), "mail": [],
+                                  "mode": "link", "has_passkey": False, "passkeys": [],
+                                  "passkey_status": "name_needed"})
                 self.assertEqual({device["id"]: device["this"] for device in answer["devices"]},
                                  {self.device_id(who): True, self.device_id(second): False})
                 for device in answer["devices"]:
@@ -274,6 +286,96 @@ class AccessApiTests(unittest.TestCase):
                 self.assertEqual(self.call(ACCOUNTS, who, {"label": "Juniper"}), (503, {"error": "not_built"}))
         self.assertEqual(self.access.record, before)
         self.assertIs(self.call(ACCOUNTS, "kite")[1]["can_add"], False)
+
+    def test_me_reports_passkey_status_in_link_mode(self):
+        self.addCleanup(passkeys_command._proved.clear)
+        with tempfile.TemporaryDirectory() as folder:
+            settings = Settings({
+                "bind": "127.0.0.1", "port": 0, "hosts": ["parlor.localhost:8447"],
+                "clients": ["127.0.0.1/32"], "sign_in": {"name": "parlor.localhost"},
+                "access_file": str(Path(folder) / "access.json"), "sessions": [],
+            })
+            settings.access = self.access
+            request = routes.Request(settings=settings, query={}, body=None,
+                                     device=routes.Device(self.access, self.values["kite"]))
+            for missing, proves, expected in (
+                    (NO_PASSKEY_NAME, True, "name_needed"),
+                    (NO_OPENSSL.format(path=DEFAULT_OPENSSL), True, "openssl_needed"),
+                    (None, False, "openssl_needed"),
+                    (None, True, "ready")):
+                passkeys_command._proved.clear()
+                with (self.subTest(expected=expected, missing=missing, proves=proves),
+                      patch.object(passkeys_command, "passkeys_missing", return_value=missing),
+                      patch.object(passkeys_command, "openssl_proves", return_value=proves)):
+                    response = self.send(ME, request)
+                    self.assertEqual((response.code, response.data["mode"], response.data["passkey_status"]),
+                                     (200, "link", expected))
+
+    def test_me_lists_passkeys_and_marks_this_session(self):
+        with tempfile.TemporaryDirectory() as folder:
+            access = Access(Path(folder) / "access.json")
+            owner_link = access.mode_change_link()
+            row = next(row for row in access.read()["invitations"] if row["digest"] == digest(owner_link))
+            pending = lambda item, ident: Pending(credential=ident, key=None, link=item["digest"],
+                                                  account=item["account"], revision=item["revision"],
+                                                  purpose=item["purpose"], link_row=item)
+            judged = lambda ident, synced: {"id": ident, "algorithm": -7, "key": {"x": "KEYX", "y": "KEYY"},
+                                            "count": 0, "backup_eligible": synced, "backed_up": synced}
+            first_cookie = access.store_passkey(pending(row, "cred-1"), judged("cred-1", True), label="Phone")
+            owner = access.principal(first_cookie).account_id
+            access.change(lambda data: data["accounts"].append({"id": "moss", "label": "Moss"}))
+            moss_old = access.redeem(access.issue(account="moss"))
+            moss_cookie = None
+            # Add a second passkey for owner and one for moss.
+            second_link = access.issue(account=owner, purpose="passkey",
+                                       by={"account": owner, "session": access.principal(first_cookie).device_id,
+                                           "passkey": "cred-1"})
+            second_row = next(item for item in access.read()["invitations"] if item["digest"] == digest(second_link))
+            second_cookie = access.store_passkey(pending(second_row, "cred-2"), judged("cred-2", False), label="Laptop")
+            moss_link = access.issue(account="moss", purpose="passkey",
+                                     by={"account": owner, "session": access.principal(second_cookie).device_id,
+                                         "passkey": "cred-2"})
+            moss_row = next(item for item in access.read()["invitations"] if item["digest"] == digest(moss_link))
+            # Enroll moss with a passkey on another session, keeping moss_old without a passkey?
+            # Note: storing the first passkey of an account ends its old cookies, so add moss_old after or test before.
+            moss_cookie = access.store_passkey(pending(moss_row, "cred-3"), judged("cred-3", True), label="Moss Key")
+            # Simulate an old link-mode session that still exists in passkey mode without a passkey.
+            now = time.time()
+            today = datetime.now(timezone.utc).date().isoformat()
+            moss_old = "L" * 43
+            access.change(lambda data: data["devices"].append({
+                "id": "d0d0d0d0d0d0", "account": "moss", "revision": 1, "digest": digest(moss_old),
+                "issued": now, "expires": now + 30 * 86400, "last_used_day": today, "passkey": None,
+            }))
+
+            settings = SimpleNamespace(access=access)
+            owner_req = routes.Request(settings=settings, query={}, body=None,
+                                       device=routes.Device(access, second_cookie))
+            owner_me = self.send(ME, owner_req)
+            self.assertEqual(owner_me.code, 200)
+            self.assertEqual(owner_me.data["mode"], "passkey")
+            self.assertTrue(owner_me.data["has_passkey"])
+            self.assertNotIn("passkey_status", owner_me.data)
+            self.assertEqual([(item["id"], item["label"], item["syncs"], item["this"])
+                              for item in owner_me.data["passkeys"]],
+                             [(public_id("cred-1"), "Phone", True, False),
+                              (public_id("cred-2"), "Laptop", False, True)])
+
+            old_req = routes.Request(settings=settings, query={}, body=None,
+                                     device=routes.Device(access, moss_old))
+            old_me = self.send(ME, old_req)
+            self.assertEqual(old_me.code, 200)
+            self.assertEqual(old_me.data["mode"], "passkey")
+            self.assertFalse(old_me.data["has_passkey"])
+            self.assertEqual([(item["id"], item["this"]) for item in old_me.data["passkeys"]],
+                             [(public_id("cred-3"), False)])
+            self.assertTrue(access.allows(moss_cookie))
+
+    def test_device_link_refuses_in_link_mode_and_without_passkey(self):
+        for who in self.values:
+            with self.subTest(who=who):
+                self.assertEqual(self.call(LINK, who, {}), (409, {"error": "link_mode"}))
+        self.assertEqual(self.call(LINK, "x" * 43, {}), SIGNED_OUT)
 
 
 if __name__ == "__main__":

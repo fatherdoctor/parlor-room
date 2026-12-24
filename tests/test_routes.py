@@ -27,6 +27,7 @@ PAGE = {"events": [], "earlier": None}
 # The routes of the people, with their action words. Only account creation is still unavailable.
 PEOPLE = {
     ("GET", "/api/me"): None, ("POST", "/api/devices/revoke"): "device_revoke",
+    ("POST", "/api/devices/link"): "device_link",
     ("GET", "/api/accounts"): None, ("POST", "/api/accounts"): "account_create",
     ("POST", "/api/accounts/update"): "account_change"}
 
@@ -165,6 +166,10 @@ class PermissionTests(unittest.TestCase):
             ("a role for a ceremony", table, {("POST", "/api/passkey/sign-in"): "viewer"},
              "POST /api/passkey/sign-in"),
             ("a ceremony in no module", without_options, {}, "POST /api/passkey/options"),
+            ("a touch row with an unknown role", table, {("POST", "/api/send"): ("admin", "touch")}, "POST /api/send"),
+            ("a touch row on GET", table, {("GET", "/api/me"): ("viewer", "touch")}, "GET /api/me"),
+            ("a row with an unknown second word", table, {("POST", "/api/send"): ("viewer", "other")},
+             "POST /api/send"),
         ]
         for name, routes_of_case, rows, named in cases:
             with (self.subTest(name), patch.dict(routes.PERMISSIONS, rows),
@@ -381,6 +386,8 @@ class RouteTests(unittest.TestCase):
                     self.assertNotIn("digest", json.dumps(body))
                 elif path == "/api/accounts":
                     self.assertEqual((status, body), (503, {"error": "not_built"}))
+                elif path == "/api/devices/link":
+                    self.assertEqual((status, body), (409, {"error": "link_mode"}))
                 else:
                     self.assertEqual(status, 404 if path.endswith("revoke") else 422)
                 self.assertEqual(self.call(method, path), (401, {"error": "Open a one-time Parlor Room link"}))

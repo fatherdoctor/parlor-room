@@ -167,7 +167,8 @@ class RoleTests(unittest.TestCase):
         cookies = {account["id"]: self.access.sign_in(account["id"]) for account in PEOPLE[:3]}
         roles = {account["id"]: account["role"] for account in PEOPLE}
         self.assertEqual(set(routes.PERMISSIONS) - {("POST", routes.ENROLL)}, set(self.server.routes))
-        for (method, path), minimum in routes.PERMISSIONS.items():
+        for (method, path), row in routes.PERMISSIONS.items():
+            minimum = routes.permission_role(row)
             if minimum is None:
                 continue
             route = self.server.routes[method, path]
