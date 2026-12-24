@@ -102,17 +102,20 @@ test("a tap types while connecting, and connection changes and refreshes keep te
   }
 });
 
-test("a draft stranded by a new generation shows why on a 360 px phone and sends after one press, with no reload", async () => {
+const earlierReply = { id: "a1", role: "assistant", text: "Earlier reply", timestamp: 1 };
+const otherReply = { id: "b1", role: "assistant", text: "Different reply", timestamp: 2 };
+
+test("a draft stranded by a new generation warns on a 360 px phone and sends after two presses", async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const { page, sends, input } = await openPage(browser, 360);
-    await page.evaluate(snapshot => window.testEmit("snapshot", snapshot), ready);
+    await page.evaluate(snapshot => window.testEmit("snapshot", snapshot), { ...ready, events: [earlierReply] });
     await input.tap();
     await page.keyboard.type("Typed before the blip");
-    // The terminal drops out for a moment and comes back: the live view gets a new generation.
     await page.evaluate(snapshot => window.testEmit("snapshot", snapshot),
-      { status: "Terminal unavailable.", send: false, generation: "other-generation", events: [] });
-    await page.evaluate(snapshot => window.testEmit("snapshot", snapshot), { ...ready, generation: "new-generation" });
+      { ...ready, send: false, generation: null, events: [] });
+    await page.evaluate(snapshot => window.testEmit("snapshot", snapshot),
+      { ...ready, generation: "new-generation", events: [otherReply] });
     // The notice or the activity line carries it, whichever does not already show the same text.
     const reason = page.locator("#notice:visible, #activity-status:visible");
     assert.equal(await reason.count(), 1);
@@ -129,6 +132,52 @@ test("a draft stranded by a new generation shows why on a 360 px phone and sends
     await waitForSends(sends, 1);
     assert.deepEqual(sends[0].body, { session: session.id, text: "Typed before the blip", generation: "new-generation" });
     await sends[0].route.fulfill({ status: 204 });
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a draft follows a new generation when the snapshots share an entry", async t => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const cases = [
+      { name: "same entries", events: [earlierReply] },
+      { name: "same entries after a snapshot without a generation", events: [earlierReply], gap: true },
+      { name: "empty conversation", events: [], warns: true },
+      { name: "other entries after matching entries", events: [earlierReply], changes: true, warns: true },
+    ];
+    for (const { name, events, gap, changes, warns } of cases) {
+      await t.test(name, async () => {
+        const { page, sends, input } = await openPage(browser);
+        try {
+          const emit = snapshot => page.evaluate(value => window.testEmit("snapshot", value), snapshot);
+          const send = page.locator("#send");
+          const reason = page.locator("#notice:visible, #activity-status:visible");
+          const staleDraft = /The session changed after you typed this/;
+          const generation = changes ? "other-generation" : "new-generation";
+          await emit({ ...ready, events });
+          await input.fill("Draft before restart");
+          if (gap) await emit({ ...ready, generation: null, events: [], send: false });
+          await emit({ ...ready, generation: "new-generation", events });
+          if (changes) await emit({ ...ready, generation, events: [otherReply] });
+
+          if (warns) {
+            assert.match((await reason.allTextContents()).join("\n"), staleDraft);
+            await send.tap({ force: true });
+            assert.equal(sends.length, 0);
+            assert.match(await page.locator("#notice").textContent(), /Press Send again/);
+          } else {
+            assert.doesNotMatch((await reason.allTextContents()).join("\n"), staleDraft);
+          }
+          await send.tap();
+          await waitForSends(sends, 1);
+          assert.deepEqual(sends[0].body, { session: session.id, text: "Draft before restart", generation });
+          await sends[0].route.fulfill({ status: 204 });
+        } finally {
+          await page.close();
+        }
+      });
+    }
   } finally {
     await browser.close();
   }

@@ -189,17 +189,15 @@ export function connectSession() {
     state.turnStartedAt = snapshot.turn_started_at;
     state.lastActivity = snapshot.last_activity;
     state.context = snapshot.context;
-    // Text typed before the page ever knew a conversation belongs to the first one it learns.
-    if (state.draft && state.draftGeneration === null) state.draftGeneration = state.generation;
-    if (state.draft && state.generation && state.draftGeneration !== state.generation) {
-      state.feedback = { text: STALE_DRAFT, error: true };
-    }
+    const hasDraft = state.draft || state.draftPictures?.length;
+    // A draft started before the page knows a conversation belongs to the first one it learns.
+    if (hasDraft && state.draftGeneration === null) state.draftGeneration = state.generation;
     const nextEvents = Array.isArray(snapshot.events) ? snapshot.events.filter(item => item && typeof item === "object") : [];
     const serialized = JSON.stringify(nextEvents);
     const previousCursor = state.earlier;
     if (previousGeneration !== state.generation) {
       state.older = undefined;
-      if (typeof holdOutbox === "function") holdOutbox(state);
+      if (typeof holdOutbox === "function") holdOutbox(state, previousGeneration);
     }
     if (typeof restoreOutbox === "function") restoreOutbox(state, snapshot);
     if (state.older === undefined) state.earlier = snapshot.earlier ?? null;
@@ -215,6 +213,13 @@ export function connectSession() {
       renderEvents(state);
     } else if ((state.outbox?.length || state.heldMessages) && reconcileOutbox(state)) {
       renderEvents(state);
+    }
+    if (state.generation) {
+      if (hasDraft && state.draftGeneration !== state.generation) {
+        state.feedback = { text: STALE_DRAFT, error: true };
+      } else if (state.feedback?.text === STALE_DRAFT) {
+        state.feedback = undefined;
+      }
     }
     const pending = Array.isArray(snapshot.pending) ? snapshot.pending.filter(item =>
       item && (typeof item.id === "string" || Number.isSafeInteger(item.id)) && typeof item.summary === "string") : [];
