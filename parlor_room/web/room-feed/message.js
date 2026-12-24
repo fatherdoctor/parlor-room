@@ -8,6 +8,7 @@ import { renderMarkdown } from "../lib/markdown.js";
 import { currentLook } from "../looks.js";
 import { Bubble } from "../messages/bubble.js";
 import { Receipt } from "../messages/receipt.js";
+import { addCodeBar } from "../messages/row.js";
 import { rowClock, rowDate } from "../messages/transcript-view.js";
 import { usePerson } from "../settings/person.js";
 import { html, useLayoutEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
@@ -92,11 +93,13 @@ function drawText(source, handles, to, person) {
 }
 
 // Preact owns only the box: the nodes change only with the text, so another redraw leaves a selection alone.
-function Copy({ drawn }) {
+function Copy({ drawn, codeBars }) {
   const box = useRef(null);
   useLayoutEffect(() => {
     box.current.replaceChildren(...drawn.nodes);
-  }, [drawn]);
+    // A code box of an agent has its copy button, as in a one-on-one chat.
+    if (codeBars) for (const pre of box.current.querySelectorAll("pre")) addCodeBar(pre);
+  }, [drawn, codeBars]);
   return html`<div class="copy markdown" ref=${box}></div>`;
 }
 
@@ -206,7 +209,7 @@ export function Message({ item, post, feed, members, snapshot, roomId, direct, o
       after=${mark && html`<${Receipt} ...${mark} again=${() => sendPostAgain(roomId, item.id)} />`} data-color=${(sender.member ?? sender.person)?.color}
       data-short=${drawn.short && !image && !item.ref && !pitch ? "true" : undefined} data-folded=${folded ? "true" : undefined} data-seq=${item.seq}
       data-note=${isNote(item) ? "true" : undefined} data-to-person=${drawn.atPerson ? "true" : undefined}>
-      <${Copy} drawn=${drawn} />
+      <${Copy} drawn=${drawn} codeBars=${sender.role === "agent"} />
       ${kind === "notice" && html`<${Time} stamp=${item.timestamp} />`}
       <${Reference} item=${item} links=${snapshot.room?.links} />
       ${image && html`<${MessageImage} item=${item} image=${image} roomId=${roomId} senderName=${sender.name} />`}
