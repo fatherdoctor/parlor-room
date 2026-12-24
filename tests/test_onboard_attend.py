@@ -271,9 +271,10 @@ class World(unittest.TestCase):
 
     # The helper.
 
-    def start_helper(self):
+    def start_helper(self, hold=None):
         """The helper in this process, so that a test can stand in for the account of the server. `end` of the
-        answer ends it as a signal does."""
+        answer ends it as a signal does. With the event `hold` its first look waits for that event, and this call does
+        not wait for the look: `looked` of the answer says when it is over."""
         helper = attend.Helper(AGENT_ID)
         self.addCleanup(helper.close)
         helper.open()
@@ -282,11 +283,13 @@ class World(unittest.TestCase):
         def first_look():
             del helper.look  # From here on it is the method of the class again.
             try:
+                if hold is not None:
+                    hold.wait(WAIT)
                 look()
             finally:
                 looked.set()
 
-        helper.look = first_look
+        helper.look, helper.looked = first_look, looked
         thread = threading.Thread(target=helper.attend, daemon=True)
         thread.start()
 
@@ -299,7 +302,8 @@ class World(unittest.TestCase):
         self.addCleanup(end)
         # The thread looks once at its start. A test that went on before could end and start the agent under that look,
         # which then writes the files at a moment that the test did not choose.
-        self.assertTrue(looked.wait(WAIT), "the helper did not look at its start")
+        if hold is None:
+            self.assertTrue(looked.wait(WAIT), "the helper did not look at its start")
         return helper
 
     def helper_command(self):
@@ -946,6 +950,35 @@ class RelinkTests(World):
             self.test_the_link_waits_for_the_two_files_of_the_owner()
         # The one look by the clock was over before the test did anything.
         self.assertEqual((looks[0], looks.count("helper")), ("helper", 1))
+
+    def test_each_delay_of_a_busy_machine_alone_breaks_the_course(self):
+        """The counterpart of the test above: what happens without the wait for the first look, and with the limit of
+        the product for an answer. Each delay alone breaks one assert of the course, and nothing else differs."""
+        limit = ask_server.ASK_SECONDS
+        self.looks_by_hand()
+        # The first look of the helper's thread comes when the session is back: it writes the three files at once, and
+        # the course wants them as they were before.
+        hold = threading.Event()
+        helper = self.start_helper(hold)
+        before = self.three()
+        self.end_agent()
+        process = self.start_again()
+        self.assertEqual(self.three(), before)
+        hold.set()
+        self.assertTrue(helper.looked.wait(WAIT), "the late look did not end")
+        self.assertNotEqual(self.three(), before)
+        self.assertEqual([row["owner_process"] for row in self.three().values()], [process] * 3)
+
+        # An answer of the server that takes longer than the limit is a no: the message is not typed, so the new
+        # conversation gets no file. The same answer with a longer limit is a yes.
+        self.clear("session-b")
+        helper.look()
+        self.transcript = self.project / "session-b.jsonl"
+        with self.server_is(delay=limit + 0.1):
+            for seconds, typed in ((limit, False), (WAIT, True)):
+                with self.subTest(limit=seconds), patch.object(ask_server, "ASK_SECONDS", seconds):
+                    sent = self.send("After the clear.", transcript="new")
+                    self.assertEqual((sent.get("accepted"), self.transcript.exists()), (typed, typed))
 
     def other_version(self):
         """Another version on the disk ends the helper with status 0, and what keeps it starts the new code."""

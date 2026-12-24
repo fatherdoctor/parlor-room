@@ -2,6 +2,7 @@
 
 import contextlib
 import http.cookiejar
+import io
 import json
 import os
 import re
@@ -19,10 +20,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from parlor_room.main import main
-from parlor_room.onboard import find, join, person
+from parlor_room.onboard import find, join, person, wizard
+from parlor_room.room import service, store
+from parlor_room.site_config import DISPLAY_CHOICES
 from test_onboard_join import own_processes
 from test_room_live import AGENT, ROOT
 from test_start_agent import OWN_VARIABLES, Terminal, end_all, put_program
@@ -97,11 +101,36 @@ class FirstInstallTests(unittest.TestCase):
                     command[0] == "git" and result.returncode == 129 and "usage: git" in result.stdout),
                     result.stdout + result.stderr)
 
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.geteuid(), "requires a normal account and SO_PEERCRED")
+    def test_setup_waits_for_a_socket_that_a_long_home_cannot_hold(self):
+        """Why the story stalls at "setup question" each time when its home lies below a long folder.
+
+        The rooms of the site start in both homes. In the long one they open no member socket, and `Setup.serves`, for
+        which `setup` waits before its third question, asks for that socket all the same. When `setup` goes on without
+        it, the second row says True."""
+        self.addCleanup(store.configure, ())
+        for name, folder, serves in (("short", "home", True), ("long", "h" * join.MAX_SOCKET, False)):
+            with (self.subTest(name), tempfile.TemporaryDirectory(prefix="first-", dir="/tmp") as root,
+                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+                home = Path(root).resolve() / folder
+                home.mkdir(mode=0o700)
+                # Nothing here opens the port, so another program may hold it.
+                with (patch.dict(os.environ, {"HOME": str(home), "PATH": os.environ["PATH"]}, clear=True),
+                      patch.object(wizard, "is_free", return_value=True)):
+                    setup = wizard.Setup(SimpleNamespace(yes=True, name=None, time_zone=None, port=None, access_file=None,
+                                                         **dict.fromkeys(DISPLAY_CHOICES)))
+                    setup.make_site()
+                    # The port is said to answer as ours, so only the socket is left to decide.
+                    with (service.running(setup.settings),
+                          patch.object(setup, "holders", return_value={wizard.doctor.OURS})):
+                        self.assertIs(setup.serves(), serves)
+
     @unittest.skipUnless(shutil.which("tmux") and hasattr(socket, "SO_PEERCRED")
                          and Path("/proc/self/stat").exists() and os.geteuid(), "requires non-root Linux and tmux")
     def test_first_install(self):
         # Not below the checkout or TMPDIR: a Unix socket takes a path of 107 bytes, and the site has sockets in this
-        # home. With a longer path `setup` never finds its server, and stops before its third question.
+        # home. With a longer path `setup` never finds its server, and stops before its third question
+        # (`test_setup_waits_for_a_socket_that_a_long_home_cannot_hold`).
         work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="first-", dir="/tmp"))).resolve()
         self.home = work / "home"
         programs = self.home / "bin"
@@ -127,6 +156,12 @@ class FirstInstallTests(unittest.TestCase):
         plain = self.terminal(["claude"], folders["Rivet"])
         self.until(lambda: "Ready" in plain.text, "plain terminal")
         plain.send("Hello\r")
+        # An agent session of the same account that is not of this test: `setup` must not ask about it. With a fourth
+        # question the story would stop at "setup completion".
+        other = work / "other"
+        other.mkdir()
+        stranger = self.terminal(["claude"], other, HOME=str(other))
+        self.until(lambda: "Ready" in stranger.text, "the session that is not of this test")
 
         setup = self.terminal(self.directions.command("./parlor-room setup"), ROOT)
         seen = 0
@@ -224,8 +259,8 @@ class FirstInstallTests(unittest.TestCase):
         self.assertEqual(self.replies(history, expected), expected)
         self.assertEqual(site.read_bytes(), original, "the site configuration changed during the story")
 
-    def terminal(self, command, folder):
-        terminal = Terminal(command, folder)
+    def terminal(self, command, folder, **variables):
+        terminal = Terminal(command, folder, **variables)
 
         def cleanup():
             if terminal.process.poll() is None:
