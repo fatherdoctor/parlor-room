@@ -143,6 +143,9 @@ def _check(algorithm, public_key, data, signature, program):
     if algorithm == ES256 and not _strict_ecdsa(signature):
         raise _Rejected("signature_format")
     key = _public_der(algorithm, public_key)
+    # `openssl dgst` reads no more than the size of the key and ignores what follows.
+    if algorithm == RS256 and len(signature) != (public_key["n"].bit_length() + 7) // 8:
+        raise _Rejected("signature_format")
     program = _trusted_program(program)
     deadline = time.monotonic() + TIME_LIMIT
     _check_version(program, deadline)

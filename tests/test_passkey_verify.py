@@ -34,6 +34,8 @@ class VerifyInput(unittest.TestCase):
             (RS256, {"n": (1 << 2047) + 1, "e": 4}, b"", b"x", "key"),
             (RS256, {"n": (1 << 4096) + 1, "e": 3}, b"", b"x", "key"),
             (RS256, {"n": 29, "e": 3}, b"", b"x", "key"),
+            (RS256, {"n": (1 << 2047) + 1, "e": 3}, b"", bytes(255), "signature_format"),
+            (RS256, {"n": (1 << 2047) + 1, "e": 3}, b"", bytes(257), "signature_format"),
             (ES256, _PUBLIC, b"", _DER + b"\0", "signature_format"),
             (ES256, _PUBLIC, b"", bytes.fromhex("3006020180020101"), "signature_format"),
             (ES256, _PUBLIC, b"", bytes.fromhex("3006020100020101"), "signature_format"),
@@ -146,6 +148,7 @@ class VerifyWithOpenSSL(unittest.TestCase):
                 signature = sign(private, data)
                 self.assertTrue(verify(algorithm, public, data, signature))
                 self.assertFalse(verify(algorithm, public, data + b"x", signature))
+                self.assertFalse(verify(algorithm, public, data, signature + b"\0"))
 
     def test_wycheproof(self):
         folder = os.environ.get("PARLOR_WYCHEPROOF_DIR")
