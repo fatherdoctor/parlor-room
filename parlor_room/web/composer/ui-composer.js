@@ -1,6 +1,6 @@
 // The composer of a session and the footer around it: the draft, Send and Stop, delivery notices and recovered
 // drafts. ComposerBox (box.js) draws the box; this file decides what it shows.
-import { renderApprovals } from "../approvals/ui-approvals.js";
+import { cardsCover, renderApprovals } from "../approvals/ui-approvals.js";
 import { answered, request } from "../core/api.js";
 import {
   activityStatus, answerUpcalls, composer, conversationHistory, element, events, followSessions, message, notice, setNotice,
@@ -273,9 +273,38 @@ export function renderFooter() {
   if (state.feedback?.blocked && !sendBlockReason(active, state, message.value)) {
     state.feedback = null;
   }
+  // A snapshot from just before a confirmed decision still says that the question is open. The person answered that one.
+  // `resolved` holds only such questions: a snapshot without the question takes its ID out (core/stream.js).
+  const answeredHere = !state.pending?.length && state.resolved?.size > 0;
+  // The terminal can report a dialog independently of the permission cards.
+  const separateWait = state.status === "Respond to the dialog in the terminal."
+    || state.pendingCount > (state.pending?.length ?? 0) + (state.resolved?.size ?? 0);
+  const inTerminal = state.connection === "connected" && (separateWait
+    || (hasPermissionPrompt(state) && !answeredHere && !cardsCover(active, state)));
+  const decision = state.feedback?.decision;
+  // The line about one question must not stand beside the card of another one.
+  if (decision && state.pending?.some(item => !decision.known.includes(String(item.id)))) state.feedback = null;
+  if (!inTerminal) {
+    if (state.feedback) state.feedback.beforeQuestion = true;
+  } else if (state.feedback) {
+    // No older line hides such a question. The reason of a stale draft then stands in the line of renderActivity.
+    // The words after a press of Stop stay while its turn does.
+    const { beforeQuestion, text } = state.feedback;
+    const stopPressed = typeof state.controls?.stop === "string" && state.stopPress?.token === state.controls.stop;
+    if ((beforeQuestion && !stopPressed) || text === STALE_DRAFT || (decision && decision.list !== state.pending)) {
+      state.feedback = null;
+    }
+  }
   if (state.feedback) {
-    setNotice(state.feedback.text, state.feedback.error);
-  } else if (state.connection === "connected" && !active.approvals && hasPermissionPrompt(state)) {
+    const { text, error } = state.feedback;
+    // The word on one question must not hide another one that has no card. The error lines name the terminal themselves.
+    const others = state.pending?.filter(item => String(item.id) !== decision?.id) ?? [];
+    // Nor does any other line that stays, such as the word on a stop. Only "Stopping…" stands alone: its verdict comes.
+    const anotherWaits = inTerminal && (decision
+      ? !error && (separateWait || decision.passed || (others.length > 0 && !cardsCover(active, { pending: others })))
+      : text !== "Stopping…" && !text.includes("in the terminal"));
+    setNotice(anotherWaits ? `${text} Answer permission prompts in the terminal.` : text, error);
+  } else if (inTerminal) {
     // A question of a terminal session with a Stop to offer: one Escape says no to it (docs/designs/stop-a-turn.md,
     // section 4). Stop never says yes. Approvals that wait for a decision (`pending`) keep the old line, and so does
     // a Stop that cannot be pressed: the box shows it only while its text is blank, and one press uses up its token.

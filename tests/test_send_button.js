@@ -74,6 +74,7 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
   vm.runInContext(
     declarations([
       "STALE_DRAFT", "STALE_DRAFT_KEPT", "setNotice", "sendBlockReason", "hasPermissionPrompt",
+      "heldItems", "terminalQuestion", "cardsCover",
       "logBlockReason", "visibleBlockReason", "syncComposer", "renderActivity", "renderFooter", "keepStaleDraft",
       "answered", "SEND_ANSWER_MS", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put",
     ]) + moduleScript("messages/ui-outbox.js"),
@@ -338,6 +339,89 @@ async function test() {
   );
   pendingWithWebApprovals.env.renderFooter();
   assert.equal(pendingWithWebApprovals.notice.hidden, true);
+
+  // A session that can show approvals names the terminal unless a card of the page answers all that waits.
+  const card = { id: "1", summary: "Run command", choices: [{ id: "a", label: "Yes" }, { id: "b", label: "No", scope: "This time" }] };
+  const broken = { ...card, id: "2", choices: [{ id: "a", label: "Yes" }, { id: "b" }] };
+  const stop = { active: true, stop: "one" };
+  for (const [name, session, overrides, line] of [
+    ["a card", { approvals: true }, { status: open, pending: [card] }, null],
+    ["a card beside a Stop", { approvals: true }, { status: open, pending: [card], controls: stop }, null],
+    ["no card", { approvals: true }, { status: open }, /terminal/],
+    ["no card, beside a Stop", { approvals: true }, { status: open, controls: stop }, stopLine],
+    ["another dialog and no card", { approvals: true }, { status: "Respond to the dialog in the terminal." }, /terminal/],
+    ["another dialog beside a card", { approvals: true },
+      { status: "Respond to the dialog in the terminal.", pending: [card] }, /terminal/],
+    ["more waits than cards", { approvals: true }, { status: open, pending: [card], pendingCount: 2 }, /terminal/],
+    ["a choice without a label", { approvals: true }, { pending: [broken] }, /terminal/],
+    ["no choices", { approvals: true }, { pending: [{ ...card, choices: [] }] }, /terminal/],
+    ["two choices with one ID", { approvals: true }, { pending: [{ ...card, choices: [card.choices[0], card.choices[0]] }] }, /terminal/],
+    ["one of two questions has a card", { approvals: true }, { pending: [card, broken] }, /terminal/],
+    ["a session that shows no approvals", { approvals: false }, { pending: [card] }, /terminal/],
+  ]) {
+    const h = makeHarness(session, overrides, "");
+    h.env.renderFooter();
+    assert.equal(h.notice.hidden, line === null, `${name}: ${h.notice.textContent}`);
+    if (line) assert.match(h.notice.textContent, line, name);
+  }
+
+  // The line that is there already, and what the next snapshot makes of it.
+  const said = { text: "Earlier line", error: false };
+  const decided = known => ({ ...said, decision: { id: "1", list: [], known } });
+  for (const [name, feedback, change, line] of [
+    ["an older line and a question without a card", said, { status: open }, /^Answer .*terminal/],
+    ["the words after a press of Stop, and the turn is still there", said,
+      { status: open, controls: stop, stopPress: { token: "one" } }, /^Earlier line Answer .*terminal/],
+    ["an older line and a question with a card", said, { status: open, pending: [card] }, /^Earlier/],
+    ["the snapshot is older than the confirmed decision", decided([]), { status: open, pending: [], resolved: new Set(["1"]) }, /^Earlier/],
+    ["another question without a card after a decision", decided([]), { status: open, pending: [] }, /^Answer .*terminal/],
+    ["the card of a new question after a decision", decided(["1"]), { status: open, pending: [{ ...card, id: "3" }] }, /^$/],
+    ["the same question after an uncertain decision", decided(["1"]), { status: open, pending: [card] }, /^Earlier/],
+  ]) {
+    const h = makeHarness({ approvals: true }, { feedback: { ...feedback }, resolved: new Set() }, "");
+    h.env.renderFooter();
+    assert.match(h.notice.textContent, /^Earlier/, name);
+    Object.assign(h.state, change);
+    h.env.renderFooter();
+    assert.match(h.notice.textContent, line, name);
+  }
+
+  // The word on a decision, before any later snapshot: it stays, and a question that has no card is named beside it.
+  for (const [name, pending, passed, resolved, namesTerminal, status = open] of [
+    ["the answered question was the only one", [], false, ["1"], false],
+    ["the question closed, and the snapshot is from before that", [], false, [], false],
+    ["a snapshot already brought another question without a card", [], true, [], true],
+    ["a second question has no card", [broken], false, ["1"], true],
+    ["a second question has a card", [{ ...card, id: "3" }], false, ["1"], false],
+    ["a separate terminal dialog survives confirmation", [], false, ["1"], true, "Respond to the dialog in the terminal."],
+  ]) {
+    const decision = { id: "1", list: pending, known: pending.map(item => item.id), passed };
+    const h = makeHarness({ approvals: true },
+      { status, pending, resolved: new Set(resolved), feedback: { ...said, decision } }, "");
+    h.env.renderFooter();
+    assert.match(h.notice.textContent, /^Earlier/, name);
+    assert.equal(/terminal/.test(h.notice.textContent), namesTerminal, name);
+  }
+
+  // A line that comes while a question without a card is open names the terminal too. Only a stop on its way stands alone.
+  for (const [text, namesTerminal] of [["Stopping…", false], ["Stopped.", true], ["Could not stop. It still works.", true]]) {
+    const h = makeHarness({ approvals: true }, { status: open, feedback: { text, error: false } }, "");
+    h.env.renderFooter();
+    assert.ok(h.notice.textContent.startsWith(text), text);
+    assert.equal(/in the terminal/.test(h.notice.textContent), namesTerminal, text);
+  }
+
+  // Typing takes the line away, and the question that was answered here does not come back as one for the terminal.
+  const typed = makeHarness({ approvals: true }, { status: open, resolved: new Set(["1"]) }, "Hi");
+  typed.env.renderFooter();
+  assert.equal(typed.notice.hidden, true);
+
+  // A stale draft keeps its reason in sight, and does not hide the question.
+  const staleQuestion = makeHarness({ approvals: true },
+    { status: open, generation: "gen-2", feedback: { text: staleReason, error: true } }, "Hi");
+  staleQuestion.env.renderFooter();
+  assert.match(staleQuestion.notice.textContent, /^Answer .*terminal/);
+  assert.equal(staleQuestion.env.activityStatus.textContent, staleReason);
 }
 
 test().then(() => console.log("Send button carries every disabled reason, clicks never fail silently, and permission banner shows only for open prompts."))
