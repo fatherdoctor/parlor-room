@@ -46,6 +46,9 @@ sys.argv = ["claude", str(transcript), "/nonexistent", "parlor-room", "member"]
 ''' + AGENT
 
 ENROLL_FIELD = "key"
+# When a step counts as stalled. Every step ends with its event, so only a failure waits this long. It is longer than the
+# longest wait of the product in one step: `setup` gives its server 20 seconds to start.
+STEP_SECONDS = 40
 TEST_PROCESS = "PARLOR_TEST_PROCESS"
 COMMAND = re.compile(r"(?<![\w./-])(?:[\w./~-]*/)?parlor-room [a-z][a-z-]*(?: claude)?\b")
 PAGES = ("README.md", "docs/first-ten-minutes.md", "docs/setup-and-recovery.md",
@@ -97,8 +100,9 @@ class FirstInstallTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("tmux") and hasattr(socket, "SO_PEERCRED")
                          and Path("/proc/self/stat").exists() and os.geteuid(), "requires non-root Linux and tmux")
     def test_first_install(self):
-        self.deadline = time.monotonic() + 48
-        work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix=".first-", dir=ROOT)))
+        # Not below the checkout or TMPDIR: a Unix socket takes a path of 107 bytes, and the site has sockets in this
+        # home. With a longer path `setup` never finds its server, and stops before its third question.
+        work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="first-", dir="/tmp"))).resolve()
         self.home = work / "home"
         programs = self.home / "bin"
         programs.mkdir(mode=0o700, parents=True)
@@ -126,13 +130,24 @@ class FirstInstallTests(unittest.TestCase):
 
         setup = self.terminal(self.directions.command("./parlor-room setup"), ROOT)
         seen = 0
+
+        def ended():
+            """What setup printed, without the sign-in link, when it has ended."""
+            if setup.process.poll() is None:
+                return None
+            setup.reader.join(STEP_SECONDS)
+            return re.sub(r"http://\S+", "<browser address>", setup.text)
+
+        def question():
+            output = ended()
+            self.assertIsNone(output, f"setup ended before its question: {output}")
+            return re.search(r"\[[^\r\n]+\]:? $", setup.text[seen:])
+
         for _ in range(3):
-            self.until(lambda: re.search(r"\[[^\r\n]+\]:? $", setup.text[seen:]), "setup question")
+            self.until(question, "setup question")
             seen = len(setup.text)
             setup.send("\n")
-        self.until(lambda: setup.process.poll() is not None, "setup completion")
-        setup.reader.join(2)
-        safe_output = re.sub(r"http://\S+", "<browser address>", setup.text)
+        safe_output = self.until(ended, "setup completion")
         self.assertEqual(setup.process.returncode, 0, safe_output)
         self.directions.see(setup.text)
         serve = next(words for words in self.directions.commands if words.endswith("parlor-room serve"))
@@ -149,20 +164,21 @@ class FirstInstallTests(unittest.TestCase):
         site = self.home / ".config/parlor-room/site.json"
         original = site.read_bytes()
 
-        rivet = self.agent("Rivet")
+        rivet = self.until(lambda: self.agent("Rivet"), "Rivet's request")
         self.assertEqual((rivet["state"], rivet["can_write"], rivet["can_wake"]), ("asks", False, False))
         self.allow(rivet, writable=False)
-        self.assertTrue(self.snapshot(rivet["id"])["events"])
+        self.assertTrue(self.snapshot(rivet["id"], lambda shown: shown["events"], "Rivet's conversation")["events"])
 
         moss = self.start(start, folders["Moss"], "Moss")
         self.allow(moss)
-        empty = self.snapshot(moss["id"])
+        # Before the gate of the agent answered, the page can send nothing, and the generation still changes.
+        empty = self.snapshot(moss["id"], lambda shown: shown["send"], "Moss's open terminal")
         self.assertFalse(empty["events"])
         self.request("/api/send", {"session": moss["id"], "generation": empty["generation"],
                                   "text": "Hello from Parlor Room. Answer with one sentence.",
                                   "id": secrets.token_hex(16)})
-        self.until(lambda: any(event["role"] == "assistant" for event in self.snapshot(moss["id"])["events"]),
-                   "first answer")
+        self.snapshot(moss["id"], lambda shown: any(event["role"] == "assistant" for event in shown["events"]),
+                      "first answer")
 
         kite = self.start(start, folders["Kite"], "Kite")
         self.change_agent("not-now", kite, "not_now")
@@ -200,7 +216,8 @@ class FirstInstallTests(unittest.TestCase):
 
         pid, = [pid for pid in own_processes("/proc") if self.is_server(pid)]
         os.kill(pid, signal.SIGTERM)
-        self.until(lambda: not self.is_server(pid), "server stopped")
+        # Its command line is gone a moment before its port is free, so this waits for the end of the process.
+        self.until(lambda: find.read_process(Path(f"/proc/{pid}"), pid) is None, "server stopped")
         self.terminal(self.directions.command(serve), ROOT)
         self.until(self.server_ready, "server restarted")
         self.assertEqual(self.agent("Moss")["state"], "allowed")
@@ -220,18 +237,21 @@ class FirstInstallTests(unittest.TestCase):
         return terminal
 
     def until(self, look, step):
-        while time.monotonic() < self.deadline:
+        deadline = time.monotonic() + STEP_SECONDS
+        while time.monotonic() < deadline:
             if result := look():
                 return result
             time.sleep(0.05)
         self.fail(f"First install stalled at {step}")
 
-    def request(self, path, body=None, status=200):
+    def request(self, path, body=None, status=200, ready=None):
+        """The answer to one request; of a stream the first snapshot that is `ready`, or None when it ended before."""
         headers = {"Origin": self.origin, "Content-Type": "application/json"}
         data = None if body is None else json.dumps(body).encode()
         request = urllib.request.Request(self.origin + path, data, headers)
         try:
-            response = self.browser.open(request, timeout=2)
+            # The server itself waits 2 seconds for a snapshot and longer for the receipt of a message.
+            response = self.browser.open(request, timeout=STEP_SECONDS)
         except urllib.error.HTTPError as error:
             response = error
         with response:
@@ -240,13 +260,17 @@ class FirstInstallTests(unittest.TestCase):
                 return None
             if path.startswith("/api/events?"):
                 for line in response:
-                    if line.startswith(b"data: "):
-                        return json.loads(line[6:])
-                self.fail("The session stream did not provide a snapshot")
+                    # A heartbeat and the end of a stream have an empty object.
+                    if line.startswith(b"data: ") and (shown := json.loads(line[6:])) and ready(shown):
+                        return shown
+                return None
             return json.load(response)
 
-    def snapshot(self, identifier):
-        return self.request("/api/events?" + urllib.parse.urlencode({"session": identifier}))
+    def snapshot(self, identifier, ready, step):
+        """Wait in one stream, as the page does. A new stream for each look would soon be refused: the server allows
+        an account three, and sees only after some seconds that one was closed."""
+        path = "/api/events?" + urllib.parse.urlencode({"session": identifier})
+        return self.until(lambda: self.request(path, ready=ready), step)
 
     def agent(self, label):
         return next((row for row in self.request("/api/agents")["agents"] if row["label"] == label), None)
@@ -272,7 +296,7 @@ class FirstInstallTests(unittest.TestCase):
         return self.until(lambda: (row := self.agent(label)) and row["running"] and row, f"{label}'s request")
 
     def tmux(self, *words):
-        return subprocess.check_output(["tmux", *words], text=True, timeout=3)
+        return subprocess.check_output(["tmux", *words], text=True, timeout=STEP_SECONDS)
 
     def pane_session(self, folder):
         return next(line.split(" ", 1)[0] for line in self.tmux(

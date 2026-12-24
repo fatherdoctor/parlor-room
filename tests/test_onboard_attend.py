@@ -33,6 +33,7 @@ from unittest.mock import patch
 
 from parlor_room.onboard import ask_server, attend, join, member_files, paths, permission_rule
 from parlor_room.room.wake_paste import WAKE_LINE
+from parlor_room.terminal_gate import Gate
 from parlor_room.terminal_owner import NO_RECEIPT, NONE, OPEN, OTHER_CONVERSATION, TWO, USED, process_identity
 from test_ask_server import StandIn
 
@@ -276,6 +277,16 @@ class World(unittest.TestCase):
         helper = attend.Helper(AGENT_ID)
         self.addCleanup(helper.close)
         helper.open()
+        look, looked = helper.look, threading.Event()
+
+        def first_look():
+            del helper.look  # From here on it is the method of the class again.
+            try:
+                look()
+            finally:
+                looked.set()
+
+        helper.look = first_look
         thread = threading.Thread(target=helper.attend, daemon=True)
         thread.start()
 
@@ -286,6 +297,9 @@ class World(unittest.TestCase):
 
         helper.end = end
         self.addCleanup(end)
+        # The thread looks once at its start. A test that went on before could end and start the agent under that look,
+        # which then writes the files at a moment that the test did not choose.
+        self.assertTrue(looked.wait(WAIT), "the helper did not look at its start")
         return helper
 
     def helper_command(self):
@@ -758,9 +772,18 @@ class RelinkTests(World):
                          (False, False, used, [WAKE_LINE]))
 
     def looks_by_hand(self):
-        """No look comes by the clock but the first one of a helper."""
+        """No look comes by the clock but the first one of a helper, which is over when `start_helper` returns. Each look
+        and each input then counts once, so the short limits of the product for tmux, for the server and for a send do not
+        end one on a busy machine: `HelperTests` has the case of a server that is too slow."""
         self.server.then = YES
         self.enterContext(patch.multiple(attend, LOOK_SECONDS=3600, AWAY_LOOK_SECONDS=3600))
+        call = Gate.call
+
+        def patient_call(gate, *words, data=None, timeout=None):
+            return call(gate, *words, data=data, timeout=WAIT)
+
+        self.enterContext(patch.multiple(Gate, call=patient_call, send_seconds=WAIT))
+        self.enterContext(patch.object(ask_server, "ASK_SECONDS", WAIT))
 
     def test_the_pin_of_a_first_file_outlasts_each_write_and_each_start_of_the_helper(self):
         """The conversation got its file after the registration. The file that was pinned then is the only one, also
@@ -905,6 +928,24 @@ class RelinkTests(World):
         after = self.three()
         self.assertEqual([row["owner_process"] for row in after.values()], [process] * 3)
         self.assertEqual([after[name]["transcript"] for name in ("session", "link")], [str(self.transcript)] * 2)
+
+    def test_the_link_waits_also_on_a_busy_machine(self):
+        """The same course while the first look of the helper's own thread comes late, and while each answer of the
+        server takes longer than the product waits for it."""
+        look, test, looks = attend.Helper.look, threading.get_ident(), []
+
+        def late_look(helper):
+            own = threading.get_ident() == test
+            if not own:
+                time.sleep(0.5)
+            look(helper)
+            looks.append("test" if own else "helper")
+
+        self.enterContext(patch.object(attend.Helper, "look", late_look))
+        with self.server_is(delay=ask_server.ASK_SECONDS + 0.1):
+            self.test_the_link_waits_for_the_two_files_of_the_owner()
+        # The one look by the clock was over before the test did anything.
+        self.assertEqual((looks[0], looks.count("helper")), ("helper", 1))
 
     def other_version(self):
         """Another version on the disk ends the helper with status 0, and what keeps it starts the new code."""
