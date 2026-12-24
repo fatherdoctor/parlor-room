@@ -81,8 +81,13 @@ test("a face in the head, in the list and at a message opens the same menu; the 
     await page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1).click();
     assert.deepEqual(await items(), all.slice(1), "no chat of its own in the list");
     await page.keyboard.press("Escape");
-    for (const person of ['.room-side .member[data-role="operator"] button.name', '.message[data-role="operator"] .face']) {
-      await page.locator(person).click();
+    // The own message shows no face and no name on a wide page, and the keyboard finds the button of its name. The test with
+    // one touch below presses the face on a phone.
+    for (const person of ['.room-side .member[data-role="operator"] button.name', '.message[data-role="operator"] button.name']) {
+      if (person.startsWith(".message")) {
+        await page.locator(person).focus();
+        await page.keyboard.press("Enter");
+      } else await page.locator(person).click();
       await page.getByRole("heading", { name: "Your name and icon" }).waitFor();
       assert.equal(await menu.count(), 0, person);
       await page.keyboard.press("Escape");

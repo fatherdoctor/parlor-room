@@ -62,7 +62,7 @@ test("desktop actions align with the first line, and one click reveals every too
     assert.equal(await page.locator("details.activity").count(), 1);
     assert.equal(await page.locator(".activity script").count(), 0);
     assert.equal(await reply.locator(".message-actions").count(), 0);
-    assert.equal(await page.locator(".events").evaluate(node => getComputedStyle(node).rowGap), "11.2px", "the distance of a room");
+    assert.equal(await page.locator(".events").evaluate(node => getComputedStyle(node).rowGap), "22px", "the distance of a room");
     await tool.locator("summary").click();
     const samples = tool.locator(".activity-item code");
     assert.equal(await samples.count(), 2);

@@ -35,3 +35,20 @@
   background: var(--panel);
   color: var(--muted);
 }
+
+/* A wide screen: the text has the whole column, and the person's own message stands at the right. The name of another person
+   in a room is no button, so that message keeps its place at the left. */
+@media (min-width: 44.0625rem) {
+  .message .copy { font-weight: 400; line-height: 1.3125rem; }
+  .message .copy > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) { max-inline-size: none; }
+  .message[data-kind="message"][data-role="operator"]:not(:has(.by > span.name)) > .body { justify-self: end; max-inline-size: 75%; }
+  /* The time waits for the pointer or the keyboard. It stands in the last line, below it, or before an own message. */
+  .stamp { inset-block-end: .1875rem; inset-inline-end: 0; }
+  .stamp[data-place="line"] { visibility: hidden; }
+  .stamp[data-place="tap"] { inset-block: 100% auto; padding-inline: 0; border: 0; border-radius: 0; background: var(--page); }
+  .message[data-role="operator"] > .body > .stamp { inset: .625rem 100% auto auto; margin-inline-end: .5rem; }
+  :is(.events[data-times] .message, .message.show-actions, .message:focus-within, .history:focus-visible .message) .stamp[data-place] { visibility: visible; }
+}
+@media (min-width: 44.0625rem) and (hover: hover) {
+  .message:hover .stamp[data-place] { visibility: visible; }
+}
