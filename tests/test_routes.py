@@ -83,6 +83,10 @@ class TableTests(unittest.TestCase):
             ("GET", "/api/picture"): None, ("POST", "/api/picture"): "picture",
             # The mail of the people it was granted to: tests/test_mail_api.py has what they answer.
             ("GET", "/api/mail"): None, ("GET", "/api/mail/list"): None, ("GET", "/api/mail/item"): None,
+            # The two passkey ceremonies: tests/test_signin_api.py has what they answer.
+            ("POST", "/api/passkey/options"): "passkey_options",
+            ("POST", "/api/passkey/register"): "passkey_register",
+            ("POST", "/api/passkey/sign-in"): "passkey_sign_in",
             **PEOPLE})
 
     def test_the_table_is_built_from_the_room_modules_too(self):
@@ -137,12 +141,17 @@ class PermissionTests(unittest.TestCase):
         routes.check_permissions(table)
         self.assertEqual(set(routes.PERMISSIONS) - set(table), {("POST", "/api/enroll")})
         self.assertIsNone(routes.PERMISSIONS["POST", "/api/enroll"])
+        # No cookie: the enrollment, and the three steps of the passkey ceremonies by name.
+        self.assertEqual({key for key, role in routes.PERMISSIONS.items() if role is None},
+                         {("POST", "/api/enroll"), ("POST", "/api/passkey/options"),
+                          ("POST", "/api/passkey/register"), ("POST", "/api/passkey/sign-in")})
 
     def test_a_table_and_rows_that_differ_are_an_error_that_names_the_route(self):
         table = api_table()
         sample = {("GET", "/api/sample"): Route(handler=Mock())}
         enroll = {("POST", "/api/enroll"): Route(handler=Mock())}
         without_me = {key: route for key, route in table.items() if key != ("GET", "/api/me")}
+        without_options = {key: route for key, route in table.items() if key != ("POST", "/api/passkey/options")}
         cases = [
             ("a route without a row", {**table, **sample}, {}, "GET /api/sample"),
             ("a row without a route", without_me, {}, "GET /api/me"),
@@ -153,6 +162,9 @@ class PermissionTests(unittest.TestCase):
             ("no role for a route with a cookie", table, {("POST", "/api/send"): None}, "POST /api/send"),
             ("the enrollment in a module", {**table, **enroll}, {}, "POST /api/enroll"),
             ("a role for the enrollment", table, {("POST", "/api/enroll"): "viewer"}, "POST /api/enroll"),
+            ("a role for a ceremony", table, {("POST", "/api/passkey/sign-in"): "viewer"},
+             "POST /api/passkey/sign-in"),
+            ("a ceremony in no module", without_options, {}, "POST /api/passkey/options"),
         ]
         for name, routes_of_case, rows, named in cases:
             with (self.subTest(name), patch.dict(routes.PERMISSIONS, rows),
@@ -296,8 +308,10 @@ class RouteTests(unittest.TestCase):
         self.assertTrue(self.server.routes)
         for method, path in self.server.routes:
             with self.subTest(method=method, path=path):
-                self.assertEqual(self.call(method, path),
-                                 (401, {"error": "Open a one-time Parlor Room link"}))
+                # The steps of the passkey ceremonies have no cookie; every other check comes before them too.
+                if routes.PERMISSIONS[method, path] is not None:
+                    self.assertEqual(self.call(method, path),
+                                     (401, {"error": "Open a one-time Parlor Room link"}))
                 refused = (403, {"error": "Request origin is not allowed"})
                 self.assertEqual(self.call(method, path, cookie=self.cookie, origin="http://unrelated.test"), refused)
                 if method == "POST":
@@ -329,21 +343,21 @@ class RouteTests(unittest.TestCase):
 
     def test_a_device_names_who_asks_and_a_revoked_one_nobody(self):
         token = self.cookie.split("=", 1)[1]
-        fields = ("device_id", "account_id", "role", "revision", "mail")
+        fields = ("device_id", "account_id", "role", "revision", "mail", "mode")
         listing = self.access.accounts()
         person, = listing["accounts"]
         browser, = listing["devices"]
-        today = (browser["id"], person["id"], "owner", 1, ())
+        today = (browser["id"], person["id"], "owner", 1, (), "link")
         self.assertNotEqual(browser["id"], digest(token)[:12])
         self.assertEqual(browser["account"], person["id"])
         device = routes.Device(self.access, token)
         self.assertEqual(tuple(getattr(device, name) for name in fields), today)
-        self.assertEqual(self.access.principal(token), Principal(*today, "link"))
+        self.assertEqual(self.access.principal(token), Principal(*today))
         self.assertTrue(device.allowed())
         self.access.rotate()
         # A sign-out may arrive with such a cookie, so this must not raise.
         gone = routes.Device(self.access, token)
-        self.assertEqual(tuple(getattr(gone, name) for name in fields), (None,) * 5)
+        self.assertEqual(tuple(getattr(gone, name) for name in fields), (None,) * 6)
         self.assertEqual((gone.id, gone.allowed(), device.allowed()), (digest(token), False, False))
 
     def test_a_cookie_is_allowed_exactly_when_it_has_a_principal(self):

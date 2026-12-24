@@ -24,7 +24,7 @@ from .enroll_limit import Limit
 from .logout_api import LOGOUT
 from .messages import MAX_JSON, MessageError
 from .room.pipeline import Refusal
-from .routes import (ENROLL, PERMISSIONS, ROLES, Blob, Device, Request, Response, Stream, build_table,
+from .routes import (CEREMONIES, ENROLL, PERMISSIONS, ROLES, Blob, Device, Request, Response, Stream, build_table,
                      check_permissions, load_table, permitted)
 from .sessions_api import named_session
 
@@ -400,7 +400,17 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(response, Blob):
             self.blob_response(response)
         else:
-            self.json_response(response.code, response.data, fields=response.audit)
+            # A new session comes as `token`, and the cookie gets the attributes of every other one.
+            self.json_response(response.code, response.data, token=response.token, fields=response.audit)
+
+    def same_origin_fetch(self, url):
+        """Where the browser says from which site the request of a ceremony comes, it is this origin (design
+        sign-in.md, section 8). A browser that sends no such header has passed the check of the Origin."""
+        sent = self.headers.get_all("Sec-Fetch-Site", [])
+        if url.path in CEREMONIES and sent and sent != ["same-origin"]:
+            self.json_response(403, {"error": "Request origin is not allowed"}, result="origin_refused")
+            return False
+        return True
 
     def valid_request(self, write=False):
         host = self.headers.get("Host", "")
@@ -563,9 +573,10 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"event: rotate\ndata: {}\n\n")
             self.wfile.flush()
 
-    def body(self):
+    def body(self, limit=None):
+        """The JSON object of the body. `limit` is the lower limit of a route that has one."""
         length = int(self.headers.get("Content-Length", 0))
-        if self.headers.get_content_type() != "application/json" or not 0 < length <= MAX_JSON:
+        if self.headers.get_content_type() != "application/json" or not 0 < length <= min(limit or MAX_JSON, MAX_JSON):
             raise ValueError("A bounded JSON request is required")
         raw = self.rfile.read(length)
         if not self.server.cancel_deadline() or len(raw) != length:
@@ -635,10 +646,11 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("The request body is incomplete")
         return b"".join(pieces)
 
-    def checked_request(self, url, body=None, raw=None, content_type=None):
+    def checked_request(self, url, body=None, raw=None, content_type=None, peer=None):
         """What a handler receives, once the Host, the Origin, the cookie and the body have passed."""
         return Request(settings=self.settings, query=parse_qs(url.query), body=body,
-                       device=Device(self.settings.access, self.session_token()), raw=raw, content_type=content_type)
+                       device=Device(self.settings.access, self.session_token()), raw=raw, content_type=content_type,
+                       peer=peer)
 
     def audit_response(self, code, fields=None, result=None):
         """Write the record that this request owes, once. A 403 is a refused role or a refusal of a handler; the
@@ -658,7 +670,7 @@ class Handler(BaseHTTPRequestHandler):
         # Set before the checks, so a refused write leaves its record too.
         self.post_audit = "enroll" if url.path == ENROLL else route and route.action
         try:
-            if self.valid_request(write=True):
+            if self.valid_request(write=True) and self.same_origin_fetch(url):
                 self.post_action(url, route)
         finally:
             self.audit_response(500)
@@ -669,6 +681,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.enroll()
             elif not route:
                 self.json_response(404, {"error": "Unknown route"})
+            elif url.path in CEREMONIES:
+                self.ceremony(url, route)
             elif url.path == LOGOUT:
                 if self.may_sign_out():
                     response = route.handler(self.checked_request(url, self.body()))
@@ -691,16 +705,39 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, RuntimeError):
             self.json_response(503, {"error": "Provider unavailable or delivery unconfirmed"})
 
-    def enroll(self):
-        """Redeem a sign-in key. A try takes its place before the key is looked at, and only a success gives it back,
-        so guesses at the same moment cannot all pass. The peer is the address of the connection: no header names it."""
-        self.actor = {"actor_id": ANONYMOUS}
-        offered = self.body().get("key")
-        peer = self.client_address[0]
+    def place_taken(self, peer):
+        """Take the place of a sign-in try in the two throttles, of the peer and of the site. False: the answer 429
+        is sent. The peer is the address of the connection: no header names it."""
         wait = self.server.enroll_limit.reserve(peer)
         if wait:
             self.json_response(429, {"error": "Too many sign-in attempts", "retry_after": wait}, retry_after=wait,
                                result="throttled")
+        return not wait
+
+    def ceremony(self, url, route):
+        """One step of a passkey ceremony, without a cookie. As for the enrollment, a try takes its place before the
+        key or the passkey is looked at, and a refusal (401) keeps it: guesses at the same moment cannot all pass."""
+        self.actor = {"actor_id": ANONYMOUS}
+        body = self.body(route.max_bytes)
+        peer = self.client_address[0]
+        if not self.place_taken(peer):
+            return
+        response = route.handler(self.checked_request(url, body, peer=peer))
+        if response.code != 401:
+            self.server.enroll_limit.give_back(peer)
+        if response.token:
+            # The person who signed in, by the IDs of the access file.
+            self.name_actor(self.settings.access.principal(response.token))
+        self.json_response(response.code, response.data, token=response.token, fields=response.audit,
+                           result="throttled" if response.code == 429 else None)
+
+    def enroll(self):
+        """Redeem a sign-in key. A try takes its place before the key is looked at, and only a success gives it back,
+        so guesses at the same moment cannot all pass."""
+        self.actor = {"actor_id": ANONYMOUS}
+        offered = self.body().get("key")
+        peer = self.client_address[0]
+        if not self.place_taken(peer):
             return
         # The cookie of this browser goes too: a link for another account ends the old session in the same write.
         token = self.settings.access.redeem(offered, previous=self.session_token())
