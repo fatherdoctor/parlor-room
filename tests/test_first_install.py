@@ -1,6 +1,7 @@
 """The first install through the CLI and the HTTP requests made by the page."""
 
 import contextlib
+import http.client
 import http.cookiejar
 import io
 import json
@@ -23,9 +24,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from parlor_room.access import COOKIE
 from parlor_room.main import main
 from parlor_room.onboard import find, join, person, wizard
 from parlor_room.room import service, store
+from parlor_room.server import Server
 from parlor_room.site_config import DISPLAY_CHOICES
 from test_onboard_join import own_processes
 from test_room_live import AGENT, ROOT
@@ -54,6 +57,7 @@ ENROLL_FIELD = "key"
 # longest wait of the product in one step: `setup` gives its server 20 seconds to start.
 STEP_SECONDS = 40
 TEST_PROCESS = "PARLOR_TEST_PROCESS"
+TEST_PORT = "PARLOR_TEST_PORT"
 COMMAND = re.compile(r"(?<![\w./-])(?:[\w./~-]*/)?parlor-room [a-z][a-z-]*(?: claude)?\b")
 PAGES = ("README.md", "docs/first-ten-minutes.md", "docs/setup-and-recovery.md",
          "docs/linking-agents.md", "docs/security-model.md")
@@ -75,6 +79,28 @@ class Directions:
         if name != "./parlor-room" and not shutil.which(name):
             raise AssertionError(f"The printed command is unavailable: {name}")
         return [sys.executable, "-B", str(Path(__file__).resolve()), *args]
+
+
+def new_setup():
+    """`setup --yes` with no other option, in the home folder of the environment."""
+    return wizard.Setup(SimpleNamespace(yes=True, name=None, time_zone=None, port=None, access_file=None,
+                                        **dict.fromkeys(DISPLAY_CHOICES)))
+
+
+def own_port(test):
+    """A port that is of this test until it ends, also while no server listens there.
+
+    The socket is bound and never listens. The system then gives the port to nobody who asks for any free one, and a
+    server that names it can still take it, as both sides set SO_REUSEADDR."""
+    holder = test.enterContext(socket.socket())
+    holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    holder.bind(("127.0.0.1", 0))
+    return holder.getsockname()[1]
+
+
+def only_port(port):
+    """`setup` takes this port, in the place of the range that every copy of Parlor Room on this computer tries."""
+    return patch.multiple(wizard, DEFAULT_PORT=port, LAST_PORT=port)
 
 
 class FirstInstallTests(unittest.TestCase):
@@ -117,13 +143,44 @@ class FirstInstallTests(unittest.TestCase):
                 # Nothing here opens the port, so another program may hold it.
                 with (patch.dict(os.environ, {"HOME": str(home), "PATH": os.environ["PATH"]}, clear=True),
                       patch.object(wizard, "is_free", return_value=True)):
-                    setup = wizard.Setup(SimpleNamespace(yes=True, name=None, time_zone=None, port=None, access_file=None,
-                                                         **dict.fromkeys(DISPLAY_CHOICES)))
+                    setup = new_setup()
                     setup.make_site()
                     # The port is said to answer as ours, so only the socket is left to decide.
                     with (service.running(setup.settings),
                           patch.object(setup, "holders", return_value={wizard.doctor.OURS})):
                         self.assertIs(setup.serves(), serves)
+
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.geteuid(), "requires a normal account and SO_PEERCRED")
+    def test_another_site_on_the_port_answers_401_to_our_browser(self):
+        """Why the story needs a port of its own. Two copies of `setup` that look while no server listens choose the
+        same port. When the other server is there first, as in the moment of our restart, ours cannot start, and the
+        other one answers 401 to the browser that is signed in here."""
+        self.addCleanup(store.configure, ())
+        for name, count, status in (("both sites on one port", 1, 401), ("each site on a port of its own", 2, 200)):
+            ports = [own_port(self) for _ in range(count)]
+            with (self.subTest(name), tempfile.TemporaryDirectory(prefix="first-", dir="/tmp") as root,
+                  patch.dict(os.environ, {"HOME": root, "PATH": os.environ["PATH"]}, clear=True),
+                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()),
+                  contextlib.ExitStack() as running):
+                sites = []
+                for folder, port in (("other", ports[0]), ("ours", ports[-1])):
+                    home = Path(root).resolve() / folder
+                    home.mkdir(mode=0o700)
+                    os.environ["HOME"] = str(home)
+                    with only_port(port):
+                        setup = new_setup()
+                        setup.make_site()
+                    sites.append(setup.settings)
+                other, ours = sites
+                cookie = ours.access.redeem(ours.access.issue())
+                running.enter_context(service.running(ours))
+                servers = {other.port: running.enter_context(Server(other))}
+                with contextlib.suppress(OSError):  # The port is taken: the other server stays in its place.
+                    servers[ours.port] = running.enter_context(Server(ours))
+                with contextlib.closing(http.client.HTTPConnection("127.0.0.1", ours.port, timeout=STEP_SECONDS)) as browser:
+                    browser.request("GET", "/api/sessions", headers={"Cookie": f"{COOKIE}={cookie}"})
+                    servers[ours.port].handle_request()
+                    self.assertEqual(browser.getresponse().status, status)
 
     @unittest.skipUnless(shutil.which("tmux") and hasattr(socket, "SO_PEERCRED")
                          and Path("/proc/self/stat").exists() and os.geteuid(), "requires non-root Linux and tmux")
@@ -146,6 +203,9 @@ class FirstInstallTests(unittest.TestCase):
         environment.update(HOME=str(self.home), PATH=str(programs), SHELL=str(shell), TMUX_TMPDIR=str(work),
                            DISPLAY=":0", PYTHONDONTWRITEBYTECODE="1",
                            PYTHONPATH=str(ROOT), **{TEST_PROCESS: str(os.getpid())})
+        # No other server of this computer comes to our port, neither before `setup` starts ours nor while it restarts
+        # (`test_another_site_on_the_port_answers_401_to_our_browser`).
+        environment[TEST_PORT] = str(own_port(self))
         self.enterContext(patch.dict(os.environ, environment, clear=True))
         self.addCleanup(end_all)
         folders = {name: self.home / name.lower() for name in ("Rivet", "Moss", "Kite")}
@@ -366,7 +426,7 @@ def agent_in_test(pid, commands=person.AGENT_COMMANDS):
 
 
 if __name__ == "__main__":
-    with (patch.object(find, "read_processes", own_processes),
+    with (patch.object(find, "read_processes", own_processes), only_port(int(os.environ[TEST_PORT])),
           patch.object(person, "agent_above", agent_in_test),
           patch.object(join, "agent_above", agent_in_test)):
         main(sys.argv[1:])

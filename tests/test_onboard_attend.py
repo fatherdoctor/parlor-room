@@ -16,10 +16,12 @@ import json
 import os
 import re
 import secrets
+import select
 import shlex
 import shutil
 import signal
 import socket
+import socketserver
 import stat
 import subprocess
 import sys
@@ -789,6 +791,12 @@ class RelinkTests(World):
         self.enterContext(patch.multiple(Gate, call=patient_call, send_seconds=WAIT))
         self.enterContext(patch.object(ask_server, "ASK_SECONDS", WAIT))
 
+        def wait_for_the_line(handler):
+            select.select([handler.request], [], [], WAIT)
+
+        # A gate gives its caller half a second from the connection to the line. Its clock starts at the line here.
+        self.enterContext(patch.object(socketserver.BaseRequestHandler, "setup", wait_for_the_line))
+
     def test_the_pin_of_a_first_file_outlasts_each_write_and_each_start_of_the_helper(self):
         """The conversation got its file after the registration. The file that was pinned then is the only one, also
         after `session.json` was written again and another helper started."""
@@ -952,9 +960,10 @@ class RelinkTests(World):
         self.assertEqual((looks[0], looks.count("helper")), ("helper", 1))
 
     def test_each_delay_of_a_busy_machine_alone_breaks_the_course(self):
-        """The counterpart of the test above: what happens without the wait for the first look, and with the limit of
-        the product for an answer. Each delay alone breaks one assert of the course, and nothing else differs."""
-        limit = ask_server.ASK_SECONDS
+        """The counterpart of the test above: what happens without the wait for the first look, and with the limits of
+        the product for an answer and for a request. Each delay alone breaks one assert of the course, and nothing
+        else differs."""
+        limit, begin = ask_server.ASK_SECONDS, socketserver.BaseRequestHandler.setup
         self.looks_by_hand()
         # The first look of the helper's thread comes when the session is back: it writes the three files at once, and
         # the course wants them as they were before.
@@ -979,6 +988,20 @@ class RelinkTests(World):
                 with self.subTest(limit=seconds), patch.object(ask_server, "ASK_SECONDS", seconds):
                     sent = self.send("After the clear.", transcript="new")
                     self.assertEqual((sent.get("accepted"), self.transcript.exists()), (typed, typed))
+
+        # A caller that is held between its connection and its line gets a no before it asked anything. A gate that
+        # waits for the line is silent until then, and answers it.
+        for name, setup, seconds, early in (("the limit of the product", begin, WAIT, True),
+                                            ("a wait for the line", socketserver.BaseRequestHandler.setup, 0.8, False)):
+            with (self.subTest(name), patch.object(socketserver.BaseRequestHandler, "setup", setup),
+                  socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel):
+                channel.settimeout(WAIT)
+                channel.connect(str(self.write_socket))
+                self.assertEqual(bool(select.select([channel], [], [], seconds)[0]), early)
+                if not early:
+                    channel.sendall(json.dumps({"id": secrets.token_hex(16), "type": "status"}).encode() + b"\n")
+                with channel.makefile("rb") as stream:
+                    self.assertEqual("generation" in json.loads(stream.readline()), not early)
 
     def other_version(self):
         """Another version on the disk ends the helper with status 0, and what keeps it starts the new code."""
