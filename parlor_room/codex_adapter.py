@@ -111,21 +111,18 @@ def tool_detail(item, kind):
 
 
 def change_row(change):
-    """The (path, added, removed) of one file of a `fileChange` item, or None.
-
-    `diff` is the plain text of the file for `add` and `delete`, and a unified diff for `update` (`convert_patch_changes`,
-    https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/item_builders.rs). So a line of
-    a new file that starts with `@@` is a line like any other."""
+    """The (path, added, removed) of one file of a `fileChange` item, or None."""
     if not isinstance(change, dict) or not isinstance(change.get("diff"), str):
         return None
     kind, diff = change.get("kind"), change["diff"]
     word = kind.get("type") if isinstance(kind, dict) else None
-    if word == "add":
-        counts = line_count(diff), 0
-    elif word == "delete":
-        counts = 0, line_count(diff)
-    else:
-        counts = diff_counts(diff)
+    counts = diff_counts(diff)
+    # Without a hunk, an addition or deletion carries the full text of the file.
+    if counts is None:
+        if word == "add":
+            counts = line_count(diff), 0
+        elif word == "delete":
+            counts = 0, line_count(diff)
     return counts and (change.get("path"), *counts)
 
 

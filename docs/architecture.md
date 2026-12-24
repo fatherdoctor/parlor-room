@@ -87,7 +87,8 @@ not apply is absent.
 - Claude: the counts come from `toolUseResult` of a record with exactly one tool result. An empty patch counts only for
   a created file. On an overwrite Claude Code also leaves the patch empty when it made no diff, so that is
   `diff_unavailable`.
-- Codex: `diff` is the plain text of the file for an added or a deleted file, and a unified diff for an update. When the
+- Codex counts lines starting with `+` or `-` after the first line starting with `@@`, regardless of the change kind.
+  With no hunk marker, it counts every line of an added or deleted file as added or removed, respectively. When the
   history copy of an item lacks the fields that its live copy had, the event keeps those of the live copy.
 
 ### 3.2 Interface: the route table (`routes.py`)
