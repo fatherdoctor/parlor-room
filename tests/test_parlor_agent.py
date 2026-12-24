@@ -106,7 +106,7 @@ class FirstInstallTests(unittest.TestCase):
 
     def answers(self):
         messages = self.http("/api/room/history?room=team&before=999999")["messages"]
-        return sorted(message["sender_id"] for message in messages if message["sender_id"] != "operator")
+        return sorted(message["sender_id"] for message in messages if message["role"] != "user")
 
     def test_two_agents_answer_in_a_named_team_chat_also_after_a_restart(self):
         self.helper("page", "--port", str(self.port))
