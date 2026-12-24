@@ -314,6 +314,10 @@ class FirstWakeTests(unittest.TestCase):
     def register_again(self):
         saved = self.root / "saved.json"
         saved.write_text("{}")
+        # The filesystem mtime can lag the clock used to timestamp the transcript row.
+        # Set it explicitly so this save orders after the row even within one clock tick.
+        now = time.time_ns()
+        os.utime(saved, ns=(now, now))
         os.replace(saved, self.root / "registration.json")
 
     def test_a_restart_makes_no_unproven_file_a_proven_one(self):

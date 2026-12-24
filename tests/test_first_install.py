@@ -1,6 +1,7 @@
 """The first install through the CLI and the HTTP requests made by the page."""
 
 import contextlib
+import http.client
 import http.cookiejar
 import json
 import os
@@ -13,6 +14,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -21,8 +23,15 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
+from parlor_room.access import COOKIE
+from parlor_room.first_setup import new_config
 from parlor_room.main import main
-from parlor_room.onboard import find, join, person
+from parlor_room.onboard import find, join, person, wizard
+from parlor_room.server import Server
+from parlor_room.sessions import Settings
+
+# The helpers import each other by their bare names, also when this file is loaded as `tests.test_first_install`.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_onboard_join import own_processes
 from test_room_live import AGENT, ROOT
 from test_start_agent import OWN_VARIABLES, Terminal, end_all, put_program
@@ -47,6 +56,19 @@ sys.argv = ["claude", str(transcript), "/nonexistent", "parlor-room", "member"]
 
 ENROLL_FIELD = "key"
 TEST_PROCESS = "PARLOR_TEST_PROCESS"
+TEST_PORT = "PARLOR_TEST_PORT"
+# Python loads this at its start from the PYTHONPATH of the test. Setup starts the server as a process of its own, so no
+# patch of this file reaches it. It lets our two servers, and no other one, share the port that `own_port` holds.
+SHARE_PORT = '''
+import sys
+if "serve" in sys.orig_argv:
+    import os
+    from http.server import HTTPServer
+    from parlor_room.server import Handler
+
+    HTTPServer.allow_reuse_port = True
+    Handler.version_string = lambda self: f"Parlor Room test process {os.getpid()}"
+'''
 COMMAND = re.compile(r"(?<![\w./-])(?:[\w./~-]*/)?parlor-room [a-z][a-z-]*(?: claude)?\b")
 PAGES = ("README.md", "docs/first-ten-minutes.md", "docs/setup-and-recovery.md",
          "docs/linking-agents.md", "docs/security-model.md")
@@ -94,6 +116,42 @@ class FirstInstallTests(unittest.TestCase):
                     command[0] == "git" and result.returncode == 129 and "usage: git" in result.stdout),
                     result.stdout + result.stderr)
 
+    @unittest.skipUnless(sys.platform == "linux", "the rules for a shared port are those of Linux")
+    def test_no_other_server_takes_the_port_during_a_restart(self):
+        """A second site on the same port can return 401 for the first site's cookie.
+
+        The first site keeps the sign-in across a restart. Holding the port excludes ordinary servers.
+        """
+        root, port = Path(self.enterContext(tempfile.TemporaryDirectory())), self.own_port()
+        sharing = type("Sharing", (Server,), {"allow_reuse_port": True})
+
+        def site(name):
+            settings = Settings(new_config(root / name / "site.json", port, None))
+            settings.access.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            return settings
+
+        def status_of(settings):
+            with sharing(settings) as server:
+                threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+                try:
+                    with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as connection:
+                        connection.request("GET", "/api/sessions", headers={"Cookie": cookie})
+                        response = connection.getresponse()
+                        response.read()
+                        return response.status
+                finally:
+                    server.shutdown()
+
+        access = site("ours").access
+        cookie = f"{COOKIE}={access.redeem(access.issue())}"
+        # The other site shares the held port here so we can reproduce the likely cause of the reported 401.
+        for step, name, status in (("before the stop", "ours", 200), ("another site while ours is down", "other", 401),
+                                   ("after the restart", "ours", 200)):
+            with self.subTest(step):
+                with self.assertRaises(OSError):
+                    Server(site("other")).server_close()
+                self.assertEqual(status_of(site(name)), status)
+
     @unittest.skipUnless(shutil.which("tmux") and hasattr(socket, "SO_PEERCRED")
                          and Path("/proc/self/stat").exists() and os.geteuid(), "requires non-root Linux and tmux")
     def test_first_install(self):
@@ -109,10 +167,15 @@ class FirstInstallTests(unittest.TestCase):
         shell.write_text(f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(str(programs / 'parlor-room'))}\n")
         shell.chmod(0o700)
         put_program(programs / "claude", CLAUDE)
+        port = self.own_port()
+        at_start = work / "at-start"
+        at_start.mkdir()
+        (at_start / "sitecustomize.py").write_text(SHARE_PORT)
         environment = {key: value for key, value in os.environ.items() if key not in OWN_VARIABLES}
+        environment.update({TEST_PORT: str(port)})
         environment.update(HOME=str(self.home), PATH=str(programs), SHELL=str(shell), TMUX_TMPDIR=str(work),
                            DISPLAY=":0", PYTHONDONTWRITEBYTECODE="1",
-                           PYTHONPATH=str(ROOT), **{TEST_PROCESS: str(os.getpid())})
+                           PYTHONPATH=f"{ROOT}:{at_start}", **{TEST_PROCESS: str(os.getpid())})
         self.enterContext(patch.dict(os.environ, environment, clear=True))
         self.addCleanup(end_all)
         folders = {name: self.home / name.lower() for name in ("Rivet", "Moss", "Kite")}
@@ -140,6 +203,7 @@ class FirstInstallTests(unittest.TestCase):
         link = re.search(r"http://127\.0\.0\.1:\d+/#[^\s]+", setup.text)
         self.assertIsNotNone(link, "setup did not print a sign-in link")
         address = urllib.parse.urlsplit(link.group())
+        self.assertEqual(address.port, port)
         self.origin = f"{address.scheme}://{address.netloc}"
         self.browser = urllib.request.build_opener(urllib.request.ProxyHandler({}),
                                                    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -207,6 +271,17 @@ class FirstInstallTests(unittest.TestCase):
         self.assertEqual(self.replies(history, expected), expected)
         self.assertEqual(site.read_bytes(), original, "the site configuration changed during the story")
 
+    def own_port(self):
+        """A port that stays ours while the server is down. Setup takes the first free one of a few fixed ports, so the
+        setup of another test that runs beside this one could take ours during the restart, and its server would answer
+        our cookie with 401. A socket that is bound and does not listen keeps the port. It has no SO_REUSEADDR, so a
+        server that sets only that, as `Server` does, is refused, also when it names this port. SO_REUSEPORT on both
+        sides lets our own server in (`SHARE_PORT`); no product code and no other test sets it."""
+        held = self.enterContext(socket.socket())
+        held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        held.bind(("127.0.0.1", 0))
+        return held.getsockname()[1]
+
     def terminal(self, command, folder):
         terminal = Terminal(command, folder)
 
@@ -235,7 +310,8 @@ class FirstInstallTests(unittest.TestCase):
         except urllib.error.HTTPError as error:
             response = error
         with response:
-            self.assertEqual(response.status, status, f"Unexpected response to {path}")
+            server = response.headers.get("Server", "unidentified server")
+            self.assertEqual(response.status, status, f"Unexpected response to {path} from {server}")
             if path == "/":
                 return None
             if path.startswith("/api/events?"):
@@ -307,7 +383,10 @@ def agent_in_test(pid, commands=person.AGENT_COMMANDS):
 
 
 if __name__ == "__main__":
-    with (patch.object(find, "read_processes", own_processes),
+    own = int(os.environ[TEST_PORT])
+    # The test holds the port for our server, so the look of setup, which would find it taken, is answered here.
+    with (patch.multiple(wizard, DEFAULT_PORT=own, LAST_PORT=own, is_free=lambda port: port == own),
+          patch.object(find, "read_processes", own_processes),
           patch.object(person, "agent_above", agent_in_test),
           patch.object(join, "agent_above", agent_in_test)):
         main(sys.argv[1:])

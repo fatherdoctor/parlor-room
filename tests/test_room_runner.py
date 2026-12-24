@@ -9,7 +9,6 @@ import ast
 import fcntl
 import json
 import os
-import queue
 import socket
 import stat
 import subprocess
@@ -335,12 +334,13 @@ class RunnerCase(unittest.TestCase):
     def wake_behind(self, wake_id=WAKE):
         """One accepted wake whose turn runs in a thread, up to its `wait`."""
         self.proc.gate = threading.Event()
-        self.addCleanup(self.proc.gate.set)
         answer, turn = self.runner.wake(wake_id, "operator")
         self.assertEqual(answer, {"accepted": True})
         worker = threading.Thread(target=self.runner.run, args=(turn,))
         worker.start()
         self.addCleanup(worker.join, 10)
+        # The last cleanup runs first: the call is let go, and then the join sees the end of the whole turn.
+        self.addCleanup(self.proc.gate.set)
         self.assertTrue(self.proc.waiting.wait(5))
         return worker
 
@@ -405,11 +405,27 @@ class RequestTests(RunnerCase):
         path = self.root / "runner.sock"
         server = unix_server(path, RunnerHandler)
         server.runner = self.runner
-        self.runner.spawn = lambda work, *args: threading.Thread(target=work, args=args, daemon=True).start()
+        self.turns = []
+
+        def spawn(work, *args):
+            self.turns.append(threading.Thread(target=work, args=args, daemon=True))
+            self.turns[-1].start()
+
+        self.runner.spawn = spawn
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.addCleanup(self.end_turns)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         return path
+
+    def end_turns(self):
+        """Join the workers before removing the room, journal directory and audit patch.
+
+        A turn can acknowledge the feed and finish its journal after releasing the lock.
+        """
+        for turn in self.turns:
+            turn.join(10)
+            self.assertFalse(turn.is_alive(), "a turn did not end")
 
     def ask(self, request):
         """What the handler answers to one line, and the turns that it began."""
@@ -530,9 +546,6 @@ class RequestTests(RunnerCase):
         path = self.serve()
         asked, slow = threading.Event(), threading.Event()
         self.addCleanup(slow.set)
-        done = queue.Queue()
-        release = self.runner.release
-        self.runner.release = lambda turn: (release(turn), done.put(turn))
 
         def late(request):
             asked.set()
@@ -549,7 +562,8 @@ class RequestTests(RunnerCase):
         self.assertEqual(endpoint.ask(path, os.geteuid(), "wake", OTHER, "operator").reason, "busy")
         self.assertEqual(endpoint.ask(path, os.geteuid(), "stop", OTHER, wake_id=OTHER).reason, "idle")
         slow.set()
-        done.get(timeout=10)
+        self.end_turns()
+        self.assertEqual(self.states()[-1], "done")
 
     def test_a_known_id_answers_unconfirmed(self):
         self.wake()
