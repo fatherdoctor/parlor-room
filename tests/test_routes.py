@@ -13,7 +13,7 @@ from importlib import import_module
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from parlor_room import routes, sessions, site_config
+from parlor_room import routes, sessions
 from parlor_room.__main__ import main
 from parlor_room.access import Principal, digest
 from parlor_room.routes import Response, Route
@@ -24,8 +24,8 @@ from v03_fakes import FakeAccess, FakeReader
 ORIGIN = "http://parlor-room.test"
 GENERATION = "a" * 32
 PAGE = {"events": [], "earlier": None}
-# The routes of the people, with their action words. None of them is built yet.
-NOT_BUILT = {
+# The routes of the people, with their action words. Only account creation is still unavailable.
+PEOPLE = {
     ("GET", "/api/me"): None, ("POST", "/api/devices/revoke"): "device_revoke",
     ("GET", "/api/accounts"): None, ("POST", "/api/accounts"): "account_create",
     ("POST", "/api/accounts/update"): "account_change"}
@@ -83,7 +83,7 @@ class TableTests(unittest.TestCase):
             ("GET", "/api/picture"): None, ("POST", "/api/picture"): "picture",
             # The mail of the people it was granted to: tests/test_mail_api.py has what they answer.
             ("GET", "/api/mail"): None, ("GET", "/api/mail/list"): None, ("GET", "/api/mail/item"): None,
-            **NOT_BUILT})
+            **PEOPLE})
 
     def test_the_table_is_built_from_the_room_modules_too(self):
         for name in ("api", "settings_api", "api_images", "rooms_api"):
@@ -329,7 +329,12 @@ class RouteTests(unittest.TestCase):
     def test_a_device_names_who_asks_and_a_revoked_one_nobody(self):
         token = self.cookie.split("=", 1)[1]
         fields = ("device_id", "account_id", "role", "revision", "mail")
-        today = (digest(token)[:12], site_config.OPERATOR_ID, "owner", 0, ())
+        listing = self.access.accounts()
+        person, = listing["accounts"]
+        browser, = listing["devices"]
+        today = (browser["id"], person["id"], "owner", 1, ())
+        self.assertNotEqual(browser["id"], digest(token)[:12])
+        self.assertEqual(browser["account"], person["id"])
         device = routes.Device(self.access, token)
         self.assertEqual(tuple(getattr(device, name) for name in fields), today)
         self.assertEqual(self.access.principal(token), Principal(*today))
@@ -352,10 +357,17 @@ class RouteTests(unittest.TestCase):
         self.addCleanup(folder.chmod, 0o700)
         self.assertEqual((self.access.allows(valid), self.access.principal(valid)), (False, None))
 
-    def test_the_routes_that_are_not_built_refuse_and_hold_no_data(self):
-        for method, path in NOT_BUILT:
+    def test_people_routes_require_a_cookie_and_creation_stays_closed(self):
+        for method, path in PEOPLE:
             with self.subTest(method=method, path=path):
-                self.assertEqual(self.call(method, path, cookie=self.cookie), (503, {"error": "not_built"}))
+                status, body = self.call(method, path, cookie=self.cookie)
+                if method == "GET":
+                    self.assertEqual(status, 200)
+                    self.assertNotIn("digest", json.dumps(body))
+                elif path == "/api/accounts":
+                    self.assertEqual((status, body), (503, {"error": "not_built"}))
+                else:
+                    self.assertEqual(status, 404 if path.endswith("revoke") else 422)
                 self.assertEqual(self.call(method, path), (401, {"error": "Open a one-time Parlor Room link"}))
 
     def test_every_write_leaves_its_action_when_it_is_refused(self):
