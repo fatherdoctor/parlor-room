@@ -278,7 +278,7 @@
 .list-heading { padding-inline: calc(.65rem + 1px); color: var(--muted); font-size: .77rem; font-weight: 700; line-height: 1.4; }
 .session-button ~ .list-heading { margin-block-start: .6rem; }
 
-@media (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) and (orientation: landscape) {
+@media (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) and (min-width: 560px) and (orientation: landscape) {
   .conversation:has(> .active-view > .active-view-body > .room) > .topbar,
   .room-head { padding-block: var(--room-top) 0; }
   .room { --room-edge: var(--room-side); }

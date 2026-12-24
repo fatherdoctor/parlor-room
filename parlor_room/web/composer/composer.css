@@ -116,7 +116,7 @@ textarea::placeholder { color: var(--muted); }
   .composer { grid-template-columns: minmax(0, 1fr); }
 }
 
-@media (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) and (orientation: landscape) {
+@media (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) and (min-width: 560px) and (orientation: landscape) {
   .composer { grid-template-columns: minmax(0, 1fr) auto; padding-block: .1rem; }
   .composer textarea { max-height: var(--composer-control); }
   .composer-pictures li { inline-size: 46px; block-size: 46px; }

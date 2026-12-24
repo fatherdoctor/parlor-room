@@ -157,7 +157,7 @@
 .composer:focus-within { border-color: var(--accent); }
 
 /* Keep the touch targets, but give the space around them to the transcript. */
-@media (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) and (orientation: landscape) {
+@media (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) and (min-width: 560px) and (orientation: landscape) {
   :root { --bar-height: var(--tap); }
   .conversation > .topbar { padding-block: var(--corner-top) 0; }
   .topbar .app-menu {

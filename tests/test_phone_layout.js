@@ -18,7 +18,7 @@ test("styles and scripts share the phone boundary", async t => {
     if (name.endsWith(".css")) {
       for (const [, query] of source.matchAll(/@media\s+([^{}]+)\{/g)) {
         if (boundary.test(query)) {
-          assert.ok([phone, desktop, short + " and (orientation: landscape)"].includes(query.trim()), name + query);
+          assert.ok([phone, desktop, short + " and (min-width: 560px) and (orientation: landscape)"].includes(query.trim()), name + query);
         }
       }
     } else {
@@ -41,6 +41,7 @@ test("styles and scripts share the phone boundary", async t => {
 const views = [
   // width, height, touch, phone
   [412, 915, true, true], [915, 412, true, true], [780, 360, true, true], [780, 200, true, true],
+  [360, 340, true, true], // upright, with the keyboard: wider than high, and still not sideways
   [1280, 800, false, false], [1024, 768, false, false], [1180, 820, true, false], [1180, 420, true, false],
 ];
 
@@ -91,7 +92,7 @@ async function check(page, room, mobile) {
   const text = await field.boundingBox();
   const send = await box.locator(".send-button:visible").boundingBox();
   assert.ok(panel.y + panel.height <= height && panel.x >= 0 && panel.x + panel.width <= width);
-  if (mobile && height > width) assert.ok(text.y + text.height <= send.y);
+  if (mobile && (height > width || width < 560)) assert.ok(text.y + text.height <= send.y);
   else assert.ok(text.x + text.width <= send.x && Math.abs(text.y - send.y) < 1);
   const history = page.locator(room ? ".feed" : ".history");
   const area = await history.boundingBox();
