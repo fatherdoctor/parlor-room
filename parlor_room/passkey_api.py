@@ -18,7 +18,7 @@ from weakref import WeakKeyDictionary
 from . import passkey
 from .access import Access, digest, public_id
 from .challenges import CHALLENGE_SECONDS, Challenges, Full, link_ended, link_failed
-from .passkey_verify import verification_slot, verify
+from .passkey_verify import _finish, verification_slot
 from .routes import PASSKEY_OPTIONS, PASSKEY_REGISTER, PASSKEY_SIGN_IN, Response, Route
 
 
@@ -67,12 +67,18 @@ def _challenge(credential):
 
 
 def _verifier(openssl):
-    """The signature check of `passkey_verify` with the configured program, for a key in the stored text form."""
+    """The signature check of `passkey_verify` with the configured program, for a key in the stored text form.
+
+    `verify` is this same check with an audit record of its own. A refusal here leaves one record, that of the route,
+    so the kind of failure goes there as the reason. The caller holds the slot of `verification_slot`."""
     def check(algorithm, key, data, signature):
         numbers = {name: _bytes(value) for name, value in key.items()}
         if algorithm == passkey.RS256:
             numbers = {name: int.from_bytes(value, "big") for name, value in numbers.items()}
-        return verify(algorithm, numbers, data, signature, openssl=openssl)
+        failure = _finish(algorithm, numbers, data, signature, openssl)
+        if failure is not None:
+            raise passkey.Refused(failure)
+        return True
     return check
 
 

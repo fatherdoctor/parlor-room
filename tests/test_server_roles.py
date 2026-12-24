@@ -280,7 +280,7 @@ class RoleTests(unittest.TestCase):
         self.assert_nothing_private_in_the_log(*tries)
 
     def test_a_ceremony_takes_its_place_as_the_enrollment_does_and_sets_the_cookie_of_its_answer(self):
-        """The three routes without a cookie reach their handler signed out, and share the throttle of the links."""
+        """The throttle is that of the links. tests/test_signin_api.py has the ceremonies and their records."""
         options, register, sign_in = routes.CEREMONIES
         value = self.access.sign_in("kite")
         no = Response(401, {"error": "no"})
@@ -297,12 +297,6 @@ class RoleTests(unittest.TestCase):
         self.assertTrue(cookies[1].startswith(f"{COOKIE}={value}; "))
         for attribute in ("HttpOnly", "SameSite=Strict", f"Max-Age={30 * 24 * 60 * 60}"):
             self.assertIn(attribute, cookies[1])
-        kite = self.access.principal(value)
-        self.assertEqual([(record["action"], record["result"], record["actor_id"]) for record in self.records()],
-                         [("passkey_options", "unauthorized", "anonymous"), ("passkey_sign_in", "accepted", "kite"),
-                          ("passkey_register", "unauthorized", "anonymous"),
-                          ("passkey_options", "throttled", "anonymous"), ("enroll", "throttled", "anonymous")])
-        self.assertEqual(self.records()[1]["device_id"], kite.device_id)
         self.assert_nothing_private_in_the_log(value)
 
     def test_a_link_for_another_account_ends_the_old_session_of_the_browser(self):

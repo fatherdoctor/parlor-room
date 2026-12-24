@@ -233,9 +233,15 @@ class SignInApiTests(unittest.TestCase):
         for name, fault, device_of_try, code in (
                 ("a counter that went back", {"count": 1}, device, "counter"),
                 ("the address of the alias", {"client": {"origin": f"http://{ALIAS}"}}, device, "origin"),
+                ("a signature over other data", {"signature": sign(self.private, b"other")}, device, "verification"),
+                ("a signature that is none", {"signature": b"none"}, device, "signature_format"),
                 ("a passkey that the site does not have", {}, self.device(9), "passkey")):
             with self.subTest(name):
+                before = len(self.log.getvalue())
                 answer = self.sign_in(device_of_try, cookie, **fault)
+                # Of all actions, not only of the three routes: the options left one record, and the refusal one.
+                actions = [json.loads(line)["action"] for line in self.log.getvalue()[before:].splitlines()]
+                self.assertEqual(actions, ["passkey_options", "passkey_sign_in"])
                 record = self.records()[-1]
                 self.refused(answer)
                 self.assertEqual((record["action"], record["result"], record["code"], record["actor_id"]),
