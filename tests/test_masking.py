@@ -101,6 +101,14 @@ class MaskingTests(unittest.TestCase):
         self.assertGreaterEqual(len(big), 1024 * 1024)
         self.assertEqual(mask_text(big), big)
 
+        big = ("-ey" + "Jaaaa") * (1024 * 1024 // 8)
+        self.assertEqual(mask_text(big), big)
+
+    def test_a_long_color_code_is_an_edge(self):
+        value = ("gh" + "p_") + "x" * 40
+        code = "[38;2;255;255;255;48;2;0;0;0m"
+        self.assertEqual(mask_text(code + value), code + MASKED)
+
 
 if __name__ == "__main__":
     unittest.main()

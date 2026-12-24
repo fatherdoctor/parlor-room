@@ -5,7 +5,7 @@ import re
 MASKED = "[token hidden]"
 
 # Word edge, JSON escape (\\n, \\t, \\r, \\b, \\f, \\uXXXX), or stripped CSI color tail ([31m, [01;31m, [K).
-_EDGE = r"(\\(?:[ntrbf]|u[0-9a-fA-F]{4})|\[[0-9;]{0,16}[A-Za-z]|(?<!\w))"
+_EDGE = r"(\\(?:[ntrbf]|u[0-9a-fA-F]{4})|\[[0-9;]{0,64}[A-Za-z]|(?<!\w))"
 
 # A complete token can occupy a whole transcript detail. At the bound, require
 # the end of the tail so a replacement never creates a new edge inside it.
@@ -49,7 +49,9 @@ _SHAPES = (
     rf"hf_[A-Za-z0-9]{{30,{_MAX_PART}}}+(?![A-Za-z0-9])",
     # JSON Web Tokens (three dot-separated base64url parts, first two starting with eyJ):
     # https://datatracker.ietf.org/doc/html/rfc7519
-    rf"eyJ[A-Za-z0-9_-]{{4,{_MAX_PART}}}+\.eyJ[A-Za-z0-9_-]{{4,{_MAX_PART}}}+\.[A-Za-z0-9_-]{{8,{_MAX_PART}}}+(?![A-Za-z0-9_-])",
+    # The first part stops before another "-eyJ", itself a possible start. Without
+    # that, many such starts would each scan the whole run (quadratic time).
+    rf"eyJ(?:[A-Za-z0-9_]|-(?!eyJ)){{4,{_MAX_PART}}}+\.eyJ[A-Za-z0-9_-]{{4,{_MAX_PART}}}+\.[A-Za-z0-9_-]{{8,{_MAX_PART}}}+(?![A-Za-z0-9_-])",
 )
 
 _TOKEN_RE = re.compile(_EDGE + r"(?:" + "|".join(_SHAPES) + r")")
