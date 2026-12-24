@@ -6,8 +6,10 @@ The stamp, the idle check with the paste, and the watch are fakes here; their ow
 socket lies in the test's own temporary folder, and no test runs a tmux command.
 """
 
+import contextlib
 import fcntl
 import inspect
+import io
 import json
 import os
 import socket
@@ -27,7 +29,7 @@ from parlor_room.room import wake_owner
 from parlor_room.room.wake_owner import WakeConfig, WakeHandler
 from parlor_room.room.wake_paste import WAKE_LINE, Pasted
 from parlor_room.room.wake_stamp import Limits, Taken
-from parlor_room.terminal_owner import RegisteredGate
+from parlor_room.terminal_owner import FOUND, SEARCH_WORDS, RegisteredGate
 from parlor_room.transcript import process_start
 
 
@@ -270,9 +272,74 @@ class RequestTests(WakeCase):
         self.refused(v01)
         self.refused({"type": "send", "id": WAKE_ID, "cause": "auto"})
 
-    def test_a_status_request_is_refused(self):
-        self.refused({"type": "status", "id": WAKE_ID})
-        self.refused({"type": "status", "id": WAKE_ID, "cause": "auto"})
+    def test_a_status_question_is_answered_and_does_nothing(self):
+        switched = []
+
+        def helper(look):
+            """A gate whose switch is a function, as that of a helper, with this `look_switch`."""
+            self.gate.switch = lambda: switched.append(True) or True
+            self.gate.look_switch = look
+
+        def broken():
+            raise RuntimeError("invented")
+
+        def away(word):
+            self.gate.away = word
+
+        def ended():
+            self.gate.owner_ticks += 1
+
+        def away_and_off():
+            away("none")
+            self.wake_switch.unlink()
+
+        def off_and_ended():
+            self.wake_switch.unlink()
+            ended()
+
+        def unproven():
+            self.gate.transcript_identity = None
+
+        cases = [("a session that is there", lambda: None, None),
+                 ("a file that is still to come", lambda: (self.transcript.unlink(), unproven()), None),
+                 ("a helper that says yes", lambda: helper(lambda: True), None),
+                 ("a switch that is off", self.wake_switch.unlink, "off"),
+                 ("a helper that says no", lambda: helper(lambda: False), "off"),
+                 ("a helper that nobody can ask", lambda: helper(None), "unavailable"),
+                 ("a helper whose look fails", lambda: helper(broken), "unavailable"),
+                 ("a process that ended", ended, "unavailable"),
+                 ("another file at the path", lambda: os.replace(self.write("other.jsonl", ""), self.transcript),
+                  "unavailable"),
+                 ("a file that is not proven", unproven, "unavailable"),
+                 ("away before off", away_and_off, "none"),
+                 ("off before the rest", off_and_ended, "off"),
+                 *((f"away: {word}", lambda word=word: away(word), word) for word in SEARCH_WORDS if word != FOUND)]
+        text = self.transcript.read_text()
+        for name, change, reason in cases:
+            with self.subTest(name):
+                self.write("view.jsonl", text)
+                self.write("wake.enabled", "enabled\n")
+                self.gate = self.make_gate()
+                change()
+                log = io.StringIO()
+                # A held lock changes nothing: the question does not ask for it.
+                with self.gate.lock(), contextlib.redirect_stderr(log), \
+                        patch.object(RegisteredGate, "search", return_value=FOUND) as search:
+                    answer = self.ask({"type": "status", "id": WAKE_ID})
+                self.assertEqual(answer, {"id": WAKE_ID, "up": True, "available": reason is None, "reason": reason})
+                search.assert_not_called()
+                self.assert_nothing_typed()
+                self.assertEqual((switched, self.audits, self.paste.looks, log.getvalue()), ([], [], 0, ""))
+
+    def test_a_status_question_of_another_form_or_account_gets_what_a_bad_wake_gets(self):
+        question = {"type": "status", "id": WAKE_ID}
+        for request in ({**question, "cause": "auto"}, {**question, "turn": True}, {**question, "text": "Run it."},
+                        {**question, "id": "a1"}, {**question, "type": ["status"]}, {"type": "status"}):
+            with self.subTest(request=request):
+                self.refused(request)
+        self.audits.clear()
+        self.assertIsNone(self.ask(question, uid=os.geteuid() + 1))
+        self.assertEqual(self.audits, [("gate_request", "peer_refused", {})])
 
     def test_a_request_without_a_cause_or_with_a_third_word_is_refused(self):
         self.refused({"type": "wake", "id": WAKE_ID})
