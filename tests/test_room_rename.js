@@ -65,7 +65,7 @@ async function withRoom(run, { list = members, removed = [], answer = () => ({ j
       await page.waitForFunction(() => [...document.styleSheets].some(({ href }) => href?.endsWith("/rename.css")));
     };
     await run({
-      page, emit, sends, dialog, open, face: index => page.locator(".face-row button").nth(index),
+      page, emit, sends, dialog, open, face: index => page.locator(page.viewportSize().width < 800 ? ".face-row button" : '.room-side .member[data-color]:not([data-role]) button.name').nth(index),
       field: dialog.getByLabel("Name", { exact: true }), offer: dialog.getByRole("button", { name: /^Use @/ }),
       // Found by what a screen reader hears, with the "@".
       at: dialog.getByRole("textbox", { name: "@ name", exact: true }), button: name => dialog.getByRole("button", { name, exact: true }),
@@ -87,7 +87,7 @@ test("the dialog sends the three values once, and the room shows them with the n
     await field.fill("<i>Critic</i>");
     await button("Rose").click();
     // One face that is free, and one that the other member has.
-    const taken = await face(0).locator(".face").getAttribute("data-face");
+    const taken = await page.locator(".room-side .member[data-color]:not([data-role]) .face").first().getAttribute("data-face");
     assert.equal(await dialog.getByRole("button", { name: /, used by Reviewer$/ }).isDisabled(), true);
     const free = taken === "owl" ? "frog" : "owl";
     await button(taken === "owl" ? "Frog" : "Owl").click();
@@ -103,7 +103,7 @@ test("the dialog sends the three values once, and the room shows them with the n
 
     await emit([members[0], { ...members[1], profile: { name: "<i>Critic</i>", look: "rose", face: free } }]);
     await page.locator(".room-side .member button.name", { hasText: "<i>Critic</i>" }).waitFor();
-    assert.equal(await page.locator(`.face-row .face[data-face="${free}"][data-color="rose"]`).count(), 1);
+    assert.equal(await page.locator(`.room-side .face[data-face="${free}"][data-color="rose"]`).count(), 1);
     assert.equal(await page.locator(".room i, .room-side i").count(), 0);
 
     // An empty name and Standard ask for the values of the configuration.

@@ -129,9 +129,17 @@ class ClaudeGate(RegisteredGate):
         """The start of a gate and a wake call this with no look before it, so the rule of `find_again` is here too:
         with no file, another process in the session is another agent."""
         found = is_written(self.transcript) and super().rediscover()
-        if found and getattr(self, "announced", False):
-            self.announce()
+        if found:
+            # `search` did this already for the process that it took. A second time changes nothing.
+            ClaudeGate.relinked(self)
         return found
+
+    def relinked(self):
+        """On the path of `search`, so a helper that asks for the word gets it too: the pictures folder names
+        the socket of the new process."""
+        super().relinked()
+        if getattr(self, "announced", False):
+            self.announce()
 
     # The transcript
 
@@ -277,7 +285,7 @@ class ClaudeGate(RegisteredGate):
         turn = result["turn"]
         result["controls"]["stop"] = bool(
             self.stop_enabled and (result["reason"] == "busy" or question) and turn is not None
-            and turn not in self.pressed_turns and self.stop_word() is None)
+            and turn not in self.pressed_turns and self.trial.word is None and self.stop_word() is None)
         return result
 
     def picture_session(self):
@@ -363,7 +371,9 @@ class ClaudeGate(RegisteredGate):
             with held, contextlib.ExitStack() as stack:
                 stack.callback(setattr, self, "picturing", False)
                 state = self.verify_submission()
-                if state is None or request.get("owner_generation") != self.generation:
+                # A relink on trial takes one plain line and no other key.
+                if (state is None or self.trial.word is not None
+                        or request.get("owner_generation") != self.generation):
                     return
                 try:
                     source = self.open_transcript(request)
@@ -434,6 +444,9 @@ class ClaudeGate(RegisteredGate):
             name = self.program()
             reason, state = self.inspect()
             if request.get("owner_generation") != self.generation:
+                return "unknown", False
+            if self.trial.word is not None:
+                # A relink on trial takes one plain line and no other key.
                 return "unknown", False
             if reason == "off":
                 return "off", False
