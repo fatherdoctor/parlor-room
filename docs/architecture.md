@@ -72,6 +72,25 @@ table and the new folders.
 | **settings** | `site_config.py`, `config_store.py`, `first_setup.py`, `registry.py`, `settings_api.py` (new) | site and session settings, preview, revision check, rollback |
 | **room** | `room/` (new package, section 4) | the shared room |
 
+**Sessions: the optional fields of an event for file changes and turns (`snapshot.py`, `Event`).** A field that does
+not apply is absent.
+
+| Field | Value | When |
+|---|---|---|
+| `changes` | a list of `{path, added, removed}` | A file change of Claude or Codex finished, and the lines of all its files are known: 1 to 20 files, a path of one printable line of at most 512 characters, whole numbers from 0 to 100,000. A token shape in a path is masked, as in the text of the step. |
+| `diff_unavailable` | `true` | The file change succeeded, but its count cannot be read or passes a limit. There is no `changes` then: a part is never shown as the whole. |
+| `turn_boundary` | `true` | Claude only: a row of a prompt that starts a turn. The text and the picture notice of one prompt both have it. |
+| `mid_turn` | `true` | Claude only: a row of a prompt that a running turn took in, with its picture notice. |
+
+- A failed, declined or unfinished step and a step that changes no file have neither diff field. Gemini has none of
+  the four fields, because its record has no counts.
+- Claude: the counts come from `toolUseResult` of a record with exactly one tool result. An empty patch counts only for
+  a created file. On an overwrite Claude Code also leaves the patch empty when it made no diff, so that is
+  `diff_unavailable`.
+- Codex counts lines starting with `+` or `-` after the first line starting with `@@`, regardless of the change kind.
+  With no hunk marker, it counts every line of an added or deleted file as added or removed, respectively. When the
+  history copy of an item lacks the fields that its live copy had, the event keeps those of the live copy.
+
 ### 3.2 Interface: the route table (`routes.py`)
 
 Each API module exports one table:

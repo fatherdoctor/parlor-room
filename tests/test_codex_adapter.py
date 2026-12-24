@@ -582,6 +582,89 @@ class CodexAdapterTests(unittest.TestCase):
         }, file_approval]
         pending = self.adapter.snapshot()["pending"]
         self.assertIn('"diff": "+test"', pending[0]["summary"])
+        row = next(row for row in self.adapter.snapshot()["events"] if row["id"] == "file-1")
+        self.assertFalse({"changes", "diff_unavailable"} & row.keys())
+
+    def test_a_finished_file_change_carries_its_counts(self):
+        def change(diff, kind="update", path="/work/a.py"):
+            return {"path": path, "diff": diff, "kind": {"type": kind}}
+
+        def counts(*rows):
+            return {"changes": [{"path": path, "added": added, "removed": removed} for path, added, removed in rows]}
+
+        unknown = {"diff_unavailable": True}
+        patch_text = "--- a\n+++ b\n@@ -1,2 +1,3 @@\n same\n-old\n+new\n+more\n"
+        update = change(patch_text)
+        cases = (
+            ("an update", "completed", [update], counts(("/work/a.py", 2, 1))),
+            ("a moved file", "completed", [change(patch_text + "\n\nMoved to: /work/b.py")], counts(("/work/a.py", 2, 1))),
+            ("a new file", "completed", [change("one\n+two\n", "add")], counts(("/work/a.py", 2, 0))),
+            ("a new file with a hunk", "completed", [change("--- /dev/null\n+++ b\n@@ -0,0 +1 @@\n+one\n", "add")],
+             counts(("/work/a.py", 1, 0))),
+            ("a deleted file", "completed", [change("one\n-two\nthree", "delete")], counts(("/work/a.py", 0, 3))),
+            ("a deleted file with a hunk", "completed", [change("--- a\n+++ /dev/null\n@@ -1 +0,0 @@\n-one\n", "delete")],
+             counts(("/work/a.py", 0, 1))),
+            ("two files", "completed", [update, change("one", "add", "/work/b.py")],
+             counts(("/work/a.py", 2, 1), ("/work/b.py", 1, 0))),
+            ("an update with no hunk", "completed", [change("+one")], unknown),
+            ("one file of two with no count", "completed", [update, change("+one")], unknown),
+            ("no list", "completed", None, unknown),
+            ("a declined item", "declined", [update], {}),
+            ("a failed item", "failed", [update], {}),
+            ("an item in work", "inProgress", [update], {}),
+            ("20 files", "completed", [update] * 20, counts(*[("/work/a.py", 2, 1)] * 20)),
+            ("21 files", "completed", [update] * 21, unknown),
+            ("a path of 513 characters", "completed", [change(patch_text, path="p" * 513)], unknown),
+            ("a count of 100,001", "completed", [change("\n" * 100_001, "add")], unknown),
+        )
+        items = [{"id": name, "type": "fileChange", "status": status, "changes": changes}
+                 for name, status, changes, _ in cases]
+        live = [{"method": "item/completed", "params": {"threadId": THREAD, "turnId": "turn-1", "item": item}}
+                for item in items]
+        for source, history, events in (("history", [{"turnId": "turn-2", "item": item} for item in items], []),
+                                        ("live", [], live)):
+            self.adapter.close()
+            self.socket.history, self.socket.next_read_events = history, events
+            rows = {row["id"]: row for row in self.adapter.snapshot()["events"]}
+            for name, _, _, expected in cases:
+                with self.subTest(source=source, case=name):
+                    self.assertEqual({key: rows[name][key] for key in ("changes", "diff_unavailable") if key in rows[name]},
+                                     expected)
+
+    def test_the_counts_of_a_file_change_outlast_a_history_copy_that_lacks_them(self):
+        whole = {"id": "file", "type": "fileChange", "status": "completed",
+                 "changes": [{"path": "/work/a.py", "diff": "@@ -1 +1 @@\n-old\n+new", "kind": {"type": "update"}}]}
+        no_status = {key: value for key, value in whole.items() if key != "status"}
+        # The same words, but the text of the file comes with no hunk mark in its own field.
+        no_count = {**whole, "changes": [{"path": "/work/a.py\n@@ -1 +1 @@\n-old\n+new", "kind": {"type": "update"}}]}
+        known = [{"path": "/work/a.py", "added": 1, "removed": 1}]
+        for name, copy, turn, expected in (
+                ("no fields", no_status, "turn-1", (known, None)),
+                ("no count", no_count, "turn-1", (known, None)),
+                ("failed", {**whole, "status": "failed"}, "turn-1", (None, None)),
+                ("another turn", no_status, "turn-2", (None, None))):
+            with self.subTest(name):
+                adapter = CodexAdapter(MOCK_SOCKET, THREAD)
+                self.addCleanup(adapter.close)
+                self.socket.history = [{"turnId": turn, "item": copy}]
+                self.socket.next_read_events = [{"method": "item/completed", "params": {
+                    "threadId": THREAD, "turnId": "turn-1", "item": whole}}]
+                # The live copy is gone after the first look.
+                for _ in range(2):
+                    rows = adapter.snapshot()["events"]
+                    self.assertEqual([row["id"] for row in rows], ["file"])
+                    self.assertEqual(rows[0]["text"], "/work/a.py\n@@ -1 +1 @@\n-old\n+new")
+                    self.assertEqual((rows[0].get("changes"), rows[0].get("diff_unavailable")), expected)
+
+    def test_a_history_copy_gives_its_counts_to_a_live_copy_with_more_text(self):
+        change = {"path": "/work/a.py", "diff": "one", "kind": {"type": "add"}}
+        item = {"id": "file", "type": "fileChange", "status": "completed", "changes": [change]}
+        self.socket.history = [{"turnId": "turn-1", "item": item}]
+        self.socket.next_read_events = [{"method": "item/started", "params": {"threadId": THREAD, "turnId": "turn-1", "item": {
+            **item, "status": "inProgress", "changes": [{**change, "diff": "one\ntwo"}]}}}]
+        rows = self.adapter.snapshot()["events"]
+        self.assertEqual([(row["text"], row["changes"]) for row in rows],
+                         [("/work/a.py\none\ntwo", [{"path": "/work/a.py", "added": 1, "removed": 0}])])
 
     def test_stale_draft_and_old_turn_are_refused_after_refresh(self):
         generation = self.adapter.snapshot()["generation"]
