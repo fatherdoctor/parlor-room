@@ -52,7 +52,9 @@ Sign out on another device or revoke it, then retry the same link before it expi
 Devices expire after 30 days. Changes to role, mailbox access or enabled status end that person's links
 and sign-ins immediately.
 
-The room checks the device cookie before it waits for a session lock or the access lock. It reads the access file again whenever the file changes on disk, so a reset takes effect on the next request.
+The room checks the device cookie before it waits for a session lock. On the first use of a device each day,
+it takes the access lock to record the day. If that update fails, it checks the stored cookie again and retries
+the update on a later request. The room reads the access file again whenever it changes on disk.
 
 With a certificate, the port speaks HTTPS only. A browser that still asks with `http://` gets one plain sentence with the new address, and nothing of its request is read as a request.
 

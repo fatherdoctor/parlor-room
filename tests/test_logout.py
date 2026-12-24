@@ -101,6 +101,17 @@ class LogoutTests(ServedCase):
         self.assertEqual(self.logout(self.token), DONE)
         self.assertIsNotNone(self.access.redeem(key))
 
+    def test_sign_out_removes_an_expired_device(self):
+        with patch("parlor_room.access.time.time", return_value=time.time() + SESSION_SECONDS):
+            self.assertEqual(self.logout(self.token), DONE)
+        self.assertFalse(self.access.allows(self.token))
+        self.assertTrue(self.access.allows(self.other))
+
+    def test_a_daily_metadata_write_failure_does_not_drop_a_read(self):
+        with (patch("parlor_room.access.time.time", return_value=time.time() + 86400),
+              patch.object(self.access, "write", side_effect=OSError)):
+            self.assertEqual(self.call("GET", "/api/sessions", self.token)[0], 200)
+
     def test_the_call_cannot_name_another_device(self):
         names = {"session": digest(self.other), "device": digest(self.other), "token": self.other}
         self.assertEqual(self.call("POST", f"/api/logout?session={digest(self.other)}", self.token, names), DONE)

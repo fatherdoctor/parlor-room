@@ -83,6 +83,7 @@ class AccessFileTest(unittest.TestCase):
                 ("accounts", [{"id": []}, {"label": ""}, {"role": "unknown"}, {"revision": True},
                               {"mail": [None]}, {"enabled": 1}, {"role": "viewer"}]),
                 ("devices", [{"revision": 2}, {"account": "moss"}, {"issued": False}, {"expires": float("inf")},
+                             {"expires": original["devices"][0]["expires"] - 86400},
                              {"last_used_day": "2026-02-30"}, {"digest": "é"}, {"stray": [[]]}]),
                 ("invitations", [{"revision": 2}, {"account": "kite"}, {"expires": "x"},
                                  {"digest": 5}, {"digest": digest(value)}])):

@@ -91,7 +91,7 @@ def _valid(record):
                 day = row["last_used_day"]
                 if (not _identifier(row["id"]) or row["id"] in device_ids
                         or not _number(row["issued"])
-                        or not row["issued"] < row["expires"] <= row["issued"] + SESSION_SECONDS
+                        or row["expires"] != row["issued"] + SESSION_SECONDS
                         or not isinstance(day, str) or date.fromisoformat(day).isoformat() != day):
                     return False
                 device_ids.add(row["id"])
@@ -278,11 +278,12 @@ class Access:
         # An absent cookie need not wait for a writer.
         if not isinstance(session, str) or not session.isascii():
             return
-        if not _find(self.valid_sessions(self._read_cached()), session):
+        record = self._read_cached()
+        if not record or not _find(record["devices"], session):
             return
         with self.locked():
             record = self.read()
-            device = _find(self.valid_sessions(record), session)
+            device = _find(record["devices"], session) if record else None
             if device:
                 record["devices"].remove(device)
                 self.write(record)
@@ -368,15 +369,22 @@ class Access:
         if not device:
             return None
         if device["last_used_day"] < _day(time.time()):
-            with self.locked():
-                record = self.read()
+            try:
+                with self.locked():
+                    record = self.read()
+                    device = _find(self.valid_sessions(record), value)
+                    if not device:
+                        return None
+                    today = _day(time.time())
+                    if device["last_used_day"] < today:
+                        device["last_used_day"] = today
+                        self.write(record)
+            except OSError:
+                # A metadata update can wait. Check the cookie against what is on disk now.
+                record = self._read_cached()
                 device = _find(self.valid_sessions(record), value)
                 if not device:
                     return None
-                today = _day(time.time())
-                if device["last_used_day"] < today:
-                    device["last_used_day"] = today
-                    self.write(record)
         person = next(row for row in record["accounts"] if row["id"] == device["account"])
         return Principal(device["id"], person["id"], person["role"], person["revision"], tuple(person["mail"]))
 
