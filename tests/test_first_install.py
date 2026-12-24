@@ -1,7 +1,9 @@
 """The first install through the CLI and the HTTP requests made by the page."""
 
 import contextlib
+import http.client
 import http.cookiejar
+import io
 import json
 import os
 import re
@@ -18,11 +20,17 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from parlor_room.access import COOKIE
 from parlor_room.main import main
-from parlor_room.onboard import find, join, person
+from parlor_room.onboard import find, join, person, wizard
+from parlor_room.room import service, store
+from parlor_room.server import Server
+from parlor_room.site_config import DISPLAY_CHOICES
 from test_onboard_join import own_processes
 from test_room_live import AGENT, ROOT
 from test_start_agent import OWN_VARIABLES, Terminal, end_all, put_program
@@ -46,7 +54,11 @@ sys.argv = ["claude", str(transcript), "/nonexistent", "parlor-room", "member"]
 ''' + AGENT
 
 ENROLL_FIELD = "key"
+# When a step counts as stalled. Every step ends with its event, so only a failure waits this long. It is longer than the
+# longest wait of the product in one step: `setup` gives its server 20 seconds to start.
+STEP_SECONDS = 40
 TEST_PROCESS = "PARLOR_TEST_PROCESS"
+TEST_LISTENER = "PARLOR_TEST_LISTENER"
 COMMAND = re.compile(r"(?<![\w./-])(?:[\w./~-]*/)?parlor-room [a-z][a-z-]*(?: claude)?\b")
 PAGES = ("README.md", "docs/first-ten-minutes.md", "docs/setup-and-recovery.md",
          "docs/linking-agents.md", "docs/security-model.md")
@@ -70,6 +82,37 @@ class Directions:
         return [sys.executable, "-B", str(Path(__file__).resolve()), *args]
 
 
+def new_setup():
+    """`setup --yes` with no other option, in the home folder of the environment."""
+    return wizard.Setup(SimpleNamespace(yes=True, name=None, time_zone=None, port=None, access_file=None,
+                                        **dict.fromkeys(DISPLAY_CHOICES)))
+
+
+def own_port(test):
+    """Reserve a loopback port before setup and keep it bound across the restart."""
+    holder = test.enterContext(socket.socket())
+    holder.bind(("127.0.0.1", 0))
+    return holder
+
+
+def use_port(holder):
+    """Give the wizard the reserved port without probing it with another bind."""
+    port = holder.getsockname()[1]
+    return patch.object(wizard.Setup, "free_port", return_value=port)
+
+
+def use_listener(holder):
+    """Let the real HTTP server listen on a duplicate of the already bound socket."""
+    def bind(server):
+        if server.server_address != holder.getsockname():
+            raise AssertionError("The server did not ask for the reserved address")
+        server.socket.close()
+        server.socket = holder.dup()
+        server.server_name, server.server_port = server.server_address
+
+    return patch.object(Server, "server_bind", bind)
+
+
 class FirstInstallTests(unittest.TestCase):
     def test_missing_direction_stops_the_story(self):
         directions = Directions()
@@ -89,16 +132,81 @@ class FirstInstallTests(unittest.TestCase):
         checks.append(["sh", "-c", 'command -v cd'])
         for command in checks:
             with self.subTest(command=command):
-                result = subprocess.run(command, capture_output=True, text=True, timeout=3)
+                result = subprocess.run(command, capture_output=True, text=True, timeout=STEP_SECONDS)
                 self.assertTrue(result.returncode == 0 or (
                     command[0] == "git" and result.returncode == 129 and "usage: git" in result.stdout),
                     result.stdout + result.stderr)
 
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.geteuid(), "requires a normal account and SO_PEERCRED")
+    def test_setup_waits_for_a_socket_that_a_long_home_cannot_hold(self):
+        """Why the story stalls at "setup question" each time when its home lies below a long folder.
+
+        The rooms of the site start in both homes. In the long one they open no member socket, and `Setup.serves`, for
+        which `setup` waits before its third question, asks for that socket all the same. When `setup` goes on without
+        it, the second row says True."""
+        self.addCleanup(store.configure, ())
+        for name, folder, serves in (("short", "home", True), ("long", "h" * join.MAX_SOCKET, False)):
+            with (self.subTest(name), tempfile.TemporaryDirectory(prefix="first-", dir="/tmp") as root,
+                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+                home = Path(root).resolve() / folder
+                home.mkdir(mode=0o700)
+                # Nothing here opens the port, so another program may hold it.
+                with (patch.dict(os.environ, {"HOME": str(home), "PATH": os.environ["PATH"]}, clear=True),
+                      patch.object(wizard, "is_free", return_value=True)):
+                    setup = new_setup()
+                    setup.make_site()
+                    # The port is said to answer as ours, so only the socket is left to decide.
+                    with (service.running(setup.settings),
+                          patch.object(setup, "holders", return_value={wizard.doctor.OURS})):
+                        self.assertIs(setup.serves(), serves)
+
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.geteuid(), "requires a normal account and SO_PEERCRED")
+    def test_another_site_on_the_port_answers_401_to_our_browser(self):
+        """Why the story needs a port of its own. Two copies of `setup` that look while no server listens choose the
+        same port. When the other server is there first, as in the moment of our restart, ours cannot start, and the
+        other one answers 401 to the browser that is signed in here."""
+        self.addCleanup(store.configure, ())
+        for name, count, status in (("both sites on one port", 1, 401), ("each site on a port of its own", 2, 200)):
+            holders = [own_port(self) for _ in range(count)]
+            with (self.subTest(name), tempfile.TemporaryDirectory(prefix="first-", dir="/tmp") as root,
+                  patch.dict(os.environ, {"HOME": root, "PATH": os.environ["PATH"]}, clear=True),
+                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()),
+                  contextlib.ExitStack() as running):
+                sites = []
+                for folder, holder in (("other", holders[0]), ("ours", holders[-1])):
+                    home = Path(root).resolve() / folder
+                    home.mkdir(mode=0o700)
+                    os.environ["HOME"] = str(home)
+                    with use_port(holder):
+                        setup = new_setup()
+                        setup.make_site()
+                    sites.append(setup.settings)
+                other, ours = sites
+                cookie = ours.access.redeem(ours.access.issue())
+                running.enter_context(service.running(ours))
+                # Even before the first listen, the reservation excludes a competing server.
+                with self.assertRaises(OSError), Server(other):
+                    pass
+                with use_listener(holders[0]):
+                    server = running.enter_context(Server(other))
+                if count == 1:
+                    with self.assertRaises(OSError), Server(ours):
+                        pass
+                else:
+                    with use_listener(holders[-1]):
+                        server = running.enter_context(Server(ours))
+                with contextlib.closing(http.client.HTTPConnection("127.0.0.1", ours.port, timeout=STEP_SECONDS)) as browser:
+                    browser.request("GET", "/api/sessions", headers={"Cookie": f"{COOKIE}={cookie}"})
+                    server.handle_request()
+                    self.assertEqual(browser.getresponse().status, status)
+
     @unittest.skipUnless(shutil.which("tmux") and hasattr(socket, "SO_PEERCRED")
                          and Path("/proc/self/stat").exists() and os.geteuid(), "requires non-root Linux and tmux")
     def test_first_install(self):
-        self.deadline = time.monotonic() + 48
-        work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix=".first-", dir=ROOT)))
+        # Not below the checkout or TMPDIR: a Unix socket takes a path of 107 bytes, and the site has sockets in this
+        # home. With a longer path `setup` never finds its server, and stops before its third question
+        # (`test_setup_waits_for_a_socket_that_a_long_home_cannot_hold`).
+        work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="first-", dir="/tmp"))).resolve()
         self.home = work / "home"
         programs = self.home / "bin"
         programs.mkdir(mode=0o700, parents=True)
@@ -113,6 +221,10 @@ class FirstInstallTests(unittest.TestCase):
         environment.update(HOME=str(self.home), PATH=str(programs), SHELL=str(shell), TMUX_TMPDIR=str(work),
                            DISPLAY=":0", PYTHONDONTWRITEBYTECODE="1",
                            PYTHONPATH=str(ROOT), **{TEST_PROCESS: str(os.getpid())})
+        # No other server of this computer comes to our port, neither before `setup` starts ours nor while it restarts
+        # (`test_another_site_on_the_port_answers_401_to_our_browser`).
+        self.listener = own_port(self)
+        environment[TEST_LISTENER] = str(self.listener.fileno())
         self.enterContext(patch.dict(os.environ, environment, clear=True))
         self.addCleanup(end_all)
         folders = {name: self.home / name.lower() for name in ("Rivet", "Moss", "Kite")}
@@ -123,16 +235,36 @@ class FirstInstallTests(unittest.TestCase):
         plain = self.terminal(["claude"], folders["Rivet"])
         self.until(lambda: "Ready" in plain.text, "plain terminal")
         plain.send("Hello\r")
+        project = self.home / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(folders["Rivet"]))
+        transcript = project / "rivet.jsonl"
+        self.until(lambda: transcript.exists() and transcript.read_bytes().endswith(b"\n"), "Rivet's first turn")
+        # An agent session of the same account that is not of this test: `setup` must not ask about it. With a fourth
+        # question the story would stop at "setup completion".
+        other = work / "other"
+        other.mkdir()
+        stranger = self.terminal(["claude"], other, HOME=str(other))
+        self.until(lambda: "Ready" in stranger.text, "the session that is not of this test")
 
         setup = self.terminal(self.directions.command("./parlor-room setup"), ROOT)
         seen = 0
+
+        def ended():
+            """What setup printed, without the sign-in link, when it has ended."""
+            if setup.process.poll() is None:
+                return None
+            setup.reader.join(STEP_SECONDS)
+            return re.sub(r"http://\S+", "<browser address>", setup.text)
+
+        def question():
+            output = ended()
+            self.assertIsNone(output, f"setup ended before its question: {output}")
+            return re.search(r"\[[^\r\n]+\]:? $", setup.text[seen:])
+
         for _ in range(3):
-            self.until(lambda: re.search(r"\[[^\r\n]+\]:? $", setup.text[seen:]), "setup question")
+            self.until(question, "setup question")
             seen = len(setup.text)
             setup.send("\n")
-        self.until(lambda: setup.process.poll() is not None, "setup completion")
-        setup.reader.join(2)
-        safe_output = re.sub(r"http://\S+", "<browser address>", setup.text)
+        safe_output = self.until(ended, "setup completion")
         self.assertEqual(setup.process.returncode, 0, safe_output)
         self.directions.see(setup.text)
         serve = next(words for words in self.directions.commands if words.endswith("parlor-room serve"))
@@ -149,20 +281,21 @@ class FirstInstallTests(unittest.TestCase):
         site = self.home / ".config/parlor-room/site.json"
         original = site.read_bytes()
 
-        rivet = self.agent("Rivet")
+        rivet = self.until(lambda: self.agent("Rivet"), "Rivet's request")
         self.assertEqual((rivet["state"], rivet["can_write"], rivet["can_wake"]), ("asks", False, False))
         self.allow(rivet, writable=False)
-        self.assertTrue(self.snapshot(rivet["id"])["events"])
+        self.assertTrue(self.snapshot(rivet["id"], lambda shown: shown["events"], "Rivet's conversation")["events"])
 
         moss = self.start(start, folders["Moss"], "Moss")
         self.allow(moss)
-        empty = self.snapshot(moss["id"])
+        # Before the gate of the agent answered, the page can send nothing, and the generation still changes.
+        empty = self.snapshot(moss["id"], lambda shown: shown["send"], "Moss's open terminal")
         self.assertFalse(empty["events"])
         self.request("/api/send", {"session": moss["id"], "generation": empty["generation"],
                                   "text": "Hello from Parlor Room. Answer with one sentence.",
                                   "id": secrets.token_hex(16)})
-        self.until(lambda: any(event["role"] == "assistant" for event in self.snapshot(moss["id"])["events"]),
-                   "first answer")
+        self.snapshot(moss["id"], lambda shown: any(event["role"] == "assistant" for event in shown["events"]),
+                      "first answer")
 
         kite = self.start(start, folders["Kite"], "Kite")
         self.change_agent("not-now", kite, "not_now")
@@ -200,15 +333,25 @@ class FirstInstallTests(unittest.TestCase):
 
         pid, = [pid for pid in own_processes("/proc") if self.is_server(pid)]
         os.kill(pid, signal.SIGTERM)
-        self.until(lambda: not self.is_server(pid), "server stopped")
+        # Wait for the old server to stop serving before starting its replacement on the same listener.
+        self.until(lambda: find.read_process(Path(f"/proc/{pid}"), pid) is None, "server stopped")
+        with socket.socket() as competitor:
+            competitor.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            with self.assertRaises(OSError):
+                competitor.bind(self.listener.getsockname())
         self.terminal(self.directions.command(serve), ROOT)
         self.until(self.server_ready, "server restarted")
         self.assertEqual(self.agent("Moss")["state"], "allowed")
         self.assertEqual(self.replies(history, expected), expected)
         self.assertEqual(site.read_bytes(), original, "the site configuration changed during the story")
 
-    def terminal(self, command, folder):
-        terminal = Terminal(command, folder)
+    def terminal(self, command, folder, **variables):
+        if command[2:3] == [str(Path(__file__).resolve())] and command[3] in ("setup", "serve"):
+            spawn = partial(subprocess.Popen, pass_fds=(self.listener.fileno(),))
+            with patch.object(subprocess, "Popen", spawn):
+                terminal = Terminal(command, folder, **variables)
+        else:
+            terminal = Terminal(command, folder, **variables)
 
         def cleanup():
             if terminal.process.poll() is None:
@@ -220,18 +363,21 @@ class FirstInstallTests(unittest.TestCase):
         return terminal
 
     def until(self, look, step):
-        while time.monotonic() < self.deadline:
+        deadline = time.monotonic() + STEP_SECONDS
+        while time.monotonic() < deadline:
             if result := look():
                 return result
             time.sleep(0.05)
         self.fail(f"First install stalled at {step}")
 
-    def request(self, path, body=None, status=200):
+    def request(self, path, body=None, status=200, ready=None):
+        """The answer to one request; of a stream the first snapshot that is `ready`, or None when it ended before."""
         headers = {"Origin": self.origin, "Content-Type": "application/json"}
         data = None if body is None else json.dumps(body).encode()
         request = urllib.request.Request(self.origin + path, data, headers)
         try:
-            response = self.browser.open(request, timeout=2)
+            # The server itself waits 2 seconds for a snapshot and longer for the receipt of a message.
+            response = self.browser.open(request, timeout=STEP_SECONDS)
         except urllib.error.HTTPError as error:
             response = error
         with response:
@@ -240,13 +386,17 @@ class FirstInstallTests(unittest.TestCase):
                 return None
             if path.startswith("/api/events?"):
                 for line in response:
-                    if line.startswith(b"data: "):
-                        return json.loads(line[6:])
-                self.fail("The session stream did not provide a snapshot")
+                    # A heartbeat and the end of a stream have an empty object.
+                    if line.startswith(b"data: ") and (shown := json.loads(line[6:])) and ready(shown):
+                        return shown
+                return None
             return json.load(response)
 
-    def snapshot(self, identifier):
-        return self.request("/api/events?" + urllib.parse.urlencode({"session": identifier}))
+    def snapshot(self, identifier, ready, step):
+        """Wait in one stream, as the page does. A new stream for each look would soon be refused: the server allows
+        an account three, and sees only after some seconds that one was closed."""
+        path = "/api/events?" + urllib.parse.urlencode({"session": identifier})
+        return self.until(lambda: self.request(path, ready=ready), step)
 
     def agent(self, label):
         return next((row for row in self.request("/api/agents")["agents"] if row["label"] == label), None)
@@ -272,7 +422,7 @@ class FirstInstallTests(unittest.TestCase):
         return self.until(lambda: (row := self.agent(label)) and row["running"] and row, f"{label}'s request")
 
     def tmux(self, *words):
-        return subprocess.check_output(["tmux", *words], text=True, timeout=3)
+        return subprocess.check_output(["tmux", *words], text=True, timeout=STEP_SECONDS)
 
     def pane_session(self, folder):
         return next(line.split(" ", 1)[0] for line in self.tmux(
@@ -286,7 +436,7 @@ class FirstInstallTests(unittest.TestCase):
     def is_server(pid):
         with contextlib.suppress(FileNotFoundError, ProcessLookupError):
             args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
-            return b"parlor_room" in args and b"serve" in args
+            return os.fsencode(Path(__file__).resolve()) in args and b"serve" in args
         return False
 
     def server_ready(self):
@@ -310,4 +460,25 @@ if __name__ == "__main__":
     with (patch.object(find, "read_processes", own_processes),
           patch.object(person, "agent_above", agent_in_test),
           patch.object(join, "agent_above", agent_in_test)):
-        main(sys.argv[1:])
+        if sys.argv[1] in ("setup", "serve"):
+            with socket.socket(fileno=int(os.environ[TEST_LISTENER])) as holder:
+                os.set_inheritable(holder.fileno(), False)
+                if sys.argv[1] == "serve":
+                    with use_listener(holder):
+                        main(sys.argv[1:])
+                else:
+                    spawn = subprocess.Popen
+
+                    def start_with_listener(words, **options):
+                        # Setup launches serve in the background. Only serve gets a copy of the reservation.
+                        if words[3:6] == ["-m", "parlor_room", "serve"]:
+                            words = [sys.executable, "-B", __file__, *words[5:]]
+                            options["pass_fds"] = (holder.fileno(),)
+                            options["env"][TEST_PROCESS] = os.environ[TEST_PROCESS]
+                            options["env"][TEST_LISTENER] = os.environ[TEST_LISTENER]
+                        return spawn(words, **options)
+
+                    with use_port(holder), patch.object(wizard.subprocess, "Popen", start_with_listener):
+                        main(sys.argv[1:])
+        else:
+            main(sys.argv[1:])
