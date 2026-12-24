@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from parlor_room import enroll_limit, routes
+from parlor_room import enroll_limit, routes, touch
 from parlor_room.access import COOKIE, SESSION_SECONDS, digest, public_id
 from parlor_room.challenges import LINK_SECONDS
 from parlor_room.passkey_verify import ES256, verification_slot
@@ -190,6 +190,12 @@ class TouchApiTests(unittest.TestCase):
         self.assertEqual(self.call("/api/test/a", b'{"x":1}', cookie=cookie, touch=wrong_key_touch)[0], 401)
         route_a.assert_not_called()
 
+        _, query_touch = self.touch_for("/api/test/a?target=one", b'{"x":1}', cookie, device)
+        self.assertEqual(self.call("/api/test/a?target=two", b'{"x":1}', cookie=cookie, touch=query_touch)[0], 401)
+        route_a.assert_not_called()
+
+        pending_status, pending, _, _ = self.call("/api/test/a", b'{"x":1}', cookie=cookie)
+        self.assertEqual(pending_status, 401)
         # Valid touch succeeds once and rotates the cookie; replaying the same answer fails.
         _, good_touch = self.touch_for("/api/test/a", b'{"x":1}', cookie, device)
         status, body, rotated, _ = self.call("/api/test/a", b'{"x":1}', cookie=cookie, touch=good_touch)
@@ -200,6 +206,9 @@ class TouchApiTests(unittest.TestCase):
         self.assertFalse(self.access.allows(cookie))
         self.assertTrue(self.access.allows(rotated))
         self.assertEqual(self.call("/api/test/a", b'{"x":1}', cookie=rotated, touch=good_touch)[0], 401)
+        pending_assertion = device.assertion(raw(pending["publicKey"]["challenge"]), ORIGIN, NAME)
+        self.assertEqual(self.call("/api/test/a", b'{"x":1}', cookie=rotated,
+                                   touch=encode_touch(pending_assertion))[0], 401)
         route_a.assert_called_once()
 
         # Refused after a role change (both before request 2 and while judging).
@@ -292,6 +301,25 @@ class TouchApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIsNotNone(rotated)
         self.assertEqual(lock_state, [True, True, True])
+
+    def test_mode_is_rechecked_after_the_body(self):
+        device, cookie = self.turn_on()
+        self.access.set_link_mode()
+        handler = self.register_route("/api/test/mode")
+        authorize = touch.authorize
+
+        def enable_before_authorize(*args, **kwargs):
+            self.access.change(lambda record: record["sign_in"].update(mode="passkey"))
+            return authorize(*args, **kwargs)
+
+        with patch.object(touch, "authorize", side_effect=enable_before_authorize):
+            self.touch_for("/api/test/mode", {}, cookie, device)
+        handler.assert_not_called()
+
+    def test_device_link_requires_same_origin_fetch_when_sent(self):
+        status, _, fresh, _ = self.call(LINK, {}, cookie=self.old, headers={"Sec-Fetch-Site": "same-site"})
+        self.assertEqual((status, fresh), (403, None))
+        self.assertTrue(self.access.allows(self.old))
 
     def test_an_act_that_fails_after_its_touch_still_hands_over_the_new_cookie(self):
         device, cookie = self.turn_on()

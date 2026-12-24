@@ -168,6 +168,9 @@ class PermissionTests(unittest.TestCase):
             ("a ceremony in no module", without_options, {}, "POST /api/passkey/options"),
             ("a touch row with an unknown role", table, {("POST", "/api/send"): ("admin", "touch")}, "POST /api/send"),
             ("a touch row on GET", table, {("GET", "/api/me"): ("viewer", "touch")}, "GET /api/me"),
+            ("a touch row on a bytes route", table,
+             {("POST", "/api/picture"): ("viewer", "touch")}, "POST /api/picture"),
+            ("a touch row on logout", table, {("POST", "/api/logout"): ("viewer", "touch")}, "POST /api/logout"),
             ("a row with an unknown second word", table, {("POST", "/api/send"): ("viewer", "other")},
              "POST /api/send"),
         ]

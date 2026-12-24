@@ -163,8 +163,8 @@ def check_permissions(table):
                 raise no(key, "is a ceremony without a cookie: its row is None")
         elif _rank(permission_role(row)) is None:
             raise no(key, "has a role in PERMISSIONS that is not viewer, operator or owner")
-        elif permission_touch(row) and key[0] != "POST":
-            raise no(key, "is not a POST route and cannot require a touch")
+        elif permission_touch(row) and (key[0] != "POST" or key[1] == "/api/logout" or table[key].body != "json"):
+            raise no(key, "must use the regular JSON POST dispatcher to require a touch")
 
 
 class Device:

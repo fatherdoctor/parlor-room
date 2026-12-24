@@ -5,7 +5,7 @@ import hashlib
 import json
 
 from . import passkey
-from .access import public_id
+from .access import digest, public_id
 from .challenges import Full
 from .passkey_api import BUSY, _asks, _bytes, _challenge, _verifier, challenges_of
 from .passkey_verify import verification_slot
@@ -66,10 +66,10 @@ def _request_touch(request, route, path, raw, *, actor, token, peer):
         allowed = access.account_passkeys(now.account_id)
         if not allowed:
             return Response(401, UNAUTHORIZED)
-        act = (path, hashlib.sha256(raw).digest())
+        act = (path, request.query, hashlib.sha256(raw).digest())
         try:
             challenge = challenges_of(access).for_act(
-                peer, session=now.device_id, passkey=session_passkey,
+                peer, session=digest(token), passkey=session_passkey,
                 account=now.account_id, revision=now.revision, act=act,
             )
         except Full:
@@ -86,16 +86,19 @@ def authorize(request, route, path, raw, *, actor, token, proofs, peer, enroll_l
     With `Parlor-Touch`, takes the challenge out, judges the assertion with no lock held, then rechecks the actor,
     exemption and act under the access lock before rotating the session and running the handler.
     """
-    if request.device.mode == "link":  # The look after the body came: the mode can change while the body arrives.
-        return route.handler(request)
     if not proofs:
         return _request_touch(request, route, path, raw, actor=actor, token=token, peer=peer)
 
     access = request.settings.access
-    if access.session_passkey(token) is None:
-        if not access.allows(token):
-            return Response(401, UNAUTHORIZED)
-        return Response(403, {"error": PASSKEY_NEEDED}, audit={"code": PASSKEY_NEEDED})
+    with access.locked():
+        now = access.principal(token)
+        refusal = _recheck(now, actor, path)
+        if refusal:
+            return refusal
+        if now.mode == "link":
+            return _run_under_lock(request, route, access, token)
+        if access.session_passkey(token) is None:
+            return Response(403, {"error": PASSKEY_NEEDED}, audit={"code": PASSKEY_NEEDED})
 
     wait = enroll_limit.reserve(peer)
     if wait:
@@ -115,14 +118,14 @@ def authorize(request, route, path, raw, *, actor, token, proofs, peer, enroll_l
     if sign_in is None:
         return _refused("name")
 
-    act = (path, hashlib.sha256(raw).digest())
+    act = (path, request.query, hashlib.sha256(raw).digest())
     with verification_slot() as free:
         if not free:
             enroll_limit.give_back(peer)
             return Response(429, BUSY, audit={"code": "capacity"})
         challenge = challenges_of(access).take(_challenge(credential), "authorize")
         if challenge is None or (challenge.account, challenge.session, challenge.revision, challenge.act) != (
-                actor.account_id, actor.device_id, actor.revision, act):
+                actor.account_id, digest(token), actor.revision, act):
             return _refused("challenge")
         ident = credential.get("id")
         stored = access.passkey(ident) if isinstance(ident, str) else None

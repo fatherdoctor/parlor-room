@@ -406,10 +406,11 @@ class Handler(BaseHTTPRequestHandler):
                                retry_after=response.retry_after, result=result, max_age=response.max_age)
 
     def same_origin_fetch(self, url):
-        """Where the browser says from which site the request of a ceremony comes, it is this origin (design
+        """Where the browser says from which site the passkey request comes, it is this origin (design
         sign-in.md, section 8). A browser that sends no such header has passed the check of the Origin."""
         sent = self.headers.get_all("Sec-Fetch-Site", [])
-        if url.path in CEREMONIES and sent and sent != ["same-origin"]:
+        check_fetch = url.path in CEREMONIES or permission_touch(PERMISSIONS.get((self.command, url.path)))
+        if check_fetch and sent and sent != ["same-origin"]:
             self.json_response(403, {"error": "Request origin is not allowed"}, result="origin_refused")
             return False
         return True
