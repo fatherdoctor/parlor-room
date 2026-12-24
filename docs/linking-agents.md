@@ -372,8 +372,8 @@ the real `agy`, so make one wake by hand and see that it arrives before you rely
 ## Send pictures to an agent
 
 Update the helper and the server together. A writable Claude Code session or Codex bridge advertises picture input
-in its snapshot. A direct Codex connection needs the app-server to run under the server account. Older helpers and
-Gemini cannot take pictures. Text sends still work as before.
+in its snapshot. A direct Codex connection needs the app-server to run under the server account. Older helpers
+cannot take pictures. For Gemini the way is built and switched off, see below. Text sends still work as before.
 
 A send can include one to four uploaded pictures, each at most 1 MiB, with or without text. The helper checks the
 bytes and keeps private copies in its own picture folder. Claude Code needs an empty prompt. The helper can put
@@ -387,6 +387,30 @@ Each press has a submission ID. Asking with the same ID returns its state. An `u
 For `unsure`, look in the conversation before sending again. A later receipt can still mark it `delivered`.
 When Codex records no time for a message in a turn that was already running, its picture send stays `unsure`.
 Neither the server nor the helper tries again on its own.
+
+### Gemini (Antigravity CLI)
+
+`GeminiGate.pictures_tried` in `parlor_room/gemini_terminal.py` is `False`, so the page has no **+** for Gemini and the
+gate refuses pictures. Before anyone sets it to `True`, a person tries these with a real `agy`, in a scratch folder and
+a tmux server of its own:
+
+| Try | What the gate does until it is known |
+| --- | --- |
+| Ctrl+U with one and with two attached pictures and a text | It presses Ctrl+U once and looks. When a picture stays, it presses nothing more |
+| A draft of one and of two lines in the box | It refuses the send. It cannot put a draft aside |
+| The copy of a picture: the same bytes, in `.user_uploaded` beside `.system_generated` of the conversation | A copy that it does not find, or with other bytes, leaves the send `unsure` |
+| Pictures with no text | The changelog of `agy` names this first for 1.6.1. When Enter does nothing, the send stays `unsure` |
+
+The gate starts only with an empty box and no `media attached` row over it. That row must go up by one for each
+picture. The gate never presses Escape. When a picture stays in the box, the page says "A picture is still in the box
+of the terminal. Remove it there.", and the next send with pictures is refused. A send of text alone does not look
+at the box, so it takes along what stands there, as it does with a draft.
+
+`delivered` needs the text, the time, the number of pictures, and copies with the same bytes in the same order. After
+an `unsure` send, a second one with the same text and pictures stays `unsure` too, unless the record of the first came
+before its Enter or both records are there. While the page is open, the server asks the helper about its uncertain
+sends, so a record that comes late still turns them into `delivered`; asking presses no key. The helper keeps the open sends for 30 days in the folder `gemini` of its
+picture folder.
 
 ## Show a picture in the chat
 

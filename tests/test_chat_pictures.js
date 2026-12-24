@@ -305,6 +305,8 @@ test("a message that was not sent says why, and one press sends it again", async
     ["a draft", { send: unsent({ reason: "draft" }) }, ["The terminal has a draft."], 1],
     ["a draft that is aside", { send: unsent({ reason: "draft", aside: true }) },
       ["The terminal has a draft.", "Your draft is put aside there. Ctrl+S brings it back."], 1],
+    ["a picture that is still in the terminal", { send: unsent({ reason: "attached" }) },
+      ["A picture is still in the box of the terminal. Remove it there."], 1],
     ["a step without pictures", { send: unsent({ reason: "picture_later" }) },
       ["Codex takes no picture in this step. Send it again in a moment."], 1],
     ["an upload that is gone", { send: refused(409, "picture_unavailable") }, ["The picture did not reach the agent. Nothing was sent."], 2],

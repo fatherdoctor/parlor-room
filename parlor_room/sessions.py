@@ -1,5 +1,6 @@
 """The one-to-one session model and the room settings."""
 
+import contextlib
 import ipaddress
 import json
 import os
@@ -17,7 +18,7 @@ from .onboard import powers
 from .registry import Registry, parse_grants
 from .site_config import load_site_config, parse_rooms, parse_wake_ledger
 from .snapshot import Adapter, Snapshot
-from .transcript import TRANSCRIPT_FORMATS, TranscriptAdapter
+from .transcript import MAX_ASKED, TRANSCRIPT_FORMATS, TranscriptAdapter
 from .windows_codex import PipeCodexAdapter
 
 
@@ -267,7 +268,7 @@ class Session:
                 reply = self.adapter.send_pictures(message, generation, submission, records)
                 if reply.get("state") in ("unsent", "unsure", "delivered"):
                     answer = {"state": reply["state"]}
-                    if reply.get("reason") in ("picture_later", "draft", "busy", "off"):
+                    if reply.get("reason") in ("picture_later", "draft", "attached", "busy", "off"):
                         answer["reason"] = reply["reason"]
                     if reply.get("aside") is True:
                         answer["aside"] = True
@@ -284,10 +285,19 @@ class Session:
         receipt = pictures.digest(json.dumps([self.id, item]))[:32]
         return self.picture_store.save_shown(self.id, item, receipt, data, "")
 
+    def take_late(self, store, recent):
+        """Ask the gate of Gemini about the uncertain sends: only its account can compare the pictures. True for news."""
+        unsure = [row["id"] for row in recent if row["state"] == "unsure"][:MAX_ASKED]
+        found = self.adapter.late_receipts(unsure) if unsure else {}
+        for submission, message in found.items():
+            with contextlib.suppress(pictures.Refusal):
+                store.end(submission, "delivered", message)
+        return bool(found)
+
     def decorate(self, result, history=False):
         """Attach only server records, keeping the adapter's receipt evidence off the page."""
         store = self.picture_store
-        if store is None or self.provider not in ("claude", "codex"):
+        if store is None:
             return
         events = result.get("events", [])
         native = getattr(self.adapter, "picture_messages", {})
@@ -304,13 +314,16 @@ class Session:
                     calls[value] = (value, generated[value])
             elif value in native:
                 users[value] = native[value]
-            elif event.get("tool_result") and pictures.is_name(event.get("call_id")):
+            elif self.provider == "claude" and event.get("tool_result") and pictures.is_name(event.get("call_id")):
                 match = re.search(r"^Shown in the chat: ([a-f0-9]{32})(?: [^\n]*)?$", event["text"], re.M)
                 if match:
                     calls[value] = (event["call_id"], match[1])
         try:
             store.reconcile(self.id, getattr(self.adapter, "picture_evidence", {}))
-            recent, attached = store.visible(self.id, set(users.values()) | {call for call, _ in calls.values()})
+            messages = set(users.values()) | {call for call, _ in calls.values()}
+            recent, attached = store.visible(self.id, messages)
+            if self.provider == "gemini" and not history and self.take_late(store, recent):
+                recent, attached = store.visible(self.id, messages)
         except pictures.Refusal:
             return
         if recent and not history:

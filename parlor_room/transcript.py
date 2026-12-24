@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Literal, NamedTuple
+from urllib.parse import unquote
 from uuid import UUID
 
 from . import pictures as media
@@ -35,6 +36,9 @@ PICTURE_TEXT = re.compile(rb"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/=]{16384,}")
 # The signs that Claude puts before the text of a prompt with pictures.
 PICTURE_SIGNS = re.compile(r"\s*(?:\[Image #\d+\]\s*)+")
 PICTURE_NOTICE = "Image not shown"
+PICTURE_LEFT = "A picture is still in the box of the terminal. Remove it there."
+# How many uncertain sends the server asks the gate of Gemini about at once. The answer must fit in 1024 bytes.
+MAX_ASKED = 8
 TURN_DURATION = object()
 MAX_EVENTS = 80
 MAX_TEXT = 6000
@@ -460,6 +464,32 @@ def gemini_pictures(row):
     media = row.get("media")
     return isinstance(media, list) and any(
         isinstance(item, dict) and str(item.get("mime_type")).startswith("image/") for item in media)
+
+
+def gemini_media_names(row):
+    """The last part of each name in the `media` of a prompt, in order, or None when one of them has no plain name.
+    The folder that a record names is never used."""
+    names = []
+    items = row.get("media")
+    for item in items if isinstance(items, list) else ():
+        uri = item.get("uri") if isinstance(item, dict) else None
+        if not isinstance(uri, str):
+            return None
+        name = uri.rsplit("/", 1)[-1]
+        name = unquote(name) if uri.startswith("file:") else name
+        if name in ("", ".", "..") or "/" in name or "\0" in name:
+            return None
+        names.append(name)
+    return names or None
+
+
+def gemini_message_id(path, row, info):
+    """The ID of a prompt that pictures are bound to, or None. The steps count from the start in each conversation, so the
+    transcript is a part of it. The gate and the server both make it here."""
+    step = row.get("step_index") if isinstance(row, dict) and gemini_user_text(row) is not None else None
+    if type(step) is not int or step < 0:
+        return None
+    return f"{media.digest(str(path))[:16]}:{info.st_dev}:{info.st_ino}:step-{step}"
 
 
 def gemini_calls(row):
@@ -1090,7 +1120,7 @@ class TranscriptAdapter:
                     # Its transcript does not hold these fields.
                     self.context = session_context(gate.get("context"))
                 can_send = gate.get("ready") is True
-                self.pictures = self.provider == "claude" and gate.get("pictures") is True
+                self.pictures = gate.get("pictures") is True
                 phase = gate.get("phase") if gate.get("phase") in ("idle", "busy") else None
                 stop = self.stop_token(gate, phase) if self.registered_input else None
                 self.check_receipt_deadline(phase)
@@ -1099,6 +1129,8 @@ class TranscriptAdapter:
                         # It blocks nothing: a message still sends, and the question stays open. A question
                         # with a Stop to offer is named also when the word of its screen is `busy`.
                         status = "A question is open in the terminal."
+                    elif gate.get("attached") is True and phase != "busy":
+                        status = PICTURE_LEFT
                     else:
                         status = "Working" if phase == "busy" else "Connected"
                 else:
@@ -1138,7 +1170,7 @@ class TranscriptAdapter:
             result["controls"] = {"active": True, "queued": [], "more": False, "stop": stop, "run": None}
         return result
 
-    def parsed(self, line, offset):
+    def parsed(self, line, offset, info=None):
         """The time, step, display rows, session fields and picture receipt fields of one record; for the record of a turn's
         length the mark TURN_DURATION and the seconds in place of step and rows; None for a line that is no record."""
         try:
@@ -1155,6 +1187,9 @@ class TranscriptAdapter:
             known = type(milliseconds) in (int, float) and 0 <= milliseconds <= 2**53 - 1
             return recorded, TURN_DURATION, milliseconds / 1000 if known else None, context, None
         proof = picture_record(row) if self.provider == "claude" else None
+        if self.provider == "gemini" and info is not None and row.get("media") and (message := gemini_message_id(self.path, row, info)):
+            # It names the message and proves nothing: only the gate can compare the copies.
+            proof = PicturePrompt(None, None, message, "", 0, None)
         return recorded, self.format.step(row, offset), self.format.display(row), context, proof
 
     def history(self, source, info, end, *, paging=False, before=None):
@@ -1175,7 +1210,7 @@ class TranscriptAdapter:
             known.records = {}
         for offset, stop, line in complete_lines_backwards(source, end, scan, known):
             place = offset, stop
-            record = parsed_before[place] if place in parsed_before else self.parsed(line, offset)
+            record = parsed_before[place] if place in parsed_before else self.parsed(line, offset, info)
             if not paging:
                 known.records[place] = record
             if record is None:
@@ -1320,6 +1355,20 @@ class TranscriptAdapter:
             raise ValueError
         reply = self.exchange({"type": "picture", "picture": receipt, "call": call}, timeout=2)
         return reply["data"], reply["caption"]
+
+    def late_receipts(self, submissions):
+        """The message ID of each of these sends that the gate of Gemini has proven by now. It types nothing."""
+        if not self.input_socket or self.provider != "gemini" or not self.pictures:
+            return {}
+        try:
+            reply = self.exchange({"type": "picture_receipts", "transcript": self.generation,
+                                   "submissions": submissions}, timeout=0.7)
+        except (OSError, RuntimeError, ValueError):
+            return {}
+        found = reply.get("receipts")
+        if not isinstance(found, dict):
+            return {}
+        return {key: value for key, value in found.items() if key in submissions and media.is_name(value)}
 
     def send_pictures(self, message, generation, submission, records):
         if not self.pictures:

@@ -18,6 +18,7 @@ const ONCE_MORE = "Tap again to send it once more";
 const ONCE_MORE_MS = 6000;
 const RETRY_PICTURE = "Tap to try again";
 const PICTURE_UNSENT = "The picture did not reach the agent. Nothing was sent.";
+const PICTURE_LEFT = "A picture is still in the box of the terminal. Remove it there.";
 export const PICTURE_LOST = "Not sent. The picture is lost. Tap to get the text back";
 export const PICTURE_ASIDE = "Your draft is put aside there. Ctrl+S brings it back.";
 // A message that nobody confirmed and an entry with the same text belong together only when the entry came soon after it.
@@ -132,7 +133,7 @@ export const picturesLost = copy => copy.pictures.some(picture => !picture.file 
 export function pictureLine(answer) {
   const later = answer?.reason === "picture_later";
   const reason = later ? "Codex takes no picture in this step. Send it again in a moment."
-    : answer?.reason === "draft" ? "The terminal has a draft." : PICTURE_UNSENT;
+    : { draft: "The terminal has a draft.", attached: PICTURE_LEFT }[answer?.reason] ?? PICTURE_UNSENT;
   return [reason, answer?.aside === true && PICTURE_ASIDE, !later && RETRY_PICTURE].filter(Boolean).join(" ");
 }
 
