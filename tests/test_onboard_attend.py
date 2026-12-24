@@ -756,6 +756,72 @@ class RelinkTests(World):
         self.assertEqual((sent.get("accepted"), woke.get("accepted"), self.three(), self.all_typed()),
                          (False, False, used, [WAKE_LINE]))
 
+    def looks_by_hand(self):
+        """No look comes by the clock but the first one of a helper."""
+        self.server.then = YES
+        self.enterContext(patch.multiple(attend, LOOK_SECONDS=3600, AWAY_LOOK_SECONDS=3600))
+
+    def test_the_pin_of_a_first_file_outlasts_each_write_and_each_start_of_the_helper(self):
+        """The conversation got its file after the registration. The file that was pinned then is the only one, also
+        after `session.json` was written again and another helper started."""
+        self.looks_by_hand()
+        self.transcript.unlink()
+        helper = self.start_helper()
+        self.assertIs(self.send("The first message.", transcript="new").get("accepted"), True)
+        helper.look()
+        note = "wake.stamp.first"
+        # Whether the helper starts again, whether another file takes the place of the transcript, whether the helper
+        # ended between the note and the registration, and whether the new process is linked.
+        for name, starts, replaced, between, taken in (
+                ("the first start with the file", True, False, False, True),
+                ("a relink of a running helper", False, False, False, True),
+                ("a start after a relink", True, False, False, True),
+                ("a start after a write that broke off", True, False, True, True),
+                ("another file", True, True, False, False),
+                ("another file after a write that broke off", True, True, True, False)):
+            with self.subTest(name):
+                self.end_agent()
+                if starts:
+                    helper.end()
+                if replaced:
+                    other = self.transcript.with_suffix(".new")
+                    shutil.copyfile(self.transcript, other)
+                    other.replace(self.transcript)
+                if between:
+                    held = {key: value for key, value in self.read(note).items() if key != "before"}
+                    self.put(note, {**held, "registration": [1, 1, 1], "before": held})
+                before = self.three()
+                if starts:
+                    helper = self.start_helper()
+                process = self.start_again()
+                helper.look()
+                if taken:
+                    self.assertEqual([row["owner_process"] for row in self.three().values()], [process] * 3)
+                else:
+                    self.assertEqual((self.three(), self.away()), (before, (NONE, NONE)))
+
+    def test_the_link_waits_for_the_two_files_of_the_owner(self):
+        """`join` or `leave` holds the files while the session comes back and gets another conversation, which has no
+        file yet. The link alone is not written; with the file all three are."""
+        self.looks_by_hand()
+        helper = self.start_helper()
+        helper.look()
+        before = self.three()
+        self.end_agent()
+        process = self.start_again()
+        with member_files.locked():
+            helper.look()
+            self.clear("session-b")
+            helper.look()
+        helper.look()
+        self.assertEqual(self.three(), before)
+        self.transcript = self.project / "session-b.jsonl"
+        self.assertIs(self.send("After the clear.", transcript="new").get("accepted"), True)
+        helper.look()
+        after = self.three()
+        self.assertEqual([row["owner_process"] for row in after.values()], [process] * 3)
+        self.assertEqual([after[name]["transcript"] for name in ("session", "link")], [str(self.transcript)] * 2)
+
     def other_version(self):
         """Another version on the disk ends the helper with status 0, and what keeps it starts the new code."""
         value = [secrets.token_hex(4)]

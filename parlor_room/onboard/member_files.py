@@ -173,9 +173,28 @@ def locked(wait=True):
         os.close(descriptor)
 
 
-def put(path, value):
-    """Give a private file this content in one rename."""
-    write_atomic(path, as_text(value))
+def put(path, value, ready=None):
+    """Give a private file this content in one rename. `ready` is called right before the rename with the `stat` of the
+    new file: a rename keeps its inode and its time of change, by which another file can name it."""
+    if ready is None:
+        write_atomic(path, as_text(value))
+        return
+    temporary = path.with_name(f".{path.name}-{secrets.token_hex(4)}")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as target:
+            target.write(as_text(value))
+            target.flush()
+            os.fsync(target.fileno())
+        ready(os.stat(temporary))
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
 
 
 # The agents.

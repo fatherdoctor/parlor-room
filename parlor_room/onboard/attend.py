@@ -31,7 +31,11 @@ input.
 **The three files.** Each look compares `session.json`, `member.json` and the link with the process of the gates, and
 writes what differs, each in one rename and in that order. It writes only when both gates name the same process and the
 transcript is the file that the wake gate pinned, and only without a wait for the lock of `join` and `leave`. After
-the three writes of a relink the wake gate sends one `idle` note.
+the three writes of a relink the wake gate sends one `idle` note. The link never comes before the other two: a new
+conversation goes into it only when they name the process.
+
+The note of the first wake (`room/wake_first.py`) names `session.json` by its inode and its time. So the helper takes
+that note along with each write of `session.json` (`put_session`), and the file that was pinned stays the only one.
 
 **The trial** of a relink that no record proved stands as `trial` in `session.json`: `open`, then `used` before the one
 paste, which is refused when that word cannot be written. While the word is there, `member.json` keeps the old process.
@@ -248,6 +252,7 @@ class Helper:
         self.trial_noted = None  # its word in `session.json`, as far as this process knows
         self.thread = None  # (the thread, the app-server socket) of a Codex agent
         self.idle_owed = False  # a relink was written, and its `idle` note is not out
+        self.synced = False  # the last comparison left the three files as the gates are
         self.away_since = None
         self.words = {}  # gate -> the last word of its search that the log said
         self.said = {}  # power -> what the log said last of its switch
@@ -398,9 +403,12 @@ class Helper:
         """Search when the registered process is gone, follow `/clear` in the one that is there, and bring the three
         files up to the gates. True when the files name what the gates name."""
         with self.following:
+            written = False
             try:
                 self.search()
-                self.renew()
+                if self.renew() or not self.synced:
+                    # Before the gates go to another conversation: without its file nothing could be written.
+                    written = self.sync()
                 # A relink on trial follows nothing: no record has proven its process. Nor does a session that is away.
                 if (self.program == "claude" and self.base is not None and self.trial.word is None
                         and all(gate.owner_current() for gate in self.gates)):
@@ -408,8 +416,10 @@ class Helper:
             except Exception as error:  # The gates stay where they are, and say no to what does not fit them.
                 audit("helper_follow", "error", code=type(error).__name__)
             try:
-                return self.sync()
+                self.synced = self.sync()
+                return self.synced or written
             except Exception as error:  # The next look writes.
+                self.synced = False
                 audit("helper_relink", "error", code=type(error).__name__)
                 return False
 
@@ -464,18 +474,20 @@ class Helper:
         return found
 
     def renew(self):
-        """After a relink the helper asks the new process: its own `process`, `base`, `session` and `path`."""
+        """After a relink the helper asks the new process: its own `process`, `base`, `session` and `path`. True when
+        they changed."""
         send, wake = self.gates
         process = {"pid": send.owner_pid, "start_ticks": send.owner_ticks}
         if process == self.process and (self.base is not None or self.program != "claude"):
-            return
+            return False
         if process != {"pid": wake.owner_pid, "start_ticks": wake.owner_ticks} or not send.owner_there():
-            return
+            return False
         self.process = process
         if self.program == "claude":
             # The environment of the process that is asked about. The one before it is gone.
             self.base = find.claude_folder("/proc", process["pid"])
             self.session, self.path = send.transcript.stem, str(send.transcript)
+        return True
 
     def pinned(self):
         """True while the transcript of the wake gate is there and is the file that the gate pinned."""
@@ -534,10 +546,70 @@ class Helper:
             wanted.update(owner_process=process, pane=pane, transcript=transcript,
                           automatic={**held["automatic"], "pane_pid": pane_pid, "pane_start_ticks": pane_ticks})
         if wanted != held:
-            member_files.put(path, wanted)
+            self.put_session(path, wanted)
             audit("helper_relink", "session")
+        else:
+            self.prove_first(held.get("transcript"))
         self.trial_noted = word
         return True
+
+    def proof(self):
+        """What the note of the first wake says of the file that the wake gate pinned."""
+        wake = self.gates[1]
+        return {"state": "proven", "session": wake.transcript.stem, "file": list(wake.transcript_identity)}
+
+    def prove_first(self, transcript):
+        """A first file that a message or the person made is pinned by `follow`, and no wake wrote that down. The note
+        gets it, else the next start would not know the file. The caller looked at the pin and holds `files`."""
+        wake = self.gates[1]
+        note = None if wake.first is None else wake.first.read()
+        if note is not None and note["state"] == "open" and note["transcript"] == transcript == str(wake.transcript):
+            wake.first.write(**self.proof())
+
+    def put_session(self, path, wanted):
+        """Write `session.json`, and let the note of the first wake name the new file. The note is written right before
+        the rename and holds the note from before: a helper that ends between the two takes that one back at its next
+        start (`mend_note`). The caller looked at the pin and holds `files`."""
+        wake = self.gates[1]
+        first = wake.first
+        note = None if first is None else first.read()
+        if note is None:
+            member_files.put(path, wanted)
+            return
+        note.pop("before", None)
+        about = first.about
+        # A registration that keeps another conversation than the one of the gate keeps what its note says.
+        moved = {**note, **self.proof(), "transcript": wanted["transcript"]} if (
+            wanted["transcript"] == str(wake.transcript)) else dict(note)
+
+        def ready(info):
+            first.about = {"registration": self.identity(info), "transcript": moved["transcript"]}
+            first.write(**{key: value for key, value in moved.items() if key not in first.about}, before=note)
+
+        try:
+            member_files.put(path, wanted, ready)
+        except BaseException:
+            if self.identity(os.stat(path)) == about["registration"]:
+                first.about = about
+                self.mend_note(first.path)
+            raise
+
+    @staticmethod
+    def identity(info):
+        """A registration as the note of the first wake names it."""
+        return [info.st_dev, info.st_ino, info.st_mtime_ns]
+
+    def mend_note(self, path):
+        """Take back a note that was written for a `session.json` that did not come."""
+        before = (member_files.read_private(path) or {}).get("before")
+        if (isinstance(before, dict)
+                and before.get("registration") == self.identity(os.stat(self.folder / "session.json"))):
+            member_files.put(Path(path), before)
+
+    def files_name(self, process):
+        """True when `session.json` and `member.json` both name the process: only then the link may change."""
+        return all((member_files.read_private(self.folder / name) or {}).get("owner_process") == process
+                   for name in ("session.json", "member.json"))
 
     def write_member(self, process):
         """Name the process in `member.json`. The caller holds `files`."""
@@ -625,7 +697,7 @@ class Helper:
         if all(moved) and self.linked != self.path:
             # `join` and `leave` write and delete the link under this lock. While they hold it, the next look writes.
             with contextlib.suppress(OSError, ValueError), self.files():
-                if self.renew_link(self.path):
+                if self.files_name(self.process) and self.renew_link(self.path):
                     self.linked = self.path
 
     def read_link(self, target):
@@ -755,7 +827,8 @@ class Helper:
         send = kinds[0](session, self)
         settings = WakeFile(wake_told)
         settings.helper = self
-        wake = settings.gate(switch=self.wake_allowed)
+        self.mend_note(f"{settings.stamp_file}.first")
+        wake =settings.gate(switch=self.wake_allowed)
         if send.lock_path != wake.lock_path:
             raise ValueError("the two gates of an agent have one input lock")
         # What the gates cannot know (`RegisteredGate`). Both hold one trial, whose word was on the disk: a `used`
