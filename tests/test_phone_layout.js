@@ -8,6 +8,7 @@ const fixture = require("./fixtures/room_snapshot.json");
 const short = "(pointer: coarse) and (max-height: 30rem) and (max-width: 60rem)";
 const phone = "(max-width: 44rem), " + short;
 const desktop = `not ((max-width: 44rem) or (${short}))`;
+const roomPhone = "(max-width: 49.99rem), " + short;
 const roomDesktop = `(min-width: 50rem) and (not (${short}))`;
 
 test("styles and scripts share the phone boundary", () => {
@@ -19,7 +20,7 @@ test("styles and scripts share the phone boundary", () => {
     if (name.endsWith(".css")) {
       for (const [, query] of source.matchAll(/@media\s+([^{}]+)\{/g)) {
         if (boundary.test(query)) {
-          assert.ok([phone, desktop, roomDesktop,
+          assert.ok([phone, desktop, roomPhone, roomDesktop,
             short + " and (min-width: 560px) and (orientation: landscape)"].includes(query.trim()), name + query);
         }
       }
@@ -96,9 +97,9 @@ async function check(page, room, mobile, roomSide, keyboardHeight) {
     assert.equal(await page.locator(".room-side").isVisible(), roomSide);
     assert.equal(await page.locator(".face-row").isVisible(), !roomSide);
     assert.equal(await page.locator("#app-menu button", { hasText: /^Members$/ }).count(), roomSide ? 0 : 1);
-    if (!roomSide) assert.equal(await page.locator(".face-row > *").count(), mobile ? 4 : 5);
-    assert.equal(await page.locator(".room-kind .brief").isVisible(), mobile);
-    assert.equal(await page.locator(".room-kind .short").isVisible(), !mobile);
+    if (!roomSide) assert.equal(await page.locator(".face-row > *").count(), 4);
+    assert.equal(await page.locator(".room-kind .brief").isVisible(), !roomSide);
+    assert.equal(await page.locator(".room-kind .short").isVisible(), roomSide);
   } else {
     assert.equal(await page.locator(".composer-context").isVisible(), !mobile);
     assert.equal(await page.locator("#open-details").textContent(), mobile ? "Chat details" : "Connection details");

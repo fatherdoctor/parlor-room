@@ -75,7 +75,7 @@
 .room .room-kind { position: relative; min-width: 44px; min-height: 0; padding: 0; border: 0; text-align: start; }
 .room-kind::after { content: ""; position: absolute; inset: min(0px, (100% - 44px) / 2) 0; }
 .room-kind > .brief { display: none; }
-@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
+@media (max-width: 49.99rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   .room-kind > .short { display: none; }
   .room-kind > .brief { display: inline; }
 }
