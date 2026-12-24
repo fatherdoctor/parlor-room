@@ -8,8 +8,8 @@
 // "answered" after it.
 // `mark` names the message at the server. For a message with `pictures` it is the ID of the submission: the server keeps it, and
 // one ID is one send for ever. `repeats` is then the ID of the uncertain submission that this one sends once more.
-// `after` is the ID of the last entry that the page showed when the message went out, at the time `at` in seconds. A message
-// that did not arrive stands there (rowsInOrder).
+// `at` is the send time in seconds. `after` starts at the last entry shown and can move forward when an earlier message
+// arrives. A message that did not arrive stands behind that entry when it is loaded.
 import { browserSession } from "../lib/device-prefs.js";
 
 // The agent has the message, and its row says so until the transcript shows it.
@@ -211,6 +211,16 @@ function broughtBy(item, copies) {
   return null;
 }
 
+// `item` takes the place of the copies that match. What was sent after them stands below it.
+function moveLaterCopies(state, item, matches) {
+  const last = state.outbox.findLastIndex(matches);
+  const transcript = [...(state.older ?? []), ...(state.events ?? [])];
+  const index = transcript.findLastIndex(entry => entry.id === item.id);
+  for (const copy of state.outbox.slice(last + 1)) {
+    if (transcript.findLastIndex(entry => entry.id === copy.after) < index) copy.after = item.id;
+  }
+}
+
 // The snapshot names each submission and the recorded message it belongs to.
 function reconcilePictures(state, matched) {
   if (!state?.outbox?.some(copy => copy.pictures.length)) return false;
@@ -228,6 +238,7 @@ function reconcilePictures(state, matched) {
     }
     const item = entries.get(copy.messageId);
     if (item) {
+      moveLaterCopies(state, item, row => row === copy);
       matched.add(item.id);
       changed = true;
       return false;
@@ -272,6 +283,7 @@ export function reconcileOutbox(state) {
     // The server knows which message an entry shows, if this server took it. A name that is not here is one of another device.
     const mark = state.sentAs?.[item.id];
     if (state.outbox.some(copy => copy.mark === mark)) {
+      moveLaterCopies(state, item, copy => copy.mark === mark);
       matched.add(item.id);
       state.outbox = state.outbox.filter(copy => copy.mark !== mark);
       changed = true;
@@ -286,6 +298,7 @@ export function reconcileOutbox(state) {
       || (item.timestamp > copy.at - CLOCKS_S && item.timestamp < copy.at + LATE_ENTRY_S);
     const brought = broughtBy(item, waiting.filter(copy => copy.delivery !== "unsure")) ?? broughtBy(item, waiting.filter(soon));
     if (!brought) continue;
+    moveLaterCopies(state, item, copy => brought.includes(copy));
     matched.add(item.id);
     state.outbox = state.outbox.filter(copy => !brought.includes(copy));
     changed = true;
@@ -305,8 +318,8 @@ export function outboxRows(state, again) {
 
 export const didNotArrive = item => item.delivery === "unsent" || item.delivery === "unsure";
 
-// The entries of the transcript with the rows of the outbox. A message that did not arrive stands where it was sent, and the
-// others at the end.
+// A message that did not arrive stands after its saved entry, or by its send time when that entry is missing.
+// Other outbox messages stand at the end.
 export function rowsInOrder(transcript, state, again) {
   const rows = outboxRows(state, again);
   const failed = rows.flatMap((row, index) => didNotArrive(row) ? [{ row, copy: state.outbox[index] }] : []);

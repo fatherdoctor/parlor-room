@@ -241,6 +241,30 @@ async function test() {
     page.snapshot({ events: [{ ...reply("a0", "Old"), timestamp: now - 600 }, { ...reply("a3", "New"), timestamp: now + 600 }] });
     assert.deepEqual(page.layout(), ["Old", "Refused", "Lost", "New"]);
   }
+  // A message that arrives late keeps its place before the ones that were sent after it and failed, also after a reload.
+  for (const [match, arrivedText] of [["text", "A"], ["sent_as", "Recorded A"]]) {
+    const storage = new Map();
+    const page = openPage(storage);
+    const before = said("u0", "Before");
+    page.snapshot({ events: [before] });
+    await page.send("C", { status: 409 });
+    await page.send("A");
+    page.snapshot({ delivery: "unconfirmed" });
+    const mark = page.state.outbox.at(-1).mark;
+    await page.send("B", { status: 409 });
+    assert.deepEqual(page.marks(), [
+      ["Before", null], ["C", "Not sent"], ["A", "Not sure"], ["B", "Not sent"],
+    ]);
+
+    const events = [before, said("u1", arrivedText), reply("a1", "Answer")];
+    const sent_as = match === "sent_as" ? { u1: mark } : {};
+    page.snapshot({ events, sent_as, delivery: null });
+    const order = ["Before", "C", arrivedText, "B", "Answer"];
+    assert.deepEqual(page.layout(), order, match);
+    const reloaded = openPage(storage);
+    reloaded.snapshot({ events, sent_as });
+    assert.deepEqual(reloaded.layout(), order, `${match} after reload`);
+  }
   {
     // A message fails between the steps of the agent: it cuts their line in two, and new steps join the last one.
     const page = openPage();
@@ -429,12 +453,12 @@ async function test() {
       ["Waits behind it", "Not sent"], ["Taken", "Sent"]]);
     assert.equal(reloaded.waits(), 0);
     reloaded.snapshot({ events: [...events, said("u1", "Taken"), said("u2", "On its way")] });
-    assert.deepEqual(reloaded.marks(), [["Before", null], ["Refused", "Not sent"], ["Waits behind it", "Not sent"],
-      ["Taken", "Received"], ["On its way", "Received"]]);
+    assert.deepEqual(reloaded.marks(), [["Before", null], ["Taken", "Received"], ["Refused", "Not sent"],
+      ["On its way", "Received"], ["Waits behind it", "Not sent"]]);
 
     const again = openPage(storage);
     again.snapshot({ events: [...events, said("u1", "Taken"), said("u2", "On its way")] });
-    assert.deepEqual(again.marks().slice(1), [["Refused", "Not sent"], ["Waits behind it", "Not sent"], ["Taken", null], ["On its way", null]]);
+    assert.deepEqual(again.marks().slice(1), [["Taken", null], ["Refused", "Not sent"], ["On its way", null], ["Waits behind it", "Not sent"]]);
     const elsewhere = openPage(storage);
     elsewhere.snapshot({ events: [said("n1", "Another conversation")] });
     assert.deepEqual(elsewhere.marks(), [["Another conversation", null]]);
