@@ -69,6 +69,7 @@ class CodexBridgeTests(unittest.TestCase):
         self.server.enable_file = Path(folder.name) / "send-enable"
         self.server.adapter = Mock()
         self.server.adapter.health_available.return_value = True
+        self.server.adapter.health_reason = None
         self.server.adapter.snapshot.return_value = {
             "events": [{"id": "one", "kind": "message", "role": "assistant", "text": "Fixture"}],
             "status": "Connected", "generation": "a" * 32, "pending": [{"id": "hidden"}], "send": True,
@@ -105,7 +106,8 @@ class CodexBridgeTests(unittest.TestCase):
                 provider.status = status
                 result = self.client.exchange(b"health\n", 512)
                 self.assertEqual(result, {"up": True, "codex_available": available,
-                                         "last_event_time": 1700000000, "error_count": errors})
+                                         "last_event_time": 1700000000, "error_count": errors,
+                                         "reason": None if available else "not_open"})
         reads = [request for request in provider.writes if request.get("method") == "thread/read"]
         self.assertEqual(len(reads), 4)
         self.assertTrue(all(request["params"] == {"threadId": THREAD, "includeTurns": False} for request in reads))
@@ -119,9 +121,49 @@ class CodexBridgeTests(unittest.TestCase):
         provider = ScriptedWebSocket("/unused")
         with patch("parlor_room.codex_adapter.UnixWebSocket", side_effect=[OSError("offline"), provider]):
             self.assertEqual(self.client.exchange(b"health\n", 512),
-                             {"up": True, "codex_available": False, "last_event_time": None, "error_count": 1})
+                             {"up": True, "codex_available": False, "last_event_time": None, "error_count": 1,
+                              "reason": None})
             self.assertEqual(self.client.exchange(b"health\n", 512),
-                             {"up": True, "codex_available": True, "last_event_time": None, "error_count": 1})
+                             {"up": True, "codex_available": True, "last_event_time": None, "error_count": 1,
+                              "reason": None})
+
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.path.exists("/proc/self/stat"),
+                         "requires /proc and SO_PEERCRED")
+    def test_health_says_why_the_thread_is_away(self):
+        def process(pid):
+            return {"pid": pid, "start_ticks": member_files.read_stat(pid)[1]}
+
+        folder = Path(self.path).parent
+        self.server.wake = CodexWake(*(str(folder / name) for name in ("wake-enable", "wake.stamp", "member.json")))
+        app = self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+        app.bind(str(folder / "app.sock"))
+        app.listen(16)
+        note, own = folder / "app_server.json", process(os.getpid())
+        # The process of the note, the state of the thread (None: no answer), then the reason and `codex_available`.
+        cases = [
+            ("the old server, an open thread", own, "idle", "old_server", True),
+            ("the old server, a thread that is not loaded", own, "notLoaded", "old_server", False),
+            ("a process that ended", {**own, "start_ticks": 1}, "idle", None, True),
+            ("a living process that is not at the path", process(os.getppid()), "idle", None, True),
+            ("a thread that is not loaded", None, "notLoaded", "not_open", False),
+            ("no answer", None, None, None, False),
+            ("no note, an open thread", None, "idle", None, True),
+        ]
+        for name, noted, status, reason, available in cases:
+            with self.subTest(name):
+                note.unlink(missing_ok=True)
+                if noted is not None:
+                    member_files.put(note, noted)
+                adapter = self.server.adapter = HealthCodexAdapter(str(folder / "app.sock"), THREAD)
+                self.addCleanup(adapter.close)
+                provider = ScriptedWebSocket("/unused")
+                provider.status = status
+                with patch("parlor_room.codex_adapter.UnixWebSocket",
+                           side_effect=[OSError("offline") if status is None else provider]):
+                    result = self.client.exchange(b"health\n", 512)
+                self.assertEqual((result["reason"], result["codex_available"]), (reason, available))
+                self.assertEqual([row["method"] for row in provider.writes],
+                                 [] if status is None else ["initialize", "initialized", "thread/read"])
 
     def test_root_peer_can_read_health_but_has_no_snapshot_or_input_access(self):
         with patch("parlor_room.codex_read_bridge.peer_uid", return_value=0):

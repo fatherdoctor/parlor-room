@@ -21,7 +21,7 @@ from pathlib import Path
 
 from ..registry import at_terminal
 from ..site_config import handle_from
-from . import doctor, find, join, member_files
+from . import attend, doctor, find, join, member_files
 from .paths import config_folder
 from .words import say, short
 
@@ -45,6 +45,8 @@ WORDS = {
                   "parlor-room start-agent {program}",
     "no_server": "The shared app-server of Codex did not start. To see why, run: codex app-server daemon start. "
                  "Then run again: parlor-room start-agent codex",
+    "old_server": "Codex did not end. Its old app-server still runs, so no new one was started. "
+                  "When it has ended, run again: parlor-room start-agent codex",
     "not_here": "This needs Linux. On Windows, run it inside WSL 2: parlor-room start-agent {program}",
 }
 PROGRAMS = ("claude", "codex", "agy")
@@ -220,6 +222,8 @@ def start_app_server():
     path = str(codex_socket())
     if join.listens(path):
         return
+    if not attend.wait_end(path):
+        raise join.Stop(WORDS["old_server"])
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         subprocess.run([shutil.which("codex"), "app-server", "daemon", "start"], stdin=subprocess.DEVNULL,
                        capture_output=True, timeout=SERVER_SECONDS)
