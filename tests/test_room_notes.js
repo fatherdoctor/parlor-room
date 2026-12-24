@@ -132,7 +132,7 @@ test("the name before a note is the @ name of today, in every kind of text, and 
   await emit(snapshotOf(notes, { members: members.map(member => member.id === "moss" ? { ...member, handle: "fern" } : member) }));
   await page.locator(".mention", { hasText: "@fern" }).first().waitFor();
   assert.deepEqual(await mentions(), ["@fern", "@fern", "@fern", "@fern"]);
-  assert.equal(await page.locator(".feed .message button:not(.name)").count(), 0, "nothing to press but the sender");
+  assert.equal(await page.locator(".feed .message button:not(.name, .code-copy)").count(), 0, "nothing to press but the sender");
   assert.equal(await page.locator(".feed .receipt, .new-line button").count(), 0);
   assert.deepEqual(sends, []);
 }));

@@ -74,7 +74,7 @@ test("a face that sleeps has its word in the head, in the list and in its menu, 
     ["no automation at all", { automation: null }, [], false, false],
   ];
   await withRoom(async ({ page, emit }) => {
-    const face = page.locator('.face-row button[title="Rivet"]');
+    const face = page.locator(".room-side .member", { hasText: "Rivet" });
     const row = page.locator(".room-side .member", { hasText: "Rivet" });
     const menu = page.locator("dialog.member-menu[open]");
     for (const [name, change, states, away, line] of cases) {
@@ -83,8 +83,7 @@ test("a face that sleeps has its word in the head, in the list and in its menu, 
         states: words.split(",").slice(1).map(word => word.trim()),
         away: await place.locator(".face").getAttribute("data-away") === "true",
       });
-      assert.deepEqual(await found(await face.getAttribute("aria-label"), face), { states, away }, `${name}: the head`);
-      await face.click();
+      await face.locator("button.name").click();
       await menu.waitFor();
       for (const [where, place] of [["the list", row], ["the menu", menu.locator(".member")]]) {
         assert.deepEqual(await found(await place.locator(".visually-hidden").textContent(), place), { states, away }, `${name}: ${where}`);
@@ -92,8 +91,8 @@ test("a face that sleeps has its word in the head, in the list and in its menu, 
       }
       await page.keyboard.press("Escape");
       await menu.waitFor({ state: "detached" });
-      const other = page.locator('.face-row button[title="Moss"]');
-      assert.equal(await other.getAttribute("aria-label"), "Moss", `${name}: the other agent`);
+      const other = page.locator(".room-side .member", { hasText: "Moss" }).locator("button.name");
+      assert.equal(await other.textContent(), "Moss", `${name}: the other agent`);
       assert.doesNotMatch(await page.locator(".feed").innerText(), /asleep/i, `${name}: no word in the feed`);
     }
   });

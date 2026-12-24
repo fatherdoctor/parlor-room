@@ -340,7 +340,8 @@ function Room({ entry }) {
     setRenaming(null);
     if (document.activeElement !== document.body) return;
     const places = [...root.current.querySelectorAll("dialog[open] button"),
-      ...root.current.querySelectorAll(".face-row button")];
+      ...root.current.querySelectorAll(".face-row button"),
+      ...root.current.parentElement.querySelectorAll(".room-side .member:not([data-role]) button.name")];
     places.find(node => node.offsetParent !== null || node.closest("dialog"))?.focus();
   });
   const offers = offersOf(snapshot).filter(word => word !== "remove" || !direct);

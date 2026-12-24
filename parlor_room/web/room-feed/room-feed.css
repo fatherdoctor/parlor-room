@@ -242,7 +242,8 @@
     padding: calc(var(--bar-height) + var(--room-top) + .5rem) 1rem max(1rem, var(--room-bottom));
     border-inline-start: 1px solid var(--line);
   }
-  .face-row button { min-width: 44px; }
+  /* The column has the members, so the row of faces at the top is not there. */
+  .face-row { display: none; }
   /* More lies on the member column here. */
   .room-head { padding-inline-end: 1rem; }
   /* The kind stands beside the title here. */
