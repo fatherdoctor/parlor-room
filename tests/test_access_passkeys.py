@@ -175,6 +175,42 @@ class PasskeysTest(unittest.TestCase):
         self.assertEqual(self.access.principal(cookie).account_id, self.owner)
         self.assertTrue(self.access.allows(other))
 
+    def test_the_first_passkey_of_an_account_ends_its_old_cookies(self):
+        self.add_moss()
+        old = self.access.redeem(self.access.issue(account="moss"))
+        owner = self.turn_on()
+        self.assertTrue(self.access.allows(old))
+        first = self.register(self.access.issue(account="moss"), "cred-1")
+        self.assertFalse(self.access.allows(old))
+        self.assertTrue(self.access.allows(first))
+        self.assertTrue(self.access.allows(owner))
+        self.assertTrue(self.access.allows(self.register(self.access.issue(account="moss"), "cred-2")))
+        self.assertTrue(self.access.allows(first))  # Only the first passkey ends cookies.
+
+    def test_a_sign_in_looks_again_before_it_is_stored(self):
+        self.turn_on()
+        self.add_moss()
+        self.register(self.access.issue(account="moss"), "cred-1")
+        seen, good = self.access.passkey("cred-1"), self.stored()
+        for name, edit in (
+                ("another key", lambda data: data["passkeys"][1].update(key={"x": "OTHER", "y": "KEYY"})),
+                ("a removed passkey", lambda data: data["passkeys"].pop()),
+                ("a new revision", lambda data: data["accounts"][1].update(role="operator")),
+                ("a disabled account", lambda data: data["accounts"][1].update(enabled=False)),
+                ("link mode", lambda data: data["sign_in"].update(mode="link"))):
+            with self.subTest(name):
+                self.path.write_text(json.dumps(good))
+                self.access.change(edit)
+                before = self.stored()
+                self.assertIsNone(self.access.store_sign_in(seen, {"count": 1, "backed_up": True}))
+                self.assertEqual(self.stored(), before)
+
+        self.path.write_text(json.dumps(good))
+        for count in (1, 2, 3, 4):  # The registration made the first of the four sessions.
+            cookie = self.access.store_sign_in(self.access.passkey("cred-1"), {"count": count, "backed_up": True})
+            self.assertEqual(cookie is not None, count < 4)
+        self.assertEqual(self.access.passkey("cred-1")["count"], 3)
+
     def test_a_link_ends_when_its_by_is_gone(self):
         cookie = self.turn_on()
         self.add_moss()
