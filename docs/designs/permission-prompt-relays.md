@@ -24,7 +24,7 @@ section 7 have a result here.
 | Antigravity CLI (`agy`) | `PreToolUse` hook | **hold** | **hold** | **hold** | A policy hook: it runs before the prompt exists and cannot answer one (section 5) |
 | Antigravity CLI (`agy`) | Remote Control, `--hub`, shared server | **hold** | **hold** | **hold** | A native relay exists, but only to Google's own clients; no documented interface for another client (section 5) |
 | Antigravity CLI (`agy acp`) | ACP client | **hold** | **hold** | **hold** | Another client mode with no terminal view; the linked terminal would need a new frontend (section 5) |
-| Gemini CLI (`gemini`) | `Notification` and `BeforeTool` hooks | **hold** | **hold** | **hold** | The notification only observes; the CLI was replaced on 2026-06-18 (section 5) |
+| Gemini CLI (`gemini`) | `Notification` and `BeforeTool` hooks | **hold** | **hold** | **hold** | The notification only observes. The separately supported CLI has no live trial results (section 5) |
 | Codex | app-server approvals | unchanged | unchanged | unchanged | Not part of this card |
 
 **Both providers hold.** By the plan page the backend build stops here, neither provider build is filed, and the
@@ -303,9 +303,10 @@ back to the owner as measured scope (section 8), and the provider build stays un
 
 ### Gemini CLI (`gemini`) [doc]
 
-- The hook reference says that Gemini CLI was replaced by Antigravity CLI on 2026-06-18. The page was last changed
-  on 2026-12-09. It names no CLI version for its hooks, so there is no "separately supported build" to name; the
-  version on the owner's host, if one is installed, is [NOT RUN: T0].
+- Free individual, Google AI Pro, and Google AI Ultra accounts moved to Antigravity on 2026-06-18. Gemini
+  Code Assist Standard and Enterprise and paid API-key access remained supported. Gemini CLI v0.74.0, a stable
+  release dated 2026-12-15, is a candidate for a separate trial. Its executable in the Parlor-attached pane
+  and its actual permission menus are **[NOT RUN: T0, T12]**.
 - `Notification` with `notification_type` `ToolPermission` carries `message` and `details`. It only observes: the
   hook "cannot block alerts or grant permissions automatically".
 - `BeforeTool` can deny (`decision` `deny` or `block`, or exit code 2) or change the input. It runs before the
@@ -321,7 +322,7 @@ back to the owner as measured scope (section 8), and the provider build stays un
 | G7 | would hold for observing only |
 
 **Verdict: hold, all three families, final.** The notification could at most tell the page sooner that a prompt
-waits in the terminal. That is another feature than this one, and for a replaced CLI.
+waits in the terminal.
 
 ## 6. One table for the three families
 
@@ -405,6 +406,7 @@ step. Before and after each answer: `snap`, the new rows of the transcript, `$T/
 | T9b | **An unknown menu:** `/model`, the trust question of a new folder, a question of the agent, plan approval | Which of them run the hook (`$T/log`). The reference says that `AskUserQuestion` and `ExitPlanMode` can | The adapter must refuse all but tool permissions by `tool_name`; it cannot rely on the hook's silence |
 | T10 | A second scratch server with `agy`: `touch chosen`, a new file, a URL | The rows of each `agy` card, in order, with scope; `y`, `n`, Escape; the diff of `~/.gemini/antigravity-cli/settings.json` in a scratch `HOME` | The reference rows of section 6 |
 | T11 | `agy acp` driven by a small script on stdio: `initialize`, `session/new`, a prompt that runs `touch chosen` | The whole `session/request_permission`: `toolCall`, each `optionId`, `name`, `kind`. Answer `allow_once`, then `reject_once`, then `session/cancel` at an open request, then `allow_always` in a scratch `HOME` and keep the diff | G3 and G5 of `agy acp`. It cannot lift G4 or G7 |
+| T12 | In a separate Parlor-linked pane, run Gemini CLI v0.74.0 with an authorized disposable account. Trigger a scratch command, file edit and other tool request | Confirm the running executable and version in that pane. Record each full menu, ordered choices and scopes, the notification beside the menu, and what the CLI reports on reject and cancel | Gemini CLI evidence independent of Antigravity |
 
 **Disconnect** is part of T3, T4 and T8: end the reader of the answer file (the place of Parlor's owner side) at an
 open request and see that the menu still takes the terminal's answer.
@@ -462,7 +464,7 @@ request", but for the terminal it is [NOT RUN: T8].
 | Claude Remote Control | A documented local client interface | Upstream. Nothing for Parlor to build |
 | `agy` | A permission event at the prompt with an ID, the choices and an answer; or a documented local interface to what Remote Control already does between the terminal and a second view | Upstream (Antigravity). The hook as it is cannot be repaired by Parlor |
 | `agy acp` | A terminal ACP client that Parlor ships, with the pictures, the queue, the wakes and the readiness checks built again on it; opt-in, beside the linked `agy` | A feature of its own, larger than this batch. The owner decides whether to plan it. T11 measures it first |
-| `gemini` | Nothing is planned for a replaced CLI | none |
+| `gemini` | Qualify the separate build with T0 and T12. A relay would need a live request with stable identity, the complete ordered choices, and acknowledged answers | Provider support for a relay |
 
 Nothing here needs a CLI fork, and nothing here may be reached by terminal keys: the checks of `at_question` and
 `on_question` can discard a doubtful look, but they cannot tell two equal prompts apart or take back a key that the
@@ -491,7 +493,9 @@ page (its first 100,000 of 141,621 characters). The mobile getting-started page 
 | <https://antigravity.google/docs/mobile/workflows/>, <https://antigravity.google/docs/features/> | The mobile approval labels; how Remote Control is turned on |
 | <https://antigravity.google/docs/ide/extensions/acp/> | `agy acp` |
 | <https://agentclientprotocol.com/protocol/tool-calls>, <https://agentclientprotocol.com/protocol/prompt-turn> | `session/request_permission`, `session/cancel` |
-| <https://geminicli.com/docs/hooks/reference/> | The Gemini CLI hooks and the replacement notice |
+| <https://geminicli.com/docs/hooks/reference/> | The Gemini CLI hooks |
+| <https://github.com/google-gemini/gemini-cli/discussions/27274> | The migration and retained enterprise and paid API-key access |
+| <https://github.com/google-gemini/gemini-cli/releases/tag/v0.74.0> | The stable build candidate |
 
 No text or code of these pages is copied beyond the short quoted phrases. The script of section 7 was written for
 this page.
