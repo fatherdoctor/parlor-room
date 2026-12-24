@@ -152,6 +152,7 @@ class DoctorTests(unittest.TestCase):
         self.site(None)
         config = json.loads(self.config.read_text())
         config.update(binds=["192.0.2.1"], allow_private_http_trial=True)
+        del config["sign_in"]  # A site with a name on localhost does not start with such an address.
         self.config.write_text(json.dumps(config))
         # A documentation address stands in for a private one, and nothing is asked over the network.
         with patch.object(sessions, "PRIVATE_NETS", (ipaddress.ip_network("192.0.2.0/24"),)), \

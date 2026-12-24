@@ -19,6 +19,8 @@ from .site_config import DEFAULT_SITE, DISPLAY_CHOICES, SCHEMA_VERSION, upgrade
 
 SITE_OPTIONS = ("name", "time_zone")
 DEFAULT_PORT = 8447
+# A host of its own: under plain `localhost` every other program of this computer would share the cookie.
+LOCAL_NAME = "parlor.localhost"
 CONFIG_HELP = "the configuration (default: ~/.config/parlor-room/site.json)"
 
 
@@ -46,9 +48,10 @@ def new_config(path, port, access_file):
     if type(port) is not int or not 0 < port < 65536:
         raise ConfigError("The port is a number from 1 to 65535")
     access_file = Path(access_file) if access_file else Path(path).absolute().parent / "access" / "access.json"
+    # The address stays first: `key` and setup take the first loopback host.
     return {"schema": SCHEMA_VERSION, "site": copy.deepcopy(DEFAULT_SITE), "binds": ["127.0.0.1"], "port": port,
-            "clients": ["127.0.0.1/32"], "hosts": [f"127.0.0.1:{port}"], "access_file": str(access_file.absolute()),
-            "sessions": []}
+            "clients": ["127.0.0.1/32"], "hosts": [f"127.0.0.1:{port}", f"{LOCAL_NAME}:{port}"],
+            "sign_in": {"name": LOCAL_NAME}, "access_file": str(access_file.absolute()), "sessions": []}
 
 
 def apply_site(config, answers):
@@ -199,6 +202,14 @@ def report_rooms(settings, config):
 
 def report(settings, config, outcome):
     print(f"{outcome}: site \"{settings.site.name}\", {len(settings.sessions)} session(s)")
+    sign_in = settings.site.sign_in
+    if sign_in is not None:
+        print(f"Address: {sign_in.origin}")
+        if sign_in.is_local and sign_in.name != "localhost":
+            # Safari leaves the name to the system, and not every macOS knows it (bugs.webkit.org, bug 160504).
+            address = next((bind for bind in settings.binds if bind.version == 4), settings.binds[0])
+            print("If a browser does not find this name (Safari on an older macOS), add this line to the hosts file of the "
+                  f"computer with the browser: {address} {sign_in.name}")
     print(f"Owner access: {access_readiness(config['access_file'])}")
     if not settings.sessions:
         print("No agents yet. The page offers Add an agent; see the README.")

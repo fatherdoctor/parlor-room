@@ -213,7 +213,8 @@ class FirstInstallTests(unittest.TestCase):
         self.env = {**first, "PARLOR_ROOM_HOME": str(second), "TMUX": inside}
         self.addCleanup(subprocess.run, [TMUX, "-S", str(second / "tmux.sock"), "kill-server"], capture_output=True)
         self.helper("page", "--port", str(port), script=other)
-        self.assertEqual(json.loads((second / "config.json").read_text())["hosts"], [f"localhost:{port}", f"127.0.0.1:{port}"])
+        self.assertEqual(json.loads((second / "config.json").read_text())["hosts"],
+                         [f"localhost:{port}", f"127.0.0.1:{port}", f"parlor.localhost:{port}"])
         self.assertIn(f"tmux -S {second}/tmux.sock attach -t anna", self.helper("start", "anna", str(self.home / "a2"), script=other))
         self.assertEqual(self.state(), before)
         self.assertIn("The agents of this copy end", self.helper("remove", script=other, answer="yes\n"))
