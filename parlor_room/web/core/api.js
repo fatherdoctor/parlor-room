@@ -1,5 +1,5 @@
 // Requests to the server (docs/architecture.md, section 5.5). No other page module calls `fetch`.
-import { withTouch } from "./touch.js";
+import { canNeedTouch, withTouch } from "./touch.js";
 
 // Sends one request, and asks for a touch when the server wants one (core/touch.js). `finish` gets { response, answer }: the
 // answer is null when it is no JSON, and `unread` says why. `line` is there when core/touch.js has words for the person.
@@ -8,9 +8,14 @@ export function exchange(path, body, words, finish) {
   if (body !== undefined) {
     options.method = "POST";
     options.headers = { "Content-Type": "application/json" };
-    options.body = JSON.stringify(body);
+    try {
+      options.body = JSON.stringify(body);
+    } catch (error) {
+      return Promise.reject(error);
+    }
   }
-  return withTouch(words, async proof => {
+  const queued = body !== undefined && canNeedTouch(path, options.body, words);
+  return withTouch(words, queued, async proof => {
     const response = await fetch(path, proof ? { ...options, headers: { ...options.headers, "Parlor-Touch": proof } } : options);
     try {
       return { response, answer: await response.json() };

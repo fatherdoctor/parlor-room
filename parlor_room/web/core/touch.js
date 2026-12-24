@@ -4,7 +4,6 @@
 const LINES = {
   touch_cancelled: "Cancelled. Nothing was changed.",
   touch_failed: "This browser could not ask for your passkey. Nothing was changed.",
-  touch_refused: "Your passkey was not accepted. Nothing was changed.",
   passkey_needed: "Make your passkey: ask an owner for a link.",
 };
 
@@ -25,6 +24,7 @@ function makeClock() {
   let still = false;
   const clock = {
     over: false,
+    sentProof: false,
     // Ends the turn of the request in the queue.
     release() {},
     stand() {
@@ -44,8 +44,8 @@ function makeClock() {
       left = ms;
       end = () => {
         clock.over = true;
-        // A silent server must not hold the requests behind this one.
-        clock.release();
+        // A retry can still return a new cookie after the caller times out.
+        if (!clock.sentProof) clock.release();
         late();
       };
       if (!still) clock.go();
@@ -61,6 +61,19 @@ function makeClock() {
 // --- The queue ---
 
 // A touch changes the cookie, and a challenge is good for one cookie only. So the acts with a touch go one after the other.
+// Section 8 lists the acts that can need a touch. Older callers may omit the display text.
+const TOUCH_PATHS = new Set([
+  "/api/accounts", "/api/accounts/update", "/api/accounts/link", "/api/devices/link",
+  "/api/devices/revoke", "/api/agents/allow",
+]);
+
+export function canNeedTouch(path, body, words) {
+  if (words !== undefined || TOUCH_PATHS.has(path)) return true;
+  if (path !== "/api/agents/powers" || body === undefined) return false;
+  const powers = JSON.parse(body);
+  return powers?.write === true || powers?.wake === true;
+}
+
 let queue = Promise.resolve();
 let turns = 0;
 
@@ -68,6 +81,7 @@ async function takeTurn(clock) {
   const before = queue;
   queue = new Promise(resolve => {
     clock.release = () => {
+      clock.release = () => {};
       turns += 1;
       resolve();
     };
@@ -142,12 +156,12 @@ async function askTouch(words, publicKey) {
 
 // --- One request ---
 
-async function run(words, send, clock) {
+async function run(words, queued, send, clock) {
   try {
-    if (words !== undefined) await takeTurn(clock);
+    if (queued) await takeTurn(clock);
     const before = turns;
     let result = await send();
-    if (asksTouch(result) && words === undefined && !clock.over) {
+    if (asksTouch(result) && result.answer.publicKey && !queued && !clock.over) {
       // Nobody said that this act can need a touch, so it takes its turn now. When another one ended since, the challenge
       // can be for the old cookie. The server did nothing yet, so the page asks for a new one.
       await takeTurn(clock);
@@ -159,8 +173,8 @@ async function run(words, send, clock) {
       const { proof, word } = await askTouch(words, result.answer.publicKey);
       clock.go();
       if (word) return withLine({ response: { ok: false } }, word);
+      clock.sentProof = true;
       result = await send(proof);
-      if (asksTouch(result)) return withLine(result, "touch_refused");
     }
     if (result.response.status === 403 && result.answer?.error === "passkey_needed") return withLine(result, "passkey_needed");
     return result;
@@ -170,9 +184,9 @@ async function run(words, send, clock) {
 }
 
 // `send(proof)` sends the request, the second time with the proof of the touch, and gives { response, answer }. `finish` makes
-// the result of the caller of it, or throws. `words` name the act; an act that has them waits for its turn before it is sent.
+// the result of the caller of it, or throws. `words` name the act.
 // The promise carries `limit`, for `answered`.
-export function withTouch(words, send, finish) {
+export function withTouch(words, queued, send, finish) {
   const clock = makeClock();
-  return Object.assign(run(words, send, clock).then(finish), { limit: clock.limit });
+  return Object.assign(run(words, queued, send, clock).then(finish), { limit: clock.limit });
 }

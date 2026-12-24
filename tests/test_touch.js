@@ -66,8 +66,8 @@ async function withPage(run, answer = () => undefined) {
       start: (...acts) => page.evaluate(async list => {
         const { answered, request } = await import("/core/api.js");
         const { ask } = await import("/rooms/new-room.js");
-        for (const { act, words, via = "request", ms } of list) {
-          const promise = { request, ask }[via]("/api/act", { act }, words);
+        for (const { act, words, via = "request", ms, path = "/api/act" } of list) {
+          const promise = { request, ask }[via](path, { act }, words);
           window.results[act] = (ms ? answered(promise, ms) : promise).then(value => ({ value }),
             ({ message, status, error, answer: whole }) => ({ message, status, word: error ?? whole?.error, line: whole?.line }));
         }
@@ -167,7 +167,7 @@ test("a second touch_needed is a failure and opens no second dialog", async () =
       await sheet(0, "press");
       const { value, word } = await result("one");
       assert.equal(value, undefined);
-      assert.equal(word, "touch_refused");
+      assert.equal(word, "touch_needed");
       assert.deepEqual([sends.length, await sheets(), await dialogs()], [2, 1, 0]);
     }, () => touchNeeded(1));
   }
@@ -184,9 +184,11 @@ test("two acts at once both succeed, though the first touch ends the session of 
     assert.deepEqual(sends.map(({ body, touch }) => [JSON.parse(body).act, Boolean(touch)]),
       [["one", false], ["one", true], ["two", false], ["two", true]]);
   });
-  // Without words the page learns only from the answer that an act needs a touch.
-  await withPage(async ({ start, result, sheet }) => {
-    await start({ act: "one" }, { act: "two" });
+  await withPage(async ({ start, result, sheet, sends }) => {
+    const path = "/api/agents/allow";
+    await start({ act: "one", via: "ask", path }, { act: "two", via: "ask", path });
+    await sheet(0);
+    assert.deepEqual(sends.map(({ body }) => JSON.parse(body).act), ["one"]);
     await sheet(0, "press");
     await sheet(1, "press");
     for (const act of ["one", "two"]) assert.deepEqual(await result(act), { value: { done: act } });
@@ -243,17 +245,18 @@ test("a silent server ends at the limit, holds nobody up, and its late answer op
   }
 });
 
-test("a silent server after the touch ends at the limit too", async () => {
+test("a silent retry times out for the caller and holds the queue until the cookie arrives", async () => {
   let speak;
   const silence = new Promise(resolve => { speak = resolve; });
-  await withPage(async ({ page, start, result, sheet, dialogs }) => {
-    await start({ act: "one", words: "add a device", ms: 1500 });
+  await withPage(async ({ start, result, sheet, dialogs, sends }) => {
+    await start({ act: "one", words: "add a device", ms: 1500 }, { act: "two", words: "allow Kite" });
     await sheet(0, "press");
     const { value, status } = await result("one");
     assert.deepEqual([value, status], [undefined, undefined]);
     assert.equal(await dialogs(), 0);
-    const late = page.waitForResponse(`${origin}/api/act`);
-    speak({ json: {} });
-    await late;
-  }, ({ touch }) => touch ? silence : undefined);
+    assert.equal(sends.length, 2);
+    speak();
+    await sheet(1, "press");
+    assert.deepEqual(await result("two"), { value: { done: "two" } });
+  }, ({ body, touch }) => touch && JSON.parse(body).act === "one" ? silence : undefined);
 });
