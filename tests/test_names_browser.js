@@ -1,12 +1,20 @@
-// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
 // "Name and icon" of an agent in the chat list, on two devices that share one server: a long press and the three-dot menu
 // open it, the name wins over the label of the configuration, survives a reload, shows on the other device and goes back.
-// tests/test_settings_api.py has the server itself. Every name is invented, and no request leaves the test.
+// The whole file needs Playwright and Chromium (CHROMIUM_PATH for a system browser), and is not run without them, as
+// scripts/release_check.sh leaves a file that names playwright. tests/test_settings_api.py has the server itself. Every
+// name is invented, and no request leaves the test.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { chromium } = require("playwright");
 const { serveApp } = require("./web_source.js");
+
+let chromium;
+try {
+  ({ chromium } = require("playwright"));
+} catch (error) {
+  // Anything else is a problem of the module, not of this machine.
+  if (error.code !== "MODULE_NOT_FOUND") throw error;
+}
 
 const origin = "http://localhost";
 const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
@@ -19,7 +27,9 @@ async function main() {
   const roomNames = { rivet: "Rivet", moss: "Moss" };
   const saves = [];
   const list = () => [
-    { id: "rivet", label: "Codex", provider: "codex", kind: "session" },
+    // A summary of its own, so that this row is a state that is well and has a time of its own.
+    { id: "rivet", label: "Codex", provider: "codex", kind: "session",
+      summary: { status: "Connected", lastActivity: 1797724800 } },
     { id: "moss", label: "Claude", provider: "claude", kind: "session" },
     { id: "desk", label: "Signal Lab", kind: "room", form: "group", room_kind: "local",
       members: Object.entries(icons).map(([id, icon]) => ({ id, session: id, ...icon })) },
@@ -77,6 +87,59 @@ async function main() {
     assert.equal(await row(desktop, "desk").locator(".face").count(), 1);
     assert.equal(await faceOf(desktop, "desk"), "house", "a room of several has a picture and no face of an agent");
 
+    // The look of the list on a wide page: one line for each chat, and the state in the dot on the face. The look of this
+    // device is on before the first paint, and its colors are what the measures below read.
+    await desktop.waitForFunction(() => document.documentElement.dataset.look);
+    const side = locator => locator.evaluate(node => {
+      const { width, height } = node.getBoundingClientRect();
+      return [Math.round(width), Math.round(height)];
+    });
+    const font = (locator, property) => locator.evaluate((node, name) => getComputedStyle(node)[name], property);
+    assert.equal((await side(desktop.locator("#session-rail")))[0], 248, "the menu is 15.5rem wide");
+    for (const id of ["moss", "rivet", "desk"]) {
+      assert.equal((await side(row(desktop, id)))[1], 36, `the row of ${id} is 2.25rem high`);
+    }
+    assert.deepEqual(await side(row(desktop, "moss").locator(".face")), [24, 24], "the face is 1.5rem");
+    assert.deepEqual(await side(row(desktop, "moss").locator(".status-dot")), [8, 8], "the dot is 0.5rem");
+    // The dot stands on the lower right corner of the face, and a ring of the panel's color goes around it.
+    const corners = await desktop.evaluate(() => {
+      const list = document.querySelector('#session-list [data-session="moss"]');
+      const edge = node => { const { right, bottom } = node.getBoundingClientRect(); return [right, bottom]; };
+      return [edge(list.querySelector(".face")), edge(list.querySelector(".status-dot"))];
+    });
+    assert.ok(corners[0].every((edge, index) => Math.abs(edge - corners[1][index]) <= 1),
+      `the dot stands on the corner of the face: ${JSON.stringify(corners)}`);
+    const [panel, ring] = await desktop.evaluate(() => [
+      getComputedStyle(document.querySelector("#session-rail")).backgroundColor,
+      getComputedStyle(document.querySelector('#session-list [data-session="moss"] .status-dot')).boxShadow,
+    ]);
+    assert.ok(ring.startsWith(panel), `the ring is in the panel's color: ${ring} on ${panel}`);
+    assert.equal(await font(row(desktop, "moss").locator(".session-name"), "fontSize"), "13px", "the name");
+    assert.equal(await font(row(desktop, "moss").locator(".session-name strong"), "fontWeight"), "400", "the name");
+    assert.equal(await font(row(desktop, "rivet").locator(".session-list-time"), "fontSize"), "11px", "the time");
+    assert.equal(await font(desktop.locator('.list-heading[data-group="agents"]'), "fontSize"), "12px", "the heading");
+    assert.equal(await font(desktop.locator('.list-heading[data-group="agents"]'), "fontWeight"), "500", "the heading");
+    // The open chat has a quiet fill, and no border and no bar.
+    const open = desktop.locator('#session-list [aria-current="true"]');
+    assert.deepEqual(await open.evaluate(node => ["borderTopWidth", "borderInlineStartWidth"].map(name => getComputedStyle(node)[name])),
+      ["0px", "0px"], "the open row has no border");
+    assert.notEqual(await open.evaluate(node => getComputedStyle(node).backgroundColor),
+      await desktop.locator("#session-rail").evaluate(node => getComputedStyle(node).backgroundColor), "the fill of the open row");
+    // A state that is not well keeps its short word, and the dot carries the same word for a screen reader.
+    assert.equal(await row(desktop, "moss").locator(".status-dot").getAttribute("data-state"), "connecting");
+    assert.equal(await row(desktop, "moss").locator(".state-word").textContent(), "Connecting…");
+    assert.equal(await row(desktop, "moss").locator(".status-dot").getAttribute("aria-label"), "Connecting…");
+    assert.equal(await row(desktop, "moss").locator(".state-word").isVisible(), true);
+    // A state that is well shows no word: the color of the dot says it, and its text is the word.
+    assert.equal(await row(desktop, "rivet").locator(".status-dot").getAttribute("data-state"), "ready");
+    assert.equal(await row(desktop, "rivet").locator(".state-word").textContent(), "Connected");
+    assert.equal(await row(desktop, "rivet").locator(".status-dot").getAttribute("aria-label"), "Connected");
+    assert.equal(await row(desktop, "rivet").locator(".state-word").isVisible(), false, "a state that is well shows no word");
+    // The word of a room is not one of these words: it counts the agents, and so it stays.
+    assert.equal(await row(desktop, "desk").locator(".session-list-status > span:last-child").textContent(), "Connected · 2 agents");
+    assert.equal(await row(desktop, "desk").locator(".session-list-status > span:last-child").isVisible(), true,
+      "the word of a room stays");
+
     // The three dots of the open chat.
     await desktop.locator("#open-menu").click();
     await desktop.getByRole("menuitem", { name: "Name and icon" }).click();
@@ -103,6 +166,13 @@ async function main() {
     await phone.locator("#open-sessions").click();
     const drawer = "#mobile-session-list";
     assert.equal(await nameOf(phone, "moss", drawer), "Night desk");
+    // The drawer of a phone keeps its two-line rows: the name above and the state below.
+    const drawerRow = await row(phone, "moss", drawer).evaluate(node => {
+      const box = part => node.querySelector(part).getBoundingClientRect();
+      const [name, state] = [box(".session-name"), box(".session-list-status")];
+      return { high: Math.round(node.getBoundingClientRect().height), second: state.top >= name.bottom - 1 };
+    });
+    assert.ok(drawerRow.high >= 64 && drawerRow.second, `the drawer keeps two lines: ${JSON.stringify(drawerRow)}`);
     const touch = await phone.context().newCDPSession(phone);
     const box = await row(phone, "rivet", drawer).boundingBox();
     const at = [{ x: box.x + 60, y: box.y + 20 }];
@@ -169,7 +239,13 @@ async function main() {
   }
 }
 
-main().catch(error => {
-  console.error(error);
-  process.exitCode = 1;
-});
+// A test that needs a browser is not run without one. The words are the ones scripts/release_check.sh uses for a file of
+// its own, so that a log says what did not run rather than leaving the reason to a stack trace.
+if (!chromium) {
+  console.log("Not run (browser required): tests/test_names_browser.js");
+} else {
+  main().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
