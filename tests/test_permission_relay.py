@@ -44,6 +44,77 @@ class PermissionRelayTest(unittest.TestCase):
         line = stream.readline()
         return json.loads(line) if line else None
 
+    @staticmethod
+    def fake_gate():
+        gate = SimpleNamespace(uid=1001, caller_uid=1002, owner_pid=os.getpid(), owner_ticks=10,
+                               generation="generation", write=True, lock=contextlib.nullcontext)
+        gate.owner_current = lambda: True
+        gate.enabled = lambda: gate.write
+        gate.status = lambda: {"generation": gate.generation, "available": True}
+        return gate
+
+    def test_only_the_pinned_process_attaches_and_only_once(self):
+        gate = self.fake_gate()
+        relay = permission_relay.PermissionRelay(gate)
+        first, second = socket.socketpair()
+        with first, second:
+            for label, pid, uid, caller, current in (
+                    ("another process", gate.owner_pid + 1, 1001, 1002, True),
+                    ("the server account", gate.owner_pid, 1002, 1002, True),
+                    ("one account for both", gate.owner_pid, 1001, 1001, True),
+                    ("the owner is gone", gate.owner_pid, 1001, 1002, False)):
+                with self.subTest(label):
+                    gate.caller_uid, gate.owner_current = caller, lambda current=current: current
+                    self.assertFalse(relay.attach(first, pid, uid))
+            gate.owner_current = lambda: True
+            self.assertTrue(relay.attach(first, gate.owner_pid, gate.uid))
+            self.assertFalse(relay.attach(second, gate.owner_pid, gate.uid))
+            relay.close()
+            self.assertFalse(relay.attach(second, gate.owner_pid, gate.uid))
+
+    def test_count_and_lifetime_are_bounded(self):
+        gate = self.fake_gate()
+        relay = permission_relay.PermissionRelay(gate)
+        ours, theirs = socket.socketpair()
+        with ours, theirs, theirs.makefile("rb") as stream:
+            theirs.settimeout(4)
+            self.assertTrue(relay.attach(ours, gate.owner_pid, gate.uid))
+            replies = []
+            for number in range(permission_relay.MAX_ENTRIES + 1):
+                self.assertTrue(relay.producer_message(ours, {"type": "open", "provider_request": str(number),
+                                                              "context": CONTEXT, "choices": CHOICES}))
+                replies.append(self.read(stream))
+            self.assertEqual([reply["state"] for reply in replies],
+                             ["live"] * permission_relay.MAX_ENTRIES + ["unavailable"])
+            listed = relay.request({"type": "permission_list"}, gate.caller_uid)["entries"]
+            self.assertEqual([entry["id"] for entry in listed], [reply["permission_id"] for reply in replies[:-1]])
+            later = permission_relay.time.monotonic() + permission_relay.LIFETIME
+            with patch.object(permission_relay, "time", SimpleNamespace(monotonic=lambda: later)):
+                self.assertEqual(relay.request({"type": "permission_list"}, gate.caller_uid)["entries"], [])
+
+    def test_the_capability_keeps_the_gemini_status_within_its_bound(self):
+        with contextlib.ExitStack() as stack:
+            root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            gate = self.fake_gate()
+            status = {**gate.status(), "context": {"model": ""}}
+            free = gemini_terminal.MAX_REPLY - 2 - len(json.dumps({"id": "0" * 32, **status}))
+            status["context"]["model"] = "x" * free
+            gate.status = lambda: dict(status)
+            relay = permission_relay.PermissionRelay(gate)
+            self.server(stack, root / "gate", gemini_terminal.GeminiHandler, gate=gate, permission_relay=relay)
+            stack.enter_context(patch.object(gemini_terminal, "peer_uid", return_value=gate.caller_uid))
+            ours, _ = map(stack.enter_context, socket.socketpair())
+            for attached in (False, True):
+                with self.subTest(attached=attached):
+                    if attached:
+                        self.assertTrue(relay.attach(ours, gate.owner_pid, gate.uid))
+                    sock, stream = self.connect(stack, root / "gate")
+                    self.write(sock, {"id": secrets.token_hex(16), "type": "status"})
+                    line = stream.readline()
+                    self.assertLessEqual(len(line), gemini_terminal.MAX_REPLY)
+                    reply = json.loads(line)
+                    self.assertEqual(("permission_relay" in reply, "context" in reply), (attached, not attached))
+
     def test_gate_and_producer_lifetimes(self):
         cases = {
             "live": "applied", "terminal-first": "gone", "duplicate": "gone",
@@ -61,11 +132,7 @@ class PermissionRelayTest(unittest.TestCase):
 
     def exercise(self, stack, handler, case, expected):
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        gate = SimpleNamespace(uid=1001, caller_uid=1002, owner_pid=os.getpid(), owner_ticks=10,
-                               generation="generation", write=True, lock=contextlib.nullcontext)
-        gate.owner_current = lambda: True
-        gate.enabled = lambda: gate.write
-        gate.status = lambda: {"generation": gate.generation, "available": True}
+        gate = self.fake_gate()
         relay = permission_relay.PermissionRelay(gate)
         self.server(stack, root / "gate", handler, gate=gate, permission_relay=relay)
         self.server(stack, root / "producer", permission_relay.ProducerHandler, relay=relay)

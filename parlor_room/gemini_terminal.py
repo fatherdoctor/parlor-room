@@ -706,6 +706,9 @@ class GeminiHandler(socketserver.BaseRequestHandler):
                     reply = gate.status()
                     if relay is not None:
                         reply = relay.status(reply, uid)
+                        # The gate fitted its reply without the capability. The context is the part that can go.
+                        if len(json.dumps({"id": request_id, **reply})) + 1 > MAX_REPLY:
+                            reply.pop("context", None)
                 elif kind == "picture_receipts":
                     action = None
                     reply = {"receipts": gate.picture_receipts(request)}
