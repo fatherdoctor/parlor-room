@@ -17,7 +17,7 @@ import test_start_agent as base
 
 from parlor_room.access import Access
 from parlor_room.first_setup import new_config
-from parlor_room.onboard import browser_place, wizard
+from parlor_room.onboard import browser_place, join, wizard
 from parlor_room.onboard.words import say
 
 
@@ -51,10 +51,10 @@ class SetupTests(unittest.TestCase):
     def setUp(self):
         self.new_home()
 
-    def new_home(self):
+    def new_home(self, name="home"):
         """An account with nothing in it. A second call in one test gives another one."""
         root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="wizard-"))).resolve()
-        self.home, self.bin = root / "home", root / "bin"
+        self.home, self.bin = root / name, root / "bin"
         self.names = self.home / "bin"  # in the home folder and on the PATH
         for folder in (self.home, self.bin, self.names):
             folder.mkdir(mode=0o700)
@@ -191,6 +191,18 @@ class SetupTests(unittest.TestCase):
         self.assertEqual((code, len(self.linked())), (0, 8), text)
         self.assertIn(wizard.WORDS["wait"].format(count=8), text)
         self.assertIn(wizard.WORDS["more"].format(count=1), text)
+
+    def test_a_home_too_long_for_the_member_socket(self):
+        """Setup finishes in both homes, also when the server runs already. Only the long one has something to say."""
+        for name, folder, missing in (("short", "home", False), ("long", "h" * join.MAX_SOCKET, True)):
+            self.new_home(folder)
+            self.agent("rivet")
+            for run in ("first", "second"):
+                with self.subTest(name, run=run):
+                    code, text = self.script("--yes")
+                    self.assertEqual((code, self.linked()), (0, ["Rivet"]), text)
+                    place = self.folder / "access" / "rooms" / "agents.sock"
+                    self.assertEqual(wizard.WORDS["no_door"].format(path=place) in text, missing, text)
 
     def test_a_run_goes_on_after_one_that_broke_off(self):
         self.agent("scout")

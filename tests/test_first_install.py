@@ -138,14 +138,12 @@ class FirstInstallTests(unittest.TestCase):
                     result.stdout + result.stderr)
 
     @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.geteuid(), "requires a normal account and SO_PEERCRED")
-    def test_setup_waits_for_a_socket_that_a_long_home_cannot_hold(self):
-        """Why the story stalls at "setup question" each time when its home lies below a long folder.
-
-        The rooms of the site start in both homes. In the long one they open no member socket, and `Setup.serves`, for
-        which `setup` waits before its third question, asks for that socket all the same. When `setup` goes on without
-        it, the second row says True."""
+    def test_setup_waits_only_for_a_socket_that_the_home_can_hold(self):
+        """The rooms of the site start in both homes. In the long one they open no member socket, and `Setup.serves`, for
+        which `setup` waits before its third question, finds the server without it. In the short one it waits for the
+        socket: before the rooms run, an answer at the port is not enough."""
         self.addCleanup(store.configure, ())
-        for name, folder, serves in (("short", "home", True), ("long", "h" * join.MAX_SOCKET, False)):
+        for name, folder, before in (("short", "home", False), ("long", "h" * join.MAX_SOCKET, True)):
             with (self.subTest(name), tempfile.TemporaryDirectory(prefix="first-", dir="/tmp") as root,
                   contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
                 home = Path(root).resolve() / folder
@@ -156,9 +154,10 @@ class FirstInstallTests(unittest.TestCase):
                     setup = new_setup()
                     setup.make_site()
                     # The port is said to answer as ours, so only the socket is left to decide.
-                    with (service.running(setup.settings),
-                          patch.object(setup, "holders", return_value={wizard.doctor.OURS})):
-                        self.assertIs(setup.serves(), serves)
+                    with patch.object(setup, "holders", return_value={wizard.doctor.OURS}):
+                        self.assertIs(setup.serves(), before)
+                        with service.running(setup.settings):
+                            self.assertIs(setup.serves(), True)
 
     @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.geteuid(), "requires a normal account and SO_PEERCRED")
     def test_another_site_on_the_port_answers_401_to_our_browser(self):
@@ -204,8 +203,8 @@ class FirstInstallTests(unittest.TestCase):
                          and Path("/proc/self/stat").exists() and os.geteuid(), "requires non-root Linux and tmux")
     def test_first_install(self):
         # Not below the checkout or TMPDIR: a Unix socket takes a path of 107 bytes, and the site has sockets in this
-        # home. With a longer path `setup` never finds its server, and stops before its third question
-        # (`test_setup_waits_for_a_socket_that_a_long_home_cannot_hold`).
+        # home. With a longer path the site has no member socket, and the messages and rooms of this story need it
+        # (`test_setup_waits_only_for_a_socket_that_the_home_can_hold`).
         work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="first-", dir="/tmp"))).resolve()
         self.home = work / "home"
         programs = self.home / "bin"

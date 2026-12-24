@@ -44,6 +44,8 @@ WORDS = {
     "foreign": "{path} is a file of yours, so it stays as it is. For Parlor Room use the full path: {command}",
     "full_path": "A new terminal does not find parlor-room by its name. Use the full path: {command}",
     "runs": "Parlor Room runs at {address}",
+    "no_door": "The member socket {path} cannot be opened, so the page can read the agents that setup links, but it cannot "
+               "write to them or wake them, and rooms do not work.",
     "service": "It starts each time you sign in, by the file {path}\n"
                "To take that away: systemctl --user disable --now parlor-room && rm {path}",
     "no_service": "This computer has no user service that can start it. After a restart, run: parlor-room serve{site}",
@@ -261,9 +263,13 @@ class Setup:
         self.make_site()
         self.make_command()
         runs = self.start()
+        no_door = self.has_agents() and self.door() is None
+        if no_door:
+            self.tell(WORDS["no_door"].format(path=self.settings.site.agent_socket))
         linked = self.link_agents()
         if runs:
-            for line in end_lines([(record.name, join.ask(record)) for record in linked]):
+            # Without the member socket no question about an agent gets an answer, and each one would wait for it.
+            for line in end_lines([] if no_door else [(record.name, join.ask(record)) for record in linked]):
                 self.tell(line)
             self.sign_in()
         else:
@@ -373,12 +379,24 @@ class Setup:
     def holders(self):
         return {doctor.ask_port(self.settings, address) for address in self.settings.binds}
 
+    def has_agents(self):
+        """Whether the site can have agents, which then need its member socket."""
+        return bool(self.settings.registry.grants or self.settings.static_sessions)
+
+    def door(self):
+        """The member socket that the server opens for this site, by the server's own rule, or None when it opens none."""
+        from ..room import service  # Not at the top: a Windows host cannot import it.
+        if service.has_default_socket(self.settings):
+            return service.default_socket(self.settings)
+        return self.settings.site.agent_socket
+
     def serves(self):
-        """Whether the server of this very site answers: another copy of Parlor Room can hold the port."""
+        """Whether the server of this very site answers: another copy of Parlor Room can hold the port. The member socket
+        tells the two apart. For a site that opens none, the answer at the port is all that there is to see."""
         if self.holders() != {doctor.OURS}:
             return False
-        has_door = self.settings.registry.grants or self.settings.static_sessions
-        return not has_door or join.listens(self.settings.site.agent_socket)
+        door = self.door() if self.has_agents() else None
+        return door is None or join.listens(door)
 
     def address(self):
         from ..main import is_loopback  # `main` imports this package.
