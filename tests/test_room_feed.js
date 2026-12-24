@@ -1,5 +1,4 @@
-// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser. The checks that need a browser are
-// skipped when Playwright is not installed, as tests/test_access_devices.js skips its browser check.
+// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
 // The view of a room: the list, the names of the people, the handles, the reconnect and the paging. The picture,
 // the operator's post and the row in the chat list moved, unchanged, to tests/test_room_feed_more.js, so that each
 // file stays under 1,000 lines. That file takes the shared helpers from here. The snapshot is
@@ -9,12 +8,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 const { pathToFileURL } = require("node:url");
-let chromium;
-try {
-  ({ chromium } = require("playwright"));
-} catch {
-  // Playwright is not installed here; the checks that need a browser are skipped.
-}
+const { chromium } = require("playwright");
 const { serveApp, web } = require("./web_source.js");
 
 const origin = "http://localhost";
@@ -160,7 +154,7 @@ test("no script and no style file of the room holds a color, a face or the name 
 
 // --- The view ---
 
-test("the view has its fixed parts with a room of two", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("the view has its fixed parts with a room of two", async () => {
   await withRoom(async ({ page, emit }) => {
     assert.match(await page.evaluate(() => window.testStream.url), /^\/api\/room\/events\?room=desk$/);
     assert.equal(await page.locator(".send-line").textContent(), "Connecting…");
@@ -204,7 +198,7 @@ test("the view has its fixed parts with a room of two", { skip: !chromium && "Pl
   });
 });
 
-test("a short message is marked, and text, names and mentions stay text", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("a short message is marked, and text, names and mentions stay text", async () => {
   await withRoom(async ({ page, emit }) => {
     const markup = "<img src=x onerror=alert(1)>";
     await emit(snapshotOf([
@@ -236,7 +230,7 @@ const namesAre = (page, expected) => page.waitForFunction(([rows, words]) => wor
   .catch(async () => assert.deepEqual(await page.locator(`${PEOPLE} .name`).allTextContents(), expected));
 const from = (seq, sender) => message(seq, { role: "user", sender_id: sender, text: `Post ${seq}` });
 
-test("a post of another person has the label of its account, and an own one says You", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("a post of another person has the label of its account, and an own one says You", async () => {
   // Nothing in this page sent the post of kite: it came from another device.
   const posts = [from(1, "kite"), from(2, "moss"), from(3, "operator"), from(4, "pebble"), message(5)];
   await withRoom(async ({ page, emit }) => {
@@ -269,7 +263,7 @@ test("a post of another person has the label of its account, and an own one says
   }, { send: route => route.fulfill({ json: { ok: true } }) });
 });
 
-test("the label that an older page brings stays when the next snapshot does not have it", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("the label that an older page brings stays when the next snapshot does not have it", async () => {
   const history = () => ({ json: { messages: [from(1, "juniper"), message(2)], earlier: null, images: {}, people: { juniper: "Juniper" } } });
   await withRoom(async ({ page, emit }) => {
     await signIn(page, "kite");
@@ -287,7 +281,7 @@ test("the label that an older page brings stays when the next snapshot does not 
 const renamed = [{ ...fixture.members[0], handle: "juniper", handles: ["juniper", "claude-a"] },
   { ...fixture.members[1], handle: "scout", handles: ["scout", "planner-b"] }];
 
-test("an old handle is marked as it was written, and only for a member that the message names", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("an old handle is marked as it was written, and only for a member that the message names", async () => {
   const cases = [
     ["@Claude-A, then @juniper", ["claude-a"], ["@Claude-A", "@juniper"]],
     ["@scout, not @claude-a or @juniper", ["planner-b"], ["@scout"]],
@@ -309,14 +303,14 @@ test("an old handle is marked as it was written, and only for a member that the 
   });
 });
 
-test("the list of the @ picker has no old handle", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("the list of the @ picker has no old handle", async () => {
   const { choicesFor, mentionAt } = await load("mention-picker.js");
   const found = words => choicesFor(mentionAt(words, words.length), snapshotOf([], { members: renamed })).map(row => row.handle);
   assert.deepEqual(found("@"), ["juniper", "scout", "everyone"], "Everyone stands at the end");
   assert.deepEqual(found("@claude-a"), []);
 });
 
-test("each message is shown once across a reconnect", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("each message is shown once across a reconnect", async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(snapshotOf(span(1, 5)));
     await waitForSeq(page, 5);
@@ -332,7 +326,7 @@ test("each message is shown once across a reconnect", { skip: !chromium && "Play
   });
 });
 
-test("a snapshot that does not reach the held list replaces it, and Earlier messages fills the hole", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("a snapshot that does not reach the held list replaces it, and Earlier messages fills the hole", async () => {
   let refuse = true;
   const history = params => {
     if (refuse) {
@@ -363,7 +357,7 @@ test("a snapshot that does not reach the held list replaces it, and Earlier mess
   }, { history });
 });
 
-test("an arrival does not move the view; the button counts and jumps", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("an arrival does not move the view; the button counts and jumps", async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(snapshotOf(span(1, 30)));
     await waitForSeq(page, 30);
@@ -391,7 +385,7 @@ test("an arrival does not move the view; the button counts and jumps", { skip: !
   });
 });
 
-test("an empty room offers its members", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("an empty room offers its members", async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(snapshotOf([]));
     await page.getByRole("button", { name: "Write to Planner" }).click();
@@ -399,7 +393,7 @@ test("an empty room offers its members", { skip: !chromium && "Playwright is not
   });
 });
 
-test("the members stand once: in the column on a wide screen, as faces in the head on a narrow one", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("the members stand once: in the column on a wide screen, as faces in the head on a narrow one", async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(fixture);
     await waitForSeq(page, 415);
@@ -411,7 +405,7 @@ test("the members stand once: in the column on a wide screen, as faces in the he
   });
 });
 
-test("a code box of an agent in a room has its copy button, and one of a person has none", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("a code box of an agent in a room has its copy button, and one of a person has none", async () => {
   await withRoom(async ({ page, emit }) => {
     const code = "```\nmake test\n```";
     await emit(snapshotOf([message(1, { sender_id: agents(1)[0].id, text: code }), message(2, { role: "user", sender_id: "operator", text: code })],
@@ -422,7 +416,7 @@ test("a code box of an agent in a room has its copy button, and one of a person 
   });
 });
 
-test("on a phone the members are in the three-dot menu, and their faces in the head", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("on a phone the members are in the three-dot menu, and their faces in the head", async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(fixture);
     await waitForSeq(page, 415);

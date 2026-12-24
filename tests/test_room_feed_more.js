@@ -1,5 +1,4 @@
-// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser. The checks are skipped when
-// Playwright is not installed, as tests/test_access_devices.js skips its browser check.
+// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
 // The picture of the room (its sizes and places with the look of the page), the operator's post, and the row in
 // the chat list: these checks moved, unchanged, from tests/test_room_feed.js, so that each file stays under
 // 1,000 lines. This file needs the playwright module like the one it moved from. The shared helpers (withRoom,
@@ -10,12 +9,6 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { agents, desk, fixture, fromEnd, lookLoaded, message, scrollTo, span, snapshotOf, waitForDraft, waitForSeq,
   withRoom } = require("./test_room_feed.js");
-let chromium;
-try {
-  ({ chromium } = require("playwright"));
-} catch {
-  // Playwright is not installed here; the checks below are skipped.
-}
 
 const chat = { id: "demo", label: "Demo chat", provider: "claude", kind: "session" };
 const draftOf = page => page.locator(".room .composer textarea").inputValue();
@@ -28,7 +21,7 @@ const boxOf = (page, selector) => page.locator(selector).first().evaluate(node =
 });
 
 for (const [width, height] of [[1280, 720], [390, 844], [320, 640]]) {
-  test(`at ${width} px a notice crosses the feed and the message box has its width`, { skip: !chromium && "Playwright is not installed" }, async () => {
+  test(`at ${width} px a notice crosses the feed and the message box has its width`, async () => {
     await withRoom(async ({ page, emit }) => {
       await emit(fixture);
       await waitForSeq(page, 415);
@@ -56,7 +49,7 @@ for (const [width, height] of [[1280, 720], [390, 844], [320, 640]]) {
 }
 
 for (const width of [640, 704, 768, 1440]) {
-  test(`at ${width} px "@", "+" and Send lie side by side at the end of the box, with one gap`, { skip: !chromium && "Playwright is not installed" }, async () => {
+  test(`at ${width} px "@", "+" and Send lie side by side at the end of the box, with one gap`, async () => {
     await withRoom(async ({ page, emit }) => {
       const one = { members: fixture.members.slice(0, 1), room: { ...fixture.room, needs_mention: false } };
       // The words about whom the text asks stand before the buttons, and a room with one agent has no "@".
@@ -83,7 +76,7 @@ for (const width of [640, 704, 768, 1440]) {
   });
 }
 
-test("on a phone of 360 px the message box takes at least 85 % of the page, and the text grows to five lines", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("on a phone of 360 px the message box takes at least 85 % of the page, and the text grows to five lines", async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(fixture);
     await waitForSeq(page, 415);
@@ -101,7 +94,7 @@ test("on a phone of 360 px the message box takes at least 85 % of the page, and 
   }, { viewport: { width: 360, height: 740 }, touch: true });
 });
 
-test("the person's own message is as wide as the others, filled, with the face at the right of the name line", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("the person's own message is as wide as the others, filled, with the face at the right of the name line", async () => {
   for (const width of [390, 1280]) {
     await withRoom(async ({ page, emit }) => {
       await emit(snapshotOf([message(1, { role: "user", sender_id: "operator", text: "Short." }), message(2, { text: "Short." })]));
@@ -118,7 +111,7 @@ test("the person's own message is as wide as the others, filled, with the face a
   }
 });
 
-test("nothing scrolls the page sideways at 320 px or at twice the text size", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("nothing scrolls the page sideways at 320 px or at twice the text size", async () => {
   await withRoom(async ({ page, emit }) => {
     const wide = `| ${"Column | ".repeat(12)}\n|${"---|".repeat(12)}\n| ${"value | ".repeat(12)}`;
     await emit(snapshotOf([message(1, { text: "x".repeat(300) }), message(2, { text: `https://example.org/${"a".repeat(300)}` }),
@@ -143,7 +136,7 @@ test("nothing scrolls the page sideways at 320 px or at twice the text size", { 
 });
 
 for (const width of [360, 412]) {
-  test(`at ${width} px the faces of four agents all stand beside the title`, { skip: !chromium && "Playwright is not installed" }, async () => {
+  test(`at ${width} px the faces of four agents all stand beside the title`, async () => {
     await withRoom(async ({ page, emit }) => {
       await emit(snapshotOf(span(1, 3), { room: { ...fixture.room, label: "House" }, members: agents(4) }));
       await waitForSeq(page, 3);
@@ -164,7 +157,7 @@ for (const width of [360, 412]) {
   });
 }
 
-test("an address too wide for a phone is one shortened line, whole for a reader and for a copy", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("an address too wide for a phone is one shortened line, whole for a reader and for a copy", async () => {
   await withRoom(async ({ page, emit }) => {
     const long = `https://example.org/${"tides/".repeat(30)}harbor`;
     await emit(snapshotOf([message(1, { text: `Look here: ${long}.` }), message(2, { text: "Short: https://example.org/a." })]));
@@ -185,7 +178,7 @@ test("an address too wide for a phone is one shortened line, whole for a reader 
   }, { viewport: { width: 360, height: 740 }, touch: true });
 });
 
-test("a member has one face and one color in every place, and no two members share them", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("a member has one face and one color in every place, and no two members share them", async () => {
   await withRoom(async ({ page, emit }) => {
     const members = [{ ...agents(1)[0], profile: { name: "First", face: "owl", look: "rose" } }, ...agents(5).slice(1)];
     await emit(snapshotOf(members.map((member, index) => message(index + 1, { sender_id: member.id })), { members }));
@@ -216,7 +209,7 @@ test("a member has one face and one color in every place, and no two members sha
   });
 });
 
-test("in the head of a phone the busy faces come first, and none moves while they are in use", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("in the head of a phone the busy faces come first, and none moves while they are in use", async () => {
   await withRoom(async ({ page, emit }) => {
     const five = busy => agents(5).map((member, index) => ({ ...member, profile: { name: `Agent ${index}`,
       look: ["teal", "amber", "blue", "rose", "green"][index] }, running: busy.includes(index) }));
@@ -256,7 +249,7 @@ test("in the head of a phone the busy faces come first, and none moves while the
   }, { viewport: { width: 411, height: 844 } });
 });
 
-test("on a touch screen the heads of all messages are equally high, and each control is a full target", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("on a touch screen the heads of all messages are equally high, and each control is a full target", async () => {
   await withRoom(async ({ page, emit }) => {
     const long = message(416, { text: "A line\n".repeat(30) });
     await emit({ ...fixture, messages: [...fixture.messages, long] });
@@ -272,7 +265,7 @@ test("on a touch screen the heads of all messages are equally high, and each con
   }, { viewport: { width: 390, height: 844 }, touch: true });
 });
 
-test("in full screen the controls stay clear of the round corners of a phone, and a tab loses no space", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("in full screen the controls stay clear of the round corners of a phone, and a tab loses no space", async () => {
   for (const [width, height] of [[390, 844], [390, 480]]) {
     await withRoom(async ({ page, emit }) => {
       await emit(snapshotOf(span(1, 9), { room: { ...fixture.room, label: "Signal Lab" }, members: agents(5), offers: ["nudge", "mute"] }));
@@ -323,7 +316,7 @@ test("in full screen the controls stay clear of the round corners of a phone, an
   }
 });
 
-test("a key in the text draws no message again", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("a key in the text draws no message again", async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(snapshotOf(span(1, 30)));
     await waitForSeq(page, 30);
@@ -343,7 +336,7 @@ test("a key in the text draws no message again", { skip: !chromium && "Playwrigh
   });
 });
 
-test("the @ button types an @ at the cursor, apart from the word before it", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("the @ button types an @ at the cursor, apart from the word before it", async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(fixture);
     const field = page.locator(".room .composer textarea");
@@ -359,7 +352,7 @@ test("the @ button types an @ at the cursor, apart from the word before it", { s
   });
 });
 
-test("the times follow the setting of the reader, in the feed and in a notice", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("the times follow the setting of the reader, in the feed and in a notice", async () => {
   for (const [locale, words] of [["en-US", /^\d{1,2}:\d\d\s[AP]M$/], ["de-DE", /^\d{1,2}:\d\d$/]]) {
     await withRoom(async ({ page, emit }) => {
       await emit(fixture);
@@ -371,7 +364,7 @@ test("the times follow the setting of the reader, in the feed and in a notice", 
   }
 });
 
-test("the message box shows the keyboard focus, and code has a ground of its own", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("the message box shows the keyboard focus, and code has a ground of its own", async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(snapshotOf([message(1, { text: "```\ncode\n```" })]));
     await waitForSeq(page, 1);
@@ -404,7 +397,7 @@ const sendsReach = async (sends, count) => {
   }
 };
 
-test("a post stands in the feed at once, is filled when the room has it, and never shows twice", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("a post stands in the feed at once, is filled when the room has it, and never shows twice", async () => {
   let answer = null;
   await withRoom(async ({ page, emit, sends }) => {
     await emit(snapshotOf(span(1, 30)));
@@ -445,7 +438,7 @@ test("a post stands in the feed at once, is filled when the room has it, and nev
     send: route => new Promise(resolve => { answer = async () => { await route.fulfill({ json: { ok: true } }); resolve(); }; }) });
 });
 
-test("two posts in a row keep their order, and each has its own mark", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("two posts in a row keep their order, and each has its own mark", async () => {
   const answers = [];
   await withRoom(async ({ page, emit, sends }) => {
     await emit(snapshotOf(span(1, 3)));
@@ -469,7 +462,7 @@ test("two posts in a row keep their order, and each has its own mark", { skip: !
 });
 
 for (const [width, touch] of [[360, true], [390, true], [900, false], [1024, true], [1440, false]]) {
-  test(`at ${width} px the mark of a post lies on the lower right edge of its bubble, as in a chat, and covers nothing`, { skip: !chromium && "Playwright is not installed" }, async () => {
+  test(`at ${width} px the mark of a post lies on the lower right edge of its bubble, as in a chat, and covers nothing`, async () => {
     const answers = [];
     await withRoom(async ({ page, emit, sends }) => {
       await emit(snapshotOf(span(1, 3)));
@@ -504,7 +497,7 @@ for (const [width, touch] of [[360, true], [390, true], [900, false], [1024, tru
   });
 }
 
-test("a 429 keeps the text and its client_msg_id, and says when to try again", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("a 429 keeps the text and its client_msg_id, and says when to try again", async () => {
   const send = (route, body, count) => count === 1
     ? route.fulfill({ status: 429, json: { error: "rate_limited", retry_after: 1 } })
     : route.fulfill({ json: { ok: true } });
@@ -526,7 +519,7 @@ test("a 429 keeps the text and its client_msg_id, and says when to try again", {
   }, { send });
 });
 
-test("a post with no answer is repeated with one client_msg_id, then unsure, and a press tries again", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("a post with no answer is repeated with one client_msg_id, then unsure, and a press tries again", async () => {
   await withRoom(async ({ page, emit, sends }) => {
     await emit(fixture);
     const field = page.locator(".room .composer textarea");
@@ -548,7 +541,7 @@ test("a post with no answer is repeated with one client_msg_id, then unsure, and
     : count === 5 ? route.fulfill({ status: 409, json: { error: "other" } }) : route.fulfill({ json: { ok: true } }) });
 });
 
-test("a reload keeps each post with its client_msg_id, and sends nothing by itself", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("a reload keeps each post with its client_msg_id, and sends nothing by itself", async () => {
   await withRoom(async ({ page, emit, sends }) => {
     const field = page.locator(".room .composer textarea");
     const reload = async (messages = span(1, 3)) => {
@@ -582,7 +575,7 @@ test("a reload keeps each post with its client_msg_id, and sends nothing by itse
   }, { send: (route, body, count) => count === 1 ? new Promise(() => {}) : route.fulfill({ json: { ok: true } }) });
 });
 
-test("a message on the stream answers the post that is still waiting", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("a message on the stream answers the post that is still waiting", async () => {
   await withRoom(async ({ page, emit, sends }) => {
     await emit(snapshotOf(span(1, 3)));
     const field = page.locator(".room .composer textarea");
@@ -601,7 +594,7 @@ test("a message on the stream answers the post that is still waiting", { skip: !
 
 // --- The row in the chat list ---
 
-test("the row counts what this device has not shown, and opening the room ends the count", { skip: !chromium && "Playwright is not installed" }, async () => {
+test("the row counts what this device has not shown, and opening the room ends the count", async () => {
   let last = 10;
   const summary = () => ({ room_generation: fixture.room_generation, last_seq: last, member_count: 2, paused: false, muted: false });
   await withRoom(async ({ page, emit }) => {
