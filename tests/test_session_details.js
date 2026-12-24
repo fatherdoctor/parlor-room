@@ -345,6 +345,9 @@ async function until(check) {
 let startedMenu;
 const startMenu = () => startedMenu ??= (async () => {
   const doc = globalThis.document = pageDocument();
+  // A wide page. The entries of a room ask for matchMedia without "window".
+  globalThis.matchMedia = () => ({ matches: false });
+  globalThis.window = { matchMedia: globalThis.matchMedia };
   const { createSlice } = await page("core/store.js");
   createSlice("sessions", [
     { id: "demo", label: "Demo session", provider: "codex", kind: "session", send: true, approvals: true },
@@ -417,7 +420,6 @@ test("Connection details lists the selected session, or only the status with non
   await until(() => panel.hidden);
 });
 
-globalThis.matchMedia ??= () => ({ matches: false }); // A wide page.
 test("a slot entry renders in the menu: menu:all always, menu:session and menu:room by the selected kind", async () => {
   const { panel, open, activeId } = await startMenu();
   const { provide } = await page("core/slots.js");

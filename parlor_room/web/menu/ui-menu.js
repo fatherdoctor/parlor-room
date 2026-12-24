@@ -29,7 +29,7 @@ function DetailRows({ rows }) {
 
 // The name of the details, in the menu and over the dialog. A phone has no chips under the message box, so there the name
 // says that the model and the rest are here too. The width is that of shell/layout.css.
-const detailsName = () => matchMedia("(max-width: 44rem)").matches ? "Chat details" : "Connection details";
+const detailsName = () => window.matchMedia("(max-width: 44rem)").matches ? "Chat details" : "Connection details";
 
 // The rows are those of the moment the dialog opens; they do not change while a person reads them.
 function showDetails() {
