@@ -171,23 +171,27 @@ export function sendOnceMore(state, copy, generation) {
 // The view got a new generation. A terminal that drops out for a moment causes that too, so the messages are held until
 // the next events show whether this is still the same conversation. The matched entries keep their mark: their IDs
 // belong to one conversation.
-export function holdOutbox(state) {
+export function holdOutbox(state, generation) {
   if (!state) return;
   const ids = (state.events ?? []).map(item => item.id).filter(id => id !== undefined && id !== null);
   const held = state.heldMessages;
   state.heldMessages = {
     ids: ids.length || !held ? new Set(ids) : held.ids,
+    generation: ids.length || !held ? generation : held.generation,
     copies: [...(held?.copies ?? []), ...(state.outbox ?? [])],
   };
   state.outbox = [];
 }
 
 function release(state) {
-  const { ids, copies } = state.heldMessages;
+  const { ids, copies, generation } = state.heldMessages;
   state.heldMessages = undefined;
   // A submission recorded by this session still belongs here after its terminal reconnects.
   const known = new Set((state.submissions ?? []).map(row => row?.id));
   const same = !ids.size || state.events.some(item => ids.has(item.id));
+  if (ids.size && same && state.generation && generation && state.draftGeneration === generation) {
+    state.draftGeneration = state.generation;
+  }
   const kept = copies.filter(copy => same || (copy.pictures.length && known.has(copy.mark)));
   state.outbox = [...kept, ...(state.outbox ?? [])];
   const lost = copies.filter(copy => !kept.includes(copy) && copy.delivery !== "delivered").map(copy => copy.text).filter(Boolean);

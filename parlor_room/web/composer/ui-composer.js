@@ -35,8 +35,8 @@ const stopButton = { hidden: true, disabled: false };
 
 export let displayedRecovery;
 
-// A reconnect, a terminal that dropped out for a moment, or a new conversation all give the live view a new
-// generation. A draft typed before that waits for the operator: one press of Send adopts it, a reload is never needed.
+// When a generation changes, a shared entry lets the draft follow the same conversation.
+// If the draft is still stale, the first press of Send keeps it and the next press sends it.
 export const STALE_DRAFT = "The session changed after you typed this. Check the conversation, then press Send to keep the draft.";
 export const STALE_DRAFT_KEPT = "Draft kept for the conversation shown now. Press Send again to send it.";
 

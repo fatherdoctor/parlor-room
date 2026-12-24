@@ -28,7 +28,11 @@ One press of Stop answers the question with **no**. Nothing of what was asked ru
 
 Send is gray while the box is empty. A blocked Send shows its reason as text above the composer whenever the field holds a draft, because a phone never shows a button's tooltip. The browser console also logs each change of the reason (`Parlor Room: Send blocked for <session>: <reason>`).
 
-A reconnect, a terminal that drops out for a moment, or a new conversation gives the live view a new generation. A draft typed before that waits: the page says the session changed, and one press of Send keeps the draft for the conversation now shown. The next press sends it. The server still refuses a draft for a generation it no longer shows.
+A reconnect, a terminal that drops out for a moment, or a new conversation can give the live view a new generation.
+If the conversation still shows an entry from the previous view, a draft for that view follows it and sends with one
+press. If the page cannot confirm the conversation from its entries, it says the session changed. One press of Send
+keeps the draft for the conversation now shown, and the next press sends it. The server still refuses a draft for a
+generation it no longer shows.
 
 The server sends an update or a heartbeat every second. After 8 seconds of silence the page shows "No recent updates". After 8 more seconds, or when a new stream never answers, the page opens a new event stream. A page reload is never needed to recover.
 
