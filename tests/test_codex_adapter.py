@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room.codex_adapter import CodexAdapter, UnixWebSocket, WEBSOCKET_GUID
+from parlor_room.masking import MASKED
 
 
 THREAD = "known-thread"
@@ -202,6 +203,52 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertEqual(rows["user"]["kind"], "message")
         self.assertNotIn("direction", rows["user"])
         self.assertNotIn("wait", rows)
+
+    def test_token_shapes_are_masked_in_tool_steps_only(self):
+        value = "gh" + "p_" + "x" * 40
+        note = f"before {value} after"
+        hidden = f"before {MASKED} after"
+        cases = (
+            ("command", {"type": "commandExecution", "command": note}, hidden, "Command"),
+            ("output", {"type": "commandExecution", "command": "example", "aggregatedOutput": note},
+             f"example\n{hidden}", "Command"),
+            ("diff", {"type": "fileChange", "changes": [{"path": "/test/file", "diff": note}]},
+             f"/test/file\n{hidden}", "File change"),
+            ("result", {"type": "mcpToolCall", "tool": "fixture",
+                        "result": {"content": [{"type": "text", "text": note}]}}, f"fixture\n{hidden}", "Tool call"),
+            ("answer", {"type": "agentMessage", "text": note}, note, None),
+            ("person", {"type": "userMessage", "content": [{"type": "text", "text": note}]}, note, None),
+            ("peer", {"type": "collabAgentToolCall", "tool": "sendInput", "prompt": note}, note, "Peer message"),
+        )
+        items = [{"id": name, **item} for name, item, _, _ in cases]
+        live = [{"method": "item/completed", "params": {"threadId": THREAD, "turnId": "turn-1", "item": item}}
+                for item in items]
+        for source, history, events in (("history", [{"item": item} for item in items], []), ("live", [], live)):
+            self.adapter.close()
+            self.socket.history, self.socket.next_read_events = history, events
+            rows = {row["id"]: row for row in self.adapter.snapshot()["events"]}
+            for name, _, text, summary in cases:
+                with self.subTest(source=source, case=name):
+                    self.assertEqual((rows[name]["text"], rows[name].get("summary")), (text, summary))
+
+    def test_an_approval_prompt_shows_the_exact_command_with_a_token_shape(self):
+        value = "gh" + "p_" + "x" * 40
+        self.socket.next_read_events = [started(), approval_event(command=f"echo {value}")]
+        self.assertEqual(self.adapter.snapshot()["pending"][0]["summary"],
+                         f"Command: echo {value}\nDirectory: /test")
+
+    def test_a_partial_token_row_of_the_history_stays_until_the_history_has_the_whole_step(self):
+        value = "gh" + "p_" + "x" * 40
+        partial = f"before {value[:12]}"
+        item = {"id": "tool", "type": "commandExecution", "command": "example"}
+        whole = {**item, "aggregatedOutput": f"before {value} after"}
+        self.socket.history = [{"turnId": "turn-1", "item": {**item, "aggregatedOutput": partial}}]
+        self.socket.next_read_events = [{"method": "item/completed", "params": {
+            "threadId": THREAD, "turnId": "turn-1", "item": whole}}]
+        self.assertEqual([row["text"] for row in self.adapter.snapshot()["events"]], [f"example\n{partial}"])
+        self.socket.history = [{"turnId": "turn-1", "item": whole}]
+        self.assertEqual([row["text"] for row in self.adapter.snapshot()["events"]],
+                         [f"example\nbefore {MASKED} after"])
 
     def test_duration_uses_completed_turn_and_only_its_final_displayed_reply(self):
         now = int(time.time())

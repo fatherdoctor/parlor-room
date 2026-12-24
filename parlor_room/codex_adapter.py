@@ -22,6 +22,7 @@ from pathlib import Path
 
 from . import client_version, pictures
 from .local_socket import peer_uid
+from .masking import mask_text
 from .snapshot import QueuedEntry, Snapshot, TurnControls, session_context, shown_answer, transcript_detail
 from .messages import MAX_MESSAGE, MAX_TEXT, approval_field, display_text, validate_message
 
@@ -104,7 +105,8 @@ def tool_detail(item, kind):
         parts = (item.get("tool"), transcript_detail(item.get("contentItems"), "inputText"))
     else:
         parts = (item.get("query"),)
-    return transcript_detail("\n".join(part for part in parts if isinstance(part, str) and part))
+    # Mask the cleaned text: a control character inside a token must not hide its shape.
+    return mask_text(transcript_detail("\n".join(part for part in parts if isinstance(part, str) and part)))
 
 
 class CodexRejected(RuntimeError):
