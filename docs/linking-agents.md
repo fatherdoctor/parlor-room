@@ -32,8 +32,9 @@ ends depends on the computer:
 | systemd, but no user manager for your account | A small program in the background, until the administrator installs a service. |
 | No systemd | A small program in the background. Nothing keeps that program itself. |
 
-Each of them starts the helper again 5 seconds after it ended, with at most 5 starts in 5 minutes. When it has given up,
-run `parlor-room join`.
+Each of them starts the helper again 5 seconds after it ended, with at most 5 starts in 5 minutes. After that it gives up.
+For a service of your account and for the small program, `parlor-room join` then starts the helper again. A service from
+the administrator can be started again only by the administrator, with the two commands that `join` prints then.
 
 **A service of your account** ends when you sign out, unless your account lingers. To keep the helper then, and to start
 it with the computer, run this once. `join` prints the line when it is needed:
