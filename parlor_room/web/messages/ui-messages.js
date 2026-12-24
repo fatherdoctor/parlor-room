@@ -5,9 +5,7 @@ import { conversationHistory, element, events, followSessions, setNotice, textEl
 import { eventRows } from "./rows.js";
 import { outboxRows, reconcileOutbox } from "./ui-outbox.js";
 import { elapsedLabel, hasPeerResultChanges, isStep } from "./transcript-view.js";
-import { stopPlayback } from "./ui-actions.js";
 
-export { stopPlayback };
 
 // The selected entry, read from the store. sessions/ui-sessions.js owns and writes it.
 let active;
@@ -183,8 +181,6 @@ export function renderEvents(state, resetScroll = false) {
     }
   }
   if (!append) {
-    // The page tests run this function without the playback module.
-    if (typeof stopPlayback === "function") stopPlayback();
     delete events.dataset.times;
   }
   displayedActivity = { state, generation: state.generation, rows };

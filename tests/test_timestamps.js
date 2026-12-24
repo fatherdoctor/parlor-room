@@ -86,7 +86,7 @@ assert.deepEqual(inRoom.children.map(child => child.textContent), ["Face", "Plan
 for (const [bubble, name] of [[inRoom, "message"], [inChat, "message assistant"]]) {
   assert.deepEqual([bubble.className, bubble.dataset.kind, bubble.dataset.role], [name, "message", "agent"]);
 }
-assert.deepEqual(inChat.children.map(child => child.className), ["body", "message-actions"]);
+assert.deepEqual(inChat.children.map(child => child.className), ["body"]);
 assert.equal(drawn(row).dataset.role, "operator");
 console.log("A room and a one-on-one chat draw their messages with one bubble.");
 

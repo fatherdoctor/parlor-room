@@ -175,7 +175,5 @@ console.log("Consecutive tool rows share one disclosure. Every tool and peer bod
 const turns = sandbox.eventRows([message, { role: "user", text: "Next" }, message, peer, ...tools]);
 assert.equal(turns[0].dataset.currentTurn, "false");
 assert.equal(turns[2].dataset.currentTurn, "true");
-const actions = turns[2].children.find(child => child.className === "message-actions");
-assert.equal(textOf(actions), "CopyPlay");
-assert.equal(turns[3].children.some(child => child.className === "message-actions"), false);
-console.log("A peer row does not start a user turn. Replies offer Copy and Play.");
+assert.equal(turns[2].children.some(child => child.className === "message-actions"), false);
+console.log("A peer row does not start a user turn. A reply has no buttons.");

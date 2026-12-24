@@ -5,7 +5,7 @@ import { html, render, useLayoutEffect, useRef, useState } from "../vendor/preac
 import { Bubble, Stamp } from "./bubble.js";
 import { Receipt, isMarked, keepFocus, onPress } from "./receipt.js";
 import { elapsedLabel, rowClock, rowDate } from "./transcript-view.js";
-import { copyReply, playMessage } from "./ui-actions.js";
+import { copyReply } from "./ui-actions.js";
 
 // The time of an item, or null when it has none that can be shown.
 export function rowTime(item) {
@@ -16,7 +16,7 @@ export function rowTime(item) {
   return html`<time class="row-time" dateTime=${date.toISOString()} title=${title}>${rowClock.format(date)}</time>`;
 }
 
-function addCodeBar(pre) {
+export function addCodeBar(pre) {
   const copy = button => {
     const code = button.closest("pre")?.querySelector("code");
     if (code) copyReply(button, code.textContent, code);
@@ -24,7 +24,7 @@ function addCodeBar(pre) {
   const bar = document.createElement("div");
   bar.className = "code-bar";
   render(html`<button type="button" class="code-copy" aria-label="Copy code"
-    onMouseDown=${keepFocus} onClick=${onPress(copy)}>Copy</button>`, bar);
+    title="Copy" onMouseDown=${keepFocus} onClick=${onPress(copy)}></button>`, bar);
   pre.prepend(bar);
 }
 
@@ -37,15 +37,6 @@ export function Markdown({ text, literal = false, codeBars = false }) {
     if (codeBars) for (const pre of box.current.querySelectorAll("pre")) addCodeBar(pre);
   }, [text, literal, codeBars]);
   return html`<div class="copy markdown" ref=${box}></div>`;
-}
-
-function PlayButton() {
-  const [label, setLabel] = useState("Play");
-  // Playback writes the label of the button it was given. Through this object the write becomes state, so a redraw
-  // of the row while it is read aloud keeps "Stop".
-  const control = useRef({ set textContent(text) { setLabel(text); } }).current;
-  const play = button => playMessage(control, button.closest(".message").querySelector(".copy").innerText);
-  return html`<button type="button" class="message-play" onClick=${onPress(play)}>${label}</button>`;
 }
 
 const NO_PICTURE = "Picture not available";
@@ -100,15 +91,7 @@ export function MessageRow({ item }) {
   const duration = role === "assistant" && Number.isFinite(item.duration_seconds)
     && item.duration_seconds >= 0 && item.duration_seconds <= Number.MAX_SAFE_INTEGER
     ? elapsedLabel(Math.floor(item.duration_seconds)) : null;
-  const after = html`
-    ${marked && html`<${Receipt} delivery=${delivery} line=${item.line} again=${item.again} />`}
-    ${text !== "" && html`
-      <div class="message-actions" onMouseDown=${keepFocus}>
-        <button type="button" class="message-copy" onClick=${onPress(button => copyReply(button, text))}>Copy</button>
-        <${PlayButton} />
-      </div>
-    `}
-  `;
+  const after = marked && html`<${Receipt} delivery=${delivery} line=${item.line} again=${item.again} />`;
   return html`
     <${Bubble} id=${item.id != null ? String(item.id) : undefined} 
       role=${role === "user" ? "operator" : "agent"} name=${`${role}${sent ? " sent" : ""}`} after=${after}
