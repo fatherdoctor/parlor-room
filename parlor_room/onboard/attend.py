@@ -84,6 +84,7 @@ try:
     from ..claude_terminal import ClaudeGate, ClaudeHandler
     from ..gemini_terminal import GeminiGate, GeminiHandler
     from ..local_socket import clear_socket, unix_server
+    from ..permission_relay import PermissionRelay, ProducerHandler
     from ..pictures import owner_sweeps
     from ..room import cli
     from ..room.wake_first import FirstNote
@@ -251,6 +252,7 @@ class Helper:
         self.ended = ended or threading.Event()
         self.servers = []  # (server, the path of its socket, whether its thread was started)
         self.gates = []  # the send gate and the wake gate of a terminal; a Codex thread has none
+        self.permission_relay = None
         self.adapter = None
         self.lock = None
         self.guard = threading.Lock()
@@ -380,6 +382,8 @@ class Helper:
             return
         if self.gates:
             written = self.look_session()
+            if self.permission_relay is not None:
+                self.permission_relay.refresh()
             there = all(gate.owner_current() for gate in self.gates)
             if written and there and self.idle_owed:
                 self.idle_owed = False
@@ -804,9 +808,16 @@ class Helper:
         except (ValueError, KeyError, TypeError, RecursionError) as error:
             raise self.bad(str(error) if isinstance(error, ValueError) else type(error).__name__) from None
 
-    def bind(self, endpoint, handler, **more):
+    def bind(self, endpoint, handler, *, mode=None, **more):
         clear_socket(endpoint)
         server = unix_server(endpoint, handler)
+        if mode is not None:
+            try:
+                Path(endpoint).chmod(mode)
+            except OSError:
+                server.server_close()
+                Path(endpoint).unlink(missing_ok=True)
+                raise
         self.add(server, endpoint)
         for name, value in more.items():
             setattr(server, name, value)
@@ -872,8 +883,18 @@ class Helper:
                 # that is there for a first one that came late, while the process of the session lives.
                 wake.transcript_identity = NO_FILE
         self.clear_buffers(send)
-        self.bind(send.endpoint, kinds[1], gate=send, service_actions=owner_sweeps())
+        server = self.bind(send.endpoint, kinds[1], gate=send, service_actions=owner_sweeps())
         self.bind(wake.endpoint, WakeHandler, gate=wake)
+        relay = PermissionRelay(send)
+        if relay.isolated():
+            endpoint = send.endpoint.with_name(send.endpoint.name.removesuffix("-write") + "-perms")
+            try:
+                self.bind(endpoint, ProducerHandler, mode=0o600, relay=relay)
+            except OSError:
+                relay.close()
+                audit("gate_permission", "endpoint_unavailable")
+            else:
+                self.permission_relay = server.permission_relay = relay
 
     def clear_buffers(self, gate):
         """Delete the paste buffers of processes that ended. A gate deletes its buffer after each paste; one that
@@ -933,6 +954,8 @@ class Helper:
     def close(self):
         """Take the sockets away and give the lock back."""
         self.closing = True
+        if self.permission_relay is not None:
+            self.permission_relay.close()
         for server, endpoint, started in self.servers:
             with contextlib.suppress(Exception):
                 if started:

@@ -1,0 +1,177 @@
+import contextlib
+import json
+import os
+import secrets
+import socket
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from parlor_room import claude_terminal, gemini_terminal, permission_relay
+from parlor_room.local_socket import unix_server
+
+
+CONTEXT = "Run a synthetic command in the current folder?"
+CHOICES = [{"id": "once", "label": "Allow once", "scope": "This command"},
+           {"id": "deny", "label": "Deny"}]
+
+
+class PermissionRelayTest(unittest.TestCase):
+    def server(self, stack, path, handler, **settings):
+        server = stack.enter_context(unix_server(path, handler))
+        for key, value in settings.items():
+            setattr(server, key, value)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        stack.callback(thread.join)
+        stack.callback(server.shutdown)
+
+    def connect(self, stack, path):
+        sock = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+        sock.settimeout(4)
+        sock.connect(str(path))
+        return sock, stack.enter_context(sock.makefile("rb"))
+
+    @staticmethod
+    def write(sock, message):
+        sock.sendall(json.dumps(message).encode() + b"\n")
+
+    @staticmethod
+    def read(stream):
+        line = stream.readline()
+        return json.loads(line) if line else None
+
+    def test_gate_and_producer_lifetimes(self):
+        cases = {
+            "live": "applied", "terminal-first": "gone", "duplicate": "gone",
+            "unoffered": "unavailable", "wrong-generation": "unavailable",
+            "peer": None, "write-off": "unavailable", "disconnect": "uncertain",
+            "unknown-receipt": "uncertain", "changed-context": "gone",
+            "generation-change": "unavailable", "reconnect": "gone",
+            "incomplete-update": "gone", "oversized-update": "gone",
+            "cancel-in-flight": "gone", "shutdown": "uncertain",
+        }
+        for handler in (claude_terminal.ClaudeHandler, gemini_terminal.GeminiHandler):
+            for case, expected in cases.items():
+                with self.subTest(handler=handler.__name__, case=case), contextlib.ExitStack() as stack:
+                    self.exercise(stack, handler, case, expected)
+
+    def exercise(self, stack, handler, case, expected):
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        gate = SimpleNamespace(uid=1001, caller_uid=1002, owner_pid=os.getpid(), owner_ticks=10,
+                               generation="generation", write=True, lock=contextlib.nullcontext)
+        gate.owner_current = lambda: True
+        gate.enabled = lambda: gate.write
+        gate.status = lambda: {"generation": gate.generation, "available": True}
+        relay = permission_relay.PermissionRelay(gate)
+        self.server(stack, root / "gate", handler, gate=gate, permission_relay=relay)
+        self.server(stack, root / "producer", permission_relay.ProducerHandler, relay=relay)
+        stack.callback(relay.close)
+        stack.enter_context(patch.object(permission_relay, "peer_identity", return_value=(gate.owner_pid, gate.uid)))
+
+        def caller(*_):
+            return gate.caller_uid
+
+        gate_peer = stack.enter_context(patch.object(claude_terminal, "peer_identity",
+                                                     side_effect=lambda sock: (0, caller(sock))))
+        gemini_peer = stack.enter_context(patch.object(gemini_terminal, "peer_uid", side_effect=caller))
+
+        def ask(kind, **fields):
+            with contextlib.ExitStack() as connection:
+                sock, stream = self.connect(connection, root / "gate")
+                try:
+                    self.write(sock, {"id": secrets.token_hex(16), "type": kind, **fields})
+                    return self.read(stream)
+                except (BrokenPipeError, ConnectionResetError):
+                    if case != "peer":
+                        raise
+                    return None
+
+        self.assertEqual(set(ask("status")), {"id", "generation", "available"})
+        producer, stream = self.connect(stack, root / "producer")
+        opening = {"type": "open", "provider_request": "native", "context": CONTEXT, "choices": CHOICES}
+        self.write(producer, opening)
+        permission_id = self.read(stream)["permission_id"]
+        self.assertTrue(ask("status")["permission_relay"])
+        listing = ask("permission_list")
+        self.assertEqual(listing["owner_generation"], gate.generation)
+        self.assertEqual(listing["entries"], [{"id": permission_id, "context": CONTEXT, "choices": CHOICES}])
+        answer = {"permission_id": permission_id, "choice_id": "once", "owner_generation": gate.generation}
+
+        if case == "terminal-first":
+            self.write(producer, {"type": "close", "permission_id": permission_id})
+            # The next producer reply proves the earlier close has been processed.
+            self.write(producer, opening)
+            self.assertNotEqual(self.read(stream)["permission_id"], permission_id)
+        elif case in ("changed-context", "incomplete-update", "oversized-update"):
+            update = {**opening, "type": "update", "permission_id": permission_id, "context": "Changed question"}
+            if case == "incomplete-update":
+                update["choices"] = []
+            elif case == "oversized-update":
+                update["context"] = "x" * permission_relay.MAX_ENTRY
+            self.write(producer, update)
+            result = self.read(stream)
+            if case == "changed-context":
+                self.assertNotEqual(result["permission_id"], permission_id)
+            else:
+                self.assertEqual(result["state"], "unavailable")
+                self.assertEqual(ask("permission_list")["entries"], [])
+        elif case == "reconnect":
+            producer.shutdown(socket.SHUT_WR)
+            self.assertIsNone(self.read(stream))
+            producer, stream = self.connect(stack, root / "producer")
+            self.write(producer, opening)
+            self.assertNotEqual(self.read(stream)["permission_id"], permission_id)
+        elif case == "unoffered":
+            answer["choice_id"] = "unknown"
+        elif case == "wrong-generation":
+            answer["owner_generation"] = "stale"
+        elif case == "peer":
+            gate_peer.side_effect = None
+            gate_peer.return_value = (gate.owner_pid, gate.uid)
+            gemini_peer.side_effect = None
+            gemini_peer.return_value = gate.uid
+            self.assertIsNone(ask("permission_list"))
+        elif case == "write-off":
+            gate.write = False
+            self.assertEqual(ask("permission_list")["state"], "unavailable")
+            gate.write = True
+            self.assertEqual(ask("permission_list")["entries"], [])
+            gate.write = False
+        elif case == "generation-change":
+            gate.generation = "new-generation"
+
+        if case in ("live", "duplicate", "disconnect", "unknown-receipt", "cancel-in-flight", "shutdown"):
+            sock, browser = self.connect(stack, root / "gate")
+            self.write(sock, {"id": secrets.token_hex(16), "type": "permission_answer", **answer})
+            decision = self.read(stream)
+            self.assertEqual(decision, {"type": "resolve", "permission_id": permission_id,
+                                        "provider_request": "native", "choice_id": "once"})
+            if case == "duplicate":
+                other, duplicate = self.connect(stack, root / "gate")
+                self.write(other, {"id": secrets.token_hex(16), "type": "permission_answer", **answer})
+                if handler is claude_terminal.ClaudeHandler:
+                    self.assertEqual(self.read(duplicate)["state"], "unavailable")
+            if case == "disconnect":
+                producer.shutdown(socket.SHUT_RDWR)
+            elif case == "shutdown":
+                relay.close()
+            elif case == "cancel-in-flight":
+                self.write(producer, {"type": "close", "permission_id": permission_id})
+            else:
+                receipt = "unknown" if case == "unknown-receipt" else "applied"
+                self.write(producer, {"type": "receipt", "permission_id": permission_id,
+                                      "choice_id": "once", "state": receipt})
+            first = self.read(browser)["state"]
+            if case != "duplicate":
+                self.assertEqual(first, expected)
+                self.assertFalse(ask("permission_list").get("entries"))
+                return
+            self.assertEqual(first, "applied")
+            if handler is gemini_terminal.GeminiHandler:
+                self.assertEqual(self.read(duplicate)["state"], "gone")
+        result = ask("permission_answer", **answer)
+        self.assertEqual(result and result["state"], expected)

@@ -383,6 +383,23 @@ class World(unittest.TestCase):
 
 @needs_host
 class HelperTests(World):
+    def test_idle_helper_preserves_status_and_removes_its_endpoints(self):
+        for split_accounts in (False, True):
+            with self.subTest(split_accounts=split_accounts):
+                uid = os.geteuid() + int(split_accounts)
+                self.put("session.json", {**self.read("session.json"), "caller_uid": uid})
+                with patch("parlor_room.claude_terminal.peer_identity", return_value=(os.getpid(), uid)):
+                    helper = self.start_helper()
+                    try:
+                        self.until(self.answers, "the helper did not start")
+                        status = self.ask_gate(self.write_socket, type="status")
+                        self.assertIn("generation", status)
+                        self.assertNotIn("permission_relay", status)
+                        self.assertEqual((self.sockets / "rivet-perms").exists(), split_accounts)
+                    finally:
+                        helper.end()
+                self.assertEqual(list(self.sockets.glob("rivet-*")), [])
+
     def test_an_input_is_typed_only_with_the_yes_of_the_console_for_that_input(self):
         self.start_helper()
         other_account = patch.object(ask_server, "peer_uid", return_value=os.geteuid() + 1)

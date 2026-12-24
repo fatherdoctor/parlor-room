@@ -689,6 +689,7 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
         pid, uid = peer_identity(self.request)
         body = b""
         gate = self.server.gate
+        relay = getattr(self.server, "permission_relay", None)
         turn = getattr(gate, "turnstile", None) or contextlib.nullcontext()
         if uid not in (gate.caller_uid, gate.uid):
             audit("gate_request", "peer_refused")
@@ -721,10 +722,15 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
                         raise
                     reply = gate.send_pictures(request, uid, records)
                     outcome = reply["state"]
+                elif kind in ("permission_list", "permission_answer") and relay is not None:
+                    action = None
+                    reply = relay.request(request, uid)
                 elif kind == "status":
                     action = None
                     with turn:
                         reply = gate.status()
+                    if relay is not None:
+                        reply = relay.status(reply, uid)
                 elif kind == "send":
                     action = "gate_send"
                     with turn:
