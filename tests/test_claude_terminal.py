@@ -1,3 +1,5 @@
+import base64
+import io
 import json
 import os
 import re
@@ -532,6 +534,104 @@ class ClaudeGateTests(unittest.TestCase):
         self.start_turn()
         self.terminal.record(INTERRUPT)
         self.assertIsNone(self.gate.status()["turn"])
+
+    # A turn with many tool results
+
+    def tool_results(self, size, row=100_000):
+        """Append results of tools, `size` bytes or a little more."""
+        line = json.dumps({"type": "user", "uuid": "tool-0001-aaaa", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "tool", "content": "word " * (row // 5)}]}}) + "\n"
+        with self.transcript.open("a") as out:
+            for _ in range(size // len(line) + 1):
+                out.write(line)
+
+    def press_stop(self, turn):
+        self.gate.last_escape -= 5
+        self.gate.clear_wait = 0
+        with redirect_stderr(StringIO()):
+            return self.gate.stop({"type": "stop", "turn": turn, "transcript": self.identity(),
+                                   "owner_generation": self.gate.generation}, os.geteuid())["accepted"]
+
+    def test_stop_in_a_long_turn(self):
+        picture = [{"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                                "data": base64.b64encode(os.urandom(900_000)).decode()}},
+                   {"type": "text", "text": "[Image #7] what is this?"}]
+        # name, the prompt, the bytes behind it, the length of one row.
+        for name, content, size, row in (
+                ("1 MB", "the long prompt", 1_000_000, 100_000),
+                ("20 MB", "the long prompt", 20_000_000, 100_000),
+                ("a prompt with a picture", picture, 1_000_000, 100_000),
+                ("a prompt that is a very long row", "word " * 100_000, 1_000_000, 100_000),
+                ("very long rows behind it", "the long prompt", 3_000_000, 700_000)):
+            with self.subTest(name):
+                self.fresh()
+                self.start_turn()
+                turn = "turn-0002-bbbb"
+                self.terminal.record(content, turn)
+                self.tool_results(size, row)
+                status = self.gate.status()
+                self.assertEqual((status["turn"], status["controls"]["stop"]), (turn, True))
+                self.assertFalse(self.press_stop("turn-0001-aaaa"))
+                self.assertEqual((self.press_stop(turn), self.press_stop(turn)), (True, False))
+                self.assertEqual(self.terminal.keys, ["Escape"])
+
+    def test_a_long_transcript_is_read_once_and_then_only_what_is_new(self):
+        read = 0
+
+        class Counted(io.FileIO):
+            def read(self, size=-1):
+                nonlocal read
+                data = super().read(size)
+                read += len(data)
+                return data
+
+        self.gate.open_transcript = lambda request: Counted(self.transcript)
+
+        def look():
+            nonlocal read
+            read = 0
+            status = self.gate.status()
+            return status["turn"], status["controls"]["stop"]
+
+        turn = self.start_turn()
+        self.tool_results(20_000_000)
+        self.assertEqual(look(), (turn, True))
+        self.assertGreater(read, 20_000_000)
+        self.assertEqual(look(), (turn, True))
+        self.assertLess(read, 4096)
+        self.tool_results(1, 1000)
+        self.assertEqual(look(), (turn, True))
+        self.assertLess(read, 8192)
+        # A row that is not complete yet says nothing.
+        self.terminal.record("a newer prompt", "turn-0003-cccc")
+        whole = self.transcript.read_bytes()
+        self.transcript.write_bytes(whole[:-1])
+        self.assertEqual(look(), (turn, True))
+        self.transcript.write_bytes(whole)
+        self.assertEqual(look(), ("turn-0003-cccc", True))
+        self.tool_results(1_000_000)
+        self.terminal.record(INTERRUPT)
+        self.assertEqual(look(), (None, False))
+        # A shorter file, a longer text in the same file, and another file at the path.
+        self.transcript.write_text("")
+        self.terminal.record("after the cut", "turn-0004-dddd")
+        self.assertEqual(look(), ("turn-0004-dddd", True))
+        self.transcript.write_text("")
+        self.terminal.record("a text that is longer than the one before", "turn-0005-eeee")
+        self.tool_results(1_000_000)
+        self.assertEqual(look(), ("turn-0005-eeee", True))
+        rows = self.transcript.read_text().replace("turn-0005-eeee", "turn-0006-ffff")
+        other = self.root / "other.jsonl"
+        other.write_text(rows)
+        os.replace(other, self.transcript)
+        self.assertEqual(look(), ("turn-0006-ffff", True))
+
+    def test_the_look_back_has_an_end(self):
+        self.start_turn()
+        with patch("parlor_room.transcript.MAX_TURN_SCAN", 1_000_000):
+            self.tool_results(1_500_000)
+            status = self.gate.status()
+            self.assertEqual((status["turn"], status["controls"]["stop"]), (None, False))
 
     def test_screen_content_does_not_block_send(self):
         cases = (("draft", lambda t: setattr(t, "draft", "a local draft")),

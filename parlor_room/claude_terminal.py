@@ -36,8 +36,8 @@ from .terminal_gate import AgentEnded, CURSOR_FORMAT, DeliveryUnconfirmed, VIM_B
 from .terminal_owner import RegisteredGate, read_registration
 from .terminal_readiness import is_rule_line, picture_box, shows
 from .transcript import (
-    CLAUDE_INTERRUPTS, HistoryScan, MAX_HISTORY_SCAN, MAX_RECORD, MAX_TAIL, NEW, claude_hidden, claude_user_text,
-    complete_lines_backwards, is_written, new_place, picture_record, proofs,
+    CLAUDE_INTERRUPTS, HistoryScan, LatestTurn, MAX_HISTORY_SCAN, MAX_RECORD, NEW, NO_TURN, claude_hidden,
+    claude_user_text, complete_lines_backwards, is_written, new_place, picture_record, proofs,
 )
 
 
@@ -50,6 +50,19 @@ STOP_PAUSE = 5
 STOP_DEADLINE = 1.3
 # How many pressed turns the gate remembers. Only the latest turn of the transcript can be stopped at all.
 PRESSED_TURNS = 64
+# How long a pasted text may take to stand in the box, and how long a pasted picture may take to turn into its sign:
+# the first one of a Claude Code process took 1.3 seconds.
+TEXT_WAIT = 1.5
+SIGN_WAIT = 4
+# The sign of a picture at the end of the box, its row breaks taken out. Claude Code counts the pictures of its whole
+# life, also those that were never sent, so the number says nothing about this message.
+LAST_SIGN = re.compile(r"\[Image ?#([0-9]{1,6})\] ?\Z")
+
+
+def last_number(box):
+    """The number of the picture sign at the end of the box, or None."""
+    found = LAST_SIGN.search(box.replace("\n", ""))
+    return found[1] if found else None
 
 
 def record_text(row):
@@ -112,6 +125,7 @@ class ClaudeGate(RegisteredGate):
         # The memory of Stop. It ends with the gate, so the pause also runs from the start of the gate.
         self.pressed_turns = []
         self.last_escape = time.monotonic()
+        self.turns = LatestTurn(self.turn_in)
         # Where the conversations of this session lie: `follow` leaves it for no path. Claude Code keeps the files
         # of one project in one folder, so the folder of the registered transcript is the root when none is named.
         root = config.get("transcript_root")
@@ -212,43 +226,32 @@ class ClaudeGate(RegisteredGate):
             return None
         return source
 
-    def rows(self, source, start=None):
-        """Complete JSON rows from start (default: the bounded tail) to the end."""
-        size = os.fstat(source.fileno()).st_size
-        tail = start is None
-        if tail:
-            start = max(0, size - MAX_TAIL)
-        source.seek(start)
-        lines = source.read(min(max(size - start, 0), MAX_TAIL)).split(b"\n")
-        if tail and start > 0:
-            # The tail can start inside a record.
-            lines = lines[1:]
-        rows = []
-        for line in lines[:-1]:
-            try:
-                row = json.loads(line)
-            except (ValueError, RecursionError):
-                continue
-            if isinstance(row, dict):
-                rows.append(row)
-        return rows
-
     def interrupted(self, row):
         text = record_text(row)
         return text is not None and text.startswith(self.interrupt_prefixes) if self.interrupt_prefixes else False
 
     def latest_turn(self, source):
         """`(id, text)` of the operator prompt that started the latest turn. The ID is None without a turn or
-        without a valid ID; the text is None for a prompt that is not one plain text."""
-        turn = text = None
-        for row in self.rows(source):
-            if self.interrupt_prefixes and self.interrupted(row):
-                turn = text = None
-            elif turn_prompt(row):
-                uuid = row.get("uuid")
-                turn = uuid if isinstance(uuid, str) and TURN_ID.fullmatch(uuid) else None
-                text = claude_user_text(row)
-        return turn, text
+        without a valid ID; the text is None for a prompt that is not one plain text. The page's offer and the press
+        of Stop both ask here."""
+        return self.turns.read(source)
+
+    def turn_in(self, line):
+        """What one row says about the latest turn, for `LatestTurn`."""
+        if b'"user"' not in line:
+            return None  # Prompts and interruptions are user records. Most other rows need no parsing.
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(row, dict):
+            return None
+        if self.interrupted(row):
+            return NO_TURN
+        if not turn_prompt(row):
+            return None
+        uuid = row.get("uuid")
+        return uuid if isinstance(uuid, str) and TURN_ID.fullmatch(uuid) else None, claude_user_text(row)
 
     def current_turn(self, source):
         """The record id of the operator prompt that started the latest turn, or None."""
@@ -497,9 +500,14 @@ class ClaudeGate(RegisteredGate):
 class PictureSend:
     """One locked sequence. Every wait accepts only the previous box or the expected next box."""
 
+    # The end of the time limit that no wait for a paste may use: `cleanup` needs it to bring a draft back.
+    cleanup_seconds = 1.5
+
     def __init__(self, gate, state, deadline, attempt):
         self.gate, self.state, self.deadline, self.attempt = gate, state, deadline, attempt
+        self.wait_until = deadline - self.cleanup_seconds
         self.ours = ""
+        self.number = 0  # The number of the last picture sign of this message.
         self.pane = gate.pane
 
     def look(self, off=False):
@@ -531,13 +539,25 @@ class PictureSend:
             raise ValueError
         return box, (marker, *self.state[1:]), x, y
 
-    def expect(self, wanted, previous):
-        until = min(self.deadline, time.monotonic() + 1.5)
+    def one_more_sign(self, box):
+        """True when the box holds what was there and one new picture sign, with a number above the last one."""
+        number = last_number(box)
+        if number is None or int(number) <= self.number:
+            return False
+        heads = [self.ours]
+        if self.ours and not self.ours.endswith(" "):
+            heads.append(self.ours + " ")
+        return any(shows(box, f"{head}[Image #{number}]{tail}") for head in heads for tail in ("", " "))
+
+    def expect(self, wanted, previous, wait=TEXT_WAIT):
+        """Wait for the next box. `wanted` holds the boxes that fit, or is a function that knows one."""
+        fits = wanted if callable(wanted) else lambda box: any(shows(box, value) for value in wanted)
+        until = min(self.wait_until, time.monotonic() + wait)
         while time.monotonic() < until:
             box = self.look()[0]
             if time.monotonic() >= until:
                 break
-            if any(shows(box, value) for value in wanted):
+            if fits(box):
                 self.ours = box
                 return
             if not any(shows(box, value) for value in previous):
@@ -545,7 +565,7 @@ class PictureSend:
             time.sleep(0.025)
         raise ValueError
 
-    def paste(self, value, wanted):
+    def paste(self, value, wanted, wait=TEXT_WAIT):
         gate = self.gate
         name = "parlor-" + secrets.token_hex(8)
         gate.call("load-buffer", "-b", name, "-", data=value.encode(), timeout=gate.remaining(self.deadline))
@@ -565,11 +585,12 @@ class PictureSend:
                 gate.call("delete-buffer", "-b", name, timeout=0.2)
         plain = self.ours + value
         try:
-            self.expect(wanted, (self.ours, plain))
+            self.expect(wanted, (self.ours, plain), wait)
         except ValueError:
-            # A path may remain literal instead of becoming a sign. Clear it only on an exact match.
+            # A path may remain literal instead of becoming a sign, or its sign may come too late. Clear it only on
+            # an exact match.
             seen = self.look()[0]
-            if shows(seen, plain):
+            if shows(seen, plain) or (callable(wanted) and wanted(seen)):
                 self.ours = seen
             raise
 
@@ -615,14 +636,11 @@ class PictureSend:
             self.expect(("",), (box,))
             attempt.reason = ""
         try:
-            for index, path in enumerate(pictures.checked_paths(attempt), 1):
+            for path in pictures.checked_paths(attempt):
                 if not path.isprintable():
                     return False
-                sign = f"[Image #{index}]"
-                wanted = {self.ours + sign}
-                if self.ours and not self.ours.endswith(" "):
-                    wanted.add(self.ours + " " + sign)
-                self.paste(path, wanted | {box + " " for box in wanted})
+                self.paste(path, self.one_more_sign, SIGN_WAIT)
+                self.number = int(last_number(self.ours))
             if message:
                 self.paste(message, {self.ours + message})
             sent = self.guarded("Enter")
@@ -634,6 +652,7 @@ class PictureSend:
                 self.cleanup()
 
     def cleanup(self):
+        self.wait_until = self.deadline
         if self.ours:
             if not self.guarded("C-u"):
                 return

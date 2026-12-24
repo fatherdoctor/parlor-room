@@ -56,10 +56,10 @@ def shades(*numbers):
     return [({"id": value(), "type": "image/png", "size": len(data)}, data) for data in map(picture, numbers)]
 
 
-def prompt(paths, text, queued=False):
+def prompt(paths, text, queued=False, first=1):
     value_id = value()
     stamp = datetime.now(timezone.utc).isoformat()
-    body = " ".join(f"[Image #{i + 1}]" for i in range(len(paths))) + " " + text
+    body = " ".join(f"[Image #{i + first}]" for i in range(len(paths))) + " " + text
     if queued:
         return [{"type": "attachment", "timestamp": stamp, "uuid": value_id,
                  "attachment": {"type": "queued_command", "prompt": body, "inlinedImagePaths": paths}}]
@@ -80,11 +80,16 @@ class Box(terminal.FakeTerminal):
         self.paths = []
         self.text = ""
         self.wait = None
+        self.number = 0  # Claude Code counts the pictures of its whole life, also those that were never sent.
+        self.delay = 0.3
+
+    def sign(self, more=0):
+        return f"[Image #{self.number + more}]"
 
     def values(self):
         if self.wait and time.monotonic() >= self.wait:
             self.wait = None
-            self.draft = "[Image #1]"
+            self.draft += self.sign()
         rows = self.draft.split("\n")
         return dict(super().values(), pane_input_off=int(self.off), cursor_x=2 + len(rows[-1]), cursor_y=len(rows))
 
@@ -116,11 +121,17 @@ class Box(terminal.FakeTerminal):
             if data.endswith(".png"):
                 self.keys.append("path")
                 self.paths.append(data)
+                self.number += 1
+                second = len(self.paths) > 1
                 if self.mode == "delay":
-                    self.wait = time.monotonic() + 0.3
+                    self.wait = time.monotonic() + self.delay
+                elif self.mode == "changed" and second:
+                    self.draft = "Kite" + self.draft + self.sign()
                 elif self.mode != "never":
-                    self.draft += {"double": "[Image #1][Image #2]", "wrong": "[Image #3]"}.get(
-                        self.mode, f"[Image #{len(self.paths)}]")
+                    self.draft += {"double": self.sign() + self.sign(1), "other text": "Kite",
+                                   "text beside": self.sign() + "Kite", "long number": "[Image #1234567]",
+                                   "smaller": self.sign(-2 if second else 0),
+                                   "same": self.sign(-1 if second else 0)}.get(self.mode, self.sign())
             else:
                 self.keys.append("text")
                 self.text = data
@@ -152,7 +163,7 @@ class Box(terminal.FakeTerminal):
                     self.gate.owner_ticks += 1
             else:
                 with self.transcript.open("a") as out:
-                    for row in prompt(self.paths, self.text):
+                    for row in prompt(self.paths, self.text, first=self.number - len(self.paths) + 1):
                         print(json.dumps(row), file=out)
             return b"sent"
         raise AssertionError(command)
@@ -333,7 +344,6 @@ class Delivery(unittest.TestCase):
                 ("delay", "", 1, "", "path enter", "delivered", ""),
                 ("never", draft, 1, "", "save path save", "unsent", draft),
                 ("double", "", 1, "", "path", "unsent", sign + "[Image #2]"),
-                ("wrong", "", 1, "", "path", "unsent", "[Image #3]"),
                 ("edit", draft, 1, "", "save path", "unsent", sign + "Kite"),
                 ("cancel", draft, 1, "", "save path clear save", "unsent", draft),
                 ("ended", "", 1, "", "path", "unsent", sign),
@@ -351,6 +361,42 @@ class Delivery(unittest.TestCase):
                 if mode == "edit":
                     self.assertTrue(answer["aside"])
                     self.assertEqual(box.aside, draft)
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_the_number_goes_on_from_message_to_message(self):
+        gate, box = self.gate(draft="Kite")
+        box.number = 7
+        for count, entered in ((1, "[Image #8]Moss"), (2, "[Image #9][Image #10]Moss")):
+            with self.subTest(count=count):
+                box.paths.clear()
+                self.assertEqual(self.send(gate, batch(count))["state"], "delivered")
+                self.assertEqual((box.entered[-1], box.draft), (entered, "Kite"))
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_a_slow_sign_a_sign_that_never_comes_and_the_next_try(self):
+        gate, box = self.gate("never", "Kite")
+        records = batch()
+        self.assertEqual(self.send(gate, records)["state"], "unsent")
+        self.assertEqual((box.entered, box.draft, box.aside), ([], "Kite", ""))
+        box.mode, box.delay = "delay", 2
+        box.paths.clear()
+        self.assertEqual(self.send(gate, records)["state"], "delivered")
+        self.assertEqual((box.entered, box.draft), (["[Image #2]Moss"], "Kite"))
+        # Four slow signs use up the time of the send. What is left of it brings the draft back.
+        box.delay = 1.9
+        box.paths.clear()
+        self.assertEqual(self.send(gate, batch(4))["state"], "unsent")
+        self.assertEqual((len(box.entered), box.draft, box.aside), (1, "Kite", ""))
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_another_box_than_one_more_sign_gets_no_enter(self):
+        for mode, count in (("double", 1), ("other text", 1), ("text beside", 1), ("long number", 1),
+                            ("smaller", 2), ("same", 2), ("changed", 2)):
+            with self.subTest(mode):
+                gate, box = self.gate(mode)
+                box.number = 7
+                self.assertEqual(self.send(gate, batch(count))["state"], "unsent")
+                self.assertEqual((box.entered, len(box.paths)), ([], count))
 
     def gemini(self, mode="", draft="", count=0):
         fixture = gemini_terminal.GeminiGateTests()
