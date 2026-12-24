@@ -9,7 +9,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from . import pictures, room
+from . import link_health, pictures, room
 from .messages import typed_text, validate_message
 from .access import Access
 from .codex_adapter import CodexAdapter
@@ -80,9 +80,61 @@ class Refresh:
         self.error = None
 
 
+class AwaySession:
+    """The away row: a link of `join` whose process ended or whose socket is gone, for which the page has no session
+    (design relink-after-a-restart.md, section 9). It has the ID, the name and the program of the link and nothing
+    else: it opens no transcript and no socket, and it sends nothing. The registry makes the full session as soon as
+    the link passes every check."""
+
+    away = True
+    send_enabled = False
+    approvals_enabled = False
+    room_member_allowed = True
+
+    def __init__(self, config, health=None):
+        self.id = config["id"]
+        self.label = config["label"]
+        self.provider = config["provider"]
+        self.health = health
+        self.lock = AdapterLock()
+        # Where a route asks the adapter for a page of history, it asks this row, which has none.
+        self.adapter = self
+
+    def description(self):
+        return {"id": self.id, "label": self.label, "provider": self.provider, "send": False, "approvals": False,
+                "multiline": False}
+
+    def owner(self):
+        """Nobody: with an account and no process a room would take the member as running. So it is `not_running`
+        there, and no caller speaks as this agent."""
+        return None, None
+
+    def working_now(self):
+        return False
+
+    def read(self):
+        status = self.health.status(self.id, self.label, away=True) if self.health is not None else None
+        return {**Session.unavailable(), "status": status or link_health.RECONNECTING, "last_activity": None}
+
+    def summary(self):
+        return {"status": self.read()["status"], "working": False, "pending": 0, "lastActivity": None}
+
+    def snapshot(self):
+        return json.dumps(self.read(), ensure_ascii=True, separators=(",", ":")).encode()
+
+    def refuse(self, *_, **__):
+        raise ValueError("The session is away")
+
+    earlier_page = send = send_pictures = control = decide = refuse
+
+
 class Session:
-    def __init__(self, config, picture_store=None):
+    away = False
+
+    def __init__(self, config, picture_store=None, health=None):
         self.picture_store = picture_store
+        # The looks of the server at the helpers of the linked sessions (`link_health.Health`), or None.
+        self.health = health
         self.failed_pictures = set()
         self.id = config["id"]
         self.label = config["label"]
@@ -164,16 +216,39 @@ class Session:
         return Snapshot(events=[], pending=[], status="Provider unavailable", send=False,
                         generation=None, delivery=None)
 
+    def away_status(self):
+        """The status of the row while a look at a helper of this session failed, or None."""
+        return None if self.health is None else self.health.status(self.id, self.label)
+
+    def stay(self, result, status):
+        """The last read with the status of the look, in place of a read that shows no conversation: the session
+        moved, or its provider does not answer. The events and the view stay, so the conversation does not vanish and
+        the box keeps its text; send is off. What the read says of the messages of the page still counts."""
+        last = json.loads(self.cached)
+        for key in ("controls", "pictures", "phase", "turn_started_at", "taken_back", "sent_as", "delivery_id"):
+            last.pop(key, None)
+        last.update(status=status, send=False, pending=[], delivery=result.get("delivery"),
+                    **{key: result[key] for key in ("taken_back", "sent_as") if key in result})
+        if last["delivery"]:
+            last["delivery_id"] = self.sent_id
+        return last
+
     def read(self):
+        away = self.away_status()
         try:
             result = self.adapter.snapshot()
         except (OSError, RuntimeError, ValueError):
             result = self.unavailable()
+        if away and result.get("generation") is None and self.cached:
+            return self.stay(result, away)
         self.decorate(result)
         if not self.approvals_enabled:
             result["pending"] = []
         if result.get("delivery"):
             result["delivery_id"] = self.sent_id
+        if away:
+            # From the first failed look: the conversation and the box stay, and nothing is sent.
+            result.update(status=away, send=False)
         result["send"] = self.send_enabled and result.get("send", False)
         if not result["send"]:
             result.pop("controls", None)
@@ -430,8 +505,13 @@ class Settings:
             raise ValueError("The usage file is an absolute path")
         picture_store = pictures.of(self.access)
 
+        # The words of the looks at the helpers. The server starts the thread that looks (`link_health.start`).
+        self.health = link_health.Health(self)
+
         def make_session(row):
-            return Session(row, picture_store)
+            if row.get("away") is True:
+                return AwaySession(row, self.health)
+            return Session(row, picture_store, self.health)
 
         self.static_sessions = {}
         for row in config["sessions"]:

@@ -866,6 +866,8 @@ class TranscriptAdapter:
         self.path = Path(path)
         # The path that `follow` named; `adopt` makes it the path of this adapter.
         self.wanted = self.path
+        # `relink` gave another owner process, and `adopt` has not started the new view yet.
+        self.renewed = False
         # This adapter has opened the file of its path. A file that was there and is gone has moved; one that was
         # never there is a conversation with no message yet.
         self.existed = False
@@ -940,26 +942,40 @@ class TranscriptAdapter:
         conversation with a new view, so a draft, a receipt and a Stop of the old one are refused."""
         self.wanted = Path(path)
 
+    def relink(self, owner_process):
+        """The same agent runs the same conversation in another process: its session started again. The registry
+        calls this for a registration whose pinned process alone changed, after it saw that the process lives. The
+        process counts at once, for the caller check of a room. The next call of the adapter starts a new view, so a
+        draft, a receipt and a Stop of the old process are refused. Nothing happens when the adapter has that
+        process from its gate already (`refresh_owner`)."""
+        if owner_process != self.owner_process:
+            self.owner_process = {"pid": owner_process["pid"], "start_ticks": owner_process["start_ticks"]}
+            self.renewed = True
+
     def adopt(self):
-        """Go to the path that `follow` named. Every call that reads or sends starts with it, under the session's
-        lock."""
-        path = self.wanted
-        if path == self.path:
+        """Go to the path that `follow` named, and to the process that `relink` named. Every call that reads or
+        sends starts with it, under the session's lock."""
+        path, renewed = self.wanted, self.renewed
+        if path == self.path and not renewed:
             return
-        self.path = path
-        self.existed = False
+        self.renewed = False
         self.generation = None
         self.view = None
         self.context = {}
-        self.before = ReadBefore()
         self.stop_offer = None
         self.stop_shown = False
         if self.receipt:
             self.finish_receipt("unconfirmed")
+        self.end_queue()
+        if path == self.path:
+            # The same file goes on: what was read of it stays, and a late look still finds its text there.
+            return
+        self.path = path
+        self.existed = False
+        self.before = ReadBefore()
         # A late look would read the new file for a text that went to the old conversation.
         self.late = None
         self.follow_file = None
-        self.end_queue()
         for sent in self.followed:
             sent.over = True
 

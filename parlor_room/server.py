@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 from weakref import WeakKeyDictionary
 
-from . import assets, logout_api, pictures
+from . import assets, link_health, logout_api, pictures
 from .access import COOKIE, SESSION_SECONDS, Access
 from .audit import audit
 from .enroll_limit import Limit
@@ -183,6 +183,8 @@ def limits_of(access):
 class Server(ThreadingHTTPServer):
     # A cold page opens a burst of short connections for separate assets.
     request_queue_size = 32
+    # Whether this server has asked for the thread of `link_health`.
+    looking = False
 
     def __init__(self, settings, address=None, connections=None, streams=None, client_slots=None,
                  history_limits=None, uploads=None, account_streams=None, enroll_limit=None):
@@ -209,10 +211,20 @@ class Server(ThreadingHTTPServer):
     def service_actions(self):
         """`serve_forever` calls this about twice a second."""
         super().service_actions()
+        if not self.looking:
+            # The looks at the helpers of the linked sessions: one thread for the site, with or without an open page.
+            self.looking = True
+            link_health.start(self.settings)
         if time.monotonic() - self.swept >= pictures.SWEEP_SECONDS:
             self.swept = time.monotonic()
             # On a thread of its own, because this one accepts the connections.
             threading.Thread(target=self.keep_pictures, args=(pictures.of(self.settings.access).sweep,), daemon=True).start()
+
+    def server_close(self):
+        # A server that could not bind closes too, before it has looked.
+        if self.looking:
+            link_health.stop(self.settings)
+        super().server_close()
 
     @staticmethod
     def keep_pictures(step):
