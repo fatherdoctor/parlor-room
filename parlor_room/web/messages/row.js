@@ -16,7 +16,7 @@ export function rowTime(item) {
   return html`<time class="row-time" dateTime=${date.toISOString()} title=${title}>${rowClock.format(date)}</time>`;
 }
 
-function addCodeBar(pre) {
+export function addCodeBar(pre) {
   const copy = button => {
     const code = button.closest("pre")?.querySelector("code");
     if (code) copyReply(button, code.textContent, code);

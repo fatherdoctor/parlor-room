@@ -181,7 +181,6 @@ export function renderEvents(state, resetScroll = false) {
     }
   }
   if (!append) {
-    // The page tests run this function without the playback module.
     delete events.dataset.times;
   }
   displayedActivity = { state, generation: state.generation, rows };

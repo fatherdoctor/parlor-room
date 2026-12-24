@@ -136,9 +136,9 @@ async function main() {
     await row(desktop, "desk").click();
     await desktop.waitForFunction(() => window.testStream.url.includes("/api/room/events"));
     await desktop.evaluate(data => window.testStream.dispatchEvent(new MessageEvent("snapshot", { data })), JSON.stringify(snapshot()));
-    const inRoom = desktop.locator(".face-row button").first();
+    const inRoom = desktop.locator('.room-side .member[data-color]:not([data-role]) button.name').first();
     await inRoom.waitFor();
-    assert.equal(await inRoom.locator(".face").getAttribute("data-face"), "frog");
+    assert.equal(await desktop.locator(".room-side .member[data-color]:not([data-role]) .face").first().getAttribute("data-face"), "frog");
     await inRoom.click();
     assert.match(await desktop.locator(".member-menu .name").first().textContent(), /^Rivet/);
     assert.equal(await desktop.locator(".member-menu .list-name").textContent(), "Day desk");
