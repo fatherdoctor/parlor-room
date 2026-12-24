@@ -442,6 +442,9 @@ class RegisteredGate(Gate):
         # 6: the conversation, by the program's own record of exactly this process.
         answer = self.ask_conversation(owner_pid, owner_ticks)
         if answer is False:
+            # A search on the process of an open trial is a look too: its relink goes back.
+            if self.trial.word == OPEN and (owner_pid, owner_ticks) == (self.owner_pid, self.owner_ticks):
+                self.take_back(OTHER_CONVERSATION)
             return OTHER_CONVERSATION
         # 2 and 4 for a server that started again: its tag is gone, or its socket is a new file. The gate takes
         # the new socket and sets the tag only where `join` made the tag and a record proves the conversation.

@@ -261,6 +261,14 @@ def found_twice(t):
     other_record_comes(t)
 
 
+def search_sees_other_record(t):
+    # The status of a gate with a helper only reads, so the search itself takes the relink back.
+    t.answer = False
+    t.gate.status_read_only = True
+    t.assertEqual(t.gate.search(), "other_conversation")
+    t.assertEqual((t.gate.pane, t.gate.owner_ticks), ("%1", t.ticks + 1))
+
+
 def receipt(t):
     # A line in the queue of a turn has no record yet, so the trial waits for an idle screen.
     t.terminal.status_line = "Working"
@@ -319,6 +327,7 @@ CASES = (
     ("found", "no record, then a record of this conversation", told(None), record_comes),
     ("other_conversation", "no record, then a record of another conversation", told(None), other_record_comes),
     ("other_conversation", "found twice, then a record of another conversation", told(None), found_twice),
+    ("other_conversation", "a second search sees another conversation", told(None), search_sees_other_record),
     ("found", "a trial whose line has its receipt", nothing, receipt),
     ("no_receipt", "a trial whose line has no receipt, then a record", told(None), no_receipt),
     ("no_receipt", "a new gate that loads a used trial", loads_used, None),
