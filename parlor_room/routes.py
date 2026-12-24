@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from importlib import import_module
 
 from .access import digest
+from .messages import MessageError
 
 
 # Names, not modules: an API module imports the types below, so it is loaded only when the table is built.
@@ -221,6 +222,19 @@ class Response:
     token: str | None = None  # the value of a new session: server.py sets the cookie, and no body carries it
     max_age: int | None = None  # cookie Max-Age in seconds when `token` is set; None uses SESSION_SECONDS
     retry_after: int | None = None  # Retry-After header in seconds, for 429
+
+
+# What a write may raise in the place of an answer; `failure` makes the answer of each.
+FAILURES = (ValueError, RecursionError, OSError, RuntimeError)
+
+
+def failure(exc):
+    """The answer to a write that raised one of FAILURES. Only a MessageError has words for the person."""
+    if isinstance(exc, MessageError):
+        return Response(422, {"error": str(exc)})
+    if isinstance(exc, (ValueError, RecursionError)):
+        return Response(409, {"error": "The input was invalid, disabled, or no longer current"})
+    return Response(503, {"error": "Provider unavailable or delivery unconfirmed"})
 
 
 @dataclass(frozen=True)

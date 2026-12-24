@@ -324,8 +324,6 @@ class AccessApiTests(unittest.TestCase):
             first_cookie = access.store_passkey(pending(row, "cred-1"), judged("cred-1", True), label="Phone")
             owner = access.principal(first_cookie).account_id
             access.change(lambda data: data["accounts"].append({"id": "moss", "label": "Moss"}))
-            moss_old = access.redeem(access.issue(account="moss"))
-            moss_cookie = None
             # Add a second passkey for owner and one for moss.
             second_link = access.issue(account=owner, purpose="passkey",
                                        by={"account": owner, "session": access.principal(first_cookie).device_id,
@@ -336,8 +334,7 @@ class AccessApiTests(unittest.TestCase):
                                      by={"account": owner, "session": access.principal(second_cookie).device_id,
                                          "passkey": "cred-2"})
             moss_row = next(item for item in access.read()["invitations"] if item["digest"] == digest(moss_link))
-            # Enroll moss with a passkey on another session, keeping moss_old without a passkey?
-            # Note: storing the first passkey of an account ends its old cookies, so add moss_old after or test before.
+            # The first passkey of an account ends its old cookies, so the old session comes after it.
             moss_cookie = access.store_passkey(pending(moss_row, "cred-3"), judged("cred-3", True), label="Moss Key")
             # Simulate an old link-mode session that still exists in passkey mode without a passkey.
             now = time.time()

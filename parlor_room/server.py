@@ -22,10 +22,10 @@ from .access import COOKIE, SESSION_SECONDS, Access
 from .audit import audit
 from .enroll_limit import Limit
 from .logout_api import LOGOUT
-from .messages import MAX_JSON, MessageError
+from .messages import MAX_JSON
 from .room.pipeline import Refusal
-from .routes import (CEREMONIES, ENROLL, PERMISSIONS, ROLES, Blob, Device, Request, Response, Stream, build_table,
-                     check_permissions, load_table, permission_role, permission_touch, permitted)
+from .routes import (CEREMONIES, ENROLL, FAILURES, PERMISSIONS, ROLES, Blob, Device, Request, Response, Stream,
+                     build_table, check_permissions, failure, load_table, permission_role, permission_touch, permitted)
 from .sessions_api import named_session
 
 
@@ -350,6 +350,7 @@ class Handler(BaseHTTPRequestHandler):
     # The action word of the audit record that this request still owes, and who asked. A handler serves one request.
     post_audit = None
     actor = {}
+    json_bytes = b""  # the body as it came, once `body` has checked it
 
     def log_message(self, *_):
         pass
@@ -394,7 +395,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(blob.data)
 
-    def answer(self, response):
+    def answer(self, response, result=None):
         if isinstance(response, Blob):
             response = response.instead() or response
         if isinstance(response, Blob):
@@ -402,7 +403,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             # A new session comes as `token`, and the cookie gets the attributes of every other one.
             self.json_response(response.code, response.data, token=response.token, fields=response.audit,
-                               retry_after=response.retry_after, max_age=response.max_age)
+                               retry_after=response.retry_after, result=result, max_age=response.max_age)
 
     def same_origin_fetch(self, url):
         """Where the browser says from which site the request of a ceremony comes, it is this origin (design
@@ -574,8 +575,9 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"event: rotate\ndata: {}\n\n")
             self.wfile.flush()
 
-    def body(self, limit=None, *, with_raw=False):
-        """The JSON object of the body. `limit` is the lower limit of a route that has one."""
+    def body(self, limit=None):
+        """The JSON object of the body. `limit` is the lower limit of a route that has one. The exact bytes stay in
+        `json_bytes`, because a touch is bound to their hash."""
         length = int(self.headers.get("Content-Length", 0))
         if self.headers.get_content_type() != "application/json" or not 0 < length <= min(limit or MAX_JSON, MAX_JSON):
             raise ValueError("A bounded JSON request is required")
@@ -586,7 +588,8 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(raw)
         if not isinstance(body, dict):
             raise ValueError("Expected a JSON object")
-        return (body, raw) if with_raw else body
+        self.json_bytes = raw
+        return body
 
     def upload(self, url, route, principal):
         """Check, read and handle the body of a bytes route. The length, the type and a free slot are checked before the read."""
@@ -661,7 +664,7 @@ class Handler(BaseHTTPRequestHandler):
             self.post_audit = None
             result = result or {200: "accepted", 201: "accepted", 204: "accepted", 401: "unauthorized", 403: "refused",
                                 409: "refused", 413: "invalid_input", 415: "invalid_input", 422: "invalid_input",
-                                429: "throttled", 503: "unconfirmed"}.get(code, "error")
+                                503: "unconfirmed"}.get(code, "error")
             # The actor last: a handler cannot name another one.
             audit(action, result, **{**(fields or {}), **self.actor})
 
@@ -696,8 +699,7 @@ class Handler(BaseHTTPRequestHandler):
                 if route.body == "bytes":
                     self.answer(self.upload(url, route, principal))
                 else:
-                    body, raw = self.body(route.max_bytes, with_raw=True)
-                    request = self.checked_request(url, body)
+                    request = self.checked_request(url, self.body())
                     # The device was made after the body came: the handler gets the role that was checked.
                     refusal = self.moved(principal, request.device, route)
                     if refusal:
@@ -705,19 +707,15 @@ class Handler(BaseHTTPRequestHandler):
                         return
                     if permission_touch(PERMISSIONS.get((self.command, url.path))):
                         response = touch.authorize(
-                            request, route, url.path, raw, actor=principal, token=self.session_token(),
+                            request, route, url.path, self.json_bytes, actor=principal, token=self.session_token(),
                             proofs=self.headers.get_all(touch.HEADER, []), peer=self.client_address[0],
                             enroll_limit=self.server.enroll_limit,
                         )
+                        self.answer(response, result="throttled" if response.code == 429 else None)
                     else:
-                        response = route.handler(request)
-                    self.answer(response)
-        except MessageError as exc:
-            self.json_response(422, {"error": str(exc)})
-        except (ValueError, RecursionError):
-            self.json_response(409, {"error": "The input was invalid, disabled, or no longer current"})
-        except (OSError, RuntimeError):
-            self.json_response(503, {"error": "Provider unavailable or delivery unconfirmed"})
+                        self.answer(route.handler(request))
+        except FAILURES as exc:
+            self.answer(failure(exc))
 
     def place_taken(self, peer):
         """Take the place of a sign-in try in the two throttles, of the peer and of the site. False: the answer 429

@@ -9,7 +9,7 @@ from .access import public_id
 from .challenges import Full
 from .passkey_api import BUSY, _asks, _bytes, _challenge, _verifier, challenges_of
 from .passkey_verify import verification_slot
-from .routes import PERMISSIONS, ROLES, Device, Response, permission_role, permitted
+from .routes import FAILURES, PERMISSIONS, ROLES, Device, Response, failure, permission_role, permitted
 
 
 HEADER = "Parlor-Touch"
@@ -86,7 +86,7 @@ def authorize(request, route, path, raw, *, actor, token, proofs, peer, enroll_l
     With `Parlor-Touch`, takes the challenge out, judges the assertion with no lock held, then rechecks the actor,
     exemption and act under the access lock before rotating the session and running the handler.
     """
-    if actor.mode == "link":
+    if request.device.mode == "link":  # The look after the body came: the mode can change while the body arrives.
         return route.handler(request)
     if not proofs:
         return _request_touch(request, route, path, raw, actor=actor, token=token, peer=peer)
@@ -160,7 +160,11 @@ def authorize(request, route, path, raw, *, actor, token, proofs, peer, enroll_l
             return _refused("commit", ident=stored["id"])
         new_token, max_age = rotated
         enroll_limit.give_back(peer)
-        response = route.handler(replace(request, device=Device(access, new_token)))
+        try:
+            response = route.handler(replace(request, device=Device(access, new_token)))
+        except FAILURES as exc:
+            # The old cookie is dead already: an act that fails must still hand over the new one.
+            response = failure(exc)
         if isinstance(response, Response) and response.token is None:
             return replace(response, token=new_token, max_age=max_age)
         return response

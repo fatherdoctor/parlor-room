@@ -9,10 +9,12 @@ import http.client
 import io
 import json
 import re
+import secrets
 import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -119,8 +121,14 @@ class TouchApiTests(unittest.TestCase):
         self.access.change(lambda data: data["accounts"].append({
             "id": account_id, "label": account_id.title(), "role": role, "enabled": True, "mail": [], "revision": 1,
         }))
-        old_cookie = self.access.redeem(self.access.issue(account=account_id))
         if not make_passkey:
+            # A session from before the site changed to passkeys. No link makes one now, so its row is written here.
+            old_cookie, now = secrets.token_urlsafe(32), time.time()
+            self.access.change(lambda data: data["devices"].append({
+                "id": secrets.token_hex(6), "account": account_id, "revision": 1, "digest": digest(old_cookie),
+                "issued": now, "expires": now + SESSION_SECONDS, "passkey": None,
+                "last_used_day": datetime.fromtimestamp(now, timezone.utc).date().isoformat(),
+            }))
             return None, old_cookie
         device = self.device(account=account_id, number=number, second_key=second_key)
         status, _, cookie, _ = self.enroll_with_link(self.access.issue(account=account_id), device)
@@ -223,8 +231,8 @@ class TouchApiTests(unittest.TestCase):
         _, owner_touch = self.touch_for("/api/test/owner", b'{}', sec_cookie, second_owner_device)
         record = json.loads(self.access.path.read_text(encoding="utf-8"))
         for row in record["accounts"]:
-            if row["id"] == "rivet":
-                row["role"] = "viewer"
+            # The file needs an owner, so the first account is one again.
+            row["role"] = {"rivet": "viewer", self.owner: "owner"}.get(row["id"], row["role"])
         self.access.path.write_text(json.dumps(record), encoding="utf-8")
         self.assertEqual(self.call("/api/test/owner", b'{}', cookie=sec_cookie, touch=owner_touch)[0], 403)
         owner_route.assert_not_called()
@@ -284,6 +292,19 @@ class TouchApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIsNotNone(rotated)
         self.assertEqual(lock_state, [True, True, True])
+
+    def test_an_act_that_fails_after_its_touch_still_hands_over_the_new_cookie(self):
+        device, cookie = self.turn_on()
+        handler = self.register_route("/api/test/fails")
+        for error, expected in ((ValueError("invented"), 409), (OSError("invented"), 503)):
+            with self.subTest(expected=expected):
+                handler.side_effect = error
+                _, touch = self.touch_for("/api/test/fails", {}, cookie, device)
+                status, _, fresh, _ = self.call("/api/test/fails", {}, cookie=cookie, touch=touch)
+                self.assertEqual(status, expected)
+                self.assertFalse(self.access.allows(cookie))
+                self.assertTrue(self.access.allows(fresh))
+                cookie = fresh
 
     def test_devices_link_for_each_role_mode_and_lifetime(self):
         # Signed out and link mode.
@@ -395,6 +416,7 @@ class TouchApiTests(unittest.TestCase):
             taken.wait(timeout=10)
             self.assertEqual(self.call("/api/test/limit", {}, cookie=cookie, touch=touch)[:3],
                              (429, {"error": "Too many tries"}, None))
+            self.assertEqual(self.records()[-1]["result"], "throttled")
             handler.assert_not_called()
         finally:
             done.set()
