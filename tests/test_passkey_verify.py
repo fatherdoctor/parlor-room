@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import sys
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -101,12 +102,43 @@ class VerifyInput(unittest.TestCase):
             run.assert_called_once()
 
     def test_expired_budget_cannot_start_verification(self):
-        with patch.object(verifier.time, "monotonic", side_effect=[0, 1, 5.1]), (
+        with patch.object(verifier.time, "monotonic", side_effect=[0, 1, 2, 5.1]), (
             patch.object(verifier.subprocess, "run", return_value=_VERSION)
         ) as run, patch.object(verifier, "audit") as audit:
             self.assertFalse(verify(ES256, _PUBLIC, b"message", _DER))
             run.assert_called_once()
             audit.assert_called_once_with("passkey_signature", "refused", code="timeout")
+
+    def test_late_success_result_is_refused(self):
+        with patch.object(verifier.time, "monotonic", side_effect=[0, 0, 0, 0, 5.1]), (
+            patch.object(verifier.subprocess, "run", side_effect=[_VERSION, _OK])
+        ), patch.object(verifier, "audit") as audit:
+            self.assertFalse(verify(ES256, _PUBLIC, b"message", _DER))
+            audit.assert_called_once_with("passkey_signature", "refused", code="timeout")
+
+    @unittest.skipUnless(os.name == "posix", "inherited descriptors require POSIX")
+    def test_real_substitute_process_failures(self):
+        run = subprocess.run
+        for script, code in (
+            ("print('Verified OK', file=sys.stderr)", "verification"),
+            ("print('Verified OK'); sys.exit(1)", "verification"),
+            ("print('Verified OK'); print('more')", "verification"),
+            ("time.sleep(60); print('Verified OK')", "timeout"),
+            ("print('Verified OK', flush=True); time.sleep(60)", "timeout"),
+            ("time.sleep(60)", "timeout"),
+        ):
+            def substitute(args, **options):
+                if args[1] == "version":
+                    return _VERSION
+                return run([sys.executable, "-I", "-c", "import sys, time; " + script], **options)
+
+            with self.subTest(script=script), patch.object(verifier, "TIME_LIMIT", 1), (
+                patch.object(verifier, "_trusted_program", return_value=verifier.DEFAULT_OPENSSL)
+            ), patch.object(verifier.subprocess, "run", side_effect=substitute), (
+                patch.object(verifier, "audit")
+            ) as audit:
+                self.assertFalse(verify(ES256, _PUBLIC, b"message", _DER))
+                audit.assert_called_once_with("passkey_signature", "refused", code=code)
 
     def test_four_checks_share_capacity_with_route_reservations(self):
         ready = threading.Barrier(5, timeout=10)

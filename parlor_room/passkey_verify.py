@@ -111,7 +111,10 @@ def _run(args, deadline, **options):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise _Rejected("timeout")
-    return subprocess.run(args, cwd="/", env={}, capture_output=True, timeout=remaining, **options)
+    result = subprocess.run(args, cwd="/", env={}, capture_output=True, timeout=remaining, **options)
+    if time.monotonic() >= deadline:
+        raise _Rejected("timeout")
+    return result
 
 
 def _check_version(program, deadline):
