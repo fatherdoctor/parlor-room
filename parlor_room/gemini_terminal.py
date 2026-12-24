@@ -31,6 +31,7 @@ from .audit import audit
 from .claude_terminal import ClaudeGate, PictureSend
 from .local_socket import clear_socket, peer_uid, unix_server
 from .messages import MAX_JSON, TERMINAL_MULTILINE, typed_text, validate_message
+from .permission_relay import VERBS as PERMISSION_VERBS, permission_reply
 from .pictures import owner_sweeps
 from .snapshot import session_context
 from .terminal_gate import AgentEnded, DeliveryUnconfirmed
@@ -364,6 +365,8 @@ class GeminiGate(RegisteredGate):
     pictures_tried = False
     # One send with pictures. The server waits 9 seconds.
     picture_seconds = 8
+    # The `PermissionRelay` that the helper attached, or None.
+    permissions = None
 
     def __init__(self, config):
         if config.get("provider") != "gemini":
@@ -660,6 +663,8 @@ class GeminiGate(RegisteredGate):
         turn = result["turn"]
         result["controls"]["stop"] = bool(self.stop_enabled and turn is not None and turn not in self.pressed_turns
                                           and self.trial.word is None and self.stop_word() is None)
+        if self.permissions is not None and self.permissions.offered(result["reason"]):
+            result["permissions"] = True
         # The last row of a dialog or of a screen that nobody knows is not the footer.
         context = footer_context(self.last_row) if result["reason"] in ("ready", "busy", "draft") else {}
         if context:
@@ -713,6 +718,10 @@ class GeminiHandler(socketserver.BaseRequestHandler):
                     # The gate writes the one `gate_stop` record itself, with the turn and the word.
                     action = None
                     reply = gate.stop(request, uid)
+                elif kind in PERMISSION_VERBS:
+                    # The relay writes its own records.
+                    action = None
+                    reply = permission_reply(gate, request, uid)
                 elif kind in UNSUPPORTED:
                     action = f"gate_{kind}"
                     reply = {"accepted": False, "reason": "unsupported"}

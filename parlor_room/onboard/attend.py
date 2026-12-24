@@ -49,6 +49,10 @@ of the one agent that `find.agents` gives for this thread and this app-server so
 `wait_end` first, a start script as `python3 -m parlor_room.onboard.attend --wait-end PATH`. After the limit nothing may
 be started, and the note `app_server.json` names the old process for the bridge of each agent at that path.
 
+**The permission requests.** When the server runs as another account than the agent, a terminal has a third socket
+beside its send gate, for a producer of the provider's requests (`permission_relay.py`). With one account for both
+there is none. Nothing attaches a producer here, and without one no capability is shown.
+
 **The rule.** Before the first allowed wake of a Claude Code agent the helper adds the one rule of
 `permission_rule.py`.
 
@@ -88,6 +92,7 @@ try:
     from ..claude_terminal import ClaudeGate, ClaudeHandler
     from ..gemini_terminal import GeminiGate, GeminiHandler
     from ..local_socket import clear_socket, unix_server
+    from ..permission_relay import PermissionRelay, ProducerHandler, separated
     from ..pictures import owner_sweeps
     from ..room import cli
     from ..room.wake_first import FirstNote
@@ -253,6 +258,8 @@ class Helper:
     """The helper of the agent `identifier`. `open` binds the sockets, `attend` serves and looks until `ended` is set,
     and `close` takes the sockets away."""
 
+    permissions = None  # the permission relay of a terminal whose server is another account
+
     def __init__(self, identifier, ended=None):
         self.id = identifier
         self.ended = ended or threading.Event()
@@ -392,6 +399,8 @@ class Helper:
                 self.idle_owed = False
                 # A wake that waited for this agent goes out at once.
                 self.gates[1].signal_idle()
+            if self.permissions is not None:
+                self.permissions.look()
         else:
             there = self.thread is None or self.look_codex()
         if there:
@@ -881,6 +890,20 @@ class Helper:
         self.clear_buffers(send)
         self.bind(send.endpoint, kinds[1], gate=send, service_actions=owner_sweeps())
         self.bind(wake.endpoint, WakeHandler, gate=wake)
+        self.open_permissions(send)
+
+    def open_permissions(self, gate):
+        """The private endpoint for a producer of permission requests. The input of the agent does not depend on it, so
+        a path that is in use or too long leaves only this part out."""
+        if not separated(gate.caller_uid, gate.uid):
+            return
+        endpoint = gate.endpoint.with_name(gate.endpoint.name + "-permission")
+        self.permissions = gate.permissions = PermissionRelay(gate)
+        try:
+            self.bind(endpoint, ProducerHandler, relay=self.permissions)
+            os.chmod(endpoint, 0o600)
+        except OSError as error:
+            audit("permission_producer", "not_bound", code=type(error).__name__)
 
     def clear_buffers(self, gate):
         """Delete the paste buffers of processes that ended. A gate deletes its buffer after each paste; one that
@@ -940,6 +963,9 @@ class Helper:
     def close(self):
         """Take the sockets away and give the lock back."""
         self.closing = True
+        if self.permissions is not None:
+            # First: a producer that stays connected would hold the end of its server.
+            self.permissions.close()
         for server, endpoint, started in self.servers:
             with contextlib.suppress(Exception):
                 if started:

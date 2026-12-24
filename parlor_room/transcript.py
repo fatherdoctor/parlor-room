@@ -40,6 +40,9 @@ PICTURE_NOTICE = "Image not shown"
 PICTURE_LEFT = "A picture is still in the box of the terminal. Remove it there."
 # How many uncertain sends the server asks the gate of Gemini about at once. The answer must fit in 1024 bytes.
 MAX_ASKED = 8
+# The longest answer of the send gate, its line end included. Only the answer to `permission_list` may be longer.
+MAX_GATE_REPLY = 1024
+MAX_PERMISSION_LIST = 16 * 1024
 TURN_DURATION = object()
 MAX_EVENTS = 80
 MAX_TEXT = 6000
@@ -1564,16 +1567,19 @@ class TranscriptAdapter:
                 channel.shutdown(socket.SHUT_WR)
             if request["type"] == "picture":
                 return media.read_reply(channel, request_id)
+            limit = MAX_PERMISSION_LIST if request["type"] == "permission_list" else MAX_GATE_REPLY
             receipt = bytearray()
-            while b"\n" not in receipt and len(receipt) < 1024:
+            while b"\n" not in receipt and len(receipt) < limit:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("The operator input gate did not reply")
                 channel.settimeout(remaining)
-                chunk = channel.recv(1024 - len(receipt))
+                chunk = channel.recv(limit - len(receipt))
                 if not chunk:
                     break
                 receipt.extend(chunk)
+            if limit == MAX_PERMISSION_LIST and len(receipt) >= limit and not receipt.endswith(b"\n"):
+                raise RuntimeError("The list of permission requests is larger than 16 KiB")
             result = json.loads(receipt) if receipt.endswith(b"\n") else None
         if not isinstance(result, dict) or result.get("id") != request_id:
             raise RuntimeError("The operator input gate did not return a matching receipt")

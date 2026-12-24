@@ -1,0 +1,442 @@
+"""The permission requests of one attended session, between its provider and the page.
+
+Two sides meet here, and neither has the verbs of the other.
+
+**The provider side** is a private socket of the helper. Only the registered program and its descendants, of the same
+account, may connect, one at a time, and the connection counts for one generation of the gate. A producer opens,
+updates and closes requests, and it gets the answer to its own request. It has no verb that decides. Its place below
+the program says where it runs, not that it is honest: a command that the agent runs stands there too. Such a caller
+could show a request of its own, and could answer none.
+
+    to the relay:    {"type": "register"}
+                     {"type": "open" or "update", "request", "context": {name: text}, "lifetime": seconds,
+                      "choices": [{"id", "label", "scope" (optional)}]}
+                     {"type": "close", "request"}
+                     {"type": "result", "request", "answer", "outcome": "applied" or "gone"}
+    to the producer: registered, opened, rejected, closed, and {"type": "resolve", "request", "answer", "choice"}
+
+**The page side** is the two verbs `permission_list` and `permission_answer` of the send gate. They are for the account
+of the server alone, and that account must be another one than the agent's: with one number for both, or with number 0,
+there is no relay. An agent account with administrator rights is not separated from the page.
+
+**One live request.** Each opening gets a fresh ID, and changed content retires it. An answer reserves its request
+before the one `resolve` goes out. The reservation stays until the provider resolves the request or the connection
+ends, also after an answer that stayed uncertain: until then no new ID comes for that request, whatever its context
+becomes. A request that was answered once is never opened again on the same connection.
+
+The records of `audit` hold words alone: nothing of a context, a label or a choice.
+"""
+
+import json
+import secrets
+import socket
+import socketserver
+import threading
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
+
+from .audit import audit
+from .local_socket import peer_identity
+from .transcript import MAX_PERMISSION_LIST
+
+
+VERBS = ("permission_list", "permission_answer")
+
+MAX_ENTRIES = 4
+# One public entry as JSON. Four of them and the frame of the reply fit in `MAX_PERMISSION_LIST`.
+MAX_ENTRY = 4000
+MAX_CHOICES = 16
+MAX_NAME = 128  # the ID of a request or a choice, and the name of a part of the context
+MAX_LINE = 16 * 1024  # one line of a producer
+MAX_LIFETIME = 600
+MAX_ANSWERED = 4096  # the answered requests that one connection remembers
+MAX_CLOSED = 64  # the retired IDs whose word is remembered
+
+ANSWER_SECONDS = 2  # the wait for the provider's word
+REGISTER_SECONDS = 2
+TICK = 0.5  # one wait for a line of the producer, and the longest one for a write to it
+
+# The words of an answer.
+APPLIED = "applied"  # the provider confirmed this choice
+GONE = "gone"  # the provider closed the request
+UNAVAILABLE = "unavailable"  # nothing was sent, and no live request has this ID
+UNCERTAIN = "uncertain"  # the choice was sent and no word came; it is never sent again
+REFUSED = "refused"  # a wrong caller, form or choice
+STALE = "stale"  # another generation of the owner
+OFF = "off"  # the switch of the messages is off
+
+
+def separated(server_uid, agent_uid):
+    """True when the server and the agent run as two accounts, and neither is 0."""
+    return (type(server_uid) is int and type(agent_uid) is int and server_uid > 0 and agent_uid > 0
+            and server_uid != agent_uid)
+
+
+def permission_reply(gate, request, uid):
+    """The answer of a send gate to one of `VERBS`."""
+    relay = gate.permissions
+    if relay is None:
+        return {"accepted": False, "reason": UNAVAILABLE}
+    return relay.list(uid) if request["type"] == "permission_list" else relay.answer(request, uid)
+
+
+def is_name(value):
+    return isinstance(value, str) and 0 < len(value) <= MAX_NAME and value.isprintable() and not value.isspace()
+
+
+def is_line(value):
+    return isinstance(value, str) and value.isprintable() and bool(value.strip())
+
+
+def read_content(message):
+    """The context and the choices of a request, exactly as the producer gave them, or None: an entry that is not
+    complete, that has a field nobody knows, or that is too large is refused as a whole."""
+    context, choices, lifetime = (message.get(key) for key in ("context", "choices", "lifetime"))
+    if (set(message) != {"type", "request", "context", "choices", "lifetime"}
+            or type(lifetime) not in (int, float) or not 0 < lifetime <= MAX_LIFETIME
+            or not isinstance(context, dict) or not all(is_name(key) for key in context)
+            or not all(isinstance(value, str) for value in context.values())
+            or not any(value.strip() for value in context.values())
+            or not isinstance(choices, list) or not 0 < len(choices) <= MAX_CHOICES):
+        return None
+    for choice in choices:
+        if (not isinstance(choice, dict) or set(choice) not in ({"id", "label"}, {"id", "label", "scope"})
+                or not is_name(choice["id"]) or not is_line(choice["label"])
+                or not is_line(choice.get("scope", "none"))):
+            return None
+    if len({choice["id"] for choice in choices}) != len(choices):
+        return None
+    content = {"context": context, "choices": choices}
+    return content if len(json.dumps({"id": "0" * 32, **content})) <= MAX_ENTRY else None
+
+
+class Attempt:
+    """The one answer of a request. The first word counts."""
+
+    def __init__(self):
+        self.value = secrets.token_hex(16)
+        self.done = threading.Event()
+        self.word = UNCERTAIN
+
+    def settle(self, word):
+        if not self.done.is_set():
+            self.word = word
+            self.done.set()
+
+
+@dataclass
+class Entry:
+    request: str
+    content: dict
+    expires: float
+    id: str
+    attempt: Attempt | None = None  # the reservation
+
+
+class Connection:
+    """One producer. `generation` is None until it is registered."""
+
+    def __init__(self, channel):
+        self.channel = channel
+        self.generation = None
+
+    def send(self, message):
+        """False when the line may not be whole at the other end. The connection then ends."""
+        try:
+            self.channel.sendall(json.dumps(message).encode() + b"\n")
+            return True
+        except OSError:
+            self.end()
+            return False
+
+    def end(self):
+        try:
+            self.channel.shutdown(socket.SHUT_RDWR)  # It wakes the reader.
+        except OSError:
+            pass
+
+    def lines(self, relay):
+        """The lines of the producer until it, its registration or the relay ends. A line that is too long ends it
+        too: nobody can say which request it changed."""
+        held = b""
+        until = time.monotonic() + REGISTER_SECONDS
+        while not relay.ended:
+            if b"\n" in held:
+                line, _, held = held.partition(b"\n")
+                yield line
+                continue
+            if len(held) >= MAX_LINE or (self.generation is None and time.monotonic() >= until):
+                return
+            try:
+                chunk = self.channel.recv(MAX_LINE - len(held))
+            except TimeoutError:
+                if self.generation is not None and not relay.refresh():
+                    return
+                continue
+            if not chunk:
+                return
+            held += chunk
+
+
+class PermissionRelay:
+    """The live requests of one gate. Everything that changes them holds `lock`; the switch is asked without it,
+    because its answer can take a moment."""
+
+    def __init__(self, gate):
+        if not separated(gate.caller_uid, gate.uid):
+            raise ValueError("The permission relay needs two accounts, one for the server and one for the agent")
+        self.gate = gate
+        self.lock = threading.RLock()
+        self.ended = False
+        self.producer = None
+        self.entries = {}  # the provider's ID of a request -> Entry
+        self.answered = set()  # the requests of this connection whose `resolve` went out
+        self.closed = OrderedDict()  # a retired ID -> the word for an answer that still comes
+
+    # What ends an entry.
+
+    def retire(self, entry, reason, word, *, tell=True):
+        """Take the entry away. The caller holds the lock."""
+        del self.entries[entry.request]
+        self.closed[entry.id] = GONE if word == APPLIED else word
+        while len(self.closed) > MAX_CLOSED:
+            self.closed.popitem(last=False)
+        if entry.attempt is not None:
+            entry.attempt.settle(word)
+        audit("permission_entry", "closed", code=reason)
+        if tell and self.producer is not None:
+            self.producer.send({"type": "closed", "request": entry.request, "reason": reason})
+
+    def retire_open(self, reason, when=lambda entry: True):
+        """The entries without an answer on its way. A reserved one waits for the provider or for the end of the
+        connection."""
+        with self.lock:
+            for entry in [entry for entry in self.entries.values() if entry.attempt is None and when(entry)]:
+                self.retire(entry, reason, UNAVAILABLE)
+
+    def expire(self):
+        now = time.monotonic()
+        self.retire_open("expired", lambda entry: entry.expires <= now)
+
+    def drop(self, connection, reason):
+        """The end of a producer, and of all its entries. The next one starts with fresh IDs."""
+        with self.lock:
+            if connection is None or self.producer is not connection:
+                return
+            self.producer = None
+            for entry in list(self.entries.values()):
+                self.retire(entry, reason, UNAVAILABLE if entry.attempt is None else UNCERTAIN)
+            self.answered.clear()
+            connection.end()
+            audit("permission_producer", "ended", code=reason)
+
+    def close(self):
+        """The end of the helper."""
+        with self.lock:
+            self.ended = True
+            self.drop(self.producer, "shutdown")
+
+    def refresh(self):
+        """True while a producer of the gate's present owner and generation is attached. It asks no switch."""
+        with self.lock:
+            connection = self.producer
+        if connection is None:
+            return False
+        if connection.generation != self.gate.generation:
+            self.drop(connection, "generation")
+        elif not self.gate.owner_current():
+            self.drop(connection, "owner")
+        self.expire()
+        with self.lock:
+            return self.producer is connection
+
+    def look(self):
+        """The look of the helper by its clock."""
+        if self.refresh() and self.entries and not self.gate.status_switch():
+            self.retire_open("off")
+
+    # The provider side.
+
+    def register(self, connection, message, pid, uid):
+        from .room.members import Identity
+
+        gate = self.gate
+        generation = gate.generation
+        process = {"pid": gate.owner_pid, "start_ticks": gate.owner_ticks}
+        if (message != {"type": "register"} or uid != gate.uid or not gate.owner_current()
+                or not Identity.descends(pid, uid, process)):
+            return False
+        with self.lock:
+            if self.ended or self.producer is not None or generation != gate.generation:
+                return False
+            connection.generation = generation
+            self.producer = connection
+        audit("permission_producer", "registered")
+        return connection.send({"type": "registered"})
+
+    def receive(self, connection, line, pid, uid):
+        """One line of a producer. False ends the connection."""
+        try:
+            message = json.loads(line)
+        except (ValueError, RecursionError):
+            return False
+        if not isinstance(message, dict):
+            return False
+        if connection.generation is None:
+            return self.register(connection, message, pid, uid)
+        kind, request = message.get("type"), message.get("request")
+        if not is_name(request) or not self.refresh():
+            return False
+        if kind in ("open", "update"):
+            return self.put(connection, message, request)
+        with self.lock:
+            if self.producer is not connection:
+                return False
+            entry = self.entries.get(request)
+            if kind == "close":
+                if entry is None:
+                    return connection.send({"type": "closed", "request": request, "reason": "unknown"})
+                self.retire(entry, "provider", GONE)
+                return True
+            if kind == "result":
+                if entry is not None and entry.attempt is not None:
+                    self.settle(entry, message)
+                return True
+        return False
+
+    def settle(self, entry, message):
+        """The provider's word on the answer that it got. Any other word proves nothing, and the reservation stays."""
+        word = message.get("outcome")
+        if message.get("answer") == entry.attempt.value and word in (APPLIED, GONE):
+            self.retire(entry, word, word, tell=False)
+        else:
+            entry.attempt.settle(UNCERTAIN)
+
+    def put(self, connection, message, request):
+        """Open a request, or give an open one its new content."""
+        content = read_content(message)
+        on = self.gate.status_switch()
+        with self.lock:
+            if self.producer is not connection or connection.generation != self.gate.generation:
+                return False
+            if len(self.answered) >= MAX_ANSWERED:
+                return False  # A new connection starts with an empty memory.
+            held = self.entries.get(request)
+            reason = None
+            if not on:
+                self.retire_open("off")
+                reason = "off"
+            elif request in self.answered:
+                # Also while the answer is on its way: a new ID now would be a second answer to one request.
+                reason = "answered"
+            elif held is None and message["type"] == "update":
+                reason = "unknown"
+            elif held is None or held.content != content:
+                if held is not None:
+                    self.retire(held, "changed", GONE)
+                if content is None:
+                    reason = "incomplete"
+                elif len(self.entries) >= MAX_ENTRIES:
+                    reason = "full"
+                else:
+                    self.entries[request] = Entry(request, content, time.monotonic() + message["lifetime"],
+                                                  secrets.token_hex(16))
+            audit("permission_entry", "opened" if reason is None else "rejected", code=reason or message["type"])
+            if reason is not None:
+                return connection.send({"type": "rejected", "request": request, "reason": reason})
+            return connection.send({"type": "opened", "request": request})
+
+    # The page side.
+
+    def offered(self, reason):
+        """The capability in `status`, whose look at the terminal gave `reason`: the switch was asked there."""
+        if reason == OFF:
+            self.retire_open("off")
+            return False
+        return self.refresh()
+
+    def server_peer(self, uid):
+        return uid == self.gate.caller_uid and separated(uid, self.gate.uid)
+
+    def list(self, uid):
+        if not self.server_peer(uid):
+            return {"accepted": False, "reason": REFUSED}
+        if not self.refresh():
+            return {"accepted": False, "reason": UNAVAILABLE}
+        if not self.gate.status_switch():
+            self.retire_open("off")
+            return {"accepted": False, "reason": OFF}
+        with self.lock:
+            if self.producer is None or self.producer.generation != self.gate.generation:
+                return {"accepted": False, "reason": UNAVAILABLE}
+            reply = {"accepted": True, "owner_generation": self.producer.generation,
+                     "permissions": [{"id": entry.id, **entry.content} for entry in self.entries.values()
+                                     if entry.attempt is None]}
+        # The handler adds the ID of the request, 32 characters, and the line end.
+        if len(json.dumps({"id": "0" * 32, **reply})) + 1 > MAX_PERMISSION_LIST:
+            audit("permission_list", "too_large")
+            return {"accepted": False, "reason": "too_large"}
+        return reply
+
+    def answer(self, request, uid):
+        word = self.decide(request, uid)
+        audit("permission_answer", word)
+        return {"accepted": word == APPLIED, "result": word}
+
+    def decide(self, request, uid):
+        """One choice for one live ID: at most one `resolve` goes out, and only the provider's word is a yes."""
+        generation, identifier, choice = (request.get(key) for key in ("owner_generation", "permission", "choice"))
+        if (not self.server_peer(uid)
+                or not all(isinstance(value, str) for value in (generation, identifier, choice))):
+            return REFUSED
+        there = self.refresh()
+        if generation != self.gate.generation:
+            return STALE
+        if there and not self.gate.enabled():
+            self.retire_open("off")
+            return OFF
+        with self.lock:
+            connection = self.producer
+            if connection is None:
+                return self.closed.get(identifier, UNAVAILABLE)
+            if not generation == connection.generation == self.gate.generation:
+                return STALE
+            self.expire()
+            entry = next((entry for entry in self.entries.values() if entry.id == identifier), None)
+            if entry is None:
+                return self.closed.get(identifier, UNAVAILABLE)
+            if entry.attempt is not None:
+                return UNCERTAIN
+            if choice not in [offered["id"] for offered in entry.content["choices"]]:
+                return REFUSED
+            attempt = entry.attempt = Attempt()
+            self.answered.add(entry.request)
+            # Under the lock, so that no closure or change comes between the check and the line.
+            if not connection.send({"type": "resolve", "request": entry.request, "answer": attempt.value,
+                                    "choice": choice}):
+                self.drop(connection, "send_failed")
+        attempt.done.wait(ANSWER_SECONDS)
+        return attempt.word
+
+
+class ProducerHandler(socketserver.BaseRequestHandler):
+    """The private endpoint of the producer. `server.relay` is the relay."""
+
+    concurrent = True
+
+    def handle(self):
+        relay = self.server.relay
+        self.request.settimeout(TICK)
+        connection = Connection(self.request)
+        try:
+            pid, uid = peer_identity(self.request)
+            for line in connection.lines(relay):
+                if not relay.receive(connection, line, pid, uid):
+                    break
+        except OSError:
+            pass
+        finally:
+            if connection.generation is None:
+                audit("permission_producer", "refused")
+            relay.drop(connection, "disconnected")
