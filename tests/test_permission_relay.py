@@ -161,8 +161,11 @@ class RelayTests(unittest.TestCase):
             near.sendall(json.dumps({"id": secrets.token_hex(16), "type": kind, **more}).encode() + b"\n")
             handler(far, "test", SimpleNamespace(gate=gate))
             far.close()
-            with near.makefile("rb") as stream:
-                line = stream.readline()
+            try:
+                with near.makefile("rb") as stream:
+                    line = stream.readline()
+            except ConnectionResetError:
+                line = b""
         return json.loads(line) if line else {}
 
     def listed(self, world):
