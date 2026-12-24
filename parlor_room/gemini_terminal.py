@@ -528,7 +528,8 @@ class GeminiGate(RegisteredGate):
 
     def waits_in_queue(self, message):
         folded = " ".join(message.split())
-        if self.queue_uncertain or any(" ".join(watch.message.split()) == folded for watch in self.folded_pending):
+        # On trial only the record is a receipt: a row of the queue is on the screen, and no proof reads the screen.
+        if self.tried or self.queue_uncertain or any(" ".join(watch.message.split()) == folded for watch in self.folded_pending):
             return False
         self.queued = self.shown_in_queue(message) > self.queued_before
         return self.queued
@@ -548,7 +549,9 @@ class GeminiGate(RegisteredGate):
                 return
             with held:
                 state = self.verify_submission()
-                if state is None or request.get("owner_generation") != self.generation:
+                # A relink on trial takes one plain line and no other key.
+                if (state is None or self.trial.word is not None
+                        or request.get("owner_generation") != self.generation):
                     return
                 if (request.get("transcript") == NEW
                         and (os.path.lexists(self.transcript) or not new_place(self.transcript, self.uid))):
@@ -656,7 +659,7 @@ class GeminiGate(RegisteredGate):
         # A turn with no ID, or one that already got its Escape, is not offered.
         turn = result["turn"]
         result["controls"]["stop"] = bool(self.stop_enabled and turn is not None and turn not in self.pressed_turns
-                                          and self.stop_word() is None)
+                                          and self.trial.word is None and self.stop_word() is None)
         # The last row of a dialog or of a screen that nobody knows is not the footer.
         context = footer_context(self.last_row) if result["reason"] in ("ready", "busy", "draft") else {}
         if context:
