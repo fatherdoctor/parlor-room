@@ -12,11 +12,12 @@ NOW = 1790000000
 TOUCH = {"account": "a1", "session": "d1", "passkey": "p1"}
 
 
-def record(mode="passkey"):
+def record(mode="passkey", links=()):
     return {
+        "invitations": list(links),
         "accounts": [{"id": "a1", "role": "owner", "enabled": True, "revision": 4},
                      {"id": "a2", "role": "viewer", "enabled": True, "revision": 1}],
-        "devices": [{"id": "d1", "account": "a1", "passkey": "p1", "expires": NOW + 86400}],
+        "devices": [{"id": "d1", "account": "a1", "revision": 4, "passkey": "p1", "expires": NOW + 86400}],
         "passkeys": [{"id": "p1", "account": "a1"}],
         "sign_in": {"mode": mode},
     }
@@ -125,7 +126,8 @@ class ChallengeTests(unittest.TestCase):
 
 class LinkTests(unittest.TestCase):
     def ended(self, change, purpose="passkey", by=TOUCH, mode="passkey", now=NOW + 1):
-        site, row = record(mode), link(purpose, by)
+        row = link(purpose, by)
+        site = record(mode, [row])
         change(site, row)
         return challenges.link_ended(row, site, now)
 
@@ -149,6 +151,8 @@ class LinkTests(unittest.TestCase):
             "the passkey of its by is gone": gone("passkeys"),
             "the session is of another passkey": lambda site, row: site["devices"][0].update(passkey="p2"),
             "the maker is disabled": account(0, enabled=False),
+            "the session is from before a change of the maker": account(0, revision=5),
+            "the session has no revision": lambda site, row: site["devices"][0].pop("revision"),
             "a by of no known form": lambda site, row: row.update(by={"account": "a1"}),
             "an unknown purpose": lambda site, row: row.update(purpose="anything"),
             "a damaged count of tries": lambda site, row: row.update(failed="0"),
@@ -159,17 +163,47 @@ class LinkTests(unittest.TestCase):
                 self.assertTrue(self.ended(change))
         self.assertIsNone(self.ended(gone("devices"), by="terminal"))
 
+    def test_the_second_look_wants_the_same_link_in_the_file(self):
+        seen = link()
+        made = Challenges(clock=lambda: 500.0).for_proof(PEER, seen, "cred-1", "key")
+        looks = {"link": lambda site: challenges.link_ended(seen, site, NOW + 1),
+                 "pending": lambda site: challenges.pending_ended(made.pending, site, NOW + 1)}
+        # Each changed row is a good link by itself, so only the comparison can refuse it.
+        cases = {
+            "the same": ([link()], ()),
+            "a failed try since then": ([{**link(), "failed": 1}], ()),
+            "used or removed": ([], ("link", "pending")),
+            "another link of the account": ([{**link(), "digest": "digest-2"}], ("link", "pending")),
+            "another account": ([link(account="a1", revision=4)], ("link", "pending")),
+            "another maker": ([link(by="terminal")], ("link",)),
+            "two rows": ([link(), link()], ("link", "pending")),
+            "five failed tries since then": ([{**link(), "failed": 5}], ("link", "pending")),
+        }
+        for name, (rows, refused) in cases.items():
+            for look, ended in looks.items():
+                with self.subTest(name, look=look):
+                    self.assertEqual(ended(record(links=rows)) is not None, look in refused)
+        # The account and its link both moved on; the site changed its mode and the link its purpose.
+        moved = record(links=[link(revision=2)])
+        moved["accounts"][1]["revision"] = 2
+        for site in (moved, record("link", [link("mode-change", "terminal")]), None):
+            for look, ended in looks.items():
+                with self.subTest(look=look, site=site):
+                    self.assertTrue(ended(site))
+
     def test_five_failed_tries_end_it_and_fewer_do_not(self):
-        site, row = record(), link()
+        row = link()
         for _ in range(4):
             row = challenges.link_failed(row)
-            self.assertIsNone(challenges.link_ended(row, site, NOW + 1))
-        self.assertTrue(challenges.link_ended(challenges.link_failed(row), site, NOW + 1))
+            self.assertIsNone(challenges.link_ended(row, record(links=[row]), NOW + 1))
+        row = challenges.link_failed(row)
+        self.assertTrue(challenges.link_ended(row, record(links=[row]), NOW + 1))
 
     def test_no_purpose_does_the_work_of_another(self):
         modes = {"session": "link", "passkey": "passkey", "mode-change": "link"}
         for made_for, mode in modes.items():
-            site, row = record(mode), link(made_for, "terminal")
+            row = link(made_for, "terminal")
+            site = record(mode, [row])
             before = copy.deepcopy((site, row))
             for work in modes:
                 with self.subTest(made_for=made_for, work=work):

@@ -1,7 +1,8 @@
 """Sign-in challenges in memory, and the rules of a one-use link. Each has one purpose.
 
 A challenge lives in this process only. The terminal is another process and cannot reach it, so nothing here is
-enough alone: each commit reads the access file anew and asks `link_ended` again (design, section 7).
+enough alone: each commit reads the access file anew and asks `link_ended`, or `pending_ended` for a proof, again
+(design, section 7).
 """
 
 import secrets
@@ -144,8 +145,15 @@ def link_failed(link):
 
 
 def link_ended(link, record, now):
-    """Why this link is dead in this record of the access file, or None while it lives. Every doubt is an end."""
-    if not isinstance(link, dict) or not isinstance(record, dict) or link.get("purpose") not in LINK_PURPOSES:
+    """Why this link is dead in this record of the access file, or None while it lives. Every doubt is an end.
+
+    `link` is the row as the caller saw it. The record must still hold the same row in `invitations`: a link that was
+    used, removed or changed since then is dead. Only the count of tries may differ, and the record's count holds."""
+    stored = _row(record, "invitations", link.get("digest"), "digest") if isinstance(link, dict) else None
+    if stored is None or {**stored, "failed": 0} != {**link, "failed": 0}:
+        return "gone"
+    link = stored
+    if link.get("purpose") not in LINK_PURPOSES:
         return "purpose"
     expires = link.get("expires")
     if isinstance(expires, bool) or not isinstance(expires, (int, float)) or now >= expires:
@@ -155,8 +163,7 @@ def link_ended(link, record, now):
     account = _row(record, "accounts", link.get("account"))
     if account is None or account.get("enabled") is not True:
         return "account"
-    revision = link.get("revision")
-    if isinstance(revision, bool) or not isinstance(revision, int) or account.get("revision") != revision:
+    if not _current(link, account):
         return "revision"
     by = link.get("by")
     if by != TERMINAL and _touch_gone(by, record, now):
@@ -175,6 +182,16 @@ def link_serves(link, record, now, purpose):
     return link_ended(link, record, now) is None and link["purpose"] == purpose
 
 
+def pending_ended(pending, record, now):
+    """The second look of a proof: why the link of this pending registration is dead, or None while it lives with the
+    account, the revision and the purpose that the registration named."""
+    stored = _row(record, "invitations", pending.link, "digest")
+    named = {"account": pending.account, "revision": pending.revision, "purpose": pending.purpose}
+    if stored is None or any(stored.get(name) != value for name, value in named.items()):
+        return "gone"
+    return link_ended(stored, record, now)
+
+
 def _touch_gone(by, record, now):
     if not isinstance(by, dict) or set(by) != {"account", "session", "passkey"}:
         return True
@@ -185,18 +202,26 @@ def _touch_gone(by, record, now):
         return True
     if session.get("account") != by["account"] or session.get("passkey") != by["passkey"]:
         return True
+    if not _current(session, maker):
+        return True  # A session from before a change of its account is no session.
     expires = session.get("expires")
     if isinstance(expires, bool) or not isinstance(expires, (int, float)) or now >= expires:
         return True
     return passkey.get("account") != by["account"]
 
 
-def _row(record, name, identity):
+def _current(row, account):
+    """Whether this row of a link or a session has the revision that its account has now."""
+    revision = row.get("revision")
+    return isinstance(revision, int) and not isinstance(revision, bool) and account.get("revision") == revision
+
+
+def _row(record, name, identity, field="id"):
     """The one row with this ID. No row, two rows or a damaged list: None."""
-    rows = record.get(name)
+    rows = record.get(name) if isinstance(record, dict) else None
     if not isinstance(identity, str) or not isinstance(rows, list):
         return None
-    found = [row for row in rows if isinstance(row, dict) and row.get("id") == identity]
+    found = [row for row in rows if isinstance(row, dict) and row.get(field) == identity]
     return found[0] if len(found) == 1 else None
 
 
