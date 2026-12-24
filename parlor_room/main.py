@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from . import onboard, sessions
+from . import onboard, passkeys_command, sessions
 from .access import RECOVERY
 from .audit import audit
 from .config_store import ConfigError, last_good_path, read_served_config, validated
@@ -28,7 +28,8 @@ from .version import version
 def is_loopback(host):
     name = urlsplit(f"//{host}").hostname or ""
     try:
-        return name == "localhost" or ipaddress.ip_address(name).is_loopback
+        # A browser takes every name under localhost for this computer.
+        return name == "localhost" or name.endswith(".localhost") or ipaddress.ip_address(name).is_loopback
     except ValueError:
         return False
 
@@ -50,12 +51,14 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve", help="serve the configured private room")
     serve.add_argument("config", type=Path, nargs="?", help=CONFIG_HELP)
-    for command, help_text in (("key", "reset access and create a one-use link"),
+    for command, help_text in (("key", "reset access and create a one-use link; with passkeys on, replace an owner's passkeys"),
                                ("enroll-device", "create an additional one-use device link")):
         enrollment = commands.add_parser(command, help=help_text)
         enrollment.add_argument("config", type=Path, nargs="?", help=CONFIG_HELP)
         enrollment.add_argument("--account", metavar="ID", help="the account to sign in")
-        enrollment.add_argument("origin", nargs="?", help="the address of the page (default: the first loopback host of the site)")
+        enrollment.add_argument("origin", nargs="?", help="one address of the site; the link has the address of sign_in "
+                                                          "(default for a site without it: its first loopback host)")
+    passkeys_command.add_arguments(commands)
     linker = commands.add_parser("link", help="as an agent's owner, register its session in a grant folder")
     linker.add_argument("folder", type=Path)
     linker.add_argument("--provider", required=True)
@@ -153,6 +156,11 @@ def main(argv=None):
                 parser.exit(1, f"parlor-room: The database of {label} cannot be read by this account\n")
             print(f"{label}: {numbers}{'' if notes else ' (notes are off)'}")
         return
+    if args.command == "passkeys":
+        status = passkeys_command.run(args, settings)
+        if status:
+            parser.exit(status)
+        return
     if args.command != "serve":
         action = "reset_access" if args.command == "key" else "create_enrollment"
         try:
@@ -161,8 +169,8 @@ def main(argv=None):
         except NoPerson as exc:
             audit(action, "refused")
             parser.exit(1, f"{exc}\n")
-        origin = args.origin
-        if origin is None:
+        origin, sign_in = args.origin, settings.site.sign_in
+        if origin is None and sign_in is None:
             # From the file: `settings.hosts` has no order.
             host = next(filter(is_loopback, config["hosts"]), None)
             if host is None:
@@ -170,10 +178,16 @@ def main(argv=None):
                                f"parlor-room {args.command} {args.config} ORIGIN\n")
             origin = f"{settings.scheme}://{host}"
         if (settings.enrollment_uid not in (None, os.geteuid())
-                or origin not in {f"{settings.scheme}://{host}" for host in settings.hosts}):
+                or origin is not None and origin not in {f"{settings.scheme}://{host}" for host in settings.hosts}):
             parser.error("Use the configured enrollment account and origin")
+        if sign_in is not None:
+            # The one canonical origin, as a browser shows it: a passkey belongs to this name and to no other.
+            origin = sign_in.origin
         try:
-            value = settings.access.issue(reset=args.command == "key", account=args.account)
+            value, word = passkeys_command.terminal_link(settings.access, args.command == "key", args.account)
+        except passkeys_command.Stopped as exc:
+            audit(action, exc.result)
+            parser.exit(1, f"{exc}\n")
         except ValueError as exc:
             audit(action, "failed")
             parser.exit(1, f"{exc}\n")
@@ -181,7 +195,8 @@ def main(argv=None):
             audit(action, "failed")
             parser.exit(1, "Cannot update the access file\n")
         audit(action, "accepted")
-        print(f"{origin}/#key={value}")
+        # The page reads the word to choose its screen. The stored purpose of the link decides, never this word.
+        print(f"{origin}/#{word}={value}")
         return
     if settings.access.needs_recovery():
         print(RECOVERY, file=sys.stderr)

@@ -16,7 +16,9 @@ from parlor_room.onboard.person import REFUSAL, agent_above
 
 ROOT = Path(__file__).resolve().parents[1]
 STAND_IN = '#!/bin/sh\nsh -c "$1"\nexit $?\n'
-ORIGIN = "http://127.0.0.1:8447"
+ORIGIN = "http://parlor.localhost:8447"  # The canonical origin of a new site, and never its loopback address.
+ACTIONS = {"key": "reset_access", "enroll-device": "create_enrollment",
+           "passkeys on": "passkeys_on", "passkeys off": "passkeys_off"}
 UNDER_AGENT = agent_above(os.getppid())
 
 
@@ -45,7 +47,7 @@ class LinkTests(unittest.TestCase):
         access.redeem(access.rotate())
         access.issue()
         before = self.access.read_bytes()
-        words = shlex.join([sys.executable, "-m", "parlor_room", command]) + "; exit $?"
+        words = shlex.join([sys.executable, "-m", "parlor_room", *command.split()]) + "; exit $?"
         # The first word is the name that the process shows; the second is the program behind it.
         shown, *script = above
         program = str(self.home / shown) if not script else "/bin/sh"
@@ -75,7 +77,7 @@ class LinkTests(unittest.TestCase):
             with self.subTest(name):
                 code, out, err, changed = self.link(command, above, terminal, uid)
                 record = json.loads(err.splitlines()[0])
-                self.assertEqual(record["action"], {"key": "reset_access", "enroll-device": "create_enrollment"}[command])
+                self.assertEqual(record["action"], ACTIONS[command])
                 self.assertEqual((record["result"], changed), ("accepted", True) if linked else ("refused", False), err)
                 if linked:
                     self.assertEqual(code, 0, err)
@@ -92,8 +94,13 @@ class LinkTests(unittest.TestCase):
             ("agy behind a shell", "key", ("sh", "agy"), both, None),
             ("no input", "key", ("helper",), ("out",), None),
             ("no output", "enroll-device", ("helper",), ("in",), None),
+            ("claude, passkeys on", "passkeys on", ("claude",), both, None),
+            ("codex behind node, passkeys off", "passkeys off", ("node", "codex"), both, None),
+            ("no input, passkeys on", "passkeys on", ("helper",), ("out",), None),
+            ("no terminal, passkeys off", "passkeys off", ("helper",), (), None),
             # Root has no enrollment account.
-            *([("enrollment account under claude", "key", ("claude",), both, os.geteuid())] if os.geteuid() else []),
+            *([(f"enrollment account under claude, {command}", command, ("claude",), both, os.geteuid())
+               for command in ("key", "passkeys on", "passkeys off")] if os.geteuid() else []),
         ], linked=False)
 
     @unittest.skipIf(UNDER_AGENT, "an agent runs these tests, so every link is refused")

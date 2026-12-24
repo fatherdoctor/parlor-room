@@ -196,6 +196,15 @@ def _held(record, ident):
     return row, person
 
 
+def _chosen(record, account, owners):
+    """The one enabled account that the terminal means: that of `account`, else the only one; an owner where `owners`."""
+    choices = [row for row in record["accounts"] if row["enabled"]
+               and (not owners or row["role"] == "owner") and (account is None or account == row["id"])]
+    if len(choices) != 1:
+        raise ValueError("Choose an enabled account with --account ID (an owner for key)")
+    return choices[0]
+
+
 def public_id(ident):
     """The short public ID of a passkey. The whole credential ID stays in the access file."""
     return digest(ident)[:12]
@@ -293,10 +302,13 @@ class Access:
     def write(self, record):
         if not _valid(record):
             raise ValueError("Invalid access file or no enabled owner")
+        self._replace(json.dumps(record).encode("utf-8"))
+
+    def _replace(self, data):
         descriptor, path = tempfile.mkstemp(prefix="access-", dir=self.path.parent)
         try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as target:
-                json.dump(record, target)
+            with os.fdopen(descriptor, "wb") as target:
+                target.write(data)
                 target.flush()
                 os.fsync(target.fileno())
             os.replace(path, self.path)
@@ -305,6 +317,95 @@ class Access:
 
     def needs_recovery(self):
         return self.private() and self.read() is None
+
+    def mode(self):
+        """How the site signs in, as the file has it now: "link" for a missing file too, None for an untrusted one."""
+        record = self.read()
+        return None if record is None else record["sign_in"]["mode"] if record else "link"
+
+    def can_write(self):
+        """Whether a write of the record can work now: the folder is private and takes a new file."""
+        try:
+            if self._refused():
+                return False
+            descriptor, path = tempfile.mkstemp(prefix="access-", dir=self.path.parent)
+        except OSError:
+            return False
+        os.close(descriptor)
+        Path(path).unlink(missing_ok=True)
+        return True
+
+    def try_way_back(self, account=None):
+        """Two proofs of `parlor-room passkeys on`, in link mode: an enabled owner exists (that of `account` where
+        there are more), and the terminal's way back works in this file. A `session` link of the terminal for the
+        owner is written, read anew as a living link, and ended: the file is then as it was, byte for byte.
+        Returns the owner's ID; a ValueError says what failed."""
+        if self._refused():
+            raise ValueError(PRIVATE_ERROR)
+        with self.locked():
+            record = self.read()
+            if not record:
+                raise ValueError(RECOVERY if record is None else "This site has no owner yet: run parlor-room key first")
+            person = _chosen(record, account, True)
+            before = self.path.read_bytes()
+            now = time.time()
+            link = new_link(digest(secrets.token_urlsafe(32)), person["id"], person["revision"], "session", TERMINAL, now)
+            others = [row for row in record["invitations"] if row["account"] != person["id"]]
+            try:
+                self.write({**record, "invitations": [*others, link]})
+                ended = link_ended(link, self.read() or {}, now)
+            finally:
+                self._replace(before)
+            if ended:
+                raise ValueError("A link of the terminal does not live in the access file: run parlor-room key")
+            return person["id"]
+
+    def set_link_mode(self):
+        """`parlor-room passkeys off`: the mode `link` again, by the terminal. False when it was `link` already.
+        The passkeys and the sessions stay; a `passkey` link ends, since its purpose needs the other mode."""
+        if self._refused():
+            raise ValueError(PRIVATE_ERROR)
+        with self.locked():
+            record = self.read()
+            if not record:
+                raise ValueError(RECOVERY)
+            if record["sign_in"]["mode"] == "link":
+                return False
+            now = time.time()
+            record["sign_in"] = {"mode": "link", "changed": now, "by": TERMINAL}
+            record["invitations"] = _active(record, "invitations", now)
+            self.write(record)
+            return True
+
+    def owner_passkeys(self, account=None):
+        """Whom `parlor-room key` means in passkey mode: the ID and the label of the one enabled owner (that of
+        `account` where there are more), and how many passkeys that owner has. It changes nothing."""
+        record = None if self._refused() else self.read()
+        if not record:
+            raise ValueError(RECOVERY)
+        person = _chosen(record, account, True)
+        return person["id"], person["label"], sum(row["account"] == person["id"] for row in record["passkeys"])
+
+    def reset_passkeys(self, account):
+        """`parlor-room key` in passkey mode: one write removes this owner's passkeys, sessions and links, with every
+        link that a touch of this owner made, and makes one `passkey` link of the terminal. Returns its value."""
+        if self._refused():
+            raise ValueError(PRIVATE_ERROR)
+        with self.locked():
+            record = self.read()
+            if not record or record["sign_in"]["mode"] != "passkey":
+                raise ValueError(RECOVERY)
+            person = _chosen(record, account, True)
+            now = time.time()
+            for kind in ("passkeys", "devices", "invitations"):
+                record[kind] = [row for row in record[kind] if row["account"] != person["id"]]
+            value = secrets.token_urlsafe(32)
+            record["invitations"].append(new_link(digest(value), person["id"], person["revision"], "passkey", TERMINAL, now))
+            # A link ends with the session of its `by`, and a session with its passkey.
+            for kind in ("devices", "invitations"):
+                record[kind] = _active(record, kind, now)
+            self.write(record)
+            return value
 
     def issue(self, *, reset=False, account=None, purpose=None, by=TERMINAL):
         """Make a link: of purpose `session` in link mode and `passkey` in passkey mode, by the terminal or by the
@@ -331,12 +432,7 @@ class Access:
                          "enabled": True, "revision": 1, "mail": []}
                 record = {"schema": 3, "sign_in": {"mode": "link", "changed": now, "by": TERMINAL},
                           "accounts": [owner], "invitations": [], "devices": [], "passkeys": []}
-            owners = reset or purpose == "mode-change"
-            choices = [row for row in record["accounts"] if row["enabled"]
-                       and (not owners or row["role"] == "owner") and (account is None or account == row["id"])]
-            if len(choices) != 1:
-                raise ValueError("Choose an enabled account with --account ID (an owner for key)")
-            person, = choices
+            person = _chosen(record, account, reset or purpose == "mode-change")
             record["devices"] = [] if reset else _active(record, "devices", now)
             record["invitations"] = [] if reset else [
                 row for row in _active(record, "invitations", now) if row["account"] != person["id"]]
