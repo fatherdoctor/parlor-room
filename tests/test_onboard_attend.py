@@ -491,6 +491,32 @@ class HelperTests(World):
         self.assertEqual((done.returncode, bool(done.stderr.strip())), (1, True))
         self.assertEqual((list(self.sockets.glob("rivet-*")), self.server.asks), ([], 0))
 
+    def test_an_idle_helper_shows_no_permission_requests_and_takes_their_endpoint_with_it(self):
+        """A producer endpoint is there only for a server of another account. Nothing attaches a producer, so the status
+        stays as it was, and a caller that is not below the agent's program gets no place."""
+        shown, uid = [], os.geteuid()
+        for caller, sockets in ((uid, 2), (uid + 1, 3)):
+            with self.subTest(sockets=sockets), \
+                    patch("parlor_room.claude_terminal.peer_identity", return_value=(os.getpid(), caller)):
+                self.put("session.json", {**self.read("session.json"), "caller_uid": caller})
+                helper = self.start_helper()
+                found = list(self.sockets.glob("rivet-*"))
+                self.assertEqual(len(found), sockets)
+                for path in set(found) - {self.write_socket, self.wake_socket}:
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+                        channel.settimeout(WAIT)
+                        channel.connect(str(path))
+                        channel.sendall(b'{"type": "register"}\n')
+                        self.assertEqual(channel.recv(1), b"")
+                shown.append(set(self.ask_gate(self.write_socket, type="status")))
+                answer = self.ask_gate(self.write_socket, type="permission_list")
+                self.assertEqual((answer.get("accepted"), "permissions" in answer), (False, False))
+                helper.end()
+                self.assertEqual(list(self.sockets.glob("rivet-*")), [])
+        self.assertEqual(shown[0], shown[1])
+        self.assertNotIn("permissions", shown[0])
+
     def test_after_clear_the_helper_follows_the_conversation_and_renews_the_link(self):
         helper = self.start_helper()
         self.server.then = YES

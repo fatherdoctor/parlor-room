@@ -31,6 +31,7 @@ from . import pictures
 from .audit import audit
 from .local_socket import clear_socket, peer_identity, unix_server
 from .messages import MAX_JSON, typed_text, validate_message
+from .permission_relay import VERBS as PERMISSION_VERBS, permission_reply
 from .pictures import owner_sweeps
 from .terminal_gate import AgentEnded, CURSOR_FORMAT, DeliveryUnconfirmed, VIM_BADGES
 from .terminal_owner import RegisteredGate, read_registration
@@ -91,6 +92,8 @@ def turn_prompt(row):
 
 class ClaudeGate(RegisteredGate):
     default_modal_markers = ("do you want to proceed?", "allow?", "allow once?")
+    # The `PermissionRelay` that the helper attached, or None.
+    permissions = None
 
     def __init__(self, config):
         if config.get("provider") != "claude":
@@ -286,6 +289,8 @@ class ClaudeGate(RegisteredGate):
         result["controls"]["stop"] = bool(
             self.stop_enabled and (result["reason"] == "busy" or question) and turn is not None
             and turn not in self.pressed_turns and self.trial.word is None and self.stop_word() is None)
+        if self.permissions is not None and self.permissions.offered(result["reason"]):
+            result["permissions"] = True
         return result
 
     def picture_session(self):
@@ -736,6 +741,10 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
                     action = None
                     with turn:
                         reply = gate.stop(request, uid)
+                elif kind in PERMISSION_VERBS:
+                    # The relay writes its own records. An answer waits for the provider, so it holds no turn here.
+                    action = None
+                    reply = permission_reply(gate, request, uid)
                 elif kind in UNSUPPORTED:
                     action = f"gate_{kind}"
                     reply = {"accepted": False, "reason": "unsupported"}
