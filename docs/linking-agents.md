@@ -20,6 +20,44 @@ hand without `asks` keep their existing behavior.
 
 An agent whose process ended can keep its row. The page gives the command and folder for starting it again.
 
+### What keeps the helper
+
+`parlor-room join` starts a helper for an agent: a small program that brings the messages and wakes of the page to it.
+An agent that can only be read, such as Claude Code in a plain terminal, has none. What starts the helper again when it
+ends depends on the computer:
+
+| The computer has | What keeps the helper |
+| --- | --- |
+| A systemd user manager for your account | A service of your account. `join` sets it up. |
+| systemd, but no user manager for your account | A small program in the background, until the administrator installs a service. |
+| No systemd | A small program in the background. Nothing keeps that program itself. |
+
+Each of them starts the helper again 5 seconds after it ended, with at most 5 starts in 5 minutes. When it has given up,
+run `parlor-room join`.
+
+**A service of your account** ends when you sign out, unless your account lingers. To keep the helper then, and to start
+it with the computer, run this once. `join` prints the line when it is needed:
+
+    loginctl enable-linger
+
+**A service from the administrator.** `join` prints two commands with all paths filled in. The administrator runs them as
+root; Parlor Room never asks for those rights itself. The first one writes the service file, with what
+`parlor-room unit ID --system` prints for the agent with that ID. The second one starts the service, now and with the
+computer. They have this form:
+
+    runuser -u ACCOUNT -- env -i ... unit ID --system > /etc/systemd/system/SERVICE
+    systemctl daemon-reload && systemctl enable --now SERVICE
+
+The service first ends the helper in the background, and from then on `join` starts none there. When the service does not
+bring the helper back, `join` prints the two commands that start it again. `parlor-room leave` prints the two that take
+the service away.
+
+**No systemd.** The helper is gone after a restart of the computer. `join` prints a line that begins with `@reboot`. Add
+it with `crontab -e`, and cron starts the helper with the computer.
+
+After an update of Parlor Room, run `parlor-room join` when nothing keeps the helper of an agent. It brings back a helper
+that ended.
+
 ## Link an agent by hand
 
 Use a grant and a live link for another account or Codex on another host. You can also add a row under
