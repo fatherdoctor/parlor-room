@@ -431,6 +431,44 @@ test("a reload during the upload keeps the text, and a press brings it back into
   }, { upload: silent });
 });
 
+test("a text and a picture that failed stay where they were sent, and a reader who scrolled up does not move", async () => {
+  const held = [];
+  await withChat(async ({ page, emit, ready }) => {
+    const old = Array.from({ length: 30 }, (_, index) => event(`m${index}`, "assistant", `Reply ${index}`));
+    const later = ["n1", "n2", "n3"].map(id => event(id, "assistant", "A long answer.\n\n".repeat(40)));
+    const order = () => page.locator("#events .message").evaluateAll(nodes => nodes.slice(-6).map(node =>
+      node.dataset.messageId.startsWith("sent-") ? node.querySelector(".copy").textContent : node.dataset.messageId));
+    const wanted = ["m29", "Only words", "Look at this", "n1", "n2", "n3"];
+    await emit(snapshot({ events: old }));
+    await field(page).fill("Only words");
+    await press(page);
+    await until(() => held.length === 1, "the text");
+    await held.shift().fulfill({ status: 409, json: { error: "refused" } });
+    await again(page).waitFor();
+    assert.ok(await page.locator("#history").evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight) < 4,
+      "the end stays in view");
+
+    await add(page, 1);
+    await field(page).fill("Look at this");
+    await press(page);
+    await until(() => held.length === 1, "the message with a picture");
+    await emit(snapshot({ events: [...old, ...later] }));
+    const reading = page.locator('[data-message-id="n2"]');
+    await reading.evaluate(node => node.scrollIntoView());
+    const { y } = await reading.boundingBox();
+    await held.shift().fulfill({ json: { ok: true, state: "unsent" } });
+    await until(async () => await again(page).count() === 2, "the second failure");
+    assert.deepEqual(await order(), wanted);
+    assert.ok(Math.abs((await reading.boundingBox()).y - y) <= 1, "the text in sight does not move"); // a pixel of rounding
+
+    await page.reload();
+    await ready("rivet");
+    await emit(snapshot({ events: [...old, ...later] }));
+    await until(async () => await again(page).count() === 2, "both after a reload");
+    assert.deepEqual(await order(), wanted);
+  }, { send: route => { held.push(route); } });
+});
+
 // --- The conversation ---
 
 test("bubbles with one, three and a removed picture, and a picture of the agent between two groups of steps", async () => {

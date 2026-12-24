@@ -3,7 +3,7 @@
 import { request } from "../core/api.js";
 import { conversationHistory, element, events, followSessions, setNotice, textElement, upcalls } from "../core/legacy-dom.js";
 import { eventRows } from "./rows.js";
-import { outboxRows, reconcileOutbox } from "./ui-outbox.js";
+import { didNotArrive, reconcileOutbox, rowsInOrder } from "./ui-outbox.js";
 import { elapsedLabel, hasPeerResultChanges, isStep } from "./transcript-view.js";
 
 
@@ -147,6 +147,29 @@ function keepPictureRows(next, previous, rows) {
   });
 }
 
+// Call it before the list is built again. The result puts the first row in sight back to its height on the screen, because a
+// message that did not arrive can come or go above it. When that row is gone, the next one that is still there counts.
+function readingPlace() {
+  const places = () => {
+    const found = new Map();
+    for (const node of events.querySelectorAll(".message, .activity:not([open]), .activity[open] .activity-item")) {
+      // A closed line of steps stands for each of its steps: it can be cut in two, or become one again.
+      const ids = node.classList.contains("activity")
+        ? Array.from(node.querySelectorAll("[data-activity-id]"), step => step.dataset.activityId)
+        : [node.dataset.messageId ?? node.dataset.activityId];
+      for (const id of ids) if (id !== undefined) found.set(id, node);
+    }
+    return found;
+  };
+  const edge = conversationHistory.getBoundingClientRect().top;
+  const seen = [...places()].map(([id, node]) => ({ id, box: node.getBoundingClientRect() })).filter(({ box }) => box.bottom > edge);
+  return () => {
+    const now = places();
+    const kept = seen.find(({ id }) => now.has(id));
+    if (kept) conversationHistory.scrollTop += now.get(kept.id).getBoundingClientRect().top - kept.box.top;
+  };
+}
+
 export function renderEvents(state, resetScroll = false) {
   // The entry that brought the text of a message sent in this page takes over its mark. A picture that the agent shows is a
   // bubble of the agent, though its entry comes from a tool. The address of a picture needs the session.
@@ -155,7 +178,7 @@ export function renderEvents(state, resetScroll = false) {
     if (item.kind === "picture") return { ...shown, session: state.id, role: "assistant" };
     return item.pictures?.length ? { ...shown, session: state.id } : shown;
   });
-  const rows = [...transcript, ...outboxRows(state, sendAgain)];
+  const rows = rowsInOrder(transcript, state, sendAgain);
   const sameView = displayedActivity?.state === state && displayedActivity.generation === state.generation;
   const previous = sameView ? displayedActivity.rows : [];
   const append = !resetScroll && previous.length > 0 && previous.length <= rows.length
@@ -165,6 +188,8 @@ export function renderEvents(state, resetScroll = false) {
   const previousScroll = conversationHistory.scrollTop;
   const selection = globalThis.getSelection?.();
   const selecting = sameView && selection?.anchorNode && !selection.isCollapsed && events.contains(selection.anchorNode);
+  const toEnd = resetScroll || (nearBottom && !selecting);
+  const backToPlace = !append && sameView && !toEnd && [...previous, ...rows].some(didNotArrive) ? readingPlace() : null;
   // New rows after a line of steps belong to that line, or end it. Only this line is built again.
   let from = previous.length;
   if (append && rows.length > from) while (from > 0 && isStep(previous[from - 1])) from--;
@@ -215,7 +240,8 @@ export function renderEvents(state, resetScroll = false) {
   }
   // The page tests run this function without the working line.
   if (typeof showWork === "function") showWork();
-  conversationHistory.scrollTop = resetScroll || (nearBottom && !selecting) ? conversationHistory.scrollHeight : previousScroll;
+  conversationHistory.scrollTop = toEnd ? conversationHistory.scrollHeight : previousScroll;
+  backToPlace?.();
   if (focusedActivityId !== undefined) {
     for (const item of events.querySelectorAll("[data-activity-id]")) {
       if (item.dataset.activityId === focusedActivityId) {

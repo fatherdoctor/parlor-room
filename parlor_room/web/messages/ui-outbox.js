@@ -8,6 +8,8 @@
 // "answered" after it.
 // `mark` names the message at the server. For a message with `pictures` it is the ID of the submission: the server keeps it, and
 // one ID is one send for ever. `repeats` is then the ID of the uncertain submission that this one sends once more.
+// `after` is the ID of the last entry that the page showed when the message went out, at the time `at` in seconds. A message
+// that did not arrive stands there (rowsInOrder).
 import { browserSession } from "../lib/device-prefs.js";
 
 // The agent has the message, and its row says so until the transcript shows it.
@@ -46,8 +48,8 @@ export function saveOutbox(state) {
   try {
     if (!copies.length) browserSession()?.removeItem(outboxKey(state.id));
     else {
-      browserSession()?.setItem(outboxKey(state.id), JSON.stringify(copies.map(({ text, mark, at, generation, delivery, stage, line, before,
-        pictures, repeats, messageId }) => ({ text, mark, at, generation, delivery, stage, line, before: [...before],
+      browserSession()?.setItem(outboxKey(state.id), JSON.stringify(copies.map(({ text, mark, at, after, generation, delivery, stage, line, before,
+        pictures, repeats, messageId }) => ({ text, mark, at, after, generation, delivery, stage, line, before: [...before],
         // The file itself is too large for this storage.
         ...(pictures.length ? { repeats, messageId, pictures: pictures.map(({ clientId, id, at: since, width, height }) =>
           ({ clientId, id, at: since, width, height })) } : {}) }))));
@@ -76,7 +78,7 @@ export function restoreOutbox(state, snapshot) {
     const copy = newCopy(state, item.text, item.generation, new Set(item.before),
       Array.isArray(item.pictures) ? item.pictures.map(picture => ({ ...picture, file: null })) : [], item.repeats ?? null);
     // The reload ended the request, so its answer is lost. A message that had to wait for it never left.
-    Object.assign(copy, { mark: item.mark, at: item.at, messageId: item.messageId });
+    Object.assign(copy, { mark: item.mark, at: item.at, after: item.after, messageId: item.messageId });
     if (picturesLost(copy)) settle(copy, "unsent", PICTURE_LOST);
     else if (item.stage === "queued" || item.stage === "uploading") settle(copy, "unsent");
     else if (item.stage === "asked") settle(copy, "unsure");
@@ -103,9 +105,15 @@ function knownEntries(state) {
   return new Set([...(state.older ?? []), ...(state.events ?? [])].filter(isUserTranscriptEntry).map(item => item.id));
 }
 
+// Where a message that goes out now stands in the conversation.
+const placeNow = state => ({ at: Math.floor(Date.now() / 1000),
+  after: [...(state.older ?? []), ...(state.events ?? [])].at(-1)?.id ?? null });
+
 // Gemini records a message without the empty lines at its start, and the server compares the whole text (transcript.py).
 export function addToOutbox(state, text, generation, pictures, repeats) {
   const copy = newCopy(state, text.replace(/^(?:[ \t]*\n)+/, ""), generation, knownEntries(state), pictures, repeats);
+  // Without a network, or when an upload fails, no request goes out at all.
+  Object.assign(copy, placeNow(state));
   state.outbox = [...(state.outbox ?? []), copy];
   saveOutbox(state);
   return copy;
@@ -114,7 +122,9 @@ export function addToOutbox(state, text, generation, pictures, repeats) {
 // The request goes out now, so an entry that came while the message waited is not its own.
 export function askFor(state, copy) {
   copy.stage = "asked";
-  copy.at = Math.floor(Date.now() / 1000);
+  // The messages that wait behind this one go out later, so none of them stands above it.
+  const place = placeNow(state);
+  for (const item of [copy, ...(state.outbox ?? []).filter(({ stage }) => stage === "queued")]) Object.assign(item, place);
   copy.before = knownEntries(state);
   saveOutbox(state);
 }
@@ -287,4 +297,31 @@ export function outboxRows(state, again) {
     again: copy.line && copy.delivery !== "delivered" ? copy.again ??= () => again(state, copy) : undefined,
     ...(copy.pictures.length ? { pictures: copy.pictures, session: state.id } : {}),
   }));
+}
+
+export const didNotArrive = item => item.delivery === "unsent" || item.delivery === "unsure";
+
+// The entries of the transcript with the rows of the outbox. A message that did not arrive stands where it was sent, and the
+// others at the end.
+export function rowsInOrder(transcript, state, again) {
+  const rows = outboxRows(state, again);
+  const failed = rows.flatMap((row, index) => didNotArrive(row) ? [{ row, copy: state.outbox[index] }] : []);
+  if (!failed.length) return [...transcript, ...rows];
+  // The index behind the entry of each one, or 0 when the page does not have that entry.
+  const known = failed.map(({ copy }) => (copy.after ?? null) === null ? 0
+    : transcript.findLastIndex(item => item.id === copy.after) + 1);
+  const ordered = [];
+  let from = 0;
+  for (const [index, { row, copy }] of failed.entries()) {
+    let to = known[index];
+    if (!to) {
+      // The time says it: before the first entry that is not older. Never below a message that was sent after it.
+      const newer = transcript.findIndex(item => item.timestamp >= copy.at);
+      to = Math.min(newer < 0 ? transcript.length : newer, known.slice(index + 1).find(Boolean) ?? transcript.length);
+    }
+    to = Math.max(from, to);
+    ordered.push(...transcript.slice(from, to), row);
+    from = to;
+  }
+  return [...ordered, ...transcript.slice(from), ...rows.filter(row => !didNotArrive(row))];
 }
