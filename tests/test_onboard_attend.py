@@ -839,6 +839,29 @@ class RelinkTests(World):
         self.start_again()
         self.not_taken(helper, NONE, before, again_at_start=False)
 
+    def test_a_gemini_relink_keeps_its_transcript_pin_across_a_helper_restart(self):
+        self.looks_by_hand()
+        self.end_agent()
+        self.process = self.start_again(program="gemini", record=False)
+        self.write_files()
+        self.put("agent.json", {**self.read("agent.json"), "program": "gemini"})
+        self.put("session.json", {**self.read("session.json"), "provider": "gemini"})
+        helper = self.start_helper()
+        self.end_agent()
+        process = self.start_again(program="gemini", record=False)
+        helper.look()
+        self.assertEqual(self.read("session.json")["owner_process"], process)
+        self.assertEqual(self.read("session.json")["trial"], OPEN)
+
+        helper.end()
+        kept = self.transcript.with_suffix(".kept")
+        self.transcript.rename(kept)
+        shutil.copyfile(kept, self.transcript)
+        helper = self.start_helper()
+        self.assertEqual(self.ask_gate(self.wake_socket, type="status")["reason"], "unavailable")
+        kept.replace(self.transcript)
+        self.assertTrue(helper.pinned())
+
     def test_a_helper_repairs_a_link_that_was_left_on_the_old_process(self):
         """A helper that stopped after it renamed `session.json` and `member.json` repairs the link at its next start
         and sends one `idle` note."""

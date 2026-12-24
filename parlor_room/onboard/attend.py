@@ -86,6 +86,7 @@ try:
     from ..local_socket import clear_socket, unix_server
     from ..pictures import owner_sweeps
     from ..room import cli
+    from ..room.wake_first import FirstNote
     from ..room.wake_owner import NO_FILE, ClaudeWakeGate, GeminiWakeGate, WakeConfig, WakeHandler
     from ..terminal_owner import AWAY_LOOK_SECONDS, LOOK_SECONDS, NONE, OPEN, USED, Trial, read_registration
     from . import find
@@ -220,7 +221,17 @@ if HOST:
         pass
 
     class GeminiWake(AttendedWake, GeminiWakeGate):
-        pass
+        def __init__(self, config, wake):
+            super().__init__(config, wake)
+            # A Gemini transcript has no first-wake proof, but a relink still keeps its pin with the registration.
+            self.first = FirstNote(wake.registration, self.stamp_file, self.transcript)
+            note = self.first.read()
+            if note is not None and note["state"] == "proven":
+                identity = note.get("file")
+                if (not isinstance(identity, list) or len(identity) != 2
+                        or any(type(number) is not int or number < 0 for number in identity)):
+                    raise ValueError("The saved transcript identity cannot be read")
+                self.transcript_identity = tuple(identity)
 
     class WakeFile(WakeConfig):
         """The wake settings of `helper.json`, with the gates of the helper."""
