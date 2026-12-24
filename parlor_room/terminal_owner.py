@@ -449,6 +449,8 @@ class RegisteredGate(Gate):
         if restarted and not (self.own_tag is True and answer is True):
             return TMUX_RESTARTED
         old_state = self.link()
+        # One tmux question that failed is enough for a search, and then it can find the process that is linked already.
+        moved = (owner_pid, owner_ticks) != (self.owner_pid, self.owner_ticks)
         name = self.session_name
         if name is None and found_session and found_session.isprintable() and "\t" not in found_session:
             name = found_session
@@ -462,13 +464,15 @@ class RegisteredGate(Gate):
             except (OSError, subprocess.SubprocessError):
                 self.set_link(old_state)
                 return TMUX_RESTARTED
-        self.relinked_from = old_state
+        if moved:
+            self.relinked_from = old_state
         # A relink sends nothing: every draft and receipt of the old process ends, and so does the last look.
         self.generation = secrets.token_hex(16)
         self.look = None
         self.pressed = None
-        # Without a record the relink is on trial. An input of the other gate that is on its way keeps its word.
-        if not self.trial.typing:
+        # Without a record the relink is on trial; the process that was linked already keeps its word. So does an input
+        # of the other gate, on its way or without its receipt: only the receipt ends `used`.
+        if self.trial.word != USED and (moved or answer is True):
             self.trial.set(None if answer is True else OPEN)
         audit("gate_rediscover", "accepted")
         return FOUND

@@ -255,6 +255,12 @@ def other_record_comes(t):
     t.assertEqual((t.gate.pane, t.gate.owner_ticks), ("%1", t.ticks + 1))
 
 
+def found_twice(t):
+    # A tmux question that failed starts a search, and it finds the process that is linked already.
+    t.assertEqual(t.gate.search(), "found")
+    other_record_comes(t)
+
+
 def receipt(t):
     # A line in the queue of a turn has no record yet, so the trial waits for an idle screen.
     t.terminal.status_line = "Working"
@@ -312,6 +318,7 @@ CASES = (
     ("found", "a gate that was made with no socket", made_without_socket, None),
     ("found", "no record, then a record of this conversation", told(None), record_comes),
     ("other_conversation", "no record, then a record of another conversation", told(None), other_record_comes),
+    ("other_conversation", "found twice, then a record of another conversation", told(None), found_twice),
     ("found", "a trial whose line has its receipt", nothing, receipt),
     ("no_receipt", "a trial whose line has no receipt, then a record", told(None), no_receipt),
     ("no_receipt", "a new gate that loads a used trial", loads_used, None),
@@ -404,6 +411,30 @@ class SearchTests(unittest.TestCase):
                 if then is None:
                     self.assertEqual((self.gate.pane, self.gate.generation), ("%1", before))
 
+    def test_a_search_that_finds_the_linked_process_opens_no_trial(self):
+        self.gate.owner_ticks = self.ticks
+        self.assertEqual(self.gate.search(), "found")
+        self.assertEqual((self.gate.trial.word, self.words), (None, []))
+
+    def test_on_trial_stop_and_pictures_press_no_key(self):
+        self.assertEqual(self.gate.search(), "found")
+        turn = self.case.start_turn()
+        self.gate.last_escape -= 60
+        request = {"type": "stop", "turn": turn, "text": "Hello, Rivet", "transcript": self.case.identity(),
+                   "owner_generation": self.gate.generation}
+        module = "parlor_room.claude_terminal."
+        for word, taken in (("open", False), (None, True)):
+            self.gate.trial.set(word)
+            with self.subTest(trial=word), patch(module + "PictureSend") as typed, \
+                    patch(module + "pictures.attempt", side_effect=lambda submission, records, submit: submit(None)):
+                self.terminal.status_line = "Ready"
+                self.gate.send_pictures(request, os.geteuid(), [])
+                self.assertIs(typed.called, taken)
+                self.terminal.status_line = "Working"
+                self.assertIs(self.gate.status()["controls"]["stop"], taken)
+                self.assertIs(self.gate.stop(request, os.geteuid())["accepted"], taken)
+                self.assertEqual(self.terminal.keys, ["Escape"] * taken)
+
     def test_the_status_of_a_gate_with_a_helper_only_reads(self):
         process = {"pid": self.pid, "start_ticks": self.ticks}
         told(True, own_tag=True, tag="")(self, None)
@@ -416,3 +447,7 @@ class SearchTests(unittest.TestCase):
         status = self.gate.status()
         self.assertEqual((status["available"], status.get("owner_process"), self.gate.pane, len(self.retagged)),
                          (True, process, "%2", 1))
+        # `status` asks its own switch, and a send still reads the enable file.
+        self.gate.status_switch = lambda: False
+        self.assertEqual(self.gate.status()["reason"], "off")
+        self.assertIs(self.send(), True)
