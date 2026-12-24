@@ -1,5 +1,6 @@
-"""A damaged access record refuses everyone, raises nothing, and is repaired by a new sign-in link."""
+"""A damaged access record refuses everyone, raises nothing, and is repaired by a global reset."""
 
+import copy
 import json
 import tempfile
 import time
@@ -66,28 +67,60 @@ class AccessFileTest(unittest.TestCase):
             with self.subTest(name):
                 self.path.write_bytes(content)
                 access = Access(self.path)
-                session = access.redeem(access.issue())
+                with self.assertRaises(ValueError):
+                    access.issue()
+                session = access.redeem(access.issue(reset=True))
                 self.assertIsNotNone(session)
                 self.assertTrue(access.allows(session))
                 self.assertFalse(access.allows(TOKEN))
 
-    def test_good_session_survives_a_malformed_one(self):
-        good = row()
-        for bad in (5, row(session=5), row(expires="x")):
-            with self.subTest(bad=bad):
-                self.path.write_text(json.dumps({"sessions": [bad, good]}), encoding="utf-8")
-                access = Access(self.path)
-                self.assertTrue(access.allows(TOKEN))
-                access.issue()
-                self.assertEqual(self.stored()["sessions"], [good])
-                self.assertTrue(access.allows(TOKEN))
-
-    def test_new_link_keeps_only_the_known_fields_of_a_session(self):
-        good = row()
-        self.path.write_text(json.dumps({"sessions": [{**good, "stray": [[]]}]}), encoding="utf-8")
+    def test_damage_anywhere_refuses_every_cookie_and_link(self):
         access = Access(self.path)
-        access.issue()
-        self.assertEqual(self.stored()["sessions"], [good])
+        value = access.redeem(access.issue())
+        pending = access.issue()
+        original = self.stored()
+        for field, changes in (
+                ("accounts", [{"id": []}, {"label": ""}, {"role": "unknown"}, {"revision": True},
+                              {"mail": [None]}, {"enabled": 1}, {"role": "viewer"}]),
+                ("devices", [{"revision": 2}, {"account": "moss"}, {"issued": False}, {"expires": float("inf")},
+                             {"expires": original["devices"][0]["expires"] - 86400},
+                             {"last_used_day": "2026-02-30"}, {"digest": "é"}, {"stray": [[]]}]),
+                ("invitations", [{"revision": 2}, {"account": "kite"}, {"expires": "x"},
+                                 {"digest": 5}, {"digest": digest(value)}])):
+            for change in [*changes, None]:
+                with self.subTest(field=field, changed=list(change) if change else "duplicate"):
+                    record = copy.deepcopy(original)
+                    if change:
+                        record[field][0].update(change)
+                    else:
+                        record[field].append(record[field][0])
+                    self.path.write_text(json.dumps(record))
+                    self.assertFalse(access.allows(value))
+                    self.assertIsNone(access.redeem(pending))
+                    with self.assertRaises(ValueError):
+                        access.issue()
+                    with self.assertRaises(ValueError):
+                        access.change(lambda data: None)
+                    self.assertEqual(self.stored(), record)
+
+    def test_old_or_unknown_file_requires_recovery(self):
+        access = Access(self.path)
+        for fields in ({}, {"schema": 1}, {"schema": 3}):
+            with self.subTest(fields=fields):
+                record = {**fields, "sessions": [row()], "enroll": digest(KEY), "expires": time.time() + 600}
+                self.path.write_text(json.dumps(record))
+                self.assertTrue(access.needs_recovery())
+                self.assertFalse(access.allows(TOKEN))
+                self.assertIsNone(access.redeem(KEY))
+                with self.assertRaises(ValueError):
+                    access.issue()
+                self.assertEqual(self.stored(), record)
+                value = access.redeem(access.issue(reset=True))
+                self.assertFalse(access.needs_recovery())
+                self.assertEqual(self.stored()["schema"], 2)
+                self.assertEqual(access.principal(value).role, "owner")
+                self.assertFalse(access.allows(TOKEN))
+                self.assertIsNone(access.redeem(KEY))
 
     def test_link_at_the_path_is_still_an_error(self):
         target = self.path.with_name("other.json")

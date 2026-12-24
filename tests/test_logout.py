@@ -90,8 +90,8 @@ class LogoutTests(ServedCase):
         self.assertEqual(self.logout(self.token), DONE)
         self.assertEqual(self.call("GET", "/api/sessions", self.token), UNAUTHORIZED)
         self.assertEqual(self.call("GET", "/api/sessions", self.other)[0], 200)
-        before["sessions"] = [row for row in before["sessions"] if row["session"] != digest(self.token)]
-        self.assertEqual(len(before["sessions"]), 1)
+        before["devices"] = [row for row in before["devices"] if row["digest"] != digest(self.token)]
+        self.assertEqual(len(before["devices"]), 1)
         self.assertEqual(json.loads(self.path.read_text()), before)
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), mode)
         self.assertEqual(mode, 0o600)
@@ -100,6 +100,17 @@ class LogoutTests(ServedCase):
         key = self.access.issue()
         self.assertEqual(self.logout(self.token), DONE)
         self.assertIsNotNone(self.access.redeem(key))
+
+    def test_sign_out_removes_an_expired_device(self):
+        with patch("parlor_room.access.time.time", return_value=time.time() + SESSION_SECONDS):
+            self.assertEqual(self.logout(self.token), DONE)
+        self.assertFalse(self.access.allows(self.token))
+        self.assertTrue(self.access.allows(self.other))
+
+    def test_a_daily_metadata_write_failure_does_not_drop_a_read(self):
+        with (patch("parlor_room.access.time.time", return_value=time.time() + 86400),
+              patch.object(self.access, "write", side_effect=OSError)):
+            self.assertEqual(self.call("GET", "/api/sessions", self.token)[0], 200)
 
     def test_the_call_cannot_name_another_device(self):
         names = {"session": digest(self.other), "device": digest(self.other), "token": self.other}

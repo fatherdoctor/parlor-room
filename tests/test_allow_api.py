@@ -14,7 +14,7 @@ from unittest.mock import patch
 from parlor_room.onboard import powers
 from parlor_room.routes import Device
 from parlor_room.transcript import process_start
-from test_agent_tokens import TapCase, digest
+from test_agent_tokens import TapCase
 from test_registry import OWNER, ROOT
 
 ALLOW = {"handle": "pebble", "write": True, "wake": True}
@@ -68,9 +68,10 @@ class ChangeTests(AllowCase):
                     # A refusal by the state shows the row as it is.
                     self.assertEqual((found, answer.get("error"), answer["agent"]["state"], self.state("rivet")),
                                      (status, None if status == 200 else "answered", after, after))
+                    actor = self.settings.access.principal(self.device)
                     self.assertEqual(record, {"action": "agent_" + word.replace("-", "_"), "member_id": "rivet",
                                               "result": "accepted" if status == 200 else "refused", "code": code,
-                                              "actor_id": "operator", "device_id": digest(self.device)[:12]})
+                                              "actor_id": actor.account_id, "device_id": actor.device_id})
         # No handle, no label and no folder is in a record.
         for word in ("Juniper", "pebble", "scout"):
             self.assertNotIn(word, self.log.getvalue())

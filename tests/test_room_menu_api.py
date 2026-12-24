@@ -17,7 +17,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room import audit, room, server
-from parlor_room.access import digest
 from parlor_room.room import api, endpoint, members, pipeline, store, wake, wake_ledger
 from parlor_room.room.endpoint import Answer
 from parlor_room.room.pipeline import PostContext, Principal, Refusal
@@ -195,9 +194,11 @@ class PressTests(MenuCase):
                 self.assertEqual(self.call(word, **fields), (200, answer))
                 self.assertEqual(self.state(), changed)
                 records = [json.loads(line) for line in self.log.getvalue().splitlines()]
+                principal = self.settings.access.principal(self.token)
                 self.assertEqual([{key: record[key] for key in record if key != "time"} for record in records],
                                  [{"action": f"room_{word}", "result": "accepted", "room_id": "desk",
-                                   "member_id": "claude-a", "actor_id": "operator", "device_id": digest(self.token)[:12]}] * 2)
+                                   "member_id": "claude-a", "actor_id": principal.account_id,
+                                   "device_id": principal.device_id}] * 2)
 
     def test_a_nudge_wakes_once_more_for_what_is_not_read(self):
         self.assertEqual(self.call("nudge"), (200, {"state": "nothing"}))
