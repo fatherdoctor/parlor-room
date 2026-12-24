@@ -163,6 +163,35 @@ The rule is in [Architecture](architecture.md), section 3.6.
 - Codex has no typed terminal. Its owner's endpoint gives the message to the turn that runs, or to the thread's native
   queue: see "Codex owner read endpoint" above.
 
+### Stop
+
+Stop on the page presses Escape once in the registered terminal, for the turn that the page showed. It follows the send
+switch: where the page cannot send, it cannot stop. To turn off Stop alone, put this into `automatic` of the
+registration and start the gate again:
+
+```json
+"stop": false
+```
+
+| Program | Tried | Stop |
+| --- | --- | --- |
+| Claude Code | 2.1.355, and 2.1.356 with open questions | Yes, also at a question that the gate knows: it says no |
+| Antigravity CLI (`agy`) | 1.5.30 | Yes, and never at a question |
+| Gemini CLI (`gemini`) | No | No |
+
+The gate knows the program and not its version. After an update of the program, try Stop once in a scratch session.
+When an interpreter or a script stands in front of the terminal, the registered process decides which program it is. An
+`agy` whose command has another name gets no Stop.
+
+- The gate presses the key only with the cursor in an empty box while a turn runs, or at such a question of Claude Code.
+  A draft, a menu and a loading screen refuse. So does an `agy` with a message in its queue, which was not tried.
+- **Vim mode.** In INSERT and VISUAL, Escape changes only the mode, so the gate refuses when the screen shows one of them.
+  In NORMAL, Stop works in Claude Code. Vim mode was not tried with `agy`.
+- When Claude Code puts your message back into its box, the gate clears it there. With `agy` it clears nothing, and the page
+  says that there is text in the box.
+- `interrupt_prefixes` is needed only when the program writes other words into its record at an interruption:
+  `"stop": {"interrupt_prefixes": ["Step was canceled"]}`. The gate knows those of the tried versions.
+
 ### Register the session
 
 Run `python3 -m parlor_room.terminal_owner /path/to/registration.json` as the session owner after the owner reviews the exact prompt profiles. The owner registers one pane, one provider process, one transcript, and one console UID. Use a regular registration file with mode `0600`. Keep the Unix endpoint in an owner-controlled folder that the console group can traverse. The console uses the existing `input_socket` and `input_uid` settings.
