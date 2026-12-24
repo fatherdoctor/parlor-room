@@ -483,13 +483,13 @@ def gemini_media_names(row):
     return names or None
 
 
-def gemini_message_id(path, row):
+def gemini_message_id(path, row, info):
     """The ID of a prompt that pictures are bound to, or None. The steps count from the start in each conversation, so the
     transcript is a part of it. The gate and the server both make it here."""
     step = row.get("step_index") if isinstance(row, dict) and gemini_user_text(row) is not None else None
     if type(step) is not int or step < 0:
         return None
-    return f"{media.digest(str(path))[:16]}:step-{step}"
+    return f"{media.digest(str(path))[:16]}:{info.st_dev}:{info.st_ino}:step-{step}"
 
 
 def gemini_calls(row):
@@ -1170,7 +1170,7 @@ class TranscriptAdapter:
             result["controls"] = {"active": True, "queued": [], "more": False, "stop": stop, "run": None}
         return result
 
-    def parsed(self, line, offset):
+    def parsed(self, line, offset, info=None):
         """The time, step, display rows, session fields and picture receipt fields of one record; for the record of a turn's
         length the mark TURN_DURATION and the seconds in place of step and rows; None for a line that is no record."""
         try:
@@ -1187,7 +1187,7 @@ class TranscriptAdapter:
             known = type(milliseconds) in (int, float) and 0 <= milliseconds <= 2**53 - 1
             return recorded, TURN_DURATION, milliseconds / 1000 if known else None, context, None
         proof = picture_record(row) if self.provider == "claude" else None
-        if self.provider == "gemini" and row.get("media") and (message := gemini_message_id(self.path, row)):
+        if self.provider == "gemini" and info is not None and row.get("media") and (message := gemini_message_id(self.path, row, info)):
             # It names the message and proves nothing: only the gate can compare the copies.
             proof = PicturePrompt(None, None, message, "", 0, None)
         return recorded, self.format.step(row, offset), self.format.display(row), context, proof
@@ -1210,7 +1210,7 @@ class TranscriptAdapter:
             known.records = {}
         for offset, stop, line in complete_lines_backwards(source, end, scan, known):
             place = offset, stop
-            record = parsed_before[place] if place in parsed_before else self.parsed(line, offset)
+            record = parsed_before[place] if place in parsed_before else self.parsed(line, offset, info)
             if not paging:
                 known.records[place] = record
             if record is None:

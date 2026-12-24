@@ -480,6 +480,31 @@ class Delivery(unittest.TestCase):
                 self.assertEqual(box.keys, ["path", "text", "enter"])
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_gemini_receipts_require_an_unused_step_in_the_same_transcript(self):
+        for replaced in (False, True):
+            with self.subTest(replaced=replaced):
+                gate, box = self.gemini("silent")
+                gate.picture_seconds = 1.5
+                first, second = value(), value()
+                self.assertEqual(self.send(gate, shades(1), "Moss", first)["state"], "unsure")
+                path = self.root / "Pebble.png"
+                path.write_bytes(picture(1))
+                if replaced:
+                    gate.transcript.rename(self.root / "Pebble.jsonl")
+                    gate.transcript.touch()
+                    box.write_record([path], "Moss")
+                else:
+                    box.write_record([path], "Moss")
+                    self.assertEqual(self.send(gate, shades(1), "Moss", second)["state"], "unsure")
+                    row = gate.transcript.read_text()
+                    with gate.transcript.open("a") as out:
+                        out.write(row)
+                info = gate.transcript.stat()
+                request = {"transcript": f"{info.st_dev}:{info.st_ino}", "submissions": [first, second]}
+                found = gate.picture_receipts(request)
+                self.assertEqual(set(found), set() if replaced else {first})
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_gemini_answer_reaches_the_page(self):
         gate, box = self.gemini()
         self.serve(gate.endpoint, GeminiHandler, gate=gate)
