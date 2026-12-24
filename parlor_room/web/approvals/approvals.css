@@ -4,3 +4,12 @@
 .approval .copy { margin: .3rem 0 .65rem; }
 .approval strong { color: var(--amber); }
 .approval-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+
+/* A question of the terminal. The strip is the one part that scrolls, so a long context is read on the way to the choices.
+   It gets half of what the keyboard of a phone leaves. */
+.approvals:has(> .terminal-question) { max-height: calc(var(--visible-height, 100dvh) * .5); }
+.terminal-question { min-width: 0; }
+.approval-choices { display: grid; gap: .5rem; }
+.approval-choice { min-width: 0; }
+.approval-choice button { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; text-align: start; }
+.approval-scope { margin: .1rem 0 0; padding-inline: var(--tap-edge); font-size: .85rem; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }

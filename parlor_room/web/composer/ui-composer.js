@@ -1,6 +1,6 @@
 // The composer of a session and the footer around it: the draft, Send and Stop, delivery notices and recovered
 // drafts. ComposerBox (box.js) draws the box; this file decides what it shows.
-import { renderApprovals } from "../approvals/ui-approvals.js";
+import { cardsCover, renderApprovals } from "../approvals/ui-approvals.js";
 import { answered, request } from "../core/api.js";
 import {
   activityStatus, answerUpcalls, composer, conversationHistory, element, events, followSessions, message, notice, setNotice,
@@ -273,9 +273,13 @@ export function renderFooter() {
   if (state.feedback?.blocked && !sendBlockReason(active, state, message.value)) {
     state.feedback = null;
   }
+  // Also a session that can show approvals can have a question that no card here answers.
+  const inTerminal = state.connection === "connected" && hasPermissionPrompt(state) && !cardsCover(active, state);
+  // The line about an earlier decision must not hide that a later snapshot still has such a question.
+  if (inTerminal && state.feedback?.seen && state.feedback.seen !== state.pending) state.feedback = null;
   if (state.feedback) {
     setNotice(state.feedback.text, state.feedback.error);
-  } else if (state.connection === "connected" && !active.approvals && hasPermissionPrompt(state)) {
+  } else if (inTerminal) {
     // A question of a terminal session with a Stop to offer: one Escape says no to it (docs/designs/stop-a-turn.md,
     // section 4). Stop never says yes. Approvals that wait for a decision (`pending`) keep the old line, and so does
     // a Stop that cannot be pressed: the box shows it only while its text is blank, and one press uses up its token.

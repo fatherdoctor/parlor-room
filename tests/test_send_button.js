@@ -74,6 +74,7 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
   vm.runInContext(
     declarations([
       "STALE_DRAFT", "STALE_DRAFT_KEPT", "setNotice", "sendBlockReason", "hasPermissionPrompt",
+      "heldItems", "terminalQuestion", "cardsCover",
       "logBlockReason", "visibleBlockReason", "syncComposer", "renderActivity", "renderFooter", "keepStaleDraft",
       "answered", "SEND_ANSWER_MS", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put",
     ]) + moduleScript("messages/ui-outbox.js"),
@@ -338,6 +339,28 @@ async function test() {
   );
   pendingWithWebApprovals.env.renderFooter();
   assert.equal(pendingWithWebApprovals.notice.hidden, true);
+
+  // A session that can show approvals names the terminal unless a card of the page answers all that waits.
+  const card = { id: "1", summary: "Run command", choices: [{ id: "a", label: "Yes" }, { id: "b", label: "No", scope: "This time" }] };
+  const broken = { ...card, id: "2", choices: [{ id: "a", label: "Yes" }, { id: "b" }] };
+  const stop = { active: true, stop: "one" };
+  for (const [name, session, overrides, line] of [
+    ["a card", { approvals: true }, { status: open, pending: [card] }, null],
+    ["a card beside a Stop", { approvals: true }, { status: open, pending: [card], controls: stop }, null],
+    ["no card", { approvals: true }, { status: open }, /terminal/],
+    ["no card, beside a Stop", { approvals: true }, { status: open, controls: stop }, stopLine],
+    ["another dialog and no card", { approvals: true }, { status: "Respond to the dialog in the terminal." }, /terminal/],
+    ["a choice without a label", { approvals: true }, { pending: [broken] }, /terminal/],
+    ["no choices", { approvals: true }, { pending: [{ ...card, choices: [] }] }, /terminal/],
+    ["two choices with one ID", { approvals: true }, { pending: [{ ...card, choices: [card.choices[0], card.choices[0]] }] }, /terminal/],
+    ["one of two questions has a card", { approvals: true }, { pending: [card, broken] }, /terminal/],
+    ["a session that shows no approvals", { approvals: false }, { pending: [card] }, /terminal/],
+  ]) {
+    const h = makeHarness(session, overrides, "");
+    h.env.renderFooter();
+    assert.equal(h.notice.hidden, line === null, `${name}: ${h.notice.textContent}`);
+    if (line) assert.match(h.notice.textContent, line, name);
+  }
 }
 
 test().then(() => console.log("Send button carries every disabled reason, clicks never fail silently, and permission banner shows only for open prompts."))
