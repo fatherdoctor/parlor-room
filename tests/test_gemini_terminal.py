@@ -742,6 +742,16 @@ class GeminiGateTests(unittest.TestCase):
             self.terminal.record_raw(row)
         self.assertEqual(self.gate.status()["turn"], turn)
 
+    def test_the_turn_is_found_behind_many_tool_results(self):
+        turn = self.start_turn()
+        for step in range(6, 26):
+            self.terminal.record_raw({"step_index": step, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+                                      "content": "word " * 10_000})
+        self.assertEqual(self.gate.status()["turn"], turn)
+        self.assertEqual(self.gate.status()["turn"], turn)
+        newer = self.terminal.record("a newer prompt", step=30)
+        self.assertEqual(self.gate.status()["turn"], newer)
+
     def test_canceled_or_interrupt_record_clears_current_turn(self):
         self.start_turn()
         self.terminal.record_raw({"step_index": 8, "source": "MODEL", "type": "GENERIC",
