@@ -466,11 +466,14 @@ class HelperTests(World):
         self.assertEqual((list(self.sockets.glob("rivet-*")), self.server.asks), ([], 0))
 
     def test_after_clear_the_helper_follows_the_conversation_and_renews_the_link(self):
-        self.start_helper()
+        helper = self.start_helper()
         self.server.then = YES
         self.assertIs(self.send("Before the clear.").get("accepted"), True)
         before, old, new = self.link(), self.transcript, self.project / "session-b.jsonl"
         self.clear("session-b")
+        with member_files.locked():  # `join` and `leave` write the link now, so the helper waits.
+            helper.look()
+            self.assertEqual(self.link(), before)
         # The page still shows the old conversation: its message is not typed into the new one.
         self.assertIsNot(self.send("For the old conversation.").get("accepted"), True)
         after = self.link()
@@ -524,6 +527,8 @@ class HelperTests(World):
 #   config   the conversation lies in another folder than `~/.claude`, which only the new process names
 #   cleared  before the restart: `/clear`, and one message in the new conversation
 #   first    the transcript comes after the registration, and no wake made it
+#   replaced another file lies at the path of the transcript when the agent starts again
+#   held     `join` or `leave` holds the lock of the files at the first look
 #   again    how the agent starts again (`World.agent_command`); second: and one more like it in a second pane
 #   poll     the page asks `status` before the helper looked
 #   word     the session is not taken, and both sockets say this word; without it the new process is linked
@@ -537,6 +542,8 @@ RESTARTS = {
     "a new process with another conversation": {"clock": False, "again": {"session": "session-b"},
                                                 "word": OTHER_CONVERSATION},
     "a first file that no wake proved": {"clock": False, "first": True, "word": NONE},
+    "another file in the place of the transcript": {"clock": False, "replaced": True, "word": NONE},
+    "the files are held at the first look": {"clock": False, "held": True},
     "a helper that starts while the session is away": {"starts": True},
     "a helper that starts with no tmux server": {"starts": True, "server": False},
     "a helper that starts with no socket folder": {"starts": True, "folder": False},
@@ -596,7 +603,8 @@ class RelinkTests(World):
         return answer
 
     def restart(self, clock=True, starts=False, server=True, folder=True, config=False, cleared=False, first=False,
-                second=False, poll=False, trial=False, version=False, again=None, word=None):
+                replaced=False, held=False, second=False, poll=False, trial=False, version=False, again=None,
+                word=None):
         self.server.then = YES
         pace = 0.2 if clock else 3600
         self.enterContext(patch.multiple(attend, LOOK_SECONDS=pace, AWAY_LOOK_SECONDS=pace))
@@ -630,6 +638,10 @@ class RelinkTests(World):
         self.end_agent()
         if first:
             self.first_row()
+        if replaced:
+            other = self.transcript.with_suffix(".new")
+            shutil.copyfile(self.transcript, other)
+            other.replace(self.transcript)
         if not server:
             self.tmux("kill-server")
         if sockets is not None:
@@ -651,7 +663,9 @@ class RelinkTests(World):
             return self.on_trial(helper, process, before)
         if word is not None:
             return self.not_taken(helper, word, before, again_at_start=first)
-        self.linked(process, before, generation, earlier, by_input=not clock and not poll)
+        if held:
+            self.held_at_the_look(helper, before)
+        self.linked(process, before, generation, earlier, by_input=not (clock or poll or held))
         if sockets is not None:
             self.assertEqual(stat.S_IMODE(sockets.stat().st_mode), 0o700)
 
@@ -692,6 +706,19 @@ class RelinkTests(World):
         self.server.then = YES
         helper.look()
 
+    def held_at_the_look(self, helper, before):
+        """While `join` or `leave` holds the files, a look writes nothing and sends no note. The next one does both, and
+        the one after it sends no second note."""
+        def notes():
+            return self.log.getvalue().count("wake_idle")
+
+        with member_files.locked():
+            helper.look()
+            self.assertEqual((self.three(), notes()), (before, 0))
+        helper.look()
+        helper.look()
+        self.assertEqual(notes(), 1)
+
     def not_taken(self, helper, word, before, again_at_start):
         """Nothing is written and nothing is typed, and both sockets say why."""
         helper.look()
@@ -714,6 +741,12 @@ class RelinkTests(World):
         self.until(lambda: self.three() == waiting, "the relink is not on trial")
         helper.end()
         helper = self.start_helper()
+        with member_files.locked():
+            # The word `used` cannot reach the disk, so nothing is pasted, and the trial keeps its one input.
+            self.assertEqual((self.wake_alone().get("accepted"), self.three(), self.all_typed(), self.box()),
+                             (False, waiting, [], ">"))
+        # The wake that was refused took a place of the limits.
+        (self.folder / "wake.stamp").unlink(missing_ok=True)
         used = {**waiting, "session": {**session, "trial": USED}}
         self.assertEqual((self.wake_alone().get("accepted"), self.three()), (False, used))
         helper.end()

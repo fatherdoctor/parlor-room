@@ -24,8 +24,9 @@ other field of the link stays as it was. `session.json` gets the path when the f
 binds its sockets also while the session is away, answers `status` with the word of the last search, and looks. A look
 comes each `LOOK_SECONDS`, each `AWAY_LOOK_SECONDS` in the first 60 seconds away, and before each input. It types
 nothing. When the registered process is gone, both gates search under the input lock (`RegisteredGate.search`); a send
-or a wake that holds the lock leaves the search to the next look. No gate takes another process while the wake gate has
-no pinned transcript. A question `status` never searches and never asks the switch of an input.
+or a wake that holds the lock leaves the search to the next look. No gate takes another process unless the transcript is
+there and is the file that the wake gate pinned. A question `status` never searches, and it never asks the switch of an
+input.
 
 **The three files.** Each look compares `session.json`, `member.json` and the link with the process of the gates, and
 writes what differs, each in one rename and in that order. It writes only when both gates name the same process and the
@@ -92,6 +93,8 @@ except ImportError:
 POLL_SECONDS = 0.2
 # So long after the session went away, the looks come each `AWAY_LOOK_SECONDS`.
 AWAY_SECONDS = 60
+# The longest wait of an ending helper for the lock of its files. `join` waits longer than this for the end.
+SETTLE_SECONDS = 1
 MAX_LOG = 1024 * 1024
 MAX_LINK = 16 * 1024
 LOCK_NAME = "helper.lock"
@@ -196,6 +199,9 @@ if HOST:
         def __init__(self, config, wake):
             self.helper = wake.helper
             super().__init__(config, wake)
+
+        def search_guard(self):
+            return super().search_guard() or self.helper.search_guard()
 
         def before_paste(self):
             super().before_paste()
@@ -356,11 +362,12 @@ class Helper:
             self.end_for_version()
             return
         if self.gates:
-            if self.look_session() and self.idle_owed:
+            written = self.look_session()
+            there = all(gate.owner_current() for gate in self.gates)
+            if written and there and self.idle_owed:
                 self.idle_owed = False
                 # A wake that waited for this agent goes out at once.
                 self.gates[1].signal_idle()
-            there = all(gate.owner_current() for gate in self.gates)
         else:
             there = self.thread is None or self.look_codex()
         if there:
@@ -407,10 +414,13 @@ class Helper:
                 return False
 
     def search_guard(self):
-        """The word that keeps the send gate from a search, or None. No file is proven while the wake gate has no
-        pin, so nothing says that another process goes on with this conversation: neither gate takes one then."""
-        wake = self.gates[1] if len(self.gates) == 2 else None
-        return NONE if wake is None or wake.transcript_identity is None else None
+        """The word that keeps both gates from a search, or None. Only the file that the wake gate pinned is proven.
+        With no pin, with another file in its place, or while the gates are at two conversations, nothing says that
+        another process goes on with this one: neither gate takes one then."""
+        if len(self.gates) != 2:
+            return NONE
+        send, wake = self.gates
+        return None if send.transcript == wake.transcript and self.pinned() else NONE
 
     def search(self):
         """The guarded search of both gates, under the input lock. A gate whose process is there asks the record of
@@ -497,7 +507,7 @@ class Helper:
                 proven = self.trial.word is None
                 if proven and not self.write_member(process):
                     return False
-                return self.renew_link(process=process) and proven
+                return self.renew_link(found[5], process) and proven
         except (OSError, ValueError):
             return False
 
@@ -535,6 +545,8 @@ class Helper:
         if held is None:
             return False
         if held.get("owner_process") != process:
+            # Also the last write of a relink that a helper from before began, or that was on trial until now.
+            self.idle_owed = True
             member_files.put(Path(self.member_file), {**held, "owner_process": process})
             audit("helper_relink", "member")
         return True
@@ -547,6 +559,16 @@ class Helper:
                 self.write_session()
         except (OSError, ValueError):
             pass
+
+    def settle(self):
+        """At the end of the helper no next look comes. A word of the trial that met a held lock gets a short time to
+        reach the disk: else a receipt that came would read as `used` at the next start."""
+        end = time.monotonic() + SETTLE_SECONDS
+        while self.trial is not None and self.trial_noted != self.trial.word:
+            self.note_trial()
+            if self.trial_noted == self.trial.word or time.monotonic() >= end:
+                break
+            time.sleep(POLL_SECONDS)
 
     def trial_written(self, gate):
         """Right before the one paste of a trial: `used` is on the disk, or nothing is pasted."""
@@ -574,7 +596,12 @@ class Helper:
                 held = member_files.read_private(self.member_file)
                 if held is None:
                     return False
-                member_files.put(Path(self.member_file), {**held, "owner_process": member_files.process_of(found[0])})
+                if member_files.is_alive(member_files.checked_process(held.get("owner_process"))):
+                    return True  # `join` wrote it while this look searched.
+                process = member_files.process_of(found[0])
+                if not member_files.is_alive(process):
+                    return False
+                member_files.put(Path(self.member_file), {**held, "owner_process": process})
         except (OSError, ValueError):
             return False
         audit("helper_relink", "member")
@@ -595,8 +622,11 @@ class Helper:
             audit("helper_follow", "changed")
         # The same path changes nothing in a gate, and lets the wake endpoint pin a file that came since.
         moved = [gate.follow(self.path, self.process) for gate in self.gates]
-        if all(moved) and self.linked != self.path and self.renew_link(self.path):
-            self.linked = self.path
+        if all(moved) and self.linked != self.path:
+            # `join` and `leave` write and delete the link under this lock. While they hold it, the next look writes.
+            with contextlib.suppress(OSError, ValueError), self.files():
+                if self.renew_link(self.path):
+                    self.linked = self.path
 
     def read_link(self, target):
         try:
@@ -610,7 +640,7 @@ class Helper:
 
     def renew_link(self, path=None, process=None):
         """Name the conversation, the process or both in the link, in one rename. True when the link names them
-        after the call."""
+        after the call. The caller holds `files`."""
         target = self.told.get("link")
         if not isinstance(target, str) or os.path.basename(target) != f"{self.id}.json":
             return False
@@ -804,6 +834,7 @@ class Helper:
             except Exception as error:  # A look that failed changes nothing. The next one comes by the clock.
                 audit("helper_look", "error", code=type(error).__name__)
             wait = self.pause()
+        self.settle()
 
     def close(self):
         """Take the sockets away and give the lock back."""

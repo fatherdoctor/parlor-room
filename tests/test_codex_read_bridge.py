@@ -756,7 +756,7 @@ class HelperBridgeTests(unittest.TestCase):
         self.folder.mkdir(mode=0o700, parents=True)
         self.stamp = self.folder / "wake.stamp"
         self.write_files()
-        helper = attend.Helper(self.ID)
+        helper = self.helper = attend.Helper(self.ID)
         self.addCleanup(helper.close)
         helper.open()
         thread = threading.Thread(target=helper.attend, daemon=True)
@@ -869,3 +869,38 @@ class HelperBridgeTests(unittest.TestCase):
                 self.assertEqual(len(lines), int(wakes))
         # The helper of a Codex agent adds no rule for Claude Code.
         self.assertFalse((self.folder / "rule.json").exists())
+
+    def test_the_member_file_gets_the_one_living_process_of_the_same_thread(self):
+        def process(pid):
+            return {"pid": pid, "start_ticks": member_files.read_stat(pid)[1]}
+
+        def agent(owner, conversation=THREAD, app_socket="/unused"):
+            return SimpleNamespace(program="codex", conversation=conversation, app_socket=app_socket, **owner)
+
+        path = self.folder / "member.json"
+        own, new = process(os.getpid()), process(os.getppid())
+        ended, gone = {**own, "start_ticks": 1}, {**new, "start_ticks": 1}
+        # The agents that a search finds, what `join` writes while it runs, and the process in the file after the look.
+        cases = [
+            ("no agent", [], None, ended),
+            ("another thread", [agent(new, conversation="other")], None, ended),
+            ("another app-server", [agent(new, app_socket="/other")], None, ended),
+            ("two agents", [agent(new), agent(own)], None, ended),
+            ("an agent that ended since", [agent(gone)], None, ended),
+            ("a join in between", [agent(new)], own, own),
+            ("the same thread in a new process", [agent(new)], None, new),
+        ]
+        for name, found, joined, expected in cases:
+            before = {**member_files.read_private(path), "owner_process": ended}
+
+            def search(found=found, joined=joined, before=before):
+                if joined is not None:
+                    member_files.put(path, {**before, "owner_process": joined})
+                return found
+
+            with self.subTest(name), patch.object(attend.find, "agents", side_effect=search):
+                member_files.put(path, before)
+                self.helper.look()
+                self.assertEqual(member_files.read_private(path), {**before, "owner_process": expected})
+        # The helper stays, also while its agent is away.
+        self.assertFalse(self.helper.ended.is_set())
