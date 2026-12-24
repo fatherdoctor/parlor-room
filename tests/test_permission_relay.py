@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room import claude_terminal, gemini_terminal, permission_relay
+from parlor_room import claude_terminal, gemini_terminal, permission_relay, transcript
 from parlor_room.local_socket import unix_server
 
 
@@ -62,6 +62,7 @@ class PermissionRelayTest(unittest.TestCase):
                     ("another process", gate.owner_pid + 1, 1001, 1002, True),
                     ("the server account", gate.owner_pid, 1002, 1002, True),
                     ("one account for both", gate.owner_pid, 1001, 1001, True),
+                    ("root server account", gate.owner_pid, 1001, 0, True),
                     ("the owner is gone", gate.owner_pid, 1001, 1002, False)):
                 with self.subTest(label):
                     gate.caller_uid, gate.owner_current = caller, lambda current=current: current
@@ -139,8 +140,7 @@ class PermissionRelayTest(unittest.TestCase):
                         relay.refresh()
                 else:
                     gate.write = False
-                    if not in_flight:
-                        relay.refresh()
+                    relay.refresh()
                 if in_flight:
                     if event != "disconnect":
                         self.assertTrue(relay.producer_message(ours, {
@@ -185,6 +185,8 @@ class PermissionRelayTest(unittest.TestCase):
             "generation-change": "unavailable", "reconnect": "unavailable",
             "incomplete-update": "gone", "oversized-update": "gone",
             "cancel-in-flight": "gone", "shutdown": "uncertain",
+            "update-in-flight": "applied", "same-account": "unavailable",
+            "full-list": None,
         }
         for handler in (claude_terminal.ClaudeHandler, gemini_terminal.GeminiHandler):
             for case, expected in cases.items():
@@ -229,6 +231,20 @@ class PermissionRelayTest(unittest.TestCase):
         self.assertEqual(listing["entries"], [{"id": permission_id, "context": CONTEXT, "choices": CHOICES}])
         answer = {"permission_id": permission_id, "choice_id": "once", "owner_generation": gate.generation}
 
+        if case == "full-list":
+            self.write(producer, {"type": "close", "permission_id": permission_id})
+            entry = {"id": permission_id, "context": "", "choices": CHOICES}
+            context = "x" * (permission_relay.MAX_ENTRY - len(permission_relay.encoded(entry)))
+            entries = []
+            for number in range(4):
+                self.write(producer, {**opening, "provider_request": str(number), "context": context})
+                entries.append({**entry, "context": context, "id": self.read(stream)["permission_id"]})
+            client = transcript.TranscriptAdapter(root / "transcript", str(root / "gate"), input_uid=gate.uid)
+            with patch.object(transcript, "peer_uid", return_value=gate.uid):
+                listing = client.exchange({"type": "permission_list"}, timeout=4)
+            self.assertEqual(listing["entries"], entries)
+            return
+
         if case == "terminal-first":
             self.write(producer, {"type": "close", "permission_id": permission_id})
             # The next producer reply proves the earlier close has been processed.
@@ -271,8 +287,11 @@ class PermissionRelayTest(unittest.TestCase):
             gate.write = False
         elif case == "generation-change":
             gate.generation = "new-generation"
+        elif case == "same-account":
+            gate.caller_uid = gate.uid
 
-        if case in ("live", "duplicate", "disconnect", "unknown-receipt", "cancel-in-flight", "shutdown"):
+        if case in ("live", "duplicate", "disconnect", "unknown-receipt", "cancel-in-flight", "shutdown",
+                    "update-in-flight"):
             sock, browser = self.connect(stack, root / "gate")
             self.write(sock, {"id": secrets.token_hex(16), "type": "permission_answer", **answer})
             decision = self.read(stream)
@@ -290,10 +309,25 @@ class PermissionRelayTest(unittest.TestCase):
             elif case == "cancel-in-flight":
                 self.write(producer, {"type": "close", "permission_id": permission_id})
             else:
+                if case == "update-in-flight":
+                    self.write(producer, {**opening, "type": "update", "permission_id": permission_id,
+                                          "context": "Changed question"})
+                    self.assertEqual(self.read(stream)["state"], "unavailable")
+                    self.write(producer, opening)
+                    self.assertEqual(self.read(stream)["state"], "unavailable")
                 receipt = "unknown" if case == "unknown-receipt" else "applied"
                 self.write(producer, {"type": "receipt", "permission_id": permission_id,
                                       "choice_id": "once", "state": receipt})
             first = self.read(browser)["state"]
+            if case == "update-in-flight":
+                self.assertEqual(ask("permission_answer", **answer)["state"], "gone")
+                self.write(producer, opening)
+                reopened = self.read(stream)
+                self.assertEqual(reopened["state"], "live")
+                self.assertNotEqual(reopened["permission_id"], permission_id)
+                self.write(producer, {"type": "close", "permission_id": reopened["permission_id"]})
+                self.write(producer, {**opening, "choices": []})
+                self.assertEqual(self.read(stream)["state"], "unavailable")
             if case != "duplicate":
                 self.assertEqual(first, expected)
                 self.assertFalse(ask("permission_list").get("entries"))

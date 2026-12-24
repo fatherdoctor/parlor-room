@@ -15,6 +15,7 @@ has no known result, and unavailable in every other case.
 The existing send socket exposes permission_list and permission_answer to the
 dedicated server account. Its caller_uid must be reserved for Parlor and must
 be inaccessible to agents, including agents elsewhere on the host.
+An agent account with administrator rights is not separated from the page.
 """
 
 import contextlib
@@ -31,6 +32,7 @@ from .local_socket import peer_identity
 
 MAX_ENTRIES = 4
 MAX_ENTRY = 2048
+MAX_LIST_REPLY = 16 * 1024
 MAX_FRAME = 4096
 MAX_CHOICES = 16
 MAX_RETIRED = 64
@@ -114,12 +116,9 @@ class PermissionRelay:
             del self.retired[next(iter(self.retired))]
         entry.finished.set()
 
-    def clear(self):
+    def disconnect(self):
         for permission_id in list(self.entries):
             self.retire(permission_id)
-
-    def disconnect(self):
-        self.clear()
         if self.channel is not None:
             with contextlib.suppress(OSError):
                 self.channel.shutdown(socket.SHUT_RDWR)
@@ -146,17 +145,15 @@ class PermissionRelay:
     def writable(self):
         if not self.current():
             return False
-        if not self.gate.enabled():
-            self.clear()
-            return False
+        enabled = self.gate.enabled()
         if not self.current():
             return False
         now = time.monotonic()
         for permission_id, entry in list(self.entries.items()):
-            # RECEIPT_TIMEOUT bounds an opening whose answer is on its way.
-            if entry.choice is None and entry.expires <= now:
+            # Hide dispatched answers until the provider resolves them or the stream ends.
+            if entry.choice is None and (not enabled or entry.expires <= now):
                 self.retire(permission_id)
-        return True
+        return enabled
 
     def refresh(self):
         with self.lock:
@@ -178,6 +175,9 @@ class PermissionRelay:
                 if self.writable():
                     reply = {"state": "live", "owner_generation": self.binding[2],
                              "entries": [entry.public for entry in self.entries.values() if entry.choice is None]}
+                    # Include the handler's request ID and newline in the wire limit.
+                    if len(json.dumps({"id": message.get("id"), **reply})) + 1 > MAX_LIST_REPLY:
+                        reply = {"state": "unavailable", "reason": "permission_list_too_large"}
                 else:
                     reply = {"state": "unavailable"}
         else:
@@ -257,11 +257,11 @@ class PermissionRelay:
         fresh_id = secrets.token_hex(16)
         public = public_entry(message, fresh_id)
         if kind == "update":
-            if entry is None or self.entries.get(permission_id) is not entry:
+            if entry is None or self.entries.get(permission_id) is not entry or entry.choice is not None:
                 return unavailable
             if public is not None and all(public[key] == entry.public[key] for key in ("context", "choices")):
                 return {"state": "live", "permission_id": permission_id}
-            self.retire(permission_id, "gone" if entry.choice is None else "uncertain")
+            self.retire(permission_id, "gone")
             provider_request = entry.provider_request
         else:
             provider_request = message.get("provider_request")
