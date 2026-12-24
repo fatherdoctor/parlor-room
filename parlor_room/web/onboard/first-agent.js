@@ -101,11 +101,11 @@ export function FirstAgent({ site, titled = true, onAllowed }) {
           <div class="programs" role="group" aria-label="Program">${STARTS.map(word => html`<button type="button" class="secondary"
             key=${word} aria-pressed=${String(word === program)} onClick=${() => setProgram(word)}>${word}</button>`)}</div>
           <${Command} words=${startCommand(program)} />
-          <p>It runs already? <code>parlor-room join</code>, in any terminal of that computer.</p>
         </li>
         <li>${state === "off" || agents.some(isAsking) ? html`<${JoinCards} onDone=${settled} />`
           : html`<p class="waits"><span class="pulse" data-on=${String(visible)} aria-hidden="true"></span>It asks here to join.</p>`}</li>
       </ol>
+      <p><small><a href=${DOCS} target="_blank" rel="noopener noreferrer">Other ways to link an agent</a></small></p>
       ${later.length > 0 && html`<ul class="later">${later.map(agent => html`<${PutOff} key=${agent.id} agent=${agent}
         onDone=${settled} />`)}</ul>`}
     </section>

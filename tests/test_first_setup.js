@@ -15,6 +15,7 @@ for (const width of [1280, 360]) {
       for (const program of ["codex", "agy", "claude"]) {
         await view.getByRole("button", { name: program, exact: true }).click();
         await view.getByText(`parlor-room start-agent ${program}`).waitFor();
+        assert.doesNotMatch((await view.locator("code").allTextContents()).join("\n"), /\bjoin\b/);
         await view.getByRole("button", { name: "Copy" }).click();
         await page.waitForFunction(word => window.copied?.endsWith(` ${word}`), program);
         await view.getByRole("button", { name: "Copy", exact: true }).waitFor();
