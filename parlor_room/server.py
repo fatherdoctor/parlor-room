@@ -690,7 +690,8 @@ class Handler(BaseHTTPRequestHandler):
             self.json_response(429, {"error": "Too many sign-in attempts", "retry_after": wait}, retry_after=wait,
                                result="throttled")
             return
-        token = self.settings.access.redeem(offered)
+        # The cookie of this browser goes too: a link for another account ends the old session in the same write.
+        token = self.settings.access.redeem(offered, previous=self.session_token())
         if not token:
             # One body for a key that is unknown, used, expired or of a disabled account: a guess learns nothing.
             self.json_response(401, {"error": "Enrollment link expired or was already used"})

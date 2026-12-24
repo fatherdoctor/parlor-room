@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from parlor_room import enroll_limit, routes
-from parlor_room.access import COOKIE, digest
+from parlor_room.access import COOKIE, Access, digest
 from parlor_room.routes import Response, Stream
 from parlor_room.server import Server
 from parlor_room.sessions import Settings
@@ -82,7 +82,7 @@ class Door(FakeAccess):
         self.links[value] = state
         return value
 
-    def redeem(self, value):
+    def redeem(self, value, previous=None):
         if not isinstance(value, str) or self.links.get(value) != "good":
             return None
         self.links[value] = "used"
@@ -278,6 +278,24 @@ class RoleTests(unittest.TestCase):
                      secrets.token_urlsafe(32), self.access.link()]
             self.assertEqual([self.sign_in(value).status for value in tries], [401, 200, 200, 200, 401, 429])
         self.assert_nothing_private_in_the_log(*tries)
+
+    def test_a_link_for_another_account_ends_the_old_session_of_the_browser(self):
+        """Over the real access file: the server must hand on the cookie, and only a good link may end its session."""
+        access = self.settings.access = Access(self.access.path)
+        old, elsewhere = (access.redeem(access.issue()) for _ in range(2))
+        owner = access.principal(old).account_id
+        access.change(lambda record: record["accounts"].append({"id": "moss", "label": "Moss"}))
+        for account, status, stays in ((None, 401, True), (owner, 200, True), ("moss", 200, False)):
+            with self.subTest(account=account):
+                value = access.issue(account=account) if account else secrets.token_urlsafe(32)
+                response = self.open("POST", routes.ENROLL, old, data={FIELD: value})
+                self.assertEqual(response.status, status)
+                if account:
+                    fresh = response.getheader("Set-Cookie").partition(";")[0].partition("=")[2]
+                    self.assertEqual(access.principal(fresh).account_id, account)
+                self.assertIs(access.allows(old), stays)
+                self.assertTrue(access.allows(elsewhere))
+                self.assert_nothing_private_in_the_log(value, old)
 
 
 if __name__ == "__main__":
