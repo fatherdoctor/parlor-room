@@ -268,6 +268,13 @@ class DoctorTests(unittest.TestCase):
             ("failed unit", {}, {"runs": False, "unit": True, "failed": True}, [away("no_helper")], 1),
             ("ended unit that did not fail", {}, {"runs": False, "unit": True}, [say("restarted", **rivet)], 1),
             ("nothing keeps it", {"kept_by": "nothing"}, {}, [say("nothing_keeps")], 0),
+            # An account with no user manager has no unit: what keeps its helper is the small parent.
+            ("failed in a service account", {"kept_by": "nothing"}, {"runs": False, "booted": True},
+             [away("no_helper"), say("nothing_keeps"), say("ask_administrator", name="Rivet", account="service")], 1),
+            ("small parent starts it again", {"kept_by": "nothing"}, {"runs": False, "booted": True, "parent": True},
+             [say("restarted", **rivet), say("nothing_keeps")], 1),
+            ("ended with no service manager", {"kept_by": "nothing"}, {"runs": False},
+             [say("restarted", **rivet), say("nothing_keeps")], 1),
             ("unit with no linger", {}, {"unit": True, "linger": "no"}, [say("no_linger", **rivet)], 0),
             ("unit with linger", {}, {"unit": True}, [], 0),
         ]
@@ -284,15 +291,17 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual((status, [line for line in lines if "Rivet, screen" in line or "Rivet, wake" in line]), (0, []))
         self.assertIn("ok: Rivet, helper", lines)
 
-    def look_at(self, files, runs=True, unit=False, failed=False, linger="yes"):
-        """`doctor` over the files of `linked`, on a computer that says this of the helper and its unit."""
+    def look_at(self, files, runs=True, unit=False, failed=False, linger="yes", booted=False, parent=False):
+        """`doctor` over the files of `linked`, on a computer that says this of the helper and what keeps it."""
         def call(program, *_):
             return SimpleNamespace(returncode=0 if program == "loginctl" or failed else 1, stdout=f"Linger={linger}\n")
 
         self.linked(**files)
         program = files.get("program", "claude")
         with (patch.object(join, "helpers", return_value=[1] if runs else []), patch.object(units, "call", call),
-              patch.object(units, "is_enabled", return_value=unit),
+              patch.object(units, "is_enabled", return_value=unit), patch.object(units, "account", return_value="service"),
+              patch.object(units, "BOOTED", self.root if booted else self.root / "missing"),
+              patch.object(join, "parents", return_value=[1] if parent else []),
               patch.object(join, "ask", return_value={"answer": "allowed", "write": True, "wake": True})):
             result = self.doctor(self.config, agents=[agent(program=program)])
         shutil.rmtree(member_files.agents_folder())

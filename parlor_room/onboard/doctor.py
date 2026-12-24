@@ -57,7 +57,7 @@ class Links:
         self.answers = {}
 
     def helper(self, agent):
-        """RESTARTED (no helper runs), FAILED (its unit gave up), or what the gate of the helper that runs says: RUNS,
+        """RESTARTED (no helper runs), FAILED (what kept it gave up), or what the gate of the helper that runs says: RUNS,
         UNSEEN, STRANGE_SCREEN or a word of `link_health.SENTENCES`. A helper finds an agent that was started again by
         itself, so another process is no fault while a helper runs."""
         record = self.records.get(agent.pid)
@@ -67,7 +67,7 @@ class Links:
             # It is only read, and that needs no helper. So nothing links its new process either.
             return None if record.process == member_files.process_of(agent) else RESTARTED
         if not self.join.helpers(record.id):
-            return FAILED if unit_failed(record.id) else RESTARTED
+            return FAILED if unit_failed(record.id) or self.needs_administrator(record) else RESTARTED
         gate = record.read("session.json").get("gate_socket")
         if not isinstance(gate, str):
             return UNSEEN
@@ -75,6 +75,12 @@ class Links:
         if word == link_health.UNKNOWN:
             return STRANGE_SCREEN if is_strange(gate, os.geteuid()) else RUNS
         return word or (RUNS if self.is_answered(record) else UNSEEN)
+
+    def needs_administrator(self, record):
+        """Whether the helper of a service account ended for good: its small parent is gone too, and only an administrator
+        can give the account a service manager. It only asks."""
+        return (record.read("helper.json").get(units.MARK) == units.NOTHING and not self.join.helpers(record.id)
+                and not self.join.parents(record.id) and units.kind(record.id) == units.ADMINISTRATOR)
 
     @staticmethod
     def is_answered(record):
@@ -105,7 +111,8 @@ class Links:
         if told.get("registration") is None:
             return []
         if told.get(units.MARK) == units.NOTHING:
-            return [say("nothing_keeps")]
+            cure = say("ask_administrator", name=record.name, account=shlex.quote(units.account()))
+            return [say("nothing_keeps"), *([cure] if self.needs_administrator(record) else [])]
         return units.advice(units.USER, record) if units.is_enabled(record.id) else []
 
     def answer(self, record):

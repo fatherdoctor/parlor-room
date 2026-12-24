@@ -70,7 +70,10 @@ SENTENCES = {
     "no_user_manager": "This account has no service manager of its own, so the helper of {name} runs in the background "
                        "until the computer restarts. To keep it, an administrator runs this command, and then you run "
                        "parlor-room join again:\nloginctl enable-linger {account}\nOr, without an administrator:",
-    "nothing_keeps": "Nothing keeps this helper. It ends with what started this command.",
+    # `doctor`, when such a helper ended for good.
+    "ask_administrator": "This account has no service manager of its own. To keep the helper of {name}, an administrator "
+                         "runs:\nloginctl enable-linger {account}\nThen its owner runs:\nparlor-room join",
+    "nothing_keeps":"Nothing keeps this helper. It ends with what started this command.",
     "at_reboot": "To start it with this computer, add this line with crontab -e:\n{line}",
     "gave_up": "The helper of {name} ended too often, so it is not started again. Run: parlor-room join",
     "site_socket": "This account does not know the site yet. Add --socket PATH, the member socket of the site: "
