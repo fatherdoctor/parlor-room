@@ -23,7 +23,8 @@ from pathlib import Path
 from . import client_version, pictures
 from .local_socket import peer_uid
 from .masking import mask_text
-from .snapshot import QueuedEntry, Snapshot, TurnControls, session_context, shown_answer, transcript_detail
+from .snapshot import (QueuedEntry, Snapshot, TurnControls, diff_counts, file_changes, line_count, session_context,
+                       shown_answer, transcript_detail)
 from .messages import MAX_MESSAGE, MAX_TEXT, approval_field, display_text, validate_message
 
 
@@ -107,6 +108,47 @@ def tool_detail(item, kind):
         parts = (item.get("query"),)
     # Mask the cleaned text: a control character inside a token must not hide its shape.
     return mask_text(transcript_detail("\n".join(part for part in parts if isinstance(part, str) and part)))
+
+
+def change_row(change):
+    """The (path, added, removed) of one file of a `fileChange` item, or None.
+
+    `diff` is the plain text of the file for `add` and `delete`, and a unified diff for `update` (`convert_patch_changes`,
+    https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/item_builders.rs). So a line of
+    a new file that starts with `@@` is a line like any other."""
+    if not isinstance(change, dict) or not isinstance(change.get("diff"), str):
+        return None
+    kind, diff = change.get("kind"), change["diff"]
+    word = kind.get("type") if isinstance(kind, dict) else None
+    if word == "add":
+        counts = line_count(diff), 0
+    elif word == "delete":
+        counts = 0, line_count(diff)
+    else:
+        counts = diff_counts(diff)
+    return counts and (change.get("path"), *counts)
+
+
+def item_diff(item):
+    """The diff fields of an event for a finished `fileChange` item, and {} for every other item."""
+    if item.get("type") != "fileChange" or item.get("status") != "completed":
+        return {}
+    changes = item.get("changes")
+    rows = [change_row(change) for change in changes] if isinstance(changes, list) else []
+    found = file_changes(rows) if all(rows) else None
+    return {"changes": found} if found else {"diff_unavailable": True}
+
+
+def keep_diff(event, other):
+    """Give this event the diff fields of another copy of the same item when that copy knows more. A list of counts
+    is more than the mark that there is none. A failed item gets nothing."""
+    if event["kind"] != "tool" or event.get("failed") or "changes" in event:
+        return
+    if "changes" in other:
+        event.pop("diff_unavailable", None)
+        event["changes"] = other["changes"]
+    elif "diff_unavailable" in other:
+        event["diff_unavailable"] = True
 
 
 class CodexRejected(RuntimeError):
@@ -256,6 +298,9 @@ class CodexAdapter:
         self._turn_times = {}
         # Kept across reconnects on purpose: item ids belong to the one registered thread.
         self._received = OrderedDict()
+        # The diff fields of the live file changes by (turn, item), kept the same way: the live copy itself goes away
+        # when the history has the item, and the history copy can lack them.
+        self._diffs = OrderedDict()
         self._changes = OrderedDict()
         self._pending = {}
         self._turn_id = None
@@ -407,6 +452,14 @@ class CodexAdapter:
             event.update(self._event_time(item_id, turn_id, events))
             if isinstance(turn_id, str):
                 event["turn_id"] = turn_id
+            if diff := item_diff(raw):
+                event.update(diff)
+                if events is self._live:
+                    keep_diff(event, self._diffs.pop((event.get("turn_id"), item_id), {}))
+                    self._diffs[event.get("turn_id"), item_id] = {key: event[key] for key in ("changes", "diff_unavailable")
+                                                                  if key in event}
+                    if len(self._diffs) > 2 * MAX_EVENTS:
+                        self._diffs.popitem(last=False)
             events[item_id] = event
             if events is self._live and len(events) > MAX_EVENTS:
                 events.popitem(last=False)
@@ -636,6 +689,8 @@ class CodexAdapter:
             raise ValueError("The history position is no longer available")
         times.update((turn_id, timing) for turn_id, timing in self._turn_times.items()
                      if timing.duration_seconds is not None)
+        for item_id, event in events.items():
+            keep_diff(event, self._diffs.get((event.get("turn_id"), item_id), {}))
         return OrderedDict(reversed(events.items())), earlier, times, newer_replies
 
     def earlier_page(self, generation, before):
@@ -836,6 +891,8 @@ class CodexAdapter:
                                                 and live["text"].startswith(stored["text"]))))
                     if not (more_live_text or more_live_detail):
                         self._live.pop(item_id)
+                    elif same_turn:
+                        keep_diff(live, stored)
             except RuntimeError:
                 status = "unavailable"
                 self._pending.clear()

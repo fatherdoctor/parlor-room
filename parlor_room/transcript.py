@@ -18,7 +18,7 @@ from uuid import UUID
 from . import pictures as media
 from .local_socket import peer_uid
 from .masking import mask_text
-from .snapshot import SHORTENED, Snapshot, session_context, shown_answer, transcript_detail
+from .snapshot import SHORTENED, Snapshot, file_changes, line_count, session_context, shown_answer, transcript_detail
 from .messages import TERMINAL_MULTILINE, MessageError, display_text, typed_text, validate_message
 
 
@@ -173,6 +173,11 @@ class DisplayRow(NamedTuple):
     call_id: str | None = None
     failed: bool = False
     tool_result: bool = False
+    # The optional fields of `snapshot.Event` with the same names.
+    changes: list | None = None
+    diff_unavailable: bool = False
+    turn_boundary: bool = False
+    mid_turn: bool = False
 
 
 # Claude Code marks a long paste, or one of several lines, for the model. The marks are not a part of the message.
@@ -276,9 +281,40 @@ def proofs(records):
     return result
 
 
+def claude_diff(row):
+    """The diff fields of `DisplayRow` for the one successful tool result of this record; {} when it changed no file.
+
+    The form is that of FileEditOutput and FileWriteOutput (https://code.claude.com/docs/en/agent-sdk/typescript). An
+    empty patch is normal for a created file. On any other write it can also mean that Claude Code made no diff (a file
+    that is too large, or a diff that took too long), so the count is unknown there."""
+    result = row.get("toolUseResult")
+    if not isinstance(result, dict):
+        return {}
+    kind, patch = result.get("type"), result.get("structuredPatch")
+    # Other tools record a `filePath` too, such as the one of a plan.
+    if "structuredPatch" not in result and not (kind in ("create", "update") and "filePath" in result):
+        return {}
+    changes = None
+    if patch == [] and kind == "create" and isinstance(result.get("content"), str):
+        changes = file_changes([(result.get("filePath"), line_count(result["content"]), 0)])
+    elif patch and isinstance(patch, list) and all(
+            isinstance(hunk, dict) and isinstance(hunk.get("lines"), list)
+            and all(isinstance(line, str) for line in hunk["lines"]) for hunk in patch):
+        signs = [line[:1] for hunk in patch for line in hunk["lines"]]
+        changes = file_changes([(result.get("filePath"), signs.count("+"), signs.count("-"))])
+    return {"changes": changes} if changes else {"diff_unavailable": True}
+
+
+def starts_turn(rows):
+    """Mark the rows of a prompt: its messages and the notice of its pictures, but no other notice."""
+    return [row._replace(turn_boundary=True) if row.kind == "message" or row.text == PICTURE_NOTICE else row
+            for row in rows]
+
+
 def display(row):
     if not claude_hidden(row) and claude_queued(row) and (data := picture_prompt(row)):
-        return [*claude_text_event("user", data[0]), DisplayRow("notice", "system", PICTURE_NOTICE)]
+        rows = [*claude_text_event("user", data[0]), DisplayRow("notice", "system", PICTURE_NOTICE)]
+        return [entry._replace(mid_turn=True) for entry in rows]
 
     message = row.get("message", row)
     if claude_peer(row) and not (row.get("isSidechain") or row.get("isCompactSummary")):
@@ -288,7 +324,7 @@ def display(row):
     taken_in = claude_queued_text(row)
     if taken_in is not None:
         # The person wrote it while a turn ran, and the turn took it in.
-        return [DisplayRow("message", "user", shown_answer(taken_in, MAX_TEXT))]
+        return [DisplayRow("message", "user", shown_answer(taken_in, MAX_TEXT), mid_turn=True)]
     queued = claude_queued(row)
     if queued and queued[0] == "peer" and not (row.get("isSidechain") or row.get("isCompactSummary")):
         body = transcript_detail(queued[1])
@@ -304,10 +340,12 @@ def display(row):
     if role != row["type"]:
         return []
     if isinstance(content, str):
-        return claude_text_event(role, content)
+        rows = claude_text_event(role, content)
+        return starts_turn(rows) if role == "user" else rows
     if not isinstance(content, list):
         return []
     events = []
+    results = sum(isinstance(block, dict) and block.get("type") == "tool_result" for block in content)
     pictures = role == "user" and any(isinstance(block, dict) and block.get("type") == "image" for block in content)
     for block in content:
         if not isinstance(block, dict):
@@ -345,11 +383,14 @@ def display(row):
             if not body and isinstance(content, list) and any(
                     isinstance(part, dict) and part.get("type") == "image" for part in content):
                 body = PICTURE_NOTICE
+            # `toolUseResult` belongs to the record, so with two results nothing says whose it is.
+            diff = claude_diff(row) if results == 1 and not block.get("is_error") else {}
             events.append(DisplayRow("tool", "system", body or label, label if body else "",
-                                     call_id=call_id, failed=bool(block.get("is_error")), tool_result=True))
+                                     call_id=call_id, failed=bool(block.get("is_error")), tool_result=True, **diff))
     if pictures:
         events.append(DisplayRow("notice", "system", PICTURE_NOTICE))
-    return events
+    # A record with the result of a tool belongs to the turn that runs.
+    return starts_turn(events) if role == "user" and not results else events
 
 
 def input_text(value):
@@ -1290,6 +1331,9 @@ class TranscriptAdapter:
                     event["failed"] = True
                 if entry.tool_result:
                     event["tool_result"] = True
+                for key in ("changes", "diff_unavailable", "turn_boundary", "mid_turn"):
+                    if value := getattr(entry, key):
+                        event[key] = value
                 if entry.kind == "message":
                     if entry.role == "assistant" and duration is not None:
                         event["duration_seconds"] = duration
