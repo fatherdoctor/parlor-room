@@ -276,8 +276,19 @@ class World(unittest.TestCase):
         helper = attend.Helper(AGENT_ID)
         self.addCleanup(helper.close)
         helper.open()
+        first, look = threading.Event(), helper.look
+
+        def looked():
+            try:
+                look()
+            finally:
+                first.set()
+
+        helper.look = looked
         thread = threading.Thread(target=helper.attend, daemon=True)
         thread.start()
+        # The first look comes by the clock. Late, it can fall into the next step of a test.
+        self.assertTrue(first.wait(WAIT), "the first look did not come")
 
         def end():
             helper.ended.set()
