@@ -3,17 +3,15 @@
 | The computer has | What keeps the helper |
 |---|---|
 | `USER`: a systemd user manager | One unit file for each copy of Parlor Room, with one instance for each agent |
-| `ADMINISTRATOR`: systemd, and no user manager for this account | The small parent, until the administrator installs the unit that `unit ID --system` prints |
+| `ADMINISTRATOR`: systemd, and no user manager for this account | The small parent, until an administrator lets the account linger and `join` runs again |
 | `NO_MANAGER`: no such service manager | The small parent |
 
 **The small parent** is `unit ID --keep`. It starts the helper again by the numbers of the unit.
 
-**The mark** is `kept_by` in `helper.json`: `"system"` for a unit of the administrator, `"nothing"` for a helper under the
-small parent, and no such key for a user unit. `unit ID --take-over` is the first command of the administrator's unit. It
-runs as the account of the agent, ends the helper and the small parent of that ID, and writes `"system"`. From then on
-`join` starts no helper in the background for this agent, until `systemctl` says that there is no such unit.
+**The mark** is `kept_by` in `helper.json`: `"nothing"` for a helper under the small parent, and no such key for a user
+unit.
 
-Nothing here asks for administrator rights. Commands that need them are printed.
+Nothing here asks for administrator rights. The one command that needs them, `loginctl enable-linger ACCOUNT`, is printed.
 """
 
 import os
@@ -31,25 +29,21 @@ from .words import say
 
 USER, ADMINISTRATOR, NO_MANAGER = "user", "administrator", "no_manager"
 MARK = "kept_by"
-SYSTEM, NOTHING = "system", "nothing"
+NOTHING = "nothing"
 RESTART_SECONDS = 5
 STARTS = 5
 STARTS_SECONDS = 300
 CALL_SECONDS = 30
 # This folder is there when systemd runs the computer.
 BOOTED = Path("/run/systemd/system")
-SYSTEM_FOLDER = Path("/etc/systemd/system")
 ANY = "%i"  # In the unit file of the account systemd puts the ID of the agent here.
 
 
 def add_arguments(commands):
-    unit = commands.add_parser("unit", help="what keeps the helper of one linked agent; `join` and a service use it")
+    unit = commands.add_parser("unit", help="what keeps the helper of one linked agent; `join` uses it")
     unit.add_argument("id", metavar="ID", help="the ID of the agent, as `join` gave it")
-    what = unit.add_mutually_exclusive_group(required=True)
-    what.add_argument("--system", action="store_true", help="print the unit that an administrator can install")
-    what.add_argument("--take-over", action="store_true",
-                      help="end the helper in the background, and note that the unit of the administrator keeps it now")
-    what.add_argument("--keep", action="store_true", help="run the helper, and start it again when it ends")
+    unit.add_argument("--keep", action="store_true", required=True,
+                      help="run the helper, and start it again when it ends")
 
 
 def own_command(*words):
@@ -90,17 +84,6 @@ def kind(identifier):
     return ADMINISTRATOR if BOOTED.is_dir() else NO_MANAGER
 
 
-def system_unit_exists(identifier):
-    """Whether the administrator's unit of this ID is there. None: `systemctl` did not say it."""
-    answer = call("systemctl", "cat", system_unit(identifier))
-    if answer is None:
-        return None
-    if answer.returncode == 0:
-        return True
-    # Another error, such as a bus that does not answer, says nothing about the unit.
-    return False if "no files found" in answer.stderr.lower() else None
-
-
 # The names and the text.
 
 def stem():
@@ -120,10 +103,6 @@ def instance(identifier):
     return f"{stem()}@{identifier}.service"
 
 
-def system_unit(identifier):
-    return f"{stem()}-{identifier}.service"
-
-
 def account():
     import pwd  # Not on Windows, where this file is imported too.
     try:
@@ -132,9 +111,8 @@ def account():
         return str(os.geteuid())
 
 
-def unit_text(identifier, user=None):
-    """The unit of one agent, or with `ANY` the one for each agent of this account. With `user` it is for the
-    administrator, and takes over the helper of `join` first."""
+def unit_text(identifier):
+    """The unit of one agent, or with `ANY` the one for each agent of this account."""
     from .join import helper_command, helper_environment  # `join` imports this file.
     from .wizard import service_word
 
@@ -142,11 +120,9 @@ def unit_text(identifier, user=None):
         return " ".join(f'"{ANY}"' if word == ANY else service_word(word, command=True) for word in words)
 
     log = f"append:{str(member_files.agents_folder()).replace('%', '%%')}/{identifier}/helper.log"
-    system = [] if user is None else [
-        f"User={user}", f"ExecStartPre={command(own_command('unit', identifier, '--take-over'))}"]
     return "\n".join([
         "# Made by parlor-room.", "[Unit]", f"Description=Parlor Room, the helper of {identifier}",
-        f"StartLimitIntervalSec={STARTS_SECONDS}", f"StartLimitBurst={STARTS}", "", "[Service]", *system,
+        f"StartLimitIntervalSec={STARTS_SECONDS}", f"StartLimitBurst={STARTS}", "", "[Service]",
         f"ExecStart={command(helper_command(identifier))}",
         *(f"Environment={service_word(f'{key}={value}')}" for key, value in helper_environment().items()),
         f"StandardOutput={log}", f"StandardError={log}", "Restart=always", f"RestartSec={RESTART_SECONDS}", "",
@@ -198,7 +174,7 @@ def end_user_unit(identifier, for_good=False):
         enabled_link(identifier).unlink(missing_ok=True)
 
 
-# What the person or the administrator does.
+# What the person or an administrator does.
 
 def with_environment(words):
     from .join import helper_environment
@@ -211,46 +187,14 @@ def advice(what, record):
         answer = call("loginctl", "show-user", str(os.geteuid()), "--property=Linger")
         # An account that is not signed in and does not linger is an error of `loginctl`.
         return [] if answer is None or "Linger=yes" in answer.stdout else [say("no_linger", name=record.name)]
-    if what == ADMINISTRATOR:
-        unit = system_unit(record.id)
-        printed = with_environment(own_command("unit", record.id, "--system"))
-        return [say("no_user_manager", name=record.name,
-                    first=f"runuser -u {shlex.quote(account())} -- {printed} > {SYSTEM_FOLDER / unit}",
-                    second=f"systemctl daemon-reload && systemctl enable --now {unit}")]
     # `cron` reads a bare % as the end of the line.
-    return [say("nothing_keeps"),
-            say("at_reboot", line="@reboot " + with_environment(parent_command(record.id)).replace("%", "\\%"))]
-
-
-def system_start(record):
-    unit = system_unit(record.id)
-    return say("system_start", name=record.name, first=f"systemctl reset-failed {unit}", second=f"systemctl restart {unit}")
-
-
-def system_end(record):
-    unit = system_unit(record.id)
-    return say("system_end", name=record.name, first=f"systemctl disable --now {unit}",
-               second=f"rm {SYSTEM_FOLDER / unit} && systemctl daemon-reload")
+    at_reboot = say("at_reboot", line="@reboot " + with_environment(parent_command(record.id)).replace("%", "\\%"))
+    if what == ADMINISTRATOR:
+        return [say("no_user_manager", name=record.name, account=shlex.quote(account())), at_reboot]
+    return [say("nothing_keeps"), at_reboot]
 
 
 # The command.
-
-def take_over(record):
-    """End what `join` started in the background for this agent, and write the mark. When there is nothing to do it takes
-    no lock: `join` can hold it while it waits for the very unit that runs this."""
-    from . import join
-    if record.read("helper.json").get(MARK) == SYSTEM and not join.runs(record.id):
-        return 0
-    with member_files.locked():
-        join.end_running(record.id)
-        # Read again: `leave` can have taken it away in between.
-        told = record.read("helper.json")
-        if not told:
-            raise join.Stop(say("not_linked", name=record.id))
-        if told.get(MARK) != SYSTEM:
-            member_files.put(record.path("helper.json"), {**told, MARK: SYSTEM})
-    return 0
-
 
 def keep(record):
     """The small parent: run the helper, and start it again when it ends. It gives up where the unit does, and when the
@@ -278,10 +222,7 @@ def run(args):
         record = next((record for record in member_files.records() if record.id == args.id), None)
         if record is None or not record.read("helper.json"):
             raise join.Stop(say("not_linked", name=args.id))
-        if args.system:
-            print(unit_text(record.id, account()), end="")
-            return 0
-        return take_over(record) if args.take_over else keep(record)
+        return keep(record)
     except (join.Stop, ValueError, OSError) as error:
         print(error, file=sys.stderr)
         return 1

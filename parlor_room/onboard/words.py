@@ -62,14 +62,10 @@ SENTENCES = {
     "no_linger": "The helper of {name} ends when you sign out. To keep it, also after a restart of this computer, run:\n"
                  "loginctl enable-linger",
     "no_user_manager": "This account has no service manager of its own, so the helper of {name} runs in the background "
-                       "until the computer restarts. To keep it, the administrator runs these two commands as root:\n"
-                       "{first}\n{second}",
+                       "until the computer restarts. To keep it, an administrator runs this command, and then you run "
+                       "parlor-room join again:\nloginctl enable-linger {account}\nOr, without an administrator:",
     "nothing_keeps": "Nothing keeps this helper. It ends with what started this command.",
     "at_reboot": "To start it with this computer, add this line with crontab -e:\n{line}",
-    "system_start": "The administrator's unit keeps the helper of {name}. To start it, the administrator runs these two "
-                    "commands as root:\n{first}\n{second}",
-    "system_end": "The administrator's unit for {name} is still there. To take it away, the administrator runs these two "
-                  "commands as root:\n{first}\n{second}",
     "gave_up": "The helper of {name} ended too often, so it is not started again. Run: parlor-room join",
     "site_socket": "This account does not know the site yet. Add --socket PATH, the member socket of the site: "
                    "its administrator gives it to you",

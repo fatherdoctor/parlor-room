@@ -29,29 +29,26 @@ ends depends on the computer:
 | The computer has | What keeps the helper |
 | --- | --- |
 | A systemd user manager for your account | A service of your account. `join` sets it up. |
-| systemd, but no user manager for your account | A small program in the background, until the administrator installs a service. |
+| systemd, but no user manager for your account | A small program in the background, until your account lingers and you run `join` again. |
 | No systemd | A small program in the background. Nothing keeps that program itself. |
 
 Each of them starts the helper again 5 seconds after it ended, with at most 5 starts in 5 minutes. After that it gives up.
-For a service of your account and for the small program, `parlor-room join` then starts the helper again. A service from
-the administrator can be started again only by the administrator, with the two commands that `join` prints then.
+`parlor-room join` then starts the helper again.
 
 **A service of your account** ends when you sign out, unless your account lingers. To keep the helper then, and to start
 it with the computer, run this once. `join` prints the line when it is needed:
 
     loginctl enable-linger
 
-**A service from the administrator.** `join` prints two commands with all paths filled in. The administrator runs them as
-root; Parlor Room never asks for those rights itself. The first one writes the service file, with what
-`parlor-room unit ID --system` prints for the agent with that ID. The second one starts the service, now and with the
-computer. They have this form:
+**No user manager for your account.** This is common for an account that nobody signs in to. The helper in the
+background is gone after a restart of the computer. An administrator runs one command as root, which `join` prints with
+the name of your account; Parlor Room never asks for those rights itself:
 
-    runuser -u ACCOUNT -- env -i ... unit ID --system > /etc/systemd/system/SERVICE
-    systemctl daemon-reload && systemctl enable --now SERVICE
+    loginctl enable-linger ACCOUNT
 
-The service first ends the helper in the background, and from then on `join` starts none there. When the service does not
-bring the helper back, `join` prints the two commands that start it again. `parlor-room leave` prints the two that take
-the service away.
+Your account then has a service manager of its own. Run `parlor-room join` once more as that account: it ends the helper
+in the background and sets up the service of your account. Without an administrator, use the `@reboot` line below, which
+`join` prints here too.
 
 **No systemd.** The helper is gone after a restart of the computer. `join` prints a line that begins with `@reboot`. Add
 it with `crontab -e`, and cron starts the helper with the computer.
