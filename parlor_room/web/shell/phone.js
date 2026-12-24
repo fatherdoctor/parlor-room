@@ -1,6 +1,5 @@
 // Keep the drawer, touch gestures and room members in step with shell/layout.css and room-feed/room-feed.css.
 export const PHONE = "(max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem)";
-export const ROOM_PHONE = "(max-width: 49.99rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem)";
 
 // A turn rewraps the rows. Remember the first row in view before the resize, since the
 // keyboard can also move a focused chat to the end during the same resize.

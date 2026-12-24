@@ -1,6 +1,6 @@
 // The shared room's view: its head, the feed, the members, and the operator's own post. The markup is the same for every
 // look (a folder of its own): this module names no look, no color and no face, only the words a look can read.
-import { PHONE, ROOM_PHONE } from "../shell/phone.js";
+import { PHONE } from "../shell/phone.js";
 import { ComposerBox, writeDraft } from "../composer/box.js";
 import { request } from "../core/api.js";
 import { can } from "../core/me.js";
@@ -282,7 +282,7 @@ function KindEntry() {
 // The list of the members stands beside the feed on a wide page. On a phone or a narrow page it is behind this entry, and behind "+2".
 function MembersEntry() {
   const entry = activeRoom(getState());
-  if (!entry || !matchMedia(ROOM_PHONE).matches) return null;
+  if (!entry || !(matchMedia(PHONE).matches || matchMedia("(max-width: 49.99rem)").matches)) return null;
   return html`<button type="button" role="menuitem" aria-haspopup="dialog" onClick=${() => {
     document.getElementById("open-menu").focus();
     setRoomUi("listing", entry.id, true);

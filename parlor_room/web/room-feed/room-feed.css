@@ -232,7 +232,7 @@
 .person-choice { display: flex; align-items: center; gap: .75rem; inline-size: 100%; min-block-size: 3.5rem; margin-block-start: .5rem; text-align: start; }
 .person-choice > :last-child { margin-inline-start: auto; color: var(--accent); }
 .room-side h2 { margin-block-end: .5rem; }
-@media not ((max-width: 49.99rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
+@media (min-width: 50rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   .conversation { --room-side: 1.5rem; }
   .active-view-body:has(> .room) { grid-template-columns: minmax(0, 1fr) clamp(12rem, 20vw, 17rem); }
   .room-side {
