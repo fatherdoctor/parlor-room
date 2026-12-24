@@ -15,4 +15,20 @@
 .device > .device-line { flex-basis: 100%; }
 .device-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; margin-inline-start: auto; }
 .device-person h4 { margin: .75rem 0 0; font-size: .9375rem; overflow-wrap: anywhere; }
+/* "Add a device" and its link. The words of a button stand on the line of the text above, as in settings.css. */
+.device-add { margin-block-end: .75rem; }
+.device-add .secondary { margin-inline-start: calc(-.8rem - var(--tap-edge)); }
+.device-add p { margin-block: 0 .4rem; overflow-wrap: anywhere; }
+.device-add [role="status"]:empty { margin: 0; }
+.device-add code {
+  display: block;
+  padding: .6rem .75rem;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--raised);
+  font-size: .8125rem;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.device-mode { overflow-wrap: anywhere; }
 #devices-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

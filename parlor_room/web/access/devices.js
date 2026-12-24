@@ -3,8 +3,12 @@
 //
 // A device is { id, issued, last_used_day, this_device }: `issued` in seconds, the day as "2026-12-20". The slice `me`
 // holds the person's own. /api/accounts gives { accounts: [{ id, label }], devices: [{ …, account }] }.
+//
+// A site that knows passkeys also gives `mode` ("link" or "passkey"), `passkeys` ([{ id, label, syncs, made,
+// last_used_day, this }]) and in link mode `passkey_status`, which says why they are off (docs/designs/sign-in.md,
+// sections 5 and 11). POST /api/devices/link {} gives { link, seconds } after a touch.
 import { answered, request } from "../core/api.js";
-import { can, me } from "../core/me.js";
+import { can, identityEnded, me } from "../core/me.js";
 import { useStore } from "../core/store.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 
@@ -13,6 +17,12 @@ const LIST_FAILED = "Could not load the devices of the other people. Open Settin
 const REFUSED = {
   401: "Not signed out: this device has no access now. Open a new sign-in link.",
   403: "Not signed out: your role may not sign out this device.",
+};
+const LINK_SECONDS = 600;
+const PASSKEYS_OFF = {
+  name_needed: "Passkeys are off: this site has no name that a passkey can use (HTTPS with a trusted certificate, or parlor.localhost).",
+  openssl_needed: "Passkeys are off: they need the program openssl, version 1.1.1 or newer, at /usr/bin/openssl.",
+  ready: "Passkeys are off. Turn them on: parlor-room passkeys on",
 };
 
 const listOf = value => (Array.isArray(value) ? value.filter(item => typeof item?.id === "string") : []);
@@ -115,8 +125,125 @@ function Device({ device, turn, onGone }) {
   `;
 }
 
+function linkRefusal({ status, error, message }) {
+  // core/touch.js has the words for these two.
+  if (error === "touch_failed" || error === "passkey_needed") return message;
+  if (error === "link_mode") return "No link was made: passkeys are off on this site now.";
+  if (error === "touch_needed") return "No link was made: your passkey was not accepted. Try again.";
+  if (status === 401) return "No link was made: this device has no access now.";
+  if (status === 403) return "No link was made: you may not add a device.";
+  if (status === 429) return "Too many tries. Wait a little, then try again.";
+  return status === undefined ? "No answer came. Try again." : "Could not make a link. Try again.";
+}
+
+// The link is a way in, so only the state of this component holds it. DevicesSetting draws a new one, with a new `key`,
+// when Settings closes and when the identity ends.
+function AddDevice() {
+  const [made, setMade] = useState(null); // {link, seconds}
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const sent = useRef(false);
+  const here = useRef(true);
+  const opener = useRef(null);
+  const box = useRef(null);
+  const code = useRef(null);
+
+  useEffect(() => {
+    here.current = true;
+    return () => { here.current = false; };
+  }, []);
+  useEffect(() => {
+    if (!made) return undefined;
+    const timer = setTimeout(() => {
+      // The button "Copy" goes away with the link.
+      if (box.current?.contains(document.activeElement)) opener.current?.focus();
+      setMade(null);
+      setNote("The time of the link is over. Add a device again for a new one.");
+    }, made.seconds * 1000);
+    return () => clearTimeout(timer);
+  }, [made]);
+
+  async function add() {
+    if (sent.current) return;
+    sent.current = true;
+    setBusy(true);
+    setNote("");
+    let words = "";
+    let answer = null;
+    try {
+      answer = await answered(request("/api/devices/link", {}, "add a device"), ANSWER_MS);
+      if (typeof answer?.link !== "string" || !answer.link) {
+        answer = null;
+        words = "Could not make a link. Try again.";
+      }
+    } catch (error) {
+      if (error.error !== "touch_cancelled") words = linkRefusal(error);
+    }
+    sent.current = false;
+    // Settings closed, or the identity ended, while the answer was on its way.
+    if (!here.current || identityEnded()) return;
+    setBusy(false);
+    if (answer) {
+      setMade({ link: answer.link, seconds: answer.seconds > 0 ? answer.seconds : LINK_SECONDS });
+      words = "The link is ready. Open it on the new device.";
+    }
+    setNote(words);
+  }
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(made.link);
+      setNote("Copied.");
+    } catch {
+      // A page on plain HTTP has no clipboard, and a browser can refuse it. The link can be gone by now.
+      if (!code.current) return;
+      window.getSelection().selectAllChildren(code.current);
+      setNote("The link is selected. Copy it from here.");
+    }
+  }
+
+  return html`
+    <div class="device-add">
+      <button type="button" class="secondary" ref=${opener} aria-disabled=${busy ? "true" : undefined}
+              onClick=${add}>Add a device</button>
+      ${made ? html`
+        <div ref=${box}>
+          <code ref=${code}>${made.link}</code>
+          <button type="button" class="secondary" onClick=${copy}>Copy</button>
+          <p class="dialog-note">Works once, for ten minutes.</p>
+        </div>
+      ` : null}
+      <p class="dialog-note" role="status">${note}</p>
+    </div>
+  `;
+}
+
+function passkeyWords({ syncs, last_used_day }) {
+  const used = lastUse({ last_used_day });
+  return `${syncs ? "syncs" : "this device only"}${used ? `, last used ${used}` : ""}`;
+}
+
+function Passkeys({ passkeys, round }) {
+  return html`
+    <div class="device-person">
+      <h4 id="passkeys-title">Your passkeys</h4>
+      ${passkeys.length ? html`
+        <ul class="device-list" role="list" aria-labelledby="passkeys-title">
+          ${passkeys.map(passkey => html`
+            <li class="device" key=${passkey.id}><p><strong>${passkey.label || "No name"}</strong>${passkeyWords(passkey)}</p></li>
+          `)}
+        </ul>
+      ` : html`<p class="dialog-note">You have none yet.</p>`}
+      <${AddDevice} key=${round} />
+    </div>
+  `;
+}
+
 export function DevicesSetting() {
   const person = useStore(me);
+  const hasChats = useStore(state => state.sessions?.length > 0);
+  // Counts what ends a link that is on the screen.
+  const [ends, setEnds] = useState(0);
   const owner = useStore(state => can("administer", state));
   const [opened, setOpened] = useState(0);
   const [others, setOthers] = useState(null);
@@ -147,6 +274,17 @@ export function DevicesSetting() {
     return () => document.removeEventListener("click", look);
   }, []);
   useEffect(() => {
+    const dialog = document.getElementById("settings-dialog");
+    if (!dialog) return undefined;
+    const close = () => setEnds(count => count + 1);
+    dialog.addEventListener("close", close);
+    return () => dialog.removeEventListener("close", close);
+  }, []);
+  // A refused request empties the list of chats, and the slice `me` keeps the person then.
+  useEffect(() => {
+    if (!hasChats) setEnds(count => count + 1);
+  }, [hasChats]);
+  useEffect(() => {
     if (!opened || !owner || !known) return undefined;
     let current = true;
     setFailed(false);
@@ -176,6 +314,11 @@ export function DevicesSetting() {
   `);
   return html`
     <h3 id="devices-title" tabindex="-1" ref=${title}>Devices</h3>
+    ${person.mode === "passkey" ? html`
+      <${Passkeys} passkeys=${listOf(person.passkeys)} round=${JSON.stringify([person.account, person.role, person.revision, ends])} />
+    ` : person.mode === "link" ? html`
+      <p class="dialog-note device-mode">${PASSKEYS_OFF[person.passkey_status] ?? "Passkeys are off."}</p>
+    ` : null}
     <p class="dialog-note">Where you are signed in.</p>
     <ul class="device-list" role="list" aria-labelledby="devices-title">${rows(own)}</ul>
     ${people.map(({ id, label, devices }) => html`
