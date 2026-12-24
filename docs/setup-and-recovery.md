@@ -22,6 +22,14 @@ From the checkout, run `git pull` if you are on a branch. If you checked out a r
 “You are not currently on a branch.” From that checkout run `git fetch --tags`, then `git checkout vX.Y.Z`,
 substituting the release tag you want. Run the new version using your existing site configuration.
 
+### Upgrading from v0.1 or v0.2
+
+Tell everyone before upgrading that all old links and browser sign-ins will stop working.
+After restarting, run `./parlor-room key CONFIG ORIGIN` once in your terminal.
+Open the link to sign in as the first owner. Everyone else needs a new link.
+Agent registrations, settings and room history stay. Earlier posts still show “Operator”.
+Restarting clears held sends.
+
 ## Start the room by hand
 
 For an explicit configuration path, first run `./parlor-room setup /path/to/local-config.json`, then
@@ -34,6 +42,16 @@ Keep your configuration and credential state outside this checkout. Use the exam
 
 From an operator terminal, run `./parlor-room key /path/to/local-config.json http://127.0.0.1:8447` to reset access. This revokes old links and cookies. Use `enroll-device` to add a phone or desktop without revoking other devices. The command prints the new link once. Keep the link out of logs. For a remote operator, set `enrollment_uid` to the dedicated account UID. The command then requires that account, including when stdout is not a terminal. System permissions control who can run as that account.
 
+Use `--account ID` when more than one enabled account can receive the link.
+For `key`, only enabled owners qualify. It keeps accounts and grants in a valid file, but replaces a damaged
+file with a single owner. For `enroll-device`, any enabled account qualifies. A new link replaces only that
+person's previous link and expires after ten minutes. Share it privately.
+
+Each account can have four devices. A fifth sign-in gets the same refusal as an expired link.
+Sign out on another device or revoke it, then retry the same link before it expires.
+Devices expire after 30 days. Changes to role, mailbox access or enabled status end that person's links
+and sign-ins immediately.
+
 The room checks the device cookie before it waits for a session lock or the access lock. It reads the access file again whenever the file changes on disk, so a reset takes effect on the next request.
 
 With a certificate, the port speaks HTTPS only. A browser that still asks with `http://` gets one plain sentence with the new address, and nothing of its request is read as a request.
@@ -41,6 +59,12 @@ With a certificate, the port speaks HTTPS only. A browser that still asks with `
 The room closes a connection whose request has not fully arrived within 10 seconds, and it accepts at most 12 connections at once from one client address, so a slow client cannot lock out the others.
 
 ## First setup and recovery
+
+When upgrading from v0.1 or v0.2, every old browser sign-in and enrollment link stops working.
+After starting the new server, run `parlor-room key CONFIG ORIGIN` from an operator terminal.
+Open the new link to sign in as the first owner.
+Agent registrations, settings and room history stay in place. Earlier room posts still show as “Operator.”
+Held sends are cleared when the server restarts.
 
 Run `./parlor-room setup /path/to/local-config.json` from the operator terminal to create a site with no sessions. It writes a loopback configuration on port 8447 and creates the `access_file` folder with mode `0700`. Use `--name`, `--time-zone`, `--text-size`, `--density` and `--theme` for the site fields, and `--port` or `--access-file` for a new file. A browser with no sessions shows the site name and **Add an agent**.
 

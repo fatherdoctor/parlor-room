@@ -4,6 +4,7 @@ import argparse
 import ipaddress
 import os
 import ssl
+import sys
 import threading
 from contextlib import ExitStack
 from pathlib import Path
@@ -11,6 +12,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from . import onboard, sessions
+from .access import RECOVERY
 from .audit import audit
 from .config_store import ConfigError, last_good_path, read_served_config, validated
 from .first_setup import CONFIG_HELP, add_arguments as add_setup_arguments, run_check, run_setup
@@ -52,6 +54,7 @@ def main(argv=None):
                                ("enroll-device", "create an additional one-use device link")):
         enrollment = commands.add_parser(command, help=help_text)
         enrollment.add_argument("config", type=Path, nargs="?", help=CONFIG_HELP)
+        enrollment.add_argument("--account", metavar="ID", help="the account to sign in")
         enrollment.add_argument("origin", nargs="?", help="the address of the page (default: the first loopback host of the site)")
     linker = commands.add_parser("link", help="as an agent's owner, register its session in a grant folder")
     linker.add_argument("folder", type=Path)
@@ -170,13 +173,18 @@ def main(argv=None):
                 or origin not in {f"{settings.scheme}://{host}" for host in settings.hosts}):
             parser.error("Use the configured enrollment account and origin")
         try:
-            key = settings.access.issue(reset=args.command == "key")
-        except (OSError, ValueError):
+            value = settings.access.issue(reset=args.command == "key", account=args.account)
+        except ValueError as exc:
             audit(action, "failed")
-            raise
+            parser.exit(1, f"{exc}\n")
+        except OSError:
+            audit(action, "failed")
+            parser.exit(1, "Cannot update the access file\n")
         audit(action, "accepted")
-        print(f"{origin}/#key={key}")
+        print(f"{origin}/#key={value}")
         return
+    if settings.access.needs_recovery():
+        print(RECOVERY, file=sys.stderr)
     tls = None
     if settings.certificate:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

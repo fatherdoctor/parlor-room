@@ -377,8 +377,9 @@ class StateTests(TapCase):
             self.assertEqual((self.call("/api/send", draft("rivet")), self.send.call_count), ((200, {"ok": True}), 1))
             self.assertEqual(self.tap("powers", "rivet", write=False)[0], 200)
             self.assertEqual((self.call("/api/send", draft("rivet")), self.call("/api/control", stop)), (off, off))
+            actor = self.settings.access.principal(self.device)
             self.assertEqual(self.records()[-1], {"action": "turn_control", "result": "refused", "code": "write_off",
-                                                  "actor_id": "operator", "device_id": digest(self.device)[:12]})
+                                                  "actor_id": actor.account_id, "device_id": actor.device_id})
             # Its owner never gave the power to write.
             self.assertEqual(self.call("/api/send", draft("moss")), off)
             self.assertEqual(self.send.call_count, 1)
