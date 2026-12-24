@@ -9,13 +9,14 @@ import http.client
 import os
 import ssl
 import sys
+from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from .access import RECOVERY
 from .audit import audit
 from .first_setup import CONFIG_HELP
-from .onboard.person import NoPerson, need_person
+from .onboard.person import NoPerson, is_terminal, need_person
 from .passkey_verify import ES256, verify
 from .site_config import NO_OPENSSL, NO_PASSKEY_NAME, passkeys_missing
 
@@ -97,11 +98,17 @@ def page_answers(settings):
 
 def agreed(question):
     """Ask on standard error, so that a link stays alone on standard output. Only "y" or "yes" is a yes."""
+    answer = ""
     try:
         print(question, end="", file=sys.stderr, flush=True)
-        return sys.stdin.readline().strip().lower() in ("y", "yes")
+        answer = sys.stdin.readline()
     except (AttributeError, OSError, ValueError):  # No input, or a closed stream.
-        return False
+        pass
+    if not (answer.endswith("\n") and is_terminal(sys.stdin) and is_terminal(sys.stderr)):
+        # No terminal showed the end of the line here, and the audit record that follows needs a line of its own.
+        with suppress(OSError, ValueError):
+            print(file=sys.stderr, flush=True)
+    return answer.strip().lower() in ("y", "yes")
 
 
 def can_print():
