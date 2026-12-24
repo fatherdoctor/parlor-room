@@ -127,6 +127,8 @@ class Box(terminal.FakeTerminal):
                     self.wait = time.monotonic() + self.delay
                 elif self.mode == "changed" and second:
                     self.draft = "Kite" + self.draft + self.sign()
+                elif self.mode == "spaced":
+                    self.draft += " " + self.sign() + " "
                 elif self.mode != "never":
                     self.draft += {"double": self.sign() + self.sign(1), "other text": "Kite",
                                    "text beside": self.sign() + "Kite", "long number": "[Image #1234567]",
@@ -364,9 +366,9 @@ class Delivery(unittest.TestCase):
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_the_number_goes_on_from_message_to_message(self):
-        gate, box = self.gate(draft="Kite")
+        gate, box = self.gate("spaced", draft="Kite")
         box.number = 7
-        for count, entered in ((1, "[Image #8]Moss"), (2, "[Image #9][Image #10]Moss")):
+        for count, entered in ((1, " [Image #8] Moss"), (2, " [Image #9]  [Image #10] Moss")):
             with self.subTest(count=count):
                 box.paths.clear()
                 self.assertEqual(self.send(gate, batch(count))["state"], "delivered")

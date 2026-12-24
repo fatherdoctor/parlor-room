@@ -507,7 +507,7 @@ class PictureSend:
         self.gate, self.state, self.deadline, self.attempt = gate, state, deadline, attempt
         self.wait_until = deadline - self.cleanup_seconds
         self.ours = ""
-        self.number = 0  # The number of the last picture sign of this message.
+        self.number = None  # The number of the last picture sign of this message.
         self.pane = gate.pane
 
     def look(self, off=False):
@@ -542,12 +542,10 @@ class PictureSend:
     def one_more_sign(self, box):
         """True when the box holds what was there and one new picture sign, with a number above the last one."""
         number = last_number(box)
-        if number is None or int(number) <= self.number:
+        if number is None or (self.number is not None and int(number) <= self.number):
             return False
-        heads = [self.ours]
-        if self.ours and not self.ours.endswith(" "):
-            heads.append(self.ours + " ")
-        return any(shows(box, f"{head}[Image #{number}]{tail}") for head in heads for tail in ("", " "))
+        return any(shows(box, f"{self.ours}{gap}[Image #{number}]{tail}")
+                   for gap in ("", " ") for tail in ("", " "))
 
     def expect(self, wanted, previous, wait=TEXT_WAIT):
         """Wait for the next box. `wanted` holds the boxes that fit, or is a function that knows one."""

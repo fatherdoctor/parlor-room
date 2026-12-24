@@ -836,20 +836,20 @@ def complete_lines_backwards(source, end, scan, blocks=None):
         yield 0, stop, suffix
 
 
-class ReadOnce(ReadBefore):
-    """The blocks of one read down to `floor`. It keeps none of them, and it reads no block that lies under the floor:
-    picture text costs `HistoryScan.remaining` nothing, so that number alone does not end the read there."""
+class ReadOnce:
+    """Read blocks without retaining or changing them. Stop needs the exact prompt for draft cleanup."""
 
     def __init__(self, floor):
-        super().__init__()
         self.floor = floor
 
     def read(self, source, start, end):
         if end < self.floor:
             return None
-        kept = super().read(source, start, end)
-        self.blocks, self.held = {}, 0
-        return kept
+        source.seek(start)
+        chunk = source.read(end - start)
+        if len(chunk) != end - start:
+            return None
+        return chunk, [start + found.start() for found in re.finditer(rb"\n", chunk)]
 
 
 class LatestTurn:
@@ -866,36 +866,40 @@ class LatestTurn:
 
     def forget(self):
         self.key, self.through, self.mark, self.turn = None, 0, b"", NO_TURN
+        self.size, self.changed = 0, None
 
     def read(self, source):
         info = os.fstat(source.fileno())
         key = info.st_dev, info.st_ino
-        if (key != self.key or info.st_size < self.through
-                or ReadBefore.end_of(source, self.through) != self.mark):
+        changed = info.st_mtime_ns, info.st_ctime_ns
+        if key == self.key and info.st_size == self.size and changed == self.changed:
+            return self.turn
+        if (key != self.key or info.st_size < self.size
+                or info.st_size == self.size
+                or ReadBefore.end_of(source, self.size) != self.mark):
             self.forget()
         end = self.complete_end(source, info.st_size)
-        if end == self.through:
-            return self.turn
-        floor = max(self.through, end - MAX_TURN_SCAN)
+        floor = min(end, max(self.through, info.st_size - MAX_TURN_SCAN))
         # Without a word in the new rows the turn from before goes on, but only when all of them were read.
         whole = floor == self.through
         turn = self.turn if whole else NO_TURN
-        for line in self.rows_back(source, floor, end, whole):
+        for line in self.rows_back(source, floor, end):
             found = self.decide(line)
             if found is not None:
                 turn = found
                 break
-        mark = ReadBefore.end_of(source, end)
-        if os.fstat(source.fileno()).st_size < end:
+        mark = ReadBefore.end_of(source, info.st_size)
+        if os.fstat(source.fileno()).st_size < info.st_size:
             # The file got shorter during the read.
             self.forget()
             return NO_TURN
         self.key, self.through, self.mark, self.turn = key, end, mark, turn
+        self.size, self.changed = info.st_size, changed
         return turn
 
     def complete_end(self, source, size):
         """The place after the last complete row. `through` when no row is complete since then."""
-        end, floor = size, max(self.through, size - MAX_TURN_SCAN)
+        end, floor = size, max(self.size, size - MAX_TURN_SCAN)
         while end > floor:
             start = max(floor, end - MAX_TAIL)
             source.seek(start)
@@ -906,8 +910,8 @@ class LatestTurn:
         return self.through
 
     @staticmethod
-    def rows_back(source, floor, end, whole):
-        """Every row that lies between `floor` and `end`, newest first. `whole` says that a row starts at the floor.
+    def rows_back(source, floor, end):
+        """Every complete row that lies between `floor` and `end`, newest first.
         `complete_lines_backwards` passes over a very long row; here it is read, because it can be a prompt."""
         def long_rows(start, stop):
             source.seek(start)
@@ -924,8 +928,13 @@ class LatestTurn:
                 break
             yield line
             edge = offset
-        if whole and edge > floor:
-            yield from long_rows(floor, edge)
+        if edge > floor:
+            start = max(0, floor - 1)
+            source.seek(start)
+            lines = source.read(edge - start).split(b"\n")
+            # Include the first row only if it starts at byte zero. Otherwise the preceding newline, when
+            # present, makes the first complete row the second element.
+            yield from reversed(lines[int(floor > 0):-1])
 
 
 def _process_start_owned(pid, uid):

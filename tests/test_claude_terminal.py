@@ -603,10 +603,12 @@ class ClaudeGateTests(unittest.TestCase):
         self.assertEqual(look(), (turn, True))
         self.assertLess(read, 8192)
         # A row that is not complete yet says nothing.
-        self.terminal.record("a newer prompt", "turn-0003-cccc")
+        self.terminal.record("word " * 100_000, "turn-0003-cccc")
         whole = self.transcript.read_bytes()
         self.transcript.write_bytes(whole[:-1])
         self.assertEqual(look(), (turn, True))
+        self.assertEqual(look(), (turn, True))
+        self.assertLess(read, 4096)
         self.transcript.write_bytes(whole)
         self.assertEqual(look(), ("turn-0003-cccc", True))
         self.tool_results(1_000_000)
@@ -625,11 +627,38 @@ class ClaudeGateTests(unittest.TestCase):
         other.write_text(rows)
         os.replace(other, self.transcript)
         self.assertEqual(look(), ("turn-0006-ffff", True))
+        self.transcript.write_text(rows.replace("turn-0006-ffff", "turn-0007-aaaa"))
+        self.assertFalse(self.press_stop("turn-0006-ffff"))
+        self.assertEqual(look(), ("turn-0007-aaaa", True))
+        self.assertTrue(self.press_stop("turn-0007-aaaa"))
+        self.assertEqual(self.terminal.keys, ["Escape"])
+
+    def test_long_prompt_just_inside_the_lookback_limit(self):
+        self.start_turn()
+        self.tool_results(1, 1_200_000)
+        self.terminal.record("word " * 100_000, "turn-0002-bbbb")
+        self.tool_results(1, 1000)
+        with patch("parlor_room.transcript.MAX_TURN_SCAN", 1_000_000):
+            status = self.gate.status()
+            self.assertEqual((status["turn"], status["controls"]["stop"]), ("turn-0002-bbbb", True))
+            self.assertTrue(self.press_stop(status["turn"]))
+            self.assertEqual(self.terminal.keys, ["Escape"])
+
+    def test_stop_keeps_a_draft_that_matches_only_the_start_of_a_long_prompt(self):
+        self.start_turn()
+        text = base64.b64encode(bytes(range(256)) * 60).decode()
+        turn = "turn-0002-bbbb"
+        self.terminal.record(text, turn)
+        self.terminal.on_escape = lambda: setattr(self.terminal, "draft", text[:16])
+        self.assertTrue(self.press_stop(turn))
+        self.assertEqual((self.terminal.draft, self.terminal.keys), (text[:16], ["Escape"]))
 
     def test_the_look_back_has_an_end(self):
         self.start_turn()
         with patch("parlor_room.transcript.MAX_TURN_SCAN", 1_000_000):
-            self.tool_results(1_500_000)
+            self.tool_results(700_000)
+            with self.transcript.open("ab") as out:
+                out.write(b"x" * 600_000)
             status = self.gate.status()
             self.assertEqual((status["turn"], status["controls"]["stop"]), (None, False))
 
