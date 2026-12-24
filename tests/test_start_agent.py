@@ -30,7 +30,7 @@ import test_onboard_join as join_tests
 from parlor_room import registry
 from parlor_room.first_setup import new_config
 from parlor_room.main import main
-from parlor_room.onboard import allow_api, find, join, member_files, paths, person, start_agent, wizard
+from parlor_room.onboard import allow_api, attend, find, join, member_files, paths, person, start_agent, wizard
 from parlor_room.onboard.words import say
 from parlor_room.room import service, store
 from parlor_room.routes import Request
@@ -339,6 +339,28 @@ class StartAgentTests(unittest.TestCase):
         self.assertEqual(calls, [["app-server", "daemon", "start"],
                                  *(["--remote", f"unix://{place}", "--cd", str(self.home / folder), "--search"]
                                    for folder in ("garden", "moss"))])
+
+
+@unittest.skipUnless(os.path.exists("/proc/self/stat") and hasattr(socket, "SO_PEERCRED"),
+                     "requires /proc and SO_PEERCRED")
+class AppServerTests(unittest.TestCase):
+    def test_a_server_that_answers_is_reused_and_one_that_comes_late_stops_the_start(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="start-"))).resolve()
+        environ = {key: value for key, value in os.environ.items() if key not in OWN_VARIABLES}
+        self.enterContext(patch.dict(os.environ, {**environ, "HOME": str(root)}, clear=True))
+        place = start_agent.codex_socket()
+        place.parent.mkdir(parents=True)
+        server = self.enterContext(socket.socket(socket.AF_UNIX))
+        server.bind(str(place))
+        server.listen(16)
+        self.enterContext(patch.object(attend, "END_WAIT_SECONDS", 0.2))
+        launch = self.enterContext(patch.object(start_agent.subprocess, "run"))
+
+        start_agent.start_app_server()
+        # The first check found nothing, and the socket answers since.
+        with patch.object(join, "listens", return_value=False), self.assertRaises(join.Stop):
+            start_agent.start_app_server()
+        launch.assert_not_called()
 
 
 def run_as_program(words):
