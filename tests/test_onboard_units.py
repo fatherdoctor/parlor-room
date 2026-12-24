@@ -183,7 +183,7 @@ class UnitTests(unittest.TestCase):
                 for text in shown:
                     self.assertIn(text, out)
                 # Nothing that it prints goes into a folder of the computer, and no one is told to become the account.
-                for text in ("/etc/systemd", "runuser", "--system", "systemctl "):
+                for text in ("/etc/", "runuser", "--system", "systemctl "):
                     self.assertNotIn(text, out)
                 if user:
                     verbs = self.computer.verbs()
