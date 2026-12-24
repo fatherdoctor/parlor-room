@@ -78,7 +78,7 @@ label.agent-row, .erase { cursor: pointer; }
 
 .room > .no-agents { padding-inline: var(--room-edge); }
 
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   /* The name is edited in the width of the head. */
   .room-head:has(.name-edit) > .face-row { display: none; }
   .new-room > .words { display: none; }
@@ -91,6 +91,6 @@ label.agent-row, .erase { cursor: pointer; }
     max-width: none;
     max-height: calc(var(--visible-height, 100%) - 2rem);
     margin: 0;
-    padding: 1rem max(1rem, var(--corner-x)) var(--foot);
+    padding: 1rem var(--sheet-side) var(--foot);
   }
 }

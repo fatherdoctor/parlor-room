@@ -201,12 +201,12 @@
    the keyboard and while the line is open. On a phone it waits for a swipe (below). */
 .activity summary .row-time { visibility: hidden; order: 1; margin-inline-start: .6rem; color: var(--muted); font-size: .6875rem; font-variant-numeric: tabular-nums; }
 .activity[open] > summary .row-time, .activity summary:is(:hover, :focus-visible) .row-time { visibility: visible; }
-@media (min-width: 44.0625rem) {
+@media not ((max-width: 44rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   .message { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
   .message > .body { grid-area: 1 / 1; }
   .message > .receipt { grid-area: 2 / 1; }
 }
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   .events { touch-action: pan-y pinch-zoom; overflow-x: clip; }
   .events pre { overflow: auto; }
   .events .activity > summary .row-time {

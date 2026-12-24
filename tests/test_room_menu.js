@@ -210,7 +210,7 @@ for (const width of [360, 1280]) {
   test(`at ${width} px a double click on Remove from room asks, and removes nobody`, async () => {
     await withRoom(async ({ page, menu, acts }) => {
       const open = async () => {
-        await page.locator(width < 800 ? ".face-row button" : '.room-side .member[data-color]:not([data-role]) button.name').last().click();
+        await page.locator(width <= 704 ? ".face-row button" : '.room-side .member[data-color]:not([data-role]) button.name').last().click();
       };
       await open();
       const { x, y, width: wide, height } = await menu.getByRole("menuitem", { name: "Remove from room" }).boundingBox();
@@ -453,13 +453,10 @@ for (const [width, height] of [[844, 390], [667, 375]]) {
           "the browser gives the safe areas");
         await free(HEAD);
         await free(ROW);
-        // Up to 44rem the chats are in the drawer, else in the rail beside the chat.
-        if (width > 704) await free(".rail button");
-        else {
-          await page.locator("#open-sessions").click();
-          await free(DRAWER);
-          await page.locator(".drawer-header button").click();
-        }
+        assert.equal(await page.locator(".rail").isVisible(), false);
+        await page.locator("#open-sessions").click();
+        await free(DRAWER);
+        await page.locator(".drawer-header button").click();
       }
     }, { viewport: { width, height }, touch: true });
   });

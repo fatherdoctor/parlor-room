@@ -419,7 +419,7 @@
   color: var(--text);
   box-shadow: 0 8px 24px var(--shadow);
 }
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   [data-look="clubhouse"] .member-menu { border-width: 1px 0 0; border-radius: 18px 18px 0 0; }
 }
 [data-look="clubhouse"] .room .menu-items button {
@@ -499,7 +499,7 @@
 @media (prefers-reduced-motion: reduce) {
   [data-look="clubhouse"] .face[data-busy]::after { animation: none; }
 }
-@media (min-width: 50rem) {
+@media not ((max-width: 44rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   [data-look="clubhouse"] { --face: 48px; }
   [data-look="clubhouse"] .message[data-kind="message"] .copy { font-size: .9375rem; }
   [data-look="clubhouse"] .room-title h1 { font-size: 1.625rem; }

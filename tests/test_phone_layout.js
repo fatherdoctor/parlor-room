@@ -1,0 +1,175 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { test } = require("node:test");
+const { web, assets, serveApp } = require("./web_source.js");
+const fixture = require("./fixtures/room_snapshot.json");
+
+const short = "(pointer: coarse) and (max-height: 30rem) and (max-width: 60rem)";
+const phone = "(max-width: 44rem), " + short;
+const desktop = `not ((max-width: 44rem) or (${short}))`;
+
+test("styles and scripts share the phone boundary", async t => {
+  let definitions = 0, menuTitle = false;
+  for (const { name } of assets) {
+    if (!/\.(css|js)$/.test(name)) continue;
+    const source = fs.readFileSync(path.join(web, name), "utf8").replace(/\s+/g, " ");
+    const boundary = /(?:min|max)-width\s*:\s*(?:(?:44|44\.0625|49\.99|50|60)rem|(?:704|705|799|800|960)px)/;
+    if (name.endsWith(".css")) {
+      for (const [, query] of source.matchAll(/@media\s+([^{}]+)\{/g)) {
+        if (boundary.test(query)) {
+          assert.ok([phone, desktop, short + " and (orientation: landscape)"].includes(query.trim()), name + query);
+        }
+      }
+    } else {
+      for (const [, query] of source.matchAll(/["'`]([^"'`]*(?:min|max)-width[^"'`]*)["'`]/g)) {
+        if (!boundary.test(query)) continue;
+        if (!menuTitle && name === "menu/ui-menu.js" && query === "(max-width: 44rem)") {
+          menuTitle = true;
+          await t.test(name, { todo: "Menu title check is outside the permitted files" }, () => assert.equal(query, phone));
+          continue;
+        }
+        assert.equal(name, "shell/phone.js");
+        assert.equal(query, phone);
+        definitions++;
+      }
+    }
+  }
+  assert.equal(definitions, 1);
+});
+
+const views = [
+  // width, height, touch, phone
+  [412, 915, true, true], [915, 412, true, true], [780, 360, true, true], [780, 200, true, true],
+  [1280, 800, false, false], [1024, 768, false, false], [1180, 820, true, false], [1180, 420, true, false],
+];
+
+async function open(page, room) {
+  const session = room ? { ...fixture.room, kind: "room", room_kind: fixture.room.kind }
+    : { id: "rivet", label: "Rivet", provider: "codex", send: true, context: { model: "Example" } };
+  const messages = Array.from({ length: 48 }, (_, index) => ({
+    id: String(index + 1).padStart(32, "0"), seq: index + 1, kind: "message", role: "assistant",
+    text: "A line that wraps when the phone is upright. ".repeat(3) + index,
+    timestamp: 1797724800 + index, sender_id: fixture.members[0].id, mentions: [],
+  }));
+  const snapshot = room ? { ...fixture, earlier: null, images: {}, messages }
+    : { status: "Ready", generation: "demo", send: true, pictures: true, events: messages, pending: [] };
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventTarget {
+      constructor() { super(); window.stream = this; }
+      close() {}
+    };
+  });
+  await page.route("**/*", route => {
+    const file = new URL(route.request().url()).pathname;
+    if (file === "/api/sessions") return route.fulfill({ json: { sessions: [session] } });
+    if (file === "/api/room/summary") return route.fulfill({ json: {
+      room_generation: fixture.room_generation, last_seq: messages.length, member_count: fixture.members.length,
+    } });
+    return serveApp(route, file);
+  });
+  await page.goto("http://localhost/#s=" + session.id);
+  await page.waitForFunction(() => window.stream && document.documentElement.dataset.look);
+  await page.evaluate(data => window.stream.dispatchEvent(new MessageEvent("snapshot", { data: JSON.stringify(data) })), snapshot);
+  await page.locator(".message .copy:visible").first().waitFor();
+}
+
+async function check(page, room, mobile) {
+  const { width, height } = page.viewportSize();
+  assert.equal(await page.locator(".rail").isVisible(), !mobile);
+  assert.equal(await page.locator("#open-sessions").getAttribute("aria-controls"), mobile ? "session-drawer" : "session-rail");
+  if (room) {
+    assert.equal(await page.locator(".room-side").isVisible(), !mobile);
+    assert.equal(await page.locator(".face-row").isVisible(), mobile);
+  } else {
+    assert.equal(await page.locator(".composer-context").isVisible(), !mobile);
+  }
+  const box = page.locator(".composer:visible");
+  const field = box.locator("textarea");
+  await field.fill("A draft");
+  const panel = await box.boundingBox();
+  const text = await field.boundingBox();
+  const send = await box.locator(".send-button:visible").boundingBox();
+  assert.ok(panel.y + panel.height <= height && panel.x >= 0 && panel.x + panel.width <= width);
+  if (mobile && height > width) assert.ok(text.y + text.height <= send.y);
+  else assert.ok(text.x + text.width <= send.x && Math.abs(text.y - send.y) < 1);
+  const history = page.locator(room ? ".feed" : ".history");
+  const area = await history.boundingBox();
+  const head = await page.locator(room ? ".room-head" : ".topbar").boundingBox();
+  assert.ok(head.y >= 0 && head.y + head.height <= area.y + 1 && area.height >= 24 && area.y + area.height <= panel.y + 1);
+  if (mobile) assert.ok((await history.locator(".message .copy").last().boundingBox()).width >= .8 * width);
+
+  const controls = await page.locator(".topbar button:visible, .topbar h1:visible, .room-title:visible, " +
+    ".face-row button:visible, .composer textarea:visible, .composer button:visible").evaluateAll(nodes =>
+    nodes.map(node => node.getBoundingClientRect().toJSON()));
+  for (const [i, rect] of controls.entries()) {
+    assert.ok(rect.left >= 0 && rect.top >= 0 && rect.right <= width && rect.bottom <= height, JSON.stringify(rect));
+    for (const other of controls.slice(i + 1)) {
+      assert.ok(rect.bottom <= other.top || other.bottom <= rect.top || rect.right <= other.left || other.right <= rect.left,
+        JSON.stringify([rect, other]));
+    }
+  }
+}
+
+async function rotate(page, room) {
+  const history = page.locator(room ? ".feed" : ".history");
+  const settle = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  if (!room) {
+    await page.locator("#message").evaluate(async field => {
+      const blob = await new Promise(done => document.createElement("canvas").toBlob(done));
+      const data = new DataTransfer();
+      data.items.add(new File([blob], "picture.png", { type: blob.type }));
+      field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    await page.locator(".composer-pictures canvas").waitFor();
+  }
+  await history.evaluate(node => { node.scrollTop = 600; });
+  await settle();
+  const before = page.url();
+  const row = await history.evaluate(node => {
+    const top = node.getBoundingClientRect().top;
+    return [...node.querySelectorAll(".message")].findIndex(item => item.getBoundingClientRect().bottom > top);
+  });
+  assert.ok(row >= 0);
+  const position = () => history.evaluate(node => node.scrollTop);
+  const top = await position();
+  assert.ok(top > 0);
+  for (const viewport of [{ width: 915, height: 412 }, { width: 412, height: 915 }]) {
+    await page.setViewportSize(viewport);
+    await settle();
+    assert.equal(page.url(), before);
+    const area = await history.boundingBox();
+    const kept = await history.locator(".message").nth(row).boundingBox();
+    assert.ok(kept.y + kept.height > area.y && kept.y < area.y + area.height);
+    assert.equal(await page.locator(".composer:visible textarea").inputValue(), "A draft");
+    if (!room) assert.equal(await page.locator(".composer-pictures canvas").count(), 1);
+    if (viewport.width === 915) await page.locator("#open-sessions").click();
+    assert.ok(await page.locator("#session-drawer").isVisible());
+  }
+  await page.locator(".drawer-header button").click();
+  assert.ok(Math.abs(await position() - top) <= 1);
+}
+
+test("chat and room layout across phone, tablet and mouse screens", async () => {
+  const { chromium } = require("playwright");
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    for (const [width, height, touch, mobile] of views) {
+      for (const room of [false, true]) {
+        const page = await browser.newPage({ viewport: { width, height }, isMobile: touch, hasTouch: touch });
+        try {
+          await open(page, room);
+          await check(page, room, mobile);
+          if (width === 412) await rotate(page, room);
+        } catch (error) {
+          error.message = `${width}x${height} ${room ? "room" : "chat"}: ${error.message}`;
+          throw error;
+        } finally {
+          await page.close();
+        }
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+});

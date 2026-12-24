@@ -52,7 +52,7 @@
 .usage-bar::before { content: ""; display: block; inline-size: calc(var(--used) * 1%); block-size: 100%; background: var(--level); }
 .usage-reset { grid-column: 1 / -1; }
 .usage-body > button { justify-self: end; }
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   .usage-sheet { inset: auto 0 calc(100% - var(--visible-top, 0px) - var(--visible-height, 100%)); inline-size: 100%; margin: 0; border-width: 1px 0 0; border-radius: 1.1rem 1.1rem 0 0; }
-  .usage-body { padding: 1rem max(1rem, var(--corner-side)) max(1rem, var(--corner-bottom)); }
+  .usage-body { padding: 1rem var(--sheet-side) max(1rem, var(--corner-bottom)); }
 }

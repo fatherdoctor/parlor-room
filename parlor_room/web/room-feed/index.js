@@ -1,5 +1,6 @@
 // The shared room's view: its head, the feed, the members, and the operator's own post. The markup is the same for every
 // look (a folder of its own): this module names no look, no color and no face, only the words a look can read.
+import { PHONE } from "../shell/phone.js";
 import { ComposerBox, writeDraft } from "../composer/box.js";
 import { request } from "../core/api.js";
 import { can } from "../core/me.js";
@@ -183,7 +184,6 @@ function RoomDialog({ title, onClose, children }) {
 // targets beside the title: four, or three below 352 px. With more members the last place is the button "+2", which
 // opens the list.
 const NARROW = "(max-width: 21.99rem)";
-const PHONE = "(max-width: 49.99rem)";
 const places = () => (matchMedia(NARROW).matches ? 3 : matchMedia(PHONE).matches ? 4 : Infinity);
 function usePlaces() {
   const [count, setCount] = useState(places);

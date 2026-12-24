@@ -1,5 +1,6 @@
 // The one menu of a face: the same in the head, in the list of the members and at a message. It is a modal dialog, so the
 // browser keeps the focus in it, closes it on Escape and gives the focus back to the button that opened it.
+import { PHONE } from "../shell/phone.js";
 import { request } from "../core/api.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Face, memberName, providerWords, stateWords } from "./members.js";
@@ -26,7 +27,7 @@ export async function changeMember(action, roomId, memberId, extra) {
   }
 }
 
-export const isSheet = () => matchMedia("(max-width: 44rem)").matches;
+export const isSheet = () => matchMedia(PHONE).matches;
 
 // Below the face, or above it near the end of the page. The margin of the menu keeps it away from every edge.
 function place(node, at) {
