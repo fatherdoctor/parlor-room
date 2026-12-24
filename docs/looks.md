@@ -25,7 +25,7 @@ A look that does not load gives way to the default. When the default does not lo
 
    `schemes` lists what the style file draws. With only one of the two, the page keeps its own style in the other scheme. `faces` are the words an agent can get, at least eight, because a room holds eight agents. `person` is the word for the person who runs the room. `more` can list further faces that a person can choose; no agent gets one of them by itself, so a new one there changes nobody's face.
 3. Write `look.css`. Every rule starts with `[data-look="NAME"]`. The rules for light start with `[data-look="NAME"][data-scheme="light"]`. The name of each `@keyframes` starts with `NAME-`.
-4. Set every color token of `shell/app.css` in each scheme, and the eight member colors `--look-teal`, `--look-blue`, `--look-violet`, `--look-rose`, `--look-amber`, `--look-green`, `--look-slate` and `--look-brown`. The pages outside a room follow these tokens. Give the main color as six-digit hex in `--main` and its text in `--on-main`: **Settings → Colors** replaces `--main` and turns the quiet tokens that `web/lib/colors.js` lists to the hue of the chosen color. `--mine` and `--on-mine` are the ground and the text of the person's own message when a look fills it; let them follow `--main` and `--on-main`. A look without `--main` keeps its own colors.
+4. Set every color token of `shell/app.css` in each scheme, and the eight member colors `--look-teal`, `--look-blue`, `--look-violet`, `--look-rose`, `--look-amber`, `--look-green`, `--look-slate` and `--look-brown`. The pages outside a room follow these tokens. Give the main color as six-digit hex in `--main` and its text in `--on-main`: **Settings → Colors** replaces `--main` and turns the quiet tokens that `web/lib/colors.js` lists to the hue of the chosen color. `--mine` and `--on-mine` are the ground and the text of the person's own message when a look fills it; let them follow `--main` and `--on-main`, or give both a quiet pair of their own, as the default look does on a wide page. A look without `--main` keeps its own colors.
 5. Put images in the same folder as `.png` files. A face image is a square. The look sets the size on the page, about 22 to 64 pixels. Draw pixel art small (the default look uses 20 by 20 pixels and `image-rendering: pixelated`) and any other image at 128 by 128 pixels or more. The page's security header refuses `data:` addresses and other sites, and the server sends no other kind of image and no font file. Use system fonts.
 6. Add `NAME` to `LOOKS` in `web/looks.js`, and to `LOOKS` in `web/look-start.js` with the same `schemes` as in `look.js`. No other file of the page names a look, except that the head of `web/index.html` links the default. To change the default, change `DEFAULT_LOOK` in both scripts and that link.
 7. Run `node tests/test_looks.js`. It checks the folder, the reach of each rule, the files and the contrast. When the look has color tokens of its own, add their pairs to `OWN_PAIRS` in that file.
@@ -46,7 +46,7 @@ The markup is the same for every look.
 | Members and dialogs | `.member` with `.face`, `.name` and `small` (`.handle`, `.provider`), `.room-dialog`, `.dialog-head`, `.facts`, `.pitch`, `.name-form`, `.colors`, `.actions`, `.primary`, `.quiet` |
 | Lists and text | `.session-button`, `.unread`, `.empty-room` (`.faces`, `.choices`), `.new-line`, `.mention` (with `.at-person` when it names the person; the message then has `data-to-person`), `.table-scroll` |
 
-A one-on-one chat draws the same `.message[data-kind]` with `.body` and `.copy`, without a face and without `.by`, so one rule for the bubble serves both. Its time is `.stamp`, at the end of the last line. Put `.room` before a rule that places the face or its column.
+A one-on-one chat draws the same `.message[data-kind]` with `.body` and `.copy`, without a face and without `.by`, so one rule for the bubble serves both. Its time is `.stamp`. On a phone it stands at the end of the last line. On a wide page it shows while the pointer is on the message, and while the message or the conversation has the keyboard focus. Put `.room` before a rule that places the face or its column.
 
 States are attributes:
 
@@ -58,9 +58,23 @@ States are attributes:
 | `data-color` | a message, a member or a face | the member's color, one of the eight names |
 | `data-busy` | a face | the member's session works now. The look draws a small sign; the word "busy" stands beside it for a screen reader |
 | `data-away` | a face | no message reaches the member: it is offline, paused or muted. The word stands beside it for a screen reader |
+| `data-follows` | a message in a room | the message above it has the same author. A wide page then shows only the time. It holds for an author who left the room too |
+| `data-other` | a message in a room | it is of a person, but not of the one who reads the page |
 | `data-new` | a message | not read yet |
 | `data-folded` | a message | a long text, cut off with a button to open it |
 | `data-short` | a message | one plain paragraph of at most 40 characters |
+
+## A wide page
+
+From `44.0625rem` (705 px) on, a page has room for more than one panel, and it is drawn more quietly than a phone. A phone keeps its bubbles.
+
+- **Lines** stand only between the panels, round the message box and round code. Only the message box has a shadow.
+- **A message** has no frame and no ground. The person's own message has a quiet ground, stands at the right, is at most 75% wide, and has no face and no name. The message of another person looks like that of an agent.
+- **Messages in a row** of one author show the face and the name once. In a room each message has its time in sight.
+- **The text column** is 46.25rem wide, the same in a chat and in a room. Reading text is 0.875rem on a line of 1.3125rem.
+- **The top bar** is 2.5rem high. Its buttons keep their full target.
+
+The shared stylesheets hold these sizes and places, so every look has them. The look brings the colors. A color set of **Settings → Colors** writes its shades on the root element. The default look therefore sets its wide colors on `body`, inside `@media (min-width: 44.0625rem)`: a value there goes before one from the root. So the main color of a set, such as the blue of Charcoal, still marks links, Send and the focus, and the grounds, the lines and the messages are the same with every set. `node tests/test_looks.js` checks the contrast of these colors too.
 
 ## Faces
 

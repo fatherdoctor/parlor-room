@@ -2,7 +2,7 @@
 // look (a folder of its own): this module names no look, no color and no face, only the words a look can read.
 import { ComposerBox, writeDraft } from "../composer/box.js";
 import { request } from "../core/api.js";
-import { can } from "../core/me.js";
+import { can, me } from "../core/me.js";
 import { provide } from "../core/slots.js";
 import { getState, subscribe, useStore } from "../core/store.js";
 import { NoAgents, RoomActs, RoomName, useAct } from "../rooms/room-menu.js";
@@ -289,6 +289,32 @@ function MembersEntry() {
   }}>Members</button>`;
 }
 
+// Who wrote a message, or null for a notice. The ID of the sender says it, not the list of the members: an author who left
+// the room is still one author.
+function authorOf(item, account) {
+  if (item.role === "system") return null;
+  if (item.role === "user" && (account === null || item.sender_id === account)) return "own";
+  return `${item.role} ${item.sender_id}`;
+}
+
+// Marks the rows of the feed for the stylesheets: `data-follows` on a message below another one of its author, and
+// `data-other` on one of another person. It draws nothing. It stands before the feed, so its effect runs before the feed's
+// own: the rows have their height when the feed goes back to the reader's place.
+function RowMarks({ root, feed, posts, account }) {
+  useLayoutEffect(() => {
+    const authors = new Map((feed?.messages ?? []).filter(isShown).map(item => [item.id, authorOf(item, account)]));
+    for (const post of posts) authors.set(post.id, "own");
+    let before = null;
+    for (const row of root.current.querySelectorAll(".feed > .message")) {
+      const author = authors.get(row.dataset.messageId) ?? null;
+      row.toggleAttribute("data-follows", author !== null && author === before);
+      row.toggleAttribute("data-other", row.dataset.role === "operator" && author !== "own");
+      before = author;
+    }
+  });
+  return null;
+}
+
 // True when the room has no message to show, and no earlier page that could have one.
 function isSilent(feed) {
   return Boolean(feed) && feed.earlier === null && !feed.messages.some(isShown);
@@ -302,6 +328,10 @@ function Room({ entry }) {
   const writes = useStore(state => can("write", state));
   const administers = useStore(state => can("administer", state));
   const silent = useStore(state => isSilent(roomUi(state).feeds[roomId]) && !(writes && postsOf(roomId, state).length));
+  // For RowMarks: each change of the rows draws this view, and the feed in it, in one go.
+  const feed = useStore(state => roomUi(state).feeds[roomId]);
+  const posts = useStore(state => postsOf(roomId, state));
+  const account = useStore(state => me(state).account);
   // What an entry of the room in the menu "More" opened (rooms/room-menu.js).
   const [act, setAct] = useAct(roomId);
   const [menu, setMenu] = useState(null);
@@ -381,6 +411,7 @@ function Room({ entry }) {
         </div>
         <${HeadFaces} members=${members} opens=${opens} onMember=${openMenu} onList=${() => setRoomUi("listing", roomId, true)} />
       </header>
+      <${RowMarks} root=${root} feed=${feed} posts=${posts} account=${account} />
       ${nobody && silent ? html`<section class="feed" aria-label="Messages">${noAgents}</section>`
         : html`<${Feed} roomId=${roomId} snapshot=${snapshot} members=${members} about=${roomKind(room.kind)?.line}
         direct=${mention ? null : members[0]} writes=${writes} opens=${opens} onMember=${openMenu} onPerson=${onPerson}

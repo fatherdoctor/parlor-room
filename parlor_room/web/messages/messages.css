@@ -205,6 +205,12 @@
   .message { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
   .message > .body { grid-area: 1 / 1; }
   .message > .receipt { grid-area: 2 / 1; }
+  /* The text column of a chat and of a room (room-feed/room-feed.css) is the same: 46.25rem without the space at its sides. */
+  .conversation-footer { width: min(100%, 46.25rem + 2 * var(--room-side)); }
+  .events, .status-row:not(.visually-hidden) { width: min(100%, 46.25rem + 2 * var(--room-side) - 2 * var(--scrollbar)); }
+  .events { gap: 1.375rem; }
+  .activity { margin-block: calc(.5rem - 1.375rem); }
+  .pictures:not(:has(+ .copy:empty)) { margin-block-end: .75rem; }
 }
 @media (max-width: 44rem) {
   .events { touch-action: pan-y pinch-zoom; overflow-x: clip; }
