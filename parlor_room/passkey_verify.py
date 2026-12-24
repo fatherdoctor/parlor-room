@@ -1,5 +1,6 @@
 """Verify the two supported passkey signature types with the system OpenSSL."""
 
+import fcntl
 import os
 import re
 import stat
@@ -126,13 +127,16 @@ def _check_version(program, deadline):
 
 @contextmanager
 def _input_pipe(value):
-    read_fd, write_fd = os.pipe()
+    first_fd, write_fd = os.pipe()
     try:
-        try:
-            if os.write(write_fd, value) != len(value):
-                raise _Rejected("pipe")
-        finally:
-            os.close(write_fd)
+        if os.write(write_fd, value) != len(value):
+            raise _Rejected("pipe")
+        # The child's own standard streams replace 0 to 2: a key at 0 would be read from the data.
+        read_fd = fcntl.fcntl(first_fd, fcntl.F_DUPFD_CLOEXEC, 3)
+    finally:
+        os.close(write_fd)
+        os.close(first_fd)
+    try:
         yield read_fd
     finally:
         os.close(read_fd)

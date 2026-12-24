@@ -140,6 +140,15 @@ class VerifyInput(unittest.TestCase):
                 self.assertFalse(verify(ES256, _PUBLIC, b"message", _DER))
                 audit.assert_called_once_with("passkey_signature", "refused", code=code)
 
+    def test_input_pipe_never_takes_a_standard_stream(self):
+        script = ("import os, sys; from parlor_room.passkey_verify import _input_pipe\n"
+                  "os.close(0)\n"
+                  "with _input_pipe(b'key') as fd:\n"
+                  "    sys.exit(0 if fd > 2 and os.read(fd, 9) == b'key' else 3)\n")
+        done = subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[1],
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_four_checks_share_capacity_with_route_reservations(self):
         ready = threading.Barrier(5, timeout=10)
         release = threading.Event()
