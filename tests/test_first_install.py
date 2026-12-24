@@ -62,8 +62,12 @@ TEST_PORT = "PARLOR_TEST_PORT"
 SHARE_PORT = '''
 import sys
 if "serve" in sys.orig_argv:
+    import os
     from http.server import HTTPServer
+    from parlor_room.server import Handler
+
     HTTPServer.allow_reuse_port = True
+    Handler.version_string = lambda self: f"Parlor Room test process {os.getpid()}"
 '''
 COMMAND = re.compile(r"(?<![\w./-])(?:[\w./~-]*/)?parlor-room [a-z][a-z-]*(?: claude)?\b")
 PAGES = ("README.md", "docs/first-ten-minutes.md", "docs/setup-and-recovery.md",
@@ -114,9 +118,10 @@ class FirstInstallTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "linux", "the rules for a shared port are those of Linux")
     def test_no_other_server_takes_the_port_during_a_restart(self):
-        """The cause of the 401 with two real sites. A restart keeps the sign-in, because the access file holds it. Only
-        the server of another site that is set up for this very port answers our cookie with 401: one for another port
-        refuses the Host header with 403. While the test holds the port, that server cannot start."""
+        """A second site on the same port can return 401 for the first site's cookie.
+
+        The first site keeps the sign-in across a restart. Holding the port excludes ordinary servers.
+        """
         root, port = Path(self.enterContext(tempfile.TemporaryDirectory())), self.own_port()
         sharing = type("Sharing", (Server,), {"allow_reuse_port": True})
 
@@ -139,8 +144,7 @@ class FirstInstallTests(unittest.TestCase):
 
         access = site("ours").access
         cookie = f"{COOKIE}={access.redeem(access.issue())}"
-        # The second row is what happened with a port that nobody held: the other site gets past our hold only because
-        # it shares the port here.
+        # The other site shares the held port here so we can reproduce the likely cause of the reported 401.
         for step, name, status in (("before the stop", "ours", 200), ("another site while ours is down", "other", 401),
                                    ("after the restart", "ours", 200)):
             with self.subTest(step):
@@ -306,7 +310,8 @@ class FirstInstallTests(unittest.TestCase):
         except urllib.error.HTTPError as error:
             response = error
         with response:
-            self.assertEqual(response.status, status, f"Unexpected response to {path}")
+            server = response.headers.get("Server", "unidentified server")
+            self.assertEqual(response.status, status, f"Unexpected response to {path} from {server}")
             if path == "/":
                 return None
             if path.startswith("/api/events?"):

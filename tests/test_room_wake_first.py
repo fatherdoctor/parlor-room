@@ -314,8 +314,8 @@ class FirstWakeTests(unittest.TestCase):
     def register_again(self):
         saved = self.root / "saved.json"
         saved.write_text("{}")
-        # The kernel stamps a file with the time of its last clock tick, some milliseconds ago. The rows have the exact
-        # time, so a row written just before this save could look newer than it. A person is never that fast.
+        # The filesystem mtime can lag the clock used to timestamp the transcript row.
+        # Set it explicitly so this save orders after the row even within one clock tick.
         now = time.time_ns()
         os.utime(saved, ns=(now, now))
         os.replace(saved, self.root / "registration.json")
