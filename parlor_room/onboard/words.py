@@ -29,6 +29,12 @@ SENTENCES = {
     "full_path": "Your agents cannot find parlor-room, so we use its full path: {path}.",
     "strange_screen": "{name}'s screen is not recognized, so it cannot be woken. "
                       "Run: parlor-room doctor --screen {short}",
+    # For a link made by hand: `doctor --screen` may not know the agent under the name of its link.
+    "strange_by_hand": "{name}'s screen is not recognized, so it cannot be woken.",
+    "bad_link": "The page does not take the link {name}: it is not valid for this site. "
+                "Its owner links the agent again. See docs/linking-agents.md",
+    # The sentence is the one that the row of the page has (`link_health.SENTENCES`).
+    "away": "{name}: {sentence}",
     "no_member": "{name} cannot read its rooms: {reason}. Run: parlor-room join",
     # The two answers of `doctor --screen`.
     "no_agent": "No agent with the name {name} runs in this account.",
