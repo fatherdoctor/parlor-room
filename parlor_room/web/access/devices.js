@@ -11,6 +11,7 @@ import { answered, request } from "../core/api.js";
 import { can, identityEnded, me } from "../core/me.js";
 import { useStore } from "../core/store.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { qrCells } from "./qr.js";
 
 const ANSWER_MS = 20000;
 const LIST_FAILED = "Could not load the devices of the other people. Open Settings again to try again.";
@@ -136,10 +137,27 @@ function linkRefusal({ status, error, message }) {
   return status === undefined ? "No answer came. Try again." : "Could not make a link. Try again.";
 }
 
-// The link is a way in, so only the state of this component holds it. DevicesSetting draws a new one, with a new `key`,
-// when Settings closes and when the identity ends.
+const QUIET = 4; // The light cells around a code, which a camera needs to find it.
+
+// Dark on white whatever the look and the theme are, because not every camera reads a light code on a dark ground.
+function Scan({ cells }) {
+  const side = cells.length + 2 * QUIET;
+  // One box for each run of dark cells in a row.
+  const boxes = cells.flatMap((row, y) => [...row.join("").matchAll(/1+/g)].map(({ 0: { length }, index }) =>
+    `M${index + QUIET} ${y + QUIET}h${length}v1h-${length}z`));
+  return html`
+    <svg class="device-scan" role="img" aria-label="Scan this with the new device" viewBox=${`0 0 ${side} ${side}`}
+         shape-rendering="crispEdges">
+      <rect width=${side} height=${side} fill="white" />
+      <path d=${boxes.join("")} fill="black" />
+    </svg>
+  `;
+}
+
+// The link is a way in, so only the state of this component holds it, as text and as a code. DevicesSetting draws a new
+// one, with a new `key`, when Settings closes and when the identity ends.
 function AddDevice() {
-  const [made, setMade] = useState(null); // {link, seconds}
+  const [made, setMade] = useState(null); // {link, cells, seconds}, and `cells` is null for a link too long for a code
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const sent = useRef(false);
@@ -184,7 +202,8 @@ function AddDevice() {
     if (!here.current || identityEnded()) return;
     setBusy(false);
     if (answer) {
-      setMade({ link: answer.link, seconds: answer.seconds > 0 ? answer.seconds : LINK_SECONDS });
+      const seconds = answer.seconds > 0 ? Math.min(answer.seconds, LINK_SECONDS) : LINK_SECONDS;
+      setMade({ link: answer.link, cells: qrCells(answer.link), seconds });
       words = "The link is ready. Open it on the new device.";
     }
     setNote(words);
@@ -208,6 +227,7 @@ function AddDevice() {
               onClick=${add}>Add a device</button>
       ${made ? html`
         <div ref=${box}>
+          ${made.cells ? html`<${Scan} cells=${made.cells} />` : null}
           <code ref=${code}>${made.link}</code>
           <button type="button" class="secondary" onClick=${copy}>Copy</button>
           <p class="dialog-note">Works once, for ten minutes.</p>

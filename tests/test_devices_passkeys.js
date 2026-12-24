@@ -148,6 +148,7 @@ test("the link goes when Settings closes, when its time ends, and when the ident
       await site.link.waitFor();
       await end(site);
       await site.link.waitFor({ state: "detached" });
+      assert.equal(await site.dialog.locator(".device-add svg").count(), 0, `${name}: the code goes with the link`);
       if (name === "Settings closes") {
         await site.openSettings();
         assert.equal(await site.link.count(), 0, name);
@@ -227,6 +228,8 @@ test("at 360 px the passkeys and the link fit, and each button has room for a fi
     await add(0, "press");
     await link.waitFor();
     assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), "nothing scrolls sideways");
+    const scan = await dialog.locator(".device-add svg").boundingBox();
+    assert.ok(scan.width >= 180 && Math.abs(scan.width - scan.height) < 1, `the code has ${scan.width} x ${scan.height} px`);
     const buttons = await dialog.locator(".device-add button").all();
     assert.equal(buttons.length, 2);
     for (const button of buttons) {

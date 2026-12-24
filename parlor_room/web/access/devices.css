@@ -20,6 +20,8 @@
 .device-add .secondary { margin-inline-start: calc(-.8rem - var(--tap-edge)); }
 .device-add p { margin-block: 0 .4rem; overflow-wrap: anywhere; }
 .device-add [role="status"]:empty { margin: 0; }
+/* The code to scan. Its white edge is a part of it, so nothing rounds or covers it. */
+.device-scan { display: block; inline-size: 15rem; min-inline-size: 180px; max-inline-size: 100%; block-size: auto; margin-block-end: .6rem; }
 .device-add code {
   display: block;
   padding: .6rem .75rem;
