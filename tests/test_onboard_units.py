@@ -125,10 +125,10 @@ class UnitTests(unittest.TestCase):
             record = join.Join(agent, [agent], place).run()
         return record, out.getvalue()
 
-    def command(self, *words):
+    def command(self, *words, stderr=None):
         """`(exit code, standard output)` of a command in this process."""
         out, code = io.StringIO(), 0
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(stderr if stderr is not None else io.StringIO()):
             try:
                 main(list(words))
             except SystemExit as end:
@@ -268,9 +268,10 @@ class UnitTests(unittest.TestCase):
         record, _ = self.join(self.agent())
         before = self.files(record), self.running(record.id)
         for words in (["--system"], ["--take-over"], ["--keep", "--system"], ["--keep", "--take-over"]):
+            err = io.StringIO()
             with self.subTest(words=words):
-                # 2 is the refusal of the arguments, before any command runs.
-                self.assertEqual(self.command("unit", record.id, *words), (2, ""))
+                self.assertEqual(self.command("unit", record.id, *words, stderr=err), (2, ""))
+                self.assertIn(f"unrecognized arguments: {words[-1]}", err.getvalue())
                 self.assertEqual((self.files(record), self.running(record.id)), before)
 
 

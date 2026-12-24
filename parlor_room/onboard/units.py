@@ -40,10 +40,11 @@ ANY = "%i"  # In the unit file of the account systemd puts the ID of the agent h
 
 
 def add_arguments(commands):
-    unit = commands.add_parser("unit", help="what keeps the helper of one linked agent; `join` uses it")
+    unit = commands.add_parser("unit", usage="%(prog)s ID --keep",
+                               help="what keeps the helper of one linked agent; `join` uses it")
     unit.add_argument("id", metavar="ID", help="the ID of the agent, as `join` gave it")
-    unit.add_argument("--keep", action="store_true", required=True,
-                      help="run the helper, and start it again when it ends")
+    unit.add_argument("--keep", action="store_true", help="run the helper, and start it again when it ends")
+    unit.set_defaults(unit_error=unit.error)
 
 
 def own_command(*words):
@@ -217,6 +218,9 @@ def keep(record):
 
 
 def run(args):
+    # Check after parsing so an unknown option is reported before a missing --keep.
+    if not args.keep:
+        args.unit_error("the following arguments are required: --keep")
     from . import join
     try:
         record = next((record for record in member_files.records() if record.id == args.id), None)
