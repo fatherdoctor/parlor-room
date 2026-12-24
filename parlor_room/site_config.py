@@ -5,8 +5,10 @@ settings editor) passes through `load_site_config`, so one set of rules validate
 """
 
 import copy
+import ipaddress
 import posixpath
 import re
+import subprocess
 import unicodedata
 from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
@@ -56,6 +58,17 @@ TOKEN_SHA256 = re.compile(r"[0-9a-f]{64}")
 WAKE_LEDGER_NAME = "wake-ledger.jsonl"
 # The folder of the rooms that the page makes, beside the access file, and what stands in it.
 ROOM_DATA_NAME, CATALOG_NAME, DELETED_NAME, SOCKET_NAME = "rooms", "catalog.sqlite", "deleted", "agents.sock"
+# Sign-in with a passkey (docs/designs/sign-in.md, section 5).
+DEFAULT_OPENSSL = "/usr/bin/openssl"
+OPENSSL_SECONDS = 5
+OPENSSL_VERSION = re.compile(r"OpenSSL (\d+)\.(\d+)\.(\d+)")
+# Small letters only: a browser writes a host so, and a passkey is bound to exactly these letters.
+DOMAIN_NAME = re.compile(r"(?=.{1,253}\Z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
+# A browser reads a host with such a last part as an IP address, also in a short form such as 127.1.
+NUMBER_LABEL = re.compile(r"[0-9]+|0x[0-9a-f]*")
+NO_PASSKEY_NAME = ("Passkeys are off: this site has no name that a passkey can use (HTTPS with a trusted certificate, or "
+                   "parlor.localhost)")
+NO_OPENSSL = "Passkeys are off: they need the program openssl, version 1.1.1 or newer, at {path}"
 
 
 @dataclass(frozen=True)
@@ -132,6 +145,20 @@ class SiteLink:
 
 
 @dataclass(frozen=True)
+class SignIn:
+    """The block `sign_in`: the name that a passkey belongs to, and the program that checks a signature."""
+
+    name: str
+    # The one canonical origin, as a browser writes it. A printed link and the check of a passkey both take it here.
+    origin: str
+    openssl: str = DEFAULT_OPENSSL
+
+    @property
+    def is_local(self):
+        return is_localhost(self.name)
+
+
+@dataclass(frozen=True)
 class SiteDefaults:
     name: str
     time_zone: str
@@ -141,6 +168,8 @@ class SiteDefaults:
     room_data: str | None = None
     # The path of the one member socket of the site, or None: no room of the page can have an agent then.
     agent_socket: str | None = None
+    # The key `sign_in`, or None for a site from before. No browser gets it.
+    sign_in: SignIn | None = None
 
     def description(self):
         """The defaults a signed-in browser needs; a device preference overrides each display value.
@@ -545,8 +574,63 @@ def parse_agent_socket(config, rooms, room_data):
     return path
 
 
+def is_localhost(name):
+    return name == "localhost" or name.endswith(".localhost")
+
+
+def parse_sign_in(config):
+    """The block `sign_in` as a SignIn, or None for a configuration without it. A real name without a certificate is
+    taken: that site starts, and `passkeys_missing` says why it can have no passkey."""
+    if "sign_in" not in config:
+        return None
+    raw = config["sign_in"]
+    if not isinstance(raw, dict) or "name" not in raw or set(raw) - {"name", "openssl"}:
+        raise ValueError("The sign_in block holds name, and may hold openssl")
+    name, hosts = raw["name"], config["hosts"]
+    if (not isinstance(name, str) or not DOMAIN_NAME.fullmatch(name)
+            or NUMBER_LABEL.fullmatch(name.rpartition(".")[2])):
+        raise ValueError("The sign_in name is a domain name in small letters, never an IP address")
+    if not isinstance(hosts, list) or not all(isinstance(host, str) for host in hosts):
+        raise ValueError("Configure hosts as a list of texts")
+    scheme, usual_port = ("https", 443) if config.get("certificate") else ("http", 80)
+    origins = set()
+    for host in hosts:
+        if host.partition(":")[0] == name:
+            port = urlsplit(f"//{host}").port
+            # A browser leaves the usual port out of an origin.
+            origins.add(f"{scheme}://{name}" + ("" if port in (None, usual_port) else f":{port}"))
+    if len(origins) != 1:
+        raise ValueError("The sign_in name must be the host part of exactly one entry of hosts")
+    if is_localhost(name):
+        binds = map(ipaddress.ip_address, config.get("binds", [config.get("bind")]))
+        clients = map(ipaddress.ip_network, config["clients"])
+        if not all(place.is_loopback for place in (*binds, *clients)):
+            raise ValueError("A site whose sign_in name ends in localhost has only loopback addresses in binds and clients")
+    return SignIn(name, origins.pop(), room_path(raw.get("openssl", DEFAULT_OPENSSL), "The sign_in openssl"))
+
+
+def openssl_is_fit(path):
+    """Whether the program at `path` says that it is OpenSSL 1.1.1 or newer. Every doubt is a no."""
+    try:
+        done = subprocess.run([path, "version"], stdin=subprocess.DEVNULL, capture_output=True, env={}, cwd="/",
+                              timeout=OPENSSL_SECONDS)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    found = OPENSSL_VERSION.match(done.stdout.decode("ascii", "replace"))
+    return done.returncode == 0 and found is not None and tuple(map(int, found.groups())) >= (1, 1, 1)
+
+
+def passkeys_missing(site):
+    """None when the site is fit for a passkey, else the one sentence that names what is missing. It starts `openssl`, so
+    ask it for a command or a page and not for each request. Whether a browser trusts the certificate is not seen here."""
+    sign_in = site.sign_in
+    if sign_in is None or not (sign_in.is_local or sign_in.origin.startswith("https://")):
+        return NO_PASSKEY_NAME
+    return None if openssl_is_fit(sign_in.openssl) else NO_OPENSSL.format(path=sign_in.openssl)
+
+
 def load_site_config(config):
-    """Upgrade a configuration and validate its site block, session IDs and rooms; return the upgraded
+    """Upgrade a configuration and validate its site block, session IDs, rooms and sign-in name; return the upgraded
     configuration and the site."""
     upgraded = upgrade(config)
     site = parse_site(upgraded.get("site", {}))
@@ -565,4 +649,5 @@ def load_site_config(config):
     rooms = parse_rooms(upgraded)
     parse_wake_ledger(upgraded, rooms)
     room_data = parse_room_data(upgraded, rooms)
-    return upgraded, replace(site, room_data=room_data, agent_socket=parse_agent_socket(upgraded, rooms, room_data))
+    return upgraded, replace(site, room_data=room_data, agent_socket=parse_agent_socket(upgraded, rooms, room_data),
+                             sign_in=parse_sign_in(upgraded))

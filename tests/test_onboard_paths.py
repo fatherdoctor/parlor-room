@@ -104,7 +104,9 @@ class OriginTests(unittest.TestCase):
                                     (["room.test"], None)):
                 with (self.subTest(hosts), patch("parlor_room.main.need_person"),
                       patch("parlor_room.access.Access.issue", return_value="value") as issue):
-                    path.write_text(json.dumps({**new_config(path, 8447, None), "hosts": hosts}))
+                    config = {**new_config(path, 8447, None), "hosts": hosts}
+                    del config["sign_in"]  # Its name is none of these hosts.
+                    path.write_text(json.dumps(config))
                     code, out, _ = run("enroll-device", path)
                     if expected is None:
                         self.assertEqual((code, out), (1, ""))
