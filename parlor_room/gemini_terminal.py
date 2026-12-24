@@ -33,8 +33,8 @@ from .terminal_gate import AgentEnded, DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate, read_registration
 from .terminal_readiness import is_rule_line, plain_rows, queued_messages
 from .transcript import (
-    HistoryScan, MAX_FOLLOWED, MAX_HISTORY_SCAN, MAX_TAIL, NEW, RECEIPT_CLOCK_MARGIN, Receipt, complete_lines_backwards,
-    gemini_media_names, gemini_user_text, new_place, recorded_time, same_text,
+    HistoryScan, MAX_ASKED, MAX_FOLLOWED, MAX_HISTORY_SCAN, MAX_TAIL, NEW, RECEIPT_CLOCK_MARGIN, Receipt,
+    complete_lines_backwards, gemini_media_names, gemini_message_id, gemini_user_text, line_feeds, new_place, recorded_time,
 )
 
 
@@ -153,7 +153,6 @@ class GeminiPictureSend(PictureSend):
         self.owner = pictures.Owner()
         self.place = pictures.OwnPlace(self.owner.place.path / "gemini", self.owner.place.path)
         self.file = pictures.digest(str(gate.transcript))[:32] + ".json"
-        self.message = None
         self.content = {}
 
     def look(self, off=False):
@@ -217,12 +216,11 @@ class GeminiPictureSend(PictureSend):
             self.place.delete(self.file)
 
     def enter(self, message):
-        self.message = message
         self.content = {"text": pictures.digest(message),
                         "pictures": [digest.hex() for _, digest in self.attempt.files]}
         size = self.size() or 0
         # A record from before this Enter belongs to an earlier send. What comes behind `size` can be of this one.
-        self.settle(size)
+        self.settle(self.content, size)
         current = {"id": self.request["submission"], "start": size, "time": time.time(), **self.content}
         self.keep([*self.kept(), current])
         try:
@@ -231,12 +229,22 @@ class GeminiPictureSend(PictureSend):
             if self.attempt.state == "unsent":
                 self.keep([row for row in self.kept() if row["id"] != current["id"]])
 
-    def settle(self, end=None):
+    def settle_all(self):
+        """`settle` for every open send of this conversation."""
+        contents = []
+        for row in self.kept():
+            content = {key: row[key] for key in ("text", "pictures")}
+            if content not in contents:
+                contents.append(content)
+        for content in contents:
+            self.settle(content)
+
+    def settle(self, content, end=None):
         """Give the records up to `end` to the open sends with this text and these pictures: the message of each send
         that is proven now. With fewer records than open sends nobody can say whose they are, and nothing changes."""
         rows = self.kept()
-        group = [row for row in rows if all(row[key] == value for key, value in self.content.items())]
-        found = self.records(group[0]["start"], end) if group else []
+        group = [row for row in rows if all(row[key] == value for key, value in content.items())]
+        found = self.records(content, group[0]["start"], end) if group else []
         if len(found) < len(group) or any(stamp < row["time"] - RECEIPT_CLOCK_MARGIN
                                           for row, (_, stamp) in zip(group, found)):
             return {}
@@ -269,12 +277,13 @@ class GeminiPictureSend(PictureSend):
         with source:
             return os.fstat(source.fileno()).st_size
 
-    def records(self, start, end):
-        """`(message ID, time)` of each record from `start` on that proves this text and these pictures, oldest first."""
+    def records(self, content, start, end):
+        """`(message ID, time)` of each message from `start` on whose record proves this text and these pictures, oldest
+        first. A step that is written twice is one message."""
         source = self.transcript()
         if source is None:
             return []
-        found = []
+        found = {}
         with source:
             size = os.fstat(source.fileno()).st_size
             scan = HistoryScan(MAX_HISTORY_SCAN)
@@ -285,23 +294,25 @@ class GeminiPictureSend(PictureSend):
                     row = json.loads(line)
                 except (ValueError, RecursionError):
                     continue
-                message = turn_id_for_row(row)
-                if message is None or not same_text(gemini_user_text(row), self.message, "gemini"):
+                message = gemini_message_id(self.gate.transcript, row)
+                if message is None or pictures.digest(line_feeds(gemini_user_text(row))) != content["text"]:
                     continue
                 stamp = recorded_time(row.get("created_at"))
-                if stamp is not None and stamp <= time.time() + RECEIPT_CLOCK_MARGIN and self.same_pictures(row):
-                    found.append((message, stamp))
-        return found[::-1]
+                if (stamp is not None and stamp <= time.time() + RECEIPT_CLOCK_MARGIN
+                        and self.same_pictures(row, content["pictures"])):
+                    found.pop(message, None)
+                    found[message] = stamp
+        return list(found.items())[::-1]
 
-    def same_pictures(self, row):
-        names, wanted = gemini_media_names(row), self.content["pictures"]
+    def same_pictures(self, row, wanted):
+        names = gemini_media_names(row)
         return (names is not None and len(names) == len(wanted)
                 and all(upload_digest(self.gate.transcript, name, self.gate.uid) == digest
                         for name, digest in zip(names, wanted)))
 
     def receipt(self):
         while time.monotonic() < self.deadline:
-            message = self.settle().get(self.request["submission"])
+            message = self.settle(self.content).get(self.request["submission"])
             if message is not None:
                 self.attempt.state, self.attempt.message = "delivered", message
                 return
@@ -504,6 +515,21 @@ class GeminiGate(RegisteredGate):
 
         return pictures.attempt(request.get("submission"), records, submit)
 
+    def picture_receipts(self, request):
+        """The message ID of each asked submission that is proven by now: a record can come long after the time limit of its
+        send. This only reads the terminal's files and presses no key."""
+        asked = request.get("submissions")
+        if (not self.pictures_tried or not isinstance(asked, list) or not 1 <= len(asked) <= MAX_ASKED
+                or not all(map(pictures.is_id, asked))):
+            return {}
+        with self.lock():
+            GeminiPictureSend(self, None, 0, None, request).settle_all()
+        folder = pictures.Owner().place.path
+        raw = pictures.OwnPlace(folder / "submissions", folder).read("0.json", pictures.MIB)
+        entries = json.loads(raw) if raw else {}
+        return {key: entries[key]["message_id"] for key in asked
+                if key in entries and entries[key].get("state") == "delivered" and "message_id" in entries[key]}
+
     def controls(self):
         result = {"send": True, "queue": False}
         result.update(dict.fromkeys(UNSUPPORTED, False))
@@ -571,6 +597,9 @@ class GeminiHandler(socketserver.BaseRequestHandler):
                 elif kind == "status":
                     action = None
                     reply = gate.status()
+                elif kind == "picture_receipts":
+                    action = None
+                    reply = {"receipts": gate.picture_receipts(request)}
                 elif kind == "send":
                     action = "gate_send"
                     accepted = gate.send(request, uid)

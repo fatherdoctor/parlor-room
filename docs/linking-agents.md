@@ -408,7 +408,8 @@ at the box, so it takes along what stands there, as it does with a draft.
 
 `delivered` needs the text, the time, the number of pictures, and copies with the same bytes in the same order. After
 an `unsure` send, a second one with the same text and pictures stays `unsure` too, unless the record of the first came
-before its Enter or both records are there. The helper keeps the open sends for 30 days in the folder `gemini` of its
+before its Enter or both records are there. While the page is open, the server asks the helper about its uncertain
+sends, so a record that comes late still turns them into `delivered`; asking presses no key. The helper keeps the open sends for 30 days in the folder `gemini` of its
 picture folder.
 
 ## Show a picture in the chat

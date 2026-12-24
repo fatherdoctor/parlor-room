@@ -37,6 +37,8 @@ PICTURE_TEXT = re.compile(rb"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/=]{16384,}")
 PICTURE_SIGNS = re.compile(r"\s*(?:\[Image #\d+\]\s*)+")
 PICTURE_NOTICE = "Image not shown"
 PICTURE_LEFT = "A picture is still in the box of the terminal. Remove it there."
+# How many uncertain sends the server asks the gate of Gemini about at once. The answer must fit in 1024 bytes.
+MAX_ASKED = 8
 TURN_DURATION = object()
 MAX_EVENTS = 80
 MAX_TEXT = 6000
@@ -479,6 +481,15 @@ def gemini_media_names(row):
             return None
         names.append(name)
     return names or None
+
+
+def gemini_message_id(path, row):
+    """The ID of a prompt that pictures are bound to, or None. The steps count from the start in each conversation, so the
+    transcript is a part of it. The gate and the server both make it here."""
+    step = row.get("step_index") if isinstance(row, dict) and gemini_user_text(row) is not None else None
+    if type(step) is not int or step < 0:
+        return None
+    return f"{media.digest(str(path))[:16]}:step-{step}"
 
 
 def gemini_calls(row):
@@ -1176,6 +1187,9 @@ class TranscriptAdapter:
             known = type(milliseconds) in (int, float) and 0 <= milliseconds <= 2**53 - 1
             return recorded, TURN_DURATION, milliseconds / 1000 if known else None, context, None
         proof = picture_record(row) if self.provider == "claude" else None
+        if self.provider == "gemini" and row.get("media") and (message := gemini_message_id(self.path, row)):
+            # It names the message and proves nothing: only the gate can compare the copies.
+            proof = PicturePrompt(None, None, message, "", 0, None)
         return recorded, self.format.step(row, offset), self.format.display(row), context, proof
 
     def history(self, source, info, end, *, paging=False, before=None):
@@ -1341,6 +1355,20 @@ class TranscriptAdapter:
             raise ValueError
         reply = self.exchange({"type": "picture", "picture": receipt, "call": call}, timeout=2)
         return reply["data"], reply["caption"]
+
+    def late_receipts(self, submissions):
+        """The message ID of each of these sends that the gate of Gemini has proven by now. It types nothing."""
+        if not self.input_socket or self.provider != "gemini" or not self.pictures:
+            return {}
+        try:
+            reply = self.exchange({"type": "picture_receipts", "transcript": self.generation,
+                                   "submissions": submissions}, timeout=0.7)
+        except (OSError, RuntimeError, ValueError):
+            return {}
+        found = reply.get("receipts")
+        if not isinstance(found, dict):
+            return {}
+        return {key: value for key, value in found.items() if key in submissions and media.is_name(value)}
 
     def send_pictures(self, message, generation, submission, records):
         if not self.pictures:

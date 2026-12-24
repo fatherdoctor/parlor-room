@@ -453,9 +453,9 @@ class Delivery(unittest.TestCase):
                 gate, box = self.gemini("silent")
                 gate.picture_seconds = 1.5
                 self.assertEqual(self.send(gate, shades(1), text, first)["state"], "unsure")
+                path = self.root / "Pebble.png"
+                path.write_bytes(picture(1))
                 if early:
-                    path = self.root / "Pebble.png"
-                    path.write_bytes(picture(1))
                     box.write_record([path], text)
                 # A new gate: the open send is known from the disk.
                 gate, box = self.gemini()
@@ -467,6 +467,53 @@ class Delivery(unittest.TestCase):
                 self.assertEqual(box.keys, ["path", "text", "enter"])
                 if early:
                     self.assertNotEqual(answers[0]["message_id"], answers[1]["message_id"])
+                    continue
+                info = gate.transcript.stat()
+                request = {"transcript": f"{info.st_dev}:{info.st_ino}", "submissions": [first, second]}
+                last = gate.transcript.read_text().splitlines()[-1]
+                with gate.transcript.open("a") as out:
+                    print(last, file=out)
+                self.assertEqual(gate.picture_receipts(request), {}, "one step written twice is one message")
+                box.write_record([path], text)
+                found = gate.picture_receipts(request)
+                self.assertEqual((set(found), len(set(found.values()))), ({first, second}, 2))
+                self.assertEqual(box.keys, ["path", "text", "enter"])
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_gemini_answer_reaches_the_page(self):
+        gate, box = self.gemini()
+        self.serve(gate.endpoint, GeminiHandler, gate=gate)
+        session = self.gemini_session(gate, gate.endpoint)
+
+        def send(text):
+            view = session.read()["generation"]
+            record = self.store.save("rivet", "kite", value(), PNG, "image/png")
+            submission = value()
+            return record["id"], submission, session.send_pictures(self.store, "kite", text, view, submission, [record["id"]])
+
+        def check(picture_id, submission):
+            """The bubble of this submission shows its picture, and no other bubble does."""
+            snap = session.read()
+            row = next(row for row in snap["submissions"] if row["id"] == submission)
+            bubbles = [event["message_id"] for event in snap["events"]
+                       if [item["id"] for item in event.get("pictures", [])] == [picture_id]]
+            self.assertEqual((row["state"], bubbles), ("delivered", [row["message_id"]]))
+
+        for text in ("Moss", ""):
+            with self.subTest(text):
+                picture_id, submission, answer = send(text)
+                self.assertEqual(answer, {"state": "delivered"})
+                check(picture_id, submission)
+        box.mode, gate.picture_seconds = "silent", 1.5
+        picture_id, submission, answer = send("Pebble")
+        self.assertEqual(answer, {"state": "unsure"})
+        self.assertEqual({row["id"]: row["state"] for row in session.read()["submissions"]}[submission], "unsure")
+        keys = list(box.keys)
+        box.write_record([self.owner / f"{picture_id}.png"], "Pebble")
+        check(picture_id, submission)
+        self.assertEqual(box.keys, keys)
+        box.mode, box.cancel = "stays", True
+        self.assertEqual(send("Juniper")[2], {"state": "unsent", "reason": "attached"})
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_gemini_send_and_a_restart_of_both_sides(self):
