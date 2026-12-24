@@ -371,7 +371,7 @@ async function test() {
   for (const [name, feedback, change, line] of [
     ["an older line and a question without a card", said, { status: open }, /^Answer .*terminal/],
     ["the words after a press of Stop, and the turn is still there", said,
-      { status: open, controls: stop, stopPress: { token: "one" } }, /^Earlier/],
+      { status: open, controls: stop, stopPress: { token: "one" } }, /^Earlier line Answer .*terminal/],
     ["an older line and a question with a card", said, { status: open, pending: [card] }, /^Earlier/],
     ["the snapshot is older than the confirmed decision", decided([]), { status: open, pending: [], resolved: new Set(["1"]) }, /^Earlier/],
     ["another question without a card after a decision", decided([]), { status: open, pending: [] }, /^Answer .*terminal/],
@@ -401,6 +401,14 @@ async function test() {
     h.env.renderFooter();
     assert.match(h.notice.textContent, /^Earlier/, name);
     assert.equal(/terminal/.test(h.notice.textContent), namesTerminal, name);
+  }
+
+  // A line that comes while a question without a card is open names the terminal too. Only a stop on its way stands alone.
+  for (const [text, namesTerminal] of [["Stopping…", false], ["Stopped.", true], ["Could not stop. It still works.", true]]) {
+    const h = makeHarness({ approvals: true }, { status: open, feedback: { text, error: false } }, "");
+    h.env.renderFooter();
+    assert.ok(h.notice.textContent.startsWith(text), text);
+    assert.equal(/in the terminal/.test(h.notice.textContent), namesTerminal, text);
   }
 
   // Typing takes the line away, and the question that was answered here does not come back as one for the terminal.

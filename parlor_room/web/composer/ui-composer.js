@@ -296,12 +296,14 @@ export function renderFooter() {
     }
   }
   if (state.feedback) {
+    const { text, error } = state.feedback;
     // The word on one question must not hide another one that has no card. The error lines name the terminal themselves.
     const others = state.pending?.filter(item => String(item.id) !== decision?.id) ?? [];
-    const anotherWaits = inTerminal && decision && !state.feedback.error
-      && (separateWait || decision.passed || (others.length > 0 && !cardsCover(active, { pending: others })));
-    setNotice(anotherWaits ? `${state.feedback.text} Answer permission prompts in the terminal.` : state.feedback.text,
-      state.feedback.error);
+    // Nor does any other line that stays, such as the word on a stop. Only "Stopping…" stands alone: its verdict comes.
+    const anotherWaits = inTerminal && (decision
+      ? !error && (separateWait || decision.passed || (others.length > 0 && !cardsCover(active, { pending: others })))
+      : text !== "Stopping…" && !text.includes("in the terminal"));
+    setNotice(anotherWaits ? `${text} Answer permission prompts in the terminal.` : text, error);
   } else if (inTerminal) {
     // A question of a terminal session with a Stop to offer: one Escape says no to it (docs/designs/stop-a-turn.md,
     // section 4). Stop never says yes. Approvals that wait for a decision (`pending`) keep the old line, and so does
