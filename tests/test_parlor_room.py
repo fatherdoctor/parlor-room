@@ -1220,6 +1220,37 @@ class WebTests(unittest.TestCase):
                 self.assertEqual("x".join(map(str, dimensions)), icon["sizes"])
         self.check(403, "GET", "/app.webmanifest", host="unrelated.test", origin=None)
 
+    def test_recovery_notice_and_account_selection(self):
+        config = Path(self.temp.name) / "cli.json"
+        config.write_text(json.dumps({"binds": ["127.0.0.1"], "port": 0, "hosts": ["parlor-room.test"],
+                                     "clients": ["127.0.0.1/32"], "access_file": str(self.access.path),
+                                     "sessions": []}))
+        self.access.path.write_text(json.dumps({"schema": 1, "sessions": []}))
+        out, err = io.StringIO(), io.StringIO()
+        with (contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),
+              patch("parlor_room.main.Server"), patch("parlor_room.room.service.running"),
+              patch("parlor_room.main.need_person")):
+            main(["serve", str(config)])
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(len(err.getvalue().splitlines()), 1)
+            self.assertIn("key", err.getvalue())
+            args = [str(config), "http://parlor-room.test"]
+            with self.assertRaises(SystemExit):
+                main(["enroll-device", *args])
+            self.assertEqual(out.getvalue(), "")
+            main(["key", *args])
+            self.access.change(lambda data: data["accounts"].append({"label": "Moss"}))
+            owner, viewer = self.access.accounts()["accounts"]
+            for command, person in (("enroll-device", viewer), ("key", owner)):
+                out.seek(0)
+                out.truncate()
+                main([command, *args, "--account", person["id"]])
+                link, = out.getvalue().splitlines()
+                value = link.split("=", 1)[1]
+                self.assertNotIn(value, err.getvalue())
+                browser = self.access.redeem(value)
+                self.assertEqual(self.access.principal(browser).account_id, person["id"])
+
     def test_enrollment_cli_refuses_non_tty_output(self):
         config = Path(self.temp.name) / "cli.json"
         config.write_text(json.dumps({"binds": ["127.0.0.1"], "port": 0, "hosts": ["parlor-room.test"],
@@ -1252,7 +1283,7 @@ class WebTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     main([*args, "http://unrelated.test"])
                 main([*args, origin])
-        issue.assert_called_once_with(reset=True)
+        issue.assert_called_once_with(reset=True, account=None)
         self.assertEqual(stdout.getvalue(), origin + "/#key=synthetic-link\n")
 
     @unittest.skipUnless(hasattr(os, "openpty"), "needs a pseudo terminal")
