@@ -67,6 +67,13 @@ class MaskingTests(unittest.TestCase):
         value = f"{prefix}{'a' * 35}.{prefix}{'b' * 600}.{'c' * 86}"
         self.assertEqual(mask_text(value), MASKED)
 
+    def test_jwt_header_can_contain_another_prefix(self):
+        prefix = "ey" + "J"
+        for tail in ("b", "bbbb"):
+            with self.subTest(tail=tail):
+                value = f"{prefix}aaaa-{prefix}{tail}.{prefix}cccc.dddddddd"
+                self.assertEqual(mask_text(f"before {value} after"), f"before {MASKED} after")
+
     def test_non_tokens_and_non_strings_come_back_unchanged(self):
         cases = [
             ("empty", ""),
@@ -106,8 +113,9 @@ class MaskingTests(unittest.TestCase):
 
     def test_a_long_color_code_is_an_edge(self):
         value = ("gh" + "p_") + "x" * 40
-        code = "[38;2;255;255;255;48;2;0;0;0m"
-        self.assertEqual(mask_text(code + value), code + MASKED)
+        for code in ("[38;2;255;255;255;48;2;0;0;0m", "[" + "0;" * 32 + "31m"):
+            with self.subTest(code=code):
+                self.assertEqual(mask_text(code + value), code + MASKED)
 
 
 if __name__ == "__main__":
