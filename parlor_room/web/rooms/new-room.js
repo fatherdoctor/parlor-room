@@ -1,6 +1,7 @@
 // "New room": its button in the heading of the chat list, its dialog, and the list of agents that the room's own menu shows
 // too (docs/designs/rooms-from-the-page.md, section 11). This file knows no page element, so the room's view can import it
 // in a test without a page; index.js connects it.
+import { exchange } from "../core/api.js";
 import { can } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { Face, memberName, text, useMembers } from "../room-feed/members.js";
@@ -27,24 +28,13 @@ const offered = ({ state, takes }) => state === "off" || (state === "ready" && t
 export const canMakeRooms = (state = getState()) => can("administer", state) && offered(roomsState(state));
 export const change = part => slice.update(rooms => ({ ...rooms, ...part }));
 
-// A refusal of these routes names more than `request` of core/api.js keeps: the line, the limit, the agent. So this module
-// asks by itself. The error has `status` and the whole `answer`.
-export async function ask(path, body) {
-  const options = { cache: "no-store", credentials: "same-origin" };
-  if (body !== undefined) {
-    options.method = "POST";
-    options.headers = { "Content-Type": "application/json" };
-    options.body = JSON.stringify(body);
-  }
-  const response = await fetch(path, options);
-  let answer = null;
-  try {
-    answer = await response.json();
-  } catch {
-    // A 204 has no body, and a refusal can come from a proxy.
-  }
-  if (response.ok) return answer;
-  throw Object.assign(new Error("Parlor Room request failed"), { status: response.status, answer: answer ?? {} });
+// A refusal of these routes names more than `request` of core/api.js keeps: the line, the limit, the agent. So this one has
+// its own error, with `status` and the whole `answer`. `words` name an act that can need a touch, as for `request`.
+export function ask(path, body, words) {
+  return exchange(path, body, words, ({ response, answer, line }) => {
+    if (response.ok) return answer;
+    throw Object.assign(new Error(line ?? "Parlor Room request failed"), { status: response.status, answer: answer ?? {} });
+  });
 }
 
 // A refusal in one sentence. `nameOf` gives the name of an agent by its ID.
