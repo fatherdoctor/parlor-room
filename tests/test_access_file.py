@@ -86,7 +86,8 @@ class AccessFileTest(unittest.TestCase):
                              {"expires": original["devices"][0]["expires"] - 86400},
                              {"last_used_day": "2026-02-30"}, {"digest": "é"}, {"stray": [[]]}]),
                 ("invitations", [{"revision": 2}, {"account": "kite"}, {"expires": "x"},
-                                 {"digest": 5}, {"digest": digest(value)}])):
+                                 {"digest": 5}, {"digest": digest(value)}, {"purpose": "other"}, {"by": "moss"},
+                                 {"failed": True}])):
             for change in [*changes, None]:
                 with self.subTest(field=field, changed=list(change) if change else "duplicate"):
                     record = copy.deepcopy(original)
@@ -117,7 +118,7 @@ class AccessFileTest(unittest.TestCase):
                 self.assertEqual(self.stored(), record)
                 value = access.redeem(access.issue(reset=True))
                 self.assertFalse(access.needs_recovery())
-                self.assertEqual(self.stored()["schema"], 2)
+                self.assertEqual(self.stored()["schema"], 3)
                 self.assertEqual(access.principal(value).role, "owner")
                 self.assertFalse(access.allows(TOKEN))
                 self.assertIsNone(access.redeem(KEY))
