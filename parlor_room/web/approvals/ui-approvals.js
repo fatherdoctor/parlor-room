@@ -204,19 +204,20 @@ async function chooseInTerminal(sessionId, id, choice) {
     return;
   }
   const outcome = decisionOutcome(failure);
+  const waiting = find();
+  // A snapshot came before this answer and has the question no more. A wait that the page still knows is then another one.
+  // Without a connection the list is empty and says nothing.
+  const passed = !waiting && ["connected", "stalled"].includes(state.connection);
   if (outcome === "taken" || outcome === "closed") {
     // Only a confirmed decision hides the ID from later snapshots. After "closed" the next snapshot has the last word.
-    if (outcome === "taken") state.resolved.add(id);
+    if (outcome === "taken" && !passed) state.resolved.add(id);
     state.pending = state.pending.filter(row => String(row.id) !== id);
-  } else {
-    const waiting = find();
-    if (waiting) heldItems.add(waiting);
-  }
+  } else if (waiting) heldItems.add(waiting);
   // What this line belongs to, so that it goes when another question comes (renderFooter in composer/ui-composer.js): the
   // list that is shown now, and the questions that the person knew. A question that closed and is back counts as new.
   const known = state.pending.map(row => String(row.id));
   if (outcome === "off" || outcome === "unsure") known.push(id);
-  state.feedback = { ...DECISION_LINES[outcome], decision: { id, list: state.pending, known } };
+  state.feedback = { ...DECISION_LINES[outcome], decision: { id, list: state.pending, known, passed } };
   renderSessions();
   if (active?.id === sessionId) renderFooter();
 }

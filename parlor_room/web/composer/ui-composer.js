@@ -273,16 +273,18 @@ export function renderFooter() {
   if (state.feedback?.blocked && !sendBlockReason(active, state, message.value)) {
     state.feedback = null;
   }
+  // A snapshot from just before a confirmed decision still says that the question is open. The person answered that one.
+  // `resolved` holds only such questions: a snapshot without the question takes its ID out (core/stream.js).
+  const answeredHere = !state.pending?.length && state.resolved?.size > 0;
   // Also a session that can show approvals can have a question that no card here answers.
-  const inTerminal = state.connection === "connected" && hasPermissionPrompt(state) && !cardsCover(active, state);
+  const inTerminal = state.connection === "connected" && hasPermissionPrompt(state) && !answeredHere
+    && !cardsCover(active, state);
   const decision = state.feedback?.decision;
   // The line about one question must not stand beside the card of another one.
   if (decision && state.pending?.some(item => !decision.known.includes(String(item.id)))) state.feedback = null;
-  // A snapshot from just before a confirmed decision still says that the question is open. The person answered that one.
-  const answeredHere = decision && !state.pending?.length && state.resolved.has(decision.id);
   if (!inTerminal) {
     if (state.feedback) state.feedback.beforeQuestion = true;
-  } else if (state.feedback && !answeredHere) {
+  } else if (state.feedback) {
     // No older line hides such a question. The reason of a stale draft then stands in the line of renderActivity.
     // The words after a press of Stop stay while its turn does.
     const { beforeQuestion, text } = state.feedback;
@@ -292,7 +294,12 @@ export function renderFooter() {
     }
   }
   if (state.feedback) {
-    setNotice(state.feedback.text, state.feedback.error);
+    // The word on one question must not hide another one that has no card. The error lines name the terminal themselves.
+    const others = state.pending?.filter(item => String(item.id) !== decision?.id) ?? [];
+    const anotherWaits = inTerminal && decision && !state.feedback.error
+      && (decision.passed || (others.length > 0 && !cardsCover(active, { pending: others })));
+    setNotice(anotherWaits ? `${state.feedback.text} Answer permission prompts in the terminal.` : state.feedback.text,
+      state.feedback.error);
   } else if (inTerminal) {
     // A question of a terminal session with a Stop to offer: one Escape says no to it (docs/designs/stop-a-turn.md,
     // section 4). Stop never says yes. Approvals that wait for a decision (`pending`) keep the old line, and so does

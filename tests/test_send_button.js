@@ -383,6 +383,27 @@ async function test() {
     assert.match(h.notice.textContent, line, name);
   }
 
+  // The word on a decision, before any later snapshot: it stays, and a question that has no card is named beside it.
+  for (const [name, pending, passed, resolved, namesTerminal] of [
+    ["the answered question was the only one", [], false, ["1"], false],
+    ["the question closed, and the snapshot is from before that", [], false, [], false],
+    ["a snapshot already brought another question without a card", [], true, [], true],
+    ["a second question has no card", [broken], false, ["1"], true],
+    ["a second question has a card", [{ ...card, id: "3" }], false, ["1"], false],
+  ]) {
+    const decision = { id: "1", list: pending, known: pending.map(item => item.id), passed };
+    const h = makeHarness({ approvals: true },
+      { status: open, pending, resolved: new Set(resolved), feedback: { ...said, decision } }, "");
+    h.env.renderFooter();
+    assert.match(h.notice.textContent, /^Earlier/, name);
+    assert.equal(/terminal/.test(h.notice.textContent), namesTerminal, name);
+  }
+
+  // Typing takes the line away, and the question that was answered here does not come back as one for the terminal.
+  const typed = makeHarness({ approvals: true }, { status: open, resolved: new Set(["1"]) }, "Hi");
+  typed.env.renderFooter();
+  assert.equal(typed.notice.hidden, true);
+
   // A stale draft keeps its reason in sight, and does not hide the question.
   const staleQuestion = makeHarness({ approvals: true },
     { status: open, generation: "gen-2", feedback: { text: staleReason, error: true } }, "Hi");

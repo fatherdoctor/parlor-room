@@ -162,6 +162,28 @@ for (const provider of ["claude", "gemini"]) {
   });
 }
 
+for (const [name, answer] of [
+  ["confirmed", { json: { ok: true } }],
+  ["closed", { status: 409, json: {} }],
+]) {
+  test(`${name}: an answer that comes after the next question does not hide that one`, async () => {
+    const { page, decisions, emit, cards, buttons, notice } = await open("claude");
+    await emit([questions.claude]);
+    await buttons.first().click();
+    await arrived(decisions, 1);
+    // The next question has no card. The server sends no other snapshot while nothing changes.
+    await emit([], { status: OPEN });
+    assert.equal(await cards.count(), 0);
+    const before = await notice.textContent();
+    assert.match(before, /terminal/);
+    await decisions[0].route.fulfill(answer);
+    await page.waitForFunction(text => document.querySelector("#notice").textContent !== text, before);
+    assert.match(await notice.textContent(), /terminal/);
+    assert.equal(await notice.isVisible(), true);
+    await page.close();
+  });
+}
+
 test("a card goes with its question, its chat and the sign-in, and a changed question gets new buttons", async () => {
   const { page, decisions, emit, cards, buttons, notice } = await open("claude");
   const question = questions.claude;
