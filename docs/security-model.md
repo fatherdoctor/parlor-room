@@ -69,7 +69,14 @@ Two rests stay, both in the milliseconds between the look and the key, because t
 - a turn that ends there and a new one that starts: the new turn gets the Escape;
 - a menu that opens there: Escape says no to it. For a permission menu the turn ends without the action.
 
-A menu that leaves the empty prompt row and its rule line in place with the cursor there, and shows no word that the gate knows, is not seen either. Gemini and Antigravity sessions take no stop.
+A menu that leaves the empty prompt row and its rule line in place with the cursor there, and shows no word that the gate knows, is not seen either.
+
+**Stop for Antigravity CLI.** A session of the program `agy` takes a stop with the same proofs, the same memory and pause, the same audit record and the same two rests. Four things differ:
+
+- the program in front, or the registered process behind an interpreter or a script, must be `agy`. The program `gemini` was not tried, so it is offered no Stop and refuses one;
+- the last row of the screen must also start with `esc to cancel`, so a loading screen and a message that waits in the queue refuse;
+- no question is a known one: each permission menu refuses;
+- Escape is the only key. A text that stands in the box after it stays, and the page says so.
 
 Parlor Room connects to a Codex owner endpoint through the existing app-server protocol. It never resumes a thread to obtain a subscription. Enable Codex writes only after a controlled proof, with an owner-filtered endpoint that restricts methods and the thread ID. Enable browser approvals only after that connection proves that provider requests and resolutions reach the second client.
 
