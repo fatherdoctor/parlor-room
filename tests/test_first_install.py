@@ -20,6 +20,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -57,7 +58,7 @@ ENROLL_FIELD = "key"
 # longest wait of the product in one step: `setup` gives its server 20 seconds to start.
 STEP_SECONDS = 40
 TEST_PROCESS = "PARLOR_TEST_PROCESS"
-TEST_PORT = "PARLOR_TEST_PORT"
+TEST_LISTENER = "PARLOR_TEST_LISTENER"
 COMMAND = re.compile(r"(?<![\w./-])(?:[\w./~-]*/)?parlor-room [a-z][a-z-]*(?: claude)?\b")
 PAGES = ("README.md", "docs/first-ten-minutes.md", "docs/setup-and-recovery.md",
          "docs/linking-agents.md", "docs/security-model.md")
@@ -88,19 +89,28 @@ def new_setup():
 
 
 def own_port(test):
-    """A port that is of this test until it ends, also while no server listens there.
-
-    The socket is bound and never listens. The system then gives the port to nobody who asks for any free one, and a
-    server that names it can still take it, as both sides set SO_REUSEADDR."""
+    """Reserve a loopback port before setup and keep it bound across the restart."""
     holder = test.enterContext(socket.socket())
-    holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     holder.bind(("127.0.0.1", 0))
-    return holder.getsockname()[1]
+    return holder
 
 
-def only_port(port):
-    """`setup` takes this port, in the place of the range that every copy of Parlor Room on this computer tries."""
-    return patch.multiple(wizard, DEFAULT_PORT=port, LAST_PORT=port)
+def use_port(holder):
+    """Give the wizard the reserved port without probing it with another bind."""
+    port = holder.getsockname()[1]
+    return patch.object(wizard.Setup, "free_port", return_value=port)
+
+
+def use_listener(holder):
+    """Let the real HTTP server listen on a duplicate of the already bound socket."""
+    def bind(server):
+        if server.server_address != holder.getsockname():
+            raise AssertionError("The server did not ask for the reserved address")
+        server.socket.close()
+        server.socket = holder.dup()
+        server.server_name, server.server_port = server.server_address
+
+    return patch.object(Server, "server_bind", bind)
 
 
 class FirstInstallTests(unittest.TestCase):
@@ -122,7 +132,7 @@ class FirstInstallTests(unittest.TestCase):
         checks.append(["sh", "-c", 'command -v cd'])
         for command in checks:
             with self.subTest(command=command):
-                result = subprocess.run(command, capture_output=True, text=True, timeout=3)
+                result = subprocess.run(command, capture_output=True, text=True, timeout=STEP_SECONDS)
                 self.assertTrue(result.returncode == 0 or (
                     command[0] == "git" and result.returncode == 129 and "usage: git" in result.stdout),
                     result.stdout + result.stderr)
@@ -157,29 +167,37 @@ class FirstInstallTests(unittest.TestCase):
         other one answers 401 to the browser that is signed in here."""
         self.addCleanup(store.configure, ())
         for name, count, status in (("both sites on one port", 1, 401), ("each site on a port of its own", 2, 200)):
-            ports = [own_port(self) for _ in range(count)]
+            holders = [own_port(self) for _ in range(count)]
             with (self.subTest(name), tempfile.TemporaryDirectory(prefix="first-", dir="/tmp") as root,
                   patch.dict(os.environ, {"HOME": root, "PATH": os.environ["PATH"]}, clear=True),
                   contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()),
                   contextlib.ExitStack() as running):
                 sites = []
-                for folder, port in (("other", ports[0]), ("ours", ports[-1])):
+                for folder, holder in (("other", holders[0]), ("ours", holders[-1])):
                     home = Path(root).resolve() / folder
                     home.mkdir(mode=0o700)
                     os.environ["HOME"] = str(home)
-                    with only_port(port):
+                    with use_port(holder):
                         setup = new_setup()
                         setup.make_site()
                     sites.append(setup.settings)
                 other, ours = sites
                 cookie = ours.access.redeem(ours.access.issue())
                 running.enter_context(service.running(ours))
-                servers = {other.port: running.enter_context(Server(other))}
-                with contextlib.suppress(OSError):  # The port is taken: the other server stays in its place.
-                    servers[ours.port] = running.enter_context(Server(ours))
+                # Even before the first listen, the reservation excludes a competing server.
+                with self.assertRaises(OSError), Server(other):
+                    pass
+                with use_listener(holders[0]):
+                    server = running.enter_context(Server(other))
+                if count == 1:
+                    with self.assertRaises(OSError), Server(ours):
+                        pass
+                else:
+                    with use_listener(holders[-1]):
+                        server = running.enter_context(Server(ours))
                 with contextlib.closing(http.client.HTTPConnection("127.0.0.1", ours.port, timeout=STEP_SECONDS)) as browser:
                     browser.request("GET", "/api/sessions", headers={"Cookie": f"{COOKIE}={cookie}"})
-                    servers[ours.port].handle_request()
+                    server.handle_request()
                     self.assertEqual(browser.getresponse().status, status)
 
     @unittest.skipUnless(shutil.which("tmux") and hasattr(socket, "SO_PEERCRED")
@@ -205,7 +223,8 @@ class FirstInstallTests(unittest.TestCase):
                            PYTHONPATH=str(ROOT), **{TEST_PROCESS: str(os.getpid())})
         # No other server of this computer comes to our port, neither before `setup` starts ours nor while it restarts
         # (`test_another_site_on_the_port_answers_401_to_our_browser`).
-        environment[TEST_PORT] = str(own_port(self))
+        self.listener = own_port(self)
+        environment[TEST_LISTENER] = str(self.listener.fileno())
         self.enterContext(patch.dict(os.environ, environment, clear=True))
         self.addCleanup(end_all)
         folders = {name: self.home / name.lower() for name in ("Rivet", "Moss", "Kite")}
@@ -216,6 +235,9 @@ class FirstInstallTests(unittest.TestCase):
         plain = self.terminal(["claude"], folders["Rivet"])
         self.until(lambda: "Ready" in plain.text, "plain terminal")
         plain.send("Hello\r")
+        project = self.home / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(folders["Rivet"]))
+        transcript = project / "rivet.jsonl"
+        self.until(lambda: transcript.exists() and transcript.read_bytes().endswith(b"\n"), "Rivet's first turn")
         # An agent session of the same account that is not of this test: `setup` must not ask about it. With a fourth
         # question the story would stop at "setup completion".
         other = work / "other"
@@ -311,8 +333,12 @@ class FirstInstallTests(unittest.TestCase):
 
         pid, = [pid for pid in own_processes("/proc") if self.is_server(pid)]
         os.kill(pid, signal.SIGTERM)
-        # Its command line is gone a moment before its port is free, so this waits for the end of the process.
+        # Wait for the old server to stop serving before starting its replacement on the same listener.
         self.until(lambda: find.read_process(Path(f"/proc/{pid}"), pid) is None, "server stopped")
+        with socket.socket() as competitor:
+            competitor.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            with self.assertRaises(OSError):
+                competitor.bind(self.listener.getsockname())
         self.terminal(self.directions.command(serve), ROOT)
         self.until(self.server_ready, "server restarted")
         self.assertEqual(self.agent("Moss")["state"], "allowed")
@@ -320,7 +346,12 @@ class FirstInstallTests(unittest.TestCase):
         self.assertEqual(site.read_bytes(), original, "the site configuration changed during the story")
 
     def terminal(self, command, folder, **variables):
-        terminal = Terminal(command, folder, **variables)
+        if command[2:3] == [str(Path(__file__).resolve())] and command[3] in ("setup", "serve"):
+            spawn = partial(subprocess.Popen, pass_fds=(self.listener.fileno(),))
+            with patch.object(subprocess, "Popen", spawn):
+                terminal = Terminal(command, folder, **variables)
+        else:
+            terminal = Terminal(command, folder, **variables)
 
         def cleanup():
             if terminal.process.poll() is None:
@@ -405,7 +436,7 @@ class FirstInstallTests(unittest.TestCase):
     def is_server(pid):
         with contextlib.suppress(FileNotFoundError, ProcessLookupError):
             args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
-            return b"parlor_room" in args and b"serve" in args
+            return os.fsencode(Path(__file__).resolve()) in args and b"serve" in args
         return False
 
     def server_ready(self):
@@ -426,7 +457,28 @@ def agent_in_test(pid, commands=person.AGENT_COMMANDS):
 
 
 if __name__ == "__main__":
-    with (patch.object(find, "read_processes", own_processes), only_port(int(os.environ[TEST_PORT])),
+    with (patch.object(find, "read_processes", own_processes),
           patch.object(person, "agent_above", agent_in_test),
           patch.object(join, "agent_above", agent_in_test)):
-        main(sys.argv[1:])
+        if sys.argv[1] in ("setup", "serve"):
+            with socket.socket(fileno=int(os.environ[TEST_LISTENER])) as holder:
+                os.set_inheritable(holder.fileno(), False)
+                if sys.argv[1] == "serve":
+                    with use_listener(holder):
+                        main(sys.argv[1:])
+                else:
+                    spawn = subprocess.Popen
+
+                    def start_with_listener(words, **options):
+                        # Setup launches serve in the background. Only serve gets a copy of the reservation.
+                        if words[3:6] == ["-m", "parlor_room", "serve"]:
+                            words = [sys.executable, "-B", __file__, *words[5:]]
+                            options["pass_fds"] = (holder.fileno(),)
+                            options["env"][TEST_PROCESS] = os.environ[TEST_PROCESS]
+                            options["env"][TEST_LISTENER] = os.environ[TEST_LISTENER]
+                        return spawn(words, **options)
+
+                    with use_port(holder), patch.object(wizard.subprocess, "Popen", start_with_listener):
+                        main(sys.argv[1:])
+        else:
+            main(sys.argv[1:])

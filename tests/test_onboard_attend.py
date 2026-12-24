@@ -29,6 +29,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -136,7 +137,7 @@ class World(unittest.TestCase):
     """One agent in its tmux session, its files, the stand-in server, and what a test asks of the helper."""
 
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="attend-"))).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="attend-", dir="/tmp"))).resolve()
         self.home, self.sockets, self.links = (self.root / name for name in ("home", "run", "links"))
         for folder in (self.home, self.sockets, self.links):
             folder.mkdir(mode=0o700)
@@ -280,16 +281,18 @@ class World(unittest.TestCase):
         helper = attend.Helper(AGENT_ID)
         self.addCleanup(helper.close)
         helper.open()
-        look, looked = helper.look, threading.Event()
+        look, looked = helper.look, Future()
 
         def first_look():
             del helper.look  # From here on it is the method of the class again.
             try:
                 if hold is not None:
-                    hold.wait(WAIT)
+                    self.assertTrue(hold.wait(WAIT), "the test did not release the first look")
                 look()
-            finally:
-                looked.set()
+            except Exception as error:
+                looked.set_exception(error)
+            else:
+                looked.set_result(None)
 
         helper.look, helper.looked = first_look, looked
         thread = threading.Thread(target=helper.attend, daemon=True)
@@ -297,6 +300,8 @@ class World(unittest.TestCase):
 
         def end():
             helper.ended.set()
+            if hold is not None:
+                hold.set()
             thread.join(WAIT)
             helper.close()
 
@@ -305,7 +310,7 @@ class World(unittest.TestCase):
         # The thread looks once at its start. A test that went on before could end and start the agent under that look,
         # which then writes the files at a moment that the test did not choose.
         if hold is None:
-            self.assertTrue(looked.wait(WAIT), "the helper did not look at its start")
+            looked.result(timeout=WAIT)
         return helper
 
     def helper_command(self):
@@ -782,7 +787,7 @@ class RelinkTests(World):
         and each input then counts once, so the short limits of the product for tmux, for the server and for a send do not
         end one on a busy machine: `HelperTests` has the case of a server that is too slow."""
         self.server.then = YES
-        self.enterContext(patch.multiple(attend, LOOK_SECONDS=3600, AWAY_LOOK_SECONDS=3600))
+        self.enterContext(patch.object(attend.Helper, "pause", return_value=None))
         call = Gate.call
 
         def patient_call(gate, *words, data=None, timeout=None):
@@ -974,7 +979,7 @@ class RelinkTests(World):
         process = self.start_again()
         self.assertEqual(self.three(), before)
         hold.set()
-        self.assertTrue(helper.looked.wait(WAIT), "the late look did not end")
+        helper.looked.result(timeout=WAIT)
         self.assertNotEqual(self.three(), before)
         self.assertEqual([row["owner_process"] for row in self.three().values()], [process] * 3)
 
