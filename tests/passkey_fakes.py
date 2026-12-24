@@ -4,10 +4,11 @@ For the tests of parlor_room/passkey.py and of the later passkey modules. It hol
 `sign(data)` and the COSE key that belongs to it. Every account, ID and key is invented.
 
 The switches are keywords of `registration` and `assertion`:
-`client` (members to set in the client data), `rp_id`, `flags` (all of them, as one number), `count`, `ident` (the
-ID outside), `raw_id` (text), `inner_id` (the ID in the attested data), `key` (the bytes of the COSE key), `fmt`,
-`after` (bytes after the attestation object), `tail` (bytes after the authenticator data), `handle` (bytes, or None
-for no user handle) and `signature`.
+`client` (members to set in the client data), `hashed_rp` (the RP ID that is hashed in the place of the true one),
+`flags` (all of them, as one number), `count`, `ident` (the ID outside), `raw_id` (text), `inner_id` (the ID in the
+attested data), `key` (the bytes of the COSE key), `statement` (members to set in the attestation object), `after`
+(bytes after the attestation object), `tail` (bytes after the authenticator data), `handle` (bytes, or None for no
+user handle) and `signature`.
 """
 
 import base64
@@ -58,7 +59,7 @@ class Authenticator:
         ident = change.get("inner_id", self.ident)
         attested = bytes(16) + len(ident).to_bytes(2, "big") + ident + change.get("key", cbor(self.key))
         data = self._data(rp_id, change, AT, attested)
-        statement = cbor({"fmt": change.get("fmt", "none"), "attStmt": {}, "authData": data})
+        statement = cbor({"fmt": "none", "attStmt": {}, "authData": data, **change.get("statement", {})})
         client = self._client("webauthn.create", challenge, origin, change)
         return self._answer(change, {"clientDataJSON": text(client),
                                      "attestationObject": text(statement + change.get("after", b""))})
@@ -82,7 +83,7 @@ class Authenticator:
         return json.dumps(data).encode()
 
     def _data(self, rp_id, change, more, attested=b""):
-        head = hashlib.sha256(change.get("rp_id", rp_id).encode()).digest()
+        head = hashlib.sha256(change.get("hashed_rp", rp_id).encode()).digest()
         flags, count = change.get("flags", self.flags | more), change.get("count", self.count)
         return head + bytes([flags]) + count.to_bytes(4, "big") + attested + change.get("tail", b"")
 
