@@ -361,6 +361,34 @@ async function test() {
     assert.equal(h.notice.hidden, line === null, `${name}: ${h.notice.textContent}`);
     if (line) assert.match(h.notice.textContent, line, name);
   }
+
+  // The line that is there already, and what the next snapshot makes of it.
+  const said = { text: "Earlier line", error: false };
+  const decided = known => ({ ...said, decision: { id: "1", list: [], known } });
+  for (const [name, feedback, change, line] of [
+    ["an older line and a question without a card", said, { status: open }, /^Answer .*terminal/],
+    ["the words after a press of Stop, and the turn is still there", said,
+      { status: open, controls: stop, stopPress: { token: "one" } }, /^Earlier/],
+    ["an older line and a question with a card", said, { status: open, pending: [card] }, /^Earlier/],
+    ["the snapshot is older than the confirmed decision", decided([]), { status: open, pending: [], resolved: new Set(["1"]) }, /^Earlier/],
+    ["another question without a card after a decision", decided([]), { status: open, pending: [] }, /^Answer .*terminal/],
+    ["the card of a new question after a decision", decided(["1"]), { status: open, pending: [{ ...card, id: "3" }] }, /^$/],
+    ["the same question after an uncertain decision", decided(["1"]), { status: open, pending: [card] }, /^Earlier/],
+  ]) {
+    const h = makeHarness({ approvals: true }, { feedback: { ...feedback }, resolved: new Set() }, "");
+    h.env.renderFooter();
+    assert.match(h.notice.textContent, /^Earlier/, name);
+    Object.assign(h.state, change);
+    h.env.renderFooter();
+    assert.match(h.notice.textContent, line, name);
+  }
+
+  // A stale draft keeps its reason in sight, and does not hide the question.
+  const staleQuestion = makeHarness({ approvals: true },
+    { status: open, generation: "gen-2", feedback: { text: staleReason, error: true } }, "Hi");
+  staleQuestion.env.renderFooter();
+  assert.match(staleQuestion.notice.textContent, /^Answer .*terminal/);
+  assert.equal(staleQuestion.env.activityStatus.textContent, staleReason);
 }
 
 test().then(() => console.log("Send button carries every disabled reason, clicks never fail silently, and permission banner shows only for open prompts."))

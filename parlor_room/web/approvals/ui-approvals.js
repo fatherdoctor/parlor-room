@@ -198,7 +198,9 @@ async function chooseInTerminal(sessionId, id, choice) {
   // The chat left the list, or the sign-in ended, while the request was open.
   if (states.get(sessionId) !== state) return;
   if (failure?.status === 401) {
-    accessRequired(undefined, [...state.recoveredDrafts, state.draft].filter(Boolean));
+    // The person can have opened another chat since, and the text in the box is the draft of that one.
+    const shown = states.get(active?.id) ?? state;
+    accessRequired(undefined, [...shown.recoveredDrafts, shown.draft].filter(Boolean));
     return;
   }
   const outcome = decisionOutcome(failure);
@@ -210,8 +212,11 @@ async function chooseInTerminal(sessionId, id, choice) {
     const waiting = find();
     if (waiting) heldItems.add(waiting);
   }
-  // `seen` is the list that this line belongs to (renderFooter in composer/ui-composer.js).
-  state.feedback = { ...DECISION_LINES[outcome], seen: state.pending };
+  // What this line belongs to, so that it goes when another question comes (renderFooter in composer/ui-composer.js): the
+  // list that is shown now, and the questions that the person knew. A question that closed and is back counts as new.
+  const known = state.pending.map(row => String(row.id));
+  if (outcome === "off" || outcome === "unsure") known.push(id);
+  state.feedback = { ...DECISION_LINES[outcome], decision: { id, list: state.pending, known } };
   renderSessions();
   if (active?.id === sessionId) renderFooter();
 }

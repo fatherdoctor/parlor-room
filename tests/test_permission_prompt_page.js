@@ -107,6 +107,7 @@ for (const [provider, labels, pressed, decision] of [
     // A snapshot from just before the decision does not bring the card back.
     await emit([question]);
     assert.equal(await cards.count(), 0);
+    assert.doesNotMatch(await notice.textContent(), /^Answer /, "nor does it send the person to the terminal");
     assert.deepEqual(decisions.map(item => item.body), [{ session: provider, id: question.id, decision }]);
     await page.close();
   });
@@ -144,6 +145,11 @@ for (const provider of ["claude", "gemini"]) {
         await allDisabled(buttons, false);
       }
       assert.equal(decisions.length, 1, `${name}: one request`);
+      if (name === "410") {
+        // The line does not stand beside the card of the next question. The other cases go on with the line in place.
+        await emit([{ ...question, id: "next" }]);
+        assert.deepEqual([await cards.count(), await notice.isVisible()], [1, false], name);
+      }
       // A later question without a card is never hidden behind that line.
       await emit([]);
       await emit([], { status: OPEN });

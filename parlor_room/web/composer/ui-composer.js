@@ -275,8 +275,22 @@ export function renderFooter() {
   }
   // Also a session that can show approvals can have a question that no card here answers.
   const inTerminal = state.connection === "connected" && hasPermissionPrompt(state) && !cardsCover(active, state);
-  // The line about an earlier decision must not hide that a later snapshot still has such a question.
-  if (inTerminal && state.feedback?.seen && state.feedback.seen !== state.pending) state.feedback = null;
+  const decision = state.feedback?.decision;
+  // The line about one question must not stand beside the card of another one.
+  if (decision && state.pending?.some(item => !decision.known.includes(String(item.id)))) state.feedback = null;
+  // A snapshot from just before a confirmed decision still says that the question is open. The person answered that one.
+  const answeredHere = decision && !state.pending?.length && state.resolved.has(decision.id);
+  if (!inTerminal) {
+    if (state.feedback) state.feedback.beforeQuestion = true;
+  } else if (state.feedback && !answeredHere) {
+    // No older line hides such a question. The reason of a stale draft then stands in the line of renderActivity.
+    // The words after a press of Stop stay while its turn does.
+    const { beforeQuestion, text } = state.feedback;
+    const stopPressed = typeof state.controls?.stop === "string" && state.stopPress?.token === state.controls.stop;
+    if ((beforeQuestion && !stopPressed) || text === STALE_DRAFT || (decision && decision.list !== state.pending)) {
+      state.feedback = null;
+    }
+  }
   if (state.feedback) {
     setNotice(state.feedback.text, state.feedback.error);
   } else if (inTerminal) {
