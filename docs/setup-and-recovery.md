@@ -96,10 +96,10 @@ A clone of `main` is always the last full release. A beta comes only to somebody
    It holds the configuration, the sign-ins, the settings, the rooms and their pictures, so keep it to yourself: `ls -ld ~/parlor-room-before-beta-*`
    must show `drwx------`. If `cp` reports an error, for example a full disk, delete the unfinished copy and do not go on. With another setup, copy the
    configuration, the folder of the access file, the folder `room_data`, and each room's database with its image folder.
-2. In the clone: `git fetch --tags && git checkout v0.3.0-beta.2`. Start Parlor Room again. `parlor-room --version` says which one runs.
+2. In the clone: `git fetch --tags && git checkout v0.3.0-beta.3`. Start Parlor Room again. `parlor-room --version` says which one runs.
 3. The next beta and the release: the same two commands with their tag. No copy has to go back.
 
-**To go back,** stop it, `git checkout v0.2.8`, and start it. 0.2.8 opens the data of 0.3.0-beta.2 as it is: the messages of a configured room are all
+**To go back,** stop it, `git checkout v0.2.8`, and start it. 0.2.8 opens the data of 0.3.0-beta.3 as it is: the messages of a configured room are all
 there, also the ones from the beta. This is different then:
 
 - Rooms that were made on the page do not show. Their files stay in the folder `rooms`, and the beta shows them again.
