@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from parlor_room.masking import MASKED
 from parlor_room.transcript import TranscriptAdapter, gemini_user_text
 
 
@@ -108,3 +109,19 @@ class GeminiStepTests(unittest.TestCase):
         self.assertIsNone(gemini_user_text(row))
         row.pop("truncated_fields")
         self.assertEqual(self.events(row), [])
+
+    def test_gemini_tool_steps_mask_token_shapes_and_keep_user_messages(self):
+        value = ("sk-" + "proj-") + "x" * 40
+        events = self.events(
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+             "content": f"User said {value}"},
+            model(1, "PLANNER_RESPONSE", content="", tool_calls=[
+                call("run_command", CommandLine=f"echo {value}")]),
+            model(2, status="DONE", content=answer(f"done {value}"), exit_code=0),
+            model(3, status="RUNNING", content=f"partial {value}"))
+        self.assertEqual([(e["kind"], e.get("summary"), e["text"]) for e in events], [
+            ("message", None, f"User said {value}"),
+            ("tool", "run_command", f"echo {MASKED}"),
+            ("tool", "Tool result", f"done {MASKED}"),
+            ("tool", "Tool output so far", f"partial {MASKED}"),
+        ])
