@@ -90,9 +90,15 @@ process ends with an error, and the unit starts it whole. So a gate cannot end a
 | The computer has | How the helper is kept |
 |---|---|
 | A systemd user manager | `join` writes `~/.config/systemd/user/parlor-room-attend-<tag>@.service` once and enables one instance for each agent, in place of the transient unit of `start_service`. `<tag>` is the folder tag of today's unit name (`onboard/join.py:355`), and the unit holds the environment of its copy (`:315-322`), so a second copy never takes a helper of the first. `Restart=always`, `RestartSec=5`, at most 5 starts in 300 seconds, `WantedBy=default.target`. It starts at boot when the account lingers; `join` looks, and prints the one line `loginctl enable-linger` when it does not |
-| systemd, and no user manager for this account (a service account) | `parlor-room unit ID --system` prints the same unit with `User=` for the administrator, who installs it. This is the stopgap of today, made lasting. Parlor never asks for administrator rights itself |
+| systemd, and no user manager for this account (a service account) | `parlor-room unit ID --system` prints the same unit with `User=` for the administrator, who installs it. This is the stopgap of today, made lasting. Parlor never asks for administrator rights itself. The first command of the unit is `parlor-room unit ID --take-over` (below) |
 | Linux with no such service manager | The helper starts in the background, as `start_helper` does, with a small parent that starts it again by the same numbers. It is gone after a reboot: `join` prints a `@reboot` line for `crontab`. `join` says: "Nothing keeps this helper. It ends with what started this command." The note is in `helper.json`, and `doctor` repeats it |
 | macOS, Windows | They do not get it. The owner's side reads `/proc` (`terminal_owner.py:34-45`), and the rooms need Linux (`docs/linking-agents.md:38`) |
+
+**Who ends the first helper of a service account** (decided 2026-12-22). `join` starts a helper in the background, and it
+holds the lock of the agent until the administrator's unit is there. So the unit runs `parlor-room unit ID --take-over`
+before it starts its own helper. The command runs as the account of the agent and gives no new power. It ends only the
+helper and the small parent of that ID, and it writes into `helper.json` that the system keeps this helper. From then on
+`join` starts no helper in the background for this agent.
 
 **An upgrade.** At each look the helper reads the version on the disk (`version.py:12-18`). When it is another one, it
 waits for the input lock, ends with status 0, and the unit starts the new code. `join` ends an old helper as today.
@@ -154,6 +160,14 @@ answers there, it reads the process at the other end (`local_socket.py:18-23`) a
 most 20 seconds, with a look each half second. After the limit it starts nothing and ends with an error. The unit counts
 that as one of its 5 starts, so there is no endless loop. The row: "Codex did not end. Its old app-server still runs."
 `attend` has this as one function, and the planned `start-agent` and the Codex part of `docs/linking-agents.md` use it.
+A start script calls it as `python3 -m parlor_room.onboard.attend --wait-end PATH`.
+
+**How that sentence reaches the row** (decided 2026-12-22). After the limit the function writes a private note,
+`app_server.json`, into the folder of each linked agent of this account whose app-server socket is that path: the process
+ID and the start ticks of the old app-server, and nothing else. When the path is free, it removes the note. The bridge
+gives the reason `old_server` only while exactly that process answers at the path. So a note goes out of date by itself
+when the process ends. While it holds, `old_server` comes before every other reason, also when the thread is open. The
+note only puts a word on the row: it starts nothing and ends nothing.
 
 ## 9. Can the link change with no restart of the page?
 
