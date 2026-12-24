@@ -10,7 +10,7 @@ import {
 import { createSlice } from "../core/store.js";
 import { closeStream, connectSession, source } from "../core/stream.js";
 import { renderContextChips } from "../menu/session-details.js";
-import { renderEvents, setSessionStatus, stopPlayback } from "../messages/ui-messages.js";
+import { renderEvents, setSessionStatus } from "../messages/ui-messages.js";
 import { applySiteColor } from "../settings/colors.js";
 import { applySitePerson } from "../settings/person.js";
 import { applySiteDisplay } from "../settings/ui-settings.js";
@@ -64,7 +64,6 @@ function markChoice(choosing) {
 answerUpcalls({ accessRequired, chatNamed, moveChat, refreshSessionSummaries, renderSessions });
 
 export function accessRequired(text = "This browser is not signed in yet. Each browser signs in once. To get an access link, run parlor-room enroll-device on the computer where Parlor Room runs, then open the link in this browser. If someone else runs Parlor Room, ask them for a link.", recoveredDrafts = displayedRecovery) {
-  stopPlayback();
   closeStream();
   active = null;
   sessions = [];
@@ -115,7 +114,6 @@ export function selectSession(id) {
   drawer.close();
   if (active?.id === id) return;
   if (active) {
-    stopPlayback();
     const previous = states.get(active.id);
     previous.draft = message.value;
   }
@@ -135,7 +133,6 @@ export function selectSession(id) {
 
 // No chat is open: the person chooses one. The draft of the chat that was open stays with it.
 function showChoice() {
-  stopPlayback();
   if (active) states.get(active.id).draft = message.value;
   closeStream();
   active = null;
@@ -358,7 +355,6 @@ export async function refreshSessionSummaries() {
 // The first-setup view shows whenever the list is empty: at start, or after the owner unlinks the last agent.
 // Selecting a session linked later draws its events over it.
 function showNoSessions() {
-  stopPlayback();
   import("../settings/first-setup.js").then(setup => setup.showFirstSetup(document, events, site, setSessionStatus));
 }
 

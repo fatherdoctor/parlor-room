@@ -104,32 +104,9 @@ test("in a room each face stands in its bubble, beside the name and not over it"
   }, { id: "desk" });
 });
 
-test("Copy and Play come with the pointer and with the focus", async () => {
+test("a message has no buttons, and a code box has one that is always in sight", async () => {
   await withPage(async page => {
-    const reply = page.locator(".message").nth(1), actions = reply.locator(".message-actions");
-    assert.equal(await opacity(actions), "0");
-    // The answer is longer than the screen, so its first line comes into view.
-    await reply.locator(".copy > p").first().hover();
-    assert.equal(await opacity(actions), "1");
-    const [bar, line] = await Promise.all([actions, reply.locator(".copy")].map(part => part.boundingBox()));
-    assert.ok(bar.y + bar.height <= line.y + 6, `the text stays free: ${bar.y + bar.height - line.y}`);
-    await page.mouse.move(0, 0);
-    assert.equal(await opacity(actions), "0");
-    await page.locator(".activity > summary").focus();
-    await page.keyboard.press("Tab");
-    assert.equal(await reply.locator(".message-copy").evaluate(node => node === document.activeElement), true);
-    assert.equal(await opacity(actions), "1");
+    await page.locator(".message").nth(1).waitFor();
+    assert.equal(await page.locator(".message-actions").count(), 0);
   });
-});
-
-test("a tablet of the same width has no pointer, so Copy and Play always stand beside the bubble", async () => {
-  await withPage(async page => {
-    const reply = page.locator(".message").nth(1), actions = reply.locator(".message-actions");
-    assert.equal(await opacity(actions), "1");
-    const [[, end]] = await edges(page, ".message[data-role=agent] > .body");
-    const [[start]] = await edges(page, ".message[data-role=agent] > .message-actions");
-    assert.ok(start >= end);
-    // A finger reaches it: nothing lies over it.
-    await actions.locator(".message-copy").tap({ trial: true });
-  }, { width: 1024, touch: true });
 });

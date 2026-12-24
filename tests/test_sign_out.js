@@ -122,7 +122,7 @@ function checkScreen() {
     approvals: { ...box(), children: ["Invented approval"] }, drawer: { close: nothing }, stopButton: {},
     activityStatus: {}, sendButton: {}, element: id => (nodes[id] ??= box()),
     textElement: (_tag, text) => text, showDraftRecovery: state => recovered.push(...state.recoveredDrafts),
-    stopPlayback: nothing, closeStream: nothing, setNotice: nothing, renderContextChips: nothing,
+    closeStream: nothing, setNotice: nothing, renderContextChips: nothing,
     setSessionStatus: nothing, renderSessions: nothing, syncComposer: nothing,
   };
   vm.createContext(env);

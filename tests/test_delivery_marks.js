@@ -174,7 +174,7 @@ async function test() {
 
     // The mark stands directly after the text, so a screen reader says it there. The time has no part in it.
     const marked = page.env.events.children[1];
-    assert.deepEqual(marked.children.map(child => child.className), ["body", "receipt", "message-actions"]);
+    assert.deepEqual(marked.children.map(child => child.className), ["body", "receipt"]);
     assert.deepEqual(marked.children[0].children.map(child => child.className), ["copy markdown", "stamp"]);
   }
   {
