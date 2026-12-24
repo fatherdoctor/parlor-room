@@ -8,7 +8,7 @@ The member command imports this file for each call, so it imports little.
 | `agent.json` | The ID, the program, the name and the working folder of the agent. Made once |
 | `token` | The token of this agent alone. Made once |
 | `member.json` | Its member file, with the process that runs the agent now as `owner_process` |
-| `session.json` | The registration of its terminal, or the bridge settings of a Codex thread |
+| `session.json` | The registration of its terminal, or the bridge settings of a Codex thread. The helper writes the process, the pane and the conversation that it proved after a restart, and `trial` while a relink is on trial |
 | `helper.json` | What the helper is told, and the path of the link |
 | `write.stopped`, `wake.stopped` | The stop files of the agent's owner |
 | `write.enabled`, `wake.enabled` | The switches of an agent of another account than the page's |
@@ -156,8 +156,10 @@ def is_private_folder(folder):
 
 
 @contextlib.contextmanager
-def locked():
-    """Two commands at once would take one ID for two agents."""
+def locked(wait=True):
+    """Two commands at once would take one ID for two agents. `join` and `leave` wait for the lock, and hold it while
+    they end or start the helper. So the helper asks with `wait` false for its own writes: a lock that is held is then
+    a BlockingIOError, and the helper writes at its next look."""
     import fcntl  # Not on Windows, where the member command imports this file and refuses later.
     folder = agents_folder()
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -165,15 +167,34 @@ def locked():
         raise ValueError(f"{folder} must be a folder of this account with mode 0700")
     descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        fcntl.flock(descriptor, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
     finally:
         os.close(descriptor)
 
 
-def put(path, value):
-    """Give a private file this content in one rename."""
-    write_atomic(path, as_text(value))
+def put(path, value, ready=None):
+    """Give a private file this content in one rename. `ready` is called right before the rename with the `stat` of the
+    new file: a rename keeps its inode and its time of change, by which another file can name it."""
+    if ready is None:
+        write_atomic(path, as_text(value))
+        return
+    temporary = path.with_name(f".{path.name}-{secrets.token_hex(4)}")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as target:
+            target.write(as_text(value))
+            target.flush()
+            os.fsync(target.fileno())
+        ready(os.stat(temporary))
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
 
 
 # The agents.
