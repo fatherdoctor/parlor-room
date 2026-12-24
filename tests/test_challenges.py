@@ -109,6 +109,13 @@ class ChallengeTests(unittest.TestCase):
                           pending.purpose), ("cred-1", {"n": "7"}, "digest-1", "a1", 4, "mode-change"))
         self.assertIsNone(self.store.take(made.value, "prove"))
 
+    def test_a_session_link_cannot_start_enrollment(self):
+        row = link("session", "terminal")
+        with self.assertRaises(ValueError):
+            self.store.for_link(PEER, row)
+        with self.assertRaises(ValueError):
+            self.store.for_proof(PEER, row, "cred-1", "key")
+
     def test_one_call_ends_what_a_session_or_a_passkey_made(self):
         for name, value in (("session", "d1"), ("passkey", "p1"), ("account", "a2"), ("link", "digest-1")):
             with self.subTest(name=name):
@@ -126,7 +133,7 @@ class ChallengeTests(unittest.TestCase):
 
 class LinkTests(unittest.TestCase):
     def ended(self, change, purpose="passkey", by=TOUCH, mode="passkey", now=NOW + 1):
-        row = link(purpose, by)
+        row = link(purpose, by, "a1", 4) if purpose == "mode-change" else link(purpose, by)
         site = record(mode, [row])
         change(site, row)
         return challenges.link_ended(row, site, now)
@@ -175,7 +182,8 @@ class LinkTests(unittest.TestCase):
             "used or removed": ([], ("link", "pending")),
             "another link of the account": ([{**link(), "digest": "digest-2"}], ("link", "pending")),
             "another account": ([link(account="a1", revision=4)], ("link", "pending")),
-            "another maker": ([link(by="terminal")], ("link",)),
+            "another maker": ([link(by="terminal")], ("link", "pending")),
+            "another end time": ([{**link(), "expires": NOW + 601}], ("link", "pending")),
             "two rows": ([link(), link()], ("link", "pending")),
             "five failed tries since then": ([{**link(), "failed": 5}], ("link", "pending")),
         }
@@ -202,7 +210,7 @@ class LinkTests(unittest.TestCase):
     def test_no_purpose_does_the_work_of_another(self):
         modes = {"session": "link", "passkey": "passkey", "mode-change": "link"}
         for made_for, mode in modes.items():
-            row = link(made_for, "terminal")
+            row = link(made_for, "terminal", "a1", 4)
             site = record(mode, [row])
             before = copy.deepcopy((site, row))
             for work in modes:
@@ -220,6 +228,10 @@ class LinkTests(unittest.TestCase):
         self.assertIsNone(self.ended(lambda site, row: site.pop("sign_in"), purpose="session", by="terminal"))
         with self.assertRaises(ValueError):
             link("anything")
+
+    def test_a_mode_change_link_needs_an_owner(self):
+        row = link("mode-change", "terminal")
+        self.assertFalse(challenges.link_serves(row, record("link", [row]), NOW + 1, "mode-change"))
 
 
 if __name__ == "__main__":

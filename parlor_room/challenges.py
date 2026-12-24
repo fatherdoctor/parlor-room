@@ -8,6 +8,7 @@ enough alone: each commit reads the access file anew and asks `link_ended`, or `
 import secrets
 import threading
 import time
+from copy import deepcopy
 from dataclasses import dataclass
 
 from .enroll_limit import _one_form
@@ -39,6 +40,7 @@ class Pending:
     account: str
     revision: int
     purpose: str  # the purpose of the link, never of the challenge
+    link_row: dict
 
 
 @dataclass(frozen=True)
@@ -74,7 +76,7 @@ class Challenges:
         """A `prove` challenge that carries the pending registration: both end together, by time or by `end`."""
         owner = _owner(link)
         pending = Pending(credential=credential, key=key, link=owner["link"], account=owner["account"],
-                          revision=owner["revision"], purpose=link["purpose"])
+                          revision=owner["revision"], purpose=link["purpose"], link_row=deepcopy(link))
         return self._add("prove", peer, pending=pending, **owner)
 
     def for_sign_in(self, peer):
@@ -124,6 +126,8 @@ class Challenges:
 
 
 def _owner(link):
+    if link.get("purpose") not in ("passkey", "mode-change"):
+        raise ValueError("enrollment needs a passkey or mode-change link")
     by = link["by"] if isinstance(link["by"], dict) else {}
     return {"link": link["digest"], "account": link["account"], "revision": link["revision"],
             "session": by.get("session"), "passkey": by.get("passkey")}
@@ -174,6 +178,8 @@ def link_ended(link, record, now):
     mode = sign_in.get("mode") if isinstance(sign_in, dict) else None
     if link["purpose"] == "passkey":
         return None if mode == "passkey" else "purpose"
+    if link["purpose"] == "mode-change" and account.get("role") != "owner":
+        return "account"
     return None if mode == "link" and by == TERMINAL else "purpose"
 
 
@@ -185,11 +191,9 @@ def link_serves(link, record, now, purpose):
 def pending_ended(pending, record, now):
     """The second look of a proof: why the link of this pending registration is dead, or None while it lives with the
     account, the revision and the purpose that the registration named."""
-    stored = _row(record, "invitations", pending.link, "digest")
-    named = {"account": pending.account, "revision": pending.revision, "purpose": pending.purpose}
-    if stored is None or any(stored.get(name) != value for name, value in named.items()):
-        return "gone"
-    return link_ended(stored, record, now)
+    if pending.purpose not in ("passkey", "mode-change"):
+        return "purpose"
+    return link_ended(pending.link_row, record, now)
 
 
 def _touch_gone(by, record, now):
