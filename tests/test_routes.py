@@ -195,7 +195,8 @@ class FakeTests(unittest.TestCase):
         self.assertEqual(listed["accounts"], [kite, moss])
         self.assertEqual([(device["id"], device["account"], device["revision"]) for device in listed["devices"]],
                          [(principal.device_id, "moss", 1)])
-        self.assertEqual(set(listed["devices"][0]), {"id", "account", "revision", "issued", "expires", "last_used_day"})
+        self.assertEqual(set(listed["devices"][0]),
+                         {"id", "account", "revision", "issued", "expires", "last_used_day", "passkey"})
         self.assertNotIn(digest(value), json.dumps(listed))
 
         def promote(record):
@@ -337,7 +338,7 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(browser["account"], person["id"])
         device = routes.Device(self.access, token)
         self.assertEqual(tuple(getattr(device, name) for name in fields), today)
-        self.assertEqual(self.access.principal(token), Principal(*today))
+        self.assertEqual(self.access.principal(token), Principal(*today, "link"))
         self.assertTrue(device.allowed())
         self.access.rotate()
         # A sign-out may arrive with such a cookie, so this must not raise.

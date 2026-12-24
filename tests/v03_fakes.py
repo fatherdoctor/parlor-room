@@ -3,8 +3,8 @@
 
     access = FakeAccess([{"id": "kite", "label": "Kite", "role": "owner", "enabled": True, "mail": [], "revision": 1}])
     value = access.sign_in("kite")          # the cookie value of a new device
-    access.principal(value)                 # Principal(device_id, "kite", "owner", 1, ())
-    access.accounts()                       # {"accounts": [...], "devices": [...]}, no digest in it
+    access.principal(value)                 # Principal(device_id, "kite", "owner", 1, (), "link")
+    access.accounts()                       # {"accounts": [...], "devices": [...], "passkeys": []}, no digest in it
     access.change(edit)                     # edit(record) on a copy; ValueError when no enabled owner is left
 
     reader = FakeReader({"box-1": [{"id": "m1", "title": "...", "body": "...", "time": 1, "status": "new"}]})
@@ -32,7 +32,8 @@ class FakeAccess:
     """The access file of section 4.2 in memory. `record` is the whole file, with the digests."""
 
     def __init__(self, accounts):
-        self.record = {"schema": 2, "accounts": copy.deepcopy(list(accounts)), "invitations": [], "devices": []}
+        self.record = {"schema": 3, "sign_in": {"mode": "link", "changed": ISSUED, "by": "terminal"},
+                       "accounts": copy.deepcopy(list(accounts)), "invitations": [], "devices": [], "passkeys": []}
         self._lock = threading.RLock()
 
     def sign_in(self, account_id):
@@ -42,7 +43,7 @@ class FakeAccess:
         self.record["devices"].append({
             "id": secrets.token_hex(6), "account": account_id, "revision": account["revision"],
             "digest": digest(value), "issued": ISSUED, "expires": ISSUED + DEVICE_SECONDS,
-            "last_used_day": "2026-12-20"})
+            "last_used_day": "2026-12-20", "passkey": None})
         return value
 
     def _account(self, account_id):
@@ -59,7 +60,7 @@ class FakeAccess:
             if account is None or account["enabled"] is not True or account["revision"] != device["revision"]:
                 return None
             return Principal(device["id"], account["id"], account["role"], account["revision"],
-                             tuple(account["mail"]))
+                             tuple(account["mail"]), self.record["sign_in"]["mode"])
         return None
 
     def allows(self, token):
@@ -71,10 +72,11 @@ class FakeAccess:
             yield
 
     def accounts(self):
-        """The accounts and the devices, as copies and without any digest."""
+        """The accounts and the devices, as copies and without any digest. The fake holds no passkey."""
         return {"accounts": copy.deepcopy(self.record["accounts"]),
                 "devices": [{key: value for key, value in device.items() if key != "digest"}
-                            for device in self.record["devices"]]}
+                            for device in self.record["devices"]],
+                "passkeys": []}
 
     def change(self, edit):
         """Run `edit(record)` on a copy and keep the copy. With no enabled owner left nothing is kept."""
