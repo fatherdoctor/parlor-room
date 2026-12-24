@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -116,6 +117,17 @@ class PasskeysTest(unittest.TestCase):
                 self.assertFalse(self.access.allows(moss))
                 self.assertTrue(self.access.needs_recovery())
 
+    def test_registration_requires_the_pending_revision_and_purpose(self):
+        link = self.access.mode_change_link()
+        pending = self.pending(link, "cred-0")
+        before = self.stored()
+        for mismatch in ({"revision": pending.revision + 1}, {"purpose": "passkey"}):
+            with self.subTest(mismatch=mismatch):
+                self.assertIsNone(self.access.store_passkey(replace(pending, **mismatch), judged("cred-0")))
+                self.assertEqual(self.stored(), before)
+        cookie = self.access.store_passkey(pending, judged("cred-0"))
+        self.assertEqual(self.access.principal(cookie).mode, "passkey")
+
     def test_two_registrations_with_one_link_have_one_winner(self):
         self.turn_on()
         link = self.access.issue()
@@ -156,6 +168,23 @@ class PasskeysTest(unittest.TestCase):
         self.access.change(lambda data: data["passkeys"].clear())  # A removed passkey ends its devices.
         self.assertFalse(self.access.allows(second))
 
+    def test_simultaneous_sign_ins_with_one_counter_have_one_winner(self):
+        self.turn_on()
+        seen = self.access.passkey("cred-0")
+        start = threading.Barrier(2)
+
+        def store(count):
+            start.wait(timeout=5)
+            cookie = Access(self.path).store_sign_in(seen, {"count": count, "backed_up": True})
+            return count, cookie
+
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(store, (1, 2)))
+        count, cookie = next((count, cookie) for count, cookie in results if cookie)
+        self.assertEqual(sum(value is None for _, value in results), 1)
+        self.assertTrue(self.access.allows(cookie))
+        self.assertEqual(self.access.passkey("cred-0")["count"], count)
+
     def test_the_ninth_passkey_is_refused(self):
         cookie = self.turn_on()
         self.assertIsNone(self.register(self.access.issue(), "cred-0", previous=cookie))  # A known credential ID.
@@ -192,6 +221,9 @@ class PasskeysTest(unittest.TestCase):
         self.add_moss()
         self.register(self.access.issue(account="moss"), "cred-1")
         seen, good = self.access.passkey("cred-1"), self.stored()
+        # Isolate the algorithm comparison from the key comparison using a stale judged snapshot.
+        self.assertIsNone(self.access.store_sign_in({**seen, "algorithm": -257}, {"count": 1, "backed_up": True}))
+        self.assertEqual(self.stored(), good)
         for name, edit in (
                 ("another key", lambda data: data["passkeys"][1].update(key={"x": "OTHER", "y": "KEYY"})),
                 ("a removed passkey", lambda data: data["passkeys"].pop()),
