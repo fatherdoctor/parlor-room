@@ -37,6 +37,7 @@ from . import pictures
 from .audit import audit
 from .codex_adapter import CodexAdapter, CodexRejected
 from .local_socket import clear_socket, peer_uid, unix_server
+from .masking import mask_text
 from .messages import MAX_JSON, validate_message
 from .snapshot import SHORTENED, Snapshot, session_context
 
@@ -399,6 +400,13 @@ def wake_request(request):
             and isinstance(cause, str) and cause in WAKE_CAUSES)
 
 
+def mask_tools(events):
+    """The events with the text of each tool step masked: a bridge from before does not mask. The rest stays as it is."""
+    return [dict(event, text=mask_text(event["text"]))
+            if isinstance(event, dict) and event.get("kind") == "tool" and "text" in event else event
+            for event in events]
+
+
 class CodexBridgeAdapter:
     multiline = True
     queued_input = True
@@ -442,8 +450,8 @@ class CodexBridgeAdapter:
                 or not isinstance(data.get("status"), str)
                 or (data.get("generation") is not None and not isinstance(data["generation"], str))):
             raise ValueError("The Codex snapshot is invalid")
-        result = Snapshot(events=data["events"], pending=[], status=data["status"], send=data.get("send") is True,
-                          generation=data.get("generation"), delivery=None)
+        result = Snapshot(events=mask_tools(data["events"]), pending=[], status=data["status"],
+                          send=data.get("send") is True, generation=data.get("generation"), delivery=None)
         self.pictures = data.get("pictures") is True and result["send"] and hasattr(self, "owner_uid")
         if self.pictures:
             result["pictures"] = True
@@ -464,6 +472,7 @@ class CodexBridgeAdapter:
         page = self.exchange(wire_json(request) + b"\n", MAX_SNAPSHOT)
         if not isinstance(page.get("events"), list):
             raise ValueError("History unavailable")
+        page["events"] = mask_tools(page["events"])
         self.read_pictures(page)
         return page
 

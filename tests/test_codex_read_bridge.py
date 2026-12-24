@@ -19,6 +19,7 @@ from parlor_room import sessions_api, windows_codex
 from parlor_room.codex_adapter import UnixWebSocket
 from parlor_room.codex_read_bridge import (WAKE_LINE, CodexBridgeAdapter, CodexWake, HealthCodexAdapter,
                                            SnapshotRequest, snapshot_bytes, wire_json)
+from parlor_room.masking import MASKED
 from parlor_room.messages import validate_message
 from parlor_room.onboard import ask_server, attend, member_files
 from parlor_room.room import endpoint, wake_paste
@@ -153,6 +154,23 @@ class CodexBridgeTests(unittest.TestCase):
                 self.assertEqual(result["status"], "Connected")
         del self.server.adapter.snapshot.return_value["context"]
         self.assertNotIn("context", self.client.snapshot())
+
+    def test_tool_rows_of_a_bridge_from_before_are_masked_and_other_rows_stay(self):
+        value = "gh" + "p_" + secrets.token_hex(16)
+        tool = {"id": "tool", "kind": "tool", "role": "system", "summary": "Command", "text": f"echo {value}\ndone"}
+        others = [{"id": "reply", "kind": "message", "role": "assistant", "text": f"It is {value}"},
+                  {"id": "no-text", "kind": "tool"}, {"id": "odd-text", "kind": "tool", "text": [value]}]
+        expected = [dict(tool, text=f"echo {MASKED}\ndone"), *others]
+        self.server.adapter.snapshot.return_value["events"] = [tool, *others]
+        self.assertEqual(self.client.snapshot()["events"], expected)
+        self.server.adapter.earlier_page.return_value = {"events": [tool, *others], "earlier": None}
+        self.assertEqual(self.client.earlier_page("a" * 32, "newer")["events"], expected)
+        # The bridge of the test cannot serve an event that is no object, so this reply is given directly.
+        reply = {"events": [None, "text", tool], "status": "Connected", "generation": "a" * 32}
+        for name, read in (("snapshot", self.client.snapshot),
+                           ("earlier page", lambda: self.client.earlier_page("a" * 32, "newer"))):
+            with self.subTest(name), patch.object(self.client, "exchange", return_value=dict(reply)):
+                self.assertEqual(read()["events"], [None, "text", expected[0]])
 
     def test_wrong_client_or_extra_command_cannot_read(self):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
