@@ -118,8 +118,9 @@ def look(kind, path, uid):
             channel.connect(path)
             if peer_uid(channel) != uid:
                 return NO_HELPER
-        except TimeoutError:
-            # Something holds the path and does not take the connection now.
+        except (TimeoutError, BlockingIOError):
+            # Something listens at the path and does not take the connection now. Linux says so at once, with
+            # EAGAIN, when the queue of the socket is full.
             return None
         except OSError:
             return NO_HELPER

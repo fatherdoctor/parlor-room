@@ -3,6 +3,7 @@ with stand-in sockets and an invented clock. Every name and value is invented.""
 
 import json
 import os
+import socket
 import socketserver
 import subprocess
 import sys
@@ -155,6 +156,21 @@ class LookTests(unittest.TestCase):
             self.assertTrue(asked is None or (set(asked) == {"type", "id"} and asked["type"] == "status"), line)
             forms.add((kind, "health" if asked is None else asked["type"]))
         self.assertEqual(forms, {("gate", "status"), ("wake", "status"), ("bridge", "health")})
+
+    @unittest.skipUnless(sys.platform == "linux", "another system refuses a connection to a full queue")
+    def test_a_helper_with_a_full_queue_is_no_missing_helper(self):
+        path = str(self.folder / "full.sock")
+        listener = socket.socket(socket.AF_UNIX)
+        self.addCleanup(listener.close)
+        listener.bind(path)
+        listener.listen(0)
+        with self.assertRaises(BlockingIOError):
+            for _ in range(10):
+                waiting = socket.socket(socket.AF_UNIX)
+                self.addCleanup(waiting.close)
+                waiting.setblocking(False)
+                waiting.connect(path)
+        self.assertIsNone(look("gate", path, UID))
 
     def test_the_time_of_a_look_is_read_from_the_clock(self):
         path = self.stand_in("gate", {**AWAY, "away": "none"})
