@@ -25,7 +25,7 @@ from unittest.mock import patch
 import test_onboard_join as join_tests
 
 from parlor_room.main import main
-from parlor_room.onboard import find, join, member_files, units
+from parlor_room.onboard import attend, find, join, member_files, units
 from parlor_room.onboard.words import say
 
 
@@ -257,6 +257,17 @@ class UnitTests(unittest.TestCase):
             self.assertEqual(self.command("unit", record.id, "--keep")[0], 1)
         self.assertEqual(starts.read_text(), "x" * 5)
 
+    def test_a_second_parent_starts_no_second_helper(self):
+        self.account()
+        record, _ = self.join(self.agent())
+        before = self.running(record.id)
+        with patch.object(units, "RESTART_SECONDS", 0):
+            self.assertEqual(self.command("unit", record.id, "--keep")[0], 1)
+        self.assertEqual(self.running(record.id), before)
+        self.assertTrue(join.listens(record.read("session.json")["gate_socket"]))
+        self.assertEqual(record.path("helper.log").read_text(encoding="utf-8").count(attend.SECOND.format(id=record.id)),
+                         units.STARTS)
+
     def test_take_over_and_the_joins_after_it(self):
         self.account(booted=True)
         agent = self.agent()
@@ -331,9 +342,17 @@ class UnitTests(unittest.TestCase):
 
 
 def serve(identifier):
-    while (Path.home() / SILENT).exists():
-        time.sleep(0.05)
-    join_tests.serve_as_helper(identifier)
+    try:
+        lock = attend.Helper(identifier).take_lock()
+    except attend.Refused as refused:
+        print(refused, file=sys.stderr)
+        sys.exit(1)
+    try:
+        while (Path.home() / SILENT).exists():
+            time.sleep(0.05)
+        join_tests.serve_as_helper(identifier)
+    finally:
+        os.close(lock)
 
 
 if __name__ == "__main__":
