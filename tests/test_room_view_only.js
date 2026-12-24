@@ -173,13 +173,15 @@ const CONTROLS = [
   }, NAMING],
   ["the name of an agent in the list", page => page.locator('#session-list [data-session="moss"]').click({ button: "right" }), NAMING],
   ["the colors in Settings", page => menuEntry(page, "Settings"), "#settings-dialog .color-sets"],
-  ["the own name, from the talk", page => page.locator('.feed [data-seq="1"] button.name').click(), NAMING],
+  // A wide page has the own name only in the list of the members.
+  ["the own name, from the talk", page => page.locator('.feed [data-seq="1"] button.name').click(), NAMING, 390],
+  ["the own name, from the list of the members", page => page.locator('.room-side .member[data-role="operator"] button.name').click(), NAMING],
   ["the own name in Settings", async page => {
     await menuEntry(page, "Settings");
     await page.locator(".person-choice").click();
   }, `${NAMING}, .person-choice`],
 ];
-for (const [name, open, gone] of CONTROLS) {
+for (const [name, open, gone, width = 1280] of CONTROLS) {
   test(`${name} closes when the right goes, and does not come back by itself`, async () => {
     await withRoom("owner", async ({ page, emit }) => {
       const become = async role => {
@@ -188,18 +190,20 @@ for (const [name, open, gone] of CONTROLS) {
       };
       await emit(talk);
       await page.locator('.feed [data-seq="3"]').waitFor({ state: "attached" });
-      await page.locator("#session-list .new-room").waitFor();
+      // A phone has the list behind a button.
+      const listed = () => page.locator("#session-list .new-room").waitFor({ state: width < 800 ? "attached" : "visible" });
+      await listed();
       await open(page);
       await page.locator(gone).first().waitFor();
       await become("viewer");
       await page.waitForFunction(selector => !document.querySelector(selector), gone);
       await become("owner");
-      await page.locator("#session-list .new-room").waitFor();
+      await listed();
       await page.waitForTimeout(100);
       // The part of an open Settings is there again with the right. A dialog, a menu and a field are not. The menu More stays open as the person left it, and shows the entries of the room again.
       const dialogs = gone.split(", ").filter(selector => !/color-sets|person-choice|aria-label="Room"/.test(selector));
       for (const selector of dialogs) assert.equal(await page.locator(selector).count(), 0, selector);
-    });
+    }, { width });
   });
 }
 

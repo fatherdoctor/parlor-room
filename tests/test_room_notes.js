@@ -84,10 +84,13 @@ test("the count of the list leaves the notes out", async () => {
 for (const width of [390, 1280]) {
   test(`a note looks like every other message at ${width} pixels, and begins with the name it goes to`, () => withRoom(async ({ page, emit, sends }) => {
     const words = "Blue it is. Ship it.";
-    await emit(snapshotOf([say(1, "rivet", `@moss ${words}`, { mentions: ["moss"] }), note(2, "rivet", words, "moss"),
-      note(3, "rivet", `@moss ${words}`, "moss"), note(4, "rivet", words)]));
+    // Another member speaks between them, because a wide page shows the name of messages in a row once.
+    const between = [2, 4, 6].map(seq => say(seq, "kite", "Good."));
+    const talk = [say(1, "rivet", `@moss ${words}`, { mentions: ["moss"] }), note(3, "rivet", words, "moss"),
+      note(5, "rivet", `@moss ${words}`, "moss"), note(7, "rivet", words)];
+    await emit(snapshotOf([...talk, ...between].sort((a, b) => a.seq - b.seq)));
     await notesOf(page).last().waitFor();
-    assert.equal(await page.locator(".feed .message").count(), 4, "each one stands alone");
+    assert.equal(await page.locator(".feed .message").count(), 7, "each one stands alone");
     // Every part, but for the words in the name line: its place in the row, its size and how it is drawn.
     const drawn = seq => page.locator(`.feed [data-seq="${seq}"]`).evaluate(row => {
       const { left, top } = row.getBoundingClientRect();
@@ -99,14 +102,14 @@ for (const width of [390, 1280]) {
       });
     });
     const answer = await drawn(1);
-    assert.deepEqual(await drawn(2), answer);
     assert.deepEqual(await drawn(3), answer);
+    assert.deepEqual(await drawn(5), answer);
     const head = async seq => (await page.locator(`[data-seq="${seq}"] .by`).innerText()).replace(/\s+/g, " ").trim();
-    for (const seq of [1, 2, 3, 4]) assert.match(await head(seq), /^Rivet \d/, "the name is enough");
+    for (const seq of [1, 3, 5, 7]) assert.match(await head(seq), /^Rivet \d/, "the name is enough");
     const copy = seq => page.locator(`[data-seq="${seq}"] .copy`).innerText();
-    assert.equal(await copy(2), `@moss ${words}`);
-    assert.equal(await copy(3), `@moss ${words}`, "the name is not doubled");
-    assert.equal(await copy(4), words);
+    assert.equal(await copy(3), `@moss ${words}`);
+    assert.equal(await copy(5), `@moss ${words}`, "the name is not doubled");
+    assert.equal(await copy(7), words);
 
     await notesOf(page).first().locator(".copy").click();
     assert.equal(await page.locator(".room .composer textarea").inputValue(), "");
@@ -137,7 +140,7 @@ test("the name before a note is the @ name of today, in every kind of text, and 
   assert.deepEqual(sends, []);
 }));
 
-test("a line to the person has the person's name of today, filled, and the edge, and the form of every other", async () => {
+for (const width of [390, 1280]) test(`at ${width} px a line to the person has the person's name of today, marked, and the form of every other`, async () => {
   let person = { name: "Juniper", look: null, face: null };
   await withRoom(async ({ page, emit, sends }) => {
     const me = { to_person: true };
@@ -164,12 +167,15 @@ test("a line to the person has the person's name of today, filled, and the edge,
       const probe = document.createElement("i");
       probe.style.color = "var(--accent)";
       row.append(probe);
-      const color = getComputedStyle(probe).color;
+      const main = getComputedStyle(probe).color;
       probe.remove();
-      return [color, getComputedStyle(row.querySelector(".at-person")).backgroundColor,
-        getComputedStyle(row.querySelector(".body")).boxShadow.startsWith(color)];
+      const { color, backgroundColor } = getComputedStyle(row.querySelector(".at-person"));
+      const { boxShadow } = getComputedStyle(row.querySelector(".body"));
+      return { text: color === main, ground: backgroundColor === main, edge: boxShadow.startsWith(main), plain: boxShadow === "none" };
     });
-    assert.deepEqual(accent.slice(1), [accent[0], true]);
+    // A phone fills the name and draws the edge. A wide page has the main color in the name, and no line at a message.
+    assert.deepEqual(accent, width === 390 ? { text: false, ground: true, edge: true, plain: false }
+      : { text: true, ground: false, edge: false, plain: true });
     assert.deepEqual(sends, []);
 
     // Another name in the profile: the old lines have it, but for what an agent typed.
@@ -187,7 +193,7 @@ test("a line to the person has the person's name of today, filled, and the edge,
     // With one agent every message is for the person.
     await emit(snapshotOf(talk, { room: { ...fixture.room, label: "Moss", kind: "local", form: "direct" }, members: members.slice(2) }));
     await page.waitForFunction(() => document.querySelectorAll(".at-person").length === 0);
-  }, { person: () => person });
+  }, { person: () => person, viewport: { width, height: 780 } });
 });
 
 test("markup in a note is text, an @ in it names nobody, and a member that is gone has its ID", () => withRoom(async ({ page, emit }) => {

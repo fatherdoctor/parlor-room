@@ -136,15 +136,20 @@ async function checkFolder(name) {
     // A color that the look leaves out would come from the page's own palette.
     const set = scheme === look.schemes[0] ? { ...base, ...own } : own;
     assert.deepEqual(page.filter(token => !(token in set)), [], `look-${name}, ${scheme}: tokens not set`);
-    const tokens = { ...base, ...own };
-    // A token can name another one, such as var(--main).
-    for (const key of Object.keys(tokens)) {
-      const name = /^var\(--([a-z-]+)\)$/.exec(tokens[key])?.[1];
-      if (name) tokens[key] = tokens[name];
-    }
-    for (const [front, back, minimum] of [...PAIRS, ...(OWN_PAIRS[name] ?? [])]) {
-      const ratio = contrast(tokens[front], tokens[back]);
-      assert(ratio >= minimum, `look-${name}, ${scheme}: ${front} on ${back} is ${ratio.toFixed(2)}, not ${minimum}`);
+    // A wide page can have colors of its own, on `body`. The ground of the person's own message is quiet there.
+    const wide = { ...tokensOf(bodyOf(`${root} body`)), ...tokensOf(bodyOf(`${root}[data-scheme="${scheme}"] body`)) };
+    const pairs = [...PAIRS, ...(OWN_PAIRS[name] ?? [])];
+    for (const [place, tokens, checked] of [["phone", { ...base, ...own }, pairs],
+      ["wide page", { ...base, ...own, ...wide }, pairs.filter(([front, back]) => !(front === "mine" && back === "page"))]]) {
+      // A token can name another one, such as var(--main).
+      for (const key of Object.keys(tokens)) {
+        const other = /^var\(--([a-z-]+)\)$/.exec(tokens[key])?.[1];
+        if (other) tokens[key] = tokens[other];
+      }
+      for (const [front, back, minimum] of checked) {
+        const ratio = contrast(tokens[front], tokens[back]);
+        assert(ratio >= minimum, `look-${name}, ${scheme}, ${place}: ${front} on ${back} is ${ratio.toFixed(2)}, not ${minimum}`);
+      }
     }
   }
 }

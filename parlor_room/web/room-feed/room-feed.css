@@ -159,6 +159,20 @@
   .room .asks:empty { display: none; }
 }
 @media (min-width: 44.0625rem) {
+  /* The head is as low as the bar of a chat. The faces keep their target and reach over it. */
+  .conversation:has(> .active-view > .active-view-body > .room) > .topbar, .room-head { padding-block: var(--room-top) 0; }
+  .face-row { margin-block: min(0px, (var(--bar-height) - 44px) / 2); }
+  /* The text column of a one-on-one chat (messages/messages.css). */
+  .room { --room-edge: max(var(--room-side), calc((100% - 46.25rem) / 2)); }
+  .room > .feed { gap: 1.375rem; }
+  .room .message[data-kind="message"] .by time { margin-inline-start: 0; }
+  .room .message .body > :is(.image, .reference) { margin-block-start: .75rem; }
+  /* The person's own message, and one that follows another of its author, have only their time (index.js sets the marks). */
+  .room .message:is([data-follows], [data-role="operator"]:not([data-other])) > .face,
+  .room .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by > :not(time) { display: none; }
+  .room .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by { min-block-size: 0; margin-block-end: 0; padding-inline: 0; }
+  .room .message[data-role="operator"]:not([data-other]) > .body > .by { justify-content: end; }
+
   .room > .composer { grid-template-columns: minmax(0, 1fr) repeat(3, auto); }
   .room .asks { inline-size: clamp(6rem, 12vw, 10rem); }
   .room > .composer > .composer-actions { display: contents; }
@@ -248,7 +262,6 @@
   .room-head { padding-inline-end: 1rem; }
   /* The kind stands beside the title here. */
   .room-title { flex-basis: 15rem; display: grid; grid-template-columns: fit-content(70%) minmax(0, 1fr); align-items: baseline; column-gap: .75rem; }
-  .room > .feed { gap: .9rem; }
 }
 
 /* In full screen on a phone the space for the corners is enough below the last row, with nothing added to it. */

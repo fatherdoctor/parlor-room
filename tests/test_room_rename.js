@@ -363,8 +363,10 @@ test("with eight members on a phone every control is a full target on the page, 
 
 test("the person's own dialog saves name, color and face, and the room shows them at once", async () => {
   const own = { name: "Juniper", look: "green", face: "fox" };
-  await withRoom(async ({ page, sends, dialog, field, button, hasFocus }) => {
-    const name = page.locator('.message[data-role="operator"] button.name').first();
+  // The name of the person stands at the own message on a phone, and in the list of the members on a wide page.
+  for (const [width, place] of [[390, '.message[data-role="operator"]'], [1280, '.room-side .member[data-role="operator"]']]) await withRoom(async ({
+    page, sends, dialog, field, button, hasFocus }) => {
+    const name = page.locator(`${place} button.name`).first();
     await name.click();
     await dialog.getByRole("heading", { name: "Your name and icon" }).waitFor();
     assert.equal(await button("Curls").getAttribute("aria-pressed"), "true", "the standard face");
@@ -376,15 +378,13 @@ test("the person's own dialog saves name, color and face, and the room shows the
     assert.deepEqual(sends, [["/api/room/person", own]]);
     assert.equal(await name.textContent(), "Juniper");
     assert.equal(await hasFocus(name), true);
-    for (const place of ['.message[data-role="operator"]', '.room-side .member[data-role="operator"]']) {
-      assert.equal(await page.locator(`${place}[data-color="green"] .face[data-face="fox"]`).first().isVisible(), true, place);
-    }
+    assert.equal(await page.locator(`${place}[data-color="green"] .face[data-face="fox"]`).first().isVisible(), true, place);
     await page.locator("#open-menu").click();
     await page.getByRole("menuitem", { name: "Settings" }).click();
     await page.locator(".person-choice", { hasText: "Juniper" }).click();
     await dialog.waitFor();
     assert.equal(await field.inputValue(), "Juniper");
-  }, { answer: async () => ({ json: { person: own } }) });
+  }, { answer: async () => ({ json: { person: own } }), viewport: { width, height: 720 } });
 });
 
 test("the dialog of a member that leaves closes for good, and a server that cannot rename gets no entry", async () => {

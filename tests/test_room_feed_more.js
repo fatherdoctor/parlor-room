@@ -33,7 +33,7 @@ for (const [width, height] of [[1280, 720], [390, 844], [320, 640]]) {
       assert.ok(Math.abs(middle(notice) - middle(feed)) < 8, "the notice is centered");
 
       const panel = await boxOf(page, ".room .composer");
-      const bubble = await boxOf(page, '.message[data-kind="message"] > .body');
+      const bubble = await boxOf(page, '.message[data-kind="message"][data-role="agent"] > .body');
       assert.ok(Math.abs(panel.left - bubble.left) <= 1 && Math.abs(panel.right - bubble.right) <= 1, "the box has the edges of the messages");
       const parts = await Promise.all([".composer textarea", ".at-button", ".add-button", ".send-button"].map(part => boxOf(page, `.room ${part}`)));
       const [text, at, , send] = parts;
@@ -94,17 +94,27 @@ test("on a phone of 360 px the message box takes at least 85 % of the page, and 
   }, { viewport: { width: 360, height: 740 }, touch: true });
 });
 
-test("the person's own message is as wide as the others, filled, with the face at the right of the name line", async () => {
+test("the person's own message is filled: on a phone as wide as the others with the face at the right, on a wide page narrow at the right without face and name", async () => {
   for (const width of [390, 1280]) {
     await withRoom(async ({ page, emit }) => {
-      await emit(snapshotOf([message(1, { role: "user", sender_id: "operator", text: "Short." }), message(2, { text: "Short." })]));
-      await waitForSeq(page, 2);
+      await emit(snapshotOf([message(1, { role: "user", sender_id: "operator", text: "Short." }), message(2, { text: "Short." }),
+        message(3, { role: "user", sender_id: "operator", text: "A long line. ".repeat(40) })]));
+      await waitForSeq(page, 3);
       await lookLoaded(page);
       const [own, other, face, name] = await Promise.all(['[data-seq="1"] .body', '[data-seq="2"] .body', '[data-seq="1"] .face',
         '[data-seq="1"] .name'].map(part => boxOf(page, `.feed ${part}`)));
-      assert.ok(Math.abs(own.width - other.width) <= 1, `${own.width} and ${other.width}`);
-      assert.ok(face.left > name.right && face.top < name.bottom, "the face is at the right, in the line of the name");
-      if (width === 390) assert.ok(face.right < own.right && face.top > own.top, "inside the bubble");
+      if (width === 390) {
+        assert.ok(Math.abs(own.width - other.width) <= 1, `${own.width} and ${other.width}`);
+        assert.ok(face.left > name.right && face.top < name.bottom, "the face is at the right, in the line of the name");
+        assert.ok(face.right < own.right && face.top > own.top, "inside the bubble");
+      } else {
+        const long = await boxOf(page, '.feed [data-seq="3"] .body');
+        for (const box of [own, long]) {
+          assert.ok(Math.abs(box.right - other.right) <= 1 && box.width <= other.width * .75 + 1, `${box.width} of ${other.width}`);
+        }
+        assert.ok(own.width < long.width, "a short text has a small ground");
+        assert.deepEqual([face.width, name.width], [0, 0], "no face and no name");
+      }
       const [fill, plain] = await page.locator(".feed .body").evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backgroundColor));
       assert.notEqual(fill, plain);
     }, { viewport: { width, height: 740 } });

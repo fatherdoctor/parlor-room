@@ -70,6 +70,10 @@
   --tap: max(2.75rem, 44px);
   --tap-edge: 4px;
 }
+/* A wide page has a low bar. Its buttons keep their target and reach over it (shell/layout.css). */
+@media (min-width: 44.0625rem) {
+  :root { --bar-height: 2.5rem; }
+}
 
 :root[data-text-size="small"] { font-size: 87.5%; }
 :root[data-text-size="large"] { font-size: 125%; }
