@@ -20,6 +20,45 @@ hand without `asks` keep their existing behavior.
 
 An agent whose process ended can keep its row. The page gives the command and folder for starting it again.
 
+### What keeps the helper
+
+`parlor-room join` starts a helper for an agent: a small program that brings the messages and wakes of the page to it.
+An agent that can only be read, such as Claude Code in a plain terminal, has none. What starts the helper again when it
+ends depends on the computer:
+
+| The computer has | What keeps the helper |
+| --- | --- |
+| A systemd user manager for your account | A service of your account. `join` sets it up. |
+| systemd, but no user manager for your account | A small program in the background, until the administrator installs a service. |
+| No systemd | A small program in the background. Nothing keeps that program itself. |
+
+Each of them starts the helper again 5 seconds after it ended, with at most 5 starts in 5 minutes. After that it gives up.
+For a service of your account and for the small program, `parlor-room join` then starts the helper again. A service from
+the administrator can be started again only by the administrator, with the two commands that `join` prints then.
+
+**A service of your account** ends when you sign out, unless your account lingers. To keep the helper then, and to start
+it with the computer, run this once. `join` prints the line when it is needed:
+
+    loginctl enable-linger
+
+**A service from the administrator.** `join` prints two commands with all paths filled in. The administrator runs them as
+root; Parlor Room never asks for those rights itself. The first one writes the service file, with what
+`parlor-room unit ID --system` prints for the agent with that ID. The second one starts the service, now and with the
+computer. They have this form:
+
+    runuser -u ACCOUNT -- env -i ... unit ID --system > /etc/systemd/system/SERVICE
+    systemctl daemon-reload && systemctl enable --now SERVICE
+
+The service first ends the helper in the background, and from then on `join` starts none there. When the service does not
+bring the helper back, `join` prints the two commands that start it again. `parlor-room leave` prints the two that take
+the service away.
+
+**No systemd.** The helper is gone after a restart of the computer. `join` prints a line that begins with `@reboot`. Add
+it with `crontab -e`, and cron starts the helper with the computer.
+
+After an update of Parlor Room, run `parlor-room join` when nothing keeps the helper of an agent. It brings back a helper
+that ended.
+
 ## Link an agent by hand
 
 Use a grant and a live link for another account or Codex on another host. You can also add a row under
@@ -162,6 +201,35 @@ The rule is in [Architecture](architecture.md), section 3.6.
 - A wake of a room is the one exception. It waits for an idle, empty prompt.
 - Codex has no typed terminal. Its owner's endpoint gives the message to the turn that runs, or to the thread's native
   queue: see "Codex owner read endpoint" above.
+
+### Stop
+
+Stop on the page presses Escape once in the registered terminal, for the turn that the page showed. It follows the send
+switch: where the page cannot send, it cannot stop. To turn off Stop alone, put this into `automatic` of the
+registration and start the gate again:
+
+```json
+"stop": false
+```
+
+| Program | Tried | Stop |
+| --- | --- | --- |
+| Claude Code | 2.1.355, and 2.1.356 with open questions | Yes, also at a question that the gate knows: it says no |
+| Antigravity CLI (`agy`) | 1.5.30 | Yes, and never at a question |
+| Gemini CLI (`gemini`) | No | No |
+
+The gate knows the program and not its version. After an update of the program, try Stop once in a scratch session.
+When an interpreter or a script stands in front of the terminal, the registered process decides which program it is. An
+`agy` whose command has another name gets no Stop.
+
+- The gate presses the key only with the cursor in an empty box while a turn runs, or at such a question of Claude Code.
+  A draft, a menu and a loading screen refuse. So does an `agy` with a message in its queue, which was not tried.
+- **Vim mode.** In INSERT and VISUAL, Escape changes only the mode, so the gate refuses when the screen shows one of them.
+  In NORMAL, Stop works in Claude Code. Vim mode was not tried with `agy`.
+- When Claude Code puts your message back into its box, the gate clears it there. With `agy` it clears nothing, and the page
+  says that there is text in the box.
+- `interrupt_prefixes` is needed only when the program writes other words into its record at an interruption:
+  `"stop": {"interrupt_prefixes": ["Step was canceled"]}`. The gate knows those of the tried versions.
 
 ### Register the session
 

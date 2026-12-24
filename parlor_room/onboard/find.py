@@ -173,6 +173,11 @@ def claude_conversation(base, process, folder):
     record, reason = session_record(base, process)
     if record is None:
         return None, reason
+    return record_conversation(base, record, folder)
+
+
+def record_conversation(base, record, folder):
+    """The transcript of the session that a record names, or the reason why its place is not known."""
     name = f"{record['sessionId']}.jsonl"
     try:
         found = [(path.stat().st_mtime, str(path)) for path in base.glob(f"projects/*/{name}") if path.is_file()]
@@ -185,6 +190,24 @@ def claude_conversation(base, process, folder):
     if not start or len(start) > MAX_PROJECT:
         return None, NO_PLACE
     return str(base / "projects" / re.sub(r"[^A-Za-z0-9]", "-", start) / name), None
+
+
+def claude_folder(proc, pid, home=None):
+    """Where the Claude Code of this process keeps its files: its own environment says it, and no other one."""
+    home = Path.home() if home is None else Path(home)
+    return own_folder(environment(proc, pid), "CLAUDE_CONFIG_DIR", home / ".claude")
+
+
+def same_conversation(proc, pid, start_ticks, transcript, home=None):
+    """What Claude Code's record of exactly this process says of `transcript`. True: it names the session whose
+    file that is. False: it names another conversation. None: there is no record of this very process."""
+    base = claude_folder(proc, pid, home)
+    process = Process(pid, 0, 0, start_ticks, None, "claude", ())
+    record, _ = session_record(base, process)
+    if record is None:
+        return None
+    path, _ = record_conversation(base, record, working_folder(proc, pid))
+    return path is not None and os.path.realpath(path) == os.path.realpath(transcript)
 
 
 def launched(process, table, claude_base):

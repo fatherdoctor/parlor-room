@@ -6,7 +6,7 @@ import subprocess
 import sys
 import unittest
 
-from parlor_room.onboard.member_files import read_stat
+from parlor_room.onboard.member_files import locked, read_stat
 from parlor_room.room import cli
 from test_room_cli import MemberCase, run
 
@@ -57,6 +57,14 @@ class AgentFileTests(MemberCase):
                 self.assertEqual(cli.load_member(str(self.member_file)).id, "planner-b")
                 for path in paths:
                     path.unlink()
+
+    def test_a_writer_that_does_not_wait_is_refused_while_the_lock_is_held(self):
+        # `join` and `leave` hold the lock while they end or start the helper, so the helper must not wait for it.
+        with locked():
+            with self.assertRaises(BlockingIOError), locked(wait=False):
+                self.fail("two writers hold the lock of the agents' folder")
+        with locked(wait=False):
+            pass
 
     def test_a_process_of_another_form_is_refused(self):
         for process in (7, {"pid": 7}, {"pid": True, "start_ticks": 1}, {"pid": 7, "start_ticks": 0}):

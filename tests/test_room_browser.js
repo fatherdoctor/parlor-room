@@ -83,7 +83,8 @@ test("a person asks everyone in the page of the real server, and both agents ans
 
 const message = (page, seq) => page.locator(`.feed [data-seq="${seq}"]`);
 const field = page => page.locator(".room .composer textarea");
-const face = (page, words) => page.locator(`.face-row button[aria-label="${words}"]`);
+const face = (page, words) => page.locator(".room-side").getByRole("button", { name: new RegExp(`^${words.replace(", ", " ?, ")}$`) });
+const portrait = (page, words) => page.locator(".room-side .member", { has: page.getByRole("button", { name: new RegExp(`^${words.replace(", ", " ?, ")}$`) }) }).locator(".face");
 
 async function send(page, text) {
   await field(page).fill(text);
@@ -93,7 +94,7 @@ async function send(page, text) {
 
 const view = page => page.evaluate(() => ({
   messages: [...document.querySelectorAll(".feed .message")].map(row => [row.dataset.seq, row.querySelector(".copy").textContent]),
-  faces: [...document.querySelectorAll(".face-row button")].map(button => button.getAttribute("aria-label")),
+  faces: [...document.querySelectorAll('.room-side .member[data-color]:not([data-role]) button.name')].map(button => button.textContent),
 }));
 
 // Each window has a stream of its own, so one can be a second behind the other.
@@ -109,7 +110,7 @@ async function same(first, second) {
 test("two windows show the same state, and the busy sign comes and goes", async () => {
   await withRoom(async ({ first, second }) => {
     await send(first, "@planner please plan the day");
-    await Promise.all([first, second].map(page => face(page, "Planner, busy").locator('.face[data-busy="true"]').waitFor()));
+    await Promise.all([first, second].map(page => portrait(page, "Planner, busy").and(page.locator('[data-busy="true"]')).waitFor()));
     await Promise.all([first, second].map(page => page.locator(".feed .message", { hasText: "Planned for" }).waitFor()));
     await Promise.all([first, second].map(page => face(page, "Planner").waitFor()));
     const { messages, faces } = await same(first, second);
