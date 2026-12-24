@@ -103,14 +103,23 @@ export function syncComposer() {
 }
 
 // The first draw takes over the form of index.html, so the elements that core/legacy-dom.js looked up stay the ones in
-// the page. Naming the form as the node to draw on also makes each draw compare with the attributes the page has now.
-// The draw is done when this returns, so a caller can focus the field next. An unchanged attribute of the field is never written: a phone keyboard can
-// restart its input session on such a write.
+// the page. For Preact the form is the one child of this stand-in for its parent. So only the first draw reads the page,
+// and each later one compares with the draw before. Preact's `replaceNode` would read the page at each draw: a new element
+// then takes the first one of its tag that is there, and a canvas loses its size. The draw is done when this returns, so
+// a caller can focus the field next. An unchanged attribute of the field is never written: a phone keyboard can restart
+// its input session on such a write.
+const boxRoot = {
+  nodeType: 1, firstChild: composer, childNodes: [composer],
+  insertBefore: (node, before) => composer.parentNode.insertBefore(node, before),
+  appendChild: node => composer.parentNode.appendChild(node),
+  removeChild: node => composer.parentNode.removeChild(node),
+};
+
 function drawBox(controls) {
   const stop = active && !stopButton.hidden ? { disabled: stopButton.disabled } : null;
   render(html`<${ComposerBox} viewId=${active?.id ?? ""} kind="session" onSubmit=${sendMessage} controls=${{
     ...controls, stop, onStop: stopTurn, onInput: editDraft, onRefusedLine: refuseLine, pictures: waitingPictures(),
-  }} />`, composer.parentNode, composer);
+  }} />`, boxRoot);
 }
 
 // --- The pictures of a draft ---
