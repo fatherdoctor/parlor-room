@@ -92,6 +92,67 @@ class PermissionRelayTest(unittest.TestCase):
             with patch.object(permission_relay, "time", SimpleNamespace(monotonic=lambda: later)):
                 self.assertEqual(relay.request({"type": "permission_list"}, gate.caller_uid)["entries"], [])
 
+    def attached(self, stack, relay):
+        """A producer on a stream of its own, with one opening: the relay's end, the producer's reader, the ID."""
+        ours, theirs = map(stack.enter_context, socket.socketpair())
+        theirs.settimeout(4)
+        stream = stack.enter_context(theirs.makefile("rb"))
+        self.assertTrue(relay.attach(ours, relay.gate.owner_pid, relay.gate.uid))
+        self.assertTrue(relay.producer_message(ours, {"type": "open", "provider_request": "native",
+                                                      "context": CONTEXT, "choices": CHOICES}))
+        # The first line on a new stream is this reply: no earlier answer was sent again.
+        reply = self.read(stream)
+        self.assertEqual(reply.get("state"), "live")
+        return ours, stream, reply["permission_id"]
+
+    def test_an_answer_tells_only_what_the_provider_confirmed(self):
+        # What happens to the opening, whether its answer is on its way then, the state of that answer, and the
+        # state of a later answer to the same ID.
+        for event, in_flight, first, later in (
+                ("lifetime ends", True, "applied", "gone"),
+                ("switch goes off", True, "applied", "gone"),
+                ("disconnect", True, "uncertain", "uncertain"),
+                ("lifetime ends", False, None, "unavailable"),
+                ("switch goes off", False, None, "unavailable"),
+                ("disconnect", False, None, "unavailable")):
+            with self.subTest(event, in_flight=in_flight), contextlib.ExitStack() as stack:
+                gate = self.fake_gate()
+                relay = permission_relay.PermissionRelay(gate)
+                ours, stream, permission_id = self.attached(stack, relay)
+                answer = {"type": "permission_answer", "permission_id": permission_id, "choice_id": "once",
+                          "owner_generation": gate.generation}
+                states = []
+
+                def decide(relay=relay, answer=answer, uid=gate.caller_uid, states=states):
+                    states.append(relay.request(answer, uid)["state"])
+
+                thread = threading.Thread(target=decide)
+                if in_flight:
+                    thread.start()
+                    stack.callback(thread.join)
+                    self.assertEqual(self.read(stream)["type"], "resolve")
+                if event == "disconnect":
+                    relay.detach(ours)
+                elif event == "lifetime ends":
+                    end = permission_relay.time.monotonic() + permission_relay.LIFETIME
+                    with patch.object(permission_relay, "time", SimpleNamespace(monotonic=lambda end=end: end)):
+                        relay.refresh()
+                else:
+                    gate.write = False
+                    if not in_flight:
+                        relay.refresh()
+                if in_flight:
+                    if event != "disconnect":
+                        self.assertTrue(relay.producer_message(ours, {
+                            "type": "receipt", "permission_id": permission_id, "choice_id": "once",
+                            "state": "applied"}))
+                    thread.join()
+                    self.assertEqual(states, [first])
+                gate.write = True
+                if event == "disconnect":
+                    self.attached(stack, relay)
+                self.assertEqual(relay.request(answer, gate.caller_uid)["state"], later)
+
     def test_the_capability_keeps_the_gemini_status_within_its_bound(self):
         with contextlib.ExitStack() as stack:
             root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -121,7 +182,7 @@ class PermissionRelayTest(unittest.TestCase):
             "unoffered": "unavailable", "wrong-generation": "unavailable",
             "peer": None, "write-off": "unavailable", "disconnect": "uncertain",
             "unknown-receipt": "uncertain", "changed-context": "gone",
-            "generation-change": "unavailable", "reconnect": "gone",
+            "generation-change": "unavailable", "reconnect": "unavailable",
             "incomplete-update": "gone", "oversized-update": "gone",
             "cancel-in-flight": "gone", "shutdown": "uncertain",
         }

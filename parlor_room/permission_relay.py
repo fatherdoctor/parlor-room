@@ -8,6 +8,10 @@ the choice_id. The producer must compare the opening with its current native
 request and arbitrate terminal and remote answers there before reporting
 applied or gone. A producer must close an opening when its native lifetime ends.
 
+An answer to a retired ID sends nothing. It gives gone only when the provider
+closed, changed or resolved that opening, uncertain when an earlier answer to it
+has no known result, and unavailable in every other case.
+
 The existing send socket exposes permission_list and permission_answer to the
 dedicated server account. Its caller_uid must be reserved for Parlor and must
 be inaccessible to agents, including agents elsewhere on the host.
@@ -29,6 +33,7 @@ MAX_ENTRIES = 4
 MAX_ENTRY = 2048
 MAX_FRAME = 4096
 MAX_CHOICES = 16
+MAX_RETIRED = 64
 LIFETIME = 120
 RECEIPT_TIMEOUT = 2
 
@@ -75,6 +80,7 @@ class PermissionRelay:
         self.channel = None
         self.binding = None
         self.entries = {}
+        self.retired = {}  # the last retired IDs, each with the state of a later answer to it
         self.closed = False
 
     def isolated(self):
@@ -99,6 +105,13 @@ class PermissionRelay:
     def retire(self, permission_id, outcome="uncertain"):
         entry = self.entries.pop(permission_id)
         entry.outcome = outcome
+        if outcome in ("applied", "gone"):
+            later = "gone"
+        else:
+            later = "unavailable" if entry.choice is None else "uncertain"
+        self.retired[permission_id] = later
+        if len(self.retired) > MAX_RETIRED:
+            del self.retired[next(iter(self.retired))]
         entry.finished.set()
 
     def clear(self):
@@ -140,7 +153,8 @@ class PermissionRelay:
             return False
         now = time.monotonic()
         for permission_id, entry in list(self.entries.items()):
-            if entry.expires <= now:
+            # RECEIPT_TIMEOUT bounds an opening whose answer is on its way.
+            if entry.choice is None and entry.expires <= now:
                 self.retire(permission_id)
         return True
 
@@ -192,9 +206,11 @@ class PermissionRelay:
                 return "unavailable"
             if message.get("owner_generation") != self.binding[2]:
                 return "unavailable"
-            entry = self.entries.get(permission_id) if isinstance(permission_id, str) else None
+            if not isinstance(permission_id, str):
+                return "unavailable"
+            entry = self.entries.get(permission_id)
             if entry is None:
-                return "gone"
+                return self.retired.get(permission_id, "unavailable")
             if entry.choice is not None:
                 return "unavailable"
             if not any(option["id"] == choice for option in entry.public["choices"]):
@@ -217,13 +233,13 @@ class PermissionRelay:
             permission_id = message.get("permission_id")
             entry = self.entries.get(permission_id) if isinstance(permission_id, str) else None
             if kind == "receipt":
-                if entry is not None and self.writable() and self.entries.get(permission_id) is entry:
-                    if entry.choice is not None:
-                        state = message.get("state")
-                        if message.get("choice_id") == entry.choice and state in ("applied", "gone"):
-                            self.retire(permission_id, state)
-                        else:
-                            self.disconnect()
+                # The switch was asked before the dispatch. A receipt only tells what the provider did since then.
+                if entry is not None and entry.choice is not None:
+                    state = message.get("state")
+                    if message.get("choice_id") == entry.choice and state in ("applied", "gone"):
+                        self.retire(permission_id, state)
+                    else:
+                        self.disconnect()
                 return self.channel is channel
             if kind == "close":
                 if entry is not None:
@@ -245,7 +261,7 @@ class PermissionRelay:
                 return unavailable
             if public is not None and all(public[key] == entry.public[key] for key in ("context", "choices")):
                 return {"state": "live", "permission_id": permission_id}
-            self.retire(permission_id)
+            self.retire(permission_id, "gone" if entry.choice is None else "uncertain")
             provider_request = entry.provider_request
         else:
             provider_request = message.get("provider_request")
