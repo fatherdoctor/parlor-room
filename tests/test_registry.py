@@ -8,12 +8,14 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room import registry
 from parlor_room.main import main
+from parlor_room.onboard import powers
 from parlor_room.registry import Grant, link, parse_grants, unlink, verify
 from parlor_room.sessions import Settings
 from parlor_room.transcript import process_start
@@ -357,6 +359,124 @@ class NewConversationTests(unittest.TestCase):
         self.room.write("helper.json", {**row, "transcript": str(first),
                                         "owner_process": {"pid": process.pid, "start_ticks": ticks}})
         self.assertIsNot(current(settings)["helper"], session)
+
+
+class RelinkTests(unittest.TestCase):
+    """A session that started again in another process, a helper that took its sockets away for a moment, and the
+    away row of a link whose session is gone (design relink-after-a-restart.md, section 9)."""
+
+    def setUp(self):
+        self.room = Room(send=True)
+        self.addCleanup(self.room.temp.cleanup)
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        # As in NewConversationTests: the processes of the tests stand for the agent.
+        self.enterContext(patch.object(registry, "process_owner", return_value=OWNER))
+        self.process = {"pid": os.getpid(), "start_ticks": process_start(os.getpid())}
+        self.gate_path = self.room.root / "gate.sock"
+
+    def started(self, ended=False):
+        """Another process, as a link names it. With `ended` it has ended by now."""
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                                   **({"user": OWNER} if ROOT else {}))
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        ticks = None
+        while ticks is None:
+            ticks = process_start(process.pid)
+        if ended:
+            process.kill()
+            process.wait()
+        return {"pid": process.pid, "start_ticks": ticks}
+
+    def gate(self):
+        """The send gate of the helper: a socket of the owner, which nobody asks here."""
+        gate = socket.socket(socket.AF_UNIX)
+        self.addCleanup(gate.close)
+        gate.bind(str(self.gate_path))
+        own(self.gate_path)
+        return gate
+
+    def link(self, **changes):
+        """Write the link of Rivet as `join` does: it asks. A change of None takes a field away."""
+        row = self.room.row(**{"id": "rivet", "label": "Rivet", "token_sha256": "3" * 64,
+                               "wake_socket": str(self.room.folder / "rivet.wake.sock"),
+                               "asks": {"program": "claude", "folder": "~/work/shop", "wake": True}, **changes})
+        self.room.write("rivet.json", {key: value for key, value in row.items() if value is not None})
+
+    def allow(self, settings):
+        """The answer of the person at the page for Rivet."""
+        now = time.time()
+        settings.powers.put(powers.Row("rivet", "3" * 64, OWNER, "allowed", "rivet", True, True, now, now))
+
+    def test_a_session_that_started_again_in_another_process_is_the_same_agent(self):
+        settings = self.room.settings()
+        base = self.room.row(owner_process=self.process, token_sha256="1" * 64,
+                             wake_socket=str(self.room.folder / "helper.wake.sock"))
+        again = self.started()
+        # What changed beside the process, and whether the session stays.
+        cases = [("the process alone", {}, True),
+                 ("the transcript too", {"transcript": str(self.room.make_transcript("two.jsonl"))}, False),
+                 ("the hash too", {"token_sha256": "2" * 64}, False)]
+        for name, changes, stays in cases:
+            with self.subTest(name):
+                self.room.write("helper.json", base)
+                session = current(settings)["helper"]
+                view = session.adapter.snapshot()["generation"]
+                self.room.write("helper.json", {**base, "owner_process": again, **changes})
+                self.assertEqual(current(settings)["helper"] is session, stays)
+                if stays:
+                    # The session has the new process and a new view: a draft of the old one is refused.
+                    self.assertEqual(session.owner(), (OWNER, again))
+                    self.assertNotIn(session.adapter.snapshot()["generation"], (None, view))
+
+    def test_a_helper_that_starts_again_takes_no_session_away(self):
+        self.room.transcript.write_text(
+            json.dumps({"type": "user", "message": {"role": "user", "content": "Hello, Kite"}}) + "\n")
+        settings = self.room.settings()
+        gate = self.gate()
+        self.room.write("helper.json", self.room.row(send=True, input_socket=str(self.gate_path)))
+        session = current(settings)["helper"]
+        events = session.adapter.snapshot()["events"]
+        self.assertEqual([event["text"] for event in events], ["Hello, Kite"])
+        # Its socket is gone, and then it is there again: the same session, and the conversation stays.
+        gate.close()
+        self.gate_path.unlink()
+        self.assertIs(current(settings)["helper"], session)
+        self.assertEqual(session.adapter.snapshot()["events"], events)
+        self.gate()
+        self.assertIs(current(settings)["helper"], session)
+
+    def test_the_away_row_and_its_two_ways_back(self):
+        gone, again = self.started(ended=True), self.started()
+        # What is gone when the page starts, and what brings the full session.
+        cases = [("an ended process", {"owner_process": gone}, lambda: self.link(owner_process=again)),
+                 ("a socket that is gone", {"owner_process": self.process, "send": True,
+                                            "input_socket": str(self.gate_path)}, self.gate)]
+        for name, fields, come_back in cases:
+            with self.subTest(name):
+                settings = self.room.settings()
+                self.link(**fields)
+                self.allow(settings)
+                row = current(settings)["rivet"]
+                # Its ID and its name, and nothing of a session: no account for a room, no send, no conversation.
+                self.assertEqual((row.label, row.owner(), row.description()["send"], json.loads(row.snapshot())["events"]),
+                                 ("Rivet", (None, None), False, []))
+                self.assertIs(current(settings)["rivet"], row)
+                come_back()
+                full = current(settings)["rivet"]
+                self.assertIsNot(full, row)
+                self.assertEqual((full.label, full.owner()[0]), ("Rivet", OWNER))
+
+    def test_no_away_row_without_the_yes_of_the_person_and_for_a_link_that_does_not_ask(self):
+        gone = self.started(ended=True)
+        # The store of the answers is one for the whole test, so the agent with no answer comes first.
+        for name, fields, allowed in (("an agent that was not allowed", {}, False), ("a link without asks", {"asks": None}, True)):
+            with self.subTest(name):
+                settings = self.room.settings()
+                self.link(owner_process=gone, **fields)
+                if allowed:
+                    self.allow(settings)
+                self.assertEqual((current(settings), settings.all_sessions), ({}, {}))
 
 
 class HostileRegistrationTests(unittest.TestCase):

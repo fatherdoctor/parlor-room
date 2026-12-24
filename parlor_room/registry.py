@@ -161,13 +161,17 @@ def asked(row):
     return {"asks": {"program": program, "folder": folder, "wake": wake}}
 
 
-def verify(grant, row, check_process=True):
+def verify(grant, row, check_process=True, away=False):
     """Turn one registration into a session row, or raise ValueError with the reason.
 
     Paths are stored resolved, so a later swap of a link inside a root cannot point the room elsewhere, and the
     room checks them again on every read. The owner process is checked when the registration is new: after it
     exits, the transcript adapter withholds the transcript until the owner links the replacement.
+
+    With `away` the row passes also when its process ended or a socket of it is gone; every other check is the same.
+    Such a row opens no session: the registry keeps the session that it has, or shows an away row.
     """
+    check_process = check_process and not away
     if not isinstance(row, dict) or set(row) - FILE_KEYS:
         raise ValueError("A registration holds only " + ", ".join(sorted(FILE_KEYS)))
     identifier = session_id(row.get("id"))
@@ -188,7 +192,7 @@ def verify(grant, row, check_process=True):
         # Only the owner-filtered read endpoint: a raw app-server socket could carry approvals.
         if "transcript" in row or "owner_process" in row or "input_socket" in row:
             raise ValueError("A Codex registration names only its read socket")
-        session.update(read_socket=checked_socket(grant, row.get("read_socket")), owner_uid=grant.uid)
+        session.update(read_socket=checked_socket(grant, row.get("read_socket"), away), owner_uid=grant.uid)
         return session
     if "read_socket" in row:
         raise ValueError("A transcript registration has no read socket")
@@ -214,15 +218,18 @@ def verify(grant, row, check_process=True):
             raise ValueError("The owner process is not a live process of the grant's owner")
         session["owner_process"] = dict(owner)
     if send:
-        session.update(input_socket=checked_socket(grant, row.get("input_socket")), input_uid=grant.uid)
+        session.update(input_socket=checked_socket(grant, row.get("input_socket"), away), input_uid=grant.uid)
     elif "input_socket" in row:
         raise ValueError("An input socket needs send on")
     return session
 
 
-def checked_socket(grant, path):
+def checked_socket(grant, path, away=False):
+    """The resolved path of a socket of the owner inside a grant root. With `away` nothing has to be at the path: a
+    helper that starts again takes its socket away for some seconds. What is there is still a socket of the owner."""
     path = absolute(path, "The socket")
-    if not grant.inside(path) or not owned_by(path, grant.uid, stat.S_ISSOCK):
+    gone = away and not os.path.lexists(path)
+    if not grant.inside(path) or not (gone or owned_by(path, grant.uid, stat.S_ISSOCK)):
         raise ValueError("The socket must be a live socket of the owner inside a grant root")
     return os.path.realpath(path)
 
@@ -287,6 +294,7 @@ class Registry:
         # `onboard.powers` reads it.
         self.checked = {}
         self.tapped = {}  # agent ID -> the handle that the page gave it, or None; `onboard.powers` sets it
+        self.rows = {}  # session ID -> the checked row of every registration; `link_health` asks its sockets
 
     def linked(self):
         """The agents that registered for the rooms, by session ID."""
@@ -368,11 +376,20 @@ class Registry:
                 if len(rows) >= grant.max_sessions:
                     raise ValueError("The grant's session count is used")
                 previous = self.fingerprints.get(key)
-                known = previous is not None and previous[0] == fingerprint and previous[1] in self.sessions
-                row = verify(grant, json.loads(raw), check_process=not known)
-                if known and previous[2] != row:
-                    known = False
-                    row = verify(grant, json.loads(raw))
+                held = self.sessions.get(previous[1]) if previous is not None else None
+                # An away row is never known: each scan makes the full check, so the full session comes as soon as
+                # the link passes it, also when the file did not change.
+                full = held is not None and not getattr(held, "away", False)
+                known = full and previous[0] == fingerprint
+                data, stays = json.loads(raw), False
+                try:
+                    row = verify(grant, data, check_process=not known)
+                    if known and previous[2] != row:
+                        known = False
+                        row = verify(grant, data)
+                except ValueError:
+                    row = self.away_row(verify(grant, data, away=True), previous[2] if full else None)
+                    known, stays = False, held is not None and previous[2] == row
                 if row["id"] in self.static_ids or row["id"] in ids:
                     raise ValueError("Repeated session ID")
             except (ValueError, TypeError, KeyError, OSError, RecursionError):
@@ -382,26 +399,47 @@ class Registry:
             if not free:
                 self.refused.add(row["id"])
             ids.add(row["id"])
-            rows.append((key, fingerprint, row, self.sessions[previous[1]] if known else self.same_agent(previous, row)))
+            rows.append((key, fingerprint, row, held if known or stays else self.same_agent(previous, row)))
             self.report(key, "accepted" if free else "handle_taken", fingerprint)
         return rows
 
+    def away_row(self, row, before):
+        """What a scan does with a registration that passed every check but those of its process and its sockets
+        (design relink-after-a-restart.md, section 9). `before` is the row of the full session that the page has for
+        it, or None.
+
+        The same row is returned as it is: the session stays the same object while only its process or its sockets
+        are gone, as when its helper starts again. Else a link of `join` (with `asks`) of an agent that has an answer
+        of the person gives an away row, marked `away`: its ID, its name and its program, and no transcript and no
+        socket. `Settings.sessions` shows it only when that answer is "allowed". Every other link is refused, as
+        before."""
+        if before == row:
+            return row
+        if "asks" not in row or row["id"] not in self.tapped:
+            raise ValueError("The owner process or a socket of the registration is gone")
+        return {**row, "away": True}
+
     def same_agent(self, previous, row):
-        """The session of a registration whose transcript alone changed, with the same ID and the same pinned process:
-        the agent started another conversation (Claude Code after `/clear`). The session stays, so its name stays, and
-        its rooms and powers go by its ID. `verify` has just seen that the process lives. None for every other change:
-        that is a new session, as before."""
-        if previous is None or previous[1] not in self.sessions:
+        """The session of a registration with the same ID in which one thing alone changed, and every other field,
+        the hash of the agent's value too, is the same. The session stays, so its name stays, and its rooms and powers
+        go by its ID. `verify` has just seen that the process lives. None for every other change: that is a new
+        session, as before. An away row is never kept.
+
+        The transcript, with the same pinned process: the agent started another conversation (Claude Code after
+        `/clear`). The pinned process: the session started again and its helper wrote the new process into the link.
+        The adapter takes it with a new view, and nothing is sent again."""
+        session = self.sessions.get(previous[1]) if previous is not None else None
+        if session is None or getattr(session, "away", False):
             return None
         before = previous[2]
-        if (row.get("owner_process") is None or before.get("transcript") == row["transcript"]
-                or {**before, "transcript": None} != {**row, "transcript": None}):
+        changed = [key for key in ("transcript", "owner_process") if before.get(key) != row.get(key)]
+        if (len(changed) != 1 or before.get("owner_process") is None or row.get("owner_process") is None
+                or {**before, changed[0]: None} != {**row, changed[0]: None}):
             return None
-        session = self.sessions[previous[1]]
-        follow = getattr(getattr(session, "adapter", None), "follow", None)
-        if not callable(follow):
+        change = getattr(getattr(session, "adapter", None), "follow" if changed[0] == "transcript" else "relink", None)
+        if not callable(change):
             return None
-        follow(row["transcript"])
+        change(row[changed[0]])
         return session
 
     def add_sessions(self, found):
@@ -410,14 +448,16 @@ class Registry:
         Kept sessions hold their labels first, so a row that is already on a page never changes its name.
         """
         used = set(self.static_labels) | {kept.label.casefold() for *_, kept in found if kept is not None}
-        sessions, fingerprints, links, taken, checked = {}, {}, {}, {}, {}
+        sessions, fingerprints, links, taken, checked, rows = {}, {}, {}, {}, {}, {}
         for key, fingerprint, row, kept in found:
             verified = dict(row)
             if kept is None:
                 row["label"] = unique_label(row["label"] or family_name(row["provider"]), used)
+            # A row with the mark `away` gives an away row and no session with an adapter.
             session = kept or self.make_session(row)
             sessions[session.id] = session
             fingerprints[key] = (fingerprint, session.id, verified)
+            rows[session.id] = verified
             if "token_sha256" in verified:
                 checked[session.id] = verified
                 (taken if session.id in self.refused else links)[session.id] = RoomMember(
@@ -426,6 +466,7 @@ class Registry:
                 # A link without the fields of the rooms takes no answered agent away from the tap.
                 checked[session.id] = verified
         self.sessions, self.fingerprints, self.links, self.taken, self.checked = sessions, fingerprints, links, taken, checked
+        self.rows = rows
 
     def report(self, key, result, fingerprint=None):
         """Write one audit record when a registration's outcome changes, never one per scan."""

@@ -89,7 +89,9 @@ def state(session):
     """`{"state", "line"}` of a session: `ready`, `no_wake`, `not_running` or `not_linked`.
 
     `no_wake` has a line of its own after three `unknown` answers in a row of the wake endpoint while the session
-    did not work: the wake switch is there, and the screen is not recognized. The next other answer ends it."""
+    did not work: the wake switch is there, and the screen is not recognized. The next other answer ends it.
+
+    `not_running` has the sentence of `link_health` as its line when a look at a helper of the session failed."""
     member = linked().get(session.id)
     unrecognized = False
     if member is None or member.kind != "live" or member.handle is None:
@@ -103,6 +105,11 @@ def state(session):
     else:
         word = "ready"
     line = NOT_RECOGNIZED if unrecognized else LINES[word]
+    if word == "not_running":
+        # The word stays. Its line is the sentence of the look of the server at the helpers, when that has one.
+        health = getattr(members.Site.settings, "health", None)
+        found = None if health is None else health.line(session.id)
+        line = found if isinstance(found, str) else line
     seen = look()
     if word == "not_linked" and seen is not None and getattr(seen.taps.get(session.id), "state", None) == "taken_back":
         line = TAKEN_BACK
