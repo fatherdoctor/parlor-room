@@ -31,6 +31,11 @@ The push guard files `guard/push_guard.py`, `guard/selftest.py` and `guard/names
 unchanged from the same author's guard (see ORIGINS.md) and are used under the MIT License above,
 Copyright (c) 2026 The Backshop.
 
+The three known pictures in `tests/test_qr.js` and their texts are test data from vectors/encode-vectors.json of
+forgesworn/qr, commit 7772d0c588c4, rewritten from hex to rows of 0 and 1. They are used under the MIT License above,
+Copyright (c) 2026 TheCryptoDonkey.
+Upstream: https://github.com/forgesworn/qr
+
 Parlor Room ships parlor_room/web/vendor/preact-htm.js unchanged: package/preact/standalone.module.js from the npm
 package htm 3.1.1 (https://registry.npmjs.org/htm/-/htm-3.1.1.tgz). It bundles htm, used under the Apache
 License 2.0 below, and Preact, used under the MIT License below.

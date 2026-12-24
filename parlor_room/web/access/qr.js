@@ -171,7 +171,8 @@ function penalty(cells) {
   for (const line of lines) {
     // Five or more of one color in a line: 3, and 1 for each one after the fifth.
     for (const [run] of line.matchAll(/0{5,}|1{5,}/g)) points += run.length - 2;
-    // What looks like a corner square, with four light cells of the code itself before or after it.
+    // What looks like a corner square, with four light cells of the code itself before or after it. One with light cells
+    // on both sides is still one pattern and counts once, as in ZXing, which made the pictures of the test.
     for (let at = line.indexOf("1011101"); at >= 0; at = line.indexOf("1011101", at + 1)) {
       if (line.slice(Math.max(0, at - 4), at) === "0000" || line.slice(at + 7, at + 11) === "0000") points += 40;
     }
