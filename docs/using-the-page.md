@@ -10,11 +10,19 @@ On a phone or tablet, Enter starts a new line and the arrow sends, while with a 
 
 Codex also reads the message in the turn that runs, with the model and the permissions of that turn. When Codex cannot take it there, for example during a review or a compaction, the message waits in Codex's own queue for the next turn. The message then has the line "Queued: Codex reads it after this step" until the conversation shows it. The page does not show that queue and cannot change it.
 
+## Stop a turn
+
+While an agent works and the box is empty, the round button is Stop, a square. With text in the box it is Send. The button stays gray when the turn cannot be stopped. For Gemini sessions Stop works with the Antigravity CLI (`agy`) and not with the program `gemini`, which was not tried. It is not there while a message waits in the queue of `agy`.
+
+After a press the page says "Stopping…". "Stopped." means that the terminal got the key, or Codex the request, and that the turn is no longer at work. The text so far stays in the conversation. A tool can go on for a moment, and a command that the agent started in the background can go on for longer: look at the session when that matters. When the turn still works after 8 seconds, the page says "Could not stop. It still works." Stop works once for a turn of Claude or Gemini, and not within 5 seconds of another.
+
+"Stopped. There is text in the terminal's box." means that the turn got its key and a text stands in the terminal. Your next message would be typed behind that text, so clear it there first.
+
 ## Stop while a question is open
 
-While an agent works and the box is empty, the round button is Stop. In a Claude session it stays there also while Claude Code asks a question in the terminal: "Do you want to proceed?" for a command or a tool, the question for a new file or a web page, or a question of the agent itself. The line under the chat then reads "Answer in the terminal, or press Stop: it says no and ends the turn." With text in the box the button is Send; clear the text to get Stop back.
+In a Claude session Stop also stays on the button while Claude Code asks a question in the terminal: "Do you want to proceed?" for a command or a tool, the question for a new file or a web page, or a question of the agent itself. The line under the chat then reads "Answer in the terminal, or press Stop: it says no and ends the turn." With text in the box the button is Send; clear the text to get Stop back.
 
-One press of Stop answers the question with **no**. Nothing of what was asked runs, and the turn ends: the page says "Stopping…" and then "Stopped." Stop never says yes; to allow the action, answer in the terminal. For every other menu or question in the terminal the page offers no Stop, and the line reads "Answer permission prompts in the terminal." Codex shows its approvals on the page, and Gemini sessions have no Stop.
+One press of Stop answers the question with **no**. Nothing of what was asked runs, and the turn ends: the page says "Stopping…" and then "Stopped." Stop never says yes; to allow the action, answer in the terminal. For every other menu or question in the terminal the page offers no Stop, and the line reads "Answer permission prompts in the terminal." Codex shows its approvals on the page. A Gemini session has no Stop while a question is open: answer it in the terminal.
 
 ## When Send is blocked
 
