@@ -51,16 +51,21 @@ class MaskingTests(unittest.TestCase):
 
     def test_each_shape_is_masked_after_json_escapes_and_color_codes(self):
         edges = [r"\n", r"\t", r"\r", r"\b", r"\f", r"\u000a", r"\u001b", "[31m", "[01;31m", "[K"]
-        value = ("gh" + "p_") + "x" * 40
-        for edge in edges:
-            with self.subTest(edge=edge):
-                raw = f"prefix{edge}{value}[0m"
-                self.assertEqual(mask_text(raw), f"prefix{edge}{MASKED}[0m")
-
         for name, value in _sample_shapes():
-            with self.subTest(shape=name):
-                self.assertEqual(mask_text(f"a\\n{value} z"), f"a\\n{MASKED} z")
-                self.assertEqual(mask_text(f"a[31m{value} z"), f"a[31m{MASKED} z")
+            for edge in edges:
+                with self.subTest(shape=name, edge=edge):
+                    raw = f"prefix{edge}{value}[0m"
+                    self.assertEqual(mask_text(raw), f"prefix{edge}{MASKED}[0m")
+
+    def test_long_tokens_are_masked_in_full(self):
+        prefix = "gh" + "p_"
+        value = prefix + "x" * 255 + prefix + "x" * 40
+        self.assertEqual(mask_text(value), MASKED)
+        self.assertEqual(mask_text(mask_text(value)), MASKED)
+
+        prefix = "ey" + "J"
+        value = f"{prefix}{'a' * 35}.{prefix}{'b' * 600}.{'c' * 86}"
+        self.assertEqual(mask_text(value), MASKED)
 
     def test_non_tokens_and_non_strings_come_back_unchanged(self):
         cases = [
@@ -75,6 +80,7 @@ class MaskingTests(unittest.TestCase):
             ("uuid", "123e4567-e89b-12d3-a456-426614174000"),
             ("word_risk", "risk-" + "x" * 40),
             ("word_prefixed", "my_" + ("gh" + "p_") + "x" * 40),
+            ("unicode_word_prefixed", "é" + ("gh" + "p_") + "x" * 40),
             ("plain_url_creds", "https://" + "alice" + ":" + "sample-" + "pass-12345" + "@" + "example.test/path"),
             ("path", "/home/user/project/file.py"),
             ("base64_blob", "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5+/=="),
