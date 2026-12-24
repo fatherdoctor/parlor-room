@@ -15,6 +15,8 @@ def _sample_shapes():
         ("ghu", ("gh" + "u_") + tail40),
         ("ghs", ("gh" + "s_") + hex32),
         ("ghr", ("gh" + "r_") + tail40),
+        ("ghs_stateless", ("gh" + "s_") + "123456_" + ("ey" + "J" + "a" * 33) + "."
+         + ("ey" + "J" + "b" * 200) + "." + "c" * 86),
         ("github_pat", ("github" + "_pat_") + tail40),
         ("glpat", ("gl" + "pat-") + hex32),
         ("slack", ("xo" + "xb-") + "1234567890-abcdef1234"),

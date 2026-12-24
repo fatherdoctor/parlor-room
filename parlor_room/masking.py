@@ -12,6 +12,11 @@ _MAX_PART = 256 * 1024
 _EDGE = rf"(\\(?:[ntrbf]|u[0-9a-fA-F]{{4}})|\[[0-9;]{{0,{_MAX_PART}}}+[A-Za-z]|(?<!\w))"
 
 _SHAPES = (
+    # GitHub stateless app installation tokens (ghs_APPID_JWT), before the shorter ghs_ shape below:
+    # https://github.blog/changelog/2026-05-15-github-app-installation-tokens-per-request-override-header
+    # The short limits on the app ID and the JWT header keep near misses cheap.
+    rf"ghs_[A-Za-z0-9]{{1,40}}+_eyJ[A-Za-z0-9_-]{{4,1024}}+"
+    rf"\.eyJ[A-Za-z0-9_-]{{4,{_MAX_PART}}}+\.[A-Za-z0-9_-]{{8,{_MAX_PART}}}+(?![A-Za-z0-9_-])",
     # GitHub classic, OAuth, app, refresh, and fine-grained tokens:
     # https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/about-authentication-to-github
     rf"gh[pousr]_[A-Za-z0-9_]{{30,{_MAX_PART}}}+(?![A-Za-z0-9_])",
