@@ -57,9 +57,9 @@ async function askOptions(body) {
 
 const isOld = ({ asked }) => Date.now() - asked >= CHALLENGE_MS;
 
-// The server may do it later. Any other refusal of the options says that this site has no sign-in with passkeys.
-const isPassing = error => error.status === undefined || error.status === 429
-  || (error.status >= 500 && error.error !== "not_built");
+// Only link mode and a route that is not built fall back to the link-only page.
+const isPassing = error => !(error.status === 404 || (error.status === 409 && error.error === "link_mode")
+  || (error.status === 503 && error.error === "not_built"));
 
 // --- The page ---
 

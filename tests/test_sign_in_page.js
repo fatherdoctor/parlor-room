@@ -179,11 +179,14 @@ test("after a refusal at any step the button works again", async () => {
     }, { start: `${HOME}/${fragment}`, refuse: { [path]: [{ status, json: { error: "refused" } }] } });
   }
   // The first question of a browser without a link comes before any press.
-  await withPage(async ({ button, shown, started }) => {
-    await shown("Too many tries.");
-    await button.click();
-    await started();
-  }, { refuse: { [OPTIONS]: [{ status: 429, json: { error: "refused" } }] } });
+  for (const [status, words] of [[401, "That passkey is not known here."], [403, "That did not work."],
+    [429, "Too many tries."]]) {
+    await withPage(async ({ button, shown, started }) => {
+      await shown(words);
+      await button.click();
+      await started();
+    }, { refuse: { [OPTIONS]: [{ status, json: { error: "refused" } }] } });
+  }
 });
 
 test("a cancelled sheet uses no link, and the next press goes on from there", async () => {
