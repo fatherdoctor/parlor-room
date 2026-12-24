@@ -9,7 +9,7 @@ MASKED = "[token hidden]"
 _MAX_PART = 256 * 1024
 
 # Word edge, JSON escape (\\n, \\t, \\r, \\b, \\f, \\uXXXX), or stripped CSI color tail ([31m, [01;31m, [K).
-_EDGE = rf"(\\(?:[ntrbf]|u[0-9a-fA-F]{{4}})|\[[0-9;]{{0,{_MAX_PART}}}+[A-Za-z]|(?<!\w))"
+_EDGE = rf"(\\(?:[ntrbf]|u[0-9a-fA-F]{{4}})|\[[0-9;]{{0,{_MAX_PART}}}+[mK]|(?<!\w))"
 
 _SHAPES = (
     # GitHub stateless app installation tokens (ghs_APPID_JWT), before the shorter ghs_ shape below:

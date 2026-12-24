@@ -88,6 +88,7 @@ class MaskingTests(unittest.TestCase):
             ("commit_sha", "a" * 40),
             ("uuid", "123e4567-e89b-12d3-a456-426614174000"),
             ("word_risk", "risk-" + "x" * 40),
+            ("bracketed_word", "[a" + ("s" + "k-") + "x" * 40),
             ("word_prefixed", "my_" + ("gh" + "p_") + "x" * 40),
             ("unicode_word_prefixed", "é" + ("gh" + "p_") + "x" * 40),
             ("plain_url_creds", "https://" + "alice" + ":" + "sample-" + "pass-12345" + "@" + "example.test/path"),
