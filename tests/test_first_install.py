@@ -22,7 +22,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room.main import main
-from parlor_room.onboard import find, join, person
+from parlor_room.onboard import find, join, person, wizard
 from test_onboard_join import own_processes
 from test_room_live import AGENT, ROOT
 from test_start_agent import OWN_VARIABLES, Terminal, end_all, put_program
@@ -47,6 +47,7 @@ sys.argv = ["claude", str(transcript), "/nonexistent", "parlor-room", "member"]
 
 ENROLL_FIELD = "key"
 TEST_PROCESS = "PARLOR_TEST_PROCESS"
+TEST_PORT = "PARLOR_TEST_PORT"
 COMMAND = re.compile(r"(?<![\w./-])(?:[\w./~-]*/)?parlor-room [a-z][a-z-]*(?: claude)?\b")
 PAGES = ("README.md", "docs/first-ten-minutes.md", "docs/setup-and-recovery.md",
          "docs/linking-agents.md", "docs/security-model.md")
@@ -109,7 +110,9 @@ class FirstInstallTests(unittest.TestCase):
         shell.write_text(f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(str(programs / 'parlor-room'))}\n")
         shell.chmod(0o700)
         put_program(programs / "claude", CLAUDE)
+        port = self.own_port()
         environment = {key: value for key, value in os.environ.items() if key not in OWN_VARIABLES}
+        environment.update({TEST_PORT: str(port)})
         environment.update(HOME=str(self.home), PATH=str(programs), SHELL=str(shell), TMUX_TMPDIR=str(work),
                            DISPLAY=":0", PYTHONDONTWRITEBYTECODE="1",
                            PYTHONPATH=str(ROOT), **{TEST_PROCESS: str(os.getpid())})
@@ -140,6 +143,7 @@ class FirstInstallTests(unittest.TestCase):
         link = re.search(r"http://127\.0\.0\.1:\d+/#[^\s]+", setup.text)
         self.assertIsNotNone(link, "setup did not print a sign-in link")
         address = urllib.parse.urlsplit(link.group())
+        self.assertEqual(address.port, port)
         self.origin = f"{address.scheme}://{address.netloc}"
         self.browser = urllib.request.build_opener(urllib.request.ProxyHandler({}),
                                                    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -206,6 +210,16 @@ class FirstInstallTests(unittest.TestCase):
         self.assertEqual(self.agent("Moss")["state"], "allowed")
         self.assertEqual(self.replies(history, expected), expected)
         self.assertEqual(site.read_bytes(), original, "the site configuration changed during the story")
+
+    def own_port(self):
+        """A port that stays ours while the server is down. Setup takes the first free one of a few fixed ports, so the
+        setup of another test that runs beside this one would take ours during the restart, and its server would answer
+        our cookie with 401. A socket that is bound and does not listen keeps the port from every other program that asks
+        for a free one, and SO_REUSEADDR on both sides still lets our server bind it and listen."""
+        held = self.enterContext(socket.socket())
+        held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        held.bind(("127.0.0.1", 0))
+        return held.getsockname()[1]
 
     def terminal(self, command, folder):
         terminal = Terminal(command, folder)
@@ -307,7 +321,9 @@ def agent_in_test(pid, commands=person.AGENT_COMMANDS):
 
 
 if __name__ == "__main__":
-    with (patch.object(find, "read_processes", own_processes),
+    own = int(os.environ[TEST_PORT])
+    with (patch.multiple(wizard, DEFAULT_PORT=own, LAST_PORT=own),
+          patch.object(find, "read_processes", own_processes),
           patch.object(person, "agent_above", agent_in_test),
           patch.object(join, "agent_above", agent_in_test)):
         main(sys.argv[1:])

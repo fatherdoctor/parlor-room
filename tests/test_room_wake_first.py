@@ -314,6 +314,10 @@ class FirstWakeTests(unittest.TestCase):
     def register_again(self):
         saved = self.root / "saved.json"
         saved.write_text("{}")
+        # The kernel stamps a file with the time of its last clock tick, some milliseconds ago. The rows have the exact
+        # time, so a row written just before this save could look newer than it. A person is never that fast.
+        now = time.time_ns()
+        os.utime(saved, ns=(now, now))
         os.replace(saved, self.root / "registration.json")
 
     def test_a_restart_makes_no_unproven_file_a_proven_one(self):

@@ -9,7 +9,6 @@ import ast
 import fcntl
 import json
 import os
-import queue
 import socket
 import stat
 import subprocess
@@ -405,11 +404,25 @@ class RequestTests(RunnerCase):
         path = self.root / "runner.sock"
         server = unix_server(path, RunnerHandler)
         server.runner = self.runner
-        self.runner.spawn = lambda work, *args: threading.Thread(target=work, args=args, daemon=True).start()
+        self.turns = []
+
+        def spawn(work, *args):
+            self.turns.append(threading.Thread(target=work, args=args, daemon=True))
+            self.turns[-1].start()
+
+        self.runner.spawn = spawn
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(server.server_close)
+        self.addCleanup(self.end_turns)
         self.addCleanup(server.shutdown)
         return path
+
+    def end_turns(self):
+        """Wait for the whole of each turn. It posts, acknowledges and writes its journal after `release`, and a turn
+        that outlives its test does so without a room and a folder, into the audit list of the next test."""
+        for turn in self.turns:
+            turn.join(10)
+            self.assertFalse(turn.is_alive(), "a turn did not end")
 
     def ask(self, request):
         """What the handler answers to one line, and the turns that it began."""
@@ -530,9 +543,6 @@ class RequestTests(RunnerCase):
         path = self.serve()
         asked, slow = threading.Event(), threading.Event()
         self.addCleanup(slow.set)
-        done = queue.Queue()
-        release = self.runner.release
-        self.runner.release = lambda turn: (release(turn), done.put(turn))
 
         def late(request):
             asked.set()
@@ -549,7 +559,8 @@ class RequestTests(RunnerCase):
         self.assertEqual(endpoint.ask(path, os.geteuid(), "wake", OTHER, "operator").reason, "busy")
         self.assertEqual(endpoint.ask(path, os.geteuid(), "stop", OTHER, wake_id=OTHER).reason, "idle")
         slow.set()
-        done.get(timeout=10)
+        self.end_turns()
+        self.assertEqual(self.states()[-1], "done")
 
     def test_a_known_id_answers_unconfirmed(self):
         self.wake()
