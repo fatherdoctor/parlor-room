@@ -1,0 +1,192 @@
+import copy
+import sys
+import threading
+import unittest
+
+from parlor_room import challenges
+from parlor_room.challenges import Challenges, Full
+
+
+PEER = "192.0.2.7"
+NOW = 1790000000
+TOUCH = {"account": "a1", "session": "d1", "passkey": "p1"}
+
+
+def record(mode="passkey"):
+    return {
+        "accounts": [{"id": "a1", "role": "owner", "enabled": True, "revision": 4},
+                     {"id": "a2", "role": "viewer", "enabled": True, "revision": 1}],
+        "devices": [{"id": "d1", "account": "a1", "passkey": "p1", "expires": NOW + 86400}],
+        "passkeys": [{"id": "p1", "account": "a1"}],
+        "sign_in": {"mode": mode},
+    }
+
+
+def link(purpose="passkey", by=TOUCH, account="a2", revision=1):
+    return challenges.new_link("digest-1", account, revision, purpose, by, NOW)
+
+
+class ChallengeTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 500.0
+        self.store = Challenges(clock=lambda: self.now)
+
+    def act(self, session="d1", act="allow:body-hash"):
+        return self.store.for_act(PEER, session=session, passkey="p1", account="a1", revision=4, act=act)
+
+    def test_a_challenge_has_its_owner_and_is_taken_once(self):
+        made = self.act()
+        self.assertEqual(len(made.value), 32)
+        self.assertNotEqual(made.value, self.act().value)
+        taken = self.store.take(made.value, "authorize")
+        self.assertEqual((taken.session, taken.account, taken.revision, taken.act),
+                         ("d1", "a1", 4, "allow:body-hash"))
+        self.assertIsNone(self.store.take(made.value, "authorize"))
+
+    def test_two_answers_at_once_have_one_winner(self):
+        # Switch threads as often as possible, so that a missing lock shows.
+        self.addCleanup(sys.setswitchinterval, sys.getswitchinterval())
+        sys.setswitchinterval(1e-6)
+        for _ in range(50):
+            value = self.store.for_sign_in(PEER).value
+            start = threading.Barrier(2)
+            answers = []
+
+            def answer():
+                start.wait()
+                answers.append(self.store.take(value, "sign-in"))
+
+            threads = [threading.Thread(target=answer) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertEqual(sum(1 for item in answers if item is not None), 1)
+
+    def test_one_purpose_is_nothing_for_another(self):
+        makers = {
+            "register": lambda: self.store.for_link(PEER, link()),
+            "prove": lambda: self.store.for_proof(PEER, link(), "cred-1", {"x": "1", "y": "2"}),
+            "sign-in": lambda: self.store.for_sign_in(PEER),
+            "authorize": self.act,
+        }
+        for made_for, make in makers.items():
+            for asked in makers:
+                with self.subTest(made_for=made_for, asked=asked):
+                    taken = self.store.take(make().value, asked)
+                    self.assertEqual(taken is not None, made_for == asked)
+        self.assertIsNone(self.store.take("not bytes", "sign-in"))
+
+    def test_it_ends_after_two_minutes(self):
+        early = self.store.for_sign_in(PEER)
+        late = self.store.for_proof(PEER, link(), "cred-1", "key")
+        self.now += 119
+        self.assertIsNotNone(self.store.take(early.value, "sign-in"))
+        self.now += 1
+        self.assertIsNone(self.store.take(late.value, "prove"))
+
+    def test_the_limit_of_an_address_and_of_the_site(self):
+        mapped = "::ffff:" + PEER
+        first = [self.store.for_sign_in(peer) for peer in (PEER, mapped, PEER, mapped)]
+        with self.assertRaises(Full):
+            self.store.for_sign_in(PEER)
+        # A taken challenge waits no more, and so does one that has ended.
+        self.store.take(first[0].value, "sign-in")
+        self.store.for_sign_in(PEER)
+        self.now += 120
+        for number in range(64):
+            self.store.for_sign_in(f"198.51.100.{number}")
+        with self.assertRaises(Full):
+            self.store.for_sign_in(PEER)
+        self.now += 120
+        self.store.for_sign_in(PEER)
+
+    def test_a_pending_registration_rides_on_its_proof(self):
+        made = self.store.for_proof(PEER, link("mode-change", "terminal", "a1", 4), "cred-1", {"n": "7"})
+        pending = self.store.take(made.value, "prove").pending
+        self.assertEqual((pending.credential, pending.key, pending.link, pending.account, pending.revision,
+                          pending.purpose), ("cred-1", {"n": "7"}, "digest-1", "a1", 4, "mode-change"))
+        self.assertIsNone(self.store.take(made.value, "prove"))
+
+    def test_one_call_ends_what_a_session_or_a_passkey_made(self):
+        for name, value in (("session", "d1"), ("passkey", "p1"), ("account", "a2"), ("link", "digest-1")):
+            with self.subTest(name=name):
+                store = Challenges(clock=lambda: self.now)
+                theirs = [store.for_link(PEER, link()), store.for_proof(PEER, link(), "cred-1", "key")]
+                if name in ("session", "passkey"):
+                    theirs.append(store.for_act(PEER, session="d1", passkey="p1", account="a1", revision=4, act="x"))
+                others = [store.for_sign_in("192.0.2.8"),
+                          store.for_link("192.0.2.8", {**link(by="terminal"), "digest": "digest-2", "account": "a1"}),
+                          store.for_act("192.0.2.8", session="d2", passkey="p2", account="a1", revision=4, act="x")]
+                self.assertEqual(store.end(**{name: value}), len(theirs))
+                self.assertEqual([store.take(item.value, item.purpose) for item in theirs], [None] * len(theirs))
+                self.assertNotIn(None, [store.take(item.value, item.purpose) for item in others])
+
+
+class LinkTests(unittest.TestCase):
+    def ended(self, change, purpose="passkey", by=TOUCH, mode="passkey", now=NOW + 1):
+        site, row = record(mode), link(purpose, by)
+        change(site, row)
+        return challenges.link_ended(row, site, now)
+
+    def test_a_new_link_lives_ten_minutes(self):
+        self.assertIsNone(self.ended(lambda site, row: None, now=NOW + 599))
+        self.assertTrue(self.ended(lambda site, row: None, now=NOW + 600))
+
+    def test_what_ends_a_link(self):
+        def gone(name):
+            return lambda site, row: site[name].clear()
+
+        def account(index, **change):
+            return lambda site, row: site["accounts"][index].update(change)
+
+        cases = {
+            "a changed revision": account(1, revision=2),
+            "a disabled account": account(1, enabled=False),
+            "an account that is gone": lambda site, row: site["accounts"].pop(1),
+            "the session of its by is gone": gone("devices"),
+            "the session of its by has ended": lambda site, row: site["devices"][0].update(expires=NOW),
+            "the passkey of its by is gone": gone("passkeys"),
+            "the session is of another passkey": lambda site, row: site["devices"][0].update(passkey="p2"),
+            "the maker is disabled": account(0, enabled=False),
+            "a by of no known form": lambda site, row: row.update(by={"account": "a1"}),
+            "an unknown purpose": lambda site, row: row.update(purpose="anything"),
+            "a damaged count of tries": lambda site, row: row.update(failed="0"),
+            "a damaged record": lambda site, row: site.update(accounts=None),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.assertTrue(self.ended(change))
+        self.assertIsNone(self.ended(gone("devices"), by="terminal"))
+
+    def test_five_failed_tries_end_it_and_fewer_do_not(self):
+        site, row = record(), link()
+        for _ in range(4):
+            row = challenges.link_failed(row)
+            self.assertIsNone(challenges.link_ended(row, site, NOW + 1))
+        self.assertTrue(challenges.link_ended(challenges.link_failed(row), site, NOW + 1))
+
+    def test_no_purpose_does_the_work_of_another(self):
+        modes = {"session": "link", "passkey": "passkey", "mode-change": "link"}
+        for made_for, mode in modes.items():
+            site, row = record(mode), link(made_for, "terminal")
+            before = copy.deepcopy((site, row))
+            for work in modes:
+                with self.subTest(made_for=made_for, work=work):
+                    self.assertEqual(challenges.link_serves(row, site, NOW + 1, work), made_for == work)
+            self.assertEqual((site, row), before)
+
+    def test_a_purpose_fits_its_mode_and_its_maker(self):
+        cases = [("session", "terminal", "passkey"), ("passkey", "terminal", "link"),
+                 ("mode-change", "terminal", "passkey"), ("session", TOUCH, "link"), ("mode-change", TOUCH, "link")]
+        for purpose, by, mode in cases:
+            with self.subTest(purpose=purpose, by=by, mode=mode):
+                self.assertTrue(self.ended(lambda site, row: None, purpose=purpose, by=by, mode=mode))
+        # A record from before the modes is in link mode.
+        self.assertIsNone(self.ended(lambda site, row: site.pop("sign_in"), purpose="session", by="terminal"))
+        with self.assertRaises(ValueError):
+            link("anything")
+
+
+if __name__ == "__main__":
+    unittest.main()
