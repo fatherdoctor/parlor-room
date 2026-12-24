@@ -80,6 +80,36 @@ textarea::placeholder { color: var(--muted); }
 /* What a room adds to the box, such as the mention picker, sits above the text. */
 .composer-extra { grid-column: 1 / -1; }
 .composer-extra:empty { display: none; }
+/* The pictures that wait for the next message. Four of them fit beside each other on a phone. The "x" has the whole target
+   of a finger, and its ground is a small circle. */
+.composer-pictures { grid-column: 1 / -1; min-width: 0; padding: .25rem .25rem 0; }
+.composer-pictures ul { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.composer-pictures li {
+  position: relative;
+  inline-size: 68px;
+  block-size: 68px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--raised);
+}
+.composer-pictures canvas { display: block; inline-size: 100%; block-size: 100%; object-fit: cover; }
+.composer .picture-remove {
+  position: absolute;
+  inset: 0 0 auto auto;
+  inline-size: 44px;
+  block-size: 44px;
+  min-height: 44px;
+  padding: 0;
+  border-radius: .5rem;
+  color: var(--text);
+}
+.composer .picture-remove, .composer .picture-remove:is(:hover, :active) {
+  background: radial-gradient(circle at 24px 12px, var(--panel) 11.5px, transparent 12px) padding-box;
+}
+.composer .picture-remove .close-cross { position: absolute; inset: 5px 5px auto auto; inline-size: 14px; block-size: 14px; }
+.picture-note { margin: 0; padding: .25rem .4rem; color: var(--muted); font-size: .8125rem; line-height: 1.35; overflow-wrap: anywhere; }
+.add-picture { margin-inline-end: auto; }
 /* Phone: the text takes the full width in every state, and all controls share one row below it. The row is the same
    whether or not a turn runs, so the text does not move when one starts. */
 @media (max-width: 44rem) {

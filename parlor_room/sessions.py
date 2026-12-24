@@ -329,6 +329,8 @@ class Session:
                     event.update(kind="message", role="user", text="")
                 elif rows and event.get("role") == "user" and self.provider == "codex":
                     event["text"] = event["text"].removesuffix("Image not shown").removesuffix("\n")
+                if rows:
+                    event["message_id"] = users[value]
             elif value in calls:
                 call, receipt = calls[value]
                 rows = [row for row in attached.get(("agent", call), [])

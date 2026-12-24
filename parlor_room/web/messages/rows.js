@@ -65,6 +65,10 @@ function draw(row) {
 
 // The rows of `items` from the index `from` on. The items before it say what the first new row belongs to.
 export function eventRows(items, activityStates = new Map(), from = 0) {
+  // A picture that the agent shows is a bubble and no step, so it ends a line of steps.
+  if (items.some(item => item.kind === "picture")) {
+    items = items.map(item => item.kind === "picture" ? { ...item, role: "assistant" } : item);
+  }
   const rows = [];
   const paired = peerResults(items);
   const folded = new Set(paired.values());

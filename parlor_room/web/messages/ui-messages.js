@@ -3,7 +3,7 @@
 import { request } from "../core/api.js";
 import { conversationHistory, element, events, followSessions, setNotice, textElement, upcalls } from "../core/legacy-dom.js";
 import { eventRows } from "./rows.js";
-import { outboxRows } from "./ui-outbox.js";
+import { outboxRows, reconcileOutbox } from "./ui-outbox.js";
 import { elapsedLabel, hasPeerResultChanges, isStep } from "./transcript-view.js";
 import { stopPlayback } from "./ui-actions.js";
 
@@ -46,7 +46,7 @@ function showWorkingTime(startedAt) {
 
 // The seconds of the working line count from the last bubble, as those of the finished one do, or from the start of the turn.
 function workSince(state) {
-  const bubble = (state.events ?? []).findLast(item => !isStep(item));
+  const bubble = (state.events ?? []).findLast(item => item.kind === "picture" || !isStep(item));
   const start = state.turnStartedAt;
   if (!Number.isSafeInteger(start) || start <= 0) return null;
   return Number.isSafeInteger(bubble?.timestamp) ? Math.max(start, bubble.timestamp) : start;
@@ -135,10 +135,28 @@ function saveMessageSelection(selection, next) {
   return () => selection.setBaseAndExtent(anchor, anchorOffset, focus, focusOffset);
 }
 
+// The rows of `next` with a picture that did not change are those of the page: a new one would load its picture again.
+function keepPictureRows(next, previous, rows) {
+  const old = new Map([...events.children].map(row => [row.dataset.messageId, row]));
+  const before = new Map(previous.map(item => [item.id, item]));
+  const same = new Set(rows.filter(item => item.pictures?.length && before.has(item.id)
+    && sameTranscriptEvent(before.get(item.id), item)).map(item => String(item.id)));
+  return next.map(row => {
+    const kept = same.has(row.dataset.messageId) && old.get(row.dataset.messageId);
+    if (!kept) return row;
+    kept.dataset.currentTurn = row.dataset.currentTurn;
+    return kept;
+  });
+}
+
 export function renderEvents(state, resetScroll = false) {
-  // The entry that brought the text of a message sent in this page takes over its mark.
-  const transcript = [...(state.older ?? []), ...state.events]
-    .map(item => state.matchedEventIds?.has(item.id) ? { ...item, delivery: "delivered" } : item);
+  // The entry that brought the text of a message sent in this page takes over its mark. A picture that the agent shows is a
+  // bubble of the agent, though its entry comes from a tool. The address of a picture needs the session.
+  const transcript = [...(state.older ?? []), ...state.events].map(item => {
+    const shown = state.matchedEventIds?.has(item.id) ? { ...item, delivery: "delivered" } : item;
+    if (item.kind === "picture") return { ...shown, session: state.id, role: "assistant" };
+    return item.pictures?.length ? { ...shown, session: state.id } : shown;
+  });
   const rows = [...transcript, ...outboxRows(state, sendAgain)];
   const sameView = displayedActivity?.state === state && displayedActivity.generation === state.generation;
   const previous = sameView ? displayedActivity.rows : [];
@@ -180,7 +198,8 @@ export function renderEvents(state, resetScroll = false) {
     tail?.remove();
     events.append(...eventRows(rows, activityStates, from));
   } else if (rows.length) {
-    const next = eventRows(rows, activityStates);
+    const drawn = eventRows(rows, activityStates);
+    const next = previous.some(item => item.pictures?.length) ? keepPictureRows(drawn, previous, rows) : drawn;
     // A regrouped tool or reconciled send can rebuild the list around a selected reply.
     // Keep the endpoints only when both messages and their markup are unchanged.
     const restore = selecting && saveMessageSelection(selection, next);
@@ -211,10 +230,11 @@ export function renderEvents(state, resetScroll = false) {
 }
 
 function sameTranscriptEvent(previous, current) {
-  // Stream objects are recreated for each snapshot; all displayed fields are primitives.
+  // Stream objects are recreated for each snapshot; all displayed fields but the list of pictures are primitives.
   const keys = Object.keys(previous);
   return keys.length === Object.keys(current).length
-    && keys.every(key => Object.hasOwn(current, key) && previous[key] === current[key]);
+    && keys.every(key => Object.hasOwn(current, key) && (previous[key] === current[key]
+      || (key === "pictures" && JSON.stringify(previous[key]) === JSON.stringify(current[key]))));
 }
 
 async function loadEarlier(state) {
@@ -231,6 +251,7 @@ async function loadEarlier(state) {
     const known = new Set([...(state.older ?? []), ...state.events].map(item => item.id));
     state.older = [...page.events.filter(item => !known.has(item.id)), ...(state.older ?? [])];
     state.earlier = page.earlier;
+    reconcileOutbox(state);
     if (active?.id === id) {
       const height = conversationHistory.scrollHeight;
       const top = conversationHistory.scrollTop;

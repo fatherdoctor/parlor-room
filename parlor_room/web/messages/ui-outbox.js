@@ -4,7 +4,10 @@
 //   delivered  the gate confirmed it
 //   unsent     refused before anything was typed; `line` says so, and a press sends it again
 //   unsure     nobody knows; `line` says so. A message must never be typed twice, so sending it again takes two presses
-// `stage` is "queued" before the request, "asked" while it runs, and "answered" after it.
+// `stage` is "queued" before the request, "uploading" while its pictures go to the server, "asked" while the request runs, and
+// "answered" after it.
+// `mark` names the message at the server. For a message with `pictures` it is the ID of the submission: the server keeps it, and
+// one ID is one send for ever. `repeats` is then the ID of the uncertain submission that this one sends once more.
 import { browserSession } from "../lib/device-prefs.js";
 
 // The agent has the message, and its row says so until the transcript shows it.
@@ -13,6 +16,10 @@ const UNSENT = "Not sent. Tap to try again";
 const UNSURE = "Not sure it arrived. Look before you send it again";
 const ONCE_MORE = "Tap again to send it once more";
 const ONCE_MORE_MS = 6000;
+const RETRY_PICTURE = "Tap to try again";
+const PICTURE_UNSENT = "The picture did not reach the agent. Nothing was sent.";
+export const PICTURE_LOST = "Not sent. The picture is lost. Tap to get the text back";
+export const PICTURE_ASIDE = "Your draft is put aside there. Ctrl+S brings it back.";
 // A message that nobody confirmed and an entry with the same text belong together only when the entry came soon after it.
 // Another device can send the same words. The clocks of the device and the server can differ.
 const LATE_ENTRY_S = 600;
@@ -38,17 +45,23 @@ export function saveOutbox(state) {
   try {
     if (!copies.length) browserSession()?.removeItem(outboxKey(state.id));
     else {
-      browserSession()?.setItem(outboxKey(state.id), JSON.stringify(copies.map(({ text, mark, at, generation, delivery, stage, before }) =>
-        ({ text, mark, at, generation, delivery, stage, before: [...before] }))));
+      browserSession()?.setItem(outboxKey(state.id), JSON.stringify(copies.map(({ text, mark, at, generation, delivery, stage, line, before,
+        pictures, repeats, messageId }) => ({ text, mark, at, generation, delivery, stage, line, before: [...before],
+        // The file itself is too large for this storage.
+        ...(pictures.length ? { repeats, messageId, pictures: pictures.map(({ clientId, id, at: since, width, height }) =>
+          ({ clientId, id, at: since, width, height })) } : {}) }))));
     }
   } catch {
     // Storage can be turned off or full. The messages then live as long as the page.
   }
 }
 
-// Called once for each session, before its first events are drawn. The messages wait until those show whether it is still
-// the same conversation (reconcileOutbox).
-export function restoreOutbox(state) {
+// Each snapshot updates the capability and submission status. Only the first restores the tab's copy.
+export function restoreOutbox(state, snapshot) {
+  if (state && snapshot) {
+    state.pictures = snapshot.send === true && snapshot.pictures === true;
+    state.submissions = Array.isArray(snapshot.submissions) ? snapshot.submissions : [];
+  }
   if (!state?.id || state.restored) return;
   state.restored = true;
   let saved = null;
@@ -59,12 +72,14 @@ export function restoreOutbox(state) {
   }
   if (!Array.isArray(saved)) return;
   const copies = saved.filter(item => typeof item?.text === "string" && Array.isArray(item.before)).map(item => {
-    const copy = newCopy(state, item.text, item.generation, new Set(item.before));
+    const copy = newCopy(state, item.text, item.generation, new Set(item.before),
+      Array.isArray(item.pictures) ? item.pictures.map(picture => ({ ...picture, file: null })) : [], item.repeats ?? null);
     // The reload ended the request, so its answer is lost. A message that had to wait for it never left.
-    Object.assign(copy, { mark: item.mark, at: item.at });
-    if (item.stage === "queued") settle(copy, "unsent");
+    Object.assign(copy, { mark: item.mark, at: item.at, messageId: item.messageId });
+    if (picturesLost(copy)) settle(copy, "unsent", PICTURE_LOST);
+    else if (item.stage === "queued" || item.stage === "uploading") settle(copy, "unsent");
     else if (item.stage === "asked") settle(copy, "unsure");
-    else settle(copy, ["sent", "delivered", "unsent"].includes(item.delivery) ? item.delivery : "unsure");
+    else settle(copy, ["sent", "delivered", "unsent"].includes(item.delivery) ? item.delivery : "unsure", item.line);
     return copy;
   });
   if (!copies.length) return;
@@ -73,9 +88,11 @@ export function restoreOutbox(state) {
 
 // --- The list ---
 
-function newCopy(state, text, generation, before) {
+// Each of `pictures` is { clientId, id, at, file, width, height }: `id` is the one of the server since `at`, and `file` is
+// null after a reload.
+function newCopy(state, text, generation, before, pictures = [], repeats = null) {
   state.nextSentId = (state.nextSentId ?? 0) + 1;
-  return { id: `sent-${state.nextSentId}`, text, generation, before, delivery: "sent", stage: "queued", line: "",
+  return { id: `sent-${state.nextSentId}`, text, generation, before, pictures, repeats, delivery: "sent", stage: "queued", line: "",
     // The server names the message by it when it says what became of it.
     mark: Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("") };
 }
@@ -86,8 +103,8 @@ function knownEntries(state) {
 }
 
 // Gemini records a message without the empty lines at its start, and the server compares the whole text (transcript.py).
-export function addToOutbox(state, text, generation) {
-  const copy = newCopy(state, text.replace(/^(?:[ \t]*\n)+/, ""), generation, knownEntries(state));
+export function addToOutbox(state, text, generation, pictures, repeats) {
+  const copy = newCopy(state, text.replace(/^(?:[ \t]*\n)+/, ""), generation, knownEntries(state), pictures, repeats);
   state.outbox = [...(state.outbox ?? []), copy];
   saveOutbox(state);
   return copy;
@@ -103,8 +120,20 @@ export function askFor(state, copy) {
 
 export function settle(copy, delivery, line = "") {
   copy.stage = "answered";
+  copy.asked = null;
   copy.delivery = delivery;
   copy.line = { unsent: line || UNSENT, unsure: UNSURE, delivered: line }[delivery] ?? "";
+}
+
+// True for a picture that neither the server nor this page has any more.
+export const picturesLost = copy => copy.pictures.some(picture => !picture.file && !picture.id);
+
+// What the line says when a message with pictures was not sent. `answer` is the one of the server, if there is one.
+export function pictureLine(answer) {
+  const later = answer?.reason === "picture_later";
+  const reason = later ? "Codex takes no picture in this step. Send it again in a moment."
+    : answer?.reason === "draft" ? "The terminal has a draft." : PICTURE_UNSENT;
+  return [reason, answer?.aside === true && PICTURE_ASIDE, !later && RETRY_PICTURE].filter(Boolean).join(" ");
 }
 
 // True when the press sends the message again: at once when it never left, and at the second press when nobody knows.
@@ -115,10 +144,17 @@ export function pressedAgain(copy, now = Date.now()) {
   return false;
 }
 
-// Puts the message at the end of the list, as a new one with the text it had.
+// An uncertain picture submission keeps its row while the server makes copies for the new one.
 export function sendOnceMore(state, copy, generation) {
-  state.outbox = (state.outbox ?? []).filter(item => item !== copy);
-  return addToOutbox(state, copy.text, generation);
+  const uncertain = copy.pictures.length && copy.delivery === "unsure";
+  if (!uncertain) state.outbox = (state.outbox ?? []).filter(item => item !== copy);
+  const status = uncertain ? state.submissions?.find(row => row?.id === copy.mark) : undefined;
+  // A second send that the server does not know cannot be named. Its pictures are still those of the one before.
+  const repeats = uncertain && (status || !copy.repeats) ? copy.mark : copy.repeats;
+  const ids = status?.picture_ids;
+  const pictures = copy.pictures.map((picture, index) => ({ ...picture, id: ids?.[index] ?? picture.id }));
+  if (uncertain) settle(copy, "unsure");
+  return addToOutbox(state, copy.text, generation, pictures, repeats);
 }
 
 // The view got a new generation. A terminal that drops out for a moment causes that too, so the messages are held until
@@ -138,13 +174,13 @@ export function holdOutbox(state) {
 function release(state) {
   const { ids, copies } = state.heldMessages;
   state.heldMessages = undefined;
-  // With nothing to compare it counts as the same: the text then stays in sight.
-  if (!ids.size || state.events.some(item => ids.has(item.id))) state.outbox = [...copies, ...(state.outbox ?? [])];
-  else {
-    // Another conversation. Its row would be wrong here, and the text must not be lost.
-    const lost = copies.filter(copy => copy.delivery !== "delivered").map(copy => copy.text);
-    if (lost.length) state.recoveredDrafts = [...(state.recoveredDrafts ?? []), ...lost];
-  }
+  // A submission recorded by this session still belongs here after its terminal reconnects.
+  const known = new Set((state.submissions ?? []).map(row => row?.id));
+  const same = !ids.size || state.events.some(item => ids.has(item.id));
+  const kept = copies.filter(copy => same || (copy.pictures.length && known.has(copy.mark)));
+  state.outbox = [...kept, ...(state.outbox ?? [])];
+  const lost = copies.filter(copy => !kept.includes(copy) && copy.delivery !== "delivered").map(copy => copy.text).filter(Boolean);
+  if (lost.length) state.recoveredDrafts = [...(state.recoveredDrafts ?? []), ...lost];
 }
 
 // One entry of the transcript can bring several messages, joined with a line break.
@@ -160,12 +196,44 @@ function broughtBy(item, copies) {
   return null;
 }
 
+// The snapshot names each submission and the recorded message it belongs to.
+function reconcilePictures(state, matched) {
+  if (!state?.outbox?.some(copy => copy.pictures.length)) return false;
+  let changed = false;
+  const submissions = new Map((state.submissions ?? []).map(row => [row?.id, row]));
+  const entries = new Map([...(state.older ?? []), ...(state.events ?? [])]
+    .filter(item => isUserTranscriptEntry(item) && item.pictures?.length)
+    .map(item => [item.message_id ?? item.id, item]));
+  state.outbox = state.outbox.filter(copy => {
+    if (!copy.pictures.length) return true;
+    const submission = submissions.get(copy.mark);
+    if (submission?.message_id && copy.messageId !== submission.message_id) {
+      copy.messageId = submission.message_id;
+      changed = true;
+    }
+    const item = entries.get(copy.messageId);
+    if (item) {
+      matched.add(item.id);
+      changed = true;
+      return false;
+    }
+    const now = submission?.state;
+    if (copy.stage === "answered" && ["sent", "unsure"].includes(copy.delivery)
+      && now !== copy.delivery && ["delivered", "unsent", "unsure"].includes(now)) {
+      settle(copy, now, now === "unsent" ? pictureLine() : "");
+      changed = true;
+    }
+    return true;
+  });
+  return changed;
+}
+
 // Moves each message to its next state. An entry of the transcript takes the place of its message and keeps the mark
 // (`state.matchedEventIds`). The server reports only on the newest message that the session took, from any device, and names
 // it (`state.deliveryId`). Returns true when a row changed.
 export function reconcileOutbox(state) {
   let changed = false;
-  if (state?.heldMessages && state.events?.length) {
+  if (state?.heldMessages && (state.events?.length || !state.heldMessages.ids.size)) {
     release(state);
     changed = true;
   }
@@ -183,8 +251,9 @@ export function reconcileOutbox(state) {
   }
   const matched = state?.matchedEventIds ?? new Set();
   const others = state ? state.othersEventIds ??= new Set() : null;
+  if (reconcilePictures(state, matched)) changed = true;
   for (const item of state?.outbox?.length ? state.events ?? [] : []) {
-    if (!isUserTranscriptEntry(item) || matched.has(item.id)) continue;
+    if (!isUserTranscriptEntry(item) || item.pictures?.length || matched.has(item.id)) continue;
     // The server knows which message an entry shows, if this server took it. A name that is not here is one of another device.
     const mark = state.sentAs?.[item.id];
     if (state.outbox.some(copy => copy.mark === mark)) {
@@ -197,7 +266,7 @@ export function reconcileOutbox(state) {
     if (mark) others.add(item.id);
     if (others.has(item.id)) continue;
     // Not one that never left. Of two messages with the same text, the one on its way comes before the uncertain one.
-    const waiting = state.outbox.filter(copy => copy.stage !== "queued" && copy.delivery !== "unsent");
+    const waiting = state.outbox.filter(copy => copy.stage !== "queued" && copy.delivery !== "unsent" && !copy.pictures.length);
     const soon = copy => copy.delivery !== "unsure" || !item.timestamp
       || (item.timestamp > copy.at - CLOCKS_S && item.timestamp < copy.at + LATE_ENTRY_S);
     const brought = broughtBy(item, waiting.filter(copy => copy.delivery !== "unsure")) ?? broughtBy(item, waiting.filter(soon));
@@ -215,5 +284,6 @@ export function outboxRows(state, again) {
   return (state.outbox ?? []).map(copy => ({
     id: copy.id, role: "user", text: copy.text, sent: copy.delivery === "sent", delivery: copy.delivery, line: copy.line,
     again: copy.line && copy.delivery !== "delivered" ? copy.again ??= () => again(state, copy) : undefined,
+    ...(copy.pictures.length ? { pictures: copy.pictures, session: state.id } : {}),
   }));
 }

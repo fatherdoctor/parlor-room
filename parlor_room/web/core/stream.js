@@ -201,7 +201,7 @@ export function connectSession() {
       state.older = undefined;
       if (typeof holdOutbox === "function") holdOutbox(state);
     }
-    if (typeof restoreOutbox === "function") restoreOutbox(state);
+    if (typeof restoreOutbox === "function") restoreOutbox(state, snapshot);
     if (state.older === undefined) state.earlier = snapshot.earlier ?? null;
     if (state.serialized !== serialized || previousCursor !== state.earlier || previousGeneration !== state.generation) {
       if (state.older && previousGeneration === state.generation) {
@@ -213,7 +213,7 @@ export function connectSession() {
       state.serialized = serialized;
       if (typeof reconcileOutbox === "function") reconcileOutbox(state);
       renderEvents(state);
-    } else if (state.outbox?.length && reconcileOutbox(state)) {
+    } else if ((state.outbox?.length || state.heldMessages) && reconcileOutbox(state)) {
       renderEvents(state);
     }
     const pending = Array.isArray(snapshot.pending) ? snapshot.pending.filter(item =>

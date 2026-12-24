@@ -21,11 +21,15 @@
 //     stop, onStop            session: { disabled } while a turn can be stopped, else null. Stop then has the place of
 //                             Send for as long as the text is blank
 //     actions                 room: more buttons for the row of Send
+//     pictures                session: { offered, items, note, onAdd, onRemove } or null. `offered` draws the "+". Each of
+//                             `items` waits above the text; one without its `file` is not ready yet. With one of them the
+//                             text can be blank. `note` is one quiet line about a file that was not added
 //
 // The text of a room is `drafts[viewId]` in the store. The text of a session stays in the field itself, because the
 // v0.1 modules still read and write it there (core/legacy-dom.js).
 import { useSlot } from "../core/slots.js";
 import { createSlice, useStore } from "../core/store.js";
+import { PictureCanvas } from "../lib/pictures.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 
 const draftsSlice = createSlice("drafts", {});
@@ -91,6 +95,22 @@ function useStopGuard(shown, viewId, onStop) {
   };
 }
 
+// Twice the size on the page, for a screen with small pixels.
+const WAITING_SIDE = 144;
+
+function WaitingPictures({ items, note, onRemove }) {
+  return html`
+    ${items.length > 0 && html`<ul aria-label="Pictures of the message">
+      ${items.map((item, index) => html`<li key=${item.clientId} aria-busy=${item.file ? null : "true"}>
+        ${item.file && html`<${PictureCanvas} file=${item.file} side=${WAITING_SIDE} label=${`Picture ${index + 1}`} place />`}
+        <button type="button" class="picture-remove" title="Remove" aria-label=${`Remove picture ${index + 1}`}
+          onClick=${() => onRemove(item)}><span class="close-cross" aria-hidden="true"></span></button>
+      </li>`)}
+    </ul>`}
+    ${note ? html`<p class="picture-note" role="status">${note}</p>` : null}
+  `;
+}
+
 export function ComposerBox({ viewId, kind, onSubmit, controls }) {
   const room = kind === "room";
   const ids = room ? { field: `message-${encodeURIComponent(viewId)}` } : SESSION_IDS;
@@ -98,7 +118,9 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
   const draft = useStore(({ drafts }) => drafts[viewId] ?? "");
   const extras = useSlot("composer-extra:room");
   const text = room ? draft : controls.text ?? "";
-  const empty = !text.trim();
+  const pictures = room ? null : controls.pictures;
+  const waiting = pictures?.items ?? [];
+  const empty = !text.trim() && !waiting.length;
   const reason = controls.reason || (empty ? "Type a message to send." : "");
   const stop = room ? null : controls.stop;
   const stopShown = Boolean(stop) && empty;
@@ -151,11 +173,16 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
       ${room && html`<div class="composer-extra">
         ${extras.map(Extra => html`<${Extra} viewId=${viewId} text=${text} field=${field} />`)}
       </div>`}
+      ${waiting.length || pictures?.note ? html`<div class="composer-pictures">
+        <${WaitingPictures} items=${waiting} note=${pictures.note} onRemove=${pictures.onRemove} />
+      </div>` : null}
       <textarea id=${ids.field} name="message" rows="1" placeholder=${controls.placeholder ?? "Message"}
         autocorrect="on" autocapitalize="sentences" spellcheck="true" enterkeyhint=${enterKey}
         disabled=${Boolean(controls.disabled)}
         ref=${field} onInput=${edit} onKeyDown=${press} ...${room ? { value: text } : {}} />
       <div class="composer-actions">
+        ${pictures?.offered ? html`<button type="button" class="icon-button add-picture" title="Add a picture"
+          aria-label="Add a picture" onClick=${pictures.onAdd}>+</button>` : null}
         ${room ? controls.actions : html`
           <button type="button" id=${ids.stop} class="icon-button send-button stop-turn" title="Stop" aria-label="Stop"
             ref=${stopButton} hidden=${!stopShown} aria-disabled=${stop?.disabled ? "true" : null}
