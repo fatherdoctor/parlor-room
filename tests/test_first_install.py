@@ -1,6 +1,7 @@
 """The first install through the CLI and the HTTP requests made by the page."""
 
 import contextlib
+import http.client
 import http.cookiejar
 import json
 import os
@@ -10,10 +11,10 @@ import shlex
 import shutil
 import signal
 import socket
-import socketserver
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -22,8 +23,12 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
+from parlor_room.access import COOKIE
+from parlor_room.first_setup import new_config
 from parlor_room.main import main
 from parlor_room.onboard import find, join, person, wizard
+from parlor_room.server import Server
+from parlor_room.sessions import Settings
 
 # The helpers import each other by their bare names, also when this file is loaded as `tests.test_first_install`.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -109,16 +114,39 @@ class FirstInstallTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "linux", "the rules for a shared port are those of Linux")
     def test_no_other_server_takes_the_port_during_a_restart(self):
-        address = ("127.0.0.1", self.own_port())
+        """The cause of the 401 with two real sites. A restart keeps the sign-in, because the access file holds it. Only
+        the server of another site that is set up for this very port answers our cookie with 401: one for another port
+        refuses the Host header with 403. While the test holds the port, that server cannot start."""
+        root, port = Path(self.enterContext(tempfile.TemporaryDirectory())), self.own_port()
+        sharing = type("Sharing", (Server,), {"allow_reuse_port": True})
 
-        def server(ours):
-            kind = type("Kind", (socketserver.TCPServer,), {"allow_reuse_address": True, "allow_reuse_port": ours})
-            return kind(address, socketserver.BaseRequestHandler)
+        def site(name):
+            settings = Settings(new_config(root / name / "site.json", port, None))
+            settings.access.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            return settings
 
-        for _ in range(2):  # Before the first start, and between the stop and the next start.
-            with self.assertRaises(OSError):
-                server(ours=False).server_close()
-            server(ours=True).server_close()
+        def status_of(settings):
+            with sharing(settings) as server:
+                threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+                try:
+                    with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as connection:
+                        connection.request("GET", "/api/sessions", headers={"Cookie": cookie})
+                        response = connection.getresponse()
+                        response.read()
+                        return response.status
+                finally:
+                    server.shutdown()
+
+        access = site("ours").access
+        cookie = f"{COOKIE}={access.redeem(access.issue())}"
+        # The second row is what happened with a port that nobody held: the other site gets past our hold only because
+        # it shares the port here.
+        for step, name, status in (("before the stop", "ours", 200), ("another site while ours is down", "other", 401),
+                                   ("after the restart", "ours", 200)):
+            with self.subTest(step):
+                with self.assertRaises(OSError):
+                    Server(site("other")).server_close()
+                self.assertEqual(status_of(site(name)), status)
 
     @unittest.skipUnless(shutil.which("tmux") and hasattr(socket, "SO_PEERCRED")
                          and Path("/proc/self/stat").exists() and os.geteuid(), "requires non-root Linux and tmux")
@@ -243,8 +271,8 @@ class FirstInstallTests(unittest.TestCase):
         """A port that stays ours while the server is down. Setup takes the first free one of a few fixed ports, so the
         setup of another test that runs beside this one could take ours during the restart, and its server would answer
         our cookie with 401. A socket that is bound and does not listen keeps the port. It has no SO_REUSEADDR, so a
-        server that sets only that, as each one of Python does, is refused, also when it names this port. SO_REUSEPORT
-        on both sides lets our own server in (`SHARE_PORT`)."""
+        server that sets only that, as `Server` does, is refused, also when it names this port. SO_REUSEPORT on both
+        sides lets our own server in (`SHARE_PORT`); no product code and no other test sets it."""
         held = self.enterContext(socket.socket())
         held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
         held.bind(("127.0.0.1", 0))
