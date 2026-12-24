@@ -18,11 +18,15 @@ While the access file holds no accounts (`access` has no `accounts` and no `chan
 as before: it reads no file and its answer holds no data.
 """
 
-from .routes import PERMISSIONS, ROLES, Response, Route, capabilities, permitted
+from . import passkeys_command
+from .access import public_id
+from .challenges import LINK_SECONDS
+from .routes import PERMISSIONS, ROLES, Response, Route, capabilities, permission_role, permitted
 
 
 ME = ("GET", "/api/me")
 REVOKE = ("POST", "/api/devices/revoke")
+LINK = ("POST", "/api/devices/link")
 LIST = ("GET", "/api/accounts")
 CREATE = ("POST", "/api/accounts")
 UPDATE = ("POST", "/api/accounts/update")
@@ -90,7 +94,7 @@ def caller(record, device, key):
     if (not account or account["id"] != device.account_id or account["enabled"] is not True
             or account["revision"] != row["revision"]):
         raise Refused(401, SIGN_IN)
-    if not permitted(account["role"], PERMISSIONS[key]):
+    if not permitted(account["role"], permission_role(PERMISSIONS[key])):
         raise Refused(403, "forbidden")
     return account
 
@@ -109,15 +113,41 @@ def live_devices(listing, account=None):
             and owner["enabled"] is True and owner["revision"] == device["revision"]]
 
 
+def passkey_status(settings):
+    """Why passkeys are off, or "ready", for Settings in link mode."""
+    if getattr(settings, "site", None) is None:
+        return "name_needed"
+    return passkeys_command.readiness(settings)[0]
+
+
 def me(request, audit):
     listing = request.settings.access.accounts()
     account = caller(listing, request.device, ME)
     here = request.device.device_id
-    return Response(200, {
+    current = one(listing["devices"], here)
+    session_passkey = current.get("passkey") if current else None
+    mode = request.device.mode or "link"
+    answer = {
         "account": account["id"], "label": account["label"], "role": account["role"],
         "revision": account["revision"], "capabilities": list(capabilities(account["role"])),
         "mail": [pair for pair in mail_pairs(request.settings) if pair["id"] in account["mail"]],
-        "devices": [shown(device, here) for device in live_devices(listing, account)]})
+        "devices": [shown(device, here) for device in live_devices(listing, account)],
+        "mode": mode,
+        "has_passkey": session_passkey is not None,
+        "passkeys": [
+            {
+                "id": row["id"], "label": row["label"], "made": row["made"],
+                "last_used_day": row["last_used_day"],
+                "backup_eligible": row["backup_eligible"], "backed_up": row["backed_up"],
+                "syncs": bool(row["backup_eligible"]),
+                "this": row["id"] == session_passkey,
+            }
+            for row in listing.get("passkeys", ()) if row["account"] == account["id"]
+        ],
+    }
+    if mode == "link":
+        answer["passkey_status"] = passkey_status(request.settings)
+    return Response(200, answer)
 
 
 def accounts(request, audit):
@@ -202,9 +232,33 @@ def revoke(request, audit):
     return change(request, REVOKE, audit, edit)
 
 
+def link(request, audit):
+    """Make a one-use passkey link for the caller's own account, bound to the touched session."""
+    access = request.settings.access
+    with access.locked():
+        listing = access.accounts()
+        account = caller(listing, request.device, LINK)
+        audit["subject_id"] = account["id"]
+        if request.device.mode == "link" or (hasattr(access, "mode") and access.mode() == "link"):
+            raise Refused(409, "link_mode")
+        sign_in = getattr(getattr(request.settings, "site", None), "sign_in", None)
+        if sign_in is None:
+            raise Refused(409, "name_needed")
+        by = request.device.maker()
+        if by is None:
+            raise Refused(403, "passkey_needed")
+        try:
+            value = access.issue(account=account["id"], purpose="passkey", by=by)
+        except ValueError:
+            raise Refused(401, SIGN_IN) from None
+    audit["passkey"] = public_id(by["passkey"])
+    return Response(200, {"link": f"{sign_in.origin}/#passkey={value}", "seconds": LINK_SECONDS}, audit=audit)
+
+
 ROUTES = {
     ME: Route(handler=with_accounts(me)),
     REVOKE: Route(handler=with_accounts(revoke), action="device_revoke"),
+    LINK: Route(handler=with_accounts(link), action="device_link"),
     LIST: Route(handler=with_accounts(accounts)),
     # This one keeps the refusal until every other check exists: the roles on every route, the projections by role,
     # the versioned access file. An account made before that would be a second person whom no route can tell from

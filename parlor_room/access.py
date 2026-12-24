@@ -543,6 +543,53 @@ class Access:
             row.update(count=result["count"], backed_up=result["backed_up"], last_used_day=_day(now))
             return self._admit(record, person["id"], row["id"], previous, now)
 
+    def store_touch(self, token, seen, result):
+        """Commit an `authorize` touch in passkey mode: update the passkey's counter and backup state, rotate the
+        session's cookie digest while keeping its device row, public ID and original expiry, and return
+        `(new_token, remaining_seconds)` or None."""
+        if self._refused() or not self.well_formed(token):
+            return None
+        with self.locked():
+            record = self.read()
+            row, person = _held(record, seen["id"]) if record else (None, None)
+            if (not row or person["revision"] != seen["account_revision"] or any(
+                    row[name] != seen[name] for name in ("account", "algorithm", "key", "count", "backup_eligible"))):
+                return None
+            now = time.time()
+            devices = _active(record, "devices", now)
+            device = _find(devices, digest(token))
+            if (not device or device["account"] != person["id"]
+                    or device["revision"] != person["revision"] or device["passkey"] is None):
+                return None
+            row.update(count=result["count"], backed_up=result["backed_up"], last_used_day=_day(now))
+            new_token = secrets.token_urlsafe(32)
+            device["digest"] = digest(new_token)
+            device["last_used_day"] = _day(now)
+            record["devices"] = devices
+            record["invitations"] = _active(record, "invitations", now)
+            self.write(record)
+            return new_token, max(1, int(device["expires"] - now))
+
+    def session_passkey(self, token):
+        """The credential ID of the passkey that made the session of `token`, or None."""
+        if not self._folder_private() or not self.well_formed(token):
+            return None
+        record = self.read() if getattr(self._local, "locked", False) else self._read_cached()
+        device = _find(self.valid_sessions(record), digest(token))
+        return device["passkey"] if device else None
+
+    def account_passkeys(self, account_id):
+        """The credential IDs of the passkeys of `account_id`, in passkey mode while enabled."""
+        if not self._folder_private() or not isinstance(account_id, str):
+            return ()
+        record = self.read() if getattr(self._local, "locked", False) else self._read_cached()
+        if not record or record["sign_in"]["mode"] != "passkey":
+            return ()
+        person = next((row for row in record["accounts"] if row["id"] == account_id and row["enabled"]), None)
+        if not person:
+            return ()
+        return tuple(row["id"] for row in record["passkeys"] if row["account"] == account_id)
+
     def _admit(self, record, who, passkey, previous, now):
         """Write the record with a new session of this passkey, 30 days from now, and return its cookie. A live
         session of this account that the request presents ends in the same write. Return None at the device limit."""

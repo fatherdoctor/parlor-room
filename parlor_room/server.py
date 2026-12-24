@@ -17,15 +17,15 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 from weakref import WeakKeyDictionary
 
-from . import assets, link_health, logout_api, pictures
+from . import assets, link_health, logout_api, pictures, touch
 from .access import COOKIE, SESSION_SECONDS, Access
 from .audit import audit
 from .enroll_limit import Limit
 from .logout_api import LOGOUT
-from .messages import MAX_JSON, MessageError
+from .messages import MAX_JSON
 from .room.pipeline import Refusal
-from .routes import (CEREMONIES, ENROLL, PERMISSIONS, ROLES, Blob, Device, Request, Response, Stream, build_table,
-                     check_permissions, load_table, permitted)
+from .routes import (CEREMONIES, ENROLL, FAILURES, PERMISSIONS, ROLES, Blob, Device, Request, Response, Stream,
+                     build_table, check_permissions, failure, load_table, permission_role, permission_touch, permitted)
 from .sessions_api import named_session
 
 
@@ -350,6 +350,7 @@ class Handler(BaseHTTPRequestHandler):
     # The action word of the audit record that this request still owes, and who asked. A handler serves one request.
     post_audit = None
     actor = {}
+    json_bytes = b""  # the body as it came, once `body` has checked it
 
     def log_message(self, *_):
         pass
@@ -368,7 +369,7 @@ class Handler(BaseHTTPRequestHandler):
         if length is not None:
             self.send_header("Content-Length", str(length))
 
-    def json_response(self, code, data, token=None, fields=None, retry_after=None, result=None):
+    def json_response(self, code, data, token=None, fields=None, retry_after=None, result=None, max_age=None):
         """Send `data`. A `token` sets the cookie, "" clears it, and None leaves it alone."""
         # An answer 204 has no body and no length.
         raw = b"" if code == 204 else json.dumps(data, ensure_ascii=True).encode()
@@ -378,7 +379,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Retry-After", str(retry_after))
         if token is not None:
             secure = "; Secure" if self.settings.scheme == "https" else ""
-            seconds = SESSION_SECONDS if token else 0
+            seconds = (SESSION_SECONDS if max_age is None else max_age) if token else 0
             self.send_header("Set-Cookie", f"{COOKIE}={token}; Path=/api; HttpOnly; SameSite=Strict; Max-Age={seconds}{secure}")
         self.end_headers()
         self.wfile.write(raw)
@@ -394,20 +395,22 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(blob.data)
 
-    def answer(self, response):
+    def answer(self, response, result=None):
         if isinstance(response, Blob):
             response = response.instead() or response
         if isinstance(response, Blob):
             self.blob_response(response)
         else:
             # A new session comes as `token`, and the cookie gets the attributes of every other one.
-            self.json_response(response.code, response.data, token=response.token, fields=response.audit)
+            self.json_response(response.code, response.data, token=response.token, fields=response.audit,
+                               retry_after=response.retry_after, result=result, max_age=response.max_age)
 
     def same_origin_fetch(self, url):
-        """Where the browser says from which site the request of a ceremony comes, it is this origin (design
+        """Where the browser says from which site the passkey request comes, it is this origin (design
         sign-in.md, section 8). A browser that sends no such header has passed the check of the Origin."""
         sent = self.headers.get_all("Sec-Fetch-Site", [])
-        if url.path in CEREMONIES and sent and sent != ["same-origin"]:
+        check_fetch = url.path in CEREMONIES or permission_touch(PERMISSIONS.get((self.command, url.path)))
+        if check_fetch and sent and sent != ["same-origin"]:
             self.json_response(403, {"error": "Request origin is not allowed"}, result="origin_refused")
             return False
         return True
@@ -464,7 +467,7 @@ class Handler(BaseHTTPRequestHandler):
         """Whether the role reaches the route. The row has the key under which the route itself was found, so no other
         method, query or body finds a row with a lower role."""
         # Only a table that a test replaced by hand can hold a route without a row: it asks for the highest role.
-        minimum = PERMISSIONS.get((self.command, url.path)) or ROLES[-1]
+        minimum = permission_role(PERMISSIONS.get((self.command, url.path))) or ROLES[-1]
         if permitted(principal.role, minimum):
             return True
         self.answer(self.not_allowed(route))
@@ -574,7 +577,8 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
 
     def body(self, limit=None):
-        """The JSON object of the body. `limit` is the lower limit of a route that has one."""
+        """The JSON object of the body. `limit` is the lower limit of a route that has one. The exact bytes stay in
+        `json_bytes`, because a touch is bound to their hash."""
         length = int(self.headers.get("Content-Length", 0))
         if self.headers.get_content_type() != "application/json" or not 0 < length <= min(limit or MAX_JSON, MAX_JSON):
             raise ValueError("A bounded JSON request is required")
@@ -585,6 +589,7 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(raw)
         if not isinstance(body, dict):
             raise ValueError("Expected a JSON object")
+        self.json_bytes = raw
         return body
 
     def upload(self, url, route, principal):
@@ -697,13 +702,21 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     request = self.checked_request(url, self.body())
                     # The device was made after the body came: the handler gets the role that was checked.
-                    self.answer(self.moved(principal, request.device, route) or route.handler(request))
-        except MessageError as exc:
-            self.json_response(422, {"error": str(exc)})
-        except (ValueError, RecursionError):
-            self.json_response(409, {"error": "The input was invalid, disabled, or no longer current"})
-        except (OSError, RuntimeError):
-            self.json_response(503, {"error": "Provider unavailable or delivery unconfirmed"})
+                    refusal = self.moved(principal, request.device, route)
+                    if refusal:
+                        self.answer(refusal)
+                        return
+                    if permission_touch(PERMISSIONS.get((self.command, url.path))):
+                        response = touch.authorize(
+                            request, route, url.path, self.json_bytes, actor=principal, token=self.session_token(),
+                            proofs=self.headers.get_all(touch.HEADER, []), peer=self.client_address[0],
+                            enroll_limit=self.server.enroll_limit,
+                        )
+                        self.answer(response, result="throttled" if response.code == 429 else None)
+                    else:
+                        self.answer(route.handler(request))
+        except FAILURES as exc:
+            self.answer(failure(exc))
 
     def place_taken(self, peer):
         """Take the place of a sign-in try in the two throttles, of the peer and of the site. False: the answer 429
