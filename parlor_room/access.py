@@ -305,13 +305,19 @@ class Access:
         self._replace(json.dumps(record).encode("utf-8"))
 
     def _replace(self, data):
+        with self._prepared(data) as put:
+            put()
+
+    @contextmanager
+    def _prepared(self, data):
+        """Write `data` beside the record and give the function that puts it in the record's place."""
         descriptor, path = tempfile.mkstemp(prefix="access-", dir=self.path.parent)
         try:
             with os.fdopen(descriptor, "wb") as target:
                 target.write(data)
                 target.flush()
                 os.fsync(target.fileno())
-            os.replace(path, self.path)
+            yield lambda: os.replace(path, self.path)
         finally:
             Path(path).unlink(missing_ok=True)
 
@@ -347,15 +353,16 @@ class Access:
             if not record:
                 raise ValueError(RECOVERY if record is None else "This site has no owner yet: run parlor-room key first")
             person = _chosen(record, account, True)
-            before = self.path.read_bytes()
             now = time.time()
             link = new_link(digest(secrets.token_urlsafe(32)), person["id"], person["revision"], "session", TERMINAL, now)
             others = [row for row in record["invitations"] if row["account"] != person["id"]]
-            try:
-                self.write({**record, "invitations": [*others, link]})
-                ended = link_ended(link, self.read() or {}, now)
-            finally:
-                self._replace(before)
+            # The copy that goes back is on the disk first: a disk that is full by then cannot keep the old file away.
+            with self._prepared(self.path.read_bytes()) as put_back:
+                try:
+                    self.write({**record, "invitations": [*others, link]})
+                    ended = link_ended(link, self.read() or {}, now)
+                finally:
+                    put_back()
             if ended:
                 raise ValueError("A link of the terminal does not live in the access file: run parlor-room key")
             return person["id"]

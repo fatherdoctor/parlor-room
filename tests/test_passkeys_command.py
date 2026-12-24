@@ -4,11 +4,14 @@ Who may run them is in tests/test_onboard_person.py, with real processes. Here t
 """
 
 import contextlib
+import http.server
 import io
 import json
 import os
 import re
+import socket
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -20,12 +23,33 @@ from parlor_room.first_setup import new_config
 from parlor_room.main import is_loopback, main
 from parlor_room.onboard.person import NoPerson
 from parlor_room.passkey_verify import DEFAULT_OPENSSL
+from parlor_room.server import Server
 from parlor_room.sessions import Settings
 from parlor_room.site_config import NO_OPENSSL, NO_PASSKEY_NAME
 
-LINK = re.compile(r"\Ahttp://parlor\.localhost:8447/#(key|passkey)=(\S+)\n\Z")
+# In passkey mode an empty line stands above the link of `key`: the proof that it can print.
+LINK = re.compile(r"\A\n?http://parlor\.localhost:8447/#(key|passkey)=(\S+)\n\Z")
 PROOFS = {"passkeys_missing": None, "openssl_proves": True, "page_answers": True}
 ROOT = os.geteuid() == 0  # Root writes into every folder.
+
+
+class FullDisk(io.StringIO):
+    """An output that takes no byte. A write of nothing passes, as on a real full disk or a closed pipe."""
+
+    def write(self, text):
+        if text:
+            raise OSError("no space")
+        return 0
+
+
+class OtherProgram(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"<title>Another program</title>")
+
+    def log_message(self, *_):
+        pass
 
 
 class TerminalTests(unittest.TestCase):
@@ -43,11 +67,11 @@ class TerminalTests(unittest.TestCase):
         self.values = []  # Each link value that a command printed.
         self.errors = ""
 
-    def run_command(self, command, *more, answer="", **proofs):
+    def run_command(self, command, *more, answer="", out=None, **proofs):
         """Run the command on the site. Return its exit code, its output, its audit records and whether the access
         file changed. `answer` is what the person types; a proof that is named gets this result."""
         before = self.path.read_bytes() if self.path.exists() else None
-        out, err = io.StringIO(), io.StringIO()
+        out, err = out or io.StringIO(), io.StringIO()
         code = 0
         with contextlib.ExitStack() as stack:
             for name, result in {**PROOFS, **proofs}.items():
@@ -123,6 +147,30 @@ class TerminalTests(unittest.TestCase):
                 self.assertGreater(len(self.errors.splitlines()[-1]), 20, "a sentence names the cure")
                 self.path.parent.chmod(0o700)
 
+    def test_a_disk_that_fills_during_the_proof_leaves_the_file(self):
+        with patch("parlor_room.access.os.fsync", side_effect=[None, OSError("no space"), OSError("no space")]):
+            self.assertEqual(self.refused("passkeys on"), "failed")
+        self.assertTrue(self.access.allows(self.cookie))
+
+    def test_only_the_page_of_this_program_at_the_canonical_origin_counts(self):
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            port = free.getsockname()[1]
+        config = new_config(self.site, port, None)
+        settings = Settings(config)
+        elsewhere = Settings({**config, "hosts": [f"127.0.0.1:{port}", f"other.localhost:{port}"],
+                              "sign_in": {"name": "other.localhost"}})
+        self.assertFalse(passkeys_command.page_answers(settings), "no server")
+        for what, make, asked, expected in (
+                ("the server of the site", lambda: Server(settings), settings, True),
+                ("a server that does not know the name", lambda: Server(settings), elsewhere, False),
+                ("another program", lambda: http.server.HTTPServer(("127.0.0.1", port), OtherProgram), settings, False)):
+            with self.subTest(what), make() as server:
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                try:
+                    self.assertEqual(passkeys_command.page_answers(asked), expected)
+                finally:
+                    server.shutdown()
+
     def test_passkeys_on_prints_the_one_link_that_changes_the_mode(self):
         self.add_owner()
         code, out, records, changed = self.run_command("passkeys on", "--account", self.owner)
@@ -159,6 +207,12 @@ class TerminalTests(unittest.TestCase):
             with self.subTest(what):
                 self.assertEqual(self.refused("key", *more, answer=answer), "failed" if answer == "y\n" else "cancelled")
         self.assertIn("2 passkeys", self.errors, "the question says what goes")
+        for what, options in (("an output that takes nothing", {"out": FullDisk()}),
+                              ("a site with no name for a passkey", {"passkeys_missing": NO_PASSKEY_NAME})):
+            with self.subTest(what):
+                self.assertEqual(self.refused("key", "--account", self.owner, answer="y\n", **options), "failed")
+        with self.subTest("the mode changes while key runs"), patch.object(Access, "mode", return_value="link"):
+            self.assertEqual(self.refused("key", "--account", self.owner), "failed")
         if not ROOT:
             with self.subTest("a file that cannot be written"):
                 self.path.parent.chmod(0o500)

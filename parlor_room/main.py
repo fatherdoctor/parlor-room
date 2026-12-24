@@ -184,7 +184,7 @@ def main(argv=None):
             # The one canonical origin, as a browser shows it: a passkey belongs to this name and to no other.
             origin = sign_in.origin
         try:
-            value, word = passkeys_command.terminal_link(settings.access, args.command == "key", args.account)
+            value, word = passkeys_command.terminal_link(settings, args.command == "key", args.account)
         except passkeys_command.Stopped as exc:
             audit(action, exc.result)
             parser.exit(1, f"{exc}\n")

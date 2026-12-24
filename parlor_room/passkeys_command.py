@@ -7,6 +7,7 @@ reads the access file anew and finds no passkey and no link.
 
 import http.client
 import os
+import socket
 import ssl
 import sys
 from contextlib import suppress
@@ -22,6 +23,8 @@ from .site_config import NO_OPENSSL, NO_PASSKEY_NAME, passkeys_missing
 
 
 PAGE_SECONDS = 5
+PAGE_BYTES = 64 * 1024
+PAGE_MARK = b"<title>Parlor Room</title>"  # In web/index.html, the same for every site.
 # A public test vector: RFC 6979, appendix A.2.5 (https://www.rfc-editor.org/rfc/rfc6979), the curve P-256 with
 # SHA-256 and the message "sample". The key pair is printed there, so nothing here is private.
 VECTOR_KEY = {
@@ -78,22 +81,29 @@ def page_answers(settings):
     """Whether the running server gives the page of a link at the canonical origin, as a browser asks for it."""
     sign_in = settings.site.sign_in
     url = urlsplit(sign_in.origin)
+    # A browser takes every name under localhost for this computer. Not every resolver does.
+    places = map(str, settings.binds) if sign_in.is_local else (url.hostname,)
+    return any(_page_at(place, url) for place in places)
+
+
+def _page_at(place, url):
+    port = url.port or (443 if url.scheme == "https" else 80)
+    connection = http.client.HTTPConnection(url.hostname, port)
     try:
+        sock = socket.create_connection((place, port), timeout=PAGE_SECONDS)
         if url.scheme == "https":
-            # The name and the certificate, as a browser checks them.
-            connection = http.client.HTTPSConnection(url.hostname, url.port, timeout=PAGE_SECONDS,
-                                                     context=ssl.create_default_context())
-        else:
-            # A browser takes every name under localhost for this computer. Not every resolver does.
-            host = str(settings.binds[0]) if sign_in.is_local else url.hostname
-            connection = http.client.HTTPConnection(host, url.port, timeout=PAGE_SECONDS)
-        try:
+            # The name and the certificate, as a browser checks them. This takes `sock` over, also when it fails.
+            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=url.hostname)
+        with sock:
+            connection.sock = sock
             connection.request("GET", "/", headers={"Host": url.netloc})
-            return connection.getresponse().status == 200
-        finally:
-            connection.close()
+            answer = connection.getresponse()
+            # Another program on this port, or a sign-in page in front of the site, can answer 200 too.
+            return answer.status == 200 and PAGE_MARK in answer.read(PAGE_BYTES)
     except (OSError, http.client.HTTPException):
         return False
+    finally:
+        connection.close()
 
 
 def agreed(question):
@@ -112,32 +122,44 @@ def agreed(question):
 
 
 def can_print():
+    """Prove it with an empty line above the link: a write of nothing passes on a closed pipe and on a full disk."""
     try:
-        sys.stdout.write("")
+        sys.stdout.write("\n")
         sys.stdout.flush()
     except (AttributeError, OSError, ValueError):
         return False
     return True
 
 
-def terminal_link(access, reset, account):
+def terminal_link(settings, reset, account):
     """The value of the link of `key` (`reset`) or of `enroll-device`, and the word before it in the printed link:
     `passkey` in passkey mode, where the page makes a passkey, else `key`. The server never trusts that word.
 
     In link mode both commands do what they did. In passkey mode `key` asks first, proves that it can write and
     print, and then removes the owner's passkeys, sessions and links in the write that makes the new link."""
+    access = settings.access
     try:
         mode = access.mode()
     except OSError:
         mode = None  # `issue` says what is wrong with the file.
-    if mode != "passkey" or not reset:
-        return access.issue(reset=reset, account=account), "passkey" if mode == "passkey" else "key"
+    if mode != "passkey":
+        # The purpose is named: when the mode changes at this moment, `issue` refuses and removes nothing unasked.
+        return access.issue(reset=reset, account=account, purpose="session"), "key"
+    if passkeys_missing(settings.site) == NO_PASSKEY_NAME:
+        # No browser could make a passkey with this link, and `key` would have removed the ones that are there.
+        raise Stopped("This site signs in with passkeys, and its configuration has no name for them. Put the block "
+                      "sign_in back, or run: parlor-room passkeys off. Nothing was changed.")
+    if not reset:
+        return access.issue(reset=False, account=account, purpose="passkey"), "passkey"
     who, label, count = access.owner_passkeys(account)
-    if not access.can_write() or not can_print():
-        raise Stopped("Cannot update the access file or print the link. Nothing was changed.")
+    cannot = Stopped("Cannot update the access file or print the link. Nothing was changed.")
+    if not access.can_write():
+        raise cannot
     if not agreed(f"This removes {label}'s {count} passkey{'' if count == 1 else 's'} and signs {label} out "
                   "everywhere. Go on? [y/N] "):
         raise Stopped("Nothing was changed.", "cancelled")
+    if not can_print():
+        raise cannot
     return access.reset_passkeys(who), "passkey"
 
 
@@ -160,8 +182,8 @@ def turn_on(settings, account):
     except ValueError as exc:
         raise Stopped(f"Passkeys stay off: {exc}") from None
     if not page_answers(settings):
-        raise Stopped(f"Passkeys stay off: no page answers at {site.sign_in.origin}; start the server "
-                      "(parlor-room serve) and run this again")
+        raise Stopped(f"Passkeys stay off: Parlor Room does not answer at {site.sign_in.origin}; start "
+                      "its server (parlor-room serve) at that address and run this again")
     return f"{site.sign_in.origin}/#passkey={access.mode_change_link(owner)}"
 
 
