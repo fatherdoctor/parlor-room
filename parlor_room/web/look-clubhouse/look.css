@@ -97,15 +97,80 @@
   --on-mine: #ffffff;
 }
 
+/* A wide screen is calm: plain grays and thin lines. Every ground here is gray, so a chosen color changes --main alone.
+   --own and --on-own are the ground and the text of the person's own message. */
+@media (min-width: 44.0625rem) {
+  [data-look="clubhouse"] {
+    --page: #212121;
+    --text: #ececec;
+    --panel: #1a1a1a;
+    --raised: #2a2a2a;
+    --line: #333333;
+    --muted: #a0a0a0;
+    --hover-muted: #ececec;
+    --bubble: #303030;
+    --mark: #383838;
+    --mark-line: #383838;
+    --current: #303030;
+    --current-line: #5a5a5a;
+    --person-line: #333333;
+    --approval: #2b251a;
+    --approval-line: #7a5f2a;
+    --edge: #808080;
+    --on-mark: #ececec;
+    /* The menus have a line and no shadow. */
+    --shadow: transparent;
+    --own: var(--bubble);
+    --on-own: var(--text);
+  }
+  [data-look="clubhouse"][data-scheme="light"] {
+    --page: #ffffff;
+    --text: #262626;
+    --panel: #fafafa;
+    --raised: #f0f0f0;
+    --line: #e7e7e7;
+    /* 4.5:1 on the selected row too. */
+    --muted: #686868;
+    --hover-muted: #262626;
+    --bubble: #f3f3f3;
+    --mark: #e6e6e6;
+    --mark-line: #e6e6e6;
+    --current: #e9e9e9;
+    --current-line: #b0b0b0;
+    --person-line: #e7e7e7;
+    --approval: #fcf2e3;
+    --approval-line: #a87a35;
+    --edge: #808080;
+    --on-mark: #262626;
+    --shadow: transparent;
+  }
+  /* This set has a color of its own for the person's message. */
+  [data-look="clubhouse"][data-colors="charcoal"] { --own: var(--mine); --on-own: var(--on-mine); }
+}
+
 /* What the look draws in every view: corners and marks. The colors above do the rest. */
-[data-look="clubhouse"] .wordmark { font-weight: 800; letter-spacing: -.02em; }
-[data-look="clubhouse"] .topbar { border-block-end: 1px solid var(--line); }
-[data-look="clubhouse"] .topbar h1 { font-weight: 800; letter-spacing: -.02em; }
 [data-look="clubhouse"] .session-button { border-inline-start-width: 4px; border-radius: 12px; }
-[data-look="clubhouse"] .session-button[aria-current="true"] { border-inline-start-color: var(--signal); }
 [data-look="clubhouse"] .session-button strong { font-weight: 700; }
 [data-look="clubhouse"] .list-heading { padding-inline-start: calc(.65rem + 4px); }
-[data-look="clubhouse"] .composer { border-color: var(--edge); border-radius: 14px; background: var(--panel); }
+@media not all and (min-width: 44.0625rem) {
+  [data-look="clubhouse"] .wordmark { font-weight: 800; letter-spacing: -.02em; }
+  [data-look="clubhouse"] .topbar { border-block-end: 1px solid var(--line); }
+  [data-look="clubhouse"] .topbar h1 { font-weight: 800; letter-spacing: -.02em; }
+  [data-look="clubhouse"] .session-button[aria-current="true"] { border-inline-start-color: var(--signal); }
+  [data-look="clubhouse"] .composer { border-color: var(--edge); border-radius: 14px; background: var(--panel); }
+}
+@media (min-width: 44.0625rem) {
+  [data-look="clubhouse"] :is(.wordmark, .topbar h1, .room-title h1, .room-side h2) { font-size: .8125rem; font-weight: 500; line-height: 1.25; }
+  [data-look="clubhouse"] :is(.topbar, .room-head) { background: var(--header, var(--page)); }
+  [data-look="clubhouse"] .session-button[aria-current="true"] { border-color: transparent; }
+  [data-look="clubhouse"] .quick-links { border-block-start: 0; }
+  [data-look="clubhouse"] .composer {
+    border-color: var(--line);
+    border-radius: .875rem;
+    background: var(--page);
+    box-shadow: 0 2px 8px rgb(0 0 0 / 5%);
+  }
+}
 [data-look="clubhouse"] .composer:focus-within { border-color: var(--main); }
 [data-look="clubhouse"] .composer .icon-button { color: var(--muted); font-size: 1.25rem; font-weight: 700; }
 [data-look="clubhouse"] .composer .send-button { background-color: var(--send); color: var(--on-send); }
@@ -114,24 +179,27 @@
 [data-look="clubhouse"] #session-drawer { border-width: 0; border-inline-end-width: 1px; border-radius: 0; }
 [data-look="clubhouse"] .conversation-footer:has(> .approvals:not([hidden])) { gap: 8px; }
 
-/* The set "Charcoal": the talk is a sheet with round corners below a darker head, and the round buttons have a ground. */
-[data-look="clubhouse"][data-colors="charcoal"] :is(.topbar, .room-head) { position: relative; border-block-end: 0; }
-[data-look="clubhouse"][data-colors="charcoal"] .topbar { z-index: 3; }
-[data-look="clubhouse"][data-colors="charcoal"] :is(.topbar:not(:has(~ .active-view > .active-view-body > .room)), .room-head)::after {
-  --round: 24px;
-  content: "";
-  position: absolute;
-  z-index: 2;
-  inset: 100% 0 auto;
-  block-size: var(--round);
-  background:
-    radial-gradient(circle at 100% 100%, transparent calc(var(--round) - 1.5px), var(--line) calc(var(--round) - 1px) var(--round), var(--header) calc(var(--round) + .5px)) 0 0 / var(--round) 100% no-repeat,
-    radial-gradient(circle at 0 100%, transparent calc(var(--round) - 1.5px), var(--line) calc(var(--round) - 1px) var(--round), var(--header) calc(var(--round) + .5px)) 100% 0 / var(--round) 100% no-repeat,
-    linear-gradient(var(--line) 0 0) 50% 0 / calc(100% - 2 * var(--round)) 1px no-repeat;
-  pointer-events: none;
+/* The set "Charcoal" on a phone: the talk is a sheet with round corners below a darker head, and the round buttons have a
+   ground. */
+@media not all and (min-width: 44.0625rem) {
+  [data-look="clubhouse"][data-colors="charcoal"] :is(.topbar, .room-head) { position: relative; border-block-end: 0; }
+  [data-look="clubhouse"][data-colors="charcoal"] .topbar { z-index: 3; }
+  [data-look="clubhouse"][data-colors="charcoal"] :is(.topbar:not(:has(~ .active-view > .active-view-body > .room)), .room-head)::after {
+    --round: 24px;
+    content: "";
+    position: absolute;
+    z-index: 2;
+    inset: 100% 0 auto;
+    block-size: var(--round);
+    background:
+      radial-gradient(circle at 100% 100%, transparent calc(var(--round) - 1.5px), var(--line) calc(var(--round) - 1px) var(--round), var(--header) calc(var(--round) + .5px)) 0 0 / var(--round) 100% no-repeat,
+      radial-gradient(circle at 0 100%, transparent calc(var(--round) - 1.5px), var(--line) calc(var(--round) - 1px) var(--round), var(--header) calc(var(--round) + .5px)) 100% 0 / var(--round) 100% no-repeat,
+      linear-gradient(var(--line) 0 0) 50% 0 / calc(100% - 2 * var(--round)) 1px no-repeat;
+    pointer-events: none;
+  }
+  [data-look="clubhouse"][data-colors="charcoal"] .composer { border-color: var(--line); border-radius: 24px; }
+  [data-look="clubhouse"][data-colors="charcoal"] :is(.topbar, .composer) .icon-button:not(.send-button) { background-color: var(--raised); color: var(--text); }
 }
-[data-look="clubhouse"][data-colors="charcoal"] .composer { border-color: var(--line); border-radius: 24px; }
-[data-look="clubhouse"][data-colors="charcoal"] :is(.topbar, .composer) .icon-button:not(.send-button) { background-color: var(--raised); color: var(--text); }
 
 /* A face is a pixel image on the member's color. The ground stays bright in both schemes: the images need it. */
 [data-look="clubhouse"] .face {
@@ -292,96 +360,150 @@
 [data-look="clubhouse"] :is(.room, .room-side, .room-dialog) :where(button:not(.name, .session-button)) {
   font-weight: 600;
 }
-[data-look="clubhouse"] .room-head { border-block-end: 1px solid var(--line); background: var(--header, var(--panel)); }
-[data-look="clubhouse"] .room-title h1 {
-  /* At a very large text size the name still has to fit between two buttons. */
-  font-size: min(1.25rem, 8.5vw);
-  font-weight: 900;
-  letter-spacing: -.03em;
-  line-height: 1.1;
-}
 [data-look="clubhouse"] .face-row .face { --face: 34px; }
 [data-look="clubhouse"] .room .open-members { color: var(--muted); font-weight: 700; }
-/* The line under the head goes on over the members. */
-[data-look="clubhouse"] .room-side {
-  border-inline-start: 1px solid var(--line);
-  background: linear-gradient(var(--line) 0 0) 0 calc(var(--bar-height) + var(--room-top) - 1px) / 100% 1px no-repeat var(--panel);
-}
-[data-look="clubhouse"] .room-side h2 { font-size: 1rem; font-weight: 800; }
+[data-look="clubhouse"] .room-side { border-inline-start: 1px solid var(--line); background: var(--panel); }
 
-/* The bubble, the same in a room and in a one-on-one chat. In a room the face stands in the line of the name, so that the
-   text has the width of the bubble and the bubble the width of the message box. */
+/* A message, the same in a room and in a one-on-one chat. In a room the face stands in the line of the name, so that the
+   text has the width of the message box. */
 [data-look="clubhouse"] .room .message[data-kind="message"] { grid-template-columns: minmax(0, 1fr); }
 [data-look="clubhouse"] .room .message[data-kind="message"] > :is(.face, .body) { grid-area: 1 / 1; }
-[data-look="clubhouse"] .room .message[data-kind="message"] > .face { --face: 26px; z-index: 1; margin: 7px 0 0 9px; }
-[data-look="clubhouse"] .message[data-kind="message"] .by { min-block-size: 26px; margin-block-end: 3px; padding-inline-start: 34px; }
-[data-look="clubhouse"] .room .message[data-kind="message"][data-role="operator"] > .face { justify-self: end; margin: 7px 9px 0 0; }
-[data-look="clubhouse"] .message[data-kind="message"][data-role="operator"] .by { padding-inline: 0 34px; }
-[data-look="clubhouse"] .message[data-kind] .body {
-  padding: 8px 10px 9px;
-  border: 1px solid var(--line);
-  border-radius: 4px 14px 14px;
-  background: var(--theirs, var(--raised));
-}
 [data-look="clubhouse"] .message[data-kind] .by { color: var(--muted); font-size: .75rem; line-height: 1.35; }
 [data-look="clubhouse"] .message[data-kind] .by time { font-variant-numeric: tabular-nums; }
-[data-look="clubhouse"] .message[data-kind] .name {
-  border: 0;
-  background: none;
-  color: var(--who, var(--text));
-  font-size: 1rem;
-  font-weight: 800;
-}
-[data-look="clubhouse"] .message[data-kind] .copy {
-  font-size: .875rem;
-  line-height: 1.4;
-}
+[data-look="clubhouse"] .message[data-kind] .name { border: 0; background: none; color: var(--who, var(--text)); }
 [data-look="clubhouse"] .mention {
   padding: .1em .3em;
   border-radius: 4px;
   background: var(--mark);
   color: var(--on-mark);
-  font-weight: 700;
 }
 [data-look="clubhouse"] .message[data-kind="notice"] .copy {
   color: var(--muted);
 }
-/* A message to the person: the name is filled, and a thin line runs down the edge. The bubble stays the same. */
-[data-look="clubhouse"] .mention.at-person { background: var(--accent); color: var(--on-accent); }
-[data-look="clubhouse"] .message[data-to-person] .body { box-shadow: inset 3px 0 var(--accent); }
-/* The person's own messages stand out: filled, with the face at the right. In a one-on-one chat there is no face. */
-[data-look="clubhouse"] .message[data-role="operator"] .body {
-  border-color: var(--mine);
-  border-radius: 14px 4px 14px 14px;
-  background: var(--mine);
-  color: var(--on-mine);
+/* On a phone each message is a bubble. */
+@media not all and (min-width: 44.0625rem) {
+  [data-look="clubhouse"] .room-head { border-block-end: 1px solid var(--line); background: var(--header, var(--panel)); }
+  [data-look="clubhouse"] .room-title h1 {
+    /* At a very large text size the name still has to fit between two buttons. */
+    font-size: min(1.25rem, 8.5vw);
+    font-weight: 900;
+    letter-spacing: -.03em;
+    line-height: 1.1;
+  }
+  [data-look="clubhouse"] .room .message[data-kind="message"] > .face { --face: 26px; z-index: 1; margin: 7px 0 0 9px; }
+  [data-look="clubhouse"] .message[data-kind="message"] .by { min-block-size: 26px; margin-block-end: 3px; padding-inline-start: 34px; }
+  [data-look="clubhouse"] .room .message[data-kind="message"][data-role="operator"] > .face { justify-self: end; margin: 7px 9px 0 0; }
+  [data-look="clubhouse"] .message[data-kind="message"][data-role="operator"] .by { padding-inline: 0 34px; }
+  [data-look="clubhouse"] .message[data-kind] .body {
+    padding: 8px 10px 9px;
+    border: 1px solid var(--line);
+    border-radius: 4px 14px 14px;
+    background: var(--theirs, var(--raised));
+  }
+  [data-look="clubhouse"] .message[data-kind] .name { font-size: 1rem; font-weight: 800; }
+  [data-look="clubhouse"] .message[data-kind] .copy { font-size: .875rem; line-height: 1.4; }
+  [data-look="clubhouse"] .mention { font-weight: 700; }
+  /* A message to the person: the name is filled, and a thin line runs down the edge. The bubble stays the same. */
+  [data-look="clubhouse"] .mention.at-person { background: var(--accent); color: var(--on-accent); }
+  [data-look="clubhouse"] .message[data-to-person] .body { box-shadow: inset 3px 0 var(--accent); }
+  /* The person's own messages stand out: filled, with the face at the right. In a one-on-one chat there is no face. */
+  [data-look="clubhouse"] .message[data-role="operator"] .body {
+    border-color: var(--mine);
+    border-radius: 14px 4px 14px 14px;
+    background: var(--mine);
+    color: var(--on-mine);
+  }
+  [data-look="clubhouse"] .message[data-role="operator"] .body :is(.by, .by time, .stamp[data-place="line"], .name, .fold, .reference a, figcaption, .image p) { color: inherit; }
+  [data-look="clubhouse"] .message[data-role="operator"] .body :is(a, th, blockquote) { color: inherit; }
+  [data-look="clubhouse"] .message[data-role="operator"] .body :is(.mention, code) {
+    background: color-mix(in srgb, var(--on-mine) 18%, transparent);
+    color: inherit;
+  }
+  [data-look="clubhouse"] .message[data-role="operator"] .body pre { color: var(--text); }
+  [data-look="clubhouse"] .message[data-role="operator"] .body pre code { background: none; }
 }
-[data-look="clubhouse"] .message[data-role="operator"] .body :is(.by, .by time, .stamp[data-place="line"], .name, .fold, .reference a, figcaption, .image p) { color: inherit; }
-[data-look="clubhouse"] .message[data-role="operator"] .body :is(a, th, blockquote) { color: inherit; }
-[data-look="clubhouse"] .message[data-role="operator"] .body :is(.mention, code) {
-  background: color-mix(in srgb, var(--on-mine) 18%, transparent);
-  color: inherit;
+/* On a wide screen a message is text on the page, and only the person's own one has a ground. The name of another person
+   is no button, and that message looks like the one of an agent. The places are in the style files of the page. */
+@media (min-width: 44.0625rem) {
+  [data-look="clubhouse"] .message[data-kind="message"] .body { padding: 0; border: 0; border-radius: 0; background: none; }
+  [data-look="clubhouse"] .message[data-kind] .name { font-size: .8125rem; font-weight: 600; }
+  [data-look="clubhouse"] .message[data-kind] time { font-size: .6875rem; }
+  [data-look="clubhouse"] .mention { font-weight: 500; }
+  [data-look="clubhouse"] .mention.at-person { color: var(--accent); }
+  /* The line has the color of the ground. The mark of the delivery needs its pixel below the text. */
+  [data-look="clubhouse"] .message[data-role="operator"]:not(:has(.by > span.name)) .body {
+    padding: .5rem .875rem;
+    border: 1px solid var(--own);
+    border-radius: .75rem;
+    background: var(--own);
+    color: var(--on-own);
+  }
+  [data-look="clubhouse"] .message[data-role="operator"]:not(:has(.by > span.name)) .body :is(:not(pre) > code, .mention) {
+    background: color-mix(in srgb, currentColor 10%, transparent);
+    color: inherit;
+  }
+  [data-look="clubhouse"] .message[data-role="operator"] .body pre { color: var(--text); }
+  /* A follow-up of the same agent: no two members of a room have one face while faces are left. `blank` is not in the list,
+     because everyone who left the room has it. room-feed.css reads these values. */
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="robot"]) + .message[data-role="agent"]:has(> .face[data-face="robot"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="glasses"]) + .message[data-role="agent"]:has(> .face[data-face="glasses"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="ears"]) + .message[data-role="agent"]:has(> .face[data-face="ears"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="cap"]) + .message[data-role="agent"]:has(> .face[data-face="cap"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="bun"]) + .message[data-role="agent"]:has(> .face[data-face="bun"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="beard"]) + .message[data-role="agent"]:has(> .face[data-face="beard"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="hood"]) + .message[data-role="agent"]:has(> .face[data-face="hood"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="mohawk"]) + .message[data-role="agent"]:has(> .face[data-face="mohawk"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="headset"]) + .message[data-role="agent"]:has(> .face[data-face="headset"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="braids"]) + .message[data-role="agent"]:has(> .face[data-face="braids"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="owl"]) + .message[data-role="agent"]:has(> .face[data-face="owl"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="visor"]) + .message[data-role="agent"]:has(> .face[data-face="visor"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="wizard"]) + .message[data-role="agent"]:has(> .face[data-face="wizard"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="frog"]) + .message[data-role="agent"]:has(> .face[data-face="frog"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="dog"]) + .message[data-role="agent"]:has(> .face[data-face="dog"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="fox"]) + .message[data-role="agent"]:has(> .face[data-face="fox"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="cat"]) + .message[data-role="agent"]:has(> .face[data-face="cat"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="bear"]) + .message[data-role="agent"]:has(> .face[data-face="bear"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="rabbit"]) + .message[data-role="agent"]:has(> .face[data-face="rabbit"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="penguin"]) + .message[data-role="agent"]:has(> .face[data-face="penguin"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="panda"]) + .message[data-role="agent"]:has(> .face[data-face="panda"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="ghost"]) + .message[data-role="agent"]:has(> .face[data-face="ghost"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="alien"]) + .message[data-role="agent"]:has(> .face[data-face="alien"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="bob"]) + .message[data-role="agent"]:has(> .face[data-face="bob"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="afro"]) + .message[data-role="agent"]:has(> .face[data-face="afro"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="pirate"]) + .message[data-role="agent"]:has(> .face[data-face="pirate"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="mustache"]) + .message[data-role="agent"]:has(> .face[data-face="mustache"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="knight"]) + .message[data-role="agent"]:has(> .face[data-face="knight"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="scarf"]) + .message[data-role="agent"]:has(> .face[data-face="scarf"]),
+  [data-look="clubhouse"] .message[data-role="agent"]:has(> .face[data-face="curls"]) + .message[data-role="agent"]:has(> .face[data-face="curls"]) {
+    --head-face: none;
+    --head-place: absolute;
+    --head-cut: inset(50%);
+    --head-indent: 0px;
+    --head-height: 0px;
+  }
 }
-[data-look="clubhouse"] .message[data-role="operator"] .body pre { color: var(--text); }
-[data-look="clubhouse"] .message[data-role="operator"] .body pre code { background: none; }
 [data-look="clubhouse"] .message[data-kind="notice"] .body { padding: 2px 12px; border: 0; background: none; }
 [data-look="clubhouse"] .message[data-kind="notice"] .copy { font-size: .8125rem; text-align: center; }
 [data-look="clubhouse"] .message[data-new] .body { border-inline-start: 4px solid var(--signal); }
 [data-look="clubhouse"] .new-line { color: var(--signal); font-size: .8125rem; font-weight: 700; }
 
 /* Text that somebody works with */
-[data-look="clubhouse"] .message[data-kind] .copy pre {
-  border: 0;
-  border-inline-start: 4px solid var(--who, var(--line));
-  border-radius: 4px;
-  background: var(--page);
-}
 [data-look="clubhouse"] .message[data-kind] .copy pre code { padding: 10px 12px; background: none; }
-[data-look="clubhouse"] .message[data-kind] .copy :not(pre) > code { background: var(--page); }
 [data-look="clubhouse"] .message[data-kind] .copy table { font-size: .8125rem; }
-[data-look="clubhouse"] .message[data-kind] .copy :is(th, td) { padding: 6px 10px 6px 0; vertical-align: top; border: 0; border-block-end: 1px solid var(--line); }
+[data-look="clubhouse"] .message[data-kind] .copy :is(th, td) { padding: 6px 10px 6px 0; vertical-align: top; border: 0; }
 [data-look="clubhouse"] .message[data-kind] .copy th { background: none; color: var(--muted); }
-[data-look="clubhouse"] .message[data-kind] .copy a { color: inherit; font-weight: 700; }
+@media not all and (min-width: 44.0625rem) {
+  [data-look="clubhouse"] .message[data-kind] .copy pre {
+    border: 0;
+    border-inline-start: 4px solid var(--who, var(--line));
+    border-radius: 4px;
+    background: var(--page);
+  }
+  [data-look="clubhouse"] .message[data-kind] .copy :not(pre) > code { background: var(--page); }
+  [data-look="clubhouse"] .message[data-kind] .copy :is(th, td) { border-block-end: 1px solid var(--line); }
+  [data-look="clubhouse"] .message[data-kind] .copy a { color: inherit; font-weight: 700; }
+  [data-look="clubhouse"] .pitch { border-block-start: 1px solid var(--line); }
+}
 [data-look="clubhouse"] .message[data-folded] .copy { mask: linear-gradient(#000 80%, transparent); }
 [data-look="clubhouse"] .room .fold {
   color: var(--who, var(--text));
@@ -470,7 +592,6 @@
   letter-spacing: -.035em;
   line-height: 1.15;
 }
-[data-look="clubhouse"] .pitch { border-block-start: 1px solid var(--line); }
 [data-look="clubhouse"] .facts dt { color: var(--muted); }
 [data-look="clubhouse"] .name-form label { color: var(--muted); font-size: .8125rem; font-weight: 700; }
 [data-look="clubhouse"] .name-form input {
@@ -501,6 +622,4 @@
 }
 @media (min-width: 50rem) {
   [data-look="clubhouse"] { --face: 48px; }
-  [data-look="clubhouse"] .message[data-kind="message"] .copy { font-size: .9375rem; }
-  [data-look="clubhouse"] .room-title h1 { font-size: 1.625rem; }
 }

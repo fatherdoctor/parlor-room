@@ -131,14 +131,12 @@
   min-width: 0;
   max-inline-size: 18rem;
   padding: .15rem .6rem;
-  border: 1px solid var(--line);
-  border-radius: 999px;
 }
 .chip-label { flex: none; }
 .chip-value { overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
 
 /* Desktop: the rail heading sits on the line of the chat title, the composer box grows with the text, and the
-   chips show under it. The transcript, the status row and the footer share one 50rem column; a classic
+   chips show under it. The transcript, the status row and the footer share one 46.25rem column; a classic
    scrollbar has its place on both sides of the history and of a room (--scrollbar), so it pushes nothing off that column. */
 @media (min-width: 44.0625rem) {
   .workspace:has(> .rail[hidden]) { grid-template-columns: minmax(0, 1fr); }
@@ -149,6 +147,9 @@
     padding-inline-start: max(.9rem, var(--corner-side));
   }
   .wordmark { min-height: var(--bar-height); padding-block: 0; margin-block-end: .5rem; }
+  /* The bar is lower than the target of a button, which reaches over both of its edges. */
+  .topbar { padding-block: var(--corner-top) 0; }
+  .topbar > :is(.icon-button, .menu-anchor, #usage) { margin-block: calc((var(--bar-height) - var(--tap)) / 2); }
   .composer textarea { field-sizing: content; max-height: min(40vh, 18rem); }
   .composer-context { display: flex; }
 }

@@ -365,7 +365,9 @@ test("the person's own dialog saves name, color and face, and the room shows the
   const own = { name: "Juniper", look: "green", face: "fox" };
   await withRoom(async ({ page, sends, dialog, field, button, hasFocus }) => {
     const name = page.locator('.message[data-role="operator"] button.name').first();
-    await name.click();
+    // On a wide page the own message shows no name. The keyboard still finds its button.
+    await name.focus();
+    await page.keyboard.press("Enter");
     await dialog.getByRole("heading", { name: "Your name and icon" }).waitFor();
     assert.equal(await button("Curls").getAttribute("aria-pressed"), "true", "the standard face");
     await button("Fox").click();
@@ -376,7 +378,9 @@ test("the person's own dialog saves name, color and face, and the room shows the
     assert.deepEqual(sends, [["/api/room/person", own]]);
     assert.equal(await name.textContent(), "Juniper");
     assert.equal(await hasFocus(name), true);
-    for (const place of ['.message[data-role="operator"]', '.room-side .member[data-role="operator"]']) {
+    // The members have a column on a wide page, and the own message has its face on a phone.
+    for (const [place, width] of [['.message[data-role="operator"]', 390], ['.room-side .member[data-role="operator"]', 1280]]) {
+      await page.setViewportSize({ width, height: 720 });
       assert.equal(await page.locator(`${place}[data-color="green"] .face[data-face="fox"]`).first().isVisible(), true, place);
     }
     await page.locator("#open-menu").click();

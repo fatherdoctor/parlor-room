@@ -205,6 +205,14 @@
   .message { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
   .message > .body { grid-area: 1 / 1; }
   .message > .receipt { grid-area: 2 / 1; }
+  /* The text has 46.25rem, as in a room; the space at the sides comes on top. */
+  .events, .conversation-footer { width: min(100%, 46.25rem + 2 * var(--room-side)); }
+  .events, .status-row:not(.visually-hidden) { width: min(100%, 46.25rem + 2 * var(--room-side) - 2 * var(--scrollbar)); }
+  .events { gap: 1.375rem; }
+  .activity { margin-block: calc(4px - 1.375rem); }
+  .activity-body { background: var(--panel); }
+  /* The own message has less space below its text than on a phone, and the mark covers none of it. */
+  .receipt .sign { inset-block-start: -8px; }
 }
 @media (max-width: 44rem) {
   .events { touch-action: pan-y pinch-zoom; overflow-x: clip; }

@@ -115,3 +115,7 @@ textarea::placeholder { color: var(--muted); }
 @media (max-width: 44rem) {
   .composer { grid-template-columns: minmax(0, 1fr); }
 }
+/* The text has the reading size. Under a finger it stays at 16 px or more: a smaller field makes some browsers zoom. */
+@media (min-width: 44.0625rem) and (pointer: fine) {
+  .composer textarea { font-size: .875rem; }
+}
