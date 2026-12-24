@@ -4,9 +4,15 @@ Send pastes the literal text into the verified foreground session, also a
 text of several lines with raw paste. The transcript confirms delivery, which
 may happen after the current reply.
 Browser Stop is unsupported because Escape cannot target a specific turn.
+
+A send with pictures takes the guarded steps of Claude (`PictureSend`) with the
+sign of Antigravity CLI. It is off until a person has tried it with a real
+`agy`: `GeminiGate.pictures_tried`.
 """
 
 import argparse
+import contextlib
+import hashlib
 import json
 import os
 import re
@@ -16,15 +22,20 @@ import subprocess
 import time
 from pathlib import Path
 
+from . import pictures
 from .audit import audit
+from .claude_terminal import PictureSend
 from .local_socket import clear_socket, peer_uid, unix_server
-from .messages import MAX_JSON
+from .messages import MAX_JSON, TERMINAL_MULTILINE, typed_text, validate_message
 from .pictures import owner_sweeps
 from .snapshot import session_context
 from .terminal_gate import AgentEnded, DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate, read_registration
-from .terminal_readiness import plain_rows, queued_messages
-from .transcript import MAX_FOLLOWED, MAX_TAIL, NEW, Receipt, gemini_user_text
+from .terminal_readiness import is_rule_line, plain_rows, queued_messages
+from .transcript import (
+    HistoryScan, MAX_FOLLOWED, MAX_HISTORY_SCAN, MAX_TAIL, NEW, RECEIPT_CLOCK_MARGIN, Receipt, complete_lines_backwards,
+    gemini_media_names, gemini_user_text, new_place, recorded_time, same_text,
+)
 
 
 # Controls whose target the Gemini terminal cannot identify stably.
@@ -75,8 +86,237 @@ def row_notice_text(row):
     return content if isinstance(content, str) else None
 
 
+# The sign of attached pictures: the one row directly over the rule line of the box.
+ATTACHED_ROW = re.compile(r"\s*(\d{1,3}) media attached(?: \(.*)?")
+# Stands for one attached picture in what `GeminiPictureSend` compares. A terminal row never holds this character.
+SIGN = "\x01"
+# Beside `.system_generated/logs/` of the conversation. Read in reports of other people and not in a document of the
+# program. In a wrong folder no copy is found, so the send stays `unsure`.
+UPLOADS = ".user_uploaded"
+
+
+def attached_pictures(rows, cursor_y):
+    """The number in the sign over the box, 0 without a sign, or None for a sign that cannot be read. The rows of sent
+    messages, `1 image(s) (...)`, stand higher and never count."""
+    top = min(cursor_y, len(rows)) - 1
+    while top >= 0 and not is_rule_line(rows[top]):
+        top -= 1
+    if top < 1:
+        return 0
+    found = ATTACHED_ROW.fullmatch(rows[top - 1])
+    if found:
+        return int(found[1])
+    return None if "media attached" in rows[top - 1] else 0
+
+
+def upload_digest(transcript, name, uid):
+    """The sha256 of one copy in the upload folder of this conversation, or None. No step to the file is a link, and the
+    file is a plain one of this account with one name and at most the size of a picture from the page."""
+    logs = Path(transcript).parent
+    if not logs.is_absolute() or logs.parts[-2:] != (".system_generated", "logs"):
+        return None
+    flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+    folder = os.open("/", flags)
+    try:
+        for part in (*logs.parts[1:-2], UPLOADS):
+            above, folder = folder, os.open(part, flags, dir_fd=folder)
+            os.close(above)
+        if os.fstat(folder).st_uid != uid:
+            return None
+        with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder), "rb") as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_nlink != 1:
+                return None
+            data = source.read(pictures.PAGE_BYTES + 1)
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(folder)
+    return hashlib.sha256(data).hexdigest() if len(data) <= pictures.PAGE_BYTES else None
+
+
+class GeminiPictureSend(PictureSend):
+    """The facts of Antigravity CLI for the guarded steps of `PictureSend`.
+
+    - The box is empty when the gate's own check says so; its gray hint is no text.
+    - The number of attached pictures stands over the box. `look` puts one `SIGN` for each before the text, so every
+      comparison of the steps compares the number too.
+    - Ctrl+U empties the box. Whether it also takes the pictures away is not tried, so `cleanup` looks after it.
+    - A draft cannot be put aside, so a box with anything in it is refused.
+
+    The record of a message does not name our pictures. A send that has no receipt is therefore kept on the disk before
+    Enter, for each conversation: a later record with the same text and the same bytes can be the one of either send."""
+
+    def __init__(self, gate, state, deadline, attempt, request):
+        super().__init__(gate, state, deadline, attempt)
+        self.request = request
+        self.owner = pictures.Owner()
+        self.place = pictures.OwnPlace(self.owner.place.path / "gemini", self.owner.place.path)
+        self.file = pictures.digest(str(gate.transcript))[:32] + ".json"
+        self.message = None
+        self.content = {}
+
+    def look(self, off=False):
+        text, state, x, y = super().look(off)
+        count = attached_pictures(self.gate.look[1], y)
+        if count is None:
+            raise ValueError
+        return SIGN * count + text, state, x, y
+
+    @staticmethod
+    def left(box):
+        return "attached" if SIGN in box else "draft"
+
+    def type_message(self, message):
+        attempt = self.attempt
+        try:
+            box = self.look()[0]
+        except ValueError:
+            if self.gate.look and self.gate.look[0] == "draft":
+                attempt.reason = "draft"
+            raise
+        if box:
+            attempt.reason = self.left(box)
+            return False
+        try:
+            for path in pictures.checked_paths(attempt):
+                if not path.isprintable():
+                    return False
+                self.paste(path, {self.ours + SIGN})
+            if message:
+                self.paste(message, {self.ours + message})
+            return self.enter(message)
+        finally:
+            if attempt.state == "unsent":
+                self.cleanup()
+
+    def cleanup(self):
+        """One guarded Ctrl+U when the box holds exactly what this send typed, and a look after it. No other key."""
+        box = self.look()[0]
+        if not box:
+            return
+        self.attempt.reason = self.left(box)
+        if self.ours and self.guarded("C-u"):
+            self.expect(("",), (self.ours, SIGN * self.ours.count(SIGN)))
+            self.attempt.reason = ""
+
+    # The sends without a receipt.
+
+    def kept(self):
+        raw = self.place.read(self.file, pictures.MIB)
+        if raw is None:
+            if os.path.lexists(self.place.path / self.file):
+                raise ValueError("The list of open sends cannot be read")
+            return []
+        return [row for row in json.loads(raw) if row["time"] > time.time() - pictures.KEEP_SECONDS]
+
+    def keep(self, rows):
+        if rows:
+            self.place.write(self.file, json.dumps(rows).encode())
+        else:
+            self.place.delete(self.file)
+
+    def enter(self, message):
+        self.message = message
+        self.content = {"text": pictures.digest(message),
+                        "pictures": [digest.hex() for _, digest in self.attempt.files]}
+        size = self.size() or 0
+        # A record from before this Enter belongs to an earlier send. What comes behind `size` can be of this one.
+        self.settle(size)
+        current = {"id": self.request["submission"], "start": size, "time": time.time(), **self.content}
+        self.keep([*self.kept(), current])
+        try:
+            return self.guarded("Enter")
+        finally:
+            if self.attempt.state == "unsent":
+                self.keep([row for row in self.kept() if row["id"] != current["id"]])
+
+    def settle(self, end=None):
+        """Give the records up to `end` to the open sends with this text and these pictures: the message of each send
+        that is proven now. With fewer records than open sends nobody can say whose they are, and nothing changes."""
+        rows = self.kept()
+        group = [row for row in rows if all(row[key] == value for key, value in self.content.items())]
+        found = self.records(group[0]["start"], end) if group else []
+        if len(found) < len(group) or any(stamp < row["time"] - RECEIPT_CLOCK_MARGIN
+                                          for row, (_, stamp) in zip(group, found)):
+            return {}
+        proven = {row["id"]: message for row, (message, _) in zip(group, found)}
+        for submission, message in proven.items():
+            pictures.journal(self.owner, submission, {"state": "delivered", "message_id": message})
+        if proven:
+            self.keep([row for row in rows if row["id"] not in proven])
+        return proven
+
+    # The receipt.
+
+    def transcript(self):
+        """The open transcript of the request, or None while it has no file."""
+        try:
+            source = self.gate.open_transcript(None if self.request["transcript"] == NEW else self.request)
+        except FileNotFoundError:
+            return None
+        if source is None:
+            raise ValueError("The transcript changed")
+        if os.fstat(source.fileno()).st_uid != self.gate.uid:
+            source.close()
+            raise ValueError("The transcript belongs to another account")
+        return source
+
+    def size(self):
+        source = self.transcript()
+        if source is None:
+            return None
+        with source:
+            return os.fstat(source.fileno()).st_size
+
+    def records(self, start, end):
+        """`(message ID, time)` of each record from `start` on that proves this text and these pictures, oldest first."""
+        source = self.transcript()
+        if source is None:
+            return []
+        found = []
+        with source:
+            size = os.fstat(source.fileno()).st_size
+            scan = HistoryScan(MAX_HISTORY_SCAN)
+            for offset, _, line in complete_lines_backwards(source, size if end is None else min(end, size), scan):
+                if offset < start:
+                    break
+                try:
+                    row = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                message = turn_id_for_row(row)
+                if message is None or not same_text(gemini_user_text(row), self.message, "gemini"):
+                    continue
+                stamp = recorded_time(row.get("created_at"))
+                if stamp is not None and stamp <= time.time() + RECEIPT_CLOCK_MARGIN and self.same_pictures(row):
+                    found.append((message, stamp))
+        return found[::-1]
+
+    def same_pictures(self, row):
+        names, wanted = gemini_media_names(row), self.content["pictures"]
+        return (names is not None and len(names) == len(wanted)
+                and all(upload_digest(self.gate.transcript, name, self.gate.uid) == digest
+                        for name, digest in zip(names, wanted)))
+
+    def receipt(self):
+        while time.monotonic() < self.deadline:
+            message = self.settle().get(self.request["submission"])
+            if message is not None:
+                self.attempt.state, self.attempt.message = "delivered", message
+                return
+            if not self.gate.owner_current() or not self.gate.enabled() or self.gate.agent_ended():
+                return
+            time.sleep(0.1)
+
+
 class GeminiGate(RegisteredGate):
     default_modal_markers = ("upgrade to antigravity cli", "allow?", "allow once?", "do you want to proceed?")
+    # True only after a person has tried the open rows of docs/linking-agents.md, "Send pictures to an agent", with a
+    # real `agy`. Until then the page has no "+" for Gemini, and the gate refuses such a send.
+    pictures_tried = False
+    # One send with pictures. The server waits 9 seconds.
+    picture_seconds = 8
 
     def __init__(self, config):
         if config.get("provider") != "gemini":
@@ -235,6 +475,35 @@ class GeminiGate(RegisteredGate):
         self.queued = self.shown_in_queue(message) > self.queued_before
         return self.queued
 
+    def send_pictures(self, request, uid, records):
+        if uid != self.caller_uid or not self.pictures_tried:
+            return {"state": "unsent"}
+        deadline = time.monotonic() + self.picture_seconds
+
+        def submit(attempt):
+            message = typed_text(request.get("text"))
+            validate_message(message, multiline=TERMINAL_MULTILINE[self.provider], pictures=True)
+            try:
+                held = self.lock()
+            except BlockingIOError:
+                attempt.reason = "busy"
+                return
+            with held:
+                state = self.verify_submission()
+                if state is None or request.get("owner_generation") != self.generation:
+                    return
+                if (request.get("transcript") == NEW
+                        and (os.path.lexists(self.transcript) or not new_place(self.transcript, self.uid))):
+                    return
+                delivery = GeminiPictureSend(self, state, deadline, attempt, request)
+                if delivery.size() is None and request.get("transcript") != NEW:
+                    return
+                with contextlib.suppress(subprocess.SubprocessError):
+                    if delivery.type_message(message):
+                        delivery.receipt()
+
+        return pictures.attempt(request.get("submission"), records, submit)
+
     def controls(self):
         result = {"send": True, "queue": False}
         result.update(dict.fromkeys(UNSUPPORTED, False))
@@ -250,6 +519,9 @@ class GeminiGate(RegisteredGate):
         if result["reason"] == "unknown":
             result["detail"] = "The registered pane or its Gemini screen could not be verified."
         result["controls"] = self.controls()
+        result["pictures"] = self.pictures_tried
+        if self.pictures_tried and self.look and attached_pictures(self.look[1], self.look[3]):
+            result["attached"] = True
         result["turn"] = None
         if result["phase"] == "busy":
             try:
@@ -280,14 +552,23 @@ class GeminiHandler(socketserver.BaseRequestHandler):
         action, outcome, request_id = "gate_request", "invalid", None
         reply = {"accepted": False}
         try:
+            records = None
             with self.request.makefile("rb") as stream:
                 line = stream.readline(MAX_JSON + 1)
-            request = json.loads(line) if len(line) <= MAX_JSON and line.endswith(b"\n") else None
-            kind = request.get("type") if isinstance(request, dict) else None
+                request = json.loads(line) if len(line) <= MAX_JSON and line.endswith(b"\n") else None
+                kind = request.get("type") if isinstance(request, dict) else None
+                if kind == "send_pictures":
+                    # Broken pictures leave None, and the send is refused below under the ID of the request.
+                    with contextlib.suppress(OSError, ValueError):
+                        records = pictures.receive(stream, request.get("pictures"))
             if (isinstance(request, dict) and isinstance(request.get("id"), str)
                     and re.fullmatch(r"[a-f0-9]{32}", request["id"])):
                 request_id = request["id"]
-                if kind == "status":
+                if kind == "send_pictures":
+                    action = "gate_send"
+                    reply = gate.send_pictures(request, uid, records) if records else {"state": "unsent"}
+                    outcome = reply["state"]
+                elif kind == "status":
                     action = None
                     reply = gate.status()
                 elif kind == "send":

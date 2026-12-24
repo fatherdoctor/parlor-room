@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Literal, NamedTuple
+from urllib.parse import unquote
 from uuid import UUID
 
 from . import pictures as media
@@ -35,6 +36,7 @@ PICTURE_TEXT = re.compile(rb"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/=]{16384,}")
 # The signs that Claude puts before the text of a prompt with pictures.
 PICTURE_SIGNS = re.compile(r"\s*(?:\[Image #\d+\]\s*)+")
 PICTURE_NOTICE = "Image not shown"
+PICTURE_LEFT = "A picture is still in the box of the terminal. Remove it there."
 TURN_DURATION = object()
 MAX_EVENTS = 80
 MAX_TEXT = 6000
@@ -460,6 +462,23 @@ def gemini_pictures(row):
     media = row.get("media")
     return isinstance(media, list) and any(
         isinstance(item, dict) and str(item.get("mime_type")).startswith("image/") for item in media)
+
+
+def gemini_media_names(row):
+    """The last part of each name in the `media` of a prompt, in order, or None when one of them has no plain name.
+    The folder that a record names is never used."""
+    names = []
+    items = row.get("media")
+    for item in items if isinstance(items, list) else ():
+        uri = item.get("uri") if isinstance(item, dict) else None
+        if not isinstance(uri, str):
+            return None
+        name = uri.rsplit("/", 1)[-1]
+        name = unquote(name) if uri.startswith("file:") else name
+        if name in ("", ".", "..") or "/" in name or "\0" in name:
+            return None
+        names.append(name)
+    return names or None
 
 
 def gemini_calls(row):
@@ -1090,7 +1109,7 @@ class TranscriptAdapter:
                     # Its transcript does not hold these fields.
                     self.context = session_context(gate.get("context"))
                 can_send = gate.get("ready") is True
-                self.pictures = self.provider == "claude" and gate.get("pictures") is True
+                self.pictures = gate.get("pictures") is True
                 phase = gate.get("phase") if gate.get("phase") in ("idle", "busy") else None
                 stop = self.stop_token(gate, phase) if self.registered_input else None
                 self.check_receipt_deadline(phase)
@@ -1099,6 +1118,8 @@ class TranscriptAdapter:
                         # It blocks nothing: a message still sends, and the question stays open. A question
                         # with a Stop to offer is named also when the word of its screen is `busy`.
                         status = "A question is open in the terminal."
+                    elif gate.get("attached") is True and phase != "busy":
+                        status = PICTURE_LEFT
                     else:
                         status = "Working" if phase == "busy" else "Connected"
                 else:
