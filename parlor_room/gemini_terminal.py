@@ -3,7 +3,11 @@
 Send pastes the literal text into the verified foreground session, also a
 text of several lines with raw paste. The transcript confirms delivery, which
 may happen after the current reply.
-Browser Stop is unsupported because Escape cannot target a specific turn.
+
+Stop presses Escape once for the turn that the page showed, in the steps of
+Claude (`ClaudeGate.try_stop`), and only for the program that passed the trial
+of docs/designs/stop-a-turn.md, section 6: `agy`. A question refuses, and no
+key clears a text in the box.
 
 A send with pictures takes the guarded steps of Claude (`PictureSend`) with the
 sign of Antigravity CLI. It is off until a person has tried it with a real
@@ -22,9 +26,9 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import pictures
+from . import pictures, terminal_owner
 from .audit import audit
-from .claude_terminal import PictureSend
+from .claude_terminal import ClaudeGate, PictureSend
 from .local_socket import clear_socket, peer_uid, unix_server
 from .messages import MAX_JSON, TERMINAL_MULTILINE, typed_text, validate_message
 from .pictures import owner_sweeps
@@ -39,7 +43,16 @@ from .transcript import (
 
 
 # Controls whose target the Gemini terminal cannot identify stably.
-UNSUPPORTED = ("stop", "edit", "delete", "run", "steer")
+UNSUPPORTED = ("edit", "delete", "run", "steer")
+
+# Stop: the ID of a turn, as `turn_id_for_row` makes it.
+TURN_ID = re.compile(r"step-[0-9]{1,18}")
+# The programs of the provider that passed the trial. `gemini` was not tried.
+STOP_PROGRAMS = ("agy",)
+# The last row of the screen starts so while a turn runs. A loading screen has a spinner and not this row.
+TURN_FOOTER = "esc to cancel"
+# What Antigravity CLI 1.5.30 writes for a step that Escape ended, beside the status CANCELED.
+GEMINI_INTERRUPTS = ("Step was canceled",)
 
 EFFORTS = ("low", "medium", "high", "xhigh")
 MAX_FOOTER_PART = 40
@@ -361,16 +374,21 @@ class GeminiGate(RegisteredGate):
         self.folded_pending = []
         self.queue_uncertain = False
         self.last_row = ""  # The last row with text of the screen that `status` read.
+        # The memory of Stop, as in `ClaudeGate`: it ends with the gate, so the pause also runs from its start.
+        self.pressed_turns = []
+        self.last_escape = time.monotonic()
         stop = self.automatic.get("stop")
-        if stop is not None:
+        # The owner turns Stop off alone with `"stop": false`.
+        self.stop_enabled = stop is not False
+        if stop is None or stop is False:
+            self.interrupt_prefixes = GEMINI_INTERRUPTS
+        else:
             prefixes = stop.get("interrupt_prefixes") if isinstance(stop, dict) else None
             if (not isinstance(prefixes, list) or not prefixes
                     or not all(isinstance(item, str) and item.strip() and item.isprintable()
                                for item in prefixes)):
                 raise ValueError("Interrupt history needs reviewed record prefixes")
             self.interrupt_prefixes = tuple(prefixes)
-        else:
-            self.interrupt_prefixes = ()
 
     # The transcript
 
@@ -421,10 +439,10 @@ class GeminiGate(RegisteredGate):
         return [row for _, row in self.rows_with_offsets(source, start, include_invalid=include_invalid)]
 
     def interrupted(self, row):
-        if not self.interrupt_prefixes:
-            return False
         if row.get("status") == "CANCELED":
             return True
+        if gemini_user_text(row) is not None:
+            return False  # A person can write the words of the notice.
         text = row_notice_text(row)
         return text is not None and text.startswith(self.interrupt_prefixes)
 
@@ -437,6 +455,12 @@ class GeminiGate(RegisteredGate):
             elif gemini_user_text(row) is not None:
                 turn = turn_id_for_row(row)
         return turn
+
+    def latest_turn(self, source):
+        """`(id, None)` for the shared steps of Stop. The text is what they may clear from the box with Ctrl+U. In the
+        trial no message came back into the box and that key was not tried, so there is none: a text that stands in the
+        box after Escape stays, and the page says so."""
+        return self.current_turn(source), None
 
     # The queue. The record gets a message only at the turn that takes it, so the screen is the only sign before that.
 
@@ -504,7 +528,8 @@ class GeminiGate(RegisteredGate):
 
     def waits_in_queue(self, message):
         folded = " ".join(message.split())
-        if self.queue_uncertain or any(" ".join(watch.message.split()) == folded for watch in self.folded_pending):
+        # On trial only the record is a receipt: a row of the queue is on the screen, and no proof reads the screen.
+        if self.tried or self.queue_uncertain or any(" ".join(watch.message.split()) == folded for watch in self.folded_pending):
             return False
         self.queued = self.shown_in_queue(message) > self.queued_before
         return self.queued
@@ -524,7 +549,9 @@ class GeminiGate(RegisteredGate):
                 return
             with held:
                 state = self.verify_submission()
-                if state is None or request.get("owner_generation") != self.generation:
+                # A relink on trial takes one plain line and no other key.
+                if (state is None or self.trial.word is not None
+                        or request.get("owner_generation") != self.generation):
                     return
                 if (request.get("transcript") == NEW
                         and (os.path.lexists(self.transcript) or not new_place(self.transcript, self.uid))):
@@ -553,8 +580,57 @@ class GeminiGate(RegisteredGate):
         return {key: entries[key]["message_id"] for key in asked
                 if key in entries and entries[key].get("state") == "delivered" and "message_id" in entries[key]}
 
+    # Stop. The order, the words and the memory are those of Claude: the same functions, not a copy.
+
+    gone_or = ClaudeGate.gone_or
+    try_stop = ClaudeGate.try_stop
+
+    def stop(self, request, uid):
+        """One stop request, with the answers and the one `gate_stop` record of `ClaudeGate.stop`. Only the form of the
+        turn's ID differs."""
+        turn = request.get("turn") if isinstance(request, dict) else None
+        formed = isinstance(turn, str) and TURN_ID.fullmatch(turn) is not None
+        attempt = {"armed": False}
+        word, text_left = "unknown", False
+        try:
+            if formed and uid == self.caller_uid and request.get("type") == "stop":
+                word, text_left = self.try_stop(request, turn, attempt)
+        except Exception:  # Whatever failed: a clean "no" only while no key can have left.
+            word = "unconfirmed" if attempt["armed"] else "unknown"
+        audit("gate_stop", word if word in ("pressed", "unconfirmed") else "refused", code=word,
+              **({"correlation_id": turn} if formed else {}))
+        if word == "pressed":
+            return {"accepted": True, "result": "pressed", "text_left": text_left}
+        return {"accepted": False, "reason": word}
+
+    def at_question(self):
+        """The known questions are those of Claude Code. Every question of this provider refuses."""
+        return False
+
+    def stop_program(self):
+        """True when the program in front is one that passed the trial. An interpreter or the shell of a script says
+        nothing by its name, so the registered process decides."""
+        name = self.program().casefold()
+        if name in terminal_owner.RUNTIME_WRAPPERS or name in terminal_owner.SHELLS:
+            command = terminal_owner.process_command(self.owner_pid, self.uid)
+            return command is not None and terminal_owner.command_matches(*command, STOP_PROGRAMS)
+        return name in STOP_PROGRAMS
+
+    def stop_word(self):
+        """The shared test of the screen, then two of this provider: the last row says that Escape cancels, which a
+        loading screen does not, and the program is one that passed the trial."""
+        word = super().stop_word()
+        if word is not None:
+            return word
+        if not self.last_row.strip().casefold().startswith(TURN_FOOTER):
+            return "unknown"
+        try:
+            return None if self.stop_program() else "unknown"
+        except (OSError, subprocess.SubprocessError):
+            return "unknown"
+
     def controls(self):
-        result = {"send": True, "queue": False}
+        result = {"send": True, "queue": False, "stop": False}
         result.update(dict.fromkeys(UNSUPPORTED, False))
         return result
 
@@ -580,6 +656,10 @@ class GeminiGate(RegisteredGate):
             if source is not None:
                 with source:
                     result["turn"] = self.current_turn(source)
+        # A turn with no ID, or one that already got its Escape, is not offered.
+        turn = result["turn"]
+        result["controls"]["stop"] = bool(self.stop_enabled and turn is not None and turn not in self.pressed_turns
+                                          and self.trial.word is None and self.stop_word() is None)
         # The last row of a dialog or of a screen that nobody knows is not the footer.
         context = footer_context(self.last_row) if result["reason"] in ("ready", "busy", "draft") else {}
         if context:
@@ -629,6 +709,10 @@ class GeminiHandler(socketserver.BaseRequestHandler):
                     # The session can still end with it in the queue; then the page takes its word back.
                     reply = {"accepted": accepted, **({"queued": True} if accepted and gate.queued is True else {})}
                     outcome = "confirmed" if accepted else "refused"
+                elif kind == "stop":
+                    # The gate writes the one `gate_stop` record itself, with the turn and the word.
+                    action = None
+                    reply = gate.stop(request, uid)
                 elif kind in UNSUPPORTED:
                     action = f"gate_{kind}"
                     reply = {"accepted": False, "reason": "unsupported"}

@@ -366,5 +366,47 @@ class AnswerTests(EndpointCase):
         self.assertEqual(len(received), 1)
 
 
+class LookTests(EndpointCase):
+    """The question `status`: one line over one connection, and what the page may believe of its answer."""
+
+    def test_each_answer_to_the_question(self):
+        self.wait(0.3)
+        good = {"id": REQUEST, "up": True, "available": True, "reason": None}
+        away = {**good, "available": False, "reason": "none"}
+        old = {"id": None, "accepted": False}
+        cases = (("available", [line(**good)], OWNER, endpoint.Status(True, True, None)),
+                 ("away", [line(**away)], OWNER, endpoint.Status(True, False, "none")),
+                 ("an endpoint from before", [line(**old)], OWNER, endpoint.OLD),
+                 ("no answer", [], OWNER, endpoint.DOWN),
+                 ("another account", [line(**good)], OWNER + 1, endpoint.DOWN),
+                 ("another ID", [line(**{**good, "id": OTHER})], OWNER, endpoint.DOWN),
+                 ("available with a reason", [line(**{**good, "reason": "off"})], OWNER, endpoint.DOWN),
+                 ("away without a reason", [line(**{**away, "reason": None})], OWNER, endpoint.DOWN),
+                 ("a reason that is no word", [line(**{**away, "reason": "<b>off</b>"})], OWNER, endpoint.DOWN),
+                 ("no JSON", [b"up\n"], OWNER, endpoint.DOWN))
+        for name, reply, owner_uid, expected in cases:
+            with self.subTest(name):
+                Path(self.path).unlink(missing_ok=True)
+                fake = FakeEndpoint(self.path, reply)
+                try:
+                    found = endpoint.look(self.path, owner_uid, REQUEST)
+                finally:
+                    received = fake.stop()
+                self.assertEqual(found, expected)
+                # One connection and one question; another account gets no byte.
+                self.assertEqual(len(received), 1)
+                if owner_uid == OWNER:
+                    self.assertEqual(received[0].count(b"\n"), 1)
+                    self.assertEqual(json.loads(received[0]), {"type": "status", "id": REQUEST})
+                else:
+                    self.assertEqual(received, [b""])
+
+    def test_nobody_there_is_down_and_a_bad_id_opens_no_socket(self):
+        self.assertEqual(endpoint.look(self.path, OWNER, REQUEST), endpoint.DOWN)
+        with patch.object(endpoint.socket, "socket") as opened, self.assertRaises(ValueError):
+            endpoint.look(self.path, OWNER, "a1")
+        opened.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -29,7 +29,7 @@ from unittest.mock import patch
 from parlor_room import registry
 from parlor_room.first_setup import new_config
 from parlor_room.main import main
-from parlor_room.onboard import allow_api, find, join, member_files, paths
+from parlor_room.onboard import allow_api, find, join, member_files, paths, units
 from parlor_room.onboard.person import REFUSAL
 from parlor_room.onboard.words import say
 from parlor_room.room import service, store
@@ -86,7 +86,10 @@ def own_processes(proc):
 
 @contextlib.contextmanager
 def prepared():
-    with (patch.object(find, "read_processes", own_processes), patch.object(join, "start_service", return_value=False),
+    # No service manager: the small parent keeps the stand-in for the helper.
+    with (patch.object(find, "read_processes", own_processes), patch.object(units, "kind", return_value=units.NO_MANAGER),
+          patch.object(units, "parent_command", lambda identifier: [
+              sys.executable, "-B", str(FILE), "--run", "unit", identifier, "--keep"]),
           patch.object(join, "helper_command", lambda identifier: [sys.executable, "-B", str(FILE), "--helper", identifier])):
         yield
 
