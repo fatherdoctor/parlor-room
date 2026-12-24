@@ -23,9 +23,12 @@ const MASKS = [
 // The count of the bytes has 8 bits up to version 9, and 16 bits from version 10.
 const countBits = version => (version < 10 ? 8 : 16);
 
-// Data bytes: the mode, the count, the text, four zero bits, and then two bytes in turn up to the end.
+// Bytes alone are Latin-1 in the standard. Other text than ASCII says first that it is UTF-8: the mode ECI and number 26.
+const utf8Mark = text => (text.some(byte => byte > 127) ? "011100011010" : "");
+
+// Data bytes: that mark, the mode, the count, the text, four zero bits, and then two bytes in turn up to the end.
 function dataBytes(text, version, total) {
-  let bits = `0100${text.length.toString(2).padStart(countBits(version), "0")}`;
+  let bits = `${utf8Mark(text)}0100${text.length.toString(2).padStart(countBits(version), "0")}`;
   for (const byte of text) bits += byte.toString(2).padStart(8, "0");
   bits += "0".repeat(Math.min(4, total * 8 - bits.length));
   bits = bits.padEnd(Math.ceil(bits.length / 8) * 8, "0");
@@ -194,7 +197,8 @@ function penalty(cells) {
 // Rows of 1 (dark) and 0 (light) with no quiet zone, or null when the text is too long for version 10.
 export function qrCells(text) {
   const bytes = new TextEncoder().encode(text);
-  const version = VERSIONS.findIndex(([, , total], index) => 4 + countBits(index + 1) + bytes.length * 8 <= total * 8) + 1;
+  const fixed = utf8Mark(bytes).length + 4 + bytes.length * 8;
+  const version = VERSIONS.findIndex(([, , total], index) => fixed + countBits(index + 1) <= total * 8) + 1;
   if (!version) return null;
   const empty = frame(version);
   const places = dataCells(empty, allBytes(bytes, version));

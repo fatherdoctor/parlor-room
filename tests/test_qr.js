@@ -174,6 +174,8 @@ test("each version holds its longest text, says its format and version twice, an
   }
   assert.equal(qrCells("a".repeat(LONGEST.at(-1) + 1)), null, "a longer text has no code");
   assert.equal(qrCells("é".repeat(107)), null, "the bytes count, not the letters");
+  // The mark for UTF-8 has 12 bits: 12 bytes still fit in version 1, and 14 do not.
+  assert.deepEqual([6, 7].map(count => qrCells("é".repeat(count)).length), [21, 25], "text that is not ASCII says so");
 });
 
 test("Settings draws the code of the link, dark on white with four light cells around it, or the text alone", async () => {
