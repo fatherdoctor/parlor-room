@@ -1,7 +1,7 @@
 // One message as a Preact component. A session and a room draw their messages with it (docs/architecture.md, section 5.4).
 import { renderMarkdown } from "../lib/markdown.js";
 import { PictureCanvas, showLarge } from "../lib/pictures.js";
-import { html, render, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
+import { html, render, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Bubble, Stamp } from "./bubble.js";
 import { Receipt, isMarked, keepFocus, onPress } from "./receipt.js";
 import { elapsedLabel, rowClock, rowDate } from "./transcript-view.js";
@@ -37,6 +37,45 @@ export function Markdown({ text, literal = false, codeBars = false }) {
     if (codeBars) for (const pre of box.current.querySelectorAll("pre")) addCodeBar(pre);
   }, [text, literal, codeBars]);
   return html`<div class="copy markdown" ref=${box}></div>`;
+}
+
+const NO_PICTURE = "Picture not available";
+// Twice the widest place on the page, for a screen with small pixels.
+const PLACE_SIDE = 832;
+
+// One picture of a message. Its size is known before it is there, so its place does not change when it comes. `file` is there
+// while only this page has the picture; a canvas draws it.
+function PicturePlace({ picture, session, alt }) {
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  if (picture.removed === true) return html`<p class="picture-gone">Picture removed</p>`;
+  const { file, width, height } = picture;
+  const known = /^[0-9a-f]{32}$/.test(picture.id ?? "");
+  const src = !file && known ? `/api/picture?${new URLSearchParams({ session, id: picture.id })}` : null;
+  const missing = failed || (!file && !src);
+  const press = button => {
+    if (!missing) return showLarge({ opener: button, src, file, alt, width, height, title: "Picture", missing: NO_PICTURE });
+    setFailed(false);
+    setAttempt(attempt + 1);
+  };
+  // `loading` stands before `src`: the browser starts to load at the moment it gets the address.
+  return html`
+    <button type="button" class="picture-open" aria-haspopup=${missing ? null : "dialog"} title=${missing ? "Load again" : "Open the picture"}
+      style=${{ "--picture-ratio": String(width / height || 1), "--picture-width": `${width || 1}px` }} onClick=${onPress(press)}>
+      ${missing ? html`<span class="picture-missing">${NO_PICTURE}</span>`
+        : file ? html`<${PictureCanvas} file=${file} side=${PLACE_SIDE} label=${alt} place />`
+        : html`<img key=${attempt} loading="lazy" decoding="async" width=${width} height=${height} alt=${alt} src=${src}
+          onError=${() => setFailed(true)} />`}
+    </button>
+  `;
+}
+
+function Pictures({ pictures, session, from }) {
+  const many = pictures.length > 1;
+  return html`<div class="pictures" data-count=${pictures.length} role="group" aria-label=${many ? "Pictures" : "Picture"}>
+    ${pictures.map((picture, index) => html`<${PicturePlace} key=${picture.clientId ?? picture.id} picture=${picture} session=${session}
+      alt=${`Picture${many ? ` ${index + 1}` : ""} from ${from}`} />`)}
+  </div>`;
 }
 
 // `item` has the keys of an Event of snapshot.py: `id`, `kind`, `role`, `text`, `timestamp` and `pictures`, and then the
