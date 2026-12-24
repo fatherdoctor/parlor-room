@@ -937,6 +937,7 @@ test("a 429 keeps the text and its client_msg_id, and says when to try again", a
 
 test("a post with no answer is repeated with one client_msg_id, then unsure, and a press tries again", async () => {
   await withRoom(async ({ page, emit, sends }) => {
+    await page.evaluate(() => setInterval(() => window.testStream.dispatchEvent(new Event("heartbeat")), 1000));
     await emit(fixture);
     const field = page.locator(".room .composer textarea");
     await field.fill("Is anybody there?");
