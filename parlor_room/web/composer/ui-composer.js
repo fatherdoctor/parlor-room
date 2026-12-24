@@ -276,9 +276,11 @@ export function renderFooter() {
   // A snapshot from just before a confirmed decision still says that the question is open. The person answered that one.
   // `resolved` holds only such questions: a snapshot without the question takes its ID out (core/stream.js).
   const answeredHere = !state.pending?.length && state.resolved?.size > 0;
-  // Also a session that can show approvals can have a question that no card here answers.
-  const inTerminal = state.connection === "connected" && hasPermissionPrompt(state) && !answeredHere
-    && !cardsCover(active, state);
+  // The terminal can report a dialog independently of the permission cards.
+  const separateWait = state.status === "Respond to the dialog in the terminal."
+    || state.pendingCount > (state.pending?.length ?? 0) + (state.resolved?.size ?? 0);
+  const inTerminal = state.connection === "connected" && (separateWait
+    || (hasPermissionPrompt(state) && !answeredHere && !cardsCover(active, state)));
   const decision = state.feedback?.decision;
   // The line about one question must not stand beside the card of another one.
   if (decision && state.pending?.some(item => !decision.known.includes(String(item.id)))) state.feedback = null;
@@ -297,7 +299,7 @@ export function renderFooter() {
     // The word on one question must not hide another one that has no card. The error lines name the terminal themselves.
     const others = state.pending?.filter(item => String(item.id) !== decision?.id) ?? [];
     const anotherWaits = inTerminal && decision && !state.feedback.error
-      && (decision.passed || (others.length > 0 && !cardsCover(active, { pending: others })));
+      && (separateWait || decision.passed || (others.length > 0 && !cardsCover(active, { pending: others })));
     setNotice(anotherWaits ? `${state.feedback.text} Answer permission prompts in the terminal.` : state.feedback.text,
       state.feedback.error);
   } else if (inTerminal) {

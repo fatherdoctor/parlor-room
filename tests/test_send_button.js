@@ -350,6 +350,9 @@ async function test() {
     ["no card", { approvals: true }, { status: open }, /terminal/],
     ["no card, beside a Stop", { approvals: true }, { status: open, controls: stop }, stopLine],
     ["another dialog and no card", { approvals: true }, { status: "Respond to the dialog in the terminal." }, /terminal/],
+    ["another dialog beside a card", { approvals: true },
+      { status: "Respond to the dialog in the terminal.", pending: [card] }, /terminal/],
+    ["more waits than cards", { approvals: true }, { status: open, pending: [card], pendingCount: 2 }, /terminal/],
     ["a choice without a label", { approvals: true }, { pending: [broken] }, /terminal/],
     ["no choices", { approvals: true }, { pending: [{ ...card, choices: [] }] }, /terminal/],
     ["two choices with one ID", { approvals: true }, { pending: [{ ...card, choices: [card.choices[0], card.choices[0]] }] }, /terminal/],
@@ -384,16 +387,17 @@ async function test() {
   }
 
   // The word on a decision, before any later snapshot: it stays, and a question that has no card is named beside it.
-  for (const [name, pending, passed, resolved, namesTerminal] of [
+  for (const [name, pending, passed, resolved, namesTerminal, status = open] of [
     ["the answered question was the only one", [], false, ["1"], false],
     ["the question closed, and the snapshot is from before that", [], false, [], false],
     ["a snapshot already brought another question without a card", [], true, [], true],
     ["a second question has no card", [broken], false, ["1"], true],
     ["a second question has a card", [{ ...card, id: "3" }], false, ["1"], false],
+    ["a separate terminal dialog survives confirmation", [], false, ["1"], true, "Respond to the dialog in the terminal."],
   ]) {
     const decision = { id: "1", list: pending, known: pending.map(item => item.id), passed };
     const h = makeHarness({ approvals: true },
-      { status: open, pending, resolved: new Set(resolved), feedback: { ...said, decision } }, "");
+      { status, pending, resolved: new Set(resolved), feedback: { ...said, decision } }, "");
     h.env.renderFooter();
     assert.match(h.notice.textContent, /^Earlier/, name);
     assert.equal(/terminal/.test(h.notice.textContent), namesTerminal, name);

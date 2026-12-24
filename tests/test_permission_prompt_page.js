@@ -86,6 +86,7 @@ for (const [provider, labels, pressed, decision] of [
     assert.deepEqual(await buttons.allTextContents(), labels);
     const copy = cards.locator(".copy");
     assert.equal(await copy.textContent(), context);
+    if (question.choices) assert.equal(await copy.innerText(), context, "rendered context keeps line breaks and indentation");
     assert.deepEqual(await copy.evaluate(node => [node.children.length, node.scrollHeight <= node.clientHeight + 1, window.ran]),
       [0, true, undefined], "inert text that nothing cuts");
     assert.deepEqual(await page.locator(".approval-scope").allTextContents(),
