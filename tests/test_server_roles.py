@@ -279,6 +279,26 @@ class RoleTests(unittest.TestCase):
             self.assertEqual([self.sign_in(value).status for value in tries], [401, 200, 200, 200, 401, 429])
         self.assert_nothing_private_in_the_log(*tries)
 
+    def test_a_ceremony_takes_its_place_as_the_enrollment_does_and_sets_the_cookie_of_its_answer(self):
+        """The throttle is that of the links. tests/test_signin_api.py has the ceremonies and their records."""
+        options, register, sign_in = routes.CEREMONIES
+        value = self.access.sign_in("kite")
+        no = Response(401, {"error": "no"})
+        self.handler.side_effect = [no, Response(200, {"ok": True}, token=value), no]
+        with patch.object(enroll_limit, "PEER_PLACES", 2):
+            answers = [self.open("POST", path, data={FIELD: "sample"}) for path in (options, sign_in, register, options)]
+            self.assertEqual([answer.status for answer in answers], [401, 200, 401, 429])
+            # Two refusals kept their places and the success gave its place back: the fourth try met no handler.
+            self.assertEqual(self.handler.call_count, 3)
+            self.assertEqual(self.handler.call_args.args[0].peer, PEER)
+            self.assertEqual(self.sign_in(self.access.link()).status, 429)
+        cookies = [answer.getheader("Set-Cookie") for answer in answers]
+        self.assertEqual([cookie is None for cookie in cookies], [True, False, True, True])
+        self.assertTrue(cookies[1].startswith(f"{COOKIE}={value}; "))
+        for attribute in ("HttpOnly", "SameSite=Strict", f"Max-Age={30 * 24 * 60 * 60}"):
+            self.assertIn(attribute, cookies[1])
+        self.assert_nothing_private_in_the_log(value)
+
     def test_a_link_for_another_account_ends_the_old_session_of_the_browser(self):
         """Over the real access file: the server must hand on the cookie, and only a good link may end its session."""
         access = self.settings.access = Access(self.access.path)

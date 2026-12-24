@@ -1,6 +1,7 @@
 """Record action metadata without reading operator or provider content."""
 
 import json
+import re
 import sys
 import threading
 from datetime import datetime, timezone
@@ -10,10 +11,12 @@ from datetime import datetime, timezone
 # never put one of these in a field that is here.
 _ALLOWED_FIELDS = frozenset({
     "room_id", "member_id", "correlation_id", "code", "duration_ms", "count",
-    "actor_id", "subject_id", "device_id", "pair_id", "old_role", "new_role",
+    "actor_id", "subject_id", "device_id", "pair_id", "old_role", "new_role", "passkey",
 })
 _ROLE_FIELDS = frozenset({"old_role", "new_role"})
 _ROLES = ("owner", "operator", "viewer", None)
+# `passkey` is the short public ID of `access.public_id`: never the credential ID, and never a key.
+_PASSKEY = re.compile(r"[0-9a-f]{12}")
 # Tests can reject caller mistakes without making service actions fail.
 _STRICT_FIELDS = False
 # The number of failed writes since the last "lost" record. Request threads share it.
@@ -44,6 +47,8 @@ def audit(action, result, **fields):
 
 
 def _accepted(key, value):
+    if key == "passkey":
+        return isinstance(value, str) and _PASSKEY.fullmatch(value) is not None
     return key in _ALLOWED_FIELDS and (key not in _ROLE_FIELDS or value in _ROLES)
 
 

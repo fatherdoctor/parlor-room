@@ -15,9 +15,16 @@ from .access import digest
 
 # Names, not modules: an API module imports the types below, so it is loaded only when the table is built.
 MODULES = ("sessions_api", "approvals_api", "settings_api", "usage_api", "room.api", "room.settings_api",
-           "room.api_images", "room.rooms_api", "onboard.allow_api", "pictures_api", "access_api", "mail_api")
-# The one route without a cookie. It stays in server.py, and no module may name it.
+           "room.api_images", "room.rooms_api", "onboard.allow_api", "pictures_api", "access_api", "mail_api",
+           "passkey_api")
+# The enrollment has no cookie. It stays in server.py, and no module may name it.
 ENROLL = "/api/enroll"
+# The three steps of the passkey ceremonies have no cookie either (docs/designs/sign-in.md, sections 2 and 7).
+# passkey_api names them, and server.py reaches them as it reaches the enrollment. No other route is without a cookie.
+PASSKEY_OPTIONS = "/api/passkey/options"
+PASSKEY_REGISTER = "/api/passkey/register"
+PASSKEY_SIGN_IN = "/api/passkey/sign-in"
+CEREMONIES = (PASSKEY_OPTIONS, PASSKEY_REGISTER, PASSKEY_SIGN_IN)
 
 
 @dataclass(frozen=True)
@@ -27,6 +34,7 @@ class Route:
     action: str | None = None
     # "json", or "bytes" for a POST whose raw body has its own size limit and list of types.
     body: str = "json"
+    # The limit of a bytes route. A ceremony's JSON body has one too, below the limit of every JSON body.
     max_bytes: int | None = None
     types: tuple = ()  # lower case, without parameters
 
@@ -42,10 +50,13 @@ class Route:
 ROLES = ("viewer", "operator", "owner")  # each one may do what the one before it may
 CAPABILITIES = ("read", "write", "administer")  # the columns of the roles, in the order of ROLES
 
-# The minimum role of every route, or None for the one route without a cookie. This is the whole policy: a route
+# The minimum role of every route, or None for the four routes without a cookie. This is the whole policy: a route
 # without a row here is an error (`check_permissions`), so no route is added without a decision about its role.
 PERMISSIONS = {
     ("POST", ENROLL): None,
+    ("POST", PASSKEY_OPTIONS): None,
+    ("POST", PASSKEY_REGISTER): None,
+    ("POST", PASSKEY_SIGN_IN): None,
 
     ("GET", "/api/me"): "viewer",
     ("POST", "/api/logout"): "viewer",
@@ -115,22 +126,25 @@ def permitted(role, minimum):
 
 def check_permissions(table):
     """Raise ValueError that names the route when `table` and PERMISSIONS do not hold the same routes, or a row has
-    a role that is none of the three words. Only ENROLL has a row and no route, and only its row is None."""
+    a role that is none of the three words. Only ENROLL has a row and no route. Its row is None, and so are the
+    rows of the three CEREMONIES, by name: no other route can be without a cookie."""
     def no(key, problem):
         return ValueError(f"The route {key[0]} {key[1]} {problem}")
 
     enroll = ("POST", ENROLL)
-    for key in table:
+    ceremonies = [("POST", path) for path in CEREMONIES]
+    for key in (*table, enroll, *ceremonies):
         if key not in PERMISSIONS:
             raise no(key, "has no row in PERMISSIONS")
-    if enroll not in PERMISSIONS:
-        raise no(enroll, "has no row in PERMISSIONS")
     for key, role in PERMISSIONS.items():
         if key == enroll:
             if role is not None or key in table:
-                raise no(key, "is the one without a cookie: its row is None and it is in no table")
+                raise no(key, "is the enrollment without a cookie: its row is None and it is in no table")
         elif key not in table:
             raise no(key, "has a row in PERMISSIONS and is in no module")
+        elif key in ceremonies:
+            if role is not None:
+                raise no(key, "is a ceremony without a cookie: its row is None")
         elif _rank(role) is None:
             raise no(key, "has a role in PERMISSIONS that is not viewer, operator or owner")
 
@@ -138,23 +152,30 @@ def check_permissions(table):
 class Device:
     """The enrolled device that sent a request. It never shows its cookie to a handler.
 
-    The five fields are those of `access.principal` when the request came, read once. They are all None for a cookie
-    that is gone: a sign-out may arrive with one. `allowed()` asks again, so it is the check before a write."""
+    The six fields are those of `access.principal` when the request came, read once. They are all None for a
+    missing or expired cookie and on a cookie-free ceremony. `allowed()` asks again before a write."""
 
-    def __init__(self, access, token):
+    def __init__(self, access, token, *, identify=True):
         self.id = digest(token)
         self._access = access
         self._token = token
-        principal = access.principal(token)
+        # Cookie-free ceremonies carry the token for session replacement without updating its last-used date.
+        principal = access.principal(token) if identify else None
         self.device_id = principal and principal.device_id
         self.account_id = principal and principal.account_id
         self.role = principal and principal.role
         self.revision = principal and principal.revision
         self.mail = principal and principal.mail
+        self.mode = principal and principal.mode  # how the site signs in: "link" or "passkey"
 
     def allowed(self):
         """Whether the device is still enrolled now: it can be revoked while a request waits for a lock."""
         return self._access.allows(self._token)
+
+    def replaced_by(self, commit):
+        """Run `commit(previous)` with the cookie that came, and return its answer: a sign-in ends the session that
+        the browser presents in the write of the new one. The handler still never sees the cookie."""
+        return commit(self._token)
 
 
 @dataclass(frozen=True)
@@ -165,6 +186,7 @@ class Request:
     device: Device
     raw: bytes | None = None  # the whole body of a bytes route
     content_type: str | None = None  # its declared type, one of the route's `types`; the content is not checked
+    peer: str | None = None  # the address of the connection, for a ceremony only: no header names it
 
 
 @dataclass(frozen=True)
@@ -172,6 +194,7 @@ class Response:
     code: int
     data: dict
     audit: dict | None = None  # extra audit fields, from the allowed names only
+    token: str | None = None  # the value of a new session: server.py sets the cookie, and no body carries it
 
 
 @dataclass(frozen=True)
