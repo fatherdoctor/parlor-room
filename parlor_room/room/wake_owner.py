@@ -39,7 +39,7 @@ from ..gemini_terminal import GeminiGate
 from ..local_socket import clear_socket, peer_uid, unix_server
 from ..messages import MAX_JSON, MessageError, validate_message
 from ..site_config import session_id
-from ..terminal_owner import read_registration
+from ..terminal_owner import NONE, read_registration
 from ..transcript import new_place
 from . import cli, wake_first, wake_paste, wake_stamp, wake_watch
 from .wake_paste import WAKE_LINE
@@ -244,11 +244,25 @@ class WakeGate:
             # No file is proven, so nothing says that another process goes on with this conversation.
             return False
         found = super().rediscover()
-        if found and not (self.first is not None and self.first.read() is not None):
+        if found:
+            # `search` did this already for the process that it took. A second time changes nothing.
+            self.pin_again()
+        return found
+
+    def search_guard(self):
+        """The rule of `rediscover` on the path of `search`, for a helper that asks for the word."""
+        # No file is proven, so nothing says that another process goes on with this conversation.
+        return super().search_guard() or (NONE if self.transcript_identity is None else None)
+
+    def relinked(self):
+        super().relinked()
+        self.pin_again()
+
+    def pin_again(self):
+        if not (self.first is not None and self.first.read() is not None):
             # A file with a note stays the one of the note, whatever process goes on with it. Beside the first file and
             # `follow`, this is the only place where the pin changes after the start.
             self.transcript_identity = self.pin() or NO_FILE
-        return found
 
     # The lock
 
@@ -313,12 +327,17 @@ class WakeGate:
     def attempt_locked(self, cause, turn=False):
         if not self.owner_current() and not self.rediscover():
             return "unavailable", None
+        # A relink on trial: the record of the process is asked again, and a no takes the relink back.
+        if not self.proven():
+            return "unavailable", None
         if not self.transcript_ready():
             return "unavailable", None
         cause = "operator" if cause == "operator" and self.honors_operator() else "auto"
         # The running turn is for the operator's own message alone. With any other cause the key of the request
-        # counts for nothing, and the wake is the plain one: it types into an idle session only.
-        may_turn = cause == "operator" and self.turn_wakes is True
+        # counts for nothing, and the wake is the plain one: it types into an idle session only. So does the one
+        # input of a trial: a line in the queue of a turn has no record yet.
+        on_trial = self.trial.word is not None
+        may_turn = cause == "operator" and self.turn_wakes is True and not on_trial
         in_turn = turn is True and may_turn
         taken = []
 
@@ -330,6 +349,9 @@ class WakeGate:
             if not isinstance(found, wake_stamp.Taken):
                 found = wake_stamp.Taken(False, "unavailable")
             taken.append(found)
+            if found.allowed is True:
+                # The paste is the next step.
+                self.before_paste()
             return found
 
         def give_back_stamp(line):
@@ -343,7 +365,11 @@ class WakeGate:
         try:
             pasted = (self.paste_turn if in_turn else self.paste)(take_stamp, give_back_stamp)
         except Exception:  # The paste may have typed before it failed.
+            self.trial_over(False)
             return "unconfirmed", None
+        if isinstance(pasted, wake_paste.Pasted) and pasted.result == "refused":
+            self.nothing_pasted()
+        self.trial_over(isinstance(pasted, wake_paste.Pasted) and pasted.result == "accepted")
         reason, wait = self.answer(pasted, taken[-1] if taken else None)
         # Only a plain attempt offers the turn, and only when its own look found the open composer.
         self.offer = reason == "busy" and may_turn and not in_turn and not taken and self.turn_open is True
