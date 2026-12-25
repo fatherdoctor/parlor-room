@@ -1,0 +1,137 @@
+""""This device is lost": the report, its list and the clean-up (docs/designs/sign-in.md, section 4)."""
+
+import unittest
+
+from parlor_room import access_history
+from parlor_room.passkey_api import challenges_of
+from passkey_fakes import text
+from passkey_site import OPTIONS, PasskeySite
+import test_devices_api as api  # Its class is not imported, so its tests run once.
+from test_devices_api import CLEAN, LINK, LOST, short
+
+DAY = 24 * 3600
+
+
+def by(passkey, account="ann"):
+    return {"account": account, "session": "s", "passkey": passkey}
+
+
+class EntryRuleTests(unittest.TestCase):
+    def test_the_list_follows_the_chain_and_taking_back_gives_nothing(self):
+        now = 100 * DAY
+        link, changed = access_history.link_act, access_history.account_act
+        acts = [link(by("lost"), "bo", "second", now - DAY), link(by("second"), "ann", "third", now),
+                link(by("third"), "ann", "second", now),  # A loop.
+                changed(by("third"), "bo", {"role": ["viewer", "owner"]}, now),
+                changed(by("lost"), "ann", {"role": ["owner", "viewer"], "enabled": True}, now),
+                changed(by("other"), "bo", {"enabled": True}, now), link(by("lost"), "bo", "old", now - 31 * DAY)]
+        ann = {"id": "ann", "label": "Ann", "role": "owner", "enabled": True, "mail": []}
+        record = {"accounts": [ann, {**ann, "id": "bo", "role": "viewer"}], "acts": acts,
+                  "passkeys": [{"id": "third", "label": "Third"}]}  # The middle one of the chain is gone.
+        report = access_history.new_report("ann", "lost", now)
+
+        def listed():
+            return access_history.entries(record, report, "ann", "third", str)
+
+        self.assertEqual([(row["id"], row["removable"], row["this"]) for row in listed()], [
+            (act["id"], removable, this) for act, removable, this in zip(
+                acts, (False, True, False, False, True), (False, True, False, False, False))])
+        ann["role"] = "viewer"  # Nothing to take back from the role, and no access of another account.
+        self.assertEqual([row["id"] for row in listed()], [acts[number]["id"] for number in (1, 2, 4)])
+        self.assertEqual(access_history.taken_back(ann, [acts[4]["change"]]),
+                         {"role": "viewer", "enabled": False, "mail": []})
+        # A living report keeps what it reaches, also when that is more than 30 days old by now.
+        self.assertEqual(len(access_history.added(acts[:1], acts[1], [report], now + 29 * DAY)), 2)
+
+
+class LostDeviceTests(PasskeySite):
+    act, another = api.DevicesApiTests.act, api.DevicesApiTests.another
+
+    def people(self):
+        """The owner, moss, and a second passkey of the owner: the one that will be lost."""
+        owner = list(self.turn_on())
+        moss = list(self.add_person("moss", "viewer", 2, second_key=True))
+        return owner, moss, self.another(self.owner, 3)
+
+    def linked(self, account, number, who):
+        """`who` makes a link for the account, and a new passkey is made with it."""
+        link = self.act(LINK, {"account": account}, who)[1]["link"].partition("=")[2]
+        device = self.device(account=account, number=number)
+        return [device, self.enroll_with_link(link, device)[2]]
+
+    def role(self, account, role, who):
+        row = next(row for row in self.access.read()["accounts"] if row["id"] == account)
+        body = {"account": account, "revision": row["revision"], "role": role}
+        self.assertEqual(self.act("/api/accounts/update", body, who)[0], 200)
+
+    def stored(self):
+        record = self.access.read()
+        ids = [row["id"] for row in record["passkeys"]]  # A touch counts up the passkey that is used.
+        return record["accounts"], ids, record["acts"], record["reports"]
+
+    def test_the_report_ends_what_was_lost_and_the_clean_up_removes_what_is_named(self):
+        owner, moss, thief = self.people()
+        self.add_person("kite", "viewer", 4, make_passkey=False)
+        self.role("moss", "operator", thief)
+        made = self.linked("moss", 5, thief)
+        only = self.linked("kite", 6, thief)
+        pending = self.act(LINK, {"account": "moss"}, thief)[1]["link"].partition("=")[2]
+        self.touch_for(LINK, {"account": "moss"}, thief[1], thief[0])  # A challenge that waits.
+
+        status, report = self.act(LOST, {"passkey": short(thief[0])}, owner)
+        self.assertEqual(status, 200)
+        self.assertEqual(challenges_of(self.access).end(passkey=text(thief[0].ident)), 0)
+        self.assertEqual((self.access.allows(thief[1]), self.access.allows(owner[1])), (False, True))
+        self.assertEqual((self.records()[-1]["action"], self.records()[-1]["passkey"]),
+                         ("passkey_lost", short(thief[0])))
+        self.assertEqual(self.call(OPTIONS, {"key": pending})[0], 401)
+        raised, by_moss, by_kite = report["entries"]
+        self.assertEqual((raised["change"], by_moss["passkey"], by_kite["passkey"]),
+                         ({"role": ["viewer", "operator"]}, short(made[0]), short(only[0])))
+
+        self.role("moss", "owner", owner)  # Raised further, later.
+        before = self.stored()
+        for wanted, error in (([raised["id"], by_kite["id"]], "last_passkey"), ([raised["id"], "0" * 12], "stale")):
+            body = {"report": report["report"], "remove": wanted}
+            self.assertEqual(self.act(CLEAN, body, owner), (409, {"error": error}))
+            self.assertEqual(self.stored(), before)
+        body = {"report": report["report"], "remove": [raised["id"], by_moss["id"]]}
+        status, after = self.act(CLEAN, body, owner)
+        self.assertEqual((status, [row["removable"] for row in after["entries"]]), (200, [False, False, True]))
+        self.assertEqual((self.access.read()["accounts"][1]["role"], self.records()[-1]["count"]), ("viewer", 2))
+        self.assertEqual([row["account"] for row in self.access.read()["passkeys"]], [self.owner, "moss", "kite"])
+        self.assertEqual(len(self.access.read()["acts"]), len(before[2]))  # The clean-up is no act.
+        self.assertEqual(self.act(CLEAN, body, owner), (409, {"error": "stale"}))
+
+        before = self.stored()
+        self.assertEqual(self.act(LOST, {"passkey": short(thief[0])}, owner), (200, {
+            "report": report["report"], "entries": after["entries"]}))
+        self.assertEqual(self.stored(), before)
+        with self.assertRaises(ValueError):  # A report names a known account.
+            self.access.change(lambda data: data["reports"][0].update(account="nobody"))
+
+    def test_who_is_no_owner_any_more_sees_and_removes_the_own_account_only(self):
+        owner, moss, _ = self.people()
+        lost = self.another("moss", 7)
+        maker = by(text(lost[0].ident), "moss")
+        self.access.change(lambda data: data["accounts"][1].update(role="owner"))
+        self.access.change(lambda data: data["acts"].extend(
+            access_history.account_act(maker, account, {"role": ["viewer", "owner"]}, data["sign_in"]["changed"])
+            for account in ("moss", self.owner)))
+        moss[1] = self.sign_in(moss[0])
+        status, report = self.act(LOST, {"passkey": short(lost[0])}, moss)
+        self.assertEqual((status, [row["account"] for row in report["entries"]]), (200, ["moss", self.owner]))
+        own, others = [{"report": report["report"], "remove": [row["id"]]} for row in report["entries"]]
+
+        self.access.change(lambda data: data["accounts"][0].update(role="viewer"))
+        self.assertEqual(self.act(CLEAN, own, moss), (409, {"error": "last_owner"}))
+        self.access.change(lambda data: (data["accounts"][0].update(role="owner"),
+                                         data["accounts"][1].update(role="operator")))
+        moss[1] = self.sign_in(moss[0])
+        self.assertEqual(self.act(CLEAN, others, moss), (409, {"error": "stale"}))
+        status, after = self.act(CLEAN, own, moss)
+        self.assertEqual((status, [row["account"] for row in after["entries"]]), (200, ["moss"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

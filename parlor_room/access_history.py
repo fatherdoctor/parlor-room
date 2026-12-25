@@ -1,4 +1,5 @@
-"""The history of the access file: what a touch of a passkey did in the last 30 days (design, section 4).
+"""The history of the access file: what a touch of a passkey did in the last 30 days, and the reports of a lost
+passkey that read it (design, section 4).
 
 Pure rules without I/O, stored by `access`. It is a list of its own and is not read from the passkeys, so that what a
 lost passkey authorized is still known after that passkey is removed.
@@ -48,9 +49,61 @@ def _change(value):
             and all(checks[name](item) for name, item in value.items()))
 
 
-def added(acts, act, now):
-    """The history with one more act, without those that are older than the history reaches."""
-    return [*(row for row in acts if row["at"] > now - ACT_SECONDS), act]
+def added(acts, act, reports, now):
+    """The history with one more act, without those that are older than the history reaches. A living report reaches
+    back from its own day, so it keeps its entries for as long as it lives."""
+    since = min([now, *(row["at"] for row in living(reports, now))]) - ACT_SECONDS
+    return [*(row for row in acts if row["at"] > since), act]
+
+
+def new_report(account, passkey, now):
+    """The report that `passkey` of `account` is lost."""
+    return {"id": secrets.token_hex(6), "account": account, "passkey": passkey, "at": now}
+
+
+def living(reports, now):
+    return [row for row in reports if row["at"] > now - ACT_SECONDS]
+
+
+def taken_back(account, changes):
+    """The role, the access and the mail grants of the account without what these changes gave. It only takes away: the
+    role is the lowest of the one now and the earlier ones, and nothing is turned on."""
+    added_pairs = {pair for change in changes for pair in change.get("mail", ())}
+    roles = [account["role"], *(change["role"][0] for change in changes if "role" in change)]
+    return {"role": max(roles, key=ACCOUNT_ROLES.index),  # The highest role stands first.
+            "enabled": account["enabled"] and not any("enabled" in change for change in changes),
+            "mail": [pair for pair in account["mail"] if pair not in added_pairs]}
+
+
+def entries(record, report, asking, session_passkey, short):
+    """What the lost passkey of `report` authorized, as the account `asking` may see and take back now: its acts from
+    30 days before the report on, those of each passkey that was made through one of its links, and so on. An act about
+    another account is for an owner only. `session_passkey` is that of the session that asks, and `short` gives the
+    public ID of a passkey."""
+    accounts = {row["id"]: row for row in record["accounts"]}
+    names = {row["id"]: row["label"] for row in record["passkeys"]}
+    acts = [act for act in record["acts"] if act["at"] >= report["at"] - ACT_SECONDS]
+    chain, more = {report["passkey"]}, True
+    while more:  # A set only grows, so a loop of passkeys ends too.
+        made = {act["passkey"] for act in acts if act["kind"] == "link" and act["by"]["passkey"] in chain}
+        more = not made <= chain
+        chain |= made
+    found = []
+    for act in acts:
+        account = accounts[act["account"]]
+        if act["by"]["passkey"] not in chain or account["id"] != asking and accounts[asking]["role"] != "owner":
+            continue
+        entry = {"id": act["id"], "kind": act["kind"], "account": account["id"], "label": account["label"],
+                 "at": act["at"], "this": False}
+        if act["kind"] == "link":
+            ident = act["passkey"]
+            entry.update(kind="passkey", passkey=short(ident), name=names.get(ident), removable=ident in names,
+                         this=ident == session_passkey)
+        else:
+            without = taken_back(account, [act["change"]])
+            entry.update(change=act["change"], removable=any(account[key] != without[key] for key in without))
+        found.append(entry)
+    return found
 
 
 def valid(acts, accounts):
@@ -71,6 +124,21 @@ def valid(acts, accounts):
         if (not isinstance(row["id"], str) or not re.fullmatch("[0-9a-f]{12}", row["id"]) or row["id"] in seen
                 or not _number(row["at"]) or not _touch(row["by"]) or not known(row["by"]["account"])
                 or not all(check(row[name]) for name, check in fields.items())):
+            return False
+        seen.add(row["id"])
+    return True
+
+
+def valid_reports(reports, accounts):
+    """Check every report, for the accounts with these IDs."""
+    if not isinstance(reports, list):
+        return False
+    seen = set()
+    for row in reports:
+        if (not isinstance(row, dict) or set(row) != {"id", "account", "passkey", "at"}
+                or not isinstance(row["id"], str) or not re.fullmatch("[0-9a-f]{12}", row["id"]) or row["id"] in seen
+                or not isinstance(row["account"], str) or row["account"] not in accounts
+                or not _identifier(row["passkey"]) or not _number(row["at"])):
             return False
         seen.add(row["id"])
     return True

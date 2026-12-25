@@ -28,7 +28,7 @@ MAX_DEVICES = 4
 MAX_ACCOUNTS = 16
 MAX_PASSKEYS = 8
 MODES = ("link", "passkey")
-RECORD_FIELDS = {"schema", "sign_in", "accounts", "invitations", "devices", "passkeys", "acts"}
+RECORD_FIELDS = {"schema", "sign_in", "accounts", "invitations", "devices", "passkeys", "acts", "reports"}
 LINK_FIELDS = {"account", "revision", "digest", "expires", "purpose", "by", "failed"}
 DEVICE_FIELDS = {"account", "revision", "digest", "expires", "id", "issued", "last_used_day", "passkey"}
 V2_FIELDS = {"invitations": LINK_FIELDS - {"purpose", "by", "failed"},
@@ -70,9 +70,11 @@ def _of_account(row, accounts):
 def _upgraded(record):
     """A version-2 record in the form of version 3: the mode `link`, no passkey, and each link a `session` link of the
     terminal. So the update changes no sign-in, and the first write stores version 3."""
-    # The history came to version 3 before its release (0.4), so the number stays: a record without it has none.
-    if isinstance(record, dict) and set(record) == RECORD_FIELDS - {"acts"} and record["schema"] == 3:
-        return {**record, "acts": []}
+    # The history and the reports came to version 3 before its release (0.4), so the number stays: a record without
+    # one of them has none.
+    if (isinstance(record, dict) and RECORD_FIELDS - {"acts", "reports"} <= set(record) < RECORD_FIELDS
+            and record["schema"] == 3):
+        return {"acts": [], "reports": [], **record}
     if (not isinstance(record, dict) or set(record) != {"schema", "accounts", "invitations", "devices"}
             or type(record["schema"]) is not int or record["schema"] != 2
             or not all(isinstance(record[kind], list)
@@ -80,7 +82,7 @@ def _upgraded(record):
                        for kind, fields in V2_FIELDS.items())):
         return record
     return {**record, "schema": 3, "sign_in": {"mode": "link", "changed": time.time(), "by": TERMINAL}, "passkeys": [],
-            "acts": [],
+            "acts": [], "reports": [],
             "invitations": [{**row, "purpose": "session", "by": TERMINAL, "failed": 0} for row in record["invitations"]],
             "devices": [{**row, "passkey": None} for row in record["devices"]]}
 
@@ -132,7 +134,8 @@ def _valid(record):
         if held[row["account"]] > MAX_PASSKEYS:
             return False
 
-    if not access_history.valid(record["acts"], accounts):
+    if (not access_history.valid(record["acts"], accounts)
+            or not access_history.valid_reports(record["reports"], accounts)):
         return False
 
     digests = set()
@@ -438,7 +441,7 @@ class Access:
                 owner = {"id": secrets.token_hex(6), "label": "Owner", "role": "owner",
                          "enabled": True, "revision": 1, "mail": []}
                 record = {"schema": 3, "sign_in": {"mode": "link", "changed": now, "by": TERMINAL},
-                          "accounts": [owner], "invitations": [], "devices": [], "passkeys": [], "acts": []}
+                          "accounts": [owner], "invitations": [], "devices": [], "passkeys": [], "acts": [], "reports": []}
             person = _chosen(record, account, reset or purpose == "mode-change")
             record["devices"] = [] if reset else _active(record, "devices", now)
             record["invitations"] = [] if reset else [
@@ -527,7 +530,7 @@ class Access:
                 "made": now, "last_used_day": _day(now), "by": link["by"]})
             if link["by"] != TERMINAL:
                 act = access_history.link_act(link["by"], who, passkey["id"], now)
-                record["acts"] = access_history.added(record["acts"], act, now)
+                record["acts"] = access_history.added(record["acts"], act, record["reports"], now)
             return self._admit(record, who, passkey["id"], previous, now)
 
     def store_sign_in(self, seen, result, previous=None):

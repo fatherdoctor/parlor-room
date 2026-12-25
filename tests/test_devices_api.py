@@ -8,6 +8,7 @@ from passkey_fakes import text
 from passkey_site import OPTIONS, PasskeySite
 
 LABEL, REMOVE, LINK = "/api/passkeys/label", "/api/passkeys/remove", "/api/accounts/link"
+LOST, CLEAN = "/api/passkeys/lost", "/api/passkeys/lost/clean"
 
 
 def short(device):
@@ -27,14 +28,14 @@ class DevicesApiTests(PasskeySite):
         device = self.device(account=account, number=number)
         return [device, self.enroll_with_link(self.access.issue(account=account), device)[2]]
 
-    def test_each_refusal_of_the_three_routes(self):
-        for path in (LABEL, REMOVE, LINK):
+    def test_each_refusal_of_the_routes(self):
+        for path in (LABEL, REMOVE, LINK, LOST, CLEAN):
             self.assertEqual(self.call(path, {}, cookie=self.old)[:2], (409, {"error": "link_mode"}))
         owner = list(self.turn_on())
         moss = list(self.add_person("moss", "viewer", 2, second_key=True))
         self.add_person("pebble", "viewer", 3, make_passkey=False)
         self.access.change(lambda data: data["accounts"][2].update(enabled=False))
-        for path in (LABEL, REMOVE, LINK):
+        for path in (LABEL, REMOVE, LINK, LOST, CLEAN):
             self.assertEqual(self.call(path, {})[0], 401)
         self.assertEqual(self.call(LINK, {"account": "moss"}, cookie=moss[1])[0], 403)
         own, other = short(owner[0]), short(moss[0])
@@ -46,6 +47,14 @@ class DevicesApiTests(PasskeySite):
                 (moss, REMOVE, {"passkey": "0" * 12}, 404, "unknown_passkey"),
                 (moss, REMOVE, {"passkey": other}, 409, "last_passkey"),
                 (owner, REMOVE, {"passkey": other}, 409, "last_passkey"),
+                (moss, LOST, {"passkey": own}, 404, "unknown_passkey"),
+                (owner, LOST, {"passkey": other}, 404, "unknown_passkey"),
+                (moss, LOST, {"passkey": other}, 409, "last_passkey"),
+                (owner, LOST, {}, 422, "invalid_key"),
+                (owner, CLEAN, {"report": "0" * 12, "remove": ["a"]}, 404, "unknown_report"),
+                (owner, CLEAN, {"report": 1, "remove": ["a"]}, 422, "invalid_report"),
+                (owner, CLEAN, {"report": "0" * 12, "remove": []}, 422, "invalid_remove"),
+                (owner, CLEAN, {"report": "0" * 12, "remove": ["a", "a"]}, 422, "invalid_remove"),
                 (owner, LINK, {"account": "pebble"}, 409, "account_off"),
                 (owner, LINK, {"account": "nobody"}, 404, "unknown_account"),
                 (owner, LINK, {"account": 1}, 422, "invalid_account"),

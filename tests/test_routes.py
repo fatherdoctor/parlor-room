@@ -30,7 +30,8 @@ PEOPLE = {
     ("POST", "/api/devices/link"): "device_link",
     ("GET", "/api/accounts"): None, ("POST", "/api/accounts"): "account_create",
     ("POST", "/api/accounts/update"): "account_change", ("POST", "/api/passkeys/label"): "passkey_label",
-    ("POST", "/api/passkeys/remove"): "passkey_remove", ("POST", "/api/accounts/link"): "account_link"}
+    ("POST", "/api/passkeys/remove"): "passkey_remove", ("POST", "/api/accounts/link"): "account_link",
+    ("POST", "/api/passkeys/lost"): "passkey_lost", ("POST", "/api/passkeys/lost/clean"): "passkey_clean"}
 
 
 class FakeAdapter:

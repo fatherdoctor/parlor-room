@@ -219,7 +219,7 @@ def update(request, audit):
         if gave and record["sign_in"]["mode"] == "passkey":
             now = time.time()
             act = access_history.account_act(request.device.maker(), account["id"], gave, now)
-            record["acts"] = access_history.added(record["acts"], act, now)
+            record["acts"] = access_history.added(record["acts"], act, record["reports"], now)
         if "label" in body:
             account["label"] = body["label"]
         moved = [key for key in WITH_REVISION if key in body

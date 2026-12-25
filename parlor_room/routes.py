@@ -69,6 +69,8 @@ PERMISSIONS = {
     ("POST", "/api/passkeys/label"): "viewer",  # the handler: one of the caller's own passkeys
     ("POST", "/api/passkeys/remove"): ("viewer", "touch"),  # the handler: the caller's own, or the caller is an owner
     ("POST", "/api/accounts/link"): ("owner", "touch"),
+    ("POST", "/api/passkeys/lost"): ("viewer", "touch"),  # the handler: one of the caller's own passkeys
+    ("POST", "/api/passkeys/lost/clean"): ("viewer", "touch"),  # the handler: a report of the caller's own
     ("GET", "/api/sessions"): "viewer",
     ("GET", "/api/events"): "viewer",
     ("GET", "/api/history"): "viewer",
