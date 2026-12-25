@@ -68,6 +68,11 @@ async function withPage(run, { width = 1280, rooms = [], agents = [rivet, moss],
         return { json: { in_room: false } };
       },
       "/api/room/order": ({ in_order, order }) => ({ json: { policy: { ...fixture.policy, in_order, order } } }),
+      // A save carries the room, the revision and only the keys that changed, so the answer keeps the rest of the policy.
+      "/api/room/limits": body => {
+        const { room, revision, ...changed } = body;
+        return { json: { policy: { ...fixture.policy, ...changed } } };
+      },
       "/api/room/without-name": ({ without_name }) => ({ json: { policy: { ...fixture.policy, without_name } } }),
       "/api/settings/chat": ({ chat: id, face }) => {
         find(id).given = face ? { face } : {};
@@ -571,7 +576,7 @@ test("a server without the order has no entry for it", async () => {
     await emit(withPolicy({ in_order: undefined }));
     await dots.click();
     await entries.first().waitFor();
-    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Unnamed messages", "Delete room"]);
+    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Room limits", "Unnamed messages", "Delete room"]);
   }, { rooms: [trio] });
 });
 
@@ -614,9 +619,96 @@ test("a stale choice shows the room as it is, and a server without the setting h
     await emit(withPolicy({ without_name: undefined }));
     await dots.click();
     await entries.filter({ hasText: "Delete room" }).waitFor();
-    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Delete room"]);
+    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Room limits", "Delete room"]);
   }, { rooms: [trio], refuse: (what, body) => what === "/api/room/without-name" && body.revision === 7
     ? { status: 409, json: { error: "stale_revision" } } : null });
+});
+
+// --- Room limits ---
+
+for (const width of WIDTHS) {
+  test(`at ${width} px the pause of the room goes alone, by keyboard only, in a dialog that fits`, async () => {
+    await withPage(async ({ page, server, emit, dialog, dots, choose, hasFocus }) => {
+      const box = dialog.getByRole("switch", { name: "Pause the room" });
+      await emit(withPolicy({}));
+      await choose("Room limits");
+      assert.equal(await hasFocus(box), true, "the first control of the dialog has the focus");
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page does not scroll sideways");
+      assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), "nor does the dialog");
+      for (const control of await dialog.locator(".room-limits > label, .room-limits select").all()) {
+        assert.ok((await control.boundingBox()).height >= 44, "a finger has 44 px on it");
+      }
+      await page.keyboard.press("Space");
+      assert.equal(await box.isChecked(), true);
+      await dialog.getByRole("button", { name: "Save" }).focus();
+      await page.keyboard.press("Enter");
+      await dialog.waitFor({ state: "detached" });
+      await until(() => hasFocus(dots), "More has the focus again");
+      assert.deepEqual(server.posts, [["/api/room/limits", { room: garden.id, revision: 7, paused: true }]]);
+    }, { width, rooms: [trio] });
+  });
+
+  test(`at ${width} px the asks between agents go alone, and nothing is sent when nothing changed`, async () => {
+    await withPage(async ({ page, server, emit, dialog, choose }) => {
+      const pick = dialog.locator(".room-limits select"), save = () => dialog.getByRole("button", { name: "Save" }).click();
+      const close = () => dialog.waitFor({ state: "detached" });
+      await emit(withPolicy({}));
+      await choose("Room limits");
+      assert.equal(await pick.inputValue(), "0", "off is what the room has");
+      assert.equal(await dialog.locator(".room-limits option:checked").textContent(), "Off");
+      // A choice that is put back the way it was is no change, and its save sends nothing either.
+      await pick.selectOption("4");
+      await pick.selectOption("0");
+      await save();
+      await close();
+      for (const leave of ["Save", "Cancel", "Escape"]) {
+        await choose("Room limits");
+        if (leave === "Escape") await page.keyboard.press("Escape");
+        else await dialog.getByRole("button", { name: leave }).click();
+        await close();
+      }
+      assert.deepEqual(server.posts, [], "nothing changed, so nothing is sent");
+      await choose("Room limits");
+      await pick.selectOption("3");
+      await save();
+      await close();
+      assert.deepEqual(server.posts, [["/api/room/limits", { room: garden.id, revision: 7, handoffs: 3 }]]);
+    }, { width, rooms: [trio] });
+  });
+}
+
+test("a refused change of the limits stays, a stale one goes, and two presses are one request", async () => {
+  const answers = [{ status: 422, json: { error: "handoffs_over" } }, { status: 409, json: { error: "stale_revision" } }];
+  await withPage(async ({ server, emit, dialog, choose }) => {
+    const pick = dialog.locator(".room-limits select"), save = dialog.getByRole("button", { name: "Save" });
+    const said = words => dialog.getByRole("alert").filter({ hasText: words }).waitFor();
+    await emit(withPolicy({}));
+    await choose("Room limits");
+    await pick.selectOption("3");
+    await save.click();
+    await said("The room did not take these values.");
+    assert.equal(await pick.inputValue(), "3", "what the person chose stays for another try");
+    await emit(withPolicy({ revision: 8, handoffs: 1 }));
+    assert.equal(await pick.inputValue(), "3", "a change that is not saved stays");
+    await save.click();
+    await said("Another device changed this room.");
+    assert.equal(await pick.inputValue(), "1", "and then the room as the stream has it");
+    await emit(withPolicy({ revision: 9, handoffs: 4 }));
+    await until(async () => await pick.inputValue() === "4", "an untouched dialog follows the stream");
+    await pick.selectOption("5");
+    await save.evaluate(node => { node.click(); node.click(); });
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(server.posts.map(([, body]) => [body.revision, body.handoffs]), [[7, 3], [7, 3], [9, 5]], "two presses, one request");
+  }, { rooms: [trio], refuse: what => what === "/api/room/limits" ? answers.shift() : null });
+});
+
+test("a server that says nothing of the limits has no entry for them", async () => {
+  await withPage(async ({ emit, dots, entries }) => {
+    await emit(withPolicy({ active: undefined }));
+    await dots.click();
+    await entries.first().waitFor();
+    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Unnamed messages", "Delete room"]);
+  }, { rooms: [trio] });
 });
 
 // --- Rename and Delete ---
@@ -753,7 +845,7 @@ test("until a new room takes agents nothing offers one, and the rooms that are t
     await list.getByText("Rooms", { exact: true }).waitFor();
     assert.equal(await button.count(), 0);
     await dots.click();
-    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Unnamed messages", "Delete room"]);
+    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Room limits", "Unnamed messages", "Delete room"]);
   }, { rooms: [garden], takes: false });
   await withPage(async ({ page, list, button }) => {
     await page.waitForTimeout(200);
@@ -844,21 +936,21 @@ for (const width of [360, 768, 1440]) {
       await dots.focus();
       await page.keyboard.press("Enter");
       await entries.first().waitFor();
-      assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Unnamed messages", "Delete room"]);
+      assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Room limits", "Unnamed messages", "Delete room"]);
       const line = await page.getByRole("menu").getByRole("separator").boundingBox();
       const last = await entries.last().boundingBox(), next = await page.locator("#open-text-size").boundingBox();
       assert.ok(last.y + last.height <= line.y && line.height > 0 && line.y + line.height <= next.y, "a line between the two groups");
       // The arrows go through both groups and around.
       assert.equal(await hasFocus(entries.first()), true);
-      for (let step = 0; step < 5; step++) await page.keyboard.press("ArrowDown");
+      for (let step = 0; step < 6; step++) await page.keyboard.press("ArrowDown");
       assert.equal(await hasFocus(page.locator("#open-text-size")), true);
-      for (let step = 0; step < 6; step++) await page.keyboard.press("ArrowUp");
+      for (let step = 0; step < 7; step++) await page.keyboard.press("ArrowUp");
       assert.equal(await hasFocus(page.locator("#app-menu button").last()), true);
       await page.keyboard.press("Escape");
       await entries.first().waitFor({ state: "hidden" });
       assert.equal(await hasFocus(dots), true, "Escape in the menu");
 
-      for (const [name, part] of [["Rename", field], ["Agents", dialog], ["Answers in order", dialog], ["Unnamed messages", dialog], ["Delete room", dialog]]) {
+      for (const [name, part] of [["Rename", field], ["Agents", dialog], ["Answers in order", dialog], ["Room limits", dialog], ["Unnamed messages", dialog], ["Delete room", dialog]]) {
         await choose(name);
         await part.waitFor();
         assert.equal(await entries.first().isVisible(), false, name);
