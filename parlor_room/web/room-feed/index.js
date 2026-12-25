@@ -78,9 +78,14 @@ function MessageBar({ roomId, snapshot, members, mention, needed, field }) {
   // Before the first snapshot the place is there already, so that the text keeps its width when the members come.
   const hasAsks = mention && (!Array.isArray(snapshot.members) || members.length > 1);
   // A paused room asks nobody, and a reason of the send goes first. Where no name is needed a text that names nobody
-  // asks the whole room, and says the words of "@everyone".
-  const asked = snapshot.policy?.paused === true ? members.map(member => ({ ...member, paused: true })) : members;
-  const words = hasAsks && members.length && !reason ? askWords(cleanText(draft), asked, !needed) : "";
+  // asks the whole room, and says the words of "@everyone". Outside the active hours a pause still goes first, and the
+  // room wakes nobody now: the line keeps the names it asked and says they are not woken now. It promises no later
+  // wake, for the ask can end before the hours open; a text that asks nobody keeps its own words.
+  const paused = snapshot.policy?.paused === true;
+  const outside = !paused && snapshot.policy?.active === false;
+  const asked = paused ? members.map(member => ({ ...member, paused: true })) : members;
+  const base = hasAsks && members.length && !reason ? askWords(cleanText(draft), asked, !needed) : "";
+  const words = outside && base.startsWith("Asks ") ? `${base} — not woken now` : base;
   // The press is stopped so that the field keeps its focus and the phone keyboard stays open. In a direct room, and
   // with one agent that every message is for, there is nobody to pick (`takesMention` in row.js).
   const actions = html`
@@ -436,6 +441,10 @@ function Room({ entry }) {
   // Only a snapshot can say that nobody is here.
   const nobody = !direct && Array.isArray(snapshot.members) && !members.length;
   const paused = snapshot.policy?.paused === true;
+  // The pause goes first: a paused room stands outside its hours too, but the pause is the word the head shows. A
+  // snapshot without the key `active` is an older server, and changes nothing.
+  const outside = !paused && snapshot.policy?.active === false;
+  const stateWords = paused ? "Paused" : outside ? "Outside active hours" : null;
 
   const field = () => root.current?.querySelector(".composer textarea") ?? null;
   function openMenu(member, button) {
@@ -491,9 +500,9 @@ function Room({ entry }) {
       <header class="room-head">
         <div class="room-title">
           <${RoomName} roomId=${roomId} label=${label} act=${!direct && administers ? act : null} setAct=${setAct} />
-          ${(roomKind(room.kind)?.short || paused) && html`<p class="room-about">
+          ${(roomKind(room.kind)?.short || stateWords) && html`<p class="room-about">
             <${RoomKind} kind=${room.kind} direct=${direct} onOpen=${() => setRoomUi("details", roomId, true)} />
-            ${paused && html`<span class="room-state">Paused</span>`}
+            ${stateWords && html`<span class="room-state">${stateWords}</span>`}
           </p>`}
         </div>
         <${HeadFaces} members=${members} opens=${opens} onMember=${openMenu} onList=${() => setRoomUi("listing", roomId, true)} />
