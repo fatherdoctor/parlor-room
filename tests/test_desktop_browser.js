@@ -1,18 +1,11 @@
-// A one-on-one chat and a room on a wide screen. Every test here needs Playwright and Chromium (CHROMIUM_PATH names a
-// system browser); a computer without them skips them all, as tests/test_working_line.js does. All names are invented.
+// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
+// A one-on-one chat and a room on a wide screen. All names are invented.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { test: run } = require("node:test");
+const { test } = require("node:test");
+const { chromium } = require("playwright");
 const { serveApp } = require("./web_source.js");
-
-let chromium;
-try {
-  ({ chromium } = require("playwright"));
-} catch (error) {
-  if (error.code !== "MODULE_NOT_FOUND") throw error;
-}
-const test = chromium ? run : (...args) => run.skip(...args);
 
 const origin = "http://localhost";
 const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
@@ -192,22 +185,32 @@ test("a message has no buttons, and a code box has one that is always in sight",
 });
 
 // The one quiet row of facts under the message box: as wide as the box, one reading size, no frame around a fact, a
-// small line before it, and the work of the project at the left with the session at the right. Below 44.0625rem there
+// small line icon before each, and the work of the project at the left with the session at the right. Below 44.0625rem there
 // is no such row: a chat keeps its one line, and a room keeps its head. Every name here is invented.
 const QUIET_CONTEXT = { project: "Kestrel", branch: "feature/tide", model: "claude-opus-5-6", effort: "high",
   permission_mode: "acceptEdits" };
 // The row shows the words the provider gives, as the Connection details dialog shows them.
 const CHAT_FACTS = [["start", "Kestrel"], ["start", "feature/tide"], ["end", "claude-opus-5-6"], ["end", "high"],
   ["end", "Accepts edits"]];
-const ROOM_FACTS = [["start", "2 agents"], ["start", "wakes on a mention"], ["end", "Open Mon–Fri 09:00–17:00"]];
+// A name that no width has room for: the row stays one row, and the words at the right keep their place.
+const LONG_BRANCH = `feature/${"long-name-".repeat(9)}`;
+const LONG_FACTS = CHAT_FACTS.map(([side, word]) => [side, word === "feature/tide" ? LONG_BRANCH : word]);
+const ROOM_FACTS =[["start", "2 agents"], ["start", "wakes on a mention"], ["end", "Open Mon–Fri 09:00–17:00"]];
 const OPEN_WINDOW = { days: [0, 1, 2, 3, 4], start: "09:00", end: "17:00", zone: "UTC" };
 
-// What the row draws: its facts, its place and its size, and the first fact's line, frame and label. A chat keeps the
+// What the row draws: its facts, its place and its size, the icon of each fact, how many lines the facts stand on, and
+// the first fact's frame and label. A chat keeps the
 // words of a label out of sight, so the words of a fact are the value of the fact. `reach` is how far the last fact
 // falls short of the right edge inside the row's padding: the fact of the right end stands at that end, so it is none.
 const quietRow = (page, selector) => page.locator(selector).evaluate(node => {
   const [first] = node.children;
-  const line = getComputedStyle(first, "::before");
+  const icons = Array.from(node.children, item => {
+    const icon = item.querySelector("svg");
+    const { width, height, right } = icon.getBoundingClientRect();
+    const text = (item.querySelector(".chip-value") ?? item.querySelector(".fact-words")).getBoundingClientRect();
+    return { size: [Math.round(width), Math.round(height)], before: right <= text.left,
+      ink: getComputedStyle(icon).stroke, hidden: icon.getAttribute("aria-hidden") };
+  });
   const label = first.querySelector(".chip-label");
   const words = item => (item.querySelector(".chip-value") ?? item).textContent.trim();
   const { x, width } = node.getBoundingClientRect();
@@ -215,7 +218,10 @@ const quietRow = (page, selector) => page.locator(selector).evaluate(node => {
   return { facts: Array.from(node.children, item => [item.dataset.side, words(item)]),
     reach: Math.round(last.right - (x + width - parseFloat(getComputedStyle(node).paddingRight))),
     place: [Math.round(x), Math.round(width)], size: getComputedStyle(node).fontSize, ink: getComputedStyle(node).color,
-    ground: line.backgroundColor, frame: getComputedStyle(first).borderTopWidth,
+    icons, lines: new Set(Array.from(node.children, item => {
+      const { top, bottom } = item.getBoundingClientRect();
+      return Math.round((top + bottom) / 2);
+    })).size, frame: getComputedStyle(first).borderTopWidth,
     corner: getComputedStyle(first).borderTopLeftRadius,
     label: label ? getComputedStyle(label).position : null };
 });
@@ -224,12 +230,14 @@ const boxPlace = (page, selector) => page.locator(selector).evaluate(node => {
   return [Math.round(x), Math.round(width)];
 });
 
-for (const [id, row, box, facts, label, data] of [
-  ["demo", "#composer-context", "#composer", CHAT_FACTS, "absolute", { ...chat, context: QUIET_CONTEXT }],
-  ["desk", ".room-facts", ".room > .composer", ROOM_FACTS, null,
+for (const [name, id, row, box, facts, label, data] of [
+  ["a chat", "demo", "#composer-context", "#composer", CHAT_FACTS, "absolute", { ...chat, context: QUIET_CONTEXT }],
+  ["a chat with a long branch", "demo", "#composer-context", "#composer", LONG_FACTS, "absolute",
+    { ...chat, context: { ...QUIET_CONTEXT, branch: LONG_BRANCH } }],
+  ["a room", "desk", ".room-facts", ".room > .composer", ROOM_FACTS, null,
     { ...room, policy: { ...room.policy, window: OPEN_WINDOW } }],
 ]) {
-  test(`under the message box of ${id === "demo" ? "a chat" : "a room"} one quiet row of facts stands on a wide page`, async () => {
+  test(`under the message box of ${name} one quiet row of facts stands on a wide page`, async () => {
     for (const width of [1440, 720, 704]) {
       await withPage(async page => {
         const wide = width >= 705;
@@ -243,7 +251,11 @@ for (const [id, row, box, facts, label, data] of [
         assert.deepEqual(found.facts, facts, `${id} at ${width} px`);
         assert.deepEqual(found.place, place, `${id}: the row is as wide as the box`);
         assert.equal(found.size, "12px", `${id}: one reading size, 0.75rem`);
-        assert.equal(found.ground, found.ink, `${id}: the small line takes the color of the row`);
+        assert.equal(found.lines, 1, `${id} at ${width} px: the facts stand on one line`);
+        for (const icon of found.icons) {
+          assert.deepEqual(icon, { size: [14, 14], before: true, ink: found.ink, hidden: "true" },
+            `${id}: a small icon in the color of the row stands before each fact`);
+        }
         assert.equal(found.frame, "0px", `${id}: no frame around a fact`);
         assert.equal(found.corner, "0px", `${id}: and no round corner`);
         assert.equal(found.label, label, `${id}: the words of the label reach a screen reader alone`);

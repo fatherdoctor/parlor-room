@@ -144,22 +144,34 @@ export function openHours(setting) {
 
 // The facts under the message box: how many agents are here and what wakes them at the left, the open hours at the
 // right. Only what the snapshot already says stands here, so a fact the room does not give is left out, and with no fact
-// at all the row has none. The words of each fact say what it is, so none carries a label of its own.
+// at all the row has none. The words of each fact say what it is, so none carries a label of its own; its key names its
+// icon.
 export function roomFacts(snapshot, members) {
   const wakes = Object.hasOwn(WAKES, snapshot.policy?.preset) ? WAKES[snapshot.policy.preset] : null;
   // An older server says nothing of the roster: then there is no number to give.
   const agents = Array.isArray(snapshot.members) ? agentsWords(members.length) : null;
   const hours = openHours(snapshot.policy?.window);
-  return [...[agents, wakes].filter(Boolean).map(word => ({ side: "start", word })),
-    ...(hours ? [{ side: "end", word: hours }] : [])];
+  return [{ key: "agents", side: "start", word: agents }, { key: "wakes", side: "start", word: wakes },
+    { key: "hours", side: "end", word: hours }].filter(fact => fact.word);
 }
+
+// The line icon before each fact, drawn on a grid of 16 by 16: a person, a bell and a clock.
+const FACT_ICONS = Object.freeze({
+  agents: "M5.5 5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M3 13.5c0-2.5 2-4 5-4s5 1.5 5 4",
+  wakes: "M4 11V7a4 4 0 0 1 8 0v4l1 1H3zM7 14h2",
+  hours: "M2.5 8a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0-11 0M8 5v3l2 1.5",
+});
 
 // The row of facts under the message box; with no fact there is no row to draw.
 function RoomFacts({ snapshot, members }) {
   const facts = roomFacts(snapshot, members);
   if (!facts.length) return null;
   return html`<ul class="room-facts" aria-label="About this room">
-    ${facts.map((fact, index) => html`<li key=${`${fact.side}${index}`} data-side=${fact.side}>${fact.word}</li>`)}
+    ${facts.map(({ key, side, word }) => html`<li key=${key} data-key=${key} data-side=${side} title=${word}>
+      <svg class="fact-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${FACT_ICONS[key]} /></svg>
+      <span class="fact-words">${word}</span>
+    </li>`)}
   </ul>`;
 }
 

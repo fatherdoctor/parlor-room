@@ -230,11 +230,12 @@ test("a refused request carries its status, word and wait; only a 422 brings its
 
 // A small stand-in for the DOM: enough for the fact list to build its items.
 function fakeList() {
-  const node = tag => ({ tag, dataset: {}, children: [], append(...items) { this.children.push(...items); } });
+  const node = tag => ({ tag, dataset: {}, children: [], attrs: {}, append(...items) { this.children.push(...items); },
+    setAttribute(name, value) { this.attrs[name] = value; } });
   const list = node("ul");
   list.hidden = true;
   list.builds = 0;
-  list.ownerDocument = { createElement: node };
+  list.ownerDocument = { createElement: node, createElementNS: (space, tag) => node(tag) };
   list.replaceChildren = (...items) => { list.children = items; list.builds += 1; };
   return list;
 }
@@ -249,8 +250,10 @@ test("the fact list is rebuilt only when a fact changes, and hides with no sessi
   assert.equal(list.builds, 1);
   const [model] = list.children;
   assert.equal(model.title, "Model: m1");
-  // The row shows the value behind a small line; the words of the label reach a screen reader alone.
-  assert.deepEqual(model.children.map(part => [part.className, part.textContent]),
+  // The row shows the value behind a small icon; the words of the label reach a screen reader alone, and the icon does not.
+  const [icon, ...words] = model.children;
+  assert.deepEqual([icon.tag, icon.attrs["aria-hidden"]], ["svg", "true"]);
+  assert.deepEqual(words.map(part => [part.className, part.textContent]),
     [["chip-label visually-hidden", "Model"], ["chip-value", "m1"]]);
 
   renderContextChips(list, session, { connection: "connected", context: { model: "m1" } });
@@ -267,6 +270,9 @@ test("the row under the message box keeps the work of the project at the left an
   const sides = context => {
     const list = fakeList();
     renderContextChips(list, { id: "s", label: "S", send: true }, { connection: "connected", context });
+    for (const { children: [icon], dataset } of list.children) {
+      assert.ok(icon.children[0].attrs.d, `${dataset.key} has an icon of its own`);
+    }
     return list.children.map(item => [item.dataset.key, item.dataset.side]);
   };
   assert.deepEqual(sides(full), [
@@ -366,6 +372,7 @@ function pageDocument() {
     }
   }
   doc.createElement = tag => new PageNode(tag);
+  doc.createElementNS = (space, tag) => new PageNode(tag);
   doc.createTextNode = text => new PageNode(null, text);
   doc.getElementById = id => doc.all().find(node => node.getAttribute("id") === id) ?? null;
   return doc;
@@ -501,6 +508,7 @@ test("the room view stands the quiet row of facts under the message box of the r
   assert.deepEqual(row.children.filter(node => node.localName === "li")
     .map(item => [item.getAttribute("data-side"), item.textContent]),
     [["start", "2 agents"], ["start", "wakes on a mention"]], "the facts the room's own data says");
+  assert.equal(row.querySelectorAll("svg").length, 2, "each fact has its icon");
 });
 
 test("a slot entry renders in the menu: menu:all always, menu:session and menu:room by the selected kind", async () => {

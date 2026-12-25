@@ -35,18 +35,20 @@
    of the same list at that other width, and it is linked after this file. */
 @media (min-width: 44.0625rem) {
   /* The row is as wide as the box, and its words begin a pixel short of the text of the box by the frame of the box:
-     the padding of the box and the padding of its text field (composer/composer.css). */
+     the padding of the box and the padding of its text field (composer/composer.css). It is always one row: a value with
+     too little room ends in three dots, and its title has the whole of it. */
   .conversation-footer .composer-context {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
-    gap: .15rem .9rem;
+    gap: .9rem;
+    min-inline-size: 0;
     padding-inline: calc(.3rem + .7rem);
     color: var(--muted);
     font-size: .75rem;
     line-height: 1.3;
   }
-  /* No frame around a fact: a small line stands before it, the value takes the quiet color of the row, and the words of
+  /* No frame around a fact: a small line icon stands before it, the value takes the quiet color of the row, and the words of
      its label reach a screen reader alone. */
   .conversation-footer .composer-context li {
     display: inline-flex;
@@ -59,14 +61,9 @@
     border-radius: 0;
   }
   .conversation-footer .composer-context .chip-value { color: inherit; }
-  .conversation-footer .composer-context li::before {
-    content: "";
-    flex: none;
-    align-self: center;
-    inline-size: .5rem;
-    block-size: 1px;
-    background: currentColor;
-  }
+  .conversation-footer .composer-context .fact-icon { flex: none; inline-size: .875rem; block-size: .875rem; }
+  /* The names of the project and the branch are the long ones, so they give way before the short words at the right. */
+  .conversation-footer .composer-context [data-side="start"] { flex-shrink: 1000; min-inline-size: 2.75rem; }
   /* The first fact of the right end stands at that end; the facts of the left stay at the left. */
   .conversation-footer .composer-context [data-side="end"]:is([data-side="start"] + [data-side="end"], :first-child) {
     margin-inline-start: auto;

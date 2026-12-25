@@ -2,22 +2,14 @@
 // the operator's post and the row in the chat list moved, unchanged, to tests/test_room_feed_more.js, so that each
 // file stays under 1,000 lines. That file takes the shared helpers from here. The snapshot is
 // tests/fixtures/room_snapshot.json; every other message is invented, and no request leaves the test.
-// The view needs Playwright and Chromium (CHROMIUM_PATH names a system browser); a computer without them skips the
-// view and runs the checks that need no browser, as tests/test_working_line.js does.
+// The view needs Playwright and Chromium (CHROMIUM_PATH names a system browser). Without them each test of the view fails,
+// and the checks that need no browser still run.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 const { pathToFileURL } = require("node:url");
 const { serveApp, web } = require("./web_source.js");
-
-let chromium;
-try {
-  ({ chromium } = require("playwright"));
-} catch (error) {
-  if (error.code !== "MODULE_NOT_FOUND") throw error;
-}
-const noBrowser = !chromium && "Playwright is not installed";
 
 const origin = "http://localhost";
 const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
@@ -35,6 +27,7 @@ const snapshotOf = (messages, extra = {}) => ({
 });
 
 async function withRoom(run, { sessions = [desk], viewport = { width: 1280, height: 720 }, send, history, summary, hash = "", touch = false, calm = false, locale = "en-US" } = {}) {
+  const { chromium } = require("playwright");
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await browser.newPage({ viewport, locale, isMobile: touch, hasTouch: touch,
@@ -202,7 +195,7 @@ test("the quiet row of facts takes only what the room says, and keeps the agents
       { members: roster(1), policy: { window: openWindow([0, 1], "99:99", "23:59") } }, roster(1),
       [{ side: "start", word: "1 agent" }]],
   ]) {
-    assert.deepEqual(roomFacts(snapshot, members), wanted, name);
+    assert.deepEqual(roomFacts(snapshot, members).map(({ side, word }) => ({ side, word })), wanted, name);
   }
 });
 
@@ -238,7 +231,7 @@ test("the quiet row of facts stands under the message bar of a room, and after t
 
 // --- The view ---
 
-test("the view has its fixed parts with a room of two", { skip: noBrowser }, async () => {
+test("the view has its fixed parts with a room of two", async () => {
   await withRoom(async ({ page, emit }) => {
     assert.match(await page.evaluate(() => window.testStream.url), /^\/api\/room\/events\?room=desk$/);
     assert.equal(await page.locator(".send-line").textContent(), "Connecting…");
@@ -290,7 +283,7 @@ const factsOf = page => page.evaluate(selector => [...document.querySelectorAll(
   .map(row => [row.dataset.side, row.textContent]), FACTS);
 
 test("the quiet row under the message box shows only what the room says, and stands on a wide page alone",
-  { skip: noBrowser }, async () => {
+  async () => {
   for (const [name, extra, wanted] of [
     ["two agents that wake on a mention, and no open hours", {},
       [["start", "2 agents"], ["start", "wakes on a mention"]]],
@@ -319,7 +312,7 @@ test("the quiet row under the message box shows only what the room says, and sta
   }
 });
 
-test("a short message is marked, and text, names and mentions stay text", { skip: noBrowser }, async () => {
+test("a short message is marked, and text, names and mentions stay text", async () => {
   await withRoom(async ({ page, emit }) => {
     const markup = "<img src=x onerror=alert(1)>";
     await emit(snapshotOf([
@@ -351,7 +344,7 @@ const namesAre = (page, expected) => page.waitForFunction(([rows, words]) => wor
   .catch(async () => assert.deepEqual(await page.locator(`${PEOPLE} .name`).allTextContents(), expected));
 const from = (seq, sender) => message(seq, { role: "user", sender_id: sender, text: `Post ${seq}` });
 
-test("a post of another person has the label of its account, and an own one says You", { skip: noBrowser }, async () => {
+test("a post of another person has the label of its account, and an own one says You", async () => {
   // Nothing in this page sent the post of kite: it came from another device.
   const posts = [from(1, "kite"), from(2, "moss"), from(3, "operator"), from(4, "pebble"), message(5)];
   await withRoom(async ({ page, emit }) => {
@@ -384,7 +377,7 @@ test("a post of another person has the label of its account, and an own one says
   }, { send: route => route.fulfill({ json: { ok: true } }) });
 });
 
-test("the label that an older page brings stays when the next snapshot does not have it", { skip: noBrowser },
+test("the label that an older page brings stays when the next snapshot does not have it",
   async () => {
   const history = () => ({ json: { messages: [from(1, "juniper"), message(2)], earlier: null, images: {}, people: { juniper: "Juniper" } } });
   await withRoom(async ({ page, emit }) => {
@@ -403,7 +396,7 @@ test("the label that an older page brings stays when the next snapshot does not 
 const renamed = [{ ...fixture.members[0], handle: "juniper", handles: ["juniper", "claude-a"] },
   { ...fixture.members[1], handle: "scout", handles: ["scout", "planner-b"] }];
 
-test("an old handle is marked as it was written, and only for a member that the message names", { skip: noBrowser },
+test("an old handle is marked as it was written, and only for a member that the message names",
   async () => {
   const cases = [
     ["@Claude-A, then @juniper", ["claude-a"], ["@Claude-A", "@juniper"]],
@@ -426,14 +419,14 @@ test("an old handle is marked as it was written, and only for a member that the 
   });
 });
 
-test("the list of the @ picker has no old handle", { skip: noBrowser }, async () => {
+test("the list of the @ picker has no old handle", async () => {
   const { choicesFor, mentionAt } = await load("mention-picker.js");
   const found = words => choicesFor(mentionAt(words, words.length), snapshotOf([], { members: renamed })).map(row => row.handle);
   assert.deepEqual(found("@"), ["juniper", "scout", "everyone"], "Everyone stands at the end");
   assert.deepEqual(found("@claude-a"), []);
 });
 
-test("each message is shown once across a reconnect", { skip: noBrowser }, async () => {
+test("each message is shown once across a reconnect", async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(snapshotOf(span(1, 5)));
     await waitForSeq(page, 5);
@@ -450,7 +443,7 @@ test("each message is shown once across a reconnect", { skip: noBrowser }, async
 });
 
 test("a snapshot that does not reach the held list replaces it, and Earlier messages fills the hole",
-  { skip: noBrowser }, async () => {
+  async () => {
   let refuse = true;
   const history = params => {
     if (refuse) {
@@ -481,7 +474,7 @@ test("a snapshot that does not reach the held list replaces it, and Earlier mess
   }, { history });
 });
 
-test("an arrival does not move the view; the button counts and jumps", { skip: noBrowser }, async () => {
+test("an arrival does not move the view; the button counts and jumps", async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(snapshotOf(span(1, 30)));
     await waitForSeq(page, 30);
@@ -509,7 +502,7 @@ test("an arrival does not move the view; the button counts and jumps", { skip: n
   });
 });
 
-test("an empty room offers its members", { skip: noBrowser }, async () => {
+test("an empty room offers its members", async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(snapshotOf([]));
     await page.getByRole("button", { name: "Write to Planner" }).click();
@@ -518,7 +511,7 @@ test("an empty room offers its members", { skip: noBrowser }, async () => {
 });
 
 test("the members stand once: in the column on a wide screen, as faces in the head on a narrow one",
-  { skip: noBrowser }, async () => {
+  async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(fixture);
     await waitForSeq(page, 415);
@@ -530,7 +523,7 @@ test("the members stand once: in the column on a wide screen, as faces in the he
   });
 });
 
-test("a code box of an agent in a room has its copy button, and one of a person has none", { skip: noBrowser },
+test("a code box of an agent in a room has its copy button, and one of a person has none",
   async () => {
   await withRoom(async ({ page, emit }) => {
     const code = "```\nmake test\n```";
@@ -542,7 +535,7 @@ test("a code box of an agent in a room has its copy button, and one of a person 
   });
 });
 
-test("on a phone the members are in the three-dot menu, and their faces in the head", { skip: noBrowser },
+test("on a phone the members are in the three-dot menu, and their faces in the head",
   async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(fixture);

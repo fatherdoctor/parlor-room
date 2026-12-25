@@ -179,16 +179,16 @@
 
   .room > .composer { grid-template-columns: minmax(0, 1fr) repeat(3, auto); }
   /* One row of facts under the box, as wide as the box: the agents and what wakes them at the left, the open hours at
-     the right. The words begin a pixel short of the text of the box by its frame, and a small line stands before each
-     fact. The box, or the line of a person who only reads, keeps a small space above the row, and the room keeps the
+     the right. The words begin a pixel short of the text of the box by its frame, and a small line icon stands before each
+     fact. It is always one row: words with too little room end in three dots, and their title has them all. The box, or the line of a person who only reads, keeps a small space above the row, and the room keeps the
      space it kept below them below the row; with no fact the box keeps that space itself. */
   .room > .composer:has(+ .room-facts) { margin-block-end: .35rem; }
   .room > .view-only:has(+ .room-facts) { margin-block-end: .35rem; }
   .room > .room-facts {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
-    gap: .15rem .9rem;
+    gap: .9rem;
     margin: 0 var(--room-edge) var(--room-bottom);
     padding-inline: calc(.3rem + .7rem);
     color: var(--muted);
@@ -197,14 +197,10 @@
     list-style: none;
   }
   .room > .room-facts li { display: inline-flex; align-items: center; gap: .35rem; min-width: 0; }
-  .room > .room-facts li::before {
-    content: "";
-    flex: none;
-    align-self: center;
-    inline-size: .5rem;
-    block-size: 1px;
-    background: currentColor;
-  }
+  .room > .room-facts .fact-icon { flex: none; inline-size: .875rem; block-size: .875rem; }
+  .room > .room-facts .fact-words { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* What wakes the agents has the longest words, so it gives way before the number and the hours. */
+  .room > .room-facts [data-key="wakes"] { flex-shrink: 1000; min-inline-size: 2.75rem; }
   .room > .room-facts [data-side="end"]:is([data-side="start"] + [data-side="end"], :first-child) { margin-inline-start: auto; }
   .room .asks { inline-size: clamp(6rem, 12vw, 10rem); }
   .room > .composer > .composer-actions { display: contents; }
