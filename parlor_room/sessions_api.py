@@ -17,9 +17,9 @@ from .settings_api import chat_group, described, kept_order, ordered_rows, read_
 # Left out of a snapshot: `controls`, and what is about a message of the page (`delivery`, `delivery_id`, `taken_back`,
 # `sent_as`, `hold`). Left out of a summary: `pending`.
 VIEWER_ROW = ("id", "label", "provider", "send", "approvals", "multiline", "kind", "given", "summary")
-VIEWER_SUMMARY = ("status", "working", "lastActivity")
+VIEWER_SUMMARY = ("status", "working", "lastActivity", "lastReply", "newReplies")
 VIEWER_SNAPSHOT = ("events", "pending", "status", "send", "generation", "earlier", "last_activity", "turn_started_at",
-                   "phase", "context")
+                   "phase", "context", "last_reply")
 # `earlier` is the position of the page before this one: without it the page cannot ask for the next one.
 VIEWER_PAGE = ("events", "earlier")
 # The values that a viewer always gets, whatever the session says.
@@ -54,10 +54,25 @@ def viewer_snapshot(raw):
     return json.dumps(shown, ensure_ascii=True, separators=(",", ":")).encode()
 
 
+def seen_marks(values):
+    """The `seen` marks of a device by chat, from JSON arrays `[chat, id, at]`. One that is not well formed is left out,
+    so one bad mark on a device costs that chat its count and not the whole list."""
+    marks = {}
+    for value in values:
+        try:
+            chat, message_id, at = json.loads(value)
+        except (ValueError, TypeError, RecursionError):
+            continue
+        if isinstance(chat, str) and isinstance(message_id, str) and type(at) is int and at >= 0:
+            marks[chat] = (message_id, at)
+    return marks
+
+
 def list_sessions(request):
     include_summary = request.query.get("summary") == ["1"]
     whole = sees_all(request)
     color, given, members = described(request.settings)
+    seen = seen_marks(request.query.get("seen", []))
     rows = []
     for item in request.settings.sessions.values():
         # `kind` tells the page which view an entry of the chat list opens.
@@ -66,7 +81,7 @@ def list_sessions(request):
         if item.id in given:
             row["given"] = given[item.id]
         if include_summary:
-            row["summary"] = item.summary()
+            row["summary"] = item.summary(seen.get(item.id))
         rows.append(row if whole else viewer_row(row))
     # `kind` is the kind of the entry here, so the kind of the room has a name of its own. The page reads the newest
     # message of a room from `/api/room/summary`.

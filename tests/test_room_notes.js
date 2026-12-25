@@ -67,18 +67,20 @@ async function withRoom(run, { viewport = { width: 1280, height: 720 }, summary,
 
 const notesOf = page => page.locator('.feed .message[data-note]');
 
-test("the count of the list leaves the notes out", async () => {
+test("the number of the list is what is for the person, and other talk is only news", async () => {
   const { newsOf } = await import(pathToFileURL(path.join(web, "room-feed/row.js")).href);
   const feed = { messages: talk };
-  assert.deepEqual(newsOf({ feed, seen: 2, fromFeed: true }), { unread: 1, notes: true });
-  assert.deepEqual(newsOf({ feed, seen: 9, fromFeed: true }), { unread: 0, notes: false });
-  const summary = { last_seq: 4, last_note: 9, new: 1, after: 2 };
-  assert.deepEqual(newsOf({ summary, seen: 2 }), { unread: 1, notes: true });
-  // The count was asked for another line, or the server is an older one: the difference of the numbers.
-  assert.deepEqual(newsOf({ summary, seen: 3 }), { unread: 1, notes: true });
-  assert.deepEqual(newsOf({ summary: { last_seq: 4 }, seen: 2 }), { unread: 2, notes: false });
-  assert.deepEqual(newsOf({ summary, seen: 9 }), { unread: 0, notes: false });
-  assert.deepEqual(newsOf({ summary, seen: null }), { unread: 0, notes: false });
+  assert.deepEqual(newsOf({ feed, seen: 2, fromFeed: true }), { forYou: 0, other: true });
+  const mine = { messages: [...talk, say(10, "kite", "Done.", { to_person: true })] };
+  assert.deepEqual(newsOf({ feed: mine, seen: 2, fromFeed: true }), { forYou: 1, other: true });
+  assert.deepEqual(newsOf({ feed, seen: 9, fromFeed: true }), { forYou: 0, other: false });
+  const summary = { last_seq: 4, last_note: 9, new: 1, new_to_person: 1, after: 2 };
+  assert.deepEqual(newsOf({ summary, seen: 2 }), { forYou: 1, other: true });
+  // The count was asked for another line, or the server is an older one: a dot, never a number.
+  assert.deepEqual(newsOf({ summary, seen: 3 }), { forYou: 0, other: true });
+  assert.deepEqual(newsOf({ summary: { last_seq: 4, new: 2, after: 2 }, seen: 2 }), { forYou: 0, other: true });
+  assert.deepEqual(newsOf({ summary, seen: 9 }), { forYou: 0, other: false });
+  assert.deepEqual(newsOf({ summary, seen: null }), { forYou: 0, other: false });
 });
 
 for (const width of [390, 1280]) {
@@ -222,7 +224,7 @@ test("a note moves no reader and is no new message", () => withRoom(async ({ pag
   await page.locator(".new-line button", { hasText: "1 new message" }).waitFor();
 }));
 
-test("the row of the room counts messages, and a dot says that there are notes", async () => {
+test("the row of the room counts what is for the person, and a dot says that there is other talk", async () => {
   let last = { last_seq: 4, last_note: 0 };
   await withRoom(async ({ page, asked }) => {
     const row = page.locator('#session-list [data-session="desk"]');
@@ -239,11 +241,11 @@ test("the row of the room counts messages, and a dot says that there are notes",
     await refresh();
     await row.locator(".new-notes").waitFor();
     assert.equal(asked.at(-1), "4", "the server counts from what this device showed");
-    assert.match(await row.textContent(), /new notes/);
+    assert.match(await row.textContent(), /new messages/);
     assert.equal(await row.locator(".unread").count(), 0);
-    last = { last_seq: 12, last_note: 11, new: 2 };
+    last = { last_seq: 12, last_note: 11, new: 2, new_to_person: 1 };
     await refresh();
-    await row.locator(".unread", { hasText: "2 new" }).waitFor();
+    await row.locator(".unread", { hasText: "1 unread message for you" }).waitFor();
     assert.equal(await row.locator(".new-notes").count(), 0, "the count says enough");
   }, { hash: "#s=demo", summary: () => last });
 });

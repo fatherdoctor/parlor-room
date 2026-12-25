@@ -5,18 +5,21 @@
 import { displayedRecovery, showDraftRecovery, syncComposer } from "../composer/ui-composer.js";
 import { request } from "../core/api.js";
 import {
-  activityStatus, answerUpcalls, approvals, drawer, element, events, lists, message, rail, sessionsButton, setNotice, textElement,
+  activityStatus, answerUpcalls, approvals, conversationHistory, drawer, element, events, lists, message, rail, sessionsButton,
+  setNotice, textElement,
 } from "../core/legacy-dom.js";
 import { createSlice } from "../core/store.js";
 import { closeStream, connectSession, source } from "../core/stream.js";
 import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, setSessionStatus } from "../messages/ui-messages.js";
+import { atEnd } from "../room-feed/feed.js";
 import { applySiteColor } from "../settings/colors.js";
 import { applySitePerson } from "../settings/person.js";
 import { applySiteDisplay } from "../settings/ui-settings.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { afterDrag, orderNotice, orderRows, roomGroup } from "./arrange.js";
 import { ChatList, QuickLinks } from "./chat-list.js";
+import { askSeen, setSeenMark, takeSeen } from "./seen.js";
 
 let sessions = [];
 let active = null;
@@ -98,8 +101,26 @@ function renderQuickLinks() {
   }
 }
 
+// The open chat counts as shown when the newest line of its conversation is in view: not in a window of older messages,
+// behind another view (a hidden history has no height) or behind a dialog. Only a connected stream says that what is
+// drawn is current. True when the mark moved.
+function markShown() {
+  const state = active && active.kind !== "room" && states.get(active.id);
+  if (!state || !state.lastReply || state.found || state.connection !== "connected") return false;
+  if (document.hidden || !conversationHistory.clientHeight || !atEnd(conversationHistory)
+      || document.querySelector("dialog:modal")) return false;
+  return setSeenMark(active.id, state.lastReply);
+}
+
+// For what brings the newest line into view without a new snapshot: a scroll, and a dialog that closes.
+function redrawIfShown() {
+  if (markShown()) renderSessions();
+}
+
 // Draws at once, so a caller that changed a state's fields in place sees them on the page when this returns.
 export function renderSessions() {
+  // Before the list is drawn, so the row of the open chat is right. The page tests run this function without it.
+  if (typeof markShown === "function") markShown();
   for (const list of lists) {
     const focused = document.activeElement;
     const keepFocus = list.contains(focused);
@@ -316,7 +337,8 @@ export async function refreshSessionSummaries() {
   const askedOrder = orderVersion;
   try {
     const askedAt = performance.now();
-    const response = await request("/api/sessions?summary=1");
+    const { query, asked } = askSeen(current);
+    const response = await request(`/api/sessions?${query}`);
     await afterDrag();
     if (askedOrder !== orderVersion) {
       // A list held through a drop can have both an older order and new rows. Ask again after saving.
@@ -328,6 +350,7 @@ export async function refreshSessionSummaries() {
     applySiteColor(response.site, askedAt);
     applySitePerson(response.site, askedAt);
     if (askedAt < namedAt) return;
+    takeSeen(response.sessions, asked);
     mergeSessionList(response.sessions);
     // Another device can have named the open chat.
     if (active) element("session-title").textContent = active.label;
@@ -375,5 +398,10 @@ export function loadSessions(response) {
   } else showNoSessions();
   window.removeEventListener("popstate", onHistoryChange);
   window.addEventListener("popstate", onHistoryChange);
+  // The page tests run this function without these.
+  if (typeof redrawIfShown === "function") {
+    conversationHistory.addEventListener("scroll", redrawIfShown, { passive: true });
+    document.addEventListener("close", redrawIfShown, true);
+  }
   setInterval(refreshSessionSummaries, 10000);
 }

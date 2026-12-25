@@ -92,21 +92,15 @@
   .rail .room-list-line > [aria-hidden] { display: none; }
   .rail .room-list-state { display: block; }
   .rail .session-list-time { grid-column: 4; grid-row: 1; justify-self: end; font-size: .6875rem; }
-  /* Something new in a room: a dot in the main color in place of the time. The number stays for a screen reader. */
+  /* Something new in a room, in place of the time: the number of the lines for you, or a dot for other talk. */
   .rail .session-button > :is(.unread, .new-notes) {
     grid-column: 4;
     grid-row: 1;
     align-self: center;
     justify-self: end;
-    inline-size: .5rem;
-    min-inline-size: 0;
-    block-size: .5rem;
     margin: 0;
-    padding: 0;
-    border-radius: 50%;
-    background: var(--accent);
   }
-  .rail .session-button > .unread > [aria-hidden] { display: none; }
+  .rail .session-button > .new-notes { inline-size: .5rem; block-size: .5rem; background: var(--accent); }
   /* The dot carries the accessible status for both sessions and rooms. */
   .rail .session-list-status > .status-dot:is([data-state="ready"], [data-state="working"]) ~ .state-word {
     display: none;

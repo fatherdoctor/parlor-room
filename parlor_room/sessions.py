@@ -30,6 +30,29 @@ SNAPSHOT_WAIT_SECONDS = 2
 PRIVATE_NETS = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fd00::/8")))
 
 
+def seconds(value):
+    """A time of a snapshot in seconds, or 0 when the value is none."""
+    return value if type(value) is int and 0 < value <= 8_640_000_000_000 else 0
+
+
+def replies(events):
+    """The messages of the agent among the events, oldest first: what it says and the pictures that it shows. Steps,
+    thinking, notices, peer messages and the person's messages are none."""
+    return [event for event in events if isinstance(event, dict) and (
+        event.get("kind") == "picture" or event.get("kind") == "message" and event.get("role") == "assistant")]
+
+
+def new_replies(events, message_id, at):
+    """The messages of the agent after the one that a device showed last: its `id` and its time `at`. When the events do
+    not hold it (another conversation, or the list went on past it) the time tells, and a message without one is not
+    counted."""
+    messages = replies(events)
+    for index, message in enumerate(messages):
+        if message.get("id") == message_id:
+            return len(messages) - index - 1
+    return sum(seconds(message.get("timestamp")) > at for message in messages)
+
+
 def codex_session(config):
     if "read_pipe" in config:
         if config.get("send") is True or config.get("approvals") is True:
@@ -116,7 +139,7 @@ class AwaySession:
         status = self.health.status(self.id, self.label, away=True) if self.health is not None else None
         return {**Session.unavailable(), "status": status or link_health.RECONNECTING, "last_activity": None}
 
-    def summary(self):
+    def summary(self, seen=None):
         return {"status": self.read()["status"], "working": False, "pending": 0, "lastActivity": None}
 
     def snapshot(self):
@@ -207,12 +230,18 @@ class Session:
         working, at = self.last_working
         return working and time.monotonic() - at <= WORKING_SECONDS
 
-    def summary(self):
+    def summary(self, seen=None):
+        """The row of the chat list. `seen` is `(id, at)` of the newest message of the agent that the device showed."""
         snapshot = json.loads(self.snapshot())
-        return {"status": snapshot["status"],
-                "working": self.is_working(snapshot),
-                "pending": len(snapshot["pending"]),
-                "lastActivity": snapshot["last_activity"]}
+        row = {"status": snapshot["status"],
+               "working": self.is_working(snapshot),
+               "pending": len(snapshot["pending"]),
+               "lastActivity": snapshot["last_activity"]}
+        if "last_reply" in snapshot:
+            row["lastReply"] = snapshot["last_reply"]
+            if seen is not None:
+                row["newReplies"] = new_replies(snapshot["events"], *seen)
+        return row
 
     @staticmethod
     def unavailable():
@@ -300,9 +329,13 @@ class Session:
     def store(self, result):
         timestamps = [result.get("turn_started_at")]
         timestamps.extend(event.get("timestamp") for event in result["events"] if isinstance(event, dict))
-        recent = (stamp for stamp in timestamps if type(stamp) is int and 0 < stamp <= 8_640_000_000_000)
-        self.last_activity = max(self.last_activity, max(recent, default=0))
+        self.last_activity = max(self.last_activity, *map(seconds, timestamps))
         result["last_activity"] = self.last_activity or None
+        # Only for a read that shows a conversation: one that shows none must not look like an empty one.
+        if result.get("generation") is not None:
+            messages = replies(result["events"])
+            result["last_reply"] = ({"id": messages[-1].get("id"), "at": seconds(messages[-1].get("timestamp"))}
+                                    if messages else None)
         self.cached = json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode()
         if result.get("generation") is not None:
             self.shown = self.cached

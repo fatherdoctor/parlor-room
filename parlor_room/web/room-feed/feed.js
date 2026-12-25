@@ -159,7 +159,7 @@ export const isShown = item => item.kind === "message" || item.kind === "notice"
 
 // This close to the end counts as the end: a reader who is there wants to see the next message.
 const NEAR_END = 40;
-const atEnd = node => node.scrollHeight - node.scrollTop - node.clientHeight <= NEAR_END;
+export const atEnd = node => node.scrollHeight - node.scrollTop - node.clientHeight <= NEAR_END;
 
 // Where the reader is: the first message in view and its distance from the top edge.
 function placeOf(node) {

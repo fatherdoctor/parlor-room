@@ -205,7 +205,8 @@ def send(request):
 def summary(request):
     """What the room's row in the chat list shows while another chat is open. `last_seq` is the newest line that is no
     note, and `last_note` the newest note; each is 0 when there is none. With `after`, the newest line that the device
-    showed, `new` counts the messages after it. `last_at` is the time of the newest message, or None: notes do not count."""
+    showed, `new` counts the messages after it, and `new_to_person` the lines after it that go to the person, notes to
+    the person among them. `last_at` is the time of the newest message, or None: notes do not count."""
     room = queried_room(request)
     after = request.query.get("after", [None])[0]
     if after is not None and not CURSOR.fullmatch(after):

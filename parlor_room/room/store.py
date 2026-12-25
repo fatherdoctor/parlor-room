@@ -335,20 +335,22 @@ class Row:
             event["outcome"] = {"state": columns["outcome"], "key": columns["outcome_key"]}
         return event
 
-    @classmethod
-    def events(cls, tx, rows):
-        """`event` of each row, with `to_person` on a line of an agent that goes to the person: a reply to an ask of the
-        person, and a note to `operator`. It is for the page to draw, and nothing that asks or wakes reads it."""
+    @staticmethod
+    def to_person(tx, rows):
+        """The `seq` of each row that is a line of an agent and goes to the person: a reply to an ask of the person, and
+        a note to `operator`. A row is a dict of at least seq, kind, sender_role, mentions (a list) and trigger_id.
+        It is for the person to see, and nothing that asks or wakes reads it."""
         used = [row["trigger_id"] for row in rows if row["trigger_id"] is not None]
         others = import_module(f"{__package__}.triggers").Rows.asked_by_agents(tx, used) if used else frozenset()
-        events = []
-        for row in rows:
-            event = cls.event(row)
-            if row["sender_role"] == "agent" and (row["mentions"] == [OPERATOR_ID] if row["kind"] == "note" else
-                    row["kind"] == "message" and row["trigger_id"] is not None and row["trigger_id"] not in others):
-                event["to_person"] = True
-            events.append(event)
-        return events
+        return {row["seq"] for row in rows if row["sender_role"] == "agent" and (
+            row["mentions"] == [OPERATOR_ID] if row["kind"] == "note" else
+            row["kind"] == "message" and row["trigger_id"] is not None and row["trigger_id"] not in others)}
+
+    @classmethod
+    def events(cls, tx, rows):
+        """`event` of each row, with `to_person` on the lines that `to_person` names, for the page to draw."""
+        marked = cls.to_person(tx, rows)
+        return [{**cls.event(row), "to_person": True} if row["seq"] in marked else cls.event(row) for row in rows]
 
     @staticmethod
     def before(tx, seq, limit):
@@ -412,7 +414,8 @@ class Notes:
     def news(tx, after_seq):
         """What the row of the room in the chat list shows: the newest line that is no note, the newest note, the
         time of the newest line of the kind `message` (None without one), and with `after_seq` the number of messages
-        after it."""
+        after it (`new`) and of the lines after it that go to the person (`new_to_person`, as `Row.to_person` says;
+        notes only while notes are on)."""
         last = {kind: tx.execute(f"SELECT COALESCE(MAX(seq), 0) FROM messages WHERE kind {rule} 'note'").fetchone()[0]
                 for kind, rule in (("last_seq", "<>"), ("last_note", "="))}
         if not Notes.on(tx):
@@ -422,6 +425,11 @@ class Notes:
         if after_seq is not None:
             last["new"] = tx.execute("SELECT COUNT(*) FROM messages WHERE kind = 'message' AND seq > ?",
                                      (after_seq,)).fetchone()[0]
+            # No bodies: the rule needs none, and the list asks for this again and again.
+            rows = tx.execute("SELECT seq, kind, sender_role, mentions, trigger_id FROM messages WHERE seq > :after"
+                              " AND sender_role = 'agent' AND (:notes OR kind <> 'note')",
+                              {"after": after_seq, "notes": Notes.on(tx)}).fetchall()
+            last["new_to_person"] = len(Row.to_person(tx, [Row.columns(row) for row in rows]))
         return last
 
     # What the notes cost, for `parlor-room notes`: numbers by the hour, no text and no name.

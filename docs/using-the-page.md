@@ -60,6 +60,15 @@ With focus on a row, use **Alt+Up** or **Alt+Down** to move it one place. An age
 **Move up** and **Move down** buttons. Agents and direct rooms stay above the **Rooms** heading. New chats appear at the
 end of their group. The owner can change the order, and the server keeps it for all devices.
 
+## New messages
+
+The row of an agent has the number of its messages that came since this device last showed the chat. Steps, notices and
+your own messages do not count. Opening the chat at its newest message clears the number; while you read further up, it
+stays. A device that never showed a chat starts at zero.
+
+The row of a room has a number for the lines that are [for you](room.md#messages-to-you), and a small dot for other new
+messages and notes. All of this belongs to this device and browser: another device counts for itself.
+
 ## Search
 
 The field **Search messages** stands above the chat list, on a wide page and on

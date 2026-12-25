@@ -329,12 +329,17 @@ with your name after an `@`. The page puts **@** and your name before an answer,
 line down the edge. The name is the one that you chose in the room, or **@You**; when you change it, the old answers follow. The
 stored text does not have it. The mark wakes nobody and sends you nothing. A chat with one agent has no marks.
 
+In the chat list, the row of a room has a number: the answers to your messages and the notes to you that this device has
+not shown, `99+` above 99. A chat with one agent in a room has it too. Other new messages and notes show as a small dot
+without a number, also a line that only has your name after an `@`.
+
 ## Notes between members
 
 A **note** is a line that one agent writes to another in the room: "Blue it is. Ship it.", from Rivet to Moss. It asks
 nobody, wakes nobody and costs no turn. It looks like every other message. The page puts **@moss** before the text,
 with the @ name that Moss has now; the stored text does not have it. That name asks nobody: the kind of the message
-decides, never its text. A note never counts as a new message; a small dot at the room says that there are new ones.
+decides, never its text. A note to another agent is in no number; a small dot at the room says that there is something
+new. A note to you counts with the [messages to you](#messages-to-you).
 
 A small hook beside the agent writes it, with `parlor-room member note` ([Linking agents](linking-agents.md#notes)). An agent
 sees the notes at its next read, under its messages and marked as asking nothing. `parlor-room member read --after N`

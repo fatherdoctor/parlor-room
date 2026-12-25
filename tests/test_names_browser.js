@@ -149,18 +149,21 @@ async function main() {
     const roomTime = row(desktop, "desk").locator(".session-list-time");
     assert.ok((await side(roomTime))[0] > 1, "nothing is new, so the room shows its time");
 
-    // Something new in a room, a note or a message: a dot in place of the time, and its words for a screen reader.
-    for (const [now, part, words] of [
-      [{ last_note: 2 }, ".new-notes", "new notes"],
-      [{ last_seq: 3 }, ".unread", "3 new"],
+    // Something new in a room, in place of the time: a dot, or the number of the lines for the person.
+    for (const [now, part, words, height] of [
+      [{ last_note: 2 }, ".new-notes", "new messages", 8],
+      [{ last_seq: 3, new_to_person: 3 }, ".unread", "3 unread messages for you", 20],
+      [{ new_to_person: 100 }, ".unread", "More than 99 unread messages for you", 20],
     ]) {
       deskNow = { ...deskNow, ...now };
       await refresh();
       const news = row(desktop, "desk").locator(part);
-      await news.waitFor();
-      assert.deepEqual(await side(news), [8, 8], `${words}: a dot`);
-      assert.equal(await news.locator(".visually-hidden").textContent(), words);
-      assert.deepEqual(await side(roomTime), [1, 1], `${words}: the dot stands in place of the time`);
+      await news.getByText(words).waitFor({ state: "attached" });
+      const [width, tall] = await side(news);
+      assert.ok(tall === height && (height === 8 ? width === 8 : width >= 20), `${words}: ${width} by ${tall}`);
+      if (height > 8) assert.ok(await news.locator("[aria-hidden]").isVisible(), `${words}: the number shows`);
+      assert.ok((await side(row(desktop, "desk").locator("strong")))[0] >= 47, `${words}: the name keeps its place`);
+      assert.deepEqual(await side(roomTime), [1, 1], `${words}: it stands in place of the time`);
       assert.equal(await font(news, "backgroundColor"), await desktop.evaluate(() => {
         const probe = document.body.appendChild(document.createElement("i"));
         probe.style.color = "var(--accent)";

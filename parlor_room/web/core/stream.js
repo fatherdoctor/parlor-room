@@ -188,6 +188,8 @@ export function connectSession() {
     state.controls = snapshot.controls && typeof snapshot.controls === "object" ? snapshot.controls : null;
     state.turnStartedAt = snapshot.turn_started_at;
     state.lastActivity = snapshot.last_activity;
+    // The newest message of the agent; absent when this read shows no conversation.
+    state.lastReply = snapshot.last_reply;
     state.context = snapshot.context;
     // Text typed before the page ever knew a conversation belongs to the first one it learns.
     if (state.draft && state.draftGeneration === null) state.draftGeneration = state.generation;

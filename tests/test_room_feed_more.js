@@ -606,7 +606,7 @@ test("a message on the stream answers the post that is still waiting", async () 
 
 test("the row counts what this device has not shown, and opening the room ends the count", async () => {
   let last = 10;
-  const summary = () => ({ room_generation: fixture.room_generation, last_seq: last, member_count: 2, paused: false, muted: false });
+  const summary = () => ({ room_generation: fixture.room_generation, last_seq: last, new_to_person: last - 10, member_count: 2, paused: false, muted: false });
   await withRoom(async ({ page, emit }) => {
     const row = page.locator('#session-list [data-session="desk"]');
     // A wide page has the state as the label of the dot. The drawer of a phone shows the whole line.
@@ -616,7 +616,7 @@ test("the row counts what this device has not shown, and opening the room ends t
     assert.equal(await row.locator(".unread").count(), 0, "an old history is not news on a new device");
     last = 13;
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-    await row.getByText("3 new").waitFor();
+    await row.getByText("3 unread messages for you").waitFor();
 
     await row.click();
     await page.waitForFunction(() => window.testStream.url.startsWith("/api/room/events"));
