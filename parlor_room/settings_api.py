@@ -38,12 +38,15 @@ def beside(access, name):
     return Path(access.path).with_name(f"{Path(access.path).name}.{name}")
 
 
-def read_beside(access, name, limit):
+def read_beside(access, name, limit, *, complete=False):
     """The JSON of a file of the person's choices, or None: no such file, or one that is damaged. A choice never keeps
     the page from its start."""
     try:
         with open(beside(access, name), encoding="utf-8") as source:
-            return json.loads(source.read(limit))
+            text = source.read(limit + int(complete))
+            if complete and len(text) > limit:
+                return None
+            return json.loads(text)
     except (OSError, ValueError, RecursionError):
         return None
 
@@ -120,20 +123,39 @@ def saving(act):
     return handler
 
 
+def valid_ids(values):
+    """Keep the first occurrence of each printable, bounded ID in a stored list."""
+    if not isinstance(values, list):
+        return []
+    return list(dict.fromkeys(value for value in values
+                              if isinstance(value, str) and 0 < len(value) <= MAX_SESSION_ID
+                              and value.isprintable()))
+
+
 def read_order(access):
     stored = read_beside(access, "order", 4_000_000)
     if not isinstance(stored, dict):
         return [], []
 
-    def ids(field):
-        values = stored.get(field)
-        if not isinstance(values, list):
-            return []
-        return list(dict.fromkeys(value for value in values
-                                  if isinstance(value, str) and 0 < len(value) <= MAX_SESSION_ID
-                                  and value.isprintable()))
+    return valid_ids(stored.get("order")), valid_ids(stored.get("away"))
 
-    return ids("order"), ids("away")
+
+def read_hidden(access):
+    """Read hidden IDs in oldest-first order; a damaged file hides nobody."""
+    if access is None:
+        return []
+    # JSON can encode each supplementary character as two six-character escapes.
+    limit = len('{"hidden": []}\n') + MAX_CHATS * (12 * MAX_SESSION_ID + 4)
+    stored = read_beside(access, "hidden", limit, complete=True)
+    if not isinstance(stored, dict):
+        return []
+    return valid_ids(stored.get("hidden"))[-MAX_CHATS:]
+
+
+def write_hidden(access, hidden):
+    """Replace the hidden IDs; the caller holds the access file lock."""
+    kept = valid_ids(hidden)[-MAX_CHATS:]
+    write_atomic(beside(access, "hidden"), json.dumps({"hidden": kept}) + "\n")
 
 
 def chat_group(row):
