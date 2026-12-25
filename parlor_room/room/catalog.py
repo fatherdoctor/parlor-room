@@ -495,14 +495,21 @@ class Catalog:
                 self.may_join(agent_id)
                 self.free_handle(member, chosen)
                 chosen.append(member)
+            from .. import settings_api
+            from . import members
+            # Before the change: this reads the other rooms, which can write the catalog.
+            icons = settings_api.chosen_icons(self.settings)
             with self.change() as connection:
                 room_id = self.new_id()
                 self.insert(connection, room_id, label, None, chosen)
                 room = RoomConfig(room_id, label, str(self.folder / f"{room_id}.sqlite"), "", tuple(chosen))
                 # The database is there, with its tables, before the room is.
                 database = store.Database(room)
-                with database.transaction():
-                    pass
+                with database.transaction() as tx:
+                    for member in chosen:
+                        if icon := icons.get(member.member_id):
+                            with suppress(Refusal, *store.DATABASE_ERRORS):
+                                members.set_icon(tx, member.member_id, **icon)
             store.Database.enter(room)
             return self.rows[room_id]
 
