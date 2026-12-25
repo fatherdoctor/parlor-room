@@ -415,7 +415,7 @@ class RouteTests(unittest.TestCase):
         self.assertEqual((status, answer),
                          (200, {"sessions": [row], "site": self.settings.site.description()}))
         status, answer = self.call("GET", "/api/sessions?summary=1", cookie=self.cookie)
-        summary = {"status": "Connected", "working": False, "pending": 0, "lastActivity": None}
+        summary = {"status": "Connected", "working": False, "pending": 0, "lastActivity": None, "lastReply": None}
         self.assertEqual((status, answer["sessions"]), (200, [{**row, "summary": summary}]))
 
     def test_the_v01_answers_are_unchanged(self):
