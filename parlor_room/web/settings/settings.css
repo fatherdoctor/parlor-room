@@ -136,3 +136,22 @@ body:not(:has(.settings-section:not(:empty))) #open-settings { display: none; }
 @media (min-width: 44.0625rem) and (any-pointer: coarse) {
   .settings-nav button { min-height: 44px; }
 }
+
+.display-choices { display: none; }
+@media (min-width: 44.0625rem) {
+  dialog.desktop-panel {
+    position: fixed; inset: auto; margin: 0;
+    max-width: calc(100vw - 16px); max-height: calc(100vh - 16px);
+    box-shadow: 0 1rem 2rem #0004;
+  }
+  dialog.desktop-panel::backdrop { background: transparent; }
+  .text-size-dialog.desktop-panel { width: min(18rem, calc(100vw - 16px)); }
+  .text-size-dialog.desktop-panel select, .text-size-dialog.desktop-panel form { display: none; }
+  .display-choices { display: grid; margin-top: .5rem; }
+  .display-choices button { display: flex; justify-content: space-between; gap: 1rem; padding: .6rem .75rem; border: 0; border-radius: .4rem; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+  .display-choices button[aria-checked="true"] { background: var(--raised); font-weight: 700; }
+  .display-choices button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+}
+@media (min-width: 44.0625rem) and (any-pointer: coarse) {
+  .desktop-panel button { min-height: 44px; min-width: 44px; }
+}

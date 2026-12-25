@@ -1,5 +1,6 @@
 // The dialogs of the settings module: Text size, Theme, and Settings, which shows the `settings` slot. Also the person and
 // the gear in the foot of the side menu.
+import { anchorDialog } from "../lib/anchored-dialog.js";
 import { request } from "../core/api.js";
 import { element, upcalls } from "../core/legacy-dom.js";
 import { me } from "../core/me.js";
@@ -23,6 +24,20 @@ function Chooser({ id, name, options }) {
             onChange=${event => chooseDisplay(name, event.target.value)}>
       ${options.map(([option, label]) => html`<option value=${option}>${label}</option>`)}
     </select>
+    <div class="display-choices" role="radiogroup" aria-labelledby=${`${id}-title`}>
+      ${options.map(([option, label]) => html`<button type="button" role="radio" aria-checked=${String(value === option)}
+        tabindex=${value === option ? 0 : -1} onClick=${() => chooseDisplay(name, option)}
+        onKeyDown=${event => {
+          const keys = ["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft", "Home", "End"];
+          if (!keys.includes(event.key)) return;
+          event.preventDefault();
+          const index = options.findIndex(([item]) => item === option);
+          const next = event.key === "Home" ? 0 : event.key === "End" ? options.length - 1 :
+            (index + (event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : -1) + options.length) % options.length;
+          chooseDisplay(name, options[next][0]);
+          event.currentTarget.parentElement.children[next].focus();
+        }}>${label}<span aria-hidden="true">${value === option ? "✓" : ""}</span></button>`)}
+    </div>
   `;
 }
 
@@ -215,7 +230,15 @@ function openDialog(event) {
   if (opener) {
     const dialog = element(opener.getAttribute("aria-controls"));
     if (dialog.id === "settings-dialog") dialog.dataset.menuOpener = String(Boolean(opener.closest("#app-menu")));
-    dialog.showModal();
+    if (dialog.id !== "settings-dialog") {
+      const more = element("open-menu");
+      const anchor = opener.getBoundingClientRect().width ? opener : more;
+      dialog.classList.add("desktop-panel");
+      dialog.showModal();
+      anchorDialog(dialog, anchor);
+      dialog.addEventListener("close", () => more?.focus(), { once: true });
+      if (window.matchMedia("(min-width: 44.0625rem)").matches) dialog.querySelector('[role="radio"][aria-checked="true"]')?.focus();
+    } else dialog.showModal();
   }
 }
 

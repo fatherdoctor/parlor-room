@@ -151,3 +151,22 @@ test("the words of a reset and of an age",async () => {
       "Started again since this number was read", "", "", "Read 2 hours ago", "Read 47 hours ago", "Read 3 days ago"]);
   }, {});
 });
+
+
+test("wide usage panel flips above the ring and stays clamped after resize", async () => {
+  await withPage(async ({ page, ring, sheet }) => {
+    await ring.click();
+    await sheet.waitFor();
+    let [anchor, box] = await Promise.all([ring.boundingBox(), sheet.boundingBox()]);
+    assert.ok(box.y + box.height <= anchor.y, "panel flips above the low ring");
+    await page.setViewportSize({ width: 720, height: 500 });
+    await page.waitForFunction(() => {
+      const r = document.querySelector('.usage-sheet').getBoundingClientRect();
+      return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+    });
+    assert.equal(await sheet.isVisible(), true);
+    await page.keyboard.press('Escape');
+    await sheet.waitFor({ state: 'detached' });
+    assert.equal(await ring.evaluate(node => node === document.activeElement), true);
+  }, { claude: family([week(42)]) }, { width: 1280 });
+});
