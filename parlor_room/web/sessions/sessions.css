@@ -1,6 +1,7 @@
 /* The session list, the header bar and its icons, and the status dot. */
 /* Every row of the list has one form: the picture, then the name with the time of the last message, then the state with
-   the dot. Agents and rooms alike, so they have one height and one left edge. */
+   the dot. Agents and rooms alike, so they have one height and one left edge. On a wide page the row is one line, in
+   the block below. */
 .session-button {
   --face: 2.5rem;
   display: grid;
@@ -49,10 +50,77 @@
   font-size: .77rem;
   font-weight: 480;
 }
-.session-list-status > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-list-status > :is(.state-word, .room-list-line) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-list-state { display: none; }
 /* The count of a room stands at the end of the second line. */
 .session-button:has(> :is(.unread, .new-notes)) .session-list-status { padding-inline-end: 2rem; }
 .session-button > .unread { border-radius: 999px; }
+
+/* A wide page: the menu is one line for each chat, and the state stands in the dot on the face. Every rule below is for
+   the rail alone, so the drawer of a phone keeps the two lines above. */
+@media (min-width: 44.0625rem) {
+  .workspace { grid-template-columns: 15.5rem minmax(0, 1fr); }
+  .rail .session-button {
+    --face: 1.5rem;
+    position: relative;
+    /* Leave room for a name even when the status and time are both present. */
+    grid-template-columns: auto minmax(3rem, 1fr) minmax(0, auto) auto;
+    column-gap: .4rem;
+    grid-template-rows: var(--face);
+    row-gap: 0;
+    min-height: 2.25rem;
+    padding-block: .375rem;
+    border-width: 0;
+  }
+  .rail .session-button > .face { grid-row: 1; }
+  .rail .session-list-status { display: contents; }
+  /* The dot stands on the lower right corner of the face, with a ring of the panel's color. */
+  .rail .status-dot {
+    grid-column: 1;
+    grid-row: 1;
+    align-self: end;
+    justify-self: end;
+    inline-size: .5rem;
+    block-size: .5rem;
+    box-shadow: 0 0 0 2px var(--panel);
+  }
+  .rail .session-name { font-size: .8125rem; }
+  .rail .session-name strong { font-weight: 400; }
+  .rail .session-list-status > .state-word { grid-column: 3; grid-row: 1; font-size: .6875rem; }
+  /* The kind and the count of a room ("Shared · 2 agents") are hidden from the eye only: a screen reader still has them. */
+  .rail .room-list-line { display: contents; }
+  .rail .room-list-line > [aria-hidden] { display: none; }
+  .rail .room-list-state { display: block; }
+  .rail .session-list-time { grid-column: 4; grid-row: 1; justify-self: end; font-size: .6875rem; }
+  /* Something new in a room: a dot in the main color in place of the time. The number stays for a screen reader. */
+  .rail .session-button > :is(.unread, .new-notes) {
+    grid-column: 4;
+    grid-row: 1;
+    align-self: center;
+    justify-self: end;
+    inline-size: .5rem;
+    min-inline-size: 0;
+    block-size: .5rem;
+    margin: 0;
+    padding: 0;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .rail .session-button > .unread > [aria-hidden] { display: none; }
+  /* The dot carries the accessible status for both sessions and rooms. */
+  .rail .session-list-status > .status-dot:is([data-state="ready"], [data-state="working"]) ~ .state-word {
+    display: none;
+  }
+  /* Keep the activity time available to screen readers when news takes its place. */
+  .rail .session-button:has(> :is(.unread, .new-notes)) > .session-list-time {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .rail .list-heading { padding-inline: .65rem; font-size: .75rem; font-weight: 500; }
+}
 
 /* No chat is chosen: the pane beside the list asks for one. ui-sessions.js sets the mark. */
 .workspace[data-fresh] :is(.conversation-footer, .status-row, #status-dot, #usage) { display: none; }

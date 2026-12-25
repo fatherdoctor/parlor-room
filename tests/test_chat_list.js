@@ -115,6 +115,13 @@ for (const list of [rail, drawer]) {
   assert.equal(parts(first)[1].hidden, false);
   assert.equal(parts(second)[1].dateTime, new Date(sessions[1].summary.lastActivity * 1000).toISOString());
   assert.equal(parts(third)[1].hidden, true);
+  // The dot of the state carries its text for a screen reader: the word that the row shows beside it. The word stands for
+  // the eye alone, so that a state is read once.
+  assert.deepEqual([first, second, third, fourth].map(button => {
+    const [dot, text] = parts(button)[2].children;
+    return [dot.attributes.role, dot.attributes["aria-label"], text.attributes["aria-hidden"]];
+  }), [["img", "Connected", "true"], ["img", "Waiting for approval", "true"], ["img", "Unreachable", "true"],
+    ["img", "Working", "true"]]);
   assert.deepEqual(rowsOf(list).map(button => button.attributes["aria-current"]), ["true", "false", "false", "false"]);
   assert.deepEqual(rowsOf(list).map(button => button.attributes["data-session"]), ["a", "b", "c", "d"]);
   assert.deepEqual([first.tag, first.type, first.attributes.class], ["button", "button", "session-button"]);

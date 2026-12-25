@@ -1,7 +1,7 @@
-// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
 // "Name and icon" of an agent in the chat list, on two devices that share one server: a long press and the three-dot menu
 // open it, the name wins over the label of the configuration, survives a reload, shows on the other device and goes back.
-// tests/test_settings_api.py has the server itself. Every name is invented, and no request leaves the test.
+// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser. tests/test_settings_api.py has the server
+// itself. Every name is invented, and no request leaves the test.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -18,8 +18,12 @@ async function main() {
   const icons = { rivet: { look: null, face: null }, moss: { look: "rose", face: "owl" } };
   const roomNames = { rivet: "Rivet", moss: "Moss" };
   const saves = [];
+  // What the lists say of a session that is not open and of the room: both are well and have a time.
+  const well = { status: "Connected", lastActivity: 1797724800 };
+  let rivetNow = well;
+  let deskNow = { last_seq: 0, last_note: 0, last_at: 1797724800 };
   const list = () => [
-    { id: "rivet", label: "Codex", provider: "codex", kind: "session" },
+    { id: "rivet", label: "Codex", provider: "codex", kind: "session", summary: rivetNow },
     { id: "moss", label: "Claude", provider: "claude", kind: "session" },
     { id: "desk", label: "Signal Lab", kind: "room", form: "group", room_kind: "local",
       members: Object.entries(icons).map(([id, icon]) => ({ id, session: id, ...icon })) },
@@ -43,7 +47,7 @@ async function main() {
       const { pathname } = new URL(route.request().url());
       if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions: list() } });
       if (pathname === "/api/room/summary") {
-        return route.fulfill({ json: { room_generation: fixture.room_generation, last_seq: 0, member_count: 2, paused: false, muted: false } });
+        return route.fulfill({ json: { room_generation: fixture.room_generation, member_count: 2, paused: false, muted: false, ...deskNow } });
       }
       if (pathname === "/api/settings/chat") {
         const { chat, name, look, face } = route.request().postDataJSON();
@@ -77,6 +81,107 @@ async function main() {
     assert.equal(await row(desktop, "desk").locator(".face").count(), 1);
     assert.equal(await faceOf(desktop, "desk"), "house", "a room of several has a picture and no face of an agent");
 
+    // The look of the list on a wide page: one line for each chat, and the state in the dot on the face. The look of this
+    // device is on before the first paint, and its colors are what the measures below read.
+    await desktop.waitForFunction(() => document.documentElement.dataset.look);
+    const side = locator => locator.evaluate(node => {
+      const { width, height } = node.getBoundingClientRect();
+      return [Math.round(width), Math.round(height)];
+    });
+    const font = (locator, property) => locator.evaluate((node, name) => getComputedStyle(node)[name], property);
+    assert.equal((await side(desktop.locator("#session-rail")))[0], 248, "the menu is 15.5rem wide");
+    for (const id of ["moss", "rivet", "desk"]) {
+      assert.equal((await side(row(desktop, id)))[1], 36, `the row of ${id} is 2.25rem high`);
+    }
+    assert.deepEqual(await side(row(desktop, "moss").locator(".face")), [24, 24], "the face is 1.5rem");
+    assert.deepEqual(await side(row(desktop, "moss").locator(".status-dot")), [8, 8], "the dot is 0.5rem");
+    // The dot stands on the lower right corner of the face, and a ring of the panel's color goes around it.
+    const corners = await desktop.evaluate(() => {
+      const list = document.querySelector('#session-list [data-session="moss"]');
+      const edge = node => { const { right, bottom } = node.getBoundingClientRect(); return [right, bottom]; };
+      return [edge(list.querySelector(".face")), edge(list.querySelector(".status-dot"))];
+    });
+    assert.ok(corners[0].every((edge, index) => Math.abs(edge - corners[1][index]) <= 1),
+      `the dot stands on the corner of the face: ${JSON.stringify(corners)}`);
+    const [panel, ring] = await desktop.evaluate(() => [
+      getComputedStyle(document.querySelector("#session-rail")).backgroundColor,
+      getComputedStyle(document.querySelector('#session-list [data-session="moss"] .status-dot')).boxShadow,
+    ]);
+    assert.ok(ring.startsWith(panel), `the ring is in the panel's color: ${ring} on ${panel}`);
+    assert.equal(await font(row(desktop, "moss").locator(".session-name"), "fontSize"), "13px", "the name");
+    assert.equal(await font(row(desktop, "moss").locator(".session-name strong"), "fontWeight"), "400", "the name");
+    assert.equal(await font(row(desktop, "rivet").locator(".session-list-time"), "fontSize"), "11px", "the time");
+    for (const group of ["agents", "rooms"]) {
+      const heading = desktop.locator(`#session-list .list-heading[data-group="${group}"]`);
+      assert.equal(await font(heading, "fontSize"), "12px", group);
+      assert.equal(await font(heading, "fontWeight"), "500", group);
+    }
+    // The open chat has a quiet fill, and no border and no bar.
+    const open = desktop.locator('#session-list [aria-current="true"]');
+    assert.deepEqual(await open.evaluate(node => ["borderTopWidth", "borderInlineStartWidth"].map(name => getComputedStyle(node)[name])),
+      ["0px", "0px"], "the open row has no border");
+    assert.notEqual(await open.evaluate(node => getComputedStyle(node).backgroundColor),
+      await desktop.locator("#session-rail").evaluate(node => getComputedStyle(node).backgroundColor), "the fill of the open row");
+    // Visible status text and accessible status agree, including when the room has extra details in the drawer.
+    const refresh = () => desktop.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    for (const { id, visible, session, room, state } of [
+      { id: "moss", visible: true, state: "connecting" },
+      { id: "rivet", visible: false, state: "ready" },
+      { id: "desk", visible: false, state: "ready" },
+      { id: "rivet", visible: false, state: "working", session: { working: true } },
+      { id: "rivet", visible: true, state: "offline", session: { status: "Provider unavailable" } },
+      { id: "desk", visible: true, state: "paused", room: { paused: true } },
+      { id: "desk", visible: true, state: "muted", room: { muted: true } },
+      { id: "desk", visible: false, state: "ready", room: {} },
+    ]) {
+      if (session) rivetNow = { ...well, ...session };
+      if (room) deskNow = { last_seq: 0, last_note: 0, last_at: well.lastActivity, ...room };
+      if (session || room) await refresh();
+      const chat = row(desktop, id);
+      const dot = chat.getByRole("img", { name: /\S/ });
+      await becomes(() => dot.getAttribute("data-state"), state, id);
+      const word = chat.locator(".state-word");
+      assert.equal(await word.isVisible(), visible, id);
+      if (visible) assert.equal(await word.innerText(), await dot.getAttribute("aria-label"), id);
+      else assert.ok((await word.textContent()).startsWith(await dot.getAttribute("aria-label")), id);
+    }
+    rivetNow = well;
+    const roomTime = row(desktop, "desk").locator(".session-list-time");
+    assert.ok((await side(roomTime))[0] > 1, "nothing is new, so the room shows its time");
+
+    // Something new in a room, a note or a message: a dot in place of the time, and its words for a screen reader.
+    for (const [now, part, words] of [
+      [{ last_note: 2 }, ".new-notes", "new notes"],
+      [{ last_seq: 3 }, ".unread", "3 new"],
+    ]) {
+      deskNow = { ...deskNow, ...now };
+      await refresh();
+      const news = row(desktop, "desk").locator(part);
+      await news.waitFor();
+      assert.deepEqual(await side(news), [8, 8], `${words}: a dot`);
+      assert.equal(await news.locator(".visually-hidden").textContent(), words);
+      assert.deepEqual(await side(roomTime), [1, 1], `${words}: the dot stands in place of the time`);
+      assert.equal(await font(news, "backgroundColor"), await desktop.evaluate(() => {
+        const probe = document.body.appendChild(document.createElement("i"));
+        probe.style.color = "var(--accent)";
+        const { color } = getComputedStyle(probe);
+        probe.remove();
+        return color;
+      }), `${words}: the main color`);
+      assert.equal((await side(row(desktop, "desk")))[1], 36, `${words}: the row keeps its height`);
+    }
+
+    // The longest word beside a time leaves the name a place.
+    rivetNow = { ...well, pending: 1 };
+    await refresh();
+    const asking = row(desktop, "rivet").locator(".session-list-status:has([data-state=approval]) .state-word");
+    await asking.waitFor();
+    const [name, word, time] = await Promise.all([row(desktop, "rivet").locator("strong"), asking,
+      row(desktop, "rivet").locator(".session-list-time")].map(part => part.boundingBox()));
+    assert.ok(name.width >= 47 && word.width >= 40 && name.x + name.width <= word.x && word.x + word.width <= time.x,
+      `the name, the word and the time stand side by side: ${JSON.stringify([name, word, time])}`);
+    rivetNow = well;
+
     // The three dots of the open chat.
     await desktop.locator("#open-menu").click();
     await desktop.getByRole("menuitem", { name: "Name and icon" }).click();
@@ -103,6 +208,13 @@ async function main() {
     await phone.locator("#open-sessions").click();
     const drawer = "#mobile-session-list";
     assert.equal(await nameOf(phone, "moss", drawer), "Night desk");
+    // The drawer of a phone keeps its two-line rows: the name above and the state below.
+    const drawerRow = await row(phone, "moss", drawer).evaluate(node => {
+      const box = part => node.querySelector(part).getBoundingClientRect();
+      const [name, state] = [box(".session-name"), box(".session-list-status")];
+      return { high: Math.round(node.getBoundingClientRect().height), second: state.top >= name.bottom - 1 };
+    });
+    assert.ok(drawerRow.high >= 64 && drawerRow.second, `the drawer keeps two lines: ${JSON.stringify(drawerRow)}`);
     const touch = await phone.context().newCDPSession(phone);
     const box = await row(phone, "rivet", drawer).boundingBox();
     const at = [{ x: box.x + 60, y: box.y + 20 }];

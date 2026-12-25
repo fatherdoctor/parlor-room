@@ -182,8 +182,8 @@ function Row({ entry, current, agent, picture }) {
   const { unread, notes } = newsOf({ feed, summary, seen, fromFeed });
   const known = roomKind(room?.room?.kind ?? entry.room_kind);
   // A direct room is a chat with one agent, and its state says enough. A local room says nothing of its kind, as in its head.
-  const line = isDirect(entry, room) ? words
-    : [words, known?.short && known.word, Number.isSafeInteger(count) && agentsWords(count)].filter(Boolean).join(" · ");
+  const detail = isDirect(entry, room) ? ""
+    : [known?.short && known.word, Number.isSafeInteger(count) && agentsWords(count)].filter(Boolean).join(" · ");
   const label = roomLabel(entry, room);
   const stamp = talkedAt(feed, summary, current);
   const date = stamp === null ? null : new Date(stamp * 1000);
@@ -206,7 +206,12 @@ function Row({ entry, current, agent, picture }) {
       title=${date ? rowDate.format(date) : undefined}>${date && rowClock.format(date)}</time>
     <span class="session-list-status" data-paused=${kind === "paused" ? "true" : undefined}
       data-muted=${kind === "muted" ? "true" : undefined}>
-      <span class="status-dot" data-state=${kind} aria-hidden="true"></span> <span>${line}</span>
+      <span class="status-dot" data-state=${kind} role="img" aria-label=${words}></span>
+      ${detail ? html`
+        <span class="room-list-line"><span aria-hidden="true">${`${words} · ${detail}`}</span><span
+          class="visually-hidden">${detail}</span></span>
+        <span class="state-word room-list-state" aria-hidden="true">${words}</span>
+      ` : html`<span class="state-word" aria-hidden="true">${words}</span>`}
     </span>
     ${unread > 0 && html`<span class="unread" data-new="true"><span class="visually-hidden">${unread} new</span><span
       aria-hidden="true">${unread > 99 ? "99+" : unread}</span></span>`}

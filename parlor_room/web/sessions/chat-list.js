@@ -15,7 +15,8 @@ const chatStatusLabels = {
   offline: "Unreachable", connecting: "Connecting…",
 };
 
-// The word beside the dot. A session that is away has a word of its own; its reason stands in the conversation.
+// The word of the state, beside the dot for the eye and on the dot for a screen reader. A session that is away has a word
+// of its own; its reason stands in the conversation.
 function statusWord([kind, text]) {
   if (kind === "connecting" && text.startsWith("Reconnecting")) return "Reconnecting…";
   if (kind === "offline" && text.includes("did not come back")) return "Did not come back";
@@ -41,8 +42,11 @@ function rowTime(entry, state, current) {
 }
 
 // What a session's row shows. index.js puts it in the slot `list-row:session`.
+// The dot carries the state as its text for a screen reader, the word that the row shows beside it. A wide page shows
+// that word no more while all is well (sessions.css), and then the dot's text is the only word of the state.
 export function SessionRow({ entry, state, current, agent }) {
   const status = rowStatus(entry, state, current);
+  const word = statusWord(status);
   const date = rowTime(entry, state, current);
   return html`
     ${agent && html`<${Face} member=${agent} />`}
@@ -50,8 +54,8 @@ export function SessionRow({ entry, state, current, agent }) {
     <time class="session-list-time" hidden=${!date} dateTime=${date?.toISOString()}
           title=${date ? rowDate.format(date) : undefined}>${date && rowClock.format(date)}</time>
     <span class="session-list-status">
-      <span class="status-dot" data-state=${status[0]} aria-hidden="true"></span>
-      <span>${statusWord(status)}</span>
+      <span class="status-dot" data-state=${status[0]} role="img" aria-label=${word}></span>
+      <span class="state-word" aria-hidden="true">${word}</span>
     </span>
   `;
 }

@@ -148,10 +148,11 @@
 }
 
 /* What the look draws in every view: corners and marks. The colors above do the rest. */
-[data-look="clubhouse"] .session-button { border-inline-start-width: 4px; border-radius: 12px; }
-[data-look="clubhouse"] .session-button[aria-current="true"] { border-inline-start-color: var(--signal); }
-[data-look="clubhouse"] .session-button strong { font-weight: 700; }
-[data-look="clubhouse"] .list-heading { padding-inline-start: calc(.65rem + 4px); }
+[data-look="clubhouse"] .session-button { border-radius: 12px; }
+[data-look="clubhouse"] #mobile-session-list .session-button { border-inline-start-width: 4px; }
+[data-look="clubhouse"] #mobile-session-list .session-button[aria-current="true"] { border-inline-start-color: var(--signal); }
+[data-look="clubhouse"] #mobile-session-list .session-button strong { font-weight: 700; }
+[data-look="clubhouse"] #mobile-session-list .list-heading { padding-inline-start: calc(.65rem + 4px); }
 @media (max-width: 44rem) {
   [data-look="clubhouse"] .wordmark { font-weight: 800; letter-spacing: -.02em; }
   [data-look="clubhouse"] .topbar { border-block-end: 1px solid var(--line); }
@@ -160,8 +161,6 @@
 }
 @media (min-width: 44.0625rem) {
   [data-look="clubhouse"] :is(.wordmark, .topbar h1) { font-size: .8125rem; font-weight: 500; }
-  /* The ground alone marks the row. */
-  [data-look="clubhouse"] .session-button[aria-current="true"] { border-color: transparent; }
   [data-look="clubhouse"] .quick-links { border-block-start: 0; }
   [data-look="clubhouse"] .composer-context li { border-color: transparent; }
   [data-look="clubhouse"] .composer { border-radius: .875rem; background: var(--page); box-shadow: 0 2px 8px rgb(0 0 0 / 5%); }
