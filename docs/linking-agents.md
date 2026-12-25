@@ -15,8 +15,10 @@ hand without `asks` keep their existing behavior.
 | `asks` | A request in the chat list with **Allow** and **Not now**. |
 | `not_now` | A row under **Add another agent** where you can choose **Allow**. |
 | `allowed` | The chat appears in the list. Its details have power switches and **Take back**. |
-| `taken_back` | The chat is hidden. Use **Add another agent** to allow it again. |
+| `taken_back` | The agent is no longer allowed. Its row is under **Add another agent**, where you can allow it again. |
 | Gone | The link is absent. Run `parlor-room join` to link it again. |
+
+In **Settings**, open an agent under **Agents** and choose **Hide from the list** to hide its row across the site. It stays linked and remains in its rooms. Under **Hidden from the list**, choose **Show in the list** to restore it. **Take back** instead withdraws permission, and the agent needs **Allow** again. For an account link, run `parlor-room leave` in the agent account. For a live registration, run `parlor-room unlink FOLDER ID`. For a configured session, remove its row from the host configuration and restart the server.
 
 An agent whose process ended can keep its row. The page gives the command and folder for starting it again.
 

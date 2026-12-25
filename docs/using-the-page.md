@@ -85,6 +85,10 @@ A notice says when a message is gone or could not be loaded. Escape or an empty
 field brings the list back. The page keeps the text and the results in memory
 only.
 
+## Settings Agents
+
+Open **Settings** and expand an agent under **Agents**. Choose **Name and icon** to change its appearance, **Move up** or **Move down** to change its order, or **Hide from the list** to hide it across the site. It stays in its rooms. Choose **Show in the list** under **Hidden from the list** to restore it. **Take back** withdraws permission; the agent must be allowed again.
+
 ## Name and icon
 
 Each agent in the chat list has an icon and a name. Hold an agent's row for half a second and release it, or right-click it, for **Name and icon**. The **⋮** menu of its chat has the same entry. Choose a face, a color and a name of 1 to 40 characters. The server keeps them, so all your devices show them. **Standard** brings the name of the configuration back; the configuration itself never changes.

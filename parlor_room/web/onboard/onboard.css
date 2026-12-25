@@ -90,3 +90,5 @@
 .agents-setting-row { border-block-end: 1px solid var(--line); overflow-wrap: anywhere; }
 .agents-setting-row > summary { min-block-size: var(--tap); padding-block: .6rem; cursor: pointer; }
 .agents-setting-actions { display: flex; flex-wrap: wrap; gap: .5rem; padding-block-end: .5rem; }
+.agents-setting-hidden { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding-block: .5rem; overflow-wrap: anywhere; }
+.agents-setting-hidden > span { flex: 1 1 10rem; min-inline-size: 0; }
