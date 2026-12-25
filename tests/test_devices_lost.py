@@ -27,7 +27,8 @@ class EntryRuleTests(unittest.TestCase):
                 changed(by("other"), "bo", {"enabled": True}, now), link(by("lost"), "bo", "old", now - 31 * DAY)]
         ann = {"id": "ann", "label": "Ann", "role": "owner", "enabled": True, "mail": []}
         record = {"accounts": [ann, {**ann, "id": "bo", "role": "viewer"}], "acts": acts,
-                  "passkeys": [{"id": "third", "label": "Third"}]}  # The middle one of the chain is gone.
+                  # The middle one of the chain is gone.
+                  "passkeys": [{"id": name, "label": name, "account": "ann"} for name in ("third", "spare")]}
         report = access_history.new_report("ann", "lost", "Lost", now)
 
         def listed():
@@ -101,7 +102,8 @@ class LostDeviceTests(PasskeySite):
             self.assertEqual(self.stored(), before)
         body = {"report": report["report"], "remove": [raised["id"], by_moss["id"]]}
         status, after = self.act(CLEAN, body, owner)
-        self.assertEqual((status, [row["removable"] for row in after["entries"]]), (200, [False, False, True]))
+        self.assertEqual((status, [(row["removable"], row.get("only")) for row in after["entries"]]),
+                         (200, [(False, None), (False, False), (False, True)]))  # Kite has one passkey: it stays.
         self.assertEqual((self.access.read()["accounts"][1]["role"], self.records()[-1]["count"]), ("viewer", 2))
         self.assertEqual([row["account"] for row in self.access.read()["passkeys"]], [self.owner, "moss", "kite"])
         self.assertEqual(len(self.access.read()["acts"]), len(before[2]))  # The clean-up is no act.

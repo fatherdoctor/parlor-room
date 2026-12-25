@@ -168,9 +168,9 @@ class PasskeyStoryTests(Agents):
         lost = self.act("/api/passkeys/lost", {"passkey": self.passkey_of(phone)}, laptop)
         self.assertEqual(self.me(phone[1])[0], 401)
         found = {(row["kind"], row["account"], row["removable"], row["this"]): row["id"] for row in lost["entries"]}
-        theirs, change = found[("passkey", "moss", True, False)], found[("account", "moss", True, False)]
-        self.assertIn(("passkey", "kite", True, True), found)
-        # All that the page ticks by itself: refused whole, since it holds the only passkey of Moss.
+        theirs, change = found[("passkey", "moss", False, False)], found[("account", "moss", True, False)]
+        self.assertIn(("passkey", "kite", False, True), found)  # The one in use here is now the only one.
+        # The only passkey of Moss has no tick. Sent all the same, it is refused, and nothing else goes with it.
         wanted = {"report": lost["report"], "remove": [theirs, change]}
         _, proof = self.touch_for("/api/passkeys/lost/clean", wanted, laptop[1], laptop[0])
         status, body, fresh, _ = self.call("/api/passkeys/lost/clean", wanted, cookie=laptop[1], touch=proof)

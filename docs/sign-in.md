@@ -58,6 +58,8 @@ The page lists what that passkey allowed in its last 30 days, each with a tick.
 Untick what you want to keep, then:  [Remove what is ticked]  ->  your touch
 ```
 
+The list cannot remove the only passkey of a person: to stop it, turn that person's access off in **People**.
+
 **No other device is signed in.** Go to the terminal of the computer of Parlor Room. `parlor-room key` is for owners
 (with `--account ID` when there is more than one).
 

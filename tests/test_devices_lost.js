@@ -19,6 +19,7 @@ const ENTRIES = [
   entry("e2", { kind: "account", change: { role: ["viewer", "owner"], mail: ["box"], enabled: true } }),
   entry("e3", { kind: "passkey", name: null, removable: false }),
   entry("e4", { kind: "passkey", name: "Desk", this: true }),
+  entry("e5", { kind: "passkey", name: "Slate", removable: false, only: true }),
 ];
 const person = (passkeys, extra = { mode: "passkey" }) => ({
   account: "kite", label: "Kite", role: "viewer", revision: 1, capabilities: ["read"],
@@ -121,7 +122,7 @@ test("a lost device: the report, the list, one box cleared, and what is left", a
     await says("<b>Phone</b> is signed out everywhere. In its last 30 days it allowed this:");
     assert.match((await titles())[0], /report "<b>Phone<\/b>" as lost/);
     for (const words of [/A passkey "<i>Tablet<\/i>" of Moss, on /, "role from Viewer to Owner, mailbox Garden, access turned on",
-      /A passkey of Moss, on .*: already gone/]) await says(words);
+      /A passkey of Moss, on .*: already gone/, /"Slate" of Moss, on .*: the only passkey of this person\. To stop it,/]) await says(words);
     const boxes = dialog.getByRole("checkbox");
     assert.deepEqual(await boxes.evaluateAll(all => all.map(box => box.checked)), [true, true, false], "this device is not ticked");
     await says("(this device)");
@@ -164,8 +165,9 @@ test("a refusal is words at its place", async () => {
     ["remove", refuse(404, "unknown_passkey"), "<b>Phone</b> is gone already."],
     ["remove", refuse(403, "passkey_needed"), "Make your passkey: ask an owner for a link."],
     ["lost", refuse(429, "Too many tries"), "Too many tries."],
-    ["lost", refuse(401, "Touch was refused"), "this device has no access now"],
+    ["lost", refuse(401, "Touch was refused"), "Your passkey was not accepted."],
     ["clean", refuse(409, "last_owner"), "the site needs an owner"],
+    ["clean", refuse(409, "last_passkey"), "a person would have no passkey left"],
     ["clean", refuse(409, "stale"), "The list has changed."],
   ];
   for (const [path, answer, words] of table) {

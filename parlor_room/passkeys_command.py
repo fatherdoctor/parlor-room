@@ -108,11 +108,12 @@ def _page_at(place, url):
 
 
 def say_off(settings, site):
-    """The line of `serve` at its start on a site in link mode. It starts `openssl` once at most, and no failure here
-    keeps the server from starting."""
+    """The line of `serve` at its start on a site in link mode that can turn passkeys on. Where something is missing it
+    says nothing: `doctor` and Settings say what. It starts `openssl` once at most, and no failure here keeps the server
+    from starting."""
     try:
-        if settings.access.mode() == "link":
-            print(passkeys_missing(settings.site) or say("passkeys_off", site=site), file=sys.stderr, flush=True)
+        if settings.access.mode() == "link" and not passkeys_missing(settings.site):
+            print(say("passkeys_off", site=site), file=sys.stderr, flush=True)
     except Exception:  # A hint only. What is wrong with the site shows where the server itself needs it.
         pass
 

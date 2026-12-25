@@ -41,10 +41,7 @@ test("from the first passkey to a lost device and a new person", { skip: !exists
     await dialog.getByRole("button", { name: "Add a device" }).click();
     const second = await device(await dialog.locator(".device-add code").textContent());
     await dialog.evaluate(node => node.close());
-    dialog = await settings(first);
     const passkeys = () => dialog.locator("ul[aria-labelledby=passkeys-title] > li");
-    // The list of passkeys is from when the page was loaded.
-    await first.reload();
 
     // One agent is allowed and its conversation is open. Then one touch allows the two others, and it stays open.
     const cards = first.locator("#session-list");
@@ -79,10 +76,8 @@ test("from the first passkey to a lost device and a new person", { skip: !exists
     await first.evaluate(() => { window.cancel = false; });
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await report();
-    // Signed out at once. The button of the passkey comes only with a reload: the page shows the words of link mode.
-    await second.getByText("This browser is not signed in yet").waitFor({ timeout: 2000 });
-    await second.reload();
-    await second.getByRole("button", { name: "Sign in with a passkey" }).waitFor();
+    // Signed out at once, with the button of a passkey and no reload.
+    await second.getByRole("button", { name: "Sign in with a passkey" }).waitFor({ timeout: 2000 });
     await dialog.getByText("is signed out everywhere").waitFor();
 
     // A new person's link from People.

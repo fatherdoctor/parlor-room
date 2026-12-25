@@ -7,6 +7,10 @@ const LINES = {
   passkey_needed: "Make your passkey: ask an owner for a link.",
 };
 
+// The words for a touch that the server did not take: it says so, or it still asks after the proof. Else null.
+export const touchRefusal = word => word === "Touch was refused" || word === "touch_needed"
+  ? "Your passkey was not accepted. Nothing was changed." : null;
+
 // An answer with a word of ours. `line` is for the person, and stands in the answer too, where the refusals of the rooms have it.
 const withLine = (result, word) =>
   ({ ...result, answer: { ...result.answer, error: word, line: LINES[word] }, line: LINES[word] });

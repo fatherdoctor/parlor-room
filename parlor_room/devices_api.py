@@ -158,7 +158,8 @@ def clean(request, audit):
             return access_history.entries(record, report, actor["id"], session_passkey, public_id)
 
         wanted = set(request.body["remove"])
-        if not wanted <= {entry["id"] for entry in listed() if entry["removable"]}:
+        # An only passkey is let through, so that the guard of the last passkey answers for it and names the reason.
+        if not wanted <= {entry["id"] for entry in listed() if entry["removable"] or entry.get("only")}:
             raise Refused(409, "stale")
         acts = [act for act in record["acts"] if act["id"] in wanted]
         for account in record["accounts"]:

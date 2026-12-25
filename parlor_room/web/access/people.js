@@ -8,11 +8,11 @@
 import { answered, request } from "../core/api.js";
 import { me } from "../core/me.js";
 import { useStore } from "../core/store.js";
+import { touchRefusal } from "../core/touch.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { LinkOnce } from "./link-once.js";
 
 const WAIT_MS = 20000;
-const NOT_ACCEPTED = "Your passkey was not accepted. Nothing was changed.";
 const ROLES = [
   ["owner", "Owner", "All that an operator may do. Also accounts, roles, mail grants, any device, settings and room members."],
   ["operator", "Operator", "All that a viewer may read. Also sends to sessions, stops a turn, answers prompts and posts to the room."],
@@ -40,13 +40,10 @@ function facts(account, pairs) {
     .filter(Boolean).join(" · ");
 }
 
-// The server's words for a touch that it did not take.
-const isRefusedTouch = ({ error }) => error === "Touch was refused" || error === "touch_needed";
-
 function linkRefusal(error) {
   // core/touch.js has the words for these three.
   if (["touch_cancelled", "touch_failed", "passkey_needed"].includes(error.error)) return error.message;
-  if (isRefusedTouch(error)) return NOT_ACCEPTED;
+  if (touchRefusal(error.error)) return touchRefusal(error.error);
   if (error.error === "link_mode") return "No link was made: passkeys are off on this site now.";
   if (error.error === "account_off") return "No link was made: access is off for this account.";
   if (error.status === 401) return "No link was made: you are signed out.";
@@ -292,7 +289,7 @@ export function PeopleSetting() {
   async function refusal(error) {
     // core/touch.js has the words for these three.
     if (["touch_cancelled", "touch_failed", "passkey_needed"].includes(error.error)) return error.message;
-    if (isRefusedTouch(error)) return NOT_ACCEPTED;
+    if (touchRefusal(error.error)) return touchRefusal(error.error);
     if (error.error === "last_owner") return "One owner must stay.";
     if (error.error === "stale") {
       await load();

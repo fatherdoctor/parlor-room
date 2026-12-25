@@ -11,6 +11,7 @@
 import { answered, request } from "../core/api.js";
 import { can, me, refreshMe, setMe } from "../core/me.js";
 import { getState, useStore } from "../core/store.js";
+import { touchRefusal } from "../core/touch.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { ANSWER_MS, LinkOnce } from "./link-once.js";
 import { LostList, LostReport, dayWords, refusal } from "./lost-device.js";
@@ -46,6 +47,7 @@ function deviceWords(device) {
 }
 
 function failure(error) {
+  if (touchRefusal(error.error)) return touchRefusal(error.error);
   // A touch that was not given or not taken, and too many tries, have the words of every passkey act.
   if (error.error?.startsWith("touch_") || error.error === "passkey_needed" || error.status === 429) return refusal(error);
   return REFUSED[error.status] ?? (error.status === undefined
@@ -137,7 +139,7 @@ function linkRefusal({ status, error, message }) {
   // core/touch.js has the words for these two.
   if (error === "touch_failed" || error === "passkey_needed") return message;
   if (error === "link_mode") return "No link was made: passkeys are off on this site now.";
-  if (error === "touch_needed") return "No link was made: your passkey was not accepted. Try again.";
+  if (touchRefusal(error)) return touchRefusal(error);
   if (status === 401) return "No link was made: this device has no access now.";
   if (status === 403) return "No link was made: you may not add a device.";
   if (status === 429) return "Too many tries. Wait a little, then try again.";
@@ -151,9 +153,9 @@ const AddDevice = () => html`
                over="The time of the link is over. Add a device again for a new one." refused=${linkRefusal} />
 `;
 
-function passkeyWords({ syncs, last_used_day }) {
+function passkeyWords({ syncs, last_used_day, this: here }) {
   const used = lastUse({ last_used_day });
-  return `${syncs ? "syncs" : "this device only"}${used ? `, last used ${used}` : ""}`;
+  return `${here ? "in use here, " : ""}${syncs ? "syncs" : "this device only"}${used ? `, last used ${used}` : ""}`;
 }
 
 // The question of each act on a passkey, in the row. `only` is the one passkey of the person, and `found` is the report
@@ -370,6 +372,8 @@ export function DevicesSetting() {
       if (!event.target.closest?.("#open-settings")) return;
       setOpened(count => count + 1);
       setEnded(false);
+      // Another device can have made or removed a passkey since the page was loaded.
+      if (me(getState()).mode === "passkey") void refreshMe();
     };
     document.addEventListener("click", look);
     return () => document.removeEventListener("click", look);

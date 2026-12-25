@@ -8,7 +8,7 @@
 // The options and the credentials are the JSON forms of the W3C's Web Authentication: each buffer is base64url.
 import { request } from "../core/api.js";
 import { events, textElement } from "../core/legacy-dom.js";
-import { me } from "../core/me.js";
+import { me, signedIn } from "../core/me.js";
 import { getState } from "../core/store.js";
 import { setSessionStatus } from "../messages/ui-messages.js";
 
@@ -176,12 +176,16 @@ export function firstPasskey(key, fragment) {
 
 // The page of a browser that nobody is signed in with. True after a sign-in, and false when this site has none with
 // passkeys: nothing was drawn then, or the site changed before the press.
-export async function offerSignIn() {
+export async function offerSignIn(shown = () => {}) {
   const fragment = location.hash;
   const help = textElement("p", "Lost your device? Run ", "passkey-help");
   help.append(textElement("code", "parlor-room key"), " on the computer where Parlor Room runs.");
   const view = makeView(SIGN_IN);
   view.box.append(help);
+  const draw = () => {
+    shown(view.box);
+    show(view);
+  };
   let offer = null;
   const look = async () => {
     offer = null;
@@ -194,11 +198,11 @@ export async function offerSignIn() {
   };
   try {
     if (!await look()) return false;
-    show(view);
+    draw();
     // The page is on its way to another address, or says why there is no button.
     if (!isReady(view, offer, fragment)) return new Promise(() => {});
   } catch (error) {
-    show(view);
+    draw();
     sayFailure(view, error);
   }
   return pressed(view, async () => {
@@ -213,10 +217,29 @@ export async function offerSignIn() {
   });
 }
 
-// Called after `loadMe`. A cookie from before the site had passkeys still opens the rooms. The server marks it with
-// `make_passkey` in the answer of /api/me, and a site in link mode marks nobody.
+let offered = null; // The view of the sign-in that was offered on a page that was in use.
+let asked = false;
+
+// The person was signed out while the page was open, and the page says so. A site with passkeys offers its button there,
+// as after a reload. The server is asked once: a later refusal only draws the words again, and the view goes back over
+// them. A site in link mode keeps the words. After the sign-in only loading again is sure to start every part anew.
+export function signInAgain() {
+  if (offered) events.replaceChildren(offered);
+  if (asked) return;
+  asked = true;
+  void offerSignIn(view => { offered = view; }).then(done => {
+    if (!done) return;
+    signedIn();
+    window.history.replaceState(null, "", window.location.pathname);
+    window.location.reload();
+  });
+}
+
+// Called after `loadMe`. A cookie from before the site had passkeys still opens the rooms. /api/me says it: the site is
+// in passkey mode, and no passkey made this sign-in.
 export function showPasskeyNote() {
-  if (me(getState()).make_passkey !== true) return;
+  const { mode, has_passkey: hasPasskey } = me(getState());
+  if (mode !== "passkey" || hasPasskey !== false) return;
   document.querySelector(".workspace").append(
     textElement("p", "Make your passkey: ask an owner for a link", "passkey-note"));
 }

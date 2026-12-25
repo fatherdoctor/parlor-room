@@ -86,6 +86,7 @@ def entries(record, report, asking, session_passkey, short):
     public ID of a passkey."""
     accounts = {row["id"]: row for row in record["accounts"]}
     names = {row["id"]: row["label"] for row in record["passkeys"]}
+    held = [row["account"] for row in record["passkeys"]]
     acts = [act for act in record["acts"] if act["at"] >= report["at"] - ACT_SECONDS]
     chain, more = {report["passkey"]}, True
     while more:  # A set only grows, so a loop of passkeys ends too.
@@ -101,8 +102,10 @@ def entries(record, report, asking, session_passkey, short):
                  "at": act["at"], "this": False}
         if act["kind"] == "link":
             ident = act["passkey"]
-            entry.update(kind="passkey", passkey=short(ident), name=names.get(ident), removable=ident in names,
-                         this=ident == session_passkey)
+            # The only passkey of a person stays: the page does not remove the last one (devices_api._drop).
+            only = ident in names and held.count(account["id"]) == 1
+            entry.update(kind="passkey", passkey=short(ident), name=names.get(ident), removable=ident in names and not only,
+                         only=only, this=ident == session_passkey)
         else:
             without = taken_back(account, [act["change"]])
             entry.update(change=act["change"], removable=any(account[key] != without[key] for key in without))

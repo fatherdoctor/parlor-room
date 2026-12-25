@@ -160,9 +160,11 @@ export const refreshMe = () => check(true);
 async function check(fresh = false) {
   if (ended) return;
   // The sign-in screen can show drafts for recovery after a refused request. A second refusal says nothing new and must
-  // not take them. This is read before the question: a refusal that another request gets meanwhile does not count.
+  // not take them, nor end a sign-in with the passkey that is under way there. This is read before the question: a refusal
+  // that another request gets meanwhile does not count.
   // An empty list alone does not say so: a person who is signed in can have no chat.
-  const keepsDrafts = getState().sessions?.length === 0 && document.getElementById("draft-recovery")?.hidden === false;
+  const keepsDrafts = getState().sessions?.length === 0
+    && (document.getElementById("draft-recovery")?.hidden === false || document.querySelector(".sign-in.passkey") !== null);
   let gone = false;
   try {
     const answer = await askMe();

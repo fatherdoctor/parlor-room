@@ -4,6 +4,7 @@
 import { answered } from "../core/api.js";
 import { me } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
+import { touchRefusal } from "../core/touch.js";
 import { text } from "../room-feed/members.js";
 import { isAllowed } from "../room-feed/rename.js";
 import { ask, refreshUntil, refusal } from "../rooms/new-room.js";
@@ -99,8 +100,7 @@ function joinWords(cards) {
 
 const POWER_WORDS = { write: label => `let the page write to ${label}`, wake: label => `let the room wake ${label}` };
 
-const refusedWords = error => error.answer?.error === "Touch was refused" || error.answer?.error === "touch_needed"
-  ? "Your passkey was not accepted. Nothing was changed." : refusal(error);
+const refusedWords = error => touchRefusal(error.answer?.error) ?? refusal(error);
 
 // What a refusal means for the page: { field, words }. Without words the row says it all.
 function settleRefusal(error, id, fields) {
@@ -325,6 +325,8 @@ function AllowAll({ agents, onDone }) {
     }
     for (const { agent } of cards) setDraft(agent, null);
     onDone?.();
+    // The list of chats shows them now, as after one "Allow". No chat opens.
+    await refreshUntil(entries => cards.every(card => entries.some(entry => entry.id === card.agent)));
   }
 
   return html`

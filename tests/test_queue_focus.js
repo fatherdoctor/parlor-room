@@ -54,7 +54,7 @@ function openComposer() {
     approvals: { replaceChildren() {} }, events: { replaceChildren() {} },
     setTimeout: (act, ms) => timers.push([act, ms]), clearTimeout() {},
     renderEvents() {}, conversationHistory: {}, turnControls: {}, activityStatus: {}, setNotice() {}, setSessionStatus() {}, renderSessions() {},
-    renderContextChips() {},
+    renderContextChips() {}, signInAgain() {},
     element: id => elements[id] ?? {},
     textElement: (tag, text) => ({ tag, text }),
     renderFooter() { env.syncComposer(); env.showDraftRecovery(state); },

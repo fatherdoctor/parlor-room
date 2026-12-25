@@ -551,6 +551,7 @@ function passkeyTests() {
       await press();
       await list.locator(".join-card, .join-all").first().waitFor({ state: "detached" });
       await until(async () => await list.locator(".join-card").count() === 0, "all cards go");
+      await page.locator('#session-list [data-session="claude-moss"]').waitFor({ state: "attached", timeout: 3000 });
       assert.deepEqual(server.posts.at(-1), ["allow", { agents: [
         { agent: "claude-rivet", handle: "rivet", write: true, wake: true },
         { agent: "claude-moss", handle: "scout", write: false, wake: true },

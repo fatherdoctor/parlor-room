@@ -100,6 +100,7 @@ test("each passkey has its name, whether it syncs, and the day of its last use",
       for (const part of parts) assert.ok(words[index].includes(part), `${part}: ${words[index]}`);
     }
     assert.ok(!words[1].includes("syncs"));
+    assert.deepEqual(words.map(row => row.includes("in use here")), [true, false]);
     assert.equal(await button.count(), 1);
     assert.equal(await dialog.getByRole("list", { name: "Devices", exact: true }).getByRole("listitem").count(), 1, "the devices stay below");
   });

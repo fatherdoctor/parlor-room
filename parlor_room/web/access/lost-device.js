@@ -5,7 +5,9 @@
 // POST /api/passkeys/lost {passkey} and POST /api/passkeys/lost/clean {report, remove} give `entries`:
 // [{ id, kind: "passkey" | "account", account, label, at, removable, this, name, change: { role, enabled, mail } }].
 import { answered, request } from "../core/api.js";
-import { refreshMe } from "../core/me.js";
+import { me, refreshMe } from "../core/me.js";
+import { useStore } from "../core/store.js";
+import { touchRefusal } from "../core/touch.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { ANSWER_MS } from "./link-once.js";
 import { roleName } from "./people.js";
@@ -18,7 +20,6 @@ export function dayWords(date, timeZone) {
 
 const WORDS = {
   link_mode: "Passkeys are off on this site now. Nothing was changed.",
-  touch_needed: "Your passkey was not accepted. Try again.",
   last_passkey: "Not removed: it is the last passkey of an account. Only parlor-room key removes that one.",
   last_owner: "Nothing was changed: the site needs an owner.",
   stale: "The list has changed. Load it again.",
@@ -29,7 +30,7 @@ const WORDS = {
 export function refusal({ status, error, message }) {
   // core/touch.js has the words for these.
   if (["touch_cancelled", "touch_failed", "passkey_needed"].includes(error)) return message;
-  if (WORDS[error]) return WORDS[error];
+  if (WORDS[error] || touchRefusal(error)) return WORDS[error] ?? touchRefusal(error);
   if (status === 401) return "Not done: this device has no access now.";
   if (status === 403) return "Not done: you may not do this.";
   if (status === 429) return "Too many tries. Wait a little, then try again.";
@@ -55,6 +56,7 @@ export function LostList({ passkey, name, found, mail, onFound, onClose }) {
   const [cleaned, setCleaned] = useState(false);
   const sent = useRef(false);
   const { entries } = found;
+  const own = useStore(state => me(state).account);
   // The passkey that is in use here is not ticked: to remove it signs this device out.
   const ticked = entry => picks[entry.id] ?? !entry.this;
   const removable = entries.filter(entry => entry.removable);
@@ -72,7 +74,10 @@ export function LostList({ passkey, name, found, mail, onFound, onClose }) {
       done(answer);
     } catch (error) {
       setStale(["stale", "unknown_report"].includes(error.error));
-      setNote(refusal(error));
+      // Here the last passkey is what the ticks together would leave a person without.
+      setNote(error.error === "last_passkey" && path.endsWith("/clean")
+        ? "Nothing was removed: a person would have no passkey left. Keep one, or turn access off in People."
+        : refusal(error));
       if (error.status === 401) void refreshMe();
     }
     sent.current = false;
@@ -109,7 +114,8 @@ export function LostList({ passkey, name, found, mail, onFound, onClose }) {
                          onChange=${event => setPicks({ ...picks, [entry.id]: event.currentTarget.checked })} />
                   <span>Remove: ${entryWords(entry, mail)}${entry.this ? " (this device)" : ""}</span>
                 </label>
-              ` : html`<p class="lost-entry">${entryWords(entry, mail)}: already gone</p>`}
+              ` : html`<p class="lost-entry">${entryWords(entry, mail)}: ${!entry.only ? "already gone"
+                : `the only passkey of this person.${entry.account === own ? "" : " To stop it, turn access off in People."}`}</p>`}
             </li>
           `)}
         </ul>

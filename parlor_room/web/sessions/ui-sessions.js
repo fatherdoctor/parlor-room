@@ -5,7 +5,7 @@
 import { displayedRecovery, showDraftRecovery, syncComposer } from "../composer/ui-composer.js";
 import { request } from "../core/api.js";
 import {
-  activityStatus, answerUpcalls, approvals, conversationHistory, drawer, element, events, lists, message, rail, sessionsButton,
+  activityStatus, answerUpcalls, upcalls, approvals, conversationHistory, drawer, element, events, lists, message, rail, sessionsButton,
   setNotice, textElement,
 } from "../core/legacy-dom.js";
 import { createSlice } from "../core/store.js";
@@ -64,6 +64,7 @@ function markChoice(choosing) {
   if (!choosing && rail.contains(document.activeElement) && rail.offsetWidth === 0) sessionsButton.focus();
 }
 
+const { signInAgain } = upcalls("signInAgain");
 answerUpcalls({ accessRequired, chatNamed, moveChat, refreshSessionSummaries, renderSessions });
 
 export function accessRequired(text = "This browser is not signed in yet. Each browser signs in once. To get an access link, run parlor-room enroll-device on the computer where Parlor Room runs, then open the link in this browser. If someone else runs Parlor Room, ask them for a link.", recoveredDrafts = displayedRecovery) {
@@ -92,6 +93,7 @@ export function accessRequired(text = "This browser is not signed in yet. Each b
   setSessionStatus("plain", "Access required");
   renderSessions();
   syncComposer();
+  signInAgain();
 }
 
 function renderQuickLinks() {

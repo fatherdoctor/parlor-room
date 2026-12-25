@@ -220,7 +220,8 @@ test("a site without passkeys shows the words that ask for a link", async () => 
 });
 
 test("an old cookie opens the page and says how to get a passkey, without a touch", async () => {
-  for (const [extra, count] of [[{ make_passkey: true }, 1], [{}, 0]]) {
+  for (const [extra, count] of [[{ mode: "passkey", has_passkey: false }, 1], [{ mode: "passkey", has_passkey: true }, 0],
+    [{ mode: "link", has_passkey: false }, 0]]) {
     await withPage(async ({ page, server, sheets, started }) => {
       await started();
       assert.equal(await page.getByText(NOTE).filter({ visible: true }).count(), count);
