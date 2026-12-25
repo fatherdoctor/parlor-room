@@ -7,9 +7,8 @@
 import { answered, request } from "../core/api.js";
 import { refreshMe } from "../core/me.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { ANSWER_MS } from "./link-once.js";
 import { roleName } from "./people.js";
-
-export const ANSWER_MS = 20000;
 
 // The year is there only when it is not this one. A stored day has no time zone, so it is read and written in UTC.
 export function dayWords(date, timeZone) {

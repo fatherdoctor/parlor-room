@@ -60,6 +60,7 @@ async function withPage(run, { width = 1280, agents = [], chats = [demo], refuse
       server.posts.push([word, body]);
       const refused = refuse(word, body, server);
       if (refused) return refused;
+      if (body.agents && word === "allow") return { json: { agents: body.agents.map(does.allow) } };
       if (pathname.startsWith("/api/agents/")) return { json: { agent: does[word](body) } };
       if (word === "enroll") server.signedIn = true;
       if (word !== "rooms") return { json: word === "send" ? { delivery: "confirmed" } : {} };
@@ -493,6 +494,73 @@ function askingTests() {
   });
 }
 
+// The page of a site with passkeys. Every touch is cancelled, and its dialog's title is kept.
+const usePasskeys = page => page.evaluate(async () => {
+  window.titles = [];
+  Object.defineProperty(navigator, "credentials", { value: { get: async () => {
+    window.titles.push(document.getElementById("touch-title").textContent.replace("Confirm it is you: ", ""));
+    throw new DOMException("No", "NotAllowedError");
+  } } });
+  (await import("/core/me.js")).setMe({ account: "account-rivet", role: "owner", capabilities: ["read", "write", "administer"],
+    mail: [], devices: [], mode: "passkey" });
+});
+const touchNeeded = { status: 401, json: { error: "touch_needed", publicKey: { challenge: "AA" } } };
+const CANCELLED = "Cancelled. Nothing was changed.";
+
+function passkeyTests() {
+  test("in passkey mode each act names what it gives, and a cancel changes nothing", async () => {
+    await withPage(async ({ page, list, cardIn, openChat, openDetails }) => {
+      await cardIn(list, "Moss").getByRole("switch").nth(1).click();
+      await usePasskeys(page);
+      const all = list.locator(".join-all");
+      await all.getByRole("button", { name: "Allow all 2" }).click();
+      await all.getByText(CANCELLED).waitFor();
+      const card = cardIn(list, "Rivet");
+      await card.getByRole("button", { name: "Allow", exact: true }).click();
+      await card.getByText(CANCELLED).waitFor();
+      await openChat("claude-kite");
+      const wake = (await openDetails()).getByRole("switch").nth(1);
+      await wake.click();
+      await page.locator("#details-dialog").getByText(CANCELLED).waitFor();
+      assert.equal(await wake.isChecked(), false);
+      assert.deepEqual(await page.evaluate(() => window.titles), [
+        "allow Rivet and Moss to join: you can write to Rivet and Moss; the room can wake Rivet",
+        "allow Rivet to join: you can write to it, the room can wake it",
+        "let the room wake Kite",
+      ]);
+    }, { agents: [agentOf("Rivet"), agentOf("Moss"), allowedOf("Kite", { wake: false })],
+      refuse: word => word === "allow" || word === "powers" ? touchNeeded : null });
+  });
+
+  test("Allow all sends what the cards show, shows a refusal at its card and guesses no name", async () => {
+    let refused = true;
+    await withPage(async ({ page, server, list, cardIn }) => {
+      const field = cardIn(list, "Moss").getByLabel("@ name");
+      await field.fill("");
+      assert.equal(await list.locator(".join-all").count(), 0, "not in link mode");
+      await usePasskeys(page);
+      const press = () => list.getByRole("button", { name: "Allow all 2" }).click();
+      await press();
+      await cardIn(list, "Moss").getByRole("alert").filter({ hasText: /letters/ }).waitFor();
+      assert.equal(server.posts.length, 0);
+      await field.fill("@Scout");
+      await cardIn(list, "Moss").getByRole("switch").nth(0).click();
+      await press();
+      await cardIn(list, "Moss").getByRole("alert").filter({ hasText: "Another agent has this @ name" }).waitFor();
+      refused = false;
+      await press();
+      await list.locator(".join-card, .join-all").first().waitFor({ state: "detached" });
+      await until(async () => await list.locator(".join-card").count() === 0, "all cards go");
+      assert.deepEqual(server.posts.at(-1), ["allow", { agents: [
+        { agent: "claude-rivet", handle: "rivet", write: true, wake: true },
+        { agent: "claude-moss", handle: "scout", write: false, wake: true },
+      ] }]);
+      assert.equal(new URL(page.url()).hash, "#s=demo");
+    }, { start: "#s=demo", agents: [agentOf("Rivet"), agentOf("Moss")],
+      refuse: word => word === "allow" && refused ? { status: 409, json: { error: "handle_taken", refused: "claude-moss" } } : null });
+  });
+}
+
 function signInTests() {
   const field = "key";
   const link = `#${new URLSearchParams([[field, "value"]])}`;
@@ -525,4 +593,5 @@ if (require.main === module) {
   laterTests();
   askingTests();
   signInTests();
+  passkeyTests();
 }

@@ -9,17 +9,17 @@
 // sections 5 and 11). POST /api/devices/link {} gives { link, seconds } after a touch. A passkey is named with
 // /api/passkeys/label and removed with /api/passkeys/remove; lost-device.js has the lost one.
 import { answered, request } from "../core/api.js";
-import { can, identityEnded, me, refreshMe, setMe } from "../core/me.js";
+import { can, me, refreshMe, setMe } from "../core/me.js";
 import { getState, useStore } from "../core/store.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { ANSWER_MS, LostList, LostReport, dayWords, refusal } from "./lost-device.js";
+import { ANSWER_MS, LinkOnce } from "./link-once.js";
+import { LostList, LostReport, dayWords, refusal } from "./lost-device.js";
 
 const LIST_FAILED = "Could not load the devices of the other people. Open Settings again to try again.";
 const REFUSED = {
   401: "Not signed out: this device has no access now. Open a new sign-in link.",
   403: "Not signed out: your role may not sign out this device.",
 };
-const LINK_SECONDS = 600;
 const PASSKEYS_OFF = {
   name_needed: "Passkeys are off: this site has no name that a passkey can use (HTTPS with a trusted certificate, or parlor.localhost).",
   openssl_needed: "Passkeys are off: they need the program openssl, version 1.1.1 or newer, at /usr/bin/openssl.",
@@ -133,6 +133,7 @@ function Device({ device, of, passkeys, turn, onGone }) {
 }
 
 function linkRefusal({ status, error, message }) {
+  if (error === "touch_cancelled") return "";
   // core/touch.js has the words for these two.
   if (error === "touch_failed" || error === "passkey_needed") return message;
   if (error === "link_mode") return "No link was made: passkeys are off on this site now.";
@@ -143,87 +144,12 @@ function linkRefusal({ status, error, message }) {
   return status === undefined ? "No answer came. Try again." : "Could not make a link. Try again.";
 }
 
-// The link is a way in, so only the state of this component holds it. DevicesSetting draws a new one, with a new `key`,
-// when Settings closes and when the identity ends.
-function AddDevice() {
-  const [made, setMade] = useState(null); // {link, seconds}
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState("");
-  const sent = useRef(false);
-  const here = useRef(true);
-  const opener = useRef(null);
-  const box = useRef(null);
-  const code = useRef(null);
-
-  useEffect(() => {
-    here.current = true;
-    return () => { here.current = false; };
-  }, []);
-  useEffect(() => {
-    if (!made) return undefined;
-    const timer = setTimeout(() => {
-      // The button "Copy" goes away with the link.
-      if (box.current?.contains(document.activeElement)) opener.current?.focus();
-      setMade(null);
-      setNote("The time of the link is over. Add a device again for a new one.");
-    }, made.seconds * 1000);
-    return () => clearTimeout(timer);
-  }, [made]);
-
-  async function add() {
-    if (sent.current) return;
-    sent.current = true;
-    setBusy(true);
-    setNote("");
-    let words = "";
-    let answer = null;
-    try {
-      answer = await answered(request("/api/devices/link", {}, "add a device"), ANSWER_MS);
-      if (typeof answer?.link !== "string" || !answer.link) {
-        answer = null;
-        words = "Could not make a link. Try again.";
-      }
-    } catch (error) {
-      if (error.error !== "touch_cancelled") words = linkRefusal(error);
-    }
-    sent.current = false;
-    // Settings closed, or the identity ended, while the answer was on its way.
-    if (!here.current || identityEnded()) return;
-    setBusy(false);
-    if (answer) {
-      setMade({ link: answer.link, seconds: answer.seconds > 0 ? answer.seconds : LINK_SECONDS });
-      words = "The link is ready. Open it on the new device.";
-    }
-    setNote(words);
-  }
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(made.link);
-      setNote("Copied.");
-    } catch {
-      // A page on plain HTTP has no clipboard, and a browser can refuse it. The link can be gone by now.
-      if (!code.current) return;
-      window.getSelection().selectAllChildren(code.current);
-      setNote("The link is selected. Copy it from here.");
-    }
-  }
-
-  return html`
-    <div class="device-add">
-      <button type="button" class="secondary" ref=${opener} aria-disabled=${busy ? "true" : undefined}
-              onClick=${add}>Add a device</button>
-      ${made ? html`
-        <div ref=${box}>
-          <code ref=${code}>${made.link}</code>
-          <button type="button" class="secondary" onClick=${copy}>Copy</button>
-          <p class="dialog-note">Works once, for ten minutes.</p>
-        </div>
-      ` : null}
-      <p class="dialog-note" role="status">${note}</p>
-    </div>
-  `;
-}
+// DevicesSetting draws a new one, with a new `key`, when Settings closes and when the identity ends.
+const AddDevice = () => html`
+  <${LinkOnce} className="device-add" label="Add a device" path="/api/devices/link" body=${{}} words="add a device"
+               ready="The link is ready. Open it on the new device." hint="Works once, for ten minutes."
+               over="The time of the link is over. Add a device again for a new one." refused=${linkRefusal} />
+`;
 
 function passkeyWords({ syncs, last_used_day }) {
   const used = lastUse({ last_used_day });
