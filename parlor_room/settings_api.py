@@ -9,8 +9,12 @@ of its own for the same agent. The icon is one: for an agent that is in a room i
 the configuration does not change, and an answer always holds it. A group room is no agent and takes only a `face`, its
 picture in the list: a name (`/api/rooms/rename` changes it) and a color are refused. Its picture goes with the room.
 
+`hidden` takes `{"chat": ID, "hidden": true}` or false. An owner can hide an agent row or restore it, even while
+it is absent. Hiding changes the list only; it does not change access to the agent or its conversation.
+
 Each choice belongs to the person and not to a device, so it is in a small file beside the access file, and
-`GET /api/sessions` gives it to every signed-in device. All other settings are edited on the host.
+`GET /api/sessions` applies them to every signed-in device. Only an owner gets hidden-row metadata. All other
+settings are edited on the host.
 """
 
 import json
@@ -253,6 +257,23 @@ def agent_of(settings, chat):
     raise Refusal(404, "unknown_chat")
 
 
+def set_hidden(request):
+    chat, hidden = request.body.get("chat"), request.body.get("hidden")
+    if not isinstance(hidden, bool):
+        raise Refusal(422, "invalid_hidden")
+    stored = read_hidden(request.settings.access)
+    if not (isinstance(chat, str) and not hidden and chat in stored):
+        if agent_of(request.settings, chat) is None:
+            raise Refusal(422, "invalid_hidden")
+    if hidden and chat not in stored:
+        stored.append(chat)
+        write_hidden(request.settings.access, stored)
+    elif not hidden and chat in stored:
+        stored.remove(chat)
+        write_hidden(request.settings.access, stored)
+    return {"chat": chat, "hidden": hidden}
+
+
 def keep_choice(settings, chat, values):
     """Store the values that are not None for one row of the list, and return them. Without one the row has no choice."""
     chats = without_deleted(settings, read_chats(settings.access))
@@ -291,12 +312,15 @@ def set_chat(request):
 
 
 ORDER_ROUTE = ("POST", "/api/settings/order")
-# Like the other shared settings, order is changed by the owner.
+HIDDEN_ROUTE = ("POST", "/api/settings/hidden")
+# Only the owner changes order and hidden rows.
 PERMISSIONS[ORDER_ROUTE] = "owner"
+PERMISSIONS[HIDDEN_ROUTE] = "owner"
 
 
 ROUTES = {
     ORDER_ROUTE: Route(handler=saving(set_order), action="set_order"),
+    HIDDEN_ROUTE: Route(handler=saving(set_hidden), action="set_hidden"),
     ("POST", "/api/settings/color"): Route(handler=saving(set_color), action="set_color"),
     ("POST", "/api/settings/chat"): Route(handler=saving(set_chat), action="set_chat"),
 }
