@@ -28,7 +28,7 @@ function snapshotOf(room, extra = {}) {
 
 // `refuse(path, body, count)` gives the answer of a request that the fake does not do.
 async function withPage(run, { width = 1280, rooms = [], agents = [rivet, moss], chats = [chat], refuse = () => null,
-  added = () => ({}), takes = true } = {}) {
+  added = () => ({}), takes = true, site = {} } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await browser.newPage({ viewport: { width, height: 740 } });
@@ -77,7 +77,7 @@ async function withPage(run, { width = 1280, rooms = [], agents = [rivet, moss],
       const { pathname } = new URL(route.request().url());
       if (pathname === "/api/sessions") {
         server.reads += 1;
-        return route.fulfill({ json: { site: { name: "Example site" }, sessions: [...server.chats, ...server.rooms.map(entryOf)] } });
+        return route.fulfill({ json: { site: { name: "Example site", ...site }, sessions: [...server.chats, ...server.rooms.map(entryOf)] } });
       }
       if (pathname === "/api/room/summary" && server.gone.has(new URL(route.request().url()).searchParams.get("room"))) {
         return route.fulfill({ status: 410, json: { error: "room_deleted" } });
@@ -104,7 +104,8 @@ async function withPage(run, { width = 1280, rooms = [], agents = [rivet, moss],
     const list = page.locator(width === 360 ? "#mobile-session-list" : "#session-list");
     const tools = {
       page, server, emit, list, dialog: page.locator("dialog.rooms-dialog[open]"),
-      button: list.getByRole("button", { name: "New room" }), dots: page.getByRole("button", { name: "More", exact: true }),
+      // A phone has the button in the heading of the list, a wide page in a row above the list.
+      button: (width === 360 ? list : page.locator("#session-rail")).getByRole("button", { name: "New room" }), dots: page.getByRole("button", { name: "More", exact: true }),
       entries: page.getByRole("menu").getByRole("group", { name: "Room" }).getByRole("menuitem"),
       // The page skips a refresh while another one runs, so this asks until the list was read.
       refresh: async () => {
@@ -137,48 +138,104 @@ async function until(check, words) {
   }
 }
 
-// --- The heading ---
+// --- The button ---
 
 for (const width of WIDTHS) {
-  test(`at ${width} px the heading and its button stand with no room, inside the list`, async () => {
+  test(`at ${width} px the heading and the button stand with no room, each at its place`, async () => {
     await withPage(async ({ page, list, button, showList }) => {
       await showList();
       await button.waitFor();
+      assert.equal(await button.count(), 1);
       assert.equal(await list.getByRole("heading", { name: /^Rooms/ }).count(), 1);
       const [box, around] = [await button.boundingBox(), await list.boundingBox()];
-      assert.ok(box.width >= 44 && box.height >= 44, JSON.stringify(box));
-      assert.ok(Math.abs(box.x + box.width - around.x - around.width) <= 1, "at the right end");
-      assert.equal(await button.locator(".words").isVisible(), width === 1280, "a phone has only the plus");
+      if (width === 360) {
+        assert.ok(box.width >= 44 && box.height >= 44, JSON.stringify(box));
+        assert.ok(Math.abs(box.x + box.width - around.x - around.width) <= 1, "at the right end");
+        assert.equal((await button.textContent()).trim(), "+", "a phone has only the plus");
+      } else {
+        const name = await page.locator(".wordmark").boundingBox();
+        assert.equal(Math.round(box.height), 32, "2rem");
+        assert.ok(name.y + name.height <= box.y && box.y + box.height <= around.y, "between the name of the site and the chats");
+        assert.ok(Math.abs(box.x - around.x) <= 1 && Math.abs(box.width - around.width) <= 1, "as wide as the rows");
+      }
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     }, { width });
   });
 }
 
-test("the button of a site without any session stays when the list is drawn", async () => {
-  await withPage(async ({ server, button, refresh, list, hasFocus }) => {
-    await button.focus();
-    const first = await button.elementHandle();
-    await refresh();
-    server.chats = [chat];
-    await refresh();
-    await list.locator('[data-session="demo"]').waitFor();
-    assert.equal(await button.evaluate((node, before) => node === before, first), true);
-    assert.equal(await hasFocus(button), true);
-  }, { chats: [] });
+for (const width of WIDTHS) {
+  test(`at ${width} px the button of a site without any session stays when the list is drawn`, async () => {
+    await withPage(async ({ server, button, refresh, list, showList, hasFocus }) => {
+      await showList();
+      await button.focus();
+      const first = await button.elementHandle();
+      await refresh();
+      assert.equal(await hasFocus(button), true);
+      server.chats = [chat];
+      await refresh();
+      await list.locator('[data-session="demo"]').waitFor({ state: "attached" });
+      assert.equal(await first.evaluate(node => node.isConnected), true);
+      // On a phone the first chat opens and closes the list, and the focus goes with it.
+      if (width !== 360) assert.equal(await hasFocus(button), true);
+    }, { width, chats: [] });
+  });
+
+  test(`at ${width} px a chat and a room that come leave the button its focus, and the order is right`, async () => {
+    await withPage(async ({ page, server, list, button, refresh, showList, hasFocus }) => {
+      await showList();
+      await button.focus();
+      server.chats = [chat, { ...chat, id: "late", label: "Late chat" }];
+      server.rooms = [garden];
+      await refresh();
+      // The note of the order says nothing here, so a person sees and hears nothing of it.
+      await until(() => list.evaluate(node => [...node.children]
+        .filter(item => item.getAttribute("role") !== "status" || item.textContent)
+        .map(item => item.dataset.session ?? item.dataset.group).join() === "agents,demo,late,rooms,r-1a2b3c4d"), "the order");
+      assert.equal(await hasFocus(button), true);
+    }, { width });
+  });
+}
+
+// --- The foot of the side menu ---
+
+test("on a wide page the foot has the person and the gear, and a long list scrolls above it", async () => {
+  const chats = [chat, ...Array.from({ length: 40 }, (_, index) => ({ ...chat, id: `demo-${index}`, label: `Demo chat ${index}` }))];
+  // The name that the person chose, and how high the foot is at each text size.
+  for (const [site, name, size, height] of [[{}, "You", "standard", 44], [{ person: { name: "Juniper", look: null, face: "owl" } }, "Juniper", "large", 55]]) {
+    await withPage(async ({ page, list, hasFocus }) => {
+      await page.evaluate(word => { document.documentElement.dataset.textSize = word; }, size);
+      const foot = page.locator(".rail-foot"), gear = foot.getByRole("button", { name: "Settings" });
+      await foot.getByText(name, { exact: true }).waitFor();
+      if (site.person) assert.equal(await foot.locator(".face").getAttribute("data-face"), "owl");
+      const last = list.locator("[data-session]").last();
+      await last.scrollIntoViewIfNeeded();
+      const [box, row, face, person, wheel] = await Promise.all([foot, last, foot.locator(".face"), foot.getByText(name, { exact: true }), gear]
+        .map(node => node.boundingBox()));
+      assert.deepEqual([Math.round(box.x), Math.round(box.y + box.height), Math.round(box.height)], [0, 740, height], "at the lower left");
+      assert.ok(row.y + row.height <= box.y, `the last chat is above the foot: ${JSON.stringify([row, box])}`);
+      assert.ok(face.x + face.width <= person.x && person.x + person.width <= wheel.x, "the face, the name, the gear");
+      assert.equal(await page.locator(".rail-foot .usage-ring").count(), 0, "no number, no ring");
+
+      await gear.click();
+      const dialog = page.locator("#settings-dialog[open]");
+      await dialog.waitFor();
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      assert.equal(await hasFocus(gear), true);
+      await page.locator("#open-menu").click();
+      assert.equal(await page.getByRole("menuitem", { name: "Settings", exact: true }).isVisible(), true, "the menu keeps its entry");
+    }, { chats, site });
+  }
 });
 
-test("a chat and a room that come leave the button its focus, and the order is right", async () => {
-  await withPage(async ({ page, server, button, refresh, hasFocus }) => {
-    await button.focus();
-    server.chats = [chat, { ...chat, id: "late", label: "Late chat" }];
-    server.rooms = [garden];
-    await refresh();
-    // The note of the order says nothing here, so a person sees and hears nothing of it.
-    await page.waitForFunction(() => [...document.querySelector("#session-list").children]
-      .filter(node => node.getAttribute("role") !== "status" || node.textContent)
-      .map(node => node.dataset.session ?? node.dataset.group).join() === "agents,demo,late,rooms,r-1a2b3c4d");
-    assert.equal(await hasFocus(button), true);
-  });
+test("a phone has no foot and no row above the list, also where the list is the page", async () => {
+  await withPage(async ({ page, button }) => {
+    await page.evaluate(() => { location.hash = ""; });
+    await page.locator(".workspace[data-fresh]").waitFor();
+    await page.locator("#session-rail .new-room").waitFor();
+    assert.equal(await button.count(), 0, "the drawer is closed");
+    for (const part of [".rail-foot", ".new-room-row"]) assert.equal(await page.locator(part).isVisible(), false, part);
+  }, { width: 360, chats: [chat, { ...chat, id: "late", label: "Late chat" }] });
 });
 
 test("what the answer of GET /api/rooms does to the button", async () => {
@@ -197,6 +254,7 @@ test("what the answer of GET /api/rooms does to the button", async () => {
       } else {
         await page.waitForTimeout(200);
         assert.deepEqual(await list.locator("h2, .new-room").allTextContents(), ["Agents"]);
+        assert.equal(await button.count(), 0);
       }
     }, { refuse: what => what === "GET" ? answer : null });
   }
@@ -652,9 +710,10 @@ test("until a new room takes agents nothing offers one, and the rooms that are t
     await dots.click();
     assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Delete room"]);
   }, { rooms: [garden], takes: false });
-  await withPage(async ({ page, list }) => {
+  await withPage(async ({ page, list, button }) => {
     await page.waitForTimeout(200);
     assert.deepEqual(await list.locator("h2, .new-room").allTextContents(), ["Agents"]);
+    assert.equal(await button.count(), 0);
   }, { takes: false });
 });
 

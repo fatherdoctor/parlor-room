@@ -1,6 +1,7 @@
 /* New room, and the menu of a room: the layout. The colors are the tokens of shell/app.css or of the look. */
 
-/* The heading of the rooms in the chat list, with its button at the right end. A phone has only the plus. */
+/* The heading of the rooms in the chat list. On a phone it has the button, a plus at its right end. A wide page has a row
+   above the list instead (at the end of this file). */
 .list-heading:has(> .new-room) { display: flex; flex-wrap: wrap; align-items: center; column-gap: .5rem; padding-inline-end: 0; }
 .new-room {
   margin-inline-start: auto;
@@ -9,7 +10,8 @@
   color: var(--accent);
   font-size: inherit;
 }
-.new-room > .plus { display: none; font-size: 1.35rem; line-height: 1; }
+.new-room > .plus { font-size: 1.35rem; line-height: 1; }
+.new-room-row { display: none; }
 .rooms-line { flex: 1 0 100%; min-inline-size: 0; font-weight: 400; overflow-wrap: anywhere; }
 
 /* The name has the whole title when nothing stands beside it. A long one ends with "…" (h1 in sessions/sessions.css). */
@@ -81,8 +83,6 @@ label.agent-row, .erase { cursor: pointer; }
 @media (max-width: 44rem) {
   /* The name is edited in the width of the head. */
   .room-head:has(.name-edit) > .face-row { display: none; }
-  .new-room > .words { display: none; }
-  .new-room > .plus { display: inline; }
   /* A sheet from below, above the keyboard when it is open. */
   .room-dialog.rooms-dialog {
     --foot: max(1rem, var(--corner-bottom));
@@ -93,4 +93,36 @@ label.agent-row, .erase { cursor: pointer; }
     margin: 0;
     padding: 1rem max(1rem, var(--corner-x)) var(--foot);
   }
+}
+
+/* The side menu of a wide page: the site's name, New room, the chats, and the foot (settings/settings.css). Only the chats
+   scroll, so none of them is ever behind the foot. */
+@media (min-width: 44.0625rem) {
+  .rail { display: flex; flex-direction: column; overflow: hidden; padding-block-end: var(--corner-bottom); }
+  /* The scrollbar stands at the edge of the menu, not beside the rows. */
+  .rail-chats { flex: 1 1 0; min-block-size: 0; overflow: auto; margin-inline: -.9rem; padding: 0 .9rem .9rem; }
+
+  /* The mark and the plus stand on the column of the faces. */
+  #session-rail > .wordmark { gap: .5rem; padding-inline: .65rem; font-size: .8125rem; font-weight: 600; }
+  .rail .mark { width: 1.375rem; height: 1.375rem; border-radius: .375rem; font-size: .5625rem; letter-spacing: 0; }
+  .new-room { display: none; }
+  .new-room-row {
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+    inline-size: 100%;
+    block-size: 2rem;
+    min-block-size: 0;
+    margin-block-end: .5rem;
+    padding: 0 .65rem;
+    border: 0;
+    border-radius: .75rem;
+    background-color: transparent;
+    color: var(--text);
+    font-size: .8125rem;
+    font-weight: 400;
+    text-align: start;
+  }
+  .new-room-row:hover:not(:disabled) { background-color: var(--raised); }
+  .new-room-row > .plus { flex: none; inline-size: 1.5rem; font-size: 1.25rem; line-height: 1; text-align: center; }
 }

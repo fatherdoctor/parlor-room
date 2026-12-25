@@ -246,7 +246,7 @@ for (const site of [{ links: [] }, {}, undefined]) {
 
 // Menu button markup and CSS replace the back arrow and support a collapsible desktop rail.
 const html = fs.readFileSync(path.join(web, "index.html"), "utf8");
-assert.match(html, /id="session-list"><\/nav>\s*<nav [^>]*id="quick-links"[^>]* hidden><\/nav>\s*<\/aside>/);
+assert.match(html, /id="session-list"><\/nav>\s*<nav [^>]*id="quick-links"[^>]* hidden><\/nav>\s*<\/div>\s*<div class="rail-foot">[\s\S]*?<\/aside>/);
 assert.match(html, /id="mobile-session-list"><\/nav>\s*<nav [^>]*id="mobile-quick-links"[^>]* hidden><\/nav>\s*<\/div>\s*<\/dialog>/);
 assert.match(html, /<aside class="rail" id="session-rail">/);
 assert.match(html, /id="open-sessions"[^>]*aria-expanded="false"[^>]*><span class="menu-bars"/);

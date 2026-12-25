@@ -113,7 +113,32 @@ for (const width of [360, 1280]) {
   });
 }
 
-test("the words of a reset and of an age", async () => {
+test("the one ring stands in the head on a phone and in the foot of the side menu on a wide page", async () => {
+  await withPage(async ({ page, ring }) => {
+    for (const [width, place] of [[390, ".topbar"], [705, ".rail-foot"], [1280, ".rail-foot"], [704, ".topbar"]]) {
+      await page.setViewportSize({ width, height: 740 });
+      await page.locator(`${place} .usage-ring`).waitFor();
+      assert.equal(await ring.count(), 1, `${width} px`);
+      if (place === ".rail-foot") {
+        const [box, gear] = await Promise.all([ring, page.locator("#rail-settings")].map(node => node.boundingBox()));
+        assert.ok(box.x + box.width <= gear.x + 4.5 && box.y >= 690, `beside the gear: ${JSON.stringify([box, gear])}`);
+      }
+      const dimensions = () => ring.evaluate(button => [
+        button.getBoundingClientRect().width,
+        parseFloat(getComputedStyle(button, "::before").width),
+        parseFloat(getComputedStyle(button.firstElementChild).fontSize),
+      ]);
+      const normal = await dimensions();
+      await page.locator("html").evaluate(root => { root.dataset.textSize = "extra-large"; });
+      const enlarged = await dimensions();
+      await page.locator("html").evaluate(root => { delete root.dataset.textSize; });
+      const scale = place === ".rail-foot" ? 1.5 : 1;
+      assert.deepEqual(enlarged, normal.map(size => size * scale), `${width} px at extra-large text`);
+    }
+  }, { claude: family([week(42)]) });
+});
+
+test("the words of a reset and of an age",async () => {
   await withPage(async ({ page }) => {
     const words = await page.evaluate(async () => {
       const { resetWords, ageWords } = await import("/usage/ring.js");
