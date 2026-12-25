@@ -6,8 +6,9 @@ import unicodedata
 
 # Horizontal divider lines drawn by terminal composers at any pane width.
 RULE_ROW = re.compile(r"^\s*[─━═\-—]{3,}\s*$")
-# A divider with a title in it, as an anchor row of a profile matches it.
-TITLED_RULE_ROW = re.compile(r"^\s*[─━═\-—]{3,}(?P<title>.*?)[─━═\-—]{3,}\s*$")
+# A divider with a title in it, as an anchor row of a profile matches it. A session with a name draws the name
+# with one rule character after it, so one rule character at the end counts here too.
+TITLED_RULE_ROW = re.compile(r"^\s*[─━═\-—]{3,}(?P<title>.*?)[─━═\-—]{1,}\s*$")
 # Active background-task row ("● [time] command") that does not block an idle composer.
 ACTIVITY_ROW = re.compile(r"^\s*●\s+\[(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\]\s+\S")
 SPINNER_CHARS = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷◐◓◑◒"
@@ -183,8 +184,8 @@ def is_rule_line(line):
 
 
 def _titled_rule(line):
-    """True for a divider that holds a title: rule characters at both ends, three or more each, and text between
-    them. The title of a session changes, so a profile cannot name it."""
+    """True for a divider that holds a title: three or more rule characters at the start, one or more at the end,
+    and text between them. The title of a session changes, so a profile cannot name it."""
     found = TITLED_RULE_ROW.match(line) if isinstance(line, str) else None
     return found is not None and bool(found["title"].strip())
 
@@ -512,14 +513,42 @@ def shows(box, wanted):
     return re.fullmatch(pattern, wanted) is not None
 
 
-def picture_box(rows, x, y, *, empty_rows=None, prompt_cursor_x=None):
-    """Read the whole ruled composer. Refuse a clipped prompt or a cursor inside the text."""
+# The top line of the message box: rule characters from the first cell across the whole width of the box, with
+# or without a title between them. A session with a name draws the name in this line, with one rule character
+# after it. The rows of a draft start with two spaces or the prompt sign, so no draft row passes for it.
+BOX_TOP_ROW = re.compile(r"[─━═\-—]{3,}(?:.*[─━═\-—])?")
+
+
+def is_box_top(line, width):
+    """True for the top line of the message box: `line` starts in the first cell, fills `width` cells with rule
+    characters, and may hold a title between them."""
+    return isinstance(line, str) and cells(line) == width and bool(BOX_TOP_ROW.fullmatch(line))
+
+
+def box_top(rows, y):
+    """The index of the top line of the message box that stands above the prompt row `y`, or None.
+
+    The rule line under the prompt gives the width of the box. The search goes up from `y` and stops at the
+    first line that is the top line: rule characters from the first cell across the whole width, with or
+    without a title. A row of a draft that only looks like such a line never passes for the top.
+    """
     if not 0 < y < len(rows) - 1 or not is_rule_line(rows[y + 1]):
         return None
+    width = cells(rows[y + 1])
     top = y - 1
-    while top >= 0 and not is_rule_line(rows[top]):
+    while top >= 0 and not is_box_top(rows[top], width):
         top -= 1
-    if top < 0:
+    return top if top >= 0 else None
+
+
+def picture_box(rows, x, y, *, empty_rows=None, prompt_cursor_x=None):
+    """Read the whole ruled composer. Refuse a clipped prompt or a cursor inside the text.
+
+    The top line of the box may hold the name of the session (a session with a name), with one or more rule
+    characters after it. `box_top` finds it.
+    """
+    top = box_top(rows, y)
+    if top is None:
         return None
     first = rows[top + 1]
     if top == y - 1 and on_empty_prompt(rows, x, y, empty_rows=empty_rows, prompt_cursor_x=prompt_cursor_x):

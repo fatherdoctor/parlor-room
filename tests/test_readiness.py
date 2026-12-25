@@ -383,6 +383,9 @@ class ReadinessTests(unittest.TestCase):
                           ("───Pebble───", "ready"),
                           ("  ━━━ a title - with a dash ━━━━━━━━━━", "ready"),
                           ("────────────────", "ready"),
+                          # A session with a name draws the name in the line, with one rule character after it.
+                          ("──────── Moss sorts the notes ─", "ready"),
+                          ("───── Moss ─", "ready"),
                           ("Juniper sorts the notes", "unknown"),
                           ("─ Juniper sorts the notes ─", "unknown"),
                           ("── Juniper sorts the notes ────────", "unknown"),

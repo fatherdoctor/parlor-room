@@ -34,7 +34,7 @@ from .messages import MAX_JSON, typed_text, validate_message
 from .pictures import owner_sweeps
 from .terminal_gate import AgentEnded, CURSOR_FORMAT, DeliveryUnconfirmed, VIM_BADGES
 from .terminal_owner import RegisteredGate, read_registration
-from .terminal_readiness import is_rule_line, picture_box, shows
+from .terminal_readiness import box_top, picture_box, shows
 from .transcript import (
     CLAUDE_INTERRUPTS, HistoryScan, LatestTurn, MAX_HISTORY_SCAN, MAX_RECORD, NEW, NO_TURN, claude_hidden,
     claude_user_text, complete_lines_backwards, is_written, new_place, picture_record, proofs,
@@ -531,9 +531,10 @@ class PictureSend:
             raise ValueError
         _, rows, x, y, _ = gate.look
         # The rows of the box hold the person's draft or what this send typed: their words are no badge and no hint.
-        top = min(y, len(rows) - 1)
-        while top > 0 and not is_rule_line(rows[top]):
-            top -= 1
+        # The top line may hold the name of the session (a session with a name); `box_top` finds it.
+        top = box_top(rows, y)
+        if top is None:
+            top = 0  # No top line: the band reads the first row, and `picture_box` refuses the box below.
         band = "\n".join(rows[max(0, top - 2):top + 1] + rows[y + 1:])
         if any(badge in band for badge in VIM_BADGES) or "compacting" in band.casefold():
             raise ValueError

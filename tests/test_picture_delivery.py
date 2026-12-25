@@ -31,7 +31,7 @@ from parlor_room.codex_read_bridge import SnapshotRequest
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler
 from parlor_room.local_socket import unix_server
 from parlor_room.sessions import Session
-from parlor_room.terminal_readiness import picture_box, shows
+from parlor_room.terminal_readiness import cells, picture_box, shows
 from parlor_room.transcript import picture_prompt, process_start
 
 
@@ -75,6 +75,7 @@ class Box(terminal.FakeTerminal):
         super().__init__(gate.pane_pid, gate.probe_tag, gate.transcript)
         self.mode, self.draft = mode, draft
         self.gate = gate
+        self.title = ""  # The name of the session in the top line of the box, as Claude Code 2.1.358 draws it.
         self.aside = "Kite" if mode == "aside" else ""
         self.off = False
         self.paths = []
@@ -100,7 +101,10 @@ class Box(terminal.FakeTerminal):
 
     def screen(self):
         rows = ("> " + self.draft.replace("\n", "\n  ")).split("\n")
-        return ["----", *(row.rstrip() if self.draft else row for row in rows), "----",
+        top = f"───── {self.title} ─" if self.title else "----"
+        # The rule line under the box fills the width of the box, as the top line does.
+        bottom = "─" * cells(top) if self.title else "----"
+        return [top, *(row.rstrip() if self.draft else row for row in rows), bottom,
                 "Prompt stashed" if self.aside else "Ready"]
 
     def call(self, command, *args, **kwargs):
@@ -717,6 +721,75 @@ class Delivery(unittest.TestCase):
             self.assertTrue(shows(box, wanted))
             if wanted.endswith(("\n", " ")):
                 self.assertTrue(box.endswith(wanted[-1]))
+
+    def test_the_top_line_with_a_name(self):
+        """Real rows of Claude Code 2.1.358: the top line of the box may hold the name of the session (a session
+        with a name), with one or more rule characters after it. The line starts in the first cell and fills the
+        width of the box; the rows of a draft start with two spaces or the prompt sign, so a draft row that only
+        looks like the top line is no top."""
+        rule = "─" * 12
+        named = "───── Moss ─"  # Five rule characters, the name, one rule character: 12 cells.
+        long_top = "─── Moss who sorts the notes for a long while ─"
+        long_rule = "─" * cells(long_top)
+        dash = "  ──────────"  # A row of dashes in a draft, with its two spaces.
+        # name, top line, the draft rows under it, the rule line under the box, the cursor x, the box.
+        cases = (
+            ("no name", rule, ["❯\u00a0Moss"], rule, 6, "Moss"),
+            ("the name with one rule character after it", named, ["❯\u00a0Moss"], rule, 6, "Moss"),
+            ("a long name", long_top, ["❯\u00a0Moss"], long_rule, 6, "Moss"),
+            ("a draft of several lines below a named line", named, ["❯\u00a0Moss", "  Kite", "  Pebble"], rule, 8,
+             "Moss\nKite\nPebble"),
+            ("a draft that has a row of dashes", named, ["❯\u00a0Moss", dash, "  Kite"], rule, 6,
+             "Moss\n──────────\nKite"),
+            ("the cursor on a row of dashes in the draft", named, ["❯\u00a0Moss", dash], rule, 12,
+             "Moss\n──────────"),
+            ("a narrow row that looks like the top is no top", "──── Moss ─", ["❯\u00a0Moss"], rule, 6, None),
+            ("a top line with a space before it is no top", " ───────────", ["❯\u00a0Moss"], rule, 6, None),
+        )
+        for name, top, draft, bottom, x, wanted in cases:
+            with self.subTest(name):
+                self.assertEqual(picture_box([top, *draft, bottom, "Ready"], x, len(draft)), wanted)
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_a_picture_reaches_a_session_with_a_name(self):
+        """The whole send of Claude Code 2.1.358 with a named session: the name stands in the top line of the
+        box, with one rule character after it, and `PictureSend.look` must still find the box."""
+        for title, text, keys, entered in (("Moss", "", ["path", "enter"], "[Image #1]"),
+                                           ("Moss", "Kite", ["path", "text", "enter"], "[Image #1]Kite"),
+                                           ("Moss who sorts the notes for a long while", "", ["path", "enter"],
+                                            "[Image #1]")):
+            with self.subTest(title=title):
+                gate, box = self.gate()
+                box.title = title
+                answer = self.send(gate, batch(), text)
+                self.assertEqual((answer["state"], box.keys, box.entered), ("delivered", keys, [entered]))
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_a_composer_with_no_top_line(self):
+        """A pane whose prompt stands on the first row has no top line above the box. The send comes back unsent,
+        the answer the old code gave too: the band of `PictureSend.look` still reads, and `picture_box` refuses
+        the box below. Nothing raises past the send. The test keeps the new top-line search from changing that
+        answer, and keeps the `top = 0` fallback of `look` in place: turned around or taken out, `top - 2` would
+        raise a TypeError that escapes the send."""
+        fixture = terminal.ClaudeGateTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        gate = fixture.gate
+        gate.transcript = self.transcript
+
+        class NoTop(Box):
+            """The fake composer with its top line taken out: the prompt is the first row."""
+
+            def screen(self):
+                return ["> ", "────", "Ready"]
+
+            def values(self):
+                return {**Box.values(self), "cursor_x": 2, "cursor_y": 0}
+
+        box = NoTop(gate)
+        gate.call = box.call
+        answer = self.send(gate, batch())
+        self.assertEqual((answer["state"], box.keys), ("unsent", []))
 
     def test_picture_prompt_with_folded_text(self):
         wrapper = '<pasted_content id="fa08">\nOne\nTwo\n</pasted_content id="fa08">'
