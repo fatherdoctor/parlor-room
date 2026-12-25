@@ -156,6 +156,7 @@ test("settings preserves slot content when the viewport crosses the breakpoint",
 test("device link uses a modal on wide pages and stays inline on phones", async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   const fixture = 'https://example.invalid/#fake';
+  const replacement = 'https://example.invalid/#replacement';
   const html = pageHtml.replace("function First()", `import { LinkOnce } from '/access/link-once.js';
 function Device() { return html\`<h3>Devices</h3><\${LinkOnce} className="device-add" label="Add a device"
   path="/synthetic-link" body=\${{}} words="test" ready="Ready" hint="Once" over="Expired" refused=\${() => 'Failed'} />\`; }
@@ -171,7 +172,9 @@ function First()`);
           requests++;
           assert.equal(route.request().method(), 'POST');
           assert.deepEqual(route.request().postDataJSON(), {});
-          return route.fulfill({ json: { link: fixture, seconds: 2 } });
+          return requests === 2
+            ? route.fulfill({ status: 403, json: {} })
+            : route.fulfill({ json: { link: requests > 2 ? replacement : fixture, seconds: 3 } });
         }
         return path === '/' ? route.fulfill({ contentType: 'text/html', body: html }) : serveApp(route, path);
       });
@@ -196,12 +199,34 @@ function First()`);
         await page.waitForFunction(() => document.activeElement.textContent === 'Add a device');
         assert.equal(await page.locator('#settings-dialog').evaluate(node => node.open), true);
         assert.equal(await page.locator('.device-add code').count(), 0);
-        await add.click();
-        assert.equal(requests, 1);
+        const show = page.getByRole('button', { name: 'Show current link' });
+        await show.click();
         await modal.waitFor();
+        assert.equal(requests, 1);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => document.activeElement.textContent === 'Show current link');
+        await add.click();
+        await page.getByText('Failed', { exact: true }).waitFor();
+        assert.equal(requests, 2);
+        await show.click();
+        await modal.waitFor();
+        assert.equal(await modal.locator('code').textContent(), fixture);
+        assert.equal(requests, 2);
+        await page.keyboard.press('Escape');
+        await add.click();
+        await modal.waitFor();
+        assert.equal(requests, 3);
+        assert.equal(await modal.locator('code').textContent(), replacement);
         await page.waitForFunction(() => !document.querySelector('.device-link-window'), null, { timeout: 4000 });
         assert.equal(await page.locator('#settings-dialog').evaluate(node => node.open), true);
         assert.equal(await add.evaluate(node => node === document.activeElement), true);
+        await add.click();
+        await modal.waitFor();
+        await page.locator('#settings-dialog').evaluate(node => node.close());
+        await page.waitForFunction(() => !document.querySelector('.device-link-window'));
+        await page.locator('#open-menu').focus();
+        await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 50)));
+        assert.equal(await page.locator('#open-menu').evaluate(node => node === document.activeElement), true);
       } else {
         assert.equal(await page.locator('.device-add code').count(), 1);
       }

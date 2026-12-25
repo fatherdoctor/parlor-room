@@ -38,6 +38,7 @@ test("from the first passkey to a lost device and a new person", { skip: !exists
     };
     const first = await device(link);
     let dialog = await settings(first);
+    await dialog.getByRole("button", { name: "Devices", exact: true }).click();
     await dialog.getByRole("button", { name: "Add a device" }).click();
     const second = await device(await dialog.locator(".device-add code").textContent());
     await dialog.evaluate(node => node.close());
@@ -58,6 +59,7 @@ test("from the first passkey to a lost device and a new person", { skip: !exists
 
     // A cancelled touch changes nothing; the same press with a touch ends the second device.
     dialog = await settings(first);
+    await dialog.getByRole("button", { name: "Devices", exact: true }).click();
     const lost = passkeys().filter({ has: first.getByRole("button", { name: "This device is lost" }) });
     const report = async () => {
       await lost.getByRole("button", { name: "This device is lost" }).click();
@@ -87,6 +89,7 @@ test("from the first passkey to a lost device and a new person", { skip: !exists
     await dialog.getByText("is signed out everywhere").waitFor();
 
     // A new person's link from People.
+    await dialog.getByRole("button", { name: "People", exact: true }).click();
     const moss = dialog.locator('[data-account="moss"]');
     await moss.locator("summary").click();
     await moss.getByRole("button", { name: "Make a sign-in link" }).click();

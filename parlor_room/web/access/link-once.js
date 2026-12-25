@@ -20,6 +20,9 @@ export function LinkOnce({ className, label, path, body, words, ready, hint, ove
   const sent = useRef(false);
   const here = useRef(true);
   const opener = useRef(null);
+  const windowOpener = useRef(null);
+  const restoreFocus = useRef(false);
+  const showLink = useRef(null);
   const box = useRef(null);
   const code = useRef(null);
   const windowBox = useRef(null);
@@ -27,6 +30,12 @@ export function LinkOnce({ className, label, path, body, words, ready, hint, ove
 
   useLayoutEffect(() => {
     if (showWindow) windowBox.current?.showModal();
+    else if (restoreFocus.current) {
+      restoreFocus.current = false;
+      if (opener.current?.closest("dialog")?.open) {
+        (windowOpener.current === "show" && showLink.current ? showLink.current : opener.current)?.focus();
+      }
+    }
   }, [showWindow]);
   useEffect(() => {
     if (!device) return undefined;
@@ -45,9 +54,12 @@ export function LinkOnce({ className, label, path, body, words, ready, hint, ove
     const timer = setTimeout(() => {
       // The button "Copy" goes away with the link.
       if (windowBox.current?.open) {
+        windowOpener.current = "add";
         windowBox.current.close();
+        if (opener.current?.closest("dialog")?.open) opener.current.focus();
+      } else if (showLink.current === document.activeElement || box.current?.contains(document.activeElement)) {
         opener.current?.focus();
-      } else if (box.current?.contains(document.activeElement)) opener.current?.focus();
+      }
       setShowWindow(false);
       setMade(null);
       setNote(over);
@@ -57,10 +69,6 @@ export function LinkOnce({ className, label, path, body, words, ready, hint, ove
 
   async function make() {
     if (sent.current) return;
-    if (device && made && window.matchMedia("(min-width: 44.0625rem)").matches) {
-      setShowWindow(true);
-      return;
-    }
     sent.current = true;
     setBusy(true);
     setNote("");
@@ -81,7 +89,10 @@ export function LinkOnce({ className, label, path, body, words, ready, hint, ove
     setBusy(false);
     if (answer) {
       setMade({ link: answer.link, seconds: answer.seconds });
-      if (device && window.matchMedia("(min-width: 44.0625rem)").matches) setShowWindow(true);
+      if (device && window.matchMedia("(min-width: 44.0625rem)").matches) {
+        windowOpener.current = "add";
+        setShowWindow(true);
+      }
       said = ready;
     }
     setNote(said);
@@ -103,6 +114,12 @@ export function LinkOnce({ className, label, path, body, words, ready, hint, ove
     <div class=${className}>
       <button type="button" class="secondary" ref=${opener} aria-disabled=${busy ? "true" : undefined}
               onClick=${make}>${label}</button>
+      ${device && made && !showWindow && window.matchMedia("(min-width: 44.0625rem)").matches ? html`
+        <button type="button" class="secondary show-current-link" ref=${showLink} onClick=${() => {
+          windowOpener.current = "show";
+          setShowWindow(true);
+        }}>Show current link</button>
+      ` : null}
       ${made && !showWindow && !(device && window.matchMedia("(min-width: 44.0625rem)").matches) ? html`
         <div ref=${box}>
           <code ref=${code}>${made.link}</code>
@@ -112,7 +129,7 @@ export function LinkOnce({ className, label, path, body, words, ready, hint, ove
       ` : null}
       ${showWindow && made ? html`
         <dialog class="desktop-window desktop-compact device-link-window" ref=${windowBox}
-                aria-label="Add a device" onClose=${() => { setShowWindow(false); if (opener.current?.closest("dialog")?.open) opener.current.focus(); }}>
+                aria-label="Add a device" onClose=${() => { restoreFocus.current = true; setShowWindow(false); }}>
           <h3>Add a device</h3>
           <div ref=${box}><code ref=${code}>${made.link}</code></div>
           <p class="dialog-note">${hint}</p>
