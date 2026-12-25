@@ -74,10 +74,10 @@ test("live settings from snapshots", async t => {
     await settle();
   }
   async function draw(field = "model", open = false) {
-    if (open) live.openSetting(field);
     live.startSettingsDetails(session, state);
     render(html`<${live.SettingValue} key=${field} session=${session.id} field=${field} value="Fallback" />`, host);
     await settle();
+    if (open) await press(buttons()[0].textContent);
   }
 
   await t.test("no sender and invalid offers", async () => {
@@ -203,6 +203,41 @@ test("live settings from snapshots", async t => {
     answers[1]("refused");
     await settle();
     assert.deepEqual(getState()["ui.liveSettings"].notices, {});
+  });
+
+  await t.test("the list above a label keeps an answer until somebody saw it", async () => {
+    const at = () => live.settingsState(getState());
+    const words = { ...edits, description: " Edits  files. " };
+    await snapshot({ context: { model: "Old" }, settingOffers: { model: offer, permission_mode: { id: "modes",
+      choices: [words, { ...bypass, description: "a\u0000b" }] } } });
+    assert.deepEqual(live.offerOf(state, "permission_mode").choices.map(choice => choice.about), ["Edits files.", null]);
+    assert.equal(live.offerOf({ ...state, settingOffers: { model: { id: "m", choices: [words] } } }, "model").choices[0].about, null);
+    const choose = () => live.choose("chat", "model", "models", live.offerOf(state, "model").choices[1], false, { detail: 1 });
+    const note = () => live.settingNote(at(), "model").note;
+    let answer;
+    respond = () => new Promise(resolve => { answer = resolve; });
+
+    live.openSettingList("model");
+    choose();
+    live.closeSettingList("model");
+    answer("refused");
+    await settle();
+    live.openSettingList("model");
+    assert.equal(note(), "The session refused the change.");
+    live.closeSettingList("model");
+    live.openSettingList("model");
+    assert.equal(note(), "", "seen once");
+
+    choose();
+    await snapshot({ settingOffers: null });
+    assert.equal(at().open, "model", "the list waits for the answer, also without choices");
+    answer("other");
+    await settle();
+    assert.equal(note(), "No answer. Look at the value here or in the terminal.");
+    live.closeSettingList("model");
+    live.openSettingList("model");
+    assert.equal(at().open, null, "nothing to offer");
+    await snapshot({ settingOffers: { model: offer } });
   });
 
   await t.test("answers and timeout leave the reported value alone", async () => {

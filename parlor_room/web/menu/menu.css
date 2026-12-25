@@ -70,7 +70,7 @@
   }
 }
 
-/* A value that the session lets a user change, and its choices (live-settings.js). */
+/* A value that the session lets a user change, and its choices in Connection details on a phone (live-settings.js). */
 .live-setting button {
   min-block-size: 44px;
   min-inline-size: 0;
@@ -92,3 +92,59 @@
 .live-setting p:empty { margin: 0; }
 .live-setting [role="status"] { color: var(--muted); }
 .live-setting-warning { color: var(--amber); }
+
+/* The same choices on a wide page. setting-list.js puts the list above its label. */
+.setting-list {
+  position: fixed;
+  inset: auto;
+  inline-size: min(15rem, calc(100% - 1rem));
+  margin: 0;
+  padding: .25rem;
+  border-radius: .65rem;
+  box-shadow: 0 .5rem 1.5rem var(--shadow);
+  font-size: .875rem;
+}
+.setting-list[data-field="permission_mode"] { inline-size: min(18.75rem, calc(100% - 1rem)); }
+.setting-list:focus { outline: none; }
+.setting-list::backdrop { background: none; }
+.setting-list button {
+  position: relative;
+  display: grid;
+  align-content: center;
+  inline-size: 100%;
+  min-block-size: 2rem;
+  padding: .25rem .5rem .25rem 1.9rem;
+  border: 0;
+  border-radius: .45rem;
+  background-color: transparent;
+  color: inherit;
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.setting-list button:is(:hover:not([aria-disabled="true"]), :focus) { background-color: var(--raised); filter: none; }
+.setting-list button:focus-visible { outline-offset: -2px; }
+.setting-list button[aria-disabled="true"] { color: var(--muted); cursor: default; }
+.setting-list small { color: var(--muted); font-size: .75rem; }
+/* The check mark of the value of now. */
+.setting-list [aria-checked="true"]::before {
+  content: "";
+  position: absolute;
+  inset: calc(50% - .45rem) auto auto .8rem;
+  inline-size: .35rem;
+  block-size: .7rem;
+  border: solid var(--accent);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.setting-list [role="status"] { padding: .35rem .5rem; color: var(--muted); font-size: .8125rem; }
+.setting-list [role="status"]:empty { padding: 0; }
+@media (pointer: coarse) {
+  .setting-list button { min-block-size: var(--tap); }
+}
+.setting-question { inline-size: min(27.5rem, calc(100% - 2rem)); padding: 1.25rem; border-radius: .75rem; }
+.setting-question p { margin-block-start: .5rem; }
+.setting-question [role="status"] { color: var(--muted); font-size: .875rem; }
+.setting-question .actions { display: flex; flex-wrap: wrap; justify-content: end; gap: .5rem; margin-block-start: 1rem; }
+.setting-question [aria-disabled="true"] { opacity: .55; cursor: default; }

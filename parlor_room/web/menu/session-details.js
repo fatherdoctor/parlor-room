@@ -4,7 +4,7 @@
 // one layout and differ only in which facts appear.
 // A fact is a button only while the session offers other values (live-settings.js).
 import {
-  followSettings, offerOf, openSetting, permissionLabel, reportedContext, settingText,
+  followSettings, offerOf, openSettingList, permissionLabel, reportedContext, settingText,
 } from "./live-settings.js";
 
 const FIELDS = [
@@ -133,7 +133,7 @@ function factIcon(doc, key) {
 }
 
 // The fact of a field after the list was built again, or what is near it when the session offers nothing there now.
-function focusChip(list, field) {
+export function focusChip(list, field) {
   (list.querySelector(`[data-key="${field}"] button`) ?? list.querySelector("button")
     ?? list.ownerDocument.getElementById("open-menu"))?.focus();
 }
@@ -167,13 +167,8 @@ export function renderContextChips(list, session, state) {
       const button = doc.createElement("button");
       button.type = "button";
       button.setAttribute("aria-label", `${chip.label}: ${chip.value}. Change`);
-      button.setAttribute("aria-haspopup", "dialog");
-      button.addEventListener("click", () => {
-        openSetting(chip.key);
-        // A new value builds the chips again, so the browser cannot give the focus back to this one.
-        doc.getElementById("details-dialog").addEventListener("close", () => focusChip(list, chip.key), { once: true });
-        doc.getElementById("open-details").click();
-      });
+      button.setAttribute("aria-haspopup", "menu");
+      button.addEventListener("click", () => openSettingList(chip.key));
       button.append(icon, label, value);
       item.append(button);
     } else {

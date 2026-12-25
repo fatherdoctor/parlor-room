@@ -8,6 +8,7 @@ import { sessionStatus } from "../messages/ui-messages.js";
 import { html, render, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 import { SettingValue, startSettingsDetails } from "./live-settings.js";
 import { detailRows } from "./session-details.js";
+import { SettingList } from "./setting-list.js";
 
 const menuSlice = createSlice("ui.menu", { open: false });
 const menuOpen = state => state["ui.menu"].open;
@@ -27,26 +28,26 @@ function menuKind(state) {
 
 const settingFields = new Map([["Model", "model"], ["Permissions", "permission_mode"]]);
 
-function DetailRows({ rows, session }) {
+function DetailRows({ rows, session, choices }) {
   return rows.map(([term, value]) => {
-    const field = settingFields.get(term);
+    const field = choices && settingFields.get(term);
     const content = field ? html`<${SettingValue} key=${session} session=${session} field=${field} value=${value} />`
       : String(value);
     return html`<dt>${term}</dt><dd>${content}</dd>`;
   });
 }
 
-// The rows are those of the moment the dialog opens. Only a value that the session lets a user change follows it.
+// The rows are those of the moment the dialog opens. On a phone, a value that the session lets a user change follows it
+// and has its choices here. A wide page has them at the labels under the message box.
 function showDetails() {
   const active = selectedEntry(getState());
   const state = active && getState().chats?.[active.id];
   const rows = active ? detailRows(active, state, sessionStatus(state, active.label)[1])
     : [["Status", element("session-status-text").textContent]];
   startSettingsDetails(active, state);
-  render(html`<${DetailRows} rows=${rows} session=${active?.id} />`, element("connection-details"));
+  render(html`<${DetailRows} rows=${rows} session=${active?.id}
+    choices=${matchMedia("(max-width: 44rem)").matches} />`, element("connection-details"));
   element("details-dialog").showModal();
-  // A chip was pressed: its list is open.
-  element("connection-details").querySelector('[aria-expanded="true"]')?.focus();
 }
 
 // The part above the page's own entries: the entries of the open room (rooms/room-menu.js). It draws nothing without such a
@@ -99,6 +100,7 @@ function Menu() {
       ${entries.map(Entry => html`<${Entry} />`)}
       ${useSlot("menu:all").map(Entry => html`<${Entry} />`)}
     </div>
+    <${SettingList} />
   `;
 }
 

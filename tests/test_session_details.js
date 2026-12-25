@@ -161,92 +161,175 @@ test("a phone has the line in the message box beside the arrow, a wide page has 
     }
   });
 
-test("a value with an offer opens its choices, and changes only with the next snapshot",
-  { skip: chromium ? false : "Playwright is not installed" }, async () => {
-    const { serveApp } = require("./web_source.js");
-    const origin = "http://localhost";
-    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
-    const offers = {
-      model: { id: "m", choices: [{ id: "example-1", label: "Example 1" }, { id: "example-2", label: "<b>Example 2</b>" }] },
-      permission_mode: { id: "p", choices: [{ id: "default", label: "Asks first", full_access: false },
-        { id: "open", label: "Everything", full_access: true }] },
-    };
-    try {
-      for (const width of [390, 1280]) {
-        const page = await browser.newPage({ viewport: { width, height: 844 } });
-        await page.addInitScript(() => {
-          window.EventSource = class extends EventTarget {
-            constructor() {
-              super();
-              window.testStream = this;
-            }
-
-            close() {}
-          };
-        });
-        await page.route(`${origin}/**`, route => {
-          const file = new URL(route.request().url()).pathname;
-          if (file !== "/api/sessions") return serveApp(route, file);
-          return route.fulfill({ json: { sessions: [{ id: "demo", label: "Demo", provider: "codex", send: true }] } });
-        });
-        await page.goto(origin);
-        await page.waitForFunction(() => window.testStream);
-        const emit = extra => page.evaluate(data => window.testStream.dispatchEvent(
-          new MessageEvent("snapshot", { data: JSON.stringify(data) })),
-        { status: "Connected", send: true, generation: "demo-generation", events: [], pending: [], ...extra });
-        const context = { model: "example-1", permission_mode: "default" };
-        await emit({ context, setting_offers: offers });
-        const details = page.locator("#connection-details");
-        assert.equal(await page.locator("#composer-context button").count(), 0, "nothing asks a server yet");
-        await page.evaluate(async () => {
-          window.asked = [];
-          (await import("/menu/live-settings.js")).connectSettings(async change => {
-            window.asked.push(change);
-            return "sent";
-          });
-        });
-        await emit({ context, setting_offers: offers });
-        const chip = page.locator('#composer-context [data-key="model"] button');
-        const value = details.getByRole("button", { name: /^Model: / });
-        if (width === 390) {
-          await page.locator(".phone-context button").click();
-          await value.click();
-        } else await chip.click();
-        assert.equal(await value.getAttribute("aria-expanded"), "true");
-        const sizes = await details.locator("button").evaluateAll(list => list.map(node => node.offsetHeight));
-        assert.ok(Math.min(...sizes) >= 44, `a finger can tap each one: ${sizes}`);
-        assert.ok(await page.locator("#details-dialog").evaluate(node => node.scrollWidth <= node.clientWidth));
-        await details.getByRole("button", { name: "<b>Example 2</b>" }).click();
-        await details.getByText("Asked the session.").waitFor();
-        assert.deepEqual(await page.evaluate(() => window.asked),
-          [{ session: "demo", field: "model", offer: "m", choice: "example-2", confirmed: false }]);
-        assert.equal(await value.textContent(), "example-1", "the session has not said it");
-        await emit({ context: { ...context, model: "example-2" }, setting_offers: offers });
-        await details.getByText("Now: example-2").waitFor();
-        assert.equal(await value.evaluate(node => node === document.activeElement), true);
-        await details.getByRole("button", { name: /^Permissions: / }).click();
-        await details.getByRole("button", { name: "Everything" }).click();
-        await details.getByText("Full access:").waitFor();
-        await page.keyboard.press("Escape");
-        assert.equal(await page.locator("#details-dialog").evaluate(node => node.open), true, "Escape closes the question");
-        assert.equal((await page.evaluate(() => window.asked)).length, 1);
-        await page.keyboard.press("Escape");
-        if (width === 1280) {
-          // The dialog says that it closed a moment after it did.
-          await page.waitForFunction(() => document.activeElement.closest('#composer-context [data-key="model"]'), null,
-            { timeout: 5000 });
-          await emit({ context: { ...context, branch: "main" }, setting_offers: offers });
-          assert.equal(await chip.evaluate(node => node === document.activeElement), true,
-            "a new chip keeps the focus");
-          await emit({ context });
-          assert.equal(await page.evaluate(() => document.activeElement.id), "open-menu", "the offers are gone");
-        }
-        await page.close();
+// A page with one session, a stream that the test feeds, and a sender that only keeps what it was asked.
+async function openWithOffers(browser, view, offers) {
+  const { serveApp } = require("./web_source.js");
+  const origin = "http://localhost";
+  const page = await browser.newPage(view);
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventTarget {
+      constructor() {
+        super();
+        window.testStream = this;
       }
+
+      close() {}
+    };
+  });
+  await page.route(`${origin}/**`, route => {
+    const file = new URL(route.request().url()).pathname;
+    if (file !== "/api/sessions") return serveApp(route, file);
+    return route.fulfill({ json: { sessions: [{ id: "demo", label: "Demo", provider: "codex", send: true }] } });
+  });
+  await page.goto(origin);
+  await page.waitForFunction(() => window.testStream);
+  const context = { model: "example-1", permission_mode: "default" };
+  const emit = extra => page.evaluate(data => window.testStream.dispatchEvent(
+    new MessageEvent("snapshot", { data: JSON.stringify(data) })),
+  { status: "Connected", send: true, generation: "demo-generation", events: [], pending: [], context,
+    setting_offers: offers, ...extra });
+  await emit();
+  assert.equal(await page.locator("#composer-context button").count(), 0, "nothing asks a server yet");
+  await page.evaluate(async () => {
+    window.asked = [];
+    (await import("/menu/live-settings.js")).connectSettings(async change => {
+      window.asked.push(change);
+      return "sent";
+    });
+  });
+  await emit();
+  return { page, emit, context, asked: () => page.evaluate(() => window.asked) };
+}
+
+const OFFERS = {
+  model: { id: "m", choices: [{ id: "example-1", label: "Example 1" }, { id: "example-2", label: "<b>Example 2</b>" }] },
+  permission_mode: { id: "p", choices: [
+    { id: "default", label: "Asks first", full_access: false, description: "Asks before a change." },
+    { id: "plan", label: "Plan", full_access: false },
+    { id: "open", label: "Everything", full_access: true }] },
+};
+
+test("on a phone a value with an offer has its choices in Connection details, and changes only with the next snapshot",
+  { skip: chromium ? false : "Playwright is not installed" }, async () => {
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+    try {
+      const { page, emit, context, asked } = await openWithOffers(browser, { viewport: { width: 390, height: 844 } }, OFFERS);
+      const details = page.locator("#connection-details");
+      const value = details.getByRole("button", { name: /^Model: / });
+      await page.locator(".phone-context button").click();
+      await value.click();
+      assert.equal(await value.getAttribute("aria-expanded"), "true");
+      const sizes = await details.locator("button").evaluateAll(list => list.map(node => node.offsetHeight));
+      assert.ok(Math.min(...sizes) >= 44, `a finger can tap each one: ${sizes}`);
+      assert.ok(await page.locator("#details-dialog").evaluate(node => node.scrollWidth <= node.clientWidth));
+      await details.getByRole("button", { name: "<b>Example 2</b>" }).click();
+      await details.getByText("Asked the session.").waitFor();
+      assert.deepEqual(await asked(), [{ session: "demo", field: "model", offer: "m", choice: "example-2", confirmed: false }]);
+      assert.equal(await value.textContent(), "example-1", "the session has not said it");
+      await emit({ context: { ...context, model: "example-2" } });
+      await details.getByText("Now: example-2").waitFor();
+      assert.equal(await value.evaluate(node => node === document.activeElement), true);
+      await details.getByRole("button", { name: /^Permissions: / }).click();
+      await details.getByRole("button", { name: "Everything" }).click();
+      await details.getByText("Full access:").waitFor();
+      await page.keyboard.press("Escape");
+      assert.equal(await page.locator("#details-dialog").evaluate(node => node.open), true, "Escape closes the question");
+      assert.equal((await asked()).length, 1);
     } finally {
       await browser.close();
     }
   });
+
+for (const [name, view, row] of [
+  ["a wide page", { viewport: { width: 2560, height: 1440 } }, 32],
+  ["a tablet", { viewport: { width: 1180, height: 820 }, hasTouch: true, isMobile: true }, 44],
+]) {
+  test(`on ${name} the choices stand in a small list right above the label`,
+    { skip: chromium ? false : "Playwright is not installed" }, async () => {
+      const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+      try {
+        const { page, emit, context, asked } = await openWithOffers(browser, view, OFFERS);
+        const list = page.locator(".setting-list");
+        const question = page.locator(".setting-question");
+        const rows = list.getByRole("menuitemradio");
+        const label = field => page.locator(`#composer-context [data-key="${field}"] button`);
+        const focused = async (target, why) => assert.equal(await target.evaluate(node => node === document.activeElement), true, why);
+        const open = async (field, width) => {
+          await label(field).click();
+          const [box, at] = [await list.boundingBox(), await label(field).boundingBox()];
+          assert.equal(box.width, width);
+          const gap = at.y - box.y - box.height;
+          assert.ok(gap >= 0 && gap <= 8, `${gap} px between the list and its label`);
+          assert.ok(box.x <= at.x + 1 && box.x + box.width >= at.x + at.width, "above the label");
+          assert.ok(box.x + box.width <= view.viewport.width, "in the page");
+          assert.equal(await list.locator("[aria-checked=true]").count(), 1);
+          assert.equal(await page.locator("#details-dialog").evaluate(node => node.open), false);
+        };
+
+        await open("model", 240);
+        assert.deepEqual(await rows.evaluateAll(all => all.map(node => [node.offsetHeight, getComputedStyle(node).fontSize])),
+          [[row, "14px"], [row, "14px"]]);
+        await focused(rows.nth(0), "the value of now has the focus");
+        for (const [key, at] of [["ArrowDown", 1], ["ArrowDown", 0], ["ArrowUp", 1], ["Home", 0], ["End", 1]]) {
+          await page.keyboard.press(key);
+          await focused(rows.nth(at), key);
+        }
+        await page.keyboard.press("Escape");
+        await list.waitFor({ state: "detached" });
+        await focused(label("model"), "Escape gives the focus back");
+        assert.equal(await page.locator("#session-rail, .rail").first().isVisible(), true, "Escape closed only the list");
+
+        await open("model", 240);
+        await rows.nth(1).click();
+        await list.getByText("Asked the session.").waitFor();
+        assert.deepEqual(await asked(), [{ session: "demo", field: "model", offer: "m", choice: "example-2", confirmed: false }]);
+        assert.equal(await label("model").locator(".chip-value").textContent(), "example-1", "the session has not said it");
+        await emit({ context: { ...context, model: "example-2" } });
+        await list.waitFor({ state: "detached" });
+        await focused(label("model"), "the label is a new one and has the focus");
+        assert.equal(await label("model").locator(".chip-value").textContent(), "example-2");
+
+        await open("permission_mode", 300);
+        assert.deepEqual(await rows.locator("small").allTextContents(), ["Asks before a change."]);
+        await page.mouse.click(400, 300);
+        await list.waitFor({ state: "detached" });
+        await focused(label("permission_mode"), "a press beside the list gives the focus back");
+
+        await open("permission_mode", 300);
+        await rows.nth(2).click();
+        const { x, y, width, height } = await question.boundingBox();
+        assert.equal(width, 440);
+        assert.ok(Math.abs(x + width / 2 - view.viewport.width / 2) <= 1 && Math.abs(y + height / 2 - view.viewport.height / 2) <= 1, "in the middle");
+        assert.deepEqual(await question.getByRole("button").allTextContents(), ["Cancel", "Give full access"]);
+        await focused(question.getByRole("button", { name: "Cancel" }), "a key by habit gives nothing");
+        await page.keyboard.press("Escape");
+        await question.waitFor({ state: "detached" });
+        await focused(rows.nth(2), "Escape closes only the question");
+        assert.equal((await asked()).length, 1);
+        await emit({ context, status: "Working" });
+        assert.equal(await rows.nth(2).getAttribute("aria-disabled"), "true");
+        await list.getByText("Wait until the agent finishes.").waitFor();
+        await emit();
+        await rows.nth(2).click();
+        await question.getByRole("button", { name: "Give full access" }).click();
+        await list.getByText("Asked the session.").waitFor();
+        assert.deepEqual((await asked()).at(-1),
+          { session: "demo", field: "permission_mode", offer: "p", choice: "open", confirmed: true });
+        await page.keyboard.press("Escape");
+        await list.waitFor({ state: "detached" });
+
+        await page.evaluate(() => document.getElementById("open-details").click());
+        assert.match(await page.locator("#connection-details").textContent(), /Modelexample-1PermissionsAsks first/);
+        assert.equal(await page.locator("#connection-details button").count(), 0, "plain text on this page");
+        await page.keyboard.press("Escape");
+        await label("model").focus();
+        await emit({ setting_offers: null });
+        assert.equal(await page.evaluate(() => document.activeElement.id), "open-menu", "the offers are gone");
+      } finally {
+        await browser.close();
+      }
+    });
+}
 
 test("the details dialog lists the same provider details as the chips", async () => {
   const { detailRows } = await load();

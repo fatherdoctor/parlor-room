@@ -4,7 +4,7 @@ import { can } from "../core/me.js";
 import { createSlice, getState, subscribe, useStore } from "../core/store.js";
 import { html, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 
-const LABELS = Object.freeze({ model: "Model", permission_mode: "Permissions" });
+export const LABELS = Object.freeze({ model: "Model", permission_mode: "Permissions" });
 const MODES = Object.freeze({
   default: "Asks first",
   acceptEdits: "Accepts edits",
@@ -22,19 +22,21 @@ const ANSWERS = new Map([
 ]);
 const UNKNOWN = "No answer. Look at the value here or in the terminal.";
 
+const NOW = "Now: ";
+
 const REPORT_MS = 15000;
 
 const name = "ui.liveSettings";
 const empty = {
-  session: null, working: false, fields: {}, open: null, question: null, notices: {}, waiting: null,
+  session: null, working: false, fields: {}, open: null, above: false, question: null, notices: {}, waiting: null,
 };
 const slice = createSlice(name, empty);
-const current = () => getState()[name];
+export const settingsState = state => state[name];
+const current = () => settingsState(getState());
 // Asks the server. Until a module connects one, the page offers nothing.
 let sender;
 let followedSession;
 let followedState;
-let nextOpen; // The field of the chip that was pressed.
 
 function record(value) {
   return value && typeof value === "object" && !Array.isArray(value);
@@ -44,6 +46,12 @@ export function settingText(value) {
   if (typeof value !== "string") return null;
   const text = value.replace(/\s+/g, " ").trim();
   return text && text.length <= 120 ? text : null;
+}
+
+// A label or a line of an offer in plain text, or null.
+function offeredText(value) {
+  const text = settingText(value);
+  return text && !/[\u0000-\u001f\u007f-\u009f]/.test(text) ? text : null;
 }
 
 export function reportedContext(session, state) {
@@ -76,13 +84,14 @@ export function offerOf(state, field) {
   const choices = [];
   for (const choice of offer.choices) {
     if (!record(choice) || typeof choice.id !== "string" || !choice.id.trim() || ids.has(choice.id)) return null;
-    const label = settingText(choice.label);
-    if (!label || Array.from(label).some(char => char.charCodeAt(0) < 32 ||
-      (char.charCodeAt(0) >= 127 && char.charCodeAt(0) <= 159))) return null;
+    const label = offeredText(choice.label);
+    if (!label) return null;
     ids.add(choice.id);
     choices.push({
       id: choice.id,
       label,
+      // What a permission means. The list does without words that are missing or damaged.
+      about: field === "permission_mode" ? offeredText(choice.description) : null,
       // Without the word a permission counts as full access.
       full_access: field === "permission_mode" ? choice.full_access !== false : choice.full_access === true,
     });
@@ -120,12 +129,13 @@ export function followSettings(session, state) {
     const sameFields = JSON.stringify(previous.fields) === JSON.stringify(fields);
     if (sameFields && previous.working === working) return previous;
     let next = { ...previous, fields: sameFields ? previous.fields : fields, working };
-    const { question, open, waiting } = next;
+    const { question, open, above, waiting } = next;
     const offer = fields[open]?.offer;
     const kept = offer?.id === question?.offer && offer?.choices.some(choice => sameChoice(choice, question?.choice));
     if (question && !kept) {
-      next = withNotice({ ...next, question: null, open: null }, open, CHANGED);
-    } else if (open && !offer) {
+      next = withNotice({ ...next, question: null, open: above && offer ? open : null }, open, CHANGED);
+    } else if (open && !offer && !(above && (waiting?.field === open || next.notices[open]))) {
+      // The list above a label stays for the answer to a change, also without choices: nothing else on the page has it.
       next = { ...next, open: null };
     }
     if (waiting) {
@@ -134,7 +144,7 @@ export function followSettings(session, state) {
         const close = next.open === waiting.field;
         next = withNotice({
           ...next, waiting: null, open: close ? null : next.open, question: close ? null : next.question,
-        }, waiting.field, `Now: ${value}`);
+        }, waiting.field, `${NOW}${value}`);
       }
     }
     if (previous.working && !working && !next.waiting) {
@@ -153,22 +163,43 @@ subscribe(() => {
   followSettings(followedSession, followedState);
 });
 
-export function openSetting(field) {
-  nextOpen = field;
-}
-
 export function startSettingsDetails(session, state) {
   followSettings(session, state);
-  const field = nextOpen;
-  nextOpen = null;
+  slice.update(ui => ui.open || ui.above ? { ...ui, open: null, above: false, question: null } : ui);
+}
+
+// The list above a label (setting-list.js). An answer that came while the list was closed shows when it opens again.
+export function openSettingList(field) {
   slice.update(ui => {
-    const open = ui.fields[field]?.offer ? field : null;
-    return ui.open === open && !ui.question ? ui : { ...ui, open, question: null };
+    if (!ui.fields[field]?.offer) return ui;
+    const old = ui.notices[field] === CHANGED || ui.notices[field]?.startsWith(NOW);
+    return withNotice({ ...ui, open: field, above: true, question: null }, field, old ? "" : ui.notices[field]);
   });
 }
 
+export function closeSettingList(field) {
+  slice.update(ui => {
+    if (!ui.above || ui.open !== field) return ui;
+    const closed = { ...ui, open: null, question: null };
+    return ui.waiting?.field === field ? closed : withNotice(closed, field, "");
+  });
+}
+
+export function cancelQuestion(question) {
+  slice.update(ui => ui.question === question ? { ...ui, question: null } : ui);
+}
+
+// The line below the choices, and whether they are off.
+export function settingNote(ui, field) {
+  const waiting = ui.waiting?.field;
+  return {
+    note: ui.working && waiting !== field ? WAIT : waiting ? ASKED : ui.notices[field],
+    disabled: ui.working || Boolean(waiting),
+  };
+}
+
 // The session can report the ID of a choice or its label.
-function currentChoice({ offer, raw, value }) {
+export function currentChoice({ offer, raw, value }) {
   return offer.choices.find(choice => choice.id === raw) ?? offer.choices.find(choice => choice.label === value);
 }
 
@@ -192,7 +223,7 @@ async function ask(session, field, offer, choice, confirmed, reported) {
   else finish(request, ANSWERS.get(answer) ?? UNKNOWN);
 }
 
-function choose(session, field, offerId, choice, confirmed, event) {
+export function choose(session, field, offerId, choice, confirmed, event) {
   const ui = current();
   const reported = ui.fields[field];
   const offer = reported?.offer;
@@ -224,11 +255,10 @@ export function SettingValue({ session, field, value }) {
   const reported = own ? ui.fields[field] : null;
   const shown = reported?.value ?? String(value);
   const offer = reported?.offer;
-  const open = Boolean(offer && ui.open === field);
+  const open = Boolean(offer && ui.open === field && !ui.above);
   const question = open ? ui.question : null;
   const notice = own ? ui.notices[field] : "";
-  const waiting = open ? ui.waiting?.field : undefined;
-  const note = open && ui.working && waiting !== field ? WAIT : waiting ? ASKED : notice;
+  const { note, disabled } = open ? settingNote(ui, field) : { note: notice, disabled: false };
   // A line that is there from the first draw is not announced, so the choices that are off name it.
   const noteId = `setting-note-${field}`;
   const label = LABELS[field];
@@ -255,16 +285,15 @@ export function SettingValue({ session, field, value }) {
     trigger.current?.focus();
     slice.update(now => ({ ...now, open: null, question: null }));
   }
-  function cancelQuestion() {
+  function cancelHere() {
     trigger.current?.focus();
-    slice.update(now => ({ ...now, question: null }));
+    cancelQuestion(question);
   }
 
   const choice = question?.choice;
   const prompt = choice?.full_access
     ? `Full access: the agent can then do everything without asking you. Change to ${choice.label}?`
     : choice && `Change the permissions to ${choice.label}?`;
-  const disabled = ui.working || Boolean(ui.waiting);
   return html`
     <div class="live-setting" tabindex="-1" ref=${wrapper} onKeyDown=${escape}>
       ${offer ? html`
@@ -274,7 +303,7 @@ export function SettingValue({ session, field, value }) {
       ${open && (question ? html`
         <div class="live-setting-options" role="group" aria-label=${`Confirm ${label.toLowerCase()} change`}>
           <p class=${choice.full_access ? "live-setting-warning" : ""}>${prompt}</p>
-          <button type="button" ref=${cancel} onClick=${cancelQuestion}>Cancel</button>
+          <button type="button" ref=${cancel} onClick=${cancelHere}>Cancel</button>
           <button type="button" aria-disabled=${String(disabled)}
                   aria-describedby=${disabled ? noteId : undefined}
                   onClick=${event => choose(session, field, question.offer, choice, true, event)}>
