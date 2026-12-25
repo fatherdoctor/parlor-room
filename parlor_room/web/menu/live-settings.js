@@ -191,8 +191,13 @@ export function closeSettingList(field) {
   slice.update(ui => {
     if (!ui.above || ui.open !== field) return ui;
     const closed = { ...ui, open: null, question: null };
-    return ui.waiting?.field === field ? closed : withNotice(closed, field, "");
+    return ui.waiting?.field === field ? closed : withNotice(closed, field, hidden(ui, field));
   });
+}
+
+// The answer that another line covers in the open list. Nobody saw it, so it stays for the next time.
+function hidden(ui, field) {
+  return settingNote(ui, field).note === ui.notices[field] ? "" : unseen(ui, field);
 }
 
 export function cancelQuestion(question) {
@@ -255,7 +260,7 @@ function showList(session, field) {
   slice.update(ui => {
     if (ui.session !== session || !ui.fields[field]?.offer) return ui;
     return withNotice({ ...ui, open: ui.open === field ? null : field, question: null }, field,
-      ui.waiting?.field === field ? ASKED : "");
+      ui.waiting?.field === field ? ASKED : ui.open === field ? hidden(ui, field) : "");
   });
 }
 

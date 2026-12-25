@@ -254,6 +254,38 @@ test("live settings from snapshots", async t => {
     await snapshot({ settingOffers: { model: offer } });
   });
 
+  await t.test("an answer that the busy line hides is not seen yet", async () => {
+    const note = () => live.settingNote(live.settingsState(getState()), "model").note;
+    let answer;
+    respond = () => new Promise(resolve => { answer = resolve; });
+    await snapshot({ context: { model: "Old" }, settingOffers: { model: offer } });
+    live.openSettingList("model");
+    live.choose("chat", "model", "models", live.offerOf(state, "model").choices[1], false, { detail: 1 });
+    await snapshot({ controls: { active: true } });
+    answer("refused");
+    await settle();
+    assert.equal(note(), "Wait until the agent finishes.");
+    live.closeSettingList("model");
+    await snapshot({ controls: null });
+    live.openSettingList("model");
+    assert.equal(note(), "The session refused the change.");
+    live.closeSettingList("model");
+    live.openSettingList("model");
+    assert.equal(note(), "", "seen once");
+    live.closeSettingList("model");
+
+    // The same in Connection details, where a press on the value closes the choices.
+    await draw("model", true);
+    await press("<b> New </b>");
+    await snapshot({ controls: { active: true } });
+    answer("refused");
+    await settle();
+    assert.equal(status(), "Wait until the agent finishes.");
+    await press("Old");
+    await snapshot({ controls: null });
+    assert.equal(status(), "The session refused the change.");
+  });
+
   await t.test("full access needs its own open question", async () => {
     calls.length = 0;
     respond = async () => "refused";
