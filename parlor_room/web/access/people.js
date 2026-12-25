@@ -15,7 +15,7 @@ const ROLES = [
   ["operator", "Operator", "All that a viewer may read. Also sends to sessions, stops a turn, answers prompts and posts to the room."],
   ["viewer", "Viewer", "Reads sessions, history, room posts and granted mail. Sends nothing."],
 ];
-const roleName = role => ROLES.find(([word]) => word === role)?.[1] ?? role;
+export const roleName = role => ROLES.find(([word]) => word === role)?.[1] ?? role;
 const nameOf = account => account.label || account.id;
 const grants = account => account.mail ?? [];
 

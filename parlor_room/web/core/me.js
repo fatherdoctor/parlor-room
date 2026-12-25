@@ -69,6 +69,10 @@ export async function loadMe() {
   if (!answer) return;
   known = identityOf(answer);
   keepOwnPosts();
+  show(answer);
+}
+
+function show(answer) {
   setMe({ ...answer, label: answer.label ?? "", mail: answer.mail ?? [], devices: answer.devices ?? [] });
 }
 
@@ -149,7 +153,11 @@ function end() {
   }
 }
 
-async function check() {
+// After an act of this page that changes what `me` lists: ask again and show the answer. For another person, or a session
+// that ended, the page empties as for every other question.
+export const refreshMe = () => check(true);
+
+async function check(fresh = false) {
   if (ended) return;
   // The sign-in screen can show drafts for recovery after a refused request. A second refusal says nothing new and must
   // not take them. This is read before the question: a refusal that another request gets meanwhile does not count.
@@ -159,6 +167,7 @@ async function check() {
   try {
     const answer = await askMe();
     gone = answer !== null && identityOf(answer) !== known;
+    if (fresh && answer && !gone && !ended) show(answer);
   } catch (error) {
     // Any other failure says nothing about the person.
     gone = error.status === 401 && !keepsDrafts;

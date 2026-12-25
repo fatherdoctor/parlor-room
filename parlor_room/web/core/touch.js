@@ -64,7 +64,7 @@ function makeClock() {
 // Section 8 lists the acts that can need a touch. Older callers may omit the display text.
 const TOUCH_PATHS = new Set([
   "/api/accounts", "/api/accounts/update", "/api/accounts/link", "/api/devices/link",
-  "/api/devices/revoke", "/api/agents/allow",
+  "/api/devices/revoke", "/api/agents/allow", "/api/passkeys/remove", "/api/passkeys/lost", "/api/passkeys/lost/clean",
 ]);
 
 export function canNeedTouch(path, body, words) {

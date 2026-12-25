@@ -21,6 +21,10 @@ def _number(value):
     return type(value) in (int, float) and 0 <= value < 253402300800
 
 
+def _label(value):
+    return isinstance(value, str) and 1 <= len(value) <= 60 and value.isprintable() and bool(value.strip())
+
+
 def _touch(by):
     """Whether `by` names the account, session and passkey of a touch."""
     return isinstance(by, dict) and set(by) == {"account", "session", "passkey"} and all(map(_identifier, by.values()))
@@ -56,9 +60,9 @@ def added(acts, act, reports, now):
     return [*(row for row in acts if row["at"] > since), act]
 
 
-def new_report(account, passkey, now):
-    """The report that `passkey` of `account` is lost."""
-    return {"id": secrets.token_hex(6), "account": account, "passkey": passkey, "at": now}
+def new_report(account, passkey, label, now):
+    """The report that `passkey` of `account` is lost. It keeps the name, since the passkey is gone."""
+    return {"id": secrets.token_hex(6), "account": account, "passkey": passkey, "label": label, "at": now}
 
 
 def living(reports, now):
@@ -135,10 +139,10 @@ def valid_reports(reports, accounts):
         return False
     seen = set()
     for row in reports:
-        if (not isinstance(row, dict) or set(row) != {"id", "account", "passkey", "at"}
+        if (not isinstance(row, dict) or set(row) != {"id", "account", "passkey", "label", "at"}
                 or not isinstance(row["id"], str) or not re.fullmatch("[0-9a-f]{12}", row["id"]) or row["id"] in seen
                 or not isinstance(row["account"], str) or row["account"] not in accounts
-                or not _identifier(row["passkey"]) or not _number(row["at"])):
+                or not _identifier(row["passkey"]) or not _label(row["label"]) or not _number(row["at"])):
             return False
         seen.add(row["id"])
     return True

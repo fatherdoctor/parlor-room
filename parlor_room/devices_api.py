@@ -125,7 +125,7 @@ def lost(request, audit):
 
     def report_it(record, row):
         _drop(record, [row], gone)
-        report = access_history.new_report(row["account"], row["id"], now)
+        report = access_history.new_report(row["account"], row["id"], row["label"], now)
         record["reports"] = [*access_history.living(record["reports"], now), report]
         answered(record, report)
 

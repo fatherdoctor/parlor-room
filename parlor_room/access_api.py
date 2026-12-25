@@ -2,6 +2,7 @@
 `POST /api/accounts` and `POST /api/accounts/update` (design card-172.md, sections 2, 4.5, 5.2 and 6).
 
     GET  /api/me              {account, label, role, revision, capabilities, mail: [{id, label}], devices: [device]}
+                              and `lost` in passkey mode: [{passkey, label, at}] of the own reports
     GET  /api/accounts        {accounts: [{id, label, role, enabled, mail: [pair ID], revision, devices: [device]}],
                                devices: [device with `account`], mail: [{id, label}], can_add}
     POST /api/accounts/update {account, revision} and one or more of label, role, enabled and mail
@@ -152,6 +153,12 @@ def me(request, audit):
     }
     if mode == "link":
         answer["passkey_status"] = passkey_status(request.settings)
+    else:
+        # The way back to the list of a lost passkey: the own reports, the newest for each passkey, newest first.
+        own = sorted((row for row in listing.get("reports", ()) if row["account"] == account["id"]),
+                     key=lambda row: row["at"])
+        newest = {row["passkey"]: {key: row[key] for key in ("passkey", "label", "at")} for row in own}
+        answer["lost"] = sorted(newest.values(), key=lambda row: row["at"], reverse=True)
     return Response(200, answer)
 
 

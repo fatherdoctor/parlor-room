@@ -28,7 +28,7 @@ class EntryRuleTests(unittest.TestCase):
         ann = {"id": "ann", "label": "Ann", "role": "owner", "enabled": True, "mail": []}
         record = {"accounts": [ann, {**ann, "id": "bo", "role": "viewer"}], "acts": acts,
                   "passkeys": [{"id": "third", "label": "Third"}]}  # The middle one of the chain is gone.
-        report = access_history.new_report("ann", "lost", now)
+        report = access_history.new_report("ann", "lost", "Lost", now)
 
         def listed():
             return access_history.entries(record, report, "ann", "third", str)
@@ -85,6 +85,10 @@ class LostDeviceTests(PasskeySite):
         self.assertEqual((self.records()[-1]["action"], self.records()[-1]["passkey"]),
                          ("passkey_lost", short(thief[0])))
         self.assertEqual(self.call(OPTIONS, {"key": pending})[0], 401)
+        moss[1] = self.sign_in(moss[0])  # The new role ended the old session.
+        mine, others = [self.call("/api/me", cookie=who[1], method="GET")[1]["lost"] for who in (owner, moss)]
+        self.assertEqual(([(row["passkey"], row["label"]) for row in mine], others),
+                         ([(short(thief[0]), "Passkey")], []))
         raised, by_moss, by_kite = report["entries"]
         self.assertEqual((raised["change"], by_moss["passkey"], by_kite["passkey"]),
                          ({"role": ["viewer", "operator"]}, short(made[0]), short(only[0])))

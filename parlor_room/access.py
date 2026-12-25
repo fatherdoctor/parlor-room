@@ -18,7 +18,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from . import access_history
-from .access_history import ACCOUNT_ROLES, _identifier, _number, _touch
+from .access_history import ACCOUNT_ROLES, _identifier, _label, _number, _touch
 from .challenges import LINK_PURPOSES, LINK_TRIES, TERMINAL, link_ended, new_link, pending_ended
 
 
@@ -45,10 +45,6 @@ def _unique_fields(pairs):
     if len(result) != len(pairs):
         raise ValueError("Duplicate field")
     return result
-
-
-def _label(value):
-    return isinstance(value, str) and 1 <= len(value) <= 60 and value.isprintable() and bool(value.strip())
 
 
 def _is_day(value):
@@ -641,7 +637,8 @@ class Access:
         return _active(record, "devices", time.time()) if record else []
 
     def accounts(self):
-        """The accounts, the live devices and the passkeys, for a page: no digest, no key, no whole credential ID."""
+        """The accounts, the live devices, the passkeys and the living reports of lost ones, for a page: no digest, no
+        key, no whole credential ID."""
         record = self._read_cached() if self._folder_private() else None
         return {"accounts": copy.deepcopy(record["accounts"]) if record else [],
                 "devices": [{**{k: v for k, v in row.items() if k != "digest"},
@@ -650,7 +647,10 @@ class Access:
                 "passkeys": [{"id": public_id(row["id"]), "label": row["label"], "account": row["account"],
                               "made": _day(row["made"]), "last_used_day": row["last_used_day"],
                               "backup_eligible": row["backup_eligible"], "backed_up": row["backed_up"]}
-                             for row in (record["passkeys"] if record else [])]}
+                             for row in (record["passkeys"] if record else [])],
+                "reports": [{"passkey": public_id(row["passkey"]), "label": row["label"], "account": row["account"],
+                             "at": row["at"]}
+                            for row in access_history.living(record["reports"] if record else [], time.time())]}
 
     def change(self, edit):
         """Apply an account edit or revocation and invalidate affected credentials before publishing."""
