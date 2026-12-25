@@ -7,8 +7,10 @@ holds that list.
 
 `Health` keeps the word of each linked session. One thread asks each helper socket of each session, one at a time,
 with or without an open page, and it never gives up. From the first failed look the row says "Reconnecting…";
-`LOST_SECONDS` later it says that the session did not come back, with one sentence for the word. The server changes
-nothing but the row: it cannot start a process of another account.
+`LOST_SECONDS` later it says that the session did not come back, with one sentence for the word. A row that was away at
+the last look and is not away now keeps its word and refuses sends until the next round of the thread, which looks at
+it at once and not at its `due` time. The server changes nothing but the row: it cannot start a process of another
+account.
 """
 
 import json
@@ -52,7 +54,8 @@ MAX_ANSWER = 4096
 # So long after the first failed look of a session, its looks come each `SLOW_LOOK_SECONDS`.
 SLOW_AFTER_SECONDS = 600
 SLOW_LOOK_SECONDS = 60
-# How often the thread looks which session is due. Each time of a look is read from the clock.
+# How often the thread looks at the sessions that are due, and at the ones that came back. Each time of a look is read
+# from the clock.
 POLL_SECONDS = 1
 
 
@@ -168,6 +171,7 @@ class Seen:
     line: str | None  # the word for the line in a room
     since: float | None  # the time of the first failed look
     due: float  # the time of the next look
+    away: bool = False  # the row was away at that look
 
 
 class Health:
@@ -206,13 +210,18 @@ class Health:
         return None if seen is None or seen.line is None else SENTENCES[seen.line]
 
     def round(self):
-        """Look at each linked session of the page whose time has come, one helper socket at a time."""
+        """Look at each linked session of the page whose time has come, one helper socket at a time. A row that was
+        away at the last look and is not away now is looked at in this round, and not at its `due` time: it keeps its
+        failed word and refuses sends until that look."""
         sessions, rows = self.settings.sessions, self.settings.registry.rows
         for session_id in [key for key in self.seen if key not in sessions or key not in rows]:
             del self.seen[session_id]
         for session_id in sessions:
             row, seen = rows.get(session_id), self.seen.get(session_id)
-            if row is not None and (seen is None or self.clock() >= seen.due):
+            if row is None:
+                continue
+            came_back = seen is not None and seen.away and not row.get("away")
+            if seen is None or came_back or self.clock() >= seen.due:
                 self.see(session_id, row, seen)
 
     def see(self, session_id, row, before):
@@ -223,7 +232,8 @@ class Health:
                 line = line or found
                 if counts:
                     word = word or found
-        if row.get("away"):
+        away = bool(row.get("away"))
+        if away:
             # Its process ended or a socket is gone, also when every helper that answers names nothing.
             word = word or NONE
         now = self.clock()
@@ -231,7 +241,8 @@ class Health:
         if word is not None:
             since = now if before is None or before.since is None else before.since
         slow = since is not None and now - since >= SLOW_AFTER_SECONDS
-        self.seen[session_id] = Seen(word, word or line, since, now + (SLOW_LOOK_SECONDS if slow else self.look_seconds))
+        wait = SLOW_LOOK_SECONDS if slow else self.look_seconds
+        self.seen[session_id] = Seen(word, word or line, since, now + wait, away)
         if (word or line) != (None if before is None else before.line):
             audit("link_health", word or line or BACK, member_id=session_id)
 
