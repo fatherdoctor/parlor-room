@@ -250,9 +250,11 @@ def member_route(word, act):
                 if act in (add, remove):
                     answer = change_roster(act, request.settings, pipeline.real_gates(), room.id, member_id, request.body)
                 elif act is profile:
+                    from .. import settings_api
                     # An add and a new default choose a handle in one transaction and use it in the next. Nobody takes it between.
                     with catalog.changing(request.settings):
                         answer = profile(pipeline.real_gates(), room.id, member_id, request.body)
+                        settings_api.keep_icon(request.settings, member_id, request.body["look"], request.body["face"])
                 else:
                     answer = act(pipeline.real_gates(), room.id, member_id, request.body)
         except Refusal as refusal:

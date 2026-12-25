@@ -196,6 +196,19 @@ class LifeTests(RoutesCase):
             self.assertEqual(self.call("/api/room/remove", {"room": room, "member": "moss"})[0], 200)
             choose("moss", *want["moss"])
             self.assertEqual(added(), want)
+        # Choose outside all rooms, add, reset through the room, remove from the last room, add again: standard, and the list name stays.
+        self.assertEqual(self.call("/api/room/remove", {"room": room, "member": "moss"})[0], 200)
+        self.assertEqual(self.call("/api/settings/chat",
+                                   {"chat": "moss", "name": "Garden desk", "look": "green", "face": "fox"})[0], 200)
+        want["moss"] = ("green", "fox")
+        self.assertEqual(added(), want)
+        self.assertEqual(self.call("/api/room/profile",
+                                   {"room": room, "member": "moss", "name": None, "look": None, "face": None})[0], 200)
+        self.assertEqual(self.call("/api/room/remove", {"room": room, "member": "moss"})[0], 200)
+        want["moss"] = (None, None)
+        self.assertEqual(added(), want)
+        rows = {row["id"]: row for row in self.call("/api/sessions")[1]["sessions"]}
+        self.assertEqual(rows["moss"]["given"], {"name": "Garden desk"})
 
     def test_a_room_is_made_used_and_deleted_and_the_others_go_on(self):
         room = self.made()

@@ -253,6 +253,16 @@ def keep_choice(settings, chat, values):
     return given
 
 
+def keep_icon(settings, agent, look, face):
+    """Store the last chosen icon of an agent beside its list name. None for look or face removes that key."""
+    existing = read_chats(settings.access).get(agent, {})
+    given = {key: value for key, value in (("name", existing.get("name")), ("look", look), ("face", face))
+             if value is not None}
+    if given == existing:
+        return given
+    return keep_choice(settings, agent, given)
+
+
 def set_chat(request):
     settings, body = request.settings, request.body
     chat = body.get("chat")
@@ -276,7 +286,11 @@ def set_chat(request):
             rooms.append(room)
     # First, because it can be refused: then nothing changed.
     set_icon(rooms, agent, look, face)
-    given = keep_choice(settings, chat, {"name": name, **({} if rooms else {"look": look, "face": face})})
+    if chat == agent:
+        given = keep_choice(settings, chat, {"name": name, "look": look, "face": face})
+    else:
+        keep_icon(settings, agent, look, face)
+        given = keep_choice(settings, chat, {"name": name})
     return {"chat": chat, "agent": agent, "given": given}
 
 

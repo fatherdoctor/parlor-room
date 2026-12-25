@@ -172,21 +172,24 @@ class RoomChatTests(RoomCase):
         self.assertEqual(self.call("profile", name="Critic", look="rose", face="owl")[0], 200)
         self.assertEqual(self.rows()["desk"]["members"][0],
                          {"id": "claude-a", "session": "claude-a", "look": "rose", "face": "owl"})
+        self.assertEqual(self.rows()["claude-a"]["given"], {"look": "rose", "face": "owl"})
         status, answer = self.give("claude-a", name="Day desk", look="teal", face="frog")
-        self.assertEqual((status, answer), (200, {"chat": "claude-a", "agent": "claude-a", "given": {"name": "Day desk"}}))
+        self.assertEqual((status, answer), (200, {"chat": "claude-a", "agent": "claude-a",
+                                                  "given": {"name": "Day desk", "look": "teal", "face": "frog"}}))
         self.assertEqual(self.shown()["claude-a"], {"name": "Critic", "look": "teal", "face": "frog"})
         self.assertEqual(self.shown("solo")["claude-a"], {"name": None, "look": "teal", "face": "frog"})
         rows = self.rows()
-        self.assertEqual((rows["claude-a"]["label"], rows["claude-a"]["given"]), ("Claude desk", {"name": "Day desk"}))
-        # A new name in the room leaves the one of the list.
-        self.assertEqual(self.call("profile", name="Judge", look="teal", face="frog")[0], 200)
+        self.assertEqual((rows["claude-a"]["label"], rows["claude-a"]["given"]),
+                         ("Claude desk", {"name": "Day desk", "look": "teal", "face": "frog"}))
+        # A new name in the room leaves the one of the list; standard removes only the icon from the file.
+        self.assertEqual(self.call("profile", name="Judge", look=None, face=None)[0], 200)
         self.assertEqual(self.rows()["claude-a"]["given"], {"name": "Day desk"})
 
     def test_a_direct_room_stands_for_its_member_and_a_group_room_for_nobody(self):
         self.assertEqual(self.give("solo", name="Night shift", face="owl")[0], 200)
         rows = self.rows()
         self.assertEqual((rows["solo"]["label"], rows["solo"]["given"]), ("Solo", {"name": "Night shift"}))
-        self.assertNotIn("given", rows["claude-a"])
+        self.assertEqual(rows["claude-a"]["given"], {"face": "owl"})
         self.assertEqual(self.shown()["claude-a"]["face"], "owl")
         self.assertEqual(self.give("desk", name="Hall"), (422, {"error": "invalid_name"}))
 
