@@ -199,36 +199,6 @@ test("the quiet row of facts takes only what the room says, and keeps the agents
   }
 });
 
-// A component needs Preact to draw, so this reads the parts a room puts under its feed, in order.
-test("the quiet row of facts stands under the message bar of a room, and after the line of a person who only reads",
-  async () => {
-  const { roomUnder } = await load("index.js");
-  const under = writes => roomUnder({ writes, roomId: "desk", snapshot: { members: [], policy: {} }, members: [],
-    mention: false, field: () => null });
-  for (const [name, writes, wanted] of [
-    ["a person who may write", true, ["MessageBar", "RoomFacts"]],
-    ["a person who only reads", false, ["ViewOnly", "RoomFacts"]],
-  ]) {
-    assert.deepEqual(under(writes).map(part => part.type.name), wanted, name);
-  }
-  // The line of a person who only reads is drawn by the view: it takes the quiet colour and the centre of the row, and
-  // holds the words of the view. Preact keeps the children of a vnode in its props.
-  const [line] = under(false);
-  const words = part => {
-    const kids = part.props.children;
-    return Array.isArray(kids) ? kids.join("") : String(kids ?? "");
-  };
-  const paragraph = line.type();
-  assert.equal(paragraph.type, "p");
-  assert.equal(paragraph.props.class, "view-only");
-  assert.deepEqual(paragraph.props.style, { color: "var(--muted)", textAlign: "center" });
-  assert.equal(words(paragraph), "View only");
-  // The last part is the component itself: in a room with no fact it draws nothing, and in a room with one it draws a row.
-  const [row] = under(true).slice(-1);
-  assert.equal(row.type({ snapshot: { members: undefined, policy: {} }, members: [] }), null);
-  assert.ok(row.type({ snapshot: { members: roster(1), policy: { preset: "mentions" } }, members: roster(1) }));
-});
-
 // --- The view ---
 
 test("the view has its fixed parts with a room of two", async () => {

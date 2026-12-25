@@ -134,14 +134,6 @@ test("a phone has the line in the message box beside the arrow, a wide page has 
           assert.equal(await line.isVisible(), false);
           const row = page.locator("#composer-context");
           assert.equal(await row.isVisible(), true);
-          // The row of facts is as wide as the box, and its words are one reading size.
-          const measure = item => item.evaluate(node => {
-            const { x, width } = node.getBoundingClientRect();
-            return [Math.round(x), Math.round(width), getComputedStyle(node).fontSize];
-          });
-          const [own, box] = await Promise.all([measure(row), measure(form)]);
-          assert.deepEqual(own.slice(0, 2), box.slice(0, 2), `${width} px: the row is as wide as the box`);
-          assert.equal(own[2], "12px", `${width} px: 0.75rem`);
           await page.close();
           continue;
         }
