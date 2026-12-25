@@ -38,6 +38,14 @@ test("settings sections keep their content through selection and updates", async
     const second = page.getByRole('button', { name: 'Another section' });
     const size = await first.boundingBox();
     assert.ok(size.width >= 44 && size.height >= 44);
+    const bounds = await dialog.boundingBox();
+    assert.equal(bounds.width, 860);
+    assert.equal(bounds.height, 600);
+    assert.equal(await first.evaluate(node => getComputedStyle(node).fontSize), '14px');
+    await page.evaluate(() => { document.documentElement.style.fontSize = '150%'; });
+    const large = await dialog.boundingBox();
+    assert.ok(large.width <= 1180 && large.height <= 820);
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
     await page.getByLabel('Draft').fill('kept draft');
     await page.getByLabel('Draft').evaluate(node => window.draftNode = node);
     await second.click();
@@ -141,5 +149,65 @@ test("settings preserves slot content when the viewport crosses the breakpoint",
     await page.setViewportSize({ width: 390, height: 820 });
     await page.waitForFunction(() => !document.querySelector('.settings-nav'));
     assert.equal(await page.getByLabel('Draft').inputValue(), 'still here');
+  } finally { await browser.close(); }
+});
+
+
+test("device link uses a modal on wide pages and stays inline on phones", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  const fixture = 'https://example.invalid/#fake';
+  const html = pageHtml.replace("function First()", `import { LinkOnce } from '/access/link-once.js';
+function Device() { return html\`<h3>Devices</h3><\${LinkOnce} className="device-add" label="Add a device"
+  path="/synthetic-link" body=\${{}} words="test" ready="Ready" hint="Once" over="Expired" refused=\${() => 'Failed'} />\`; }
+provide('settings', {id:'devices', component:Device});
+function First()`);
+  try {
+    for (const width of [1180, 390]) {
+      const page = await browser.newPage({ viewport: { width, height: 820 }, hasTouch: true });
+      let requests = 0;
+      await page.route('http://localhost/**', route => {
+        const path = new URL(route.request().url()).pathname;
+        if (path === '/synthetic-link') {
+          requests++;
+          assert.equal(route.request().method(), 'POST');
+          assert.deepEqual(route.request().postDataJSON(), {});
+          return route.fulfill({ json: { link: fixture, seconds: 2 } });
+        }
+        return path === '/' ? route.fulfill({ contentType: 'text/html', body: html }) : serveApp(route, path);
+      });
+      await page.goto('http://localhost/');
+      await page.locator('#open-settings').click();
+      if (width > 700) await page.getByRole('button', { name: 'Devices', exact: true }).click();
+      const add = page.getByRole('button', { name: 'Add a device', exact: true });
+      await add.click();
+      await page.locator('.device-add code').waitFor();
+      const modal = page.locator('.device-link-window');
+      assert.equal(await modal.count(), width > 700 ? 1 : 0);
+      if (width > 700) {
+        assert.equal(await modal.evaluate(node => node.matches(':modal')), true);
+        await page.evaluate(() => { navigator.clipboard.writeText = async value => { window.copied = value; }; });
+        await modal.getByRole('button', { name: 'Copy' }).click();
+        assert.equal(await page.evaluate(() => window.copied === 'https://example.invalid/#fake'), true);
+        await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error('unavailable'); }; });
+        await modal.getByRole('button', { name: 'Copy' }).click();
+        assert.equal(await modal.getByRole('status').textContent(), 'The link is selected. Copy it from here.');
+        assert.equal(await page.evaluate(() => getSelection().toString() === 'https://example.invalid/#fake'), true);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => document.activeElement.textContent === 'Add a device');
+        assert.equal(await page.locator('#settings-dialog').evaluate(node => node.open), true);
+        assert.equal(await page.locator('.device-add code').count(), 0);
+        await add.click();
+        assert.equal(requests, 1);
+        await modal.waitFor();
+        await page.waitForFunction(() => !document.querySelector('.device-link-window'), null, { timeout: 4000 });
+        assert.equal(await page.locator('#settings-dialog').evaluate(node => node.open), true);
+        assert.equal(await add.evaluate(node => node === document.activeElement), true);
+      } else {
+        assert.equal(await page.locator('.device-add code').count(), 1);
+      }
+      await page.locator('#settings-dialog').evaluate(node => node.close());
+      await page.waitForFunction(() => !document.querySelector('.device-add code'));
+      await page.close();
+    }
   } finally { await browser.close(); }
 });

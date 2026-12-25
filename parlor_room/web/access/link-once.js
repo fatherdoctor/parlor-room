@@ -5,7 +5,7 @@
 // what the link was made for is over: Settings closed, the identity ended, or the account changed.
 import { answered, request } from "../core/api.js";
 import { identityEnded } from "../core/me.js";
-import { html, useEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 
 export const ANSWER_MS = 20000;
 const NO_LINK = "Could not make a link. Try again.";
@@ -14,6 +14,7 @@ const NO_LINK = "Could not make a link. Try again.";
 // `refused(error)` gives the words of a refusal.
 export function LinkOnce({ className, label, path, body, words, ready, hint, over, refused }) {
   const [made, setMade] = useState(null); // {link, seconds}
+  const [showWindow, setShowWindow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const sent = useRef(false);
@@ -21,6 +22,19 @@ export function LinkOnce({ className, label, path, body, words, ready, hint, ove
   const opener = useRef(null);
   const box = useRef(null);
   const code = useRef(null);
+  const windowBox = useRef(null);
+  const device = className === "device-add";
+
+  useLayoutEffect(() => {
+    if (showWindow) windowBox.current?.showModal();
+  }, [showWindow]);
+  useEffect(() => {
+    if (!device) return undefined;
+    const settings = opener.current?.closest("dialog");
+    const close = () => { setShowWindow(false); setMade(null); setNote(""); };
+    settings?.addEventListener("close", close);
+    return () => settings?.removeEventListener("close", close);
+  }, [device]);
 
   useEffect(() => {
     here.current = true;
@@ -30,7 +44,11 @@ export function LinkOnce({ className, label, path, body, words, ready, hint, ove
     if (!made) return undefined;
     const timer = setTimeout(() => {
       // The button "Copy" goes away with the link.
-      if (box.current?.contains(document.activeElement)) opener.current?.focus();
+      if (windowBox.current?.open) {
+        windowBox.current.close();
+        opener.current?.focus();
+      } else if (box.current?.contains(document.activeElement)) opener.current?.focus();
+      setShowWindow(false);
       setMade(null);
       setNote(over);
     }, made.seconds * 1000);
@@ -39,6 +57,10 @@ export function LinkOnce({ className, label, path, body, words, ready, hint, ove
 
   async function make() {
     if (sent.current) return;
+    if (device && made && window.matchMedia("(min-width: 44.0625rem)").matches) {
+      setShowWindow(true);
+      return;
+    }
     sent.current = true;
     setBusy(true);
     setNote("");
@@ -59,6 +81,7 @@ export function LinkOnce({ className, label, path, body, words, ready, hint, ove
     setBusy(false);
     if (answer) {
       setMade({ link: answer.link, seconds: answer.seconds });
+      if (device && window.matchMedia("(min-width: 44.0625rem)").matches) setShowWindow(true);
       said = ready;
     }
     setNote(said);
@@ -80,14 +103,26 @@ export function LinkOnce({ className, label, path, body, words, ready, hint, ove
     <div class=${className}>
       <button type="button" class="secondary" ref=${opener} aria-disabled=${busy ? "true" : undefined}
               onClick=${make}>${label}</button>
-      ${made ? html`
+      ${made && !showWindow && !(device && window.matchMedia("(min-width: 44.0625rem)").matches) ? html`
         <div ref=${box}>
           <code ref=${code}>${made.link}</code>
           <button type="button" class="secondary" onClick=${copy}>Copy</button>
           <p class="dialog-note">${hint}</p>
         </div>
       ` : null}
-      <p class="dialog-note" role="status">${note}</p>
+      ${showWindow && made ? html`
+        <dialog class="desktop-window desktop-compact device-link-window" ref=${windowBox}
+                aria-label="Add a device" onClose=${() => { setShowWindow(false); if (opener.current?.closest("dialog")?.open) opener.current.focus(); }}>
+          <h3>Add a device</h3>
+          <div ref=${box}><code ref=${code}>${made.link}</code></div>
+          <p class="dialog-note">${hint}</p>
+          <p class="dialog-note" role="status">${note}</p>
+          <div class="desktop-actions">
+            <button type="button" class="secondary" onClick=${() => windowBox.current.close()}>Close</button>
+            <button type="button" class="primary" autofocus onClick=${copy}>Copy</button>
+          </div>
+        </dialog>
+      ` : html`<p class="dialog-note" role="status">${note}</p>`}
     </div>
   `;
 }
