@@ -105,7 +105,7 @@ ROUTES = {
 
 - `handler(request) -> Response`. `request` gives `settings`, `query`, `body` (parsed and size-checked JSON for a
   POST), and `device` (the enrolled device). `Response` gives `code`, `data`, and `audit` (a dict of allowed audit
-  fields, or none). A stream route returns `Stream(generator)`.
+  fields, a tuple of such dicts for one record each, or none). A stream route returns `Stream(generator)`.
 - `server.py` runs its checks first, as in v0.1: Host, Origin on a write, body size, cookie. Only then does it call
   the handler. A handler cannot skip a check, because it never sees a request that failed one. `/api/enroll` stays
   the one route without a cookie, and it stays in `server.py`.

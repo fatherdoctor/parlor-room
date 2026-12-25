@@ -63,7 +63,8 @@ PERMISSIONS = {
 
     ("GET", "/api/me"): "viewer",
     ("POST", "/api/logout"): "viewer",
-    ("POST", "/api/devices/revoke"): "viewer",  # the handler: the caller's own device, or the caller is an owner
+    # The handler: the caller's own device, or the caller is an owner. Another person's device needs a touch.
+    ("POST", "/api/devices/revoke"): ("viewer", "touch"),
     ("POST", "/api/devices/link"): ("viewer", "touch"),
     ("POST", "/api/passkeys/label"): "viewer",  # the handler: one of the caller's own passkeys
     ("POST", "/api/passkeys/remove"): ("viewer", "touch"),  # the handler: the caller's own, or the caller is an owner
@@ -91,8 +92,8 @@ PERMISSIONS = {
     ("POST", "/api/room/nudge"): "operator",
 
     ("GET", "/api/accounts"): "owner",
-    ("POST", "/api/accounts"): "owner",
-    ("POST", "/api/accounts/update"): "owner",
+    ("POST", "/api/accounts"): ("owner", "touch"),
+    ("POST", "/api/accounts/update"): ("owner", "touch"),  # its rule: only when the change gives something
     ("POST", "/api/room/mute"): "owner",
     ("POST", "/api/room/remove"): "owner",
     ("POST", "/api/room/add"): "owner",
@@ -108,9 +109,9 @@ PERMISSIONS = {
     ("POST", "/api/rooms/rename"): "owner",
     ("POST", "/api/rooms/delete"): "owner",
     ("GET", "/api/agents"): "owner",
-    ("POST", "/api/agents/allow"): "owner",
+    ("POST", "/api/agents/allow"): ("owner", "touch"),
     ("POST", "/api/agents/not-now"): "owner",
-    ("POST", "/api/agents/powers"): "owner",
+    ("POST", "/api/agents/powers"): ("owner", "touch"),  # its rule: only when a switch is turned on
     ("POST", "/api/agents/take-back"): "owner",
 }
 
@@ -223,7 +224,8 @@ class Request:
 class Response:
     code: int
     data: dict
-    audit: dict | None = None  # extra audit fields, from the allowed names only
+    # Extra audit fields, from the allowed names only; a tuple of such dicts for one record each.
+    audit: dict | tuple | None = None
     token: str | None = None  # the value of a new session: server.py sets the cookie, and no body carries it
     max_age: int | None = None  # cookie Max-Age in seconds when `token` is set; None uses SESSION_SECONDS
     retry_after: int | None = None  # Retry-After header in seconds, for 429

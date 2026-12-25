@@ -49,14 +49,14 @@ class PasskeySite(unittest.TestCase):
         cls.second_private, second_public = generate_key(ES256)
         cls.second_cose = {1: 2, 3: ES256, -1: 1, -2: second_public["x"], -3: second_public["y"]}
 
+    def config(self, folder):
+        return {"bind": "127.0.0.1", "port": 0, "hosts": [HOST], "clients": ["127.0.0.1/32"],
+                "sign_in": {"name": NAME}, "sessions": [], "access_file": str(Path(folder) / "access.json")}
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.settings = Settings({
-            "bind": "127.0.0.1", "port": 0, "hosts": [HOST], "clients": ["127.0.0.1/32"],
-            "sign_in": {"name": NAME}, "sessions": [],
-            "access_file": str(Path(folder.name) / "access.json"),
-        })
+        self.settings = Settings(self.config(folder.name))
         self.access = self.settings.access
         self.old = self.access.redeem(self.access.issue())
         self.owner = self.access.principal(self.old).account_id

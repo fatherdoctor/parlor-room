@@ -9,6 +9,7 @@ import secrets
 
 
 ACT_SECONDS = 30 * 24 * 60 * 60
+ACCOUNT_ROLES = ("owner", "operator", "viewer")
 
 
 def _identifier(value):
@@ -29,6 +30,24 @@ def link_act(by, account, passkey, now):
     return {"id": secrets.token_hex(6), "kind": "link", "at": now, "by": by, "account": account, "passkey": passkey}
 
 
+def account_act(by, account, change, now):
+    """The act of a changed account: `change` holds what `by` gave or moved, as `_change` says."""
+    return {"id": secrets.token_hex(6), "kind": "account", "at": now, "by": by, "account": account, "change": change}
+
+
+def _change(value):
+    """One or more of: the role before and after, `enabled` of an account that was off, the added mail pairs."""
+    checks = {
+        "role": lambda roles: (isinstance(roles, list) and len(roles) == 2 and all(r in ACCOUNT_ROLES for r in roles)
+                               and roles[0] != roles[1]),
+        "enabled": lambda on: on is True,
+        "mail": lambda pairs: (isinstance(pairs, list) and bool(pairs) and all(map(_identifier, pairs))
+                               and len(set(pairs)) == len(pairs)),
+    }
+    return (isinstance(value, dict) and bool(value) and set(value) <= set(checks)
+            and all(checks[name](item) for name, item in value.items()))
+
+
 def added(acts, act, now):
     """The history with one more act, without those that are older than the history reaches."""
     return [*(row for row in acts if row["at"] > now - ACT_SECONDS), act]
@@ -40,7 +59,7 @@ def valid(acts, accounts):
         return isinstance(value, str) and value in accounts
 
     # The fields of each kind beside those of every act, each with its check.
-    kinds = {"link": {"account": known, "passkey": _identifier}}
+    kinds = {"link": {"account": known, "passkey": _identifier}, "account": {"account": known, "change": _change}}
     if not isinstance(acts, list):
         return False
     seen = set()

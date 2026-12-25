@@ -14,11 +14,16 @@ Every answer is made from `access.accounts()`, which holds no digest, and names 
 through `access.change`: the person who asks is looked up again in the record that the change is made on, under the lock,
 so a person who was demoted or signed out a moment ago changes nothing.
 
+In passkey mode a change that gives something asks for a touch first (design sign-in.md, section 8): the rule of each
+route is beside its handler, and reads the record under the same lock. What a touch gave an account stays in the history.
+
 While the access file holds no accounts (`access` has no `accounts` and no `change`), each route answers `503 not_built`
 as before: it reads no file and its answer holds no data.
 """
 
-from . import passkeys_command
+import time
+
+from . import access_history, passkeys_command
 from .access import public_id
 from .challenges import LINK_SECONDS
 from .routes import PERMISSIONS, ROLES, Response, Route, capabilities, permission_role, permitted
@@ -203,6 +208,18 @@ def update(request, audit):
         # A grant that the host no longer names can stay or go. It cannot be given.
         if "mail" in body and not set(body["mail"]) <= named | set(account["mail"]):
             raise Refused(422, "invalid_mail")
+        gave = {}  # What the change gives or moves, for the history.
+        if "role" in body and body["role"] != account["role"]:
+            gave["role"] = [account["role"], body["role"]]
+        if body.get("enabled") is True and not account["enabled"]:
+            gave["enabled"] = True
+        if pairs := sorted(set(body.get("mail", ())) - set(account["mail"])):
+            gave["mail"] = pairs
+        # In link mode nothing is touched, so nothing is an act.
+        if gave and record["sign_in"]["mode"] == "passkey":
+            now = time.time()
+            act = access_history.account_act(request.device.maker(), account["id"], gave, now)
+            record["acts"] = access_history.added(record["acts"], act, now)
         if "label" in body:
             account["label"] = body["label"]
         moved = [key for key in WITH_REVISION if key in body
@@ -216,6 +233,25 @@ def update(request, audit):
         return {"account": account["id"], "revision": account["revision"]}
 
     return change(request, UPDATE, audit, edit)
+
+
+def update_gives(request):
+    """Whether an update needs a touch: it names a role, turns access on or adds a mail grant. A label, turning access
+    off and taking a grant away never do. Every doubt does."""
+    body = request.body
+    account = one(request.settings.access.accounts()["accounts"], body.get("account"))
+    if account is None or "role" in body or body.get("enabled", False) is not False:
+        return True
+    mail = body.get("mail", [])
+    return not CHECKS["mail"](mail) or not set(mail) <= set(account["mail"])
+
+
+def revokes_another(request):
+    """Whether an owner signs out the device of another person, which needs a touch. Everybody else gets no touch for
+    such a device: the handler answers as for one that does not exist."""
+    device = one(request.settings.access.accounts()["devices"], request.body.get("device"))
+    return (device is not None and device["account"] != request.device.account_id
+            and "administer" in capabilities(request.device.role))
 
 
 def revoke(request, audit):
@@ -268,12 +304,12 @@ def link(request, audit):
 
 ROUTES = {
     ME: Route(handler=with_accounts(me)),
-    REVOKE: Route(handler=with_accounts(revoke), action="device_revoke"),
+    REVOKE: Route(handler=with_accounts(revoke), action="device_revoke", touch=revokes_another),
     LINK: Route(handler=with_accounts(link), action="device_link"),
     LIST: Route(handler=with_accounts(accounts)),
     # This one keeps the refusal until every other check exists: the roles on every route, the projections by role,
     # the versioned access file. An account made before that would be a second person whom no route can tell from
     # the owner.
     CREATE: Route(handler=not_built, action="account_create"),
-    UPDATE: Route(handler=with_accounts(update), action="account_change"),
+    UPDATE: Route(handler=with_accounts(update), action="account_change", touch=update_gives),
 }

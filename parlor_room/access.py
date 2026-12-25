@@ -18,7 +18,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from . import access_history
-from .access_history import _identifier, _number, _touch
+from .access_history import ACCOUNT_ROLES, _identifier, _number, _touch
 from .challenges import LINK_PURPOSES, LINK_TRIES, TERMINAL, link_ended, new_link, pending_ended
 
 
@@ -103,7 +103,7 @@ def _valid(record):
             return False
         mail = row["mail"]
         if (not _identifier(row["id"]) or row["id"] in accounts or not _label(row["label"])
-                or row["role"] not in ("owner", "operator", "viewer") or type(row["enabled"]) is not bool
+                or row["role"] not in ACCOUNT_ROLES or type(row["enabled"]) is not bool
                 or type(row["revision"]) is not int or row["revision"] < 1
                 or not isinstance(mail, list) or not all(map(_identifier, mail)) or len(set(mail)) != len(mail)):
             return False

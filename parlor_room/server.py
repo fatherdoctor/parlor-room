@@ -659,7 +659,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def audit_response(self, code, fields=None, result=None):
         """Write the record that this request owes, once. A 403 is a refused role or a refusal of a handler; the
-        refusal of an Origin and a throttled sign-in name their own `result`."""
+        refusal of an Origin and a throttled sign-in name their own `result`. `fields` as a tuple is one record each."""
         action = self.post_audit
         if action:
             self.post_audit = None
@@ -667,7 +667,8 @@ class Handler(BaseHTTPRequestHandler):
                                 409: "refused", 413: "invalid_input", 415: "invalid_input", 422: "invalid_input",
                                 503: "unconfirmed"}.get(code, "error")
             # The actor last: a handler cannot name another one.
-            audit(action, result, **{**(fields or {}), **self.actor})
+            for each in fields if isinstance(fields, tuple) else (fields,):
+                audit(action, result, **{**(each or {}), **self.actor})
 
     def do_POST(self):
         url = urlsplit(self.path)
