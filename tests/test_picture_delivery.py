@@ -39,6 +39,19 @@ def value():
     return secrets.token_hex(16)
 
 
+def end_child(child):
+    """End a child started by a test: close its input, so it sees the end and ends; wait for it; and kill it
+    if the machine was so slow that it still runs, so no child is left holding the run."""
+    with contextlib.suppress(ValueError, OSError):
+        child.stdin.close()
+    try:
+        child.wait(3)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            child.wait(3)
+
+
 def picture(shade):
     """A picture of 2 by 2 pixels in one gray."""
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 0, 0, 0, 0))
@@ -648,8 +661,11 @@ class Delivery(unittest.TestCase):
             request = {**identity, "type": "send_pictures", "submission": value(), "text": "", "pictures": headers}
             replies.append(adapter.exchange(request, timeout=5, body=body))
 
+        # The worker waits for `resume`, and the cleanup gives it also when a step of the test fails before
+        # its release step. A daemon worker cannot hold the run at its end.
+        self.addCleanup(resume.set)
         with patch.object(gate, "call", side_effect=pause_paste):
-            worker = threading.Thread(target=send)
+            worker = threading.Thread(target=send, daemon=True)
             worker.start()
             try:
                 self.assertTrue(paused.wait(2))
@@ -695,7 +711,7 @@ class Delivery(unittest.TestCase):
             barrier.wait(timeout=2)
             pictures.attempt(submission, records, lambda a: calls.append(a))
 
-        worker = threading.Thread(target=submit)
+        worker = threading.Thread(target=submit, daemon=True)
         worker.start()
         submit()
         worker.join(2)
@@ -920,8 +936,7 @@ class Delivery(unittest.TestCase):
         other, _ = self.gate()
         # The caller runs in a child of this test. A second process of the same account is its sibling.
         sibling = subprocess.Popen([sys.executable, "-B", "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
-        self.addCleanup(sibling.wait, 3)
-        self.addCleanup(sibling.stdin.close)
+        self.addCleanup(end_child, sibling)
         other.owner_pid, other.owner_ticks = sibling.pid, process_start(sibling.pid)
         other.owner_current = lambda: True
         for gate in (first, other):
@@ -961,3 +976,50 @@ except show.Failed:
             shown = [event for event in right.read()["events"] if event["kind"] == "picture"]
             self.assertEqual([event["call_id"] for event in shown], ["Scout"])
         self.assertEqual(self.store.open("rivet", shown[0]["pictures"][0]["id"], "kite")[1], PNG)
+
+    def test_a_step_that_fails_in_a_child_leaves_nothing_running(self):
+        """Each child of the table runs a step on purpose: two of them fail and one ends at once. The test ends
+        at once: each worker waits for a release that only the cleanup gives, and the cleanup checks the worker
+        ended, and each sibling is ended by end_child, so no thread or child is left holding the run when a
+        step fails."""
+        for name, program, wanted in (
+                ("a step that raises", "import sys\nsys.stdin.buffer.read()\nraise SystemExit(2)\n", 2),
+                ("a show that no gate takes", "import sys\nfrom parlor_room import show\ntry:\n"
+                 "    show.ask('/none/here', sys.stdin.buffer.read(), 'Moss')\n"
+                 "except show.Failed:\n"
+                 "    sys.exit(3)\n", 3),
+                ("a step that ends at once", "import sys\nsys.stdin.buffer.read()\n", 0)):
+            with self.subTest(name):
+                sibling = subprocess.Popen([sys.executable, "-B", "-c", "import sys; sys.stdin.read()"],
+                                           stdin=subprocess.PIPE)
+                self.addCleanup(end_child, sibling)
+                resume = threading.Event()
+                # A daemon worker cannot hold the run at its end; end_worker below checks the release ends it.
+                worker = threading.Thread(target=resume.wait, args=(10,), daemon=True)
+                worker.start()
+
+                # The loop rebinds `resume` and `worker`; end_worker binds this case's objects now, because the
+                # cleanups run only after the loop.
+                def end_worker(release=resume.set, waiter=worker):
+                    # The release is the cleanup's: give it, then look for the worker. A missing release leaves
+                    # the worker waiting, and this raises instead of leaving a thread running.
+                    release()
+                    waiter.join(2)
+                    if waiter.is_alive():
+                        raise RuntimeError("the worker outlived its release")
+
+                self.addCleanup(end_worker)
+                answer = subprocess.run([sys.executable, "-B", "-c", program], input=PNG,
+                                        capture_output=True, timeout=5)
+                self.assertEqual(answer.returncode, wanted)
+                # The release belongs to the cleanup, not to the step: the worker still waits while the test runs.
+                self.assertFalse(resume.is_set())
+                self.assertTrue(worker.is_alive())
+
+    def test_end_child_kills_a_child_that_ignores_its_closed_input(self):
+        """A child that still runs after its input is closed and the wait expired is killed, so it cannot hold
+        the run. Without the kill, this test errors on the wait's timeout, and the child outlives it."""
+        child = subprocess.Popen([sys.executable, "-B", "-c", "import time; time.sleep(30)"], stdin=subprocess.PIPE)
+        self.addCleanup(end_child, child)
+        end_child(child)
+        self.assertIsNotNone(child.poll())
