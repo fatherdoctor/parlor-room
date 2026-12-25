@@ -83,9 +83,10 @@ again.
 
 ## Try a beta, and go back
 
-A clone of `main` is always the last full release. A beta comes only to somebody who asks for its tag.
+A clone of `main` is always the last full release. A beta comes only to somebody who asks for its tag. **An upgrade from 0.2.8 to 0.3.0 takes the same steps**,
+and so does the way back.
 
-1. **Stop Parlor Room and copy its data, before anything else.** Without the copy, start no beta. With the commands of
+1. **Stop Parlor Room and copy its data, before anything else.** Without the copy, start no beta and no upgrade. With the commands of
    [Your first install](first-install.md):
 
    ```
@@ -96,16 +97,16 @@ A clone of `main` is always the last full release. A beta comes only to somebody
    It holds the configuration, the sign-ins, the settings, the rooms and their pictures, so keep it to yourself: `ls -ld ~/parlor-room-before-beta-*`
    must show `drwx------`. If `cp` reports an error, for example a full disk, delete the unfinished copy and do not go on. With another setup, copy the
    configuration, the folder of the access file, the folder `room_data`, and each room's database with its image folder.
-2. In the clone: `git fetch --tags && git checkout v0.3.0-beta.2`. Start Parlor Room again. `parlor-room --version` says which one runs.
-3. The next beta and the release: the same two commands with their tag. No copy has to go back.
+2. In the clone: `git fetch --tags && git checkout v0.3.0`, or the tag of the beta. Start Parlor Room again. `parlor-room --version` says which one runs.
+3. From a beta to the next one or to its release: the same two commands with the tag. No copy has to go back.
 
-**To go back,** stop it, `git checkout v0.2.8`, and start it. 0.2.8 opens the data of 0.3.0-beta.2 as it is: the messages of a configured room are all
-there, also the ones from the beta. This is different then:
+**To go back,** stop it, `git checkout v0.2.8`, and start it. 0.2.8 opens the data of 0.3.0 and of its betas as it is: the messages of a configured room are all
+there, also the newer ones. This is different then:
 
-- Rooms that were made on the page do not show. Their files stay in the folder `rooms`, and the beta shows them again.
+- Rooms that were made on the page do not show. Their files stay in the folder `rooms`, and 0.3.0 shows them again.
 - A room has the name and the agents of the configuration again, and each agent its old `@` name.
 - An agent that was linked with `--room` is refused. Link it again without `--room`.
-- **A configured room that was deleted in the beta is there again, and empty.** What is written into it does not show in a later beta.
+- **A configured room that was deleted in 0.3.0 is there again, and empty.** What is written into it does not show in 0.3.0 later.
 
 To get exactly the state from before, put the copy of step 1 back while Parlor Room stands still. What was written since then is not in it:
 

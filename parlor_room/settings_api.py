@@ -106,6 +106,18 @@ def described(settings):
             {room.id: found for room in open_rooms(settings) if (found := icons(room)) is not None})
 
 
+def chosen_icons(settings):
+    """`{agent ID: {"look", "face"}}` as the chat list draws them (web/sessions/names.js): a room that holds the agent
+    decides, a group room before a direct one, and the file of the choices counts only for an agent in none."""
+    held = {}
+    for room in sorted(open_rooms(settings), key=lambda room: room.form == "direct"):
+        for member in icons(room) or ():
+            held.setdefault(member["id"], member)
+    found = {agent: {key: given.get(key) for key in ("look", "face")}
+             for agent, given in {**read_chats(settings.access), **held}.items()}
+    return {agent: icon for agent, icon in found.items() if any(icon.values())}
+
+
 def saving(act):
     """Run `act(request)` for a device that is still signed in: it can be revoked while the request waits, as for a
     send, and nothing changes then."""
@@ -241,6 +253,16 @@ def keep_choice(settings, chat, values):
     return given
 
 
+def keep_icon(settings, agent, look, face):
+    """Store the last chosen icon of an agent beside its list name. None for look or face removes that key."""
+    existing = read_chats(settings.access).get(agent, {})
+    given = {key: value for key, value in (("name", existing.get("name")), ("look", look), ("face", face))
+             if value is not None}
+    if given == existing:
+        return given
+    return keep_choice(settings, agent, given)
+
+
 def set_chat(request):
     settings, body = request.settings, request.body
     chat = body.get("chat")
@@ -264,7 +286,11 @@ def set_chat(request):
             rooms.append(room)
     # First, because it can be refused: then nothing changed.
     set_icon(rooms, agent, look, face)
-    given = keep_choice(settings, chat, {"name": name, **({} if rooms else {"look": look, "face": face})})
+    if chat == agent:
+        given = keep_choice(settings, chat, {"name": name, "look": look, "face": face})
+    else:
+        keep_icon(settings, agent, look, face)
+        given = keep_choice(settings, chat, {"name": name})
     return {"chat": chat, "agent": agent, "given": given}
 
 

@@ -171,6 +171,45 @@ class LifeTests(RoutesCase):
         self.assertEqual((sessions["pebble"]["handle"], sessions["pebble"]["state"]), (None, "not_linked"))
         self.assertIn("parlor-room link", sessions["pebble"]["line"])
 
+    def test_a_chosen_icon_is_listed_and_goes_with_the_agent_into_a_room(self):
+        def choose(chat, look, face):
+            body = {"chat": chat, "name": None, "look": look, "face": face}
+            self.assertEqual(self.call("/api/settings/chat", body)[0], 200)
+
+        # rivet is in the room of the configuration, moss is in none, pebble has no choice.
+        want = {"rivet": ("violet", "owl"), "moss": ("green", "fox"), "pebble": (None, None)}
+        for chat in ("rivet", "moss"):
+            choose(chat, *want[chat])
+        listed = {row["id"]: row.get("profile") for row in self.call("/api/rooms")[1]["sessions"]}
+        self.assertEqual({chat: listed[chat] for chat in want}, {
+            chat: {"name": None, "look": look, "face": face} if face else None for chat, (look, face) in want.items()})
+        room = self.made(agents=["rivet", "pebble"])["id"]
+
+        def added():
+            self.assertEqual(self.call("/api/room/add", {"room": room, "member": "moss"})[0], 200)
+            rows = {row["id"]: row for row in self.call("/api/sessions")[1]["sessions"]}
+            return {member["id"]: (member["look"], member["face"]) for member in rows[room]["members"]}
+
+        self.assertEqual(added(), want)
+        # Out of every room it gets another icon, or the standard one, and brings that one back.
+        for want["moss"] in (("rose", "cat"), (None, None)):
+            self.assertEqual(self.call("/api/room/remove", {"room": room, "member": "moss"})[0], 200)
+            choose("moss", *want["moss"])
+            self.assertEqual(added(), want)
+        # Choose outside all rooms, add, reset through the room, remove from the last room, add again: standard, and the list name stays.
+        self.assertEqual(self.call("/api/room/remove", {"room": room, "member": "moss"})[0], 200)
+        self.assertEqual(self.call("/api/settings/chat",
+                                   {"chat": "moss", "name": "Garden desk", "look": "green", "face": "fox"})[0], 200)
+        want["moss"] = ("green", "fox")
+        self.assertEqual(added(), want)
+        self.assertEqual(self.call("/api/room/profile",
+                                   {"room": room, "member": "moss", "name": None, "look": None, "face": None})[0], 200)
+        self.assertEqual(self.call("/api/room/remove", {"room": room, "member": "moss"})[0], 200)
+        want["moss"] = (None, None)
+        self.assertEqual(added(), want)
+        rows = {row["id"]: row for row in self.call("/api/sessions")[1]["sessions"]}
+        self.assertEqual(rows["moss"]["given"], {"name": "Garden desk"})
+
     def test_a_room_is_made_used_and_deleted_and_the_others_go_on(self):
         room = self.made()
         self.assertRegex(room["id"], r"\Ar-[0-9a-f]{8}\Z")
