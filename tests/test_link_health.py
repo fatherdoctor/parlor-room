@@ -185,6 +185,136 @@ class LookTests(unittest.TestCase):
                 health.round()
             self.assertEqual(len(self.got), looks, (passed, looks))
 
+    def test_a_row_that_came_back_is_looked_at_in_the_next_round(self):
+        """One case for each kind of helper. `away` says that the last look saw the row away. Then the next round looks
+        at it before its time, and the failed word is gone when the helper answers well. A row that was never away
+        keeps its time: it is not asked before its `due`, and it is asked at that time."""
+        for kind in FIELDS:
+            for away in (True, False):
+                with self.subTest(kind=kind, away=away):
+                    path = self.stand_in(kind, WELL[kind])
+                    row = self.row(kind, path)
+                    row["away"] = away
+                    health = self.health({"rivet": row})
+                    self.records.clear()
+                    health.round()
+                    self.assertEqual(health.status("rivet", "Rivet"), RECONNECTING if away else None)
+                    self.assertEqual(self.records, ["none"] if away else [])
+                    # The row is not away any more, and the time of the next look has not come. Its word stays until
+                    # that look, so the status is the same before the round.
+                    row["away"] = False
+                    self.got.clear()
+                    self.records.clear()
+                    self.now += 1
+                    self.assertEqual(health.status("rivet", "Rivet"), RECONNECTING if away else None)
+                    health.round()
+                    self.assertEqual(len(self.got), 1 if away else 0, (kind, away))
+                    self.assertEqual(self.records, [link_health.BACK] if away else [])
+                    # The wait goes on to the `due` time of the row, and no round asks it before that time.
+                    for _ in range(LOOK_SECONDS - 2):
+                        self.now += 1
+                        health.round()
+                        self.assertEqual(len(self.got), 1 if away else 0, (kind, away))
+                    self.assertEqual((health.status("rivet", "Rivet"), health.line("rivet")), (None, None))
+                    # At its `due` time the look comes, and a second round at that time asks it no more.
+                    self.now = health.seen["rivet"].due
+                    health.round()
+                    health.round()
+                    self.assertEqual(len(self.got), 2 if away else 1, (kind, away))
+
+    def test_a_row_that_came_back_refuses_sends_until_the_look(self):
+        """The row came back and its helper is gone still. Before the round that looks at it, the failed word stands
+        and a send is refused; after that look, which finds the helper well, the send goes out."""
+        path = self.stand_in("gate", ABSENT)
+        row = {**self.row("gate", path), "away": True}
+        health = self.health({"rivet": row})
+        config = {"id": "rivet", "label": "Rivet", "provider": "claude", "send": True}
+        adapter = Mock(supports_approvals=False, multiline=False)
+        with patch.dict("parlor_room.sessions.ADAPTERS", {"claude": lambda config: adapter}):
+            session = Session(config, health=health)
+            health.round()
+            row["away"] = False
+            self.now += 1
+            with self.assertRaises(ValueError):
+                session.send("Hello", "view")
+            adapter.send.assert_not_called()
+            # The next round looks at the row at once, its helper answers well, and the send goes out. Nothing listened
+            # at the path before, so a helper stands there now.
+            self.stand_in("gate", WELL["gate"], path)
+            health.round()
+            self.assertEqual((health.status("rivet", "Rivet"), health.line("rivet")), (None, None))
+            session.send("Hello", "view")
+            adapter.send.assert_called_once()
+
+    def test_a_row_that_came_back_and_is_still_away_keeps_the_time_of_its_first_failed_look(self):
+        """The look of that round finds a helper that names a failure still. The row keeps the time of its first
+        failed look, so it says that the session did not come back `LOST_SECONDS` after that look, and not after the
+        return."""
+        path = self.stand_in("gate", {**AWAY, "away": "two"})
+        row = {**self.row("gate", path), "away": True}
+        health = self.health({"rivet": row})
+        health.round()
+        self.assertEqual(health.status("rivet", "Rivet"), RECONNECTING)
+        row["away"] = False
+        self.got.clear()
+        self.now += 1
+        health.round()
+        self.assertEqual(len(self.got), 1)
+        self.assertEqual(health.status("rivet", "Rivet"), RECONNECTING)
+        self.now += LOST_SECONDS - 2
+        self.assertEqual(health.status("rivet", "Rivet"), RECONNECTING)
+        self.now += 1
+        lost = health.status("rivet", "Rivet")
+        self.assertTrue("Rivet" in lost and SENTENCES["two"] in lost and lost != RECONNECTING, lost)
+
+    def test_a_session_of_the_configuration_with_no_row_is_skipped(self):
+        """`settings.sessions` holds the sessions of the configuration too, and `registry.rows` holds the checked rows
+        of the registrations only. `round` asks the one that has a row, skips the other, and raises nothing."""
+        path = self.stand_in("gate", WELL["gate"])
+        rows = {"rivet": self.row("gate", path)}
+        settings = SimpleNamespace(sessions=dict.fromkeys(("rivet", "moss")), registry=SimpleNamespace(rows=rows))
+        health = Health(settings, clock=lambda: self.now)
+        health.look_seconds, health.lost_seconds = LOOK_SECONDS, LOST_SECONDS
+        health.round()
+        self.assertEqual(len(self.got), 1)
+        self.assertEqual((health.status("rivet", "Rivet"), health.status("moss", "Moss")), (None, None))
+
+    def test_start_twice_starts_one_thread_of_looks_and_stop_ends_it(self):
+        health = self.health({})
+        settings = SimpleNamespace(health=health)
+        made, fields, thread_class = [], [], threading.Thread
+
+        # The real class stands beside the patch, so that `make` makes a thread and not another call.
+        def make(*words, **fields_of_one):
+            fields.append(fields_of_one)
+            made.append(thread_class(*words, **fields_of_one))
+            return made[-1]
+
+        with patch("threading.Thread", side_effect=make):
+            link_health.start(settings)
+            link_health.start(settings)
+        # One thread, and it is the thread of the looks: it runs `Health.run` on the event that `stop` sets.
+        self.assertEqual(len(made), 1)
+        self.assertEqual(fields[0]["target"], health.run)
+        self.assertIs(fields[0]["args"][0], health.ended)
+        self.assertTrue(made[0].is_alive())
+        link_health.stop(settings)
+        self.assertTrue(health.ended.is_set())
+        made[0].join(5)
+        self.assertFalse(made[0].is_alive())
+        # A start after that `stop` makes a new thread of looks on a new event, so the site can be started again.
+        with patch("threading.Thread", side_effect=make):
+            link_health.start(settings)
+        self.assertEqual(len(made), 2)
+        self.assertEqual(fields[1]["target"], health.run)
+        self.assertIsNot(fields[1]["args"][0], fields[0]["args"][0])
+        self.assertIs(fields[1]["args"][0], health.ended)
+        self.assertTrue(made[1].is_alive())
+        self.assertFalse(made[0].is_alive())
+        link_health.stop(settings)
+        made[1].join(5)
+        self.assertFalse(made[1].is_alive())
+
     def test_only_a_wake_socket_of_a_link_that_asks_for_the_wake_counts_for_the_row(self):
         path = self.stand_in("wake", ABSENT)
         asks = {"program": "claude", "folder": "~", "wake": False}
