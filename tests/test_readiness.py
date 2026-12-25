@@ -383,6 +383,8 @@ class ReadinessTests(unittest.TestCase):
                           ("───Pebble───", "ready"),
                           ("  ━━━ a title - with a dash ━━━━━━━━━━", "ready"),
                           ("────────────────", "ready"),
+                          ("──────── Moss sorts the notes ─", "ready"),
+                          ("───── Moss ─", "ready"),
                           ("Juniper sorts the notes", "unknown"),
                           ("─ Juniper sorts the notes ─", "unknown"),
                           ("── Juniper sorts the notes ────────", "unknown"),
