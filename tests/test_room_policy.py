@@ -38,7 +38,8 @@ ZONE = "America/Chicago"
 
 ROOM_DEFAULTS = {"preset": "mentions", "window": None, "handoff_gap": 60, "handoff_replies_per_hour": 6,
                  "room_handoff_replies_per_hour": 20, "operator_gap": None, "operator_replies_per_hour": None,
-                 "handoffs": 0, "reply_wait": 180, "working_life": 14400, "in_order": False, "order": None}
+                 "handoffs": 0, "reply_wait": 180, "working_life": 14400, "in_order": False, "order": None,
+                 "without_name": "wait"}
 MEMBER_DEFAULTS = {"paused": False, "window": None, "handoff_gap": None, "handoff_replies_per_hour": None,
                    "operator_gap": None, "operator_replies_per_hour": None, "auto_wakes_per_hour": None}
 
@@ -226,7 +227,8 @@ class ModuleTests(PolicyCase):
         self.assertEqual(sorted(found), sorted(expected))
         self.assertEqual(found, {"revision": 1, "preset": "scheduled", "paused": False,
                                  "window": window("09:00", "17:00", WORK_DAYS), "handoffs": 2, "reply_wait": 240,
-                                 "working_life": 2 * HOUR, "in_order": False, "order": None, "may_send": True, "send_reason": None})
+                                 "working_life": 2 * HOUR, "in_order": False, "order": None,
+                                 "without_name": "wait", "may_send": True, "send_reason": None})
 
     def assert_nothing_is_allowed(self):
         self.assertIs(self.call(policy.healthy), False)
