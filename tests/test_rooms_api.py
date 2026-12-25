@@ -191,11 +191,11 @@ class LifeTests(RoutesCase):
             return {member["id"]: (member["look"], member["face"]) for member in rows[room]["members"]}
 
         self.assertEqual(added(), want)
-        # Out of every room it gets another icon, and brings that one back.
-        self.assertEqual(self.call("/api/room/remove", {"room": room, "member": "moss"})[0], 200)
-        want["moss"] = ("rose", "cat")
-        choose("moss", *want["moss"])
-        self.assertEqual(added(), want)
+        # Out of every room it gets another icon, or the standard one, and brings that one back.
+        for want["moss"] in (("rose", "cat"), (None, None)):
+            self.assertEqual(self.call("/api/room/remove", {"room": room, "member": "moss"})[0], 200)
+            choose("moss", *want["moss"])
+            self.assertEqual(added(), want)
 
     def test_a_room_is_made_used_and_deleted_and_the_others_go_on(self):
         room = self.made()

@@ -109,9 +109,10 @@ def copy_icon(settings, gates, room_id, member_id):
         with gates.store.transaction(room_id) as tx:
             if any(member.member_id == member_id for member in gates.members.roster(tx)):
                 return
-        if icon := settings_api.chosen_icons(settings).get(member_id):
-            with gates.store.transaction(room_id) as tx:
-                gates.members.set_icon(tx, member_id, **icon)
+        # Also no choice: an icon that the room kept from before must not come back.
+        icon = settings_api.chosen_icons(settings).get(member_id, {"look": None, "face": None})
+        with gates.store.transaction(room_id) as tx:
+            gates.members.set_icon(tx, member_id, **icon)
 
 
 def change_roster(act, settings, gates, room_id, member_id, body):
