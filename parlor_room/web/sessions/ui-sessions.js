@@ -5,7 +5,7 @@
 import { displayedRecovery, showDraftRecovery, syncComposer } from "../composer/ui-composer.js";
 import { request } from "../core/api.js";
 import {
-  activityStatus, answerUpcalls, approvals, conversationHistory, drawer, element, events, lists, message, rail, sessionsButton,
+  activityStatus, answerUpcalls, upcalls, approvals, conversationHistory, drawer, element, events, lists, message, rail, sessionsButton,
   setNotice, textElement,
 } from "../core/legacy-dom.js";
 import { createSlice } from "../core/store.js";
@@ -32,6 +32,7 @@ let moves = [];
 let savedOrder = [];
 let orderVersion = 0;
 let refreshAfterMove = false;
+let signedOutShown = false; // from a refusal until a list is accepted again
 
 // The slices of docs/architecture.md, section 5.3, that the v0.1 page has. This module creates them, so it holds
 // their only writers. `chats[id]` is the v0.1 state of one session: the modules still change its fields in place
@@ -64,6 +65,7 @@ function markChoice(choosing) {
   if (!choosing && rail.contains(document.activeElement) && rail.offsetWidth === 0) sessionsButton.focus();
 }
 
+const { signInAgain } = upcalls("signInAgain");
 answerUpcalls({ accessRequired, chatNamed, moveChat, refreshSessionSummaries, renderSessions });
 
 export function accessRequired(text = "This browser is not signed in yet. Each browser signs in once. To get an access link, run parlor-room enroll-device on the computer where Parlor Room runs, then open the link in this browser. If someone else runs Parlor Room, ask them for a link.", recoveredDrafts = displayedRecovery) {
@@ -92,6 +94,11 @@ export function accessRequired(text = "This browser is not signed in yet. Each b
   setSessionStatus("plain", "Access required");
   renderSessions();
   syncComposer();
+  // A dialog can hold names, and a device that was reported as lost keeps none in front: the sign-in is what shows. Only
+  // at the change: each later list is refused too, and what the person opens while signed out stays open.
+  if (!signedOutShown) for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+  signedOutShown = true;
+  signInAgain();
 }
 
 function renderQuickLinks() {
@@ -350,6 +357,7 @@ export async function refreshSessionSummaries() {
     applySiteColor(response.site, askedAt);
     applySitePerson(response.site, askedAt);
     if (askedAt < namedAt) return;
+    signedOutShown = false;
     takeSeen(response.sessions, asked);
     mergeSessionList(response.sessions);
     // Another device can have named the open chat.
@@ -389,6 +397,7 @@ export function loadSessions(response) {
   site = response.site;
   quickLinks = site?.links ?? [];
   renderQuickLinks();
+  signedOutShown = false;
   sessions = validSessions(response.sessions);
   for (const session of sessions) states.set(session.id, newSessionState(session.id));
   if (typeof publishSessions === "function") publishSessions();

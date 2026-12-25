@@ -1,7 +1,7 @@
 // The entry module: it starts each page module, mounts the shell's view, asks who is there, then loads the sessions. Each feature lives in
 // its own folder and modules.js lists them, so a change to one feature edits one folder. Imports run one way:
 // sessions/ui-sessions.js imports the other v0.1 features, and shared state is read from core/store.js.
-import { firstPasskey, offerSignIn, showPasskeyNote } from "./access/sign-in.js";
+import { firstPasskey, offerSignIn, showPasskeyNote, signInAgain } from "./access/sign-in.js";
 import { request } from "./core/api.js";
 import { answerUpcalls, events, setNotice, textElement } from "./core/legacy-dom.js";
 import { identityEnded, loadMe, signedIn, signedOut, watchMe } from "./core/me.js";
@@ -85,6 +85,10 @@ async function enter() {
 // settings/dialogs.js calls it: nothing is offered for recovery, and the other tabs must end too. A refused stream with no
 // draft calls it so as well, and is as final for them, because all tabs have one cookie.
 answerUpcalls({
+  // sessions/ui-sessions.js calls this after its words. Before the start the page has its own way to the sign-in.
+  signInAgain() {
+    if (personAnswered) signInAgain();
+  },
   accessRequired(text, drafts) {
     if (drafts?.length === 0) signedOut();
     return accessRequired(text, drafts);

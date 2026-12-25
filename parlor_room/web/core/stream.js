@@ -120,10 +120,10 @@ export function connectSession() {
     renderFooter();
     if (checkingAccess) return;
     checkingAccess = true;
+    const refused = () => request("/api/sessions").then(() => false, error => error.status === 401 && source === stream);
     try {
-      await request("/api/sessions");
-    } catch (error) {
-      if (error.status === 401 && source === stream) {
+      // A touch in another tab ends this cookie a moment before the browser has the new one: ask once more.
+      if (await refused() && (await new Promise(resolve => setTimeout(resolve, 1000)), await refused())) {
         accessRequired(undefined, [...state.recoveredDrafts, state.draft].filter(Boolean));
       }
     } finally {

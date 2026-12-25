@@ -200,16 +200,24 @@ def report_rooms(settings, config):
               "when this one is private.")
 
 
+def hosts_line(settings):
+    """The sentence for a browser that does not find a name under localhost, or None for another name."""
+    sign_in = settings.site.sign_in
+    if sign_in is None or not sign_in.is_local or sign_in.name == "localhost":
+        return None
+    # Safari leaves the name to the system, and not every macOS knows it (bugs.webkit.org, bug 160504).
+    address = next((bind for bind in settings.binds if bind.version == 4), settings.binds[0])
+    return ("If a browser does not find this name (Safari on an older macOS), add this line to the hosts file of the "
+            f"computer with the browser: {address} {sign_in.name}")
+
+
 def report(settings, config, outcome):
     print(f"{outcome}: site \"{settings.site.name}\", {len(settings.sessions)} session(s)")
     sign_in = settings.site.sign_in
     if sign_in is not None:
         print(f"Address: {sign_in.origin}")
-        if sign_in.is_local and sign_in.name != "localhost":
-            # Safari leaves the name to the system, and not every macOS knows it (bugs.webkit.org, bug 160504).
-            address = next((bind for bind in settings.binds if bind.version == 4), settings.binds[0])
-            print("If a browser does not find this name (Safari on an older macOS), add this line to the hosts file of the "
-                  f"computer with the browser: {address} {sign_in.name}")
+        if line := hosts_line(settings):
+            print(line)
     print(f"Owner access: {access_readiness(config['access_file'])}")
     if not settings.sessions:
         print("No agents yet. The page offers Add an agent; see the README.")

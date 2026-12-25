@@ -69,13 +69,16 @@ async function withPage(run, { start = `${HOME}/`, canonical = HOME, sheets = []
     const answer = (path, body) => {
       if (left[path]?.length) return left[path].shift();
       if (path === OPTIONS) {
-        const options = body.key
+        const publicKey = body.key
           ? { rp: { id: "parlor.localhost", name: "Example site" }, user: { id: TEXT, name: "Kite", displayName: "Kite" },
             challenge: TEXT, pubKeyCredParams: [{ type: "public-key", alg: -7 }], excludeCredentials: [{ type: "public-key", id: TEXT }] }
           : { rpId: "parlor.localhost", challenge: TEXT, allowCredentials: [] };
-        return { json: { purpose: body.key ? "register" : "sign-in", canonical_origin: canonical, options } };
+        return { json: { purpose: body.key ? "register" : "sign-in", canonical_origin: canonical, publicKey } };
       }
-      if (path === REGISTER) return { json: { prove: { challenge: TEXT, allowCredentials: [{ type: "public-key", id: TEXT }] } } };
+      if (path === REGISTER) {
+        const publicKey = { rpId: "parlor.localhost", challenge: TEXT, allowCredentials: [{ type: "public-key", id: TEXT }] };
+        return { json: { purpose: "prove", canonical_origin: canonical, publicKey } };
+      }
       if (path === SIGN_IN) {
         server.signedIn = true;
         return { json: { ok: true } };
@@ -217,7 +220,8 @@ test("a site without passkeys shows the words that ask for a link", async () => 
 });
 
 test("an old cookie opens the page and says how to get a passkey, without a touch", async () => {
-  for (const [extra, count] of [[{ make_passkey: true }, 1], [{}, 0]]) {
+  for (const [extra, count] of [[{ mode: "passkey", has_passkey: false }, 1], [{ mode: "passkey", has_passkey: true }, 0],
+    [{ mode: "link", has_passkey: false }, 0]]) {
     await withPage(async ({ page, server, sheets, started }) => {
       await started();
       assert.equal(await page.getByText(NOTE).filter({ visible: true }).count(), count);

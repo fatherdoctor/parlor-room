@@ -26,7 +26,8 @@ substituting the release tag you want. Run the new version using your existing s
 
 Tell everyone before upgrading that all old links and browser sign-ins will stop working.
 After restarting, run `./parlor-room key CONFIG ORIGIN` once in your terminal.
-Open the link to sign in as the first owner. Everyone else needs a new link.
+Open the link to sign in as the first owner. Everyone else needs a new link. With passkeys, see
+[Sign-in with passkeys](sign-in.md), "Coming from 0.3".
 Agent registrations, settings and room history stay. Earlier posts still show “Operator”.
 Restarting clears held sends.
 
@@ -40,6 +41,9 @@ Keep your configuration and credential state outside this checkout. Use the exam
 
 ## Browser access
 
+With [passkeys](sign-in.md) on, `key` and `enroll-device` print a link that makes a passkey, and `key` removes the
+owner's passkeys first, after a question. What follows about links and cookies holds in both cases unless said there.
+
 From an operator terminal, run `./parlor-room key /path/to/local-config.json http://127.0.0.1:8447` to reset access. This revokes old links and cookies. Use `enroll-device` to add a phone or desktop without revoking other devices. The command prints the new link once. Keep the link out of logs. For a remote operator, set `enrollment_uid` to the dedicated account UID. The command then requires that account, including when stdout is not a terminal. System permissions control who can run as that account.
 
 Use `--account ID` when more than one enabled account can receive the link.
@@ -47,7 +51,7 @@ For `key`, only enabled owners qualify. It keeps accounts and grants in a valid 
 file with a single owner. For `enroll-device`, any enabled account qualifies. A new link replaces only that
 person's previous link and expires after ten minutes. Share it privately.
 
-Each account can have four devices. A fifth sign-in gets the same refusal as an expired link.
+Each account can have four signed-in browsers, and with passkeys eight passkeys. A fifth sign-in gets the same refusal as an expired link.
 Sign out on another device or revoke it, then retry the same link before it expires.
 Devices expire after 30 days. Changes to role, mailbox access or enabled status end that person's links
 and sign-ins immediately.

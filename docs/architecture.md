@@ -68,7 +68,8 @@ table and the new folders.
 | **sessions** | `sessions.py` (new: `Session` and `Settings`, moved from `server.py`), `sessions_api.py` (new), `snapshot.py` | the one-to-one session model, `/api/sessions`, `/api/events`, `/api/history`, `/api/send`, `/api/control` |
 | **adapters** | `claude_terminal.py`, `codex_adapter.py`, `codex_read_bridge.py`, `gemini_terminal.py`, `antigravity_adapter.py` (new), `windows_claude_gate.py` (new), `terminal_gate.py`, `terminal_owner.py`, `terminal_readiness.py`, `transcript.py` | one provider's input and transcript |
 | **approvals** | `approvals_api.py` (new), `claude_permission.py` (new), `gemini_prompts.py` (new), `messages.py` | `/api/decision`, the route of a permission request to its session, text checks |
-| **access** | `access.py`, `audit.py`, `local_socket.py`, `windows_pipe.py` (new) | devices, the cookie, the action log, local peer identity verification |
+| **access** | `access.py`, `access_api.py`, `access_history.py`, `devices_api.py`, `audit.py`, `local_socket.py`, `windows_pipe.py` (new) | accounts, devices, the cookie, the action log, local peer identity verification |
+| **passkeys** | `passkey.py`, `passkey_api.py`, `passkey_verify.py`, `passkeys_command.py`, `challenges.py`, `touch.py`, `enroll_limit.py` | [sign-in with passkeys](sign-in.md) and the touch for one act |
 | **settings** | `site_config.py`, `config_store.py`, `first_setup.py`, `registry.py`, `settings_api.py` (new) | site and session settings, preview, revision check, rollback |
 | **search** | `search/` (new), `transcript_file.py` | `/api/search`: it reads what the page shows, stores nothing |
 | **room** | `room/` (new package, section 4) | the shared room |
@@ -105,7 +106,7 @@ ROUTES = {
 
 - `handler(request) -> Response`. `request` gives `settings`, `query`, `body` (parsed and size-checked JSON for a
   POST), and `device` (the enrolled device). `Response` gives `code`, `data`, and `audit` (a dict of allowed audit
-  fields, or none). A stream route returns `Stream(generator)`.
+  fields, a tuple of such dicts for one record each, or none). A stream route returns `Stream(generator)`.
 - `server.py` runs its checks first, as in v0.1: Host, Origin on a write, body size, cookie. Only then does it call
   the handler. A handler cannot skip a check, because it never sees a request that failed one. `/api/enroll` stays
   the one route without a cookie, and it stays in `server.py`.

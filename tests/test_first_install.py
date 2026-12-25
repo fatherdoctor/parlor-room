@@ -28,9 +28,13 @@ from unittest.mock import patch
 from parlor_room.access import COOKIE
 from parlor_room.main import main
 from parlor_room.onboard import find, join, person, wizard
+from parlor_room.passkey_verify import ES256
 from parlor_room.room import service, store
 from parlor_room.server import Server
 from parlor_room.site_config import DISPLAY_CHOICES
+from passkey_fakes import Authenticator
+from passkey_keys import generate_key, sign
+from passkey_site import OPTIONS, REGISTER, SIGN_IN, encode_touch, raw
 from test_onboard_join import own_processes
 from test_room_live import AGENT, ROOT
 from test_start_agent import OWN_VARIABLES, Terminal, end_all, put_program
@@ -229,7 +233,7 @@ class FirstInstallTests(unittest.TestCase):
         folders = {name: self.home / name.lower() for name in ("Rivet", "Moss", "Kite")}
         for folder in folders.values():
             folder.mkdir()
-        self.directions = Directions()
+        self.directions, self.touched = Directions(), []
         self.directions.see((ROOT / "README.md").read_text())
         plain = self.terminal(["claude"], folders["Rivet"])
         self.until(lambda: "Ready" in plain.text, "plain terminal")
@@ -268,15 +272,22 @@ class FirstInstallTests(unittest.TestCase):
         self.directions.see(setup.text)
         serve = next(words for words in self.directions.commands if words.endswith("parlor-room serve"))
         start = next(words for words in self.directions.commands if words.endswith("parlor-room start-agent claude"))
-        link = re.search(r"http://127\.0\.0\.1:\d+/#[^\s]+", setup.text)
+        link = re.search(r"http://parlor\.localhost:\d+/#[^\s]+", setup.text)
         self.assertIsNotNone(link, "setup did not print a sign-in link")
         address = urllib.parse.urlsplit(link.group())
         self.origin = f"{address.scheme}://{address.netloc}"
+        # The name is this computer's: connect to the loopback address and send the name as `Host`, as a browser does.
+        self.base, self.host, self.passkey = f"http://127.0.0.1:{address.port}", address.netloc, None
         self.browser = urllib.request.build_opener(urllib.request.ProxyHandler({}),
                                                    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
         self.request("/")
         self.request("/api/agents", status=401)
-        self.request("/api/enroll", {ENROLL_FIELD: dict(urllib.parse.parse_qsl(address.fragment))[ENROLL_FIELD]})
+        # Where the system has no `openssl`, setup prints the session link, and the story has no passkey.
+        (word, value), = urllib.parse.parse_qsl(address.fragment)
+        if word == "passkey":
+            self.make_passkey(value, address.hostname)
+        else:
+            self.request("/api/enroll", {ENROLL_FIELD: value})
         site = self.home / ".config/parlor-room/site.json"
         original = site.read_bytes()
 
@@ -343,6 +354,9 @@ class FirstInstallTests(unittest.TestCase):
         self.assertEqual(self.agent("Moss")["state"], "allowed")
         self.assertEqual(self.replies(history, expected), expected)
         self.assertEqual(site.read_bytes(), original, "the site configuration changed during the story")
+        if self.passkey:
+            # Each of the four Allows asked for its own touch.
+            self.assertEqual(self.touched.count("/api/agents/allow"), 4)
 
     def terminal(self, command, folder, **variables):
         if command[2:3] == [str(Path(__file__).resolve())] and command[3] in ("setup", "serve"):
@@ -369,17 +383,38 @@ class FirstInstallTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail(f"First install stalled at {step}")
 
-    def request(self, path, body=None, status=200, ready=None):
-        """The answer to one request; of a stream the first snapshot that is `ready`, or None when it ended before."""
-        headers = {"Origin": self.origin, "Content-Type": "application/json"}
+    def make_passkey(self, link, name):
+        """The page "Make a passkey" with the link of setup: the passkey, and at once its proof."""
+        private, public = generate_key(ES256)
+        offer = self.request(OPTIONS, {"key": link})["publicKey"]
+        device = Authenticator(partial(sign, private), account=raw(offer["user"]["id"]).decode(),
+                               key={1: 2, 3: ES256, -1: 1, -2: public["x"], -3: public["y"]})
+        made = device.registration(raw(offer["challenge"]), self.origin, name)
+        proof = self.request(REGISTER, {"key": link, "credential": made})["publicKey"]
+        answer = device.assertion(raw(proof["challenge"]), self.origin, name)
+        self.request(SIGN_IN, {"key": link, "credential": answer})
+        self.passkey = partial(device.assertion, origin=self.origin, rp_id=name)
+
+    def request(self, path, body=None, status=200, ready=None, touch=None):
+        """The answer to one request; of a stream the first snapshot that is `ready`, or None when it ended before.
+        An act that asks for a touch gets it, and goes once more."""
+        headers = {"Host": self.host, "Origin": self.origin, "Content-Type": "application/json"}
+        if touch:
+            headers["Parlor-Touch"] = touch
         data = None if body is None else json.dumps(body).encode()
-        request = urllib.request.Request(self.origin + path, data, headers)
+        request = urllib.request.Request(self.base + path, data, headers)
         try:
             # The server itself waits 2 seconds for a snapshot and longer for the receipt of a message.
             response = self.browser.open(request, timeout=STEP_SECONDS)
         except urllib.error.HTTPError as error:
             response = error
         with response:
+            if response.status == 401 != status and self.passkey and not touch:
+                asked = json.load(response)
+                self.assertEqual(asked["error"], "touch_needed", f"Unexpected response to {path}")
+                proof = encode_touch(self.passkey(raw(asked["publicKey"]["challenge"])))
+                self.touched.append(path)
+                return self.request(path, body, status, ready, proof)
             self.assertEqual(response.status, status, f"Unexpected response to {path}")
             if path == "/":
                 return None

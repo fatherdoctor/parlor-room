@@ -7,6 +7,15 @@ const LINES = {
   passkey_needed: "Make your passkey: ask an owner for a link.",
 };
 
+// The words for a touch that the server did not take: it says so, or it still asks after the proof. Else null.
+export const touchRefusal = word => word === "Touch was refused" || word === "touch_needed"
+  ? "Your passkey was not accepted. Nothing was changed." : null;
+
+// A gift that the server refused because it could not write it down (`history_full`).
+export const HISTORY_FULL = "Not done: the list of what you gave in the last 30 days is full. If a device is lost, "
+  + "report it first. Else take back a right that you gave, remove a passkey that you no longer use, or try again when "
+  + "older entries have run out.";
+
 // An answer with a word of ours. `line` is for the person, and stands in the answer too, where the refusals of the rooms have it.
 const withLine = (result, word) =>
   ({ ...result, answer: { ...result.answer, error: word, line: LINES[word] }, line: LINES[word] });
@@ -64,7 +73,7 @@ function makeClock() {
 // Section 8 lists the acts that can need a touch. Older callers may omit the display text.
 const TOUCH_PATHS = new Set([
   "/api/accounts", "/api/accounts/update", "/api/accounts/link", "/api/devices/link",
-  "/api/devices/revoke", "/api/agents/allow",
+  "/api/devices/revoke", "/api/agents/allow", "/api/passkeys/remove", "/api/passkeys/lost", "/api/passkeys/lost/clean",
 ]);
 
 export function canNeedTouch(path, body, words) {
@@ -76,6 +85,18 @@ export function canNeedTouch(path, body, words) {
 
 let queue = Promise.resolve();
 let turns = 0;
+// The proofs that the page has sent, and a promise while the answer of one is out.
+let proofs = 0;
+let proving = null;
+
+// The server ends the old cookie before the answer with the new one is here.
+function prove(send, proof) {
+  const answer = send(proof);
+  const done = () => { proving = null; };
+  proofs += 1;
+  proving = answer.then(done, done);
+  return answer;
+}
 
 async function takeTurn(clock) {
   const before = queue;
@@ -160,7 +181,16 @@ async function run(words, queued, send, clock) {
   try {
     if (queued) await takeTurn(clock);
     const before = turns;
+    const [sent, out] = [proofs, proving];
     let result = await send();
+    // A plain 401 for a request that was on its way while a proof was, can be of the old cookie alone. A 401 changed
+    // nothing on the server, so it is safe to send the request once more, when the new cookie is here.
+    if (!queued && result.response.status === 401 && !asksTouch(result) && (out || proofs !== sent)) {
+      clock.stand();
+      await proving;
+      clock.go();
+      if (!clock.over) result = await send();
+    }
     if (asksTouch(result) && result.answer.publicKey && !queued && !clock.over) {
       // Nobody said that this act can need a touch, so it takes its turn now. When another one ended since, the challenge
       // can be for the old cookie. The server did nothing yet, so the page asks for a new one.
@@ -174,7 +204,7 @@ async function run(words, queued, send, clock) {
       clock.go();
       if (word) return withLine({ response: { ok: false } }, word);
       clock.sentProof = true;
-      result = await send(proof);
+      result = await prove(send, proof);
     }
     if (result.response.status === 403 && result.answer?.error === "passkey_needed") return withLine(result, "passkey_needed");
     return result;

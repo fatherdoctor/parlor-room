@@ -18,13 +18,16 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room import sessions
-from parlor_room.access import Access
+from parlor_room.access import Access, digest
+from parlor_room.challenges import Pending
 from parlor_room.first_setup import new_config
 from parlor_room.onboard import doctor
 from parlor_room.onboard.find import Agent
 from parlor_room.onboard.words import say
 from parlor_room.server import Server
 from parlor_room.sessions import Settings
+from parlor_room.site_config import NO_OPENSSL
+from test_access_passkeys import judged
 
 
 def agent(name="Rivet", **changes):
@@ -32,6 +35,11 @@ def agent(name="Rivet", **changes):
               "conversation": None, "reason": "not known", "app_socket": None, "pane": "%1", "tmux_socket": "/none",
               "has_command": True}
     return Agent(**{**values, **changes})
+
+
+def faults(lines):
+    """The lines that are not ok, without the note that a site in link mode always has."""
+    return [line for line in lines if not line.startswith(("ok: ", "Passkeys are off"))]
 
 
 class FakeLinks:
@@ -101,7 +109,7 @@ class DoctorTests(unittest.TestCase):
         self.site()
         before = self.files()
         status, lines = self.doctor(self.config, agents=[agent()], links=FakeLinks())
-        self.assertEqual((status, [line for line in lines if not line.startswith("ok: ")]), (0, []))
+        self.assertEqual((status, faults(lines)), (0, []))
         self.assertEqual(self.files(), before)
 
     def test_each_fault_of_the_site(self):
@@ -123,7 +131,7 @@ class DoctorTests(unittest.TestCase):
                     values = {"port_taken": {"port": self.port, "free": doctor.free_port(self.port)},
                               "no_browser": {"site": f"{site} http://127.0.0.1:{self.port}"},
                               "open_folder": {"folder": self.access}}[key]
-                self.assertEqual((status, [line for line in lines if not line.startswith("ok: ")]),
+                self.assertEqual((status, faults(lines)),
                                  (1, [say(key, **{"site": site, **values})]))
 
     def test_a_stopped_user_service_names_systemctl(self):
@@ -133,7 +141,7 @@ class DoctorTests(unittest.TestCase):
         with patch.dict(os.environ, {"PARLOR_ROOM_HOME": ""}), patch.object(doctor, "DEFAULT_CONFIG", str(self.config)), \
                 patch.object(doctor, "SERVICE_FILE", str(service)):
             status, lines = self.doctor()
-        self.assertEqual((status, [line for line in lines if not line.startswith("ok: ")]), (1, [say("service_down")]))
+        self.assertEqual((status, faults(lines)), (1, [say("service_down")]))
 
     def test_a_second_copy_is_named_and_never_the_everyday_service(self):
         self.site(None)
@@ -143,7 +151,7 @@ class DoctorTests(unittest.TestCase):
         own.chmod(0o700)
         with patch.dict(os.environ, {"PARLOR_ROOM_HOME": str(own)}), patch.object(doctor, "SERVICE_FILE", str(service)):
             status, lines = self.doctor()
-        self.assertEqual((status, [line for line in lines if not line.startswith("ok: ")]),
+        self.assertEqual((status, faults(lines)),
                          (1, [say("server_down", site=f" {own}/config.json")]))
         with patch.dict(os.environ, {"PARLOR_ROOM_HOME": "second"}):
             self.assertEqual(self.doctor(), (1, ["PARLOR_ROOM_HOME must be a whole path, and not second"]))
@@ -158,8 +166,47 @@ class DoctorTests(unittest.TestCase):
         with patch.object(sessions, "PRIVATE_NETS", (ipaddress.ip_network("192.0.2.0/24"),)), \
                 patch.object(doctor, "ask_port", return_value=doctor.OURS):
             status, lines = self.doctor(self.config)
-        self.assertEqual((status, [line for line in lines if not line.startswith("ok: ")]),
+        self.assertEqual((status, faults(lines)),
                          (1, [say("open_site", address="192.0.2.1")]))
+
+    def test_each_line_of_sign_in(self):
+        missing = "/nonexistent/openssl"
+        cases = [  # the mode, what the block sign_in gets (None: no block), a second owner, the lines, the exit status
+            ("link", {}, False, ["passkeys_off"], 0),
+            ("link", {"openssl": missing}, False, ["no_openssl"], 0),
+            ("passkey", {}, False, ["name_change"], 0),
+            ("passkey", {}, True, ["name_change", "no_passkey"], 1),
+            ("passkey", {"openssl": missing}, False, ["openssl_fails", "name_change"], 1),
+            ("passkey", None, False, ["no_name", "name_change"], 1),
+        ]
+        for mode, block, second, expected, expected_status in cases:
+            with self.subTest(mode=mode, block=block, second=second):
+                self.site()
+                config = json.loads(self.config.read_text())
+                access = Access(config["access_file"])
+                if mode == "passkey":
+                    link = access.mode_change_link()
+                    row = next(row for row in access.read()["invitations"] if row["digest"] == digest(link))
+                    self.assertTrue(access.store_passkey(Pending(
+                        credential="cred-0", key=None, link=row["digest"], account=row["account"],
+                        revision=row["revision"], purpose=row["purpose"], link_row=row), judged("cred-0")))
+                if second:
+                    access.change(lambda data: data["accounts"].append(
+                        {"id": "moss", "label": "Moss", "role": "owner", "enabled": True, "mail": [], "revision": 1}))
+                if block is None:
+                    del config["sign_in"]
+                else:
+                    config["sign_in"].update(block)
+                self.config.write_text(json.dumps(config))
+                status, lines = self.doctor(self.config)
+                site = f" {self.config}"
+                words = {key: say(key, site=site, path=missing)
+                         for key in ("passkeys_off", "name_change", "openssl_fails", "no_name")}
+                words["no_openssl"] = NO_OPENSSL.format(path=missing)
+                # `key` needs the address, and with two owners the one that is meant.
+                words["no_passkey"] = say("no_passkey", site=f"{site} http://parlor.localhost:{self.port}") + " --account moss"
+                self.assertEqual((status, [line for line in lines if not line.startswith("ok: ")]),
+                                 (expected_status, [words[key] for key in expected]))
 
     def test_each_fault_of_an_agent(self):
         self.site()
@@ -183,7 +230,7 @@ class DoctorTests(unittest.TestCase):
         for key, found, links, values, expected in cases:
             with self.subTest(key):
                 status, lines = self.doctor(self.config, agents=[found], links=links)
-                self.assertEqual((status, [line for line in lines if not line.startswith("ok: ")]),
+                self.assertEqual((status, faults(lines)),
                                  (expected, [say(key, **values)] if key else []))
 
     def test_the_frame_keeps_signs_and_no_word(self):

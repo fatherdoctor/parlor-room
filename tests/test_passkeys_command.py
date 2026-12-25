@@ -93,6 +93,23 @@ class TerminalTests(unittest.TestCase):
         after = self.path.read_bytes() if self.path.exists() else None
         return code, out.getvalue(), records, after != before
 
+    def test_serve_says_once_that_passkeys_are_off_and_no_failure_stops_it(self):
+        cases = [  # what is missing, a failure of the look, how often the line comes
+            (None, None, 1),
+            (NO_PASSKEY_NAME, None, 0),
+            (None, OSError("no"), 0),
+        ]
+        for missing, failure, count in cases:
+            with self.subTest(missing=missing, failure=failure):
+                self.errors = ""
+                # The first thing that `serve` does after the line.
+                with patch("parlor_room.main.ClientSlots", side_effect=SystemExit(7)), \
+                        patch.object(Access, "mode", side_effect=failure, return_value="link"):
+                    code = self.run_command("serve", passkeys_missing=missing)[0]
+                # "Passkeys are off" begins the sentences about what is missing too: none of them comes.
+                self.assertEqual((code, self.errors.count("Passkeys are off"),
+                                  self.errors.count("Turn them on: parlor-room passkeys on")), (7, count, count), self.errors)
+
     def stored(self):
         return json.loads(self.path.read_text(encoding="utf-8"))
 
@@ -262,6 +279,7 @@ class TerminalTests(unittest.TestCase):
 
     def test_the_status_for_a_page_asks_for_no_person(self):
         settings = Settings(json.loads(self.site.read_text()))
+        passkeys_command._proved.clear()  # Another test of the same process can have left the path.
         self.addCleanup(passkeys_command._proved.clear)
         for missing, proves, word in ((NO_PASSKEY_NAME, True, "name_needed"),
                                       (NO_OPENSSL.format(path=DEFAULT_OPENSSL), True, "openssl_needed"),

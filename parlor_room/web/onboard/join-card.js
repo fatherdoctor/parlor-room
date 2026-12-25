@@ -2,8 +2,11 @@
 // changes, the card "… wants to join" and the two switches. index.js puts the parts in their places, brings the switch to the
 // dialog "New room", and says when to ask.
 import { answered } from "../core/api.js";
+import { me } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
+import { touchRefusal } from "../core/touch.js";
 import { text } from "../room-feed/members.js";
+import { isAllowed } from "../room-feed/rename.js";
 import { ask, refreshUntil, refusal } from "../rooms/new-room.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 
@@ -80,6 +83,25 @@ function setDraft(id, part) {
 
 const sending = new Set();
 
+const listed = names => names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
+
+// The words of the dialog of the touch: who joins, and only what is on.
+function joinWords(cards) {
+  const gives = one => Object.entries({
+    write: ["you can write to it", "you can write to"],
+    wake: ["the room can wake it", "the room can wake"],
+  }).map(([power, [it, names]]) => {
+    const on = cards.filter(card => card[power]);
+    return on.length ? (one ? it : `${names} ${listed(on.map(card => card.label))}`) : null;
+  }).filter(Boolean).join(one ? ", " : "; ");
+  const given = gives(cards.length === 1);
+  return `allow ${listed(cards.map(card => card.label))} to join${given ? `: ${given}` : ""}`;
+}
+
+const POWER_WORDS = { write: label => `let the page write to ${label}`, wake: label => `let the room wake ${label}` };
+
+const refusedWords = error => touchRefusal(error.answer?.error) ?? refusal(error);
+
 // What a refusal means for the page: { field, words }. Without words the row says it all.
 function settleRefusal(error, id, fields) {
   const word = error.answer?.error;
@@ -91,18 +113,18 @@ function settleRefusal(error, id, fields) {
     const off = Object.fromEntries(Object.keys(POWERS).filter(key => fields[key] === true).flatMap(key => [[key, false], [`can_${key}`, false]]));
     putRow({ ...row, ...off, why: word });
   } else if (Object.hasOwn(HANDLE_REFUSED, word ?? "")) return { field: "handle", words: HANDLE_REFUSED[word] };
-  else return { field: "", words: refusal(error) };
+  else return { field: "", words: refusedWords(error) };
   void loadAgents({ again: true });
   return { field: "", words: "" };
 }
 
 // `route` is "allow", "not-now", "powers" or "take-back". The answer is null while another change of this agent runs, `{ done: true }`,
-// or the refusal.
-export async function changeAgent(route, id, fields = {}) {
+// or the refusal. `words` name an act that gives something.
+export async function changeAgent(route, id, fields = {}, words) {
   if (sending.has(id)) return null;
   sending.add(id);
   try {
-    const answer = await ask(`/api/agents/${route}`, { agent: id, ...fields });
+    const answer = await ask(`/api/agents/${route}`, { agent: id, ...fields }, words);
     putRow(answer?.agent);
     void loadAgents({ again: true });
     return { done: true };
@@ -110,6 +132,27 @@ export async function changeAgent(route, id, fields = {}) {
     return settleRefusal(error, id, fields);
   } finally {
     sending.delete(id);
+  }
+}
+
+// Several agents in one request, all or none. `cards` are { agent, label, handle, write, wake }. The answer is as of
+// `changeAgent`; a refusal that names one of them stands at its card.
+async function allowAll(cards) {
+  if (cards.some(card => sending.has(card.agent))) return null;
+  cards.forEach(card => sending.add(card.agent));
+  try {
+    const answer = await ask("/api/agents/allow", { agents: cards.map(({ label, ...card }) => card) }, joinWords(cards));
+    (answer?.agents ?? []).forEach(putRow);
+    void loadAgents({ again: true });
+    return { done: true };
+  } catch (error) {
+    const card = cards.find(({ agent }) => agent === error.answer?.refused);
+    if (!card) return { words: refusedWords(error) };
+    const result = settleRefusal(error, card.agent, card);
+    if (result.words) setDraft(card.agent, { note: result });
+    return { words: "" };
+  } finally {
+    cards.forEach(card => sending.delete(card.agent));
   }
 }
 
@@ -158,7 +201,7 @@ export function PowerSwitch({ agent, power, onDone }) {
     }
     setWanted(value);
     setNote("");
-    const result = await changeAgent("powers", agent.id, { [power]: value });
+    const result = await changeAgent("powers", agent.id, { [power]: value }, value ? POWER_WORDS[power](agent.label) : undefined);
     setWanted(null);
     if (result?.done) onDone?.();
     else setNote(result?.words ?? "");
@@ -176,6 +219,12 @@ export function PowerSwitch({ agent, power, onDone }) {
 
 const typedHandle = value => value.trim().replace(/^@+/, "").toLowerCase();
 
+// What a card shows now: the @ name, typed or proposed, and the two switches.
+function shown(agent, draft = {}) {
+  const isOn = power => agent[`can_${power}`] === true && draft[power] !== false;
+  return { handle: draft.handle ?? text(agent.handle) ?? "", write: isOn("write"), wake: isOn("wake") };
+}
+
 // `onDone` runs when the server took an answer. `focus` is true when a press of the person opened the card.
 export function JoinCard({ agent, onDone, focus = false }) {
   const { id, label } = agent;
@@ -185,8 +234,8 @@ export function JoinCard({ agent, onDone, focus = false }) {
   const field = useRef(null);
   useLayoutEffect(() => { if (focus) root.current.focus(); }, []);
 
-  const handle = draft.handle ?? text(agent.handle) ?? "";
-  const isOn = power => agent[`can_${power}`] === true && draft[power] !== false;
+  const now = shown(agent, draft);
+  const { handle } = now;
   const note = draft.note ?? { field: "", words: "" };
 
   function refuse(result) {
@@ -199,7 +248,8 @@ export function JoinCard({ agent, onDone, focus = false }) {
     const name = typedHandle(handle);
     if (!name) return refuse({ field: "handle", words: HANDLE_REFUSED.invalid_handle });
     setDraft(id, { note: undefined });
-    const result = await changeAgent("allow", id, { handle: name, write: isOn("write"), wake: isOn("wake") });
+    const fields = { ...now, handle: name };
+    const result = await changeAgent("allow", id, fields, joinWords([{ label, ...fields }]));
     if (!result) return undefined;
     if (!result.done) return result.words ? refuse(result) : undefined;
     setDraft(id, null);
@@ -234,7 +284,7 @@ export function JoinCard({ agent, onDone, focus = false }) {
             onInput=${event => setDraft(id, { handle: event.currentTarget.value })} />
         </div>
         <p class="join-refusal" id=${`${part}-note`} role="alert">${note.field === "handle" ? note.words : ""}</p>
-        ${Object.entries(POWERS).map(([power, words]) => html`<${Switch} key=${power} words=${words} on=${isOn(power)}
+        ${Object.entries(POWERS).map(([power, words]) => html`<${Switch} key=${power} words=${words} on=${now[power]}
           can=${agent[`can_${power}`] === true} why=${agent.why}
           onChange=${event => setDraft(id, { [power]: event.currentTarget.checked })} />`)}
         <p class="join-refusal" role="alert">${note.field ? "" : note.words}</p>
@@ -247,9 +297,56 @@ export function JoinCard({ agent, onDone, focus = false }) {
   `;
 }
 
+// One answer for all the cards, with one touch.
+function AllowAll({ agents, onDone }) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+
+  async function press(event) {
+    if (event.detail > 1 || busy) return;
+    const { drafts } = agentsState();
+    const cards = agents.map(agent => {
+      const card = shown(agent, drafts[agent.id]);
+      return { agent: agent.id, label: agent.label, ...card, handle: typedHandle(card.handle) };
+    });
+    // A name that is missing is not guessed, and then nothing is sent.
+    const unnamed = cards.filter(card => !isAllowed(card.handle));
+    for (const { agent } of cards) setDraft(agent, { note: undefined });
+    for (const { agent } of unnamed) setDraft(agent, { note: { field: "handle", words: HANDLE_REFUSED.invalid_handle } });
+    setNote(unnamed.length ? `Give ${listed(unnamed.map(card => card.label))} a valid @ name first.` : "");
+    if (unnamed.length) return;
+    setBusy(true);
+    const result = await allowAll(cards);
+    setBusy(false);
+    if (!result) return;
+    if (!result.done) {
+      setNote(result.words);
+      return;
+    }
+    for (const { agent } of cards) setDraft(agent, null);
+    onDone?.();
+    // The list of chats shows them now, as after one "Allow". No chat opens.
+    await refreshUntil(entries => cards.every(card => entries.some(entry => entry.id === card.agent)));
+  }
+
+  return html`
+    <div class="join-all">
+      <button type="button" class="primary" aria-disabled=${busy ? "true" : undefined}
+        onClick=${press}>Allow all ${agents.length}</button>
+      <p class="join-where">${agents.map(agent => agent.label).join(", ")}</p>
+      <p class="join-refusal" role="alert">${note}</p>
+    </div>
+  `;
+}
+
 // The cards of all agents that ask, or the quiet line while the answers cannot be read.
 export function JoinCards({ onDone }) {
   const { state, line, agents } = useStore(agentsState);
+  const passkeys = useStore(state => me(state).mode === "passkey");
   if (state === "off") return html`<p class="agents-line">${line}</p>`;
-  return agents.filter(isAsking).map(agent => html`<${JoinCard} key=${agent.id} agent=${agent} onDone=${onDone} />`);
+  const asking = agents.filter(isAsking);
+  return [
+    passkeys && asking.length > 1 ? html`<${AllowAll} key="all" agents=${asking} onDone=${onDone} />` : null,
+    ...asking.map(agent => html`<${JoinCard} key=${agent.id} agent=${agent} onDone=${onDone} />`),
+  ];
 }

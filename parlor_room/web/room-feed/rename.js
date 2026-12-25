@@ -21,7 +21,7 @@ const REFUSED = {
 
 // The words that the server keeps for itself (RESERVED_HANDLES in site_config.py).
 const RESERVED = ["everyone", "all", "operator", "you", "room", "notice"];
-const isAllowed = handle => /^[a-z0-9][a-z0-9-]{0,18}[a-z0-9]$/.test(handle) && !RESERVED.includes(handle);
+export const isAllowed = handle => /^[a-z0-9][a-z0-9-]{0,18}[a-z0-9]$/.test(handle) && !RESERVED.includes(handle);
 
 // The old handles that a member still has for itself: { handle, until }, with the time in seconds.
 const oldNames = member => Array.isArray(member?.reserved)

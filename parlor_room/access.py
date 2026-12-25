@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+from . import access_history
+from .access_history import ROLES, _identifier, _label, _number, _touch
 from .challenges import LINK_PURPOSES, LINK_TRIES, TERMINAL, link_ended, new_link, pending_ended
 
 
@@ -26,7 +28,7 @@ MAX_DEVICES = 4
 MAX_ACCOUNTS = 16
 MAX_PASSKEYS = 8
 MODES = ("link", "passkey")
-RECORD_FIELDS = {"schema", "sign_in", "accounts", "invitations", "devices", "passkeys"}
+RECORD_FIELDS = {"schema", "sign_in", "accounts", "invitations", "devices", "passkeys", "acts", "reports"}
 LINK_FIELDS = {"account", "revision", "digest", "expires", "purpose", "by", "failed"}
 DEVICE_FIELDS = {"account", "revision", "digest", "expires", "id", "issued", "last_used_day", "passkey"}
 V2_FIELDS = {"invitations": LINK_FIELDS - {"purpose", "by", "failed"},
@@ -45,26 +47,13 @@ def _unique_fields(pairs):
     return result
 
 
-def _identifier(value):
-    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]+", value)
-
-
-def _number(value):
-    return type(value) in (int, float) and 0 <= value < 253402300800
-
-
-def _label(value):
-    return isinstance(value, str) and 1 <= len(value) <= 60 and value.isprintable() and bool(value.strip())
-
-
 def _is_day(value):
     return isinstance(value, str) and date.fromisoformat(value).isoformat() == value
 
 
 def _maker(by):
     """Who made a link, a passkey or the mode: the terminal, or the account, session and passkey of a touch."""
-    return by == TERMINAL or (isinstance(by, dict) and set(by) == {"account", "session", "passkey"}
-                              and all(map(_identifier, by.values())))
+    return by == TERMINAL or _touch(by)
 
 
 def _of_account(row, accounts):
@@ -77,6 +66,11 @@ def _of_account(row, accounts):
 def _upgraded(record):
     """A version-2 record in the form of version 3: the mode `link`, no passkey, and each link a `session` link of the
     terminal. So the update changes no sign-in, and the first write stores version 3."""
+    # The history and the reports came to version 3 before its release (0.4), so the number stays: a record without
+    # one of them has none.
+    if (isinstance(record, dict) and RECORD_FIELDS - {"acts", "reports"} <= set(record) < RECORD_FIELDS
+            and record["schema"] == 3):
+        return {"acts": [], "reports": [], **record}
     if (not isinstance(record, dict) or set(record) != {"schema", "accounts", "invitations", "devices"}
             or type(record["schema"]) is not int or record["schema"] != 2
             or not all(isinstance(record[kind], list)
@@ -84,6 +78,7 @@ def _upgraded(record):
                        for kind, fields in V2_FIELDS.items())):
         return record
     return {**record, "schema": 3, "sign_in": {"mode": "link", "changed": time.time(), "by": TERMINAL}, "passkeys": [],
+            "acts": [], "reports": [],
             "invitations": [{**row, "purpose": "session", "by": TERMINAL, "failed": 0} for row in record["invitations"]],
             "devices": [{**row, "passkey": None} for row in record["devices"]]}
 
@@ -106,7 +101,7 @@ def _valid(record):
             return False
         mail = row["mail"]
         if (not _identifier(row["id"]) or row["id"] in accounts or not _label(row["label"])
-                or row["role"] not in ("owner", "operator", "viewer") or type(row["enabled"]) is not bool
+                or row["role"] not in ROLES or type(row["enabled"]) is not bool
                 or type(row["revision"]) is not int or row["revision"] < 1
                 or not isinstance(mail, list) or not all(map(_identifier, mail)) or len(set(mail)) != len(mail)):
             return False
@@ -134,6 +129,10 @@ def _valid(record):
         held[row["account"]] = held.get(row["account"], 0) + 1
         if held[row["account"]] > MAX_PASSKEYS:
             return False
+
+    if (not access_history.valid(record["acts"], accounts)
+            or not access_history.valid_reports(record["reports"], accounts)):
+        return False
 
     digests = set()
     device_ids = set()
@@ -438,7 +437,7 @@ class Access:
                 owner = {"id": secrets.token_hex(6), "label": "Owner", "role": "owner",
                          "enabled": True, "revision": 1, "mail": []}
                 record = {"schema": 3, "sign_in": {"mode": "link", "changed": now, "by": TERMINAL},
-                          "accounts": [owner], "invitations": [], "devices": [], "passkeys": []}
+                          "accounts": [owner], "invitations": [], "devices": [], "passkeys": [], "acts": [], "reports": []}
             person = _chosen(record, account, reset or purpose == "mode-change")
             record["devices"] = [] if reset else _active(record, "devices", now)
             record["invitations"] = [] if reset else [
@@ -499,7 +498,8 @@ class Access:
 
         `pending` is the `challenges.Pending` of the proof and `passkey` the judged record of that credential, with
         the counter and the backup state of the proof. One write stores the passkey with the link's `by`, uses the
-        link up and makes the device. A `mode-change` link sets the mode `passkey` in that same write."""
+        link up and makes the device, and adds the act to the history when a touch made the link. A `mode-change` link
+        sets the mode `passkey` in that same write."""
         if self._refused():
             return None
         with self.locked():
@@ -513,6 +513,9 @@ class Access:
             if ((pending.account, pending.revision, pending.purpose) != (who, link["revision"], purpose)
                     or held >= MAX_PASSKEYS or any(row["id"] == passkey["id"] for row in record["passkeys"])):
                 return None
+            # Read before the sessions of the account can go: the look at the link above saw that it stands.
+            asked = next((row["passkey"] for row in record["devices"]
+                          if link["by"] != TERMINAL and row["id"] == link["by"]["session"]), None)
             if purpose == "mode-change":
                 record["sign_in"] = {"mode": "passkey", "changed": now, "by": link["by"]}
             if purpose == "mode-change" or not held:
@@ -524,6 +527,12 @@ class Access:
                 "id": passkey["id"], "account": who, "revision": link["revision"], "label": label,
                 **{name: passkey[name] for name in ("algorithm", "key", "count", "backup_eligible", "backed_up")},
                 "made": now, "last_used_day": _day(now), "by": link["by"]})
+            if link["by"] != TERMINAL:
+                act = access_history.link_act(link["by"], who, passkey["id"], now, asked)
+                try:
+                    record["acts"] = access_history.added(record, act, now)
+                except access_history.Full:  # The last guard: nothing of this link is written.
+                    return None
             return self._admit(record, who, passkey["id"], previous, now)
 
     def store_sign_in(self, seen, result, previous=None):
@@ -634,7 +643,8 @@ class Access:
         return _active(record, "devices", time.time()) if record else []
 
     def accounts(self):
-        """The accounts, the live devices and the passkeys, for a page: no digest, no key, no whole credential ID."""
+        """The accounts, the live devices, the passkeys and the living reports of lost ones, for a page: no digest, no
+        key, no whole credential ID."""
         record = self._read_cached() if self._folder_private() else None
         return {"accounts": copy.deepcopy(record["accounts"]) if record else [],
                 "devices": [{**{k: v for k, v in row.items() if k != "digest"},
@@ -643,7 +653,10 @@ class Access:
                 "passkeys": [{"id": public_id(row["id"]), "label": row["label"], "account": row["account"],
                               "made": _day(row["made"]), "last_used_day": row["last_used_day"],
                               "backup_eligible": row["backup_eligible"], "backed_up": row["backed_up"]}
-                             for row in (record["passkeys"] if record else [])]}
+                             for row in (record["passkeys"] if record else [])],
+                "reports": [{"passkey": public_id(row["passkey"]), "label": row["label"], "account": row["account"],
+                             "at": row["at"]}
+                            for row in access_history.living(record["reports"] if record else [], time.time())]}
 
     def change(self, edit):
         """Apply an account edit or revocation and invalidate affected credentials before publishing."""
@@ -676,6 +689,18 @@ class Access:
                 record[kind] = _active(record, kind, now)
             self.write(record)
 
+    @staticmethod
+    def _stamp_of(info):
+        # Atomic replacement changes the inode even when the timestamp and size match.
+        return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
+
+    def stamp(self):
+        """A cheap look at the record: it moves with each write, also one of another process. None without a file."""
+        try:
+            return self._stamp_of(os.stat(self.path, follow_symlinks=False))
+        except OSError:
+            return None
+
     def _read_cached(self):
         with self._cache_lock:
             try:
@@ -697,8 +722,7 @@ class Access:
                 self._cache = None
                 return {}
 
-            # Atomic replacement changes the inode even when the timestamp and size match.
-            key = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
+            key = self._stamp_of(info)
             if self._cache is None or self._cache[0] != key:
                 self._cache = (key, self.read())
             return self._cache[1]

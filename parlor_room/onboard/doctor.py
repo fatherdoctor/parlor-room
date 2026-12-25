@@ -21,8 +21,9 @@ import unicodedata
 from pathlib import Path
 from typing import NamedTuple
 
-from .. import sessions
+from .. import passkeys_command, sessions
 from ..config_store import ConfigError, read_served_config, validated
+from ..site_config import NO_PASSKEY_NAME, openssl_is_fit, passkeys_missing
 from . import find, member_files
 from .paths import own_folder, site_file
 from .words import say, short
@@ -198,7 +199,36 @@ def port_lines(settings, site):
     return [Line("server", down), Line("port")]
 
 
+def sign_in_lines(settings, site):
+    """What sign-in with passkeys needs. In link mode it is a note: the site works without them."""
+    mode = settings.access.mode()
+    if mode == "link":
+        missing = passkeys_command.readiness(settings)[1]
+        return [Line("sign-in", missing or say("passkeys_off", site=site), fault=False)]
+    if mode != "passkey":
+        return []  # An access file that is not trusted: nothing can be said of it.
+    lines = [Line("sign-in, name", say("no_name", site=site) if passkeys_missing(settings.site) == NO_PASSKEY_NAME else None)]
+    sign_in = settings.site.sign_in
+    if sign_in is not None:
+        path = sign_in.openssl
+        fit = openssl_is_fit(path) and passkeys_command.openssl_proves(path)
+        lines.append(Line("sign-in, openssl", None if fit else say("openssl_fails", path=path)))
+    return [*lines, Line("sign-in, change of name", say("name_change", site=site), fault=False)]
+
+
 def browser_line(settings, site):
+    """In passkey mode: whether each enabled owner has a passkey. In link mode: whether a browser is signed in."""
+    if settings.access.mode() == "passkey":
+        record = settings.access.accounts()
+        owners = [row for row in record["accounts"] if row["enabled"] and row["role"] == "owner"]
+        having = {row["account"] for row in record["passkeys"]}
+        without = next((row["id"] for row in owners if row["id"] not in having), None)
+        if without is None:
+            return Line("browser")
+        if site:
+            site = f"{site} {settings.site.sign_in.origin if settings.site.sign_in else ''}".rstrip()
+        # With more than one owner, `key` has to be told which one.
+        return Line("browser", say("no_passkey", site=site) + (f" --account {without}" if len(owners) > 1 else ""))
     try:
         signed_in = bool(settings.access.valid_sessions(settings.access.read()))
     except OSError:
@@ -229,7 +259,8 @@ def site_lines(path, site):
         return [Line("site", say("no_site", site=site))]
     except (OSError, ConfigError):
         return [Line("site", say("bad_site", site=site or f" {shlex.quote(str(path))}"))]
-    lines = [Line("site"), *port_lines(settings, site), browser_line(settings, site), *folder_lines(settings)]
+    lines = [Line("site"), *port_lines(settings, site), *sign_in_lines(settings, site), browser_line(settings, site),
+             *folder_lines(settings)]
     if not settings.certificate:
         lines += [Line("address", say("open_site", address=address))
                   for address in settings.binds if not address.is_loopback]

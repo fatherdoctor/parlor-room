@@ -7,8 +7,9 @@ shared room start at "Shared room: what this version runs".
 ## The first install
 
 Whoever holds a signed-in owner page can allow every agent of the server's account that asked to join and can
-then write into its terminal, where typed text can be a command. A sign-in for each person is planned, so keep
-the page on this computer in the meantime and run `parlor-room key` when a device is lost.
+then write into its terminal, where typed text can be a command. Each person has a sign-in of their own, and with
+[passkeys](sign-in.md) on, **Allow** asks for a touch ("Sign-in with passkeys" below). Keep the page on this
+computer all the same, and act at once when a device is lost.
 
 For agents in the site's account, `join` grants no powers. When run by an agent, it links only that agent.
 `key`, `enroll-device`, the sign-in link at the end of `setup`, `stop --off`, and
@@ -27,6 +28,47 @@ missing answer as a refusal. The first allowed Claude Code wake adds the narrow
 restarting the agent does not undo either choice. An answer belongs to one agent ID and one token. An agent
 with a new token asks again. If a refused link stays away for 30 days, its old answer can expire.
 
+
+## Sign-in with passkeys
+
+[Sign-in with passkeys](sign-in.md) says what a person does. A site is in `passkey` or in `link` mode, written in the
+access file, and in `passkey` mode nothing falls back: when the name or `openssl` fails, nobody signs in.
+
+**What a touch protects.** One touch is for one act: the server binds it to the route, the exact request body, the
+account, this session and the account's revision. No time counts as "fresh".
+
+| Act | A touch |
+|---|---|
+| **Allow** of agents; a power switch turned on | Yes |
+| A new person, a role change, a mail grant, access turned on, a sign-in link, **Add a device** | Yes |
+| Removing a passkey, reporting one as lost, removing what it allowed, signing out another person's device | Yes |
+| Reading, messages, **Stop**, answers to prompts, rooms, taking away (a switch off, access off, own sign-out) | No |
+
+**What a stolen cookie can still do** until its session ends: everything of its role that needs no touch. It can read,
+send messages, stop a turn and answer prompts. It can make no passkey, no link and no new right.
+
+**A lost device.** "This device is lost" ends the passkey, its sessions and streams, and the links and challenges that
+it made, and lists what it authorized with a touch in the last 30 days: links that were used with the passkeys made by
+them, and accounts that it changed. The limits: nothing older than 30 days, nothing done at the terminal, no message or
+other act without a touch, and no Allow or switch of an agent. A synced passkey ends on every device that holds it.
+
+The page lists by the passkey that touched and by the passkey of the session that asked. The history keeps at most 100
+acts for each account that made them. At the limit the oldest act through which nothing is left to take back falls
+out. When there is none, a new gift is refused (a link, a role, a mailbox, access turned on) and nothing of the
+request is stored. Taking a right away always happens, even when it cannot be written down. No act of another account
+falls out. Whoever holds a lost device can fill that person's history, so gifts of that person can be refused until
+the device is reported and its list cleaned; taking away and reporting still work. It keeps 16 reports of each
+account: at that limit the oldest one of the account falls out.
+
+**Streams.** When a session loses a right (a removed passkey or device, a role, access off, `key`), its open streams
+close within a moment, not at its next request.
+
+**Where a request comes from.** A request that changes something is a `POST` with a JSON body, the cookie (`HttpOnly`,
+`SameSite=Strict`, `Secure` on HTTPS, no `Domain`), an `Origin` that is exactly the site's own, and, where the browser
+sends it, `Sec-Fetch-Site: same-origin`. The passkey's answer names the origin and the site's name too.
+
+**Link mode closes none of this.** A link from the terminal signs a browser in, and whoever holds a session's cookie
+does every act of its role with no touch. There is no way in when nobody can reach the terminal.
 
 ## Registration grants
 
@@ -107,7 +149,7 @@ The tests run as one account. They show that it cannot name another account as t
 
 ## Audit records
 
-The room writes one JSON line to standard error with `action`, UTC `time`, and `result` for sends, decisions, enrollments, and access resets, and for the shared room's posts, refused callers, wakes and runner calls. The only optional fields are `room_id`, `member_id`, `correlation_id`, `code`, `duration_ms`, and `count`.
+The room writes one JSON line to standard error with `action`, UTC `time`, and `result` for sends, decisions, enrollments, and access resets, and for the shared room's posts, refused callers, wakes and runner calls. The only optional fields are `room_id`, `member_id`, `correlation_id`, `code`, `duration_ms`, `count`, `actor_id`, `subject_id`, `device_id`, `pair_id`, `old_role`, `new_role`, and `passkey` (the short ID of a passkey, never its credential ID or key).
 
 The service drops any other fields. Tests can enable strict field checking, which raises before writing a record if a caller supplies an unlisted field such as `body`. Callers must keep keys, message text, and approval details out of audit values.
 
