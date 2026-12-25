@@ -87,7 +87,9 @@
   .rail .session-name { font-size: .8125rem; }
   .rail .session-name strong { font-weight: 400; }
   .rail .session-list-status > .state-word { grid-column: 3; grid-row: 1; font-size: .6875rem; }
-  .rail .room-list-line { display: none; }
+  /* The kind and the count of a room ("Shared · 2 agents") are hidden from the eye only: a screen reader still has them. */
+  .rail .room-list-line { display: contents; }
+  .rail .room-list-line > [aria-hidden] { display: none; }
   .rail .room-list-state { display: block; }
   .rail .session-list-time { grid-column: 4; grid-row: 1; justify-self: end; font-size: .6875rem; }
   /* Something new in a room: a dot in the main color in place of the time. The number stays for a screen reader. */

@@ -92,6 +92,18 @@ const waitForList = (page, expected, list = "#session-list") => page.waitForFunc
   return JSON.stringify(found) === JSON.stringify(wanted);
 }, [list, expected], { timeout: 5000 });
 const rowOf = (page, id) => page.locator(`#session-list [data-session="${id}"]`);
+// The state and the details of a room's row. A phone shows them as one line. A wide page has the state as the label of the
+// dot, and keeps the details for a screen reader: in a box of one pixel, which is no part of what the eye sees.
+const waitForLine = async (row, state, detail) => {
+  await row.getByRole("img", { name: state, exact: true }).waitFor();
+  const line = row.getByText(`${state} · ${detail}`, { exact: true });
+  if (row.page().viewportSize().width <= 704) return line.waitFor();
+  const spoken = row.getByText(detail, { exact: true });
+  await spoken.waitFor();
+  const { width, height } = await spoken.boundingBox();
+  assert.deepEqual([width, height].map(Math.round), [1, 1],`"${detail}" is for a screen reader only`);
+  assert.equal(await line.isVisible(), false, "a wide page does not show the line");
+};
 const openKind = async (page, name) => {
   await page.locator("#open-menu").click();
   await page.getByRole("menuitem", { name, exact: true }).click();
@@ -143,19 +155,29 @@ test("a new draw of the list moves no row and keeps the focus", async () => {
   }, { hash: "#s=desk" });
 });
 
-test("the kind is a word in the text of the row, and an unknown kind is not called local", async () => {
-  const odd = { ...desk, id: "odd", label: "Odd", room_kind: "constructor" };
-  await withPage([chat, desk, direct, odd], async ({ page }) => {
-    await rowOf(page, "desk").getByText("Connected · 2 agents", { exact: true }).waitFor();
-    assert.doesNotMatch(await rowOf(page, "desk").textContent(), /Local|person/, "the usual kind is not said");
-    assert.doesNotMatch(await rowOf(page, "planner-chat").textContent(), /Local|person|agents/, "a direct room is a chat with one agent");
-    await page.getByRole("button", { name: /^Desk Connected · 2 agents/ }).first().waitFor();
-    await rowOf(page, "odd").getByText("Connected · 2 agents", { exact: true }).waitFor();
-    assert.doesNotMatch(await rowOf(page, "odd").textContent(), /Local|Shared/);
-  }, { hash: "#s=demo" });
-});
-
 const VIEWS = [{ width: 412, height: 892 }, { width: 1440, height: 900 }];
+
+for (const viewport of VIEWS) {
+  test(`at ${viewport.width} px the kind is a word in the text of the row, and an unknown kind is not called local`, async () => {
+    const odd = { ...desk, id: "odd", label: "Odd", room_kind: "constructor" };
+    const annex = { ...desk, id: "annex", label: "Annex", room_kind: "shared" };
+    await withPage([chat, desk, direct, odd, annex], async ({ page }) => {
+      const drawer = viewport.width < 700;
+      if (drawer) await page.locator("#open-sessions").click();
+      const row = id => page.locator(`${drawer ? "#mobile-session-list" : "#session-list"} [data-session="${id}"]`);
+      await waitForLine(row("desk"), "Connected", "2 agents");
+      assert.doesNotMatch(await row("desk").textContent(), /Local|person/, "the usual kind is not said");
+      assert.doesNotMatch(await row("planner-chat").textContent(), /Local|person|agents/, "a direct room is a chat with one agent");
+      await waitForLine(row("odd"), "Connected", "2 agents");
+      assert.doesNotMatch(await row("odd").textContent(), /Local|Shared/);
+      await waitForLine(row("annex"), "Connected", "Shared · 2 agents");
+      // What a screen reader says of the whole row: the state once, and the details.
+      await page.getByRole("button", { name: /^Desk Connected 2 agents/ }).waitFor();
+      await page.getByRole("button", { name: /^Annex Connected Shared · 2 agents/ }).waitFor();
+    }, { viewport, hash: "#s=demo" });
+  });
+}
+
 const talkedAt = 1797724890;
 const longName = "A room for the plan of the garden and of the house beside it."; // 61 with the dot
 const writable = { ...chat, send: true, summary: { status: "Connected", lastActivity: talkedAt } };
@@ -166,8 +188,8 @@ for (const viewport of VIEWS) {
     const orchard = { ...desk, id: "orchard", label: longName.slice(0, 60), room_kind: "shared" };
     const summaries = { desk: { last_at: talkedAt, last_seq: 2 }, orchard: { last_at: talkedAt } };
     await withPage([writable, second, direct, desk, orchard], async ({ page, refresh }) => {
-      await rowOf(page, "orchard").getByText("Connected · Shared · 2 agents", { exact: true }).waitFor();
-      await rowOf(page, "desk").getByText("Connected · 2 agents", { exact: true }).waitFor();
+      await waitForLine(rowOf(page, "orchard"), "Connected", "Shared · 2 agents");
+      await waitForLine(rowOf(page, "desk"), "Connected", "2 agents");
       await rowOf(page, "desk").locator('[data-face="house"]').waitFor();
       // The room with a count and the ones without have one height too, and a chat that comes is not opened.
       summaries.desk = { last_at: talkedAt, last_seq: 5 };
@@ -496,7 +518,8 @@ test("the head follows the room key of the snapshot", async () => {
     await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 1280, height: 720 });
     assert.equal(await page.locator(".room-title h1").textContent(), "Annex");
-    assert.match(await rowOf(page, "desk").textContent(), /Connected · Shared · 2 agents/);
+    await waitForLine(rowOf(page, "desk"), "Connected", "Shared · 2 agents");
+    assert.match(await page.locator('#mobile-session-list [data-session="desk"]').textContent(), /Connected · Shared · 2 agents/);
 
     await emit({ ...fixture, room: { ...fixture.room, kind: "other" } });
     await page.locator(".room-kind").waitFor({ state: "detached" });
@@ -526,7 +549,8 @@ test("a direct room has its member's label, its kind, and needs no handle", asyn
     await page.getByText("Every message is for Planner: no @ is needed.").waitFor();
     assert.equal(await page.getByRole("button", { name: "Mention a member" }).count(), 0, "there is nobody to pick");
     assert.equal(await page.locator(".room-title h1").textContent(), "Planner");
-    assert.match(await rowOf(page, direct.id).textContent(), /^\s*Planner\s*Connected/);
+    await rowOf(page, direct.id).getByRole("img", { name: "Connected", exact: true }).waitFor();
+    assert.match(await page.locator(`#mobile-session-list [data-session="${direct.id}"]`).textContent(), /^\s*Planner\s*Connected/);
     await openKind(page, "Local chat");
     await page.keyboard.press("Escape");
     await emit({ ...directSnapshot, room: { ...directSnapshot.room, kind: "shared" } });
