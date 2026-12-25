@@ -197,6 +197,12 @@ test("the quiet row of facts takes only what the room says, and keeps the agents
   ]) {
     assert.deepEqual(roomFacts(snapshot, members).map(({ side, word }) => ({ side, word })), wanted, name);
   }
+  // Where every message is for the one agent, no word of the row asks for a mention.
+  for (const [preset, wanted] of [["mentions", "wakes on every message"],
+    ["scheduled", "a later message joins the open ask"], ["paused", "wakes nobody"]]) {
+    const found = roomFacts({ members: roster(1), policy: { preset } }, roster(1), false);
+    assert.deepEqual(found.map(fact => fact.word), ["1 agent", wanted], preset);
+  }
 });
 
 // --- The view ---
@@ -264,6 +270,8 @@ test("the quiet row under the message box shows only what the room says, and sta
     ["open every day of the week, and paused",
       { policy: { preset: "paused", paused: true, window: openWindow([6, 5, 4, 3, 2, 1, 0], "00:00", "23:59") } },
       [["start", "2 agents"], ["start", "wakes nobody"], ["end", "Open 00:00–23:59"]]],
+    ["one agent that every message is for", { members: agents(1), room: { ...fixture.room, needs_mention: false } },
+      [["start", "1 agent"], ["start", "wakes on every message"]]],
     ["an older server that names no roster and no window", { members: undefined, policy: {} }, []],
     ["words the room does not give",
       { members: undefined, policy: { preset: "toString", window: { days: [], start: "nine", end: "17:00" } } }, []],

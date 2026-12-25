@@ -120,6 +120,9 @@ const WAKES = Object.freeze({
   scheduled: "a later mention joins the open ask",
   paused: "wakes nobody",
 });
+// Where every message is for the one agent (`needsMention` in row.js says no), an ask needs no mention.
+const WAKES_ONE = Object.freeze({ ...WAKES, mentions: "wakes on every message",
+  scheduled: "a later message joins the open ask" });
 // The days of a window as words: 0 is Monday. The clock is the one the server accepts: hours 00 to 23, minutes 00 to 59.
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const CLOCK = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
@@ -146,8 +149,9 @@ export function openHours(setting) {
 // right. Only what the snapshot already says stands here, so a fact the room does not give is left out, and with no fact
 // at all the row has none. The words of each fact say what it is, so none carries a label of its own; its key names its
 // icon.
-export function roomFacts(snapshot, members) {
-  const wakes = Object.hasOwn(WAKES, snapshot.policy?.preset) ? WAKES[snapshot.policy.preset] : null;
+export function roomFacts(snapshot, members, mention = true) {
+  const words = mention ? WAKES : WAKES_ONE;
+  const wakes = Object.hasOwn(words, snapshot.policy?.preset) ? words[snapshot.policy.preset] : null;
   // An older server says nothing of the roster: then there is no number to give.
   const agents = Array.isArray(snapshot.members) ? agentsWords(members.length) : null;
   const hours = openHours(snapshot.policy?.window);
@@ -163,8 +167,8 @@ const FACT_ICONS = Object.freeze({
 });
 
 // The row of facts under the message box; with no fact there is no row to draw.
-function RoomFacts({ snapshot, members }) {
-  const facts = roomFacts(snapshot, members);
+function RoomFacts({ snapshot, members, mention }) {
+  const facts = roomFacts(snapshot, members, mention);
   if (!facts.length) return null;
   return html`<ul class="room-facts" aria-label="About this room">
     ${facts.map(({ key, side, word }) => html`<li key=${key} data-key=${key} data-side=${side} title=${word}>
@@ -180,7 +184,7 @@ function RoomFacts({ snapshot, members }) {
 export function roomUnder({ writes, roomId, snapshot, members, mention, field }) {
   return [writes
     ? html`<${MessageBar} roomId=${roomId} snapshot=${snapshot} members=${members} mention=${mention} field=${field} />`
-    : html`<${ViewOnly} />`, html`<${RoomFacts} snapshot=${snapshot} members=${members} />`];
+    : html`<${ViewOnly} />`, html`<${RoomFacts} snapshot=${snapshot} members=${members} mention=${mention} />`];
 }
 
 // --- The view ---
