@@ -213,6 +213,7 @@ for (const width of [360, 1280]) {
         assert.equal(await waiting(page).count(), 4, "the fifth is not added");
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
 
+        await emit(snapshot());  // the pictures can take longer than the page waits for a sign of the session
         await field(page).fill("Look at these");
         await press(page);
         assert.equal(await waiting(page).count(), 0);
