@@ -223,7 +223,11 @@ def picture_prompt(row):
     body = "\n".join(b["text"] for b in blocks if b["type"] == "text" and isinstance(b.get("text"), str))
     signs = PICTURE_SIGNS.match(body)
     numbers = re.findall(r"\[Image #\d+\]", signs[0]) if signs else []
-    body = claude_typed(body[signs.end():] if signs else body)
+    if signs:
+        body = body[signs.end():]
+        if body.endswith("\n") and CLAUDE_PASTE.fullmatch(body, 0, len(body) - 1):
+            body = body[:-1]
+    body = claude_typed(body)
     if not count and isinstance(paths, list):
         count = len(numbers) or len(paths)
     if numbers and len(numbers) != count:
