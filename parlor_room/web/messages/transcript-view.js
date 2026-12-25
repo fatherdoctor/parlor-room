@@ -89,6 +89,142 @@ export function stepSeconds(before, items, after) {
   return start === null || end === null ? 0 : Math.max(0, end - start);
 }
 
+// The name of a tool call, as the closed table of activity.js reads it: the summary, or the whole text of the
+// adapter's name-only call form. Empty for a call whose name is not a plain word.
+export function toolName(item) {
+  if (!isToolStep(item) || isToolResult(item)) return "";
+  const summary = typeof item.summary === "string"
+    ? item.summary.replace(/^Tool (?:failed|declined): /, "").trim() : "";
+  if (summary) return summary.split("__").at(-1);
+  const text = typeof item.text === "string" ? item.text.trim() : "";
+  return /^[A-Za-z][\w-]*$/.test(text) ? text : "";
+}
+
+const EDIT_CALLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+const HELPER_CALLS = new Set(["Task", "Agent"]);
+
+// The helper calls of `items` that run now: the distinct call IDs of Task or Agent calls that no tool_result has
+// closed, a failure among them. Completed and detached helpers stay out of the count.
+export function helperCalls(items) {
+  const open = new Set();
+  for (const item of items) {
+    if (!isToolStep(item)) continue;
+    const id = item.call_id ?? item.id;
+    if (isToolResult(item)) {
+      if (id !== undefined && id !== null) open.delete(String(id));
+      continue;
+    }
+    if (HELPER_CALLS.has(toolName(item)) && id !== undefined && id !== null) open.add(String(id));
+  }
+  return open.size;
+}
+
+// True while the view has a live working status: connected, nothing waits for approval, and the session works now.
+export function workingNow(state) {
+  if (state.connection !== "connected") return false;
+  if (state.pendingCount ?? state.pending?.length) return false;
+  if (state.status?.includes("did not come back") || state.status?.startsWith("Reconnecting")
+      || state.status?.includes("unavailable") || state.status?.startsWith("Session moved")) return false;
+  return Boolean(state.controls?.active) || state.status === "Working" || state.status?.startsWith("The session is busy.");
+}
+
+// The number of helper calls that run now, from the proven start of the current turn to the last confirmed row.
+// Progress bubbles and queued user messages stand in the scan. A clipped or unproven start, or a view without a
+// live working status, has no number.
+export function helperCount(state) {
+  if (!workingNow(state)) return 0;
+  const items = [...(state.older ?? []), ...(state.events ?? [])];
+  const starts = turnStarts(items);
+  const start = starts.at(-1);
+  return start === 0 && state.earlier ? 0 : helperCalls(items.slice(start));
+}
+
+// The places where a turn of `items` starts. Codex names its turns: a new `turn_id` is a boundary. Claude marks the
+// prompts that start a turn (`turn_boundary`), and a reply with a recorded duration ends its turn, so a turn that a
+// colleague or a finished helper starts has a group of its own. A queued prompt or a progress bubble splits nothing.
+export function turnStarts(items) {
+  const codex = items.some(item => typeof item.turn_id === "string");
+  const starts = [0];
+  for (let index = 1; index < items.length; index++) {
+    const item = items[index], before = items[index - 1];
+    const split = codex
+      ? typeof item.turn_id === "string" && typeof before.turn_id === "string" && item.turn_id !== before.turn_id
+      : (item.turn_boundary === true && item.kind !== "peer")
+        || (before.role === "assistant" && Number.isFinite(before.duration_seconds));
+    if (split) starts.push(index);
+  }
+  return starts;
+}
+
+// True when the last group of `items` may show its chip now: the view is live, nothing waits for approval, and one of
+// two proofs says the turn is over. The status alone proves it; otherwise the final reply must record a duration and
+// no work may follow it in the group. A view-only message alone is no proof.
+export function turnLive(state, items, start) {
+  if (state.connection !== "connected") return false;
+  if (state.pendingCount ?? state.pending?.length) return false;
+  if (state.status === "Connected") return true;
+  const group = items.slice(start);
+  const reply = group.findLastIndex(item => item.role === "assistant" && !isStep(item));
+  return reply >= 0 && Number.isFinite(group[reply].duration_seconds)
+    && !group.slice(reply + 1).some(isStep);
+}
+
+// The diff of one group: the summed files of its changes, or null when no chip may show. A step that says its diff
+// is unavailable leaves the count unknown, and so does a Claude edit whose result is lost: a lost result is unknown,
+// not zero. A group without a reply, or with no line changed at all, shows no chip either.
+function groupDiff(group, claude) {
+  if (group.some(item => item.diff_unavailable === true)) return null;
+  const files = new Map();
+  for (const item of group) {
+    if (!Array.isArray(item.changes)) continue;
+    for (const change of item.changes) {
+      if (typeof change?.path !== "string" || !Number.isInteger(change.added) || !Number.isInteger(change.removed)) continue;
+      const known = files.get(change.path) ?? { path: change.path, added: 0, removed: 0 };
+      known.added += change.added;
+      known.removed += change.removed;
+      files.set(change.path, known);
+    }
+  }
+  const results = new Map();
+  for (const item of group) {
+    if (isToolResult(item) && typeof item.call_id === "string" && item.call_id) {
+      results.set(item.call_id, Boolean(item.changes?.length) || item.failed === true);
+    }
+  }
+  if (claude) {
+    for (const item of group) {
+      if (isToolStep(item) && !isToolResult(item) && EDIT_CALLS.has(toolName(item))) {
+        const id = typeof item.call_id === "string" ? item.call_id : null;
+        if (id === null || !results.get(id)) return null;
+      }
+    }
+  }
+  const added = [...files.values()].reduce((sum, file) => sum + file.added, 0);
+  const removed = [...files.values()].reduce((sum, file) => sum + file.removed, 0);
+  const reply = group.findLastIndex(item => item.role === "assistant" && !isStep(item));
+  if (reply < 0 || added + removed <= 0) return null;
+  return { files: [...files.values()], added, removed, reply };
+}
+
+// The chips of `items`: one below the last reply of each proven finished group, keyed by the index of that reply.
+// `clipped` says the history before the first row may be missing, and `latest` says the last group may show its
+// chip now. A group whose start is cut from the history shows no chip until Load earlier supplies it.
+export function turnChips(items, { clipped = false, latest = false } = {}) {
+  const starts = turnStarts(items);
+  const claude = !items.some(item => typeof item.turn_id === "string");
+  const chips = new Map();
+  for (const [position, start] of starts.entries()) {
+    const end = starts[position + 1] ?? items.length;
+    const diff = groupDiff(items.slice(start, end), claude);
+    if (!diff) continue;
+    if (start === 0 && clipped) continue;
+    if (position === starts.length - 1 && !latest) continue;
+    chips.set(start + diff.reply, { replyId: String(items[start + diff.reply].id), files: diff.files,
+      added: diff.added, removed: diff.removed });
+  }
+  return chips;
+}
+
 // No time in the page has seconds.
 export const rowClock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 export const rowDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });

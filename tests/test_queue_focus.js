@@ -1,4 +1,6 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const vm = require("node:vm");
 
 const { declarations, moduleScript } = require("./web_source.js");
@@ -207,10 +209,13 @@ async function test() {
 }
 
 async function testSentCopies() {
+  // renderEvents moves a chip with its group on an append, and reads the turns and the names of the calls, from
+  // transcript-view.js; the rest are declarations of the page's own scripts.
+  const view = fs.readFileSync(path.join(__dirname, "../parlor_room/web/messages/transcript-view.js"), "utf8");
   const sentCode = outbox + declarations([
     "renderEvents", "sameTranscriptEvent", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
     "logBlockReason", "syncComposer", ...SEND,
-  ]);
+  ]) + declarations(["isToolStep", "isToolResult", "toolName", "EDIT_CALLS", "turnStarts", "turnChips", "groupDiff"], view);
   const primary = { id: "codex", label: "Codex", send: true };
   const other = { id: "claude", label: "Claude", send: true };
   const state = {

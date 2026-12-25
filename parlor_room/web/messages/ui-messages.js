@@ -4,7 +4,7 @@ import { request } from "../core/api.js";
 import { conversationHistory, element, events, followSessions, setNotice, textElement, upcalls } from "../core/legacy-dom.js";
 import { eventRows } from "./rows.js";
 import { outboxRows, reconcileOutbox } from "./ui-outbox.js";
-import { elapsedLabel, hasPeerResultChanges, isStep } from "./transcript-view.js";
+import { elapsedLabel, hasPeerResultChanges, helperCount, isStep, turnChips, turnStarts } from "./transcript-view.js";
 
 
 // The selected entry, read from the store. sessions/ui-sessions.js owns and writes it.
@@ -86,7 +86,18 @@ export function sessionStatus(state, label) {
 
 export function renderSessionStatus(state, label) {
   const [kind, text] = sessionStatus(state, label);
-  setSessionStatus(kind, text, workSince(state), kind === "working" ? `${label} is working` : text);
+  // The same number of helper calls that the live line of steps shows, on the working fallback under the last bubble.
+  // The count comes from the current snapshot, before the row's visibility and the scroll are set below.
+  const helpers = kind === "working" ? helperCount(state) : 0;
+  const words = helpers > 0 ? `${text} · ${helpers} helper ${helpers === 1 ? "call" : "calls"} running` : text;
+  // The chip below a reply and the helper number follow the status and the connection. A change of one alone (a
+  // heartbeat after a stall, a status without a new event) must re-run the rows, so the last fields are kept on the
+  // function. The page tests run this function without the transcript.
+  const visibility = `${state.connection}|${state.status}|${state.pendingCount ?? state.pending?.length ?? 0}`;
+  if (renderSessionStatus.seen !== undefined && renderSessionStatus.seen !== visibility
+      && typeof renderEvents === "function") renderEvents(state);
+  renderSessionStatus.seen = visibility;
+  setSessionStatus(kind, words, workSince(state), kind === "working" ? `${label} is working` : text);
 }
 
 // The header dot carries the state at a glance. The row under the last message says it in
@@ -162,7 +173,7 @@ export function renderEvents(state, resetScroll = false) {
   const rows = [...transcript, ...outboxRows(state, sendAgain)];
   const sameView = displayedActivity?.state === state && displayedActivity.generation === state.generation;
   const previous = sameView ? displayedActivity.rows : [];
-  const append = !resetScroll && previous.length > 0 && previous.length <= rows.length
+  let append = !resetScroll && previous.length > 0 && previous.length <= rows.length
     && previous.every((item, index) => sameTranscriptEvent(item, rows[index]))
     && !hasPeerResultChanges(previous, rows.slice(previous.length));
   const nearBottom = conversationHistory.scrollHeight - conversationHistory.scrollTop - conversationHistory.clientHeight < 100;
@@ -171,7 +182,18 @@ export function renderEvents(state, resetScroll = false) {
   const selecting = sameView && selection?.anchorNode && !selection.isCollapsed && events.contains(selection.anchorNode);
   // New rows after a line of steps belong to that line, or end it. Only this line is built again.
   let from = previous.length;
-  if (append && rows.length > from) while (from > 0 && isStep(previous[from - 1])) from--;
+  if (append && rows.length > from) {
+    while (from > 0 && isStep(previous[from - 1])) from--;
+    // A chip below the last reply moves with its group: when the last group held one, the rows of that group are
+    // built again from its start, so a queued message or a new reply cannot leave the chip under an old reply. The
+    // group holds bubbles too, so the whole list is drawn again, by the way of a change that is no append.
+    const groupStart = turnStarts(previous).at(-1) ?? 0;
+    const chips = turnChips(previous, { clipped: state.earlier, latest: true });
+    if (from > groupStart && (chips.size ? Math.max(...chips.keys()) : -1) >= groupStart) {
+      append = false;
+      from = 0;
+    }
+  }
   const tail = append && from < previous.length && events.lastElementChild.classList.contains("activity") ? events.lastElementChild : null;
   const activityStates = new Map();
   let focusedActivityId;
@@ -197,9 +219,9 @@ export function renderEvents(state, resetScroll = false) {
       }
     }
     tail?.remove();
-    events.append(...eventRows(rows, activityStates, from));
+    events.append(...eventRows(rows, activityStates, from, state));
   } else if (rows.length) {
-    const drawn = eventRows(rows, activityStates);
+    const drawn = eventRows(rows, activityStates, 0, state);
     const next = previous.some(item => item.pictures?.length) ? keepPictureRows(drawn, previous, rows) : drawn;
     // A regrouped tool or reconciled send can rebuild the list around a selected reply.
     // Keep the endpoints only when both messages and their markup are unchanged.
@@ -231,11 +253,11 @@ export function renderEvents(state, resetScroll = false) {
 }
 
 function sameTranscriptEvent(previous, current) {
-  // Stream objects are recreated for each snapshot; all displayed fields but the list of pictures are primitives.
+  // Stream objects are recreated for each snapshot; all displayed fields but the lists of pictures and changes are primitives.
   const keys = Object.keys(previous);
   return keys.length === Object.keys(current).length
     && keys.every(key => Object.hasOwn(current, key) && (previous[key] === current[key]
-      || (key === "pictures" && JSON.stringify(previous[key]) === JSON.stringify(current[key]))));
+      || ((key === "pictures" || key === "changes") && JSON.stringify(previous[key]) === JSON.stringify(current[key]))));
 }
 
 async function loadEarlier(state) {
