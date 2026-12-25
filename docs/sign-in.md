@@ -1,0 +1,115 @@
+# Sign-in with passkeys
+
+A passkey is a key that your phone or computer keeps for this one site. You use it with your finger, your face or the
+PIN of the device. No password exists, and nothing of your finger or face leaves the device.
+
+A new site is set up for passkeys where it can have them. Parlor Room knows two ways to sign in, and one counts at a
+time: **passkeys**, or **links** as before (`parlor-room passkeys on` and `off` at the terminal of the computer of
+Parlor Room).
+
+## The first passkey
+
+1. `parlor-room setup` prints a link such as `http://parlor.localhost:8447/#passkey=…`. On a site that runs already,
+   `parlor-room passkeys on` prints it.
+2. Open it in the browser, and press **Make a passkey**. The device asks twice: once to make the passkey, and once to
+   try it. Passkeys are on from that moment.
+
+The link works once, for ten minutes. If setup could not offer a passkey, it prints a link as before and says why.
+
+## A second device
+
+There are three ways. Use the first that works.
+
+- **Your passkey is on the new device already**, because your devices share it (one keychain or password manager):
+  open the site and press **Sign in with a passkey**.
+- **Your phone has the passkey and the computer does not:** press **Sign in with a passkey** on the computer. The
+  browser may offer to use a phone. The browser decides this; not every device offers it.
+- **The new device shares nothing:** on a signed-in device open **Settings**, **Devices**, **Add a device**, and touch.
+  Open the link that appears on the new device, and press **Make a passkey**. It works once, for ten minutes.
+
+## A new person
+
+An owner opens **Settings**, **People**, adds the person, sets what they may do, and presses **Make a sign-in link** in
+the person's row. Give the link to this person privately. It works once, for ten minutes, and they make their own
+passkey with it.
+
+## When Parlor Room asks for a touch
+
+It asks for your passkey again, for this one act, when something is given or a way in changes:
+
+- **Allow** for an agent that wants to join (one touch for **Allow all**), and a switch that you turn on.
+- In **People**: a new person, a change of role, a mailbox given, access turned on, a sign-in link.
+- **Add a device**, removing a passkey, reporting one as lost and removing what it allowed.
+- Signing out the device of another person.
+
+It never asks for: reading, a message, **Stop**, an answer to a prompt, rooms, a switch that you turn off, a mailbox
+taken away, access turned off, or signing out your own device. A sign-in lasts 30 days.
+
+## A lost phone
+
+**Another of your devices is signed in.** Do this at once:
+
+```text
+Settings  >  Devices  >  Your passkeys
+On the lost passkey:  [This device is lost]  ->  [Report as lost]  ->  your touch
+The passkey and all its sign-ins end now.
+
+The page lists what that passkey allowed in its last 30 days, each with a tick.
+Untick what you want to keep, then:  [Remove what is ticked]  ->  your touch
+```
+
+**No other device is signed in.** Go to the terminal of the computer of Parlor Room. `parlor-room key` is for owners
+(with `--account ID` when there is more than one).
+
+```text
+$ parlor-room key
+This removes Robin's 1 passkey and signs Robin out everywhere. Go on? [y/N] y
+```
+
+```text
+http://parlor.localhost:8447/#passkey=…
+```
+
+```text
+Open the link on the new device:   [Make a passkey]
+```
+
+**Someone else lost their device.** An owner makes a new sign-in link in **People**. With it the person makes a new
+passkey, and then reports the old one as lost under **Devices**. Or the owner turns the person's access off, which ends
+their sign-ins at once; the old passkey works again when access is turned on again.
+
+## Every other case
+
+| Case | The way |
+|---|---|
+| A new phone, planned | Add the new device first, then remove the old passkey |
+| A device is lost and another is signed in | **This device is lost**, as above |
+| The passkey is shared between devices | It is one passkey on many devices. Removing it ends every copy; one copy cannot be ended alone |
+| A device is lost and no other is signed in | An owner: `parlor-room key`. Another person: an owner makes a new link |
+| Your last passkey | The page does not remove it. `parlor-room key` replaces it |
+| The site's name changes | Every passkey belongs to the old name and ends. After the change, run `parlor-room key` for each owner; an owner makes a new link for everybody else |
+| Nobody can reach the terminal | There is no way in when nobody can reach the terminal of the computer of Parlor Room |
+
+## Coming from 0.3
+
+The update changes no sign-in: links work as before until you turn passkeys on.
+
+1. Start the server, and run `parlor-room passkeys on` at its terminal. It first checks that passkeys can work here, and
+   changes nothing when they cannot.
+2. Open the link it prints and make your passkey.
+3. Everybody else signs in again once: an owner makes each person a link in **People**. Until then their old sign-in
+   still reads and writes as their role allows, for at most its 30 days, but does nothing that needs a touch.
+
+`parlor-room passkeys off` goes back to links. It asks first. Then whoever holds a signed-in browser does every act of
+its role with no touch. The passkeys are kept for when you turn them on again.
+
+## A site without a name or a certificate
+
+A browser gives a passkey only for a name on a secure page. These can have one:
+
+- `http://parlor.localhost:8447`, on the computer of Parlor Room or through `ssh -L`. This is what a new site uses. If
+  the browser does not find the name, setup says which line to add to the hosts file.
+- A real name with HTTPS and a certificate that the browser trusts, named as `sign_in.name` in the configuration.
+
+A bare IP address, a certificate that the browser does not trust, or plain HTTP under another name cannot. Such a site
+stays with links. It also needs OpenSSL 1.1.1 or newer at `/usr/bin/openssl`. `parlor-room doctor` says what is missing.

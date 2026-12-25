@@ -17,6 +17,15 @@ SENTENCES = {
     "service_down": "Parlor Room does not run. Run: systemctl --user start parlor-room",
     "port_taken": "Port {port} belongs to another program. Run: parlor-room setup{site} --port {free}",
     "no_browser": "No browser is signed in. Run: parlor-room key{site}",
+    # Sign-in with passkeys (docs/sign-in.md). What a site lacks for them, `site_config` says.
+    "passkeys_off": "Passkeys are off. Turn them on: parlor-room passkeys on{site}",
+    "no_name": "Nobody can sign in: this site signs in with passkeys and has no name that a passkey can use (HTTPS with a "
+               "trusted certificate, or parlor.localhost). Put the block sign_in back, or run: parlor-room passkeys off{site}",
+    "openssl_fails": "Nobody can sign in: {path} is missing or cannot check a signature. Put OpenSSL 1.1.1 or newer "
+                     "there, as a file of root that no other account can write.",
+    "name_change": "A change of the site's name ends every passkey. After one, run: parlor-room key{site} for each owner; "
+                   "an owner then makes a new link for everybody else.",
+    "no_passkey": "No passkey yet. Run: parlor-room key{site}",
     "open_folder": "{folder} can be read by others. Run: chmod 700 {folder}",
     # Section 7, for a site that someone changed by hand.
     "open_site": "The site listens on {address} with no HTTPS in front. See docs/security-model.md",

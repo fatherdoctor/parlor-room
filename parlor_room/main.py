@@ -3,6 +3,7 @@
 import argparse
 import ipaddress
 import os
+import shlex
 import ssl
 import sys
 import threading
@@ -200,6 +201,7 @@ def main(argv=None):
         return
     if settings.access.needs_recovery():
         print(RECOVERY, file=sys.stderr)
+    passkeys_command.say_off(settings, "" if args.config == site_file() else f" {shlex.quote(str(args.config))}")
     tls = None
     if settings.certificate:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

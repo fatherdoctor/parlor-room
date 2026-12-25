@@ -93,6 +93,21 @@ class TerminalTests(unittest.TestCase):
         after = self.path.read_bytes() if self.path.exists() else None
         return code, out.getvalue(), records, after != before
 
+    def test_serve_says_once_that_passkeys_are_off_and_no_failure_stops_it(self):
+        cases = [  # what is missing, a failure of the look, the line
+            (None, None, "Passkeys are off. Turn them on: parlor-room passkeys on"),
+            (NO_PASSKEY_NAME, None, NO_PASSKEY_NAME),
+            (None, OSError("no"), "Passkeys are off"),
+        ]
+        for missing, failure, line in cases:
+            with self.subTest(line, failure=failure):
+                self.errors = ""
+                # The first thing that `serve` does after the line.
+                with patch("parlor_room.main.ClientSlots", side_effect=SystemExit(7)), \
+                        patch.object(Access, "mode", side_effect=failure, return_value="link"):
+                    code = self.run_command("serve", passkeys_missing=missing)[0]
+                self.assertEqual((code, self.errors.count(line)), (7, 0 if failure else 1), self.errors)
+
     def stored(self):
         return json.loads(self.path.read_text(encoding="utf-8"))
 

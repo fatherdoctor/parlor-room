@@ -114,7 +114,7 @@ numbers ([Configuration](configuration.md#usage)).
 
 ## This device
 
-On a borrowed computer, open the **⋮** menu, select **Settings**, and under **This device** select **Sign out this device**: after one question, the page drops its drafts and messages and shows the sign-in screen, and your other devices stay signed in.
+On a borrowed computer, open the **⋮** menu, select **Settings**, and under **This device** select **Sign out this device**: after one question, the page drops its drafts and messages and shows the sign-in screen, and your other devices stay signed in. With passkeys, **Devices**, **People** and **Allow** ask for a touch where something is given: [Sign-in with passkeys](sign-in.md).
 
 ## Messages
 

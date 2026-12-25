@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from .access import RECOVERY
 from .audit import audit
 from .first_setup import CONFIG_HELP
+from .onboard.words import say
 from .onboard.person import NoPerson, is_terminal, need_person
 from .passkey_verify import ES256, verify
 from .site_config import NO_OPENSSL, NO_PASSKEY_NAME, passkeys_missing
@@ -104,6 +105,16 @@ def _page_at(place, url):
         return False
     finally:
         connection.close()
+
+
+def say_off(settings, site):
+    """The line of `serve` at its start on a site in link mode. It starts `openssl` once at most, and no failure here
+    keeps the server from starting."""
+    try:
+        if settings.access.mode() == "link":
+            print(passkeys_missing(settings.site) or say("passkeys_off", site=site), file=sys.stderr, flush=True)
+    except Exception:  # A hint only. What is wrong with the site shows where the server itself needs it.
+        pass
 
 
 def agreed(question):
