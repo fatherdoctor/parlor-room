@@ -211,6 +211,29 @@ for (const width of [360, 1280]) {
   });
 }
 
+// The owner can choose that a message without a name wakes everybody: the "@" stays and the words say all.
+test("at 1280 px a message without a name asks the whole room while the @ is there", async () => {
+  const alone = { needs_mention: false };
+  const TABLE = [["Hello", "Asks all 4", four, alone], ["@kite", "Asks Kite", four, alone],
+    ["@nobody", "Asks all 4", four, alone], ["Hello", "Asks 3 of 4", change("moss", { state: "offline" }), alone],
+    ["@kite", "Kite is muted", change("kite", { muted: true }), alone], ["Hello", "No one is asked", four, {}]];
+  await withRoom(1280, async ({ page, emit, field, shows }) => {
+    await field.fill("Hello");
+    await emit(four);
+    await shows("No one is asked");
+    for (const [text, words, members, room] of TABLE) {
+      await emit(members, room);
+      if (text !== await field.inputValue()) await field.fill(text);
+      await shows(words);
+    }
+    await emit(four, alone);
+    assert.equal(await page.locator('.room-facts [data-key="wakes"]').getAttribute("title"), "wakes on every message");
+    await page.locator(".asks button").click();
+    await page.locator(".picker li", { hasText: "Everyone" }).waitFor();
+    assert.equal(await page.locator(".picker li").count(), 5, "the four agents and Everyone");
+  });
+});
+
 test("a screen reader hears each change once, a second after the last key", async () => {
   await withRoom(1280, async ({ page, field, shows }) => {
     // The test is longer than a stream may be silent. Without a sign of life the reason of the send takes the line.

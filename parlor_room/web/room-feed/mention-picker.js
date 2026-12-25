@@ -5,7 +5,7 @@ import { useStore } from "../core/store.js";
 import { currentLook, groupFace } from "../looks.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Face, memberName, providerWords, roster, stateWords, useMembers } from "./members.js";
-import { needsMention } from "./row.js";
+import { takesMention } from "./row.js";
 
 const WHOLE_ROOM = ["everyone", "all"];
 const HANDLE = /^[a-z0-9-]{2,24}$/i;
@@ -43,7 +43,7 @@ function memberOrder(snapshot, sessions) {
 
 // A row is { handle, member }, and Everyone has no member.
 export function choicesFor(mention, snapshot, sessions = [], order = null) {
-  if (!mention || !needsMention(null, snapshot)) return [];
+  if (!mention || !takesMention(null, snapshot)) return [];
   const members = roster(snapshot).filter(member => member.state !== "offline" && HANDLE.test(member.handle ?? "")
     && !WHOLE_ROOM.includes(member.handle.toLowerCase()));
   if (!members.length) return [];
