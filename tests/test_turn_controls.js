@@ -37,7 +37,9 @@ const env = {
 };
 vm.createContext(env);
 const view = fs.readFileSync(path.join(__dirname, "../parlor_room/web/messages/transcript-view.js"), "utf8");
-vm.runInContext(declarations(["isToolStep", "isStep", "elapsedLabel"], view), env);
+// The helper count reads the same fields as the rows: the name of a call, and the start of the current turn.
+vm.runInContext(declarations(["isToolStep", "isStep", "isToolResult", "toolName", "HELPER_CALLS", "helperCalls",
+  "workingNow", "isPromptBoundary", "provenStart", "turnStarts", "helperCount", "elapsedLabel"], view), env);
 vm.runInContext(code, env);
 const state = { connection: "connected", generation: "g", status: "Connected" };
 state.controls = { active: true, queued: ["Message"], stop: "stop-token" };
@@ -98,6 +100,26 @@ assert.equal(statusElements["working-time"].textContent, "· 1m 06s");
 state.turnStartedAt = 1004;
 env.renderSessionStatus(state, "Codex");
 assert.equal(statusElements["working-time"].textContent, "· 1s");
+// The working fallback says the number of helper calls that run now, and the rows re-run when the fields of
+// visibility change alone: a heartbeat after a stall sends no event, yet the chip and the number must follow.
+let redraws = 0;
+env.renderEvents = () => { redraws += 1; };
+state.events = [
+  { id: "u0", kind: "message", role: "user", text: "Go", turn_boundary: true, timestamp: 989 },
+  { id: "h1", kind: "tool", role: "system", text: "Task", summary: "Task", call_id: "h1", timestamp: 990 },
+];
+env.renderSessionStatus(state, "Codex");
+assert.equal(statusElements["session-status-text"].textContent, "Working · 1 helper call running", "the open helper has its number");
+state.events = [...state.events, { id: "h1r", kind: "tool", role: "system", tool_result: true, call_id: "h1", text: "Done", timestamp: 991 }];
+env.renderSessionStatus(state, "Codex");
+assert.equal(statusElements["session-status-text"].textContent, "Working", "a closed helper has no number");
+const before = redraws;
+state.status = "Working";
+env.renderSessionStatus(state, "Codex");
+assert.equal(redraws, before + 1, "a change of the status alone re-runs the rows");
+state.status = "Connected";
+env.renderSessionStatus(state, "Codex");
+console.log("The working fallback counts the helpers that run, and a status change alone re-runs the rows.");
 // The kind and the text for each status of the server. A session that is away keeps the server's own words.
 const lostText = "Codex did not come back. Its session does not run.";
 for (const [change, kind, text] of [

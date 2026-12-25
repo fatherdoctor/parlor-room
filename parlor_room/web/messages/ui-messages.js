@@ -4,7 +4,7 @@ import { request } from "../core/api.js";
 import { conversationHistory, element, events, followSessions, setNotice, textElement, upcalls } from "../core/legacy-dom.js";
 import { eventRows } from "./rows.js";
 import { outboxRows, reconcileOutbox } from "./ui-outbox.js";
-import { elapsedLabel, hasPeerResultChanges, isStep } from "./transcript-view.js";
+import { elapsedLabel, hasPeerResultChanges, helperCount, isStep, shownChips } from "./transcript-view.js";
 
 
 // The selected entry, read from the store. sessions/ui-sessions.js owns and writes it.
@@ -86,7 +86,20 @@ export function sessionStatus(state, label) {
 
 export function renderSessionStatus(state, label) {
   const [kind, text] = sessionStatus(state, label);
-  setSessionStatus(kind, text, workSince(state), kind === "working" ? `${label} is working` : text);
+  // The same number of helper calls that the live line of steps shows, on the working fallback under the last bubble.
+  // The count comes from the current snapshot, before the row's visibility and the scroll are set below.
+  const helpers = kind === "working" ? helperCount(state) : 0;
+  const words = helpers > 0 ? `${text} · ${helpers} helper ${helpers === 1 ? "call" : "calls"} running` : text;
+  // The chip below a reply and the helper number follow the status and the connection. A change of one alone (a
+  // heartbeat after a stall, a status without a new event) must re-run the rows, so the last fields are kept on the
+  // function. The page tests run this function without the transcript.
+  const visibility = [state.id, state.connection, state.status, state.pendingCount ?? state.pending?.length ?? 0,
+    Boolean(state.controls?.active)].join("|");
+  if ((renderSessionStatus.seen !== undefined || (typeof displayedActivity !== "undefined" && displayedActivity?.state === state))
+      && renderSessionStatus.seen !== visibility
+      && typeof renderEvents === "function") renderEvents(state);
+  renderSessionStatus.seen = visibility;
+  setSessionStatus(kind, words, workSince(state), kind === "working" ? `${label} is working` : text);
 }
 
 // The header dot carries the state at a glance. The row under the last message says it in
@@ -162,7 +175,7 @@ export function renderEvents(state, resetScroll = false) {
   const rows = [...transcript, ...outboxRows(state, sendAgain)];
   const sameView = displayedActivity?.state === state && displayedActivity.generation === state.generation;
   const previous = sameView ? displayedActivity.rows : [];
-  const append = !resetScroll && previous.length > 0 && previous.length <= rows.length
+  let append = !resetScroll && previous.length > 0 && previous.length <= rows.length
     && previous.every((item, index) => sameTranscriptEvent(item, rows[index]))
     && !hasPeerResultChanges(previous, rows.slice(previous.length));
   const nearBottom = conversationHistory.scrollHeight - conversationHistory.scrollTop - conversationHistory.clientHeight < 100;
@@ -172,9 +185,18 @@ export function renderEvents(state, resetScroll = false) {
   // New rows after a line of steps belong to that line, or end it. Only this line is built again.
   let from = previous.length;
   if (append && rows.length > from) while (from > 0 && isStep(previous[from - 1])) from--;
+  // A chip of a row that stays can come, go or move with a new row, a late result or the status alone. The number of
+  // helpers on the last line can change with the status alone. The whole list is then drawn again, as after a change
+  // that is no append.
+  const chips = shownChips(state, transcript);
+  const helpers = rows.length && isStep(rows.at(-1)) ? helperCount(state) : 0;
+  const kept = all => JSON.stringify([...all].filter(([index]) => index < from));
+  if (append && (kept(displayedActivity.chips) !== kept(chips)
+      || (rows.length === previous.length && displayedActivity.helpers !== helpers))) append = false;
   const tail = append && from < previous.length && events.lastElementChild.classList.contains("activity") ? events.lastElementChild : null;
   const activityStates = new Map();
   let focusedActivityId;
+  let focusedChipId;
   if (tail || (sameView && !append)) {
     for (const disclosure of tail ? [tail] : events.querySelectorAll("details.activity")) {
       const items = disclosure.querySelectorAll("[data-activity-id]");
@@ -183,12 +205,17 @@ export function renderEvents(state, resetScroll = false) {
         focusedActivityId = items[0]?.dataset.activityId;
       }
     }
+    if (!append && document.activeElement) {
+      for (const chip of events.querySelectorAll("details.turn-diff")) {
+        if (document.activeElement === chip.firstElementChild) focusedChipId = chip.dataset.replyId;
+      }
+    }
   }
   if (!append) {
     // The page tests run this function without the playback module.
     delete events.dataset.times;
   }
-  displayedActivity = { state, generation: state.generation, rows };
+  displayedActivity = { state, generation: state.generation, rows, chips, helpers };
   if (append) {
     const added = rows.slice(previous.length);
     if (added.some(item => item.role === "user" && item.kind !== "peer")) {
@@ -197,9 +224,9 @@ export function renderEvents(state, resetScroll = false) {
       }
     }
     tail?.remove();
-    events.append(...eventRows(rows, activityStates, from));
+    events.append(...eventRows(rows, activityStates, from, state));
   } else if (rows.length) {
-    const drawn = eventRows(rows, activityStates);
+    const drawn = eventRows(rows, activityStates, 0, state);
     const next = previous.some(item => item.pictures?.length) ? keepPictureRows(drawn, previous, rows) : drawn;
     // A regrouped tool or reconciled send can rebuild the list around a selected reply.
     // Keep the endpoints only when both messages and their markup are unchanged.
@@ -228,14 +255,22 @@ export function renderEvents(state, resetScroll = false) {
       }
     }
   }
+  if (focusedChipId !== undefined) {
+    for (const chip of events.querySelectorAll("details.turn-diff")) {
+      if (chip.dataset.replyId === focusedChipId) {
+        chip.firstElementChild.focus({ preventScroll: true });
+        break;
+      }
+    }
+  }
 }
 
 function sameTranscriptEvent(previous, current) {
-  // Stream objects are recreated for each snapshot; all displayed fields but the list of pictures are primitives.
+  // Stream objects are recreated for each snapshot; all displayed fields but the lists of pictures and changes are primitives.
   const keys = Object.keys(previous);
   return keys.length === Object.keys(current).length
     && keys.every(key => Object.hasOwn(current, key) && (previous[key] === current[key]
-      || (key === "pictures" && JSON.stringify(previous[key]) === JSON.stringify(current[key]))));
+      || ((key === "pictures" || key === "changes") && JSON.stringify(previous[key]) === JSON.stringify(current[key]))));
 }
 
 async function loadEarlier(state) {
@@ -257,6 +292,7 @@ async function loadEarlier(state) {
       const height = conversationHistory.scrollHeight;
       const top = conversationHistory.scrollTop;
       renderEvents(state);
+      renderSessionStatus(state, active.label);
       conversationHistory.scrollTop = top + conversationHistory.scrollHeight - height;
     }
   } catch {
