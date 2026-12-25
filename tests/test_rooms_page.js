@@ -571,7 +571,7 @@ test("a server without the order has no entry for it", async () => {
     await emit(withPolicy({ in_order: undefined }));
     await dots.click();
     await entries.first().waitFor();
-    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Messages without a name", "Delete room"]);
+    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Unnamed messages", "Delete room"]);
   }, { rooms: [trio] });
 });
 
@@ -580,19 +580,19 @@ for (const width of WIDTHS) {
     await withPage(async ({ page, server, emit, dialog, choose }) => {
       const wait = dialog.getByRole("radio", { name: /^Wait/ }), wake = dialog.getByRole("radio", { name: /^Wake everybody/ });
       await emit(withPolicy({}));
-      await choose("Messages without a name");
+      await choose("Unnamed messages");
       assert.equal(await wait.isChecked(), true);
       assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
       await wake.check();
       await dialog.getByRole("button", { name: "Cancel" }).click();
       await dialog.waitFor({ state: "detached" });
-      await choose("Messages without a name");
+      await choose("Unnamed messages");
       await wake.check();
       await dialog.getByRole("button", { name: "Save" }).click();
       await dialog.waitFor({ state: "detached" });
       assert.deepEqual(server.posts, [["/api/room/without-name", { room: garden.id, revision: 7, without_name: "wake_everybody" }]]);
       await emit(withPolicy({ revision: 8, without_name: "wake_everybody" }));
-      await choose("Messages without a name");
+      await choose("Unnamed messages");
       assert.equal(await wake.isChecked(), true);
     }, { width, rooms: [trio] });
   });
@@ -601,7 +601,7 @@ for (const width of WIDTHS) {
 test("a stale choice shows the room as it is, and a server without the setting has no entry", async () => {
   await withPage(async ({ server, emit, dialog, dots, entries, choose }) => {
     await emit(withPolicy({}));
-    await choose("Messages without a name");
+    await choose("Unnamed messages");
     await dialog.getByRole("radio", { name: /^Wake everybody/ }).check();
     await emit(withPolicy({ revision: 8 }));
     await dialog.getByRole("button", { name: "Save" }).click();
@@ -753,7 +753,7 @@ test("until a new room takes agents nothing offers one, and the rooms that are t
     await list.getByText("Rooms", { exact: true }).waitFor();
     assert.equal(await button.count(), 0);
     await dots.click();
-    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Messages without a name", "Delete room"]);
+    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Unnamed messages", "Delete room"]);
   }, { rooms: [garden], takes: false });
   await withPage(async ({ page, list, button }) => {
     await page.waitForTimeout(200);
@@ -844,7 +844,7 @@ for (const width of [360, 768, 1440]) {
       await dots.focus();
       await page.keyboard.press("Enter");
       await entries.first().waitFor();
-      assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Messages without a name", "Delete room"]);
+      assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Unnamed messages", "Delete room"]);
       const line = await page.getByRole("menu").getByRole("separator").boundingBox();
       const last = await entries.last().boundingBox(), next = await page.locator("#open-text-size").boundingBox();
       assert.ok(last.y + last.height <= line.y && line.height > 0 && line.y + line.height <= next.y, "a line between the two groups");
@@ -858,7 +858,7 @@ for (const width of [360, 768, 1440]) {
       await entries.first().waitFor({ state: "hidden" });
       assert.equal(await hasFocus(dots), true, "Escape in the menu");
 
-      for (const [name, part] of [["Rename", field], ["Agents", dialog], ["Answers in order", dialog], ["Messages without a name", dialog], ["Delete room", dialog]]) {
+      for (const [name, part] of [["Rename", field], ["Agents", dialog], ["Answers in order", dialog], ["Unnamed messages", dialog], ["Delete room", dialog]]) {
         await choose(name);
         await part.waitFor();
         assert.equal(await entries.first().isVisible(), false, name);

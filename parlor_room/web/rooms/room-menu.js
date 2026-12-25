@@ -1,4 +1,4 @@
-// The entries of a group room in the menu "More": Rename, Agents, Answers in order, Messages without a name and Delete room
+// The entries of a group room in the menu "More": Rename, Agents, Answers in order, Unnamed messages and Delete room
 // (docs/designs/rooms-from-the-page.md, section 11), and what they open. index.js puts the entries into the menu, and
 // room-feed/index.js draws the open part in the head or in the view of the room. `act` says which one is open: "rename",
 // "agents", "order", "without-name", "delete" or null.
@@ -196,7 +196,7 @@ function Menu({ onChoose }) {
         ${full && item("rename", "Rename")}
         ${item("agents", "Agents")}
         ${ordered && item("order", "Answers in order")}
-        ${unnamed && item("without-name", "Messages without a name")}
+        ${unnamed && item("without-name", "Unnamed messages")}
         ${full && item("delete", "Delete room")}
       </div>
       <div role="separator"></div>
@@ -381,13 +381,13 @@ function AnswersInOrder({ roomId, members, snapshot, onClose }) {
   `;
 }
 
-// --- Messages without a name ---
+// --- Unnamed messages ---
 
 function WithoutName({ roomId, snapshot, onClose }) {
   const { revision, without_name } = snapshot.policy;
   const { dialog, shown, edit, save, saving, note } = useSettingDraft(roomId, "/api/room/without-name", { revision, without_name });
   return html`
-    <${RoomsDialog} dialog=${dialog} title="Messages without a name" onClose=${onClose}>
+    <${RoomsDialog} dialog=${dialog} title="Unnamed messages" onClose=${onClose}>
       <form noValidate onSubmit=${save}>
         <div role="radiogroup" aria-labelledby="rooms-dialog-title">${WITHOUT_NAME.map(([word, words, line]) => html`
           <label class="room-choice" key=${word}>
@@ -396,8 +396,7 @@ function WithoutName({ roomId, snapshot, onClose }) {
               onChange=${() => edit({ without_name: word })} />
             <span>${words}<small>${line}</small></span>
           </label>`)}</div>
-        <p>A name still asks only that agent. A name that the room does not know counts as no name. A room with one agent
-          always asks it.</p>
+        <p>A message that names an agent asks only that agent.</p>
         <p class="refusal" role="alert">${note}</p>
         <div class="actions">
           <button type="button" class="secondary" onClick=${() => dialog.current.close()}>Cancel</button>
