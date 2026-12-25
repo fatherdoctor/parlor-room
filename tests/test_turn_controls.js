@@ -368,3 +368,28 @@ kindEnv.selectSession("side table");
 kindEnv.suspendConnection();
 assert.equal(rooms["side table"].connection, "disconnected");
 console.log("The active entry's kind picks a session's or a room's stream.");
+
+// A touch in another tab ends the old cookie a moment before the browser has the new one: a 401 is asked again.
+(async () => {
+  for (const [refusals, signIns] of [[1, 0], [2, 1]]) {
+    let asked = 0;
+    let shown = 0;
+    let lost;
+    roomState.recoveredDrafts = chatState.recoveredDrafts = [];
+    const env = { ...kindEnv };
+    env.request = async () => {
+      if ((asked += 1) <= refusals) throw Object.assign(new Error("refused"), { status: 401 });
+    };
+    env.accessRequired = () => { shown += 1; };
+    env.setTimeout = (callback, delay) => { if (delay === 1000) lost = callback; return 1; };
+    vm.runInNewContext(declarations(["STALL_MS", "STALE_DRAFT", "writeRoom", "suspendConnection", "connectSession"])
+      + "\nconnectSession();", env);
+    opened.at(-1).listeners.error();
+    await new Promise(setImmediate);
+    assert.deepEqual([asked, shown], [1, 0], "nothing is shown at the first refusal");
+    lost();
+    await new Promise(setImmediate);
+    assert.deepEqual([asked, shown], [2, signIns]);
+  }
+  console.log("A refused stream asks once more before the sign-in shows.");
+})().catch(error => { console.error(error); process.exitCode = 1; });

@@ -683,6 +683,18 @@ class Access:
                 record[kind] = _active(record, kind, now)
             self.write(record)
 
+    @staticmethod
+    def _stamp_of(info):
+        # Atomic replacement changes the inode even when the timestamp and size match.
+        return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
+
+    def stamp(self):
+        """A cheap look at the record: it moves with each write, also one of another process. None without a file."""
+        try:
+            return self._stamp_of(os.stat(self.path, follow_symlinks=False))
+        except OSError:
+            return None
+
     def _read_cached(self):
         with self._cache_lock:
             try:
@@ -704,8 +716,7 @@ class Access:
                 self._cache = None
                 return {}
 
-            # Atomic replacement changes the inode even when the timestamp and size match.
-            key = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
+            key = self._stamp_of(info)
             if self._cache is None or self._cache[0] != key:
                 self._cache = (key, self.read())
             return self._cache[1]
