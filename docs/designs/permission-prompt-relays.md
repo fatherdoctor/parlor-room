@@ -47,7 +47,7 @@ once" / "Deny" path is **go** (decided 2026-12-25 12:17), and its full choice li
 
 ## 2. What a path must guarantee
 
-From the plan page. A path is ready only when all seven hold for a prompt family.
+From the plan page. The full-choice contract requires all seven guarantees for each prompt family. Section 1 records the owner's separate two-choice decision.
 
 | # | Guarantee | The test |
 |---|---|---|
@@ -142,7 +142,7 @@ the turn. A terminal "Yes" left the tool result alone.
 | G3 | **holds** | `tool_input` is whole [doc]. In T9, a 1,766-character one-line command was cut with `…` in the menu while `tool_input` had all of it, and a 42-line command showed `↑ 11 more lines` on screen while `tool_input` had all. Not run: 5,000-character command, 44 columns, 300-line file, 600-character path |
 | G4 | **fails for commands** | In T2, `touch` had `addDirectories` + `setMode acceptEdits` suggestions while the menu showed no accept-edits row and showed an auto-mode row with no suggestion. Write, edit, fetch and search fitted in one trial each at 120 columns. MCP tool and 44 columns not run |
 | G5 | **once-allow and deny hold; saved command grant fails** | `allow` once and `deny` (with or without `interrupt: true`) hold (T4, T5). In T6, for `python3 -c 'print(9)'` the menu saved `Bash(python3 *)` in `.claude/settings.local.json`, while the first suggestion saved `Bash(python3 -c 'print\(9\)')`; `touch`'s "always allow access to FOLDER" wrote nothing there and asked again |
-| G6 | **holds** | Held in all 12 tries (T3, T4, T4b: 1 terminal-first, 1 page-first, 10 simultaneous with 6 terminal and 4 page). Exactly one answer applied each time; a late answer changed nothing. Page-first closed the menu at once (`Allowed by PermissionRequest hook`), and late Enter or `1` stayed unsent in the empty message box |
+| G6 | **holds** | Held in all 12 tries (T3, T4, T4b: 1 terminal-first, 1 page-first, 10 simultaneous with 6 terminal and 4 page). Exactly one answer applied each time; a late answer changed nothing. In T4, page allow closed the menu at once (`Allowed by PermissionRequest hook`). In T4b, a late `1` stayed unsent in the message box when the page won. No explicit stale acknowledgment was observed |
 | G7 | **holds** | A command hook talking to the owner's local socket needs no terminal keys, no new listener and no CLI fork. In T9b, `AskUserQuestion` ran the hook while `/model` and folder trust did not; the adapter must filter non-permission tools by `tool_name` (plan approval was not run and also stays in the terminal) |
 
 **Verdict:**
@@ -347,7 +347,7 @@ What each path can show against what the terminal shows. "Terminal" is the provi
 
 | Provider and path | Family | Full text | Ordered labels | Once | Session | Saved | Reject | Cancel | Verdict |
 |---|---|---|---|---|---|---|---|---|---|
-| Claude terminal | Command | yes | 4 rows (`touch` / `python3 *` in T2; 3 without auto mode; 2 when only once is offered) | Yes | none (`touch` row 2 wrote no rule and asked again in T6) | `.claude/settings.local.json`, by command (`Bash(python3 *)` in T6) | No | Escape | the reference |
+| Claude terminal | Command | truncated in both long cases (T9) | 4 rows (`touch` / `python3 *` in T2; 3 without auto mode; 2 when only once is offered) | Yes | unverified (`touch` row 2 wrote no rule to local settings and the next call prompted in T6) | `.claude/settings.local.json`, by command (`Bash(python3 *)` in T6) | No | Escape | the reference |
 | Claude terminal | Write / edit | yes | 3 rows in T2 (120 cols): Yes; accept edits for session (shift+tab); No | Yes | yes, to the session's end | none | No | Escape | the reference |
 | Claude terminal | Other (web fetch, web search, MCP) | yes | fetch and search: 3 rows in T2 (120 cols); MCP: [NOT RUN: T2] | Yes | none for fetch/search; MCP: [NOT RUN: T2] | fetch: `.claude/settings.local.json` (`WebFetch(domain:...)`); search: `WebSearch` | No | Escape | the reference |
 | Claude hook | Command | `tool_input`, whole (T9) | **not given**; differs from `permission_suggestions` (T2) | `allow` | `addDirectories` / `setMode` suggested, menu differs (T2) | `addRules` saves a different rule than menu (T6) | `deny` + `message` | `deny` + `interrupt` (T5: same record as "No", ends turn) | **go** for "Allow once" / "Deny" only (decided 12-25); **hold** for full choice list |
@@ -365,7 +365,7 @@ What each path can show against what the terminal shows. "Terminal" is the provi
 
 | Path | An answer was applied | An answer was stale | The request closed another way |
 |---|---|---|---|
-| Claude hook | Docs do not cover an open dialog. In T4/T4b, page `allow` closes the menu at once (`Allowed by PermissionRequest hook`), and the transcript records `hook_permission_decision` (`allow` or `deny` + `toolUseID`) unless `interrupt: true` | In T3/T4b, a late hook `deny` (1.5 s after terminal "Yes") changes nothing; terminal "Yes" leaves the tool result alone | Terminal "No", Escape (T5), and ending Claude (T8) signal/end the hook at once; terminal "Yes" (T3) sends NO signal and leaves the hook waiting (the transcript shows the tool result); killing the hook alone (T8) leaves the menu open |
+| Claude hook | Docs do not cover an open dialog. In T4, page `allow` closes the menu at once (`Allowed by PermissionRequest hook`), and the transcript records `hook_permission_decision` (`allow` or `deny` + `toolUseID`) unless `interrupt: true` | In T3, a hook `deny` 1.5 s after terminal "Yes" changed nothing. No explicit stale acknowledgment was observed | Terminal "No", Escape (T5), and ending Claude (T8) signal/end the hook at once; terminal "Yes" (T3) sends NO signal and leaves the hook waiting (the transcript shows the tool result); killing the hook alone (T8) leaves the menu open |
 | Claude relay | No acknowledgement. The local dialog closes | Dropped silently | Dropped silently; no notice to the channel |
 | `agy` hook | `PostToolUse` with the same `toolCall.id`, after the tool ran | no prompt answer exists | none |
 | `agy` Remote Control | "Synchronized in real time", nothing more exact | not documented | not documented |
@@ -425,16 +425,15 @@ step. Before and after each answer: `snap`, the new rows of the transcript, `$T/
 | T11 | `agy acp` driven by a small script on stdio: `initialize`, `session/new`, a prompt that runs `touch chosen` | The whole `session/request_permission`: `toolCall`, each `optionId`, `name`, `kind`. Answer `allow_once`, then `reject_once`, then `session/cancel` at an open request, then `allow_always` in a scratch `HOME` and keep the diff | G3 and G5 of `agy acp`. It cannot lift G4 or G7 |
 | T12 | In a separate Parlor-linked pane, run Gemini CLI v0.74.0 with an authorized disposable account. Trigger a scratch command, file edit and other tool request | Confirm the running executable and version in that pane. Record each full menu, ordered choices and scopes, the notification beside the menu, and what the CLI reports on reject and cancel | Gemini CLI evidence independent of Antigravity |
 
-**Disconnect** is part of T3, T4 and T8: end the reader of the answer file (the place of Parlor's owner side) at an
-open request and see that the menu still takes the terminal's answer.
+**Release check.** T8 stopped the hook itself. The answer-file harness does not exercise Parlor's owner-side
+disconnect, write-off or leave.
 
 **Not in the trial:** either Remote Control. Each needs the owner's real account at an outside service, and no
 result could lift its hold.
 
 **Stop rules.** T1 shows no menu: the Claude hook holds for good. T2 shows one menu whose rows do not follow from
 the hook input: that family holds. T3 or T4b lets a late answer apply, or applies both: hold. T4 lets the late key
-answer something else: hold until the CLI swallows it. T5b loses the typed text or answers the wrong row: every
-prompt with `tab to amend` holds. T6 writes another file or another rule: no saved choice on the page. T7 lets an
+answer something else: hold until the CLI swallows it. T5b answers the wrong row: hold. T5b lost the typed text, which the owner accepted for the two-choice path in section 1. T6 writes another file or another rule: no saved choice on the page. T7 lets an
 answer cross to the equal request: hold.
 
 **The end:** `tm kill-server` (the scratch server only), then delete `$T`.
@@ -470,7 +469,7 @@ the same checksum before and after.
 | T11 (`agy acp`) | **NOT RUN** (verdict stays **hold**) |
 | T12 (`gemini` CLI) | **NOT RUN** (verdict stays **hold**) |
 
-**Not run:** a connector (MCP) tool (T2), plan approval (T9b), 44 columns (T2/T9), a file of 300 lines (T9), a
+**Not run:** Parlor disconnect, write-off and leave with a pending request, a connector (MCP) tool (T2), plan approval (T9b), 44 columns (T2/T9), a file of 300 lines (T9), a
 path of 600 characters (T9), a command of 5,000 characters (the model shortened it to 1,766 in T9), and everything
 of Gemini (T0 for `agy` and `gemini`, and T10 to T12). Missing Gemini runs are no finding: their verdict is
 **hold**.
