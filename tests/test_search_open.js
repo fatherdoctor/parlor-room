@@ -2,6 +2,8 @@
 // A chosen search result opens its chat at the message. All names and words are invented.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
+// The harness starts the browser. Required here too: CI tells the browser tests by this word (checks.yml).
+require("playwright");
 const { fixture, found, hit, withPage } = require("./search_harness.js");
 
 const at = 1797724800;
@@ -354,4 +356,24 @@ test("a note of a room is found, marked and focused, held and in a window", asyn
     assert.equal(await page.locator('[data-message-id="note-old"][data-note]').count(), 1);
     assert.notEqual(await inView(page), false);
   }, { kind: "desk", data: room({ messages: [...lines(100), message(112, { id: "note-new", kind: "note" })] }) });
+});
+
+test("the loading line never comes after the last word of a load, also when the rows are slow to draw", async () => {
+  await opened(async (page, { history }) => {
+    // Two frames, which the page waits for before it goes to a row, now take longer than a load must to say so.
+    await page.evaluate(() => {
+      const frame = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = done => setTimeout(() => frame(done), 250);
+    });
+    await choose(page, "live-2");
+    await marked(page, "live-2");
+    await settle();
+    assert.notEqual(await page.locator("#notice").textContent(), "Loading message…", "a held message");
+    history.fails = true;
+    await choose(page, "old-5");
+    await notice(page, "Could not load the message. Try again.");
+    await settle();
+    await settle();
+    assert.equal(await page.locator("#notice").textContent(), "Could not load the message. Try again.");
+  });
 });

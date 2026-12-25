@@ -2,6 +2,8 @@
 // The search line of the side menu and of the drawer. All names and words are invented.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
+// The harness starts the browser. Required here too: CI tells the browser tests by this word (checks.yml).
+require("playwright");
 const { CHATS, fixture, found, hit, withPage } = require("./search_harness.js");
 
 const rail = page => page.locator("#rail-search");

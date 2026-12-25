@@ -99,6 +99,11 @@ async function show(wanted, room, id) {
 async function reach(job, entry, hit) {
   const { chat, id } = hit;
   const room = entry.kind === "room";
+  // The last word of this load. The timer of the loading line dies first: it must not speak after it.
+  const last = text => {
+    clearTimeout(job.slow);
+    say(chat, room, text);
+  };
   for (let waited = 0; current === job && !isReady(chat, room, id); waited += STEP_MS) {
     if (waited >= GIVE_UP_MS) return fail(job, room, FAILED);
     await pause(STEP_MS);
@@ -106,7 +111,7 @@ async function reach(job, entry, hit) {
   if (current !== job) return;
   if (live(chat, room).some(item => item.id === id)) {
     closeWindow(chat, room);
-    say(chat, room, "");
+    last("");
     return show(() => current === job, room, id);
   }
   // The mark of this load. A send, a new generation and "Newest messages" take it away.
@@ -125,9 +130,9 @@ async function reach(job, entry, hit) {
     return;
   }
   // A new generation ends the load, and the line about it goes too.
-  if (!job.wanted()) return current === job ? say(chat, room, "") : undefined;
+  if (!job.wanted()) return current === job ? last("") : undefined;
   if (!page) return fail(job, room, GONE);
-  say(chat, room, "");
+  last("");
   if (room) {
     setRoomUi("found", chat, windowFeed(generation, page, job));
   } else {
@@ -142,6 +147,7 @@ async function reach(job, entry, hit) {
 // The chat stays at its live end and says why.
 async function fail(job, room, text) {
   const { chat } = job;
+  clearTimeout(job.slow);
   closeWindow(chat, room);
   say(chat, room, text, true);
   await frame();
@@ -160,13 +166,13 @@ export async function openFound(result) {
   job.wanted = () => current === job;
   current = job;
   say(chat, room, "");
-  const slow = setTimeout(() => { if (job.wanted()) say(chat, room, LOADING); }, SLOW_MS);
+  job.slow = setTimeout(() => { if (job.wanted()) say(chat, room, LOADING); }, SLOW_MS);
   try {
     // The hash route selects the chat and opens its stream first.
     await pause(0);
     await reach(job, entry, result);
   } finally {
-    clearTimeout(slow);
+    clearTimeout(job.slow);
   }
 }
 

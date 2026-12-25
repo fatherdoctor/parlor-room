@@ -49,7 +49,7 @@ def search_chats(settings, query, chat=None):
         if len(found) >= MAX_HITS:
             more = True  # the chat stopped at MAX_HITS with older messages unread
         else:
-            unread.append(where)  # the page can ask this chat again for the messages that are left
+            unread.append(where)  # not read to its end: the page names the chat
     return {"results": rows[:MAX_HITS], "more": more, "unread": unread}
 
 

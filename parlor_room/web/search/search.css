@@ -56,7 +56,6 @@
 }
 .search-result:hover { background-color: var(--raised); }
 .search-result:focus-visible { outline-offset: -2px; }
-[data-look="clubhouse"] .search-result { border-radius: 12px; }
 .search-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; column-gap: .5rem; }
 .search-head > strong { min-inline-size: 0; font-size: .875rem; font-weight: 650; }
 .search-head > time { color: var(--muted); font-size: .7rem; font-variant-numeric: tabular-nums; }
