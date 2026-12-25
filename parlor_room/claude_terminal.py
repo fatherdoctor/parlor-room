@@ -563,12 +563,13 @@ class PictureSend:
             raise ValueError
         _, empty, cursor = gate.screen_hints()
         box = picture_box(rows, x, y, empty_rows=empty, prompt_cursor_x=cursor)
-        if box is None or not steady:
-            # A cursor at the drawn end can identify the composer for polling only. A cursor that moved during the
-            # look is the same redraw.
+        if box is None:
+            # A cursor at the drawn end can identify the composer for polling only.
             if last is not None and picture_box(rows, cells(rows[last]) or 2, last,
                                                 empty_rows=empty, prompt_cursor_x=cursor) is not None:
                 raise PictureBoxRedrawing
+            raise ValueError
+        if not steady:
             raise ValueError
         return box, (marker, *self.state[1:]), x, y
 

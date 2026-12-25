@@ -533,6 +533,25 @@ class Delivery(unittest.TestCase):
                     self.assertEqual((box.draft, box.aside), ("Kite", ""))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_readable_composer_with_changing_history_is_refused(self):
+        class ChangingHistory(Box):
+            history = 0
+
+            def screen(self):
+                if self.paths:
+                    self.history = 1
+                return super().screen()
+
+            def values(self):
+                return dict(super().values(), history_size=self.history)
+
+        gate, _ = self.gate()
+        box = ChangingHistory(gate)
+        gate.call = box.call
+        answer = self.send(gate, batch(), "")
+        self.assertEqual((answer["state"], box.entered, box.draft, box.off), ("unsent", [], "", False))
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_a_cursor_on_an_old_row_or_moving_inside_a_look(self):
         for name, draft, text, reads, other, entered in (
                 ("text of three rows", "", "One\ncompacting\nThree", 2, False, ["[Image #1]One\ncompacting\nThree"]),
