@@ -33,6 +33,8 @@ from .sessions_api import named_session
 WEB = assets.WEB
 STREAM_SECONDS = 25
 STREAM_POLL_SECONDS = 1
+# How often a waiting stream looks whether the access file was written: a lost right ends it within a tenth of a second.
+STREAM_LOOK_SECONDS = 0.05
 # The whole request must arrive in this time: the socket timeout alone restarts with every byte.
 REQUEST_READ_SECONDS = 10
 # The first byte of every TLS connection. Anything else on an https address is a browser that still asks with http.
@@ -405,12 +407,11 @@ class Handler(BaseHTTPRequestHandler):
             self.json_response(response.code, response.data, token=response.token, fields=response.audit,
                                retry_after=response.retry_after, result=result, max_age=response.max_age)
 
-    def same_origin_fetch(self, url):
-        """Where the browser says from which site the passkey request comes, it is this origin (design
+    def same_origin_fetch(self):
+        """Where the browser says from which site a request that changes something comes, it is this origin (design
         sign-in.md, section 8). A browser that sends no such header has passed the check of the Origin."""
         sent = self.headers.get_all("Sec-Fetch-Site", [])
-        check_fetch = url.path in CEREMONIES or permission_touch(PERMISSIONS.get((self.command, url.path)))
-        if check_fetch and sent and sent != ["same-origin"]:
+        if sent and sent != ["same-origin"]:
             self.json_response(403, {"error": "Request origin is not allowed"}, result="origin_refused")
             return False
         return True
@@ -558,20 +559,32 @@ class Handler(BaseHTTPRequestHandler):
     def stream(self, snapshots, same):
         """Send the snapshots while `same()` says that the cookie stands for the principal of the start. It is asked
         before and after each snapshot, also one that is only a heartbeat: the snapshots are made for one role, so a
-        changed role ends the stream, and nothing made after the change is sent. No lock is held across the wait."""
+        changed role ends the stream, and nothing made after the change is sent. During the wait it is asked again only
+        when the access file was written. No lock is held across the wait."""
         self.headers_for(200, "text/event-stream; charset=utf-8")
         self.end_headers()
         self.wfile.write(b"retry: 500\n\n")
         previous = None
         deadline = time.monotonic() + STREAM_SECONDS
-        while time.monotonic() < deadline and same():
+        stamp = self.settings.access.stamp
+        while time.monotonic() < deadline:
+            # Taken before the answer of `same` that it belongs to, so that no write falls between.
+            seen = stamp()
+            if not same():
+                break
             snapshot = next(snapshots, None)
             if snapshot is None or not same():
                 break
             self.wfile.write(b"event: snapshot\ndata: " + snapshot + b"\n\n" if snapshot != previous else b"event: heartbeat\ndata: {}\n\n")
             self.wfile.flush()
             previous = snapshot
-            time.sleep(min(STREAM_POLL_SECONDS, max(0, deadline - time.monotonic())))
+            following = min(time.monotonic() + STREAM_POLL_SECONDS, deadline)
+            while (left := following - time.monotonic()) > 0:
+                time.sleep(min(STREAM_LOOK_SECONDS, left))
+                if (moved := stamp()) != seen:
+                    seen = moved
+                    if not same():
+                        return
         if time.monotonic() >= deadline and same():
             self.wfile.write(b"event: rotate\ndata: {}\n\n")
             self.wfile.flush()
@@ -659,7 +672,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def audit_response(self, code, fields=None, result=None):
         """Write the record that this request owes, once. A 403 is a refused role or a refusal of a handler; the
-        refusal of an Origin and a throttled sign-in name their own `result`."""
+        refusal of an Origin and a throttled sign-in name their own `result`. `fields` as a tuple is one record each."""
         action = self.post_audit
         if action:
             self.post_audit = None
@@ -667,7 +680,8 @@ class Handler(BaseHTTPRequestHandler):
                                 409: "refused", 413: "invalid_input", 415: "invalid_input", 422: "invalid_input",
                                 503: "unconfirmed"}.get(code, "error")
             # The actor last: a handler cannot name another one.
-            audit(action, result, **{**(fields or {}), **self.actor})
+            for each in fields if isinstance(fields, tuple) else (fields,):
+                audit(action, result, **{**(each or {}), **self.actor})
 
     def do_POST(self):
         url = urlsplit(self.path)
@@ -675,7 +689,7 @@ class Handler(BaseHTTPRequestHandler):
         # Set before the checks, so a refused write leaves its record too.
         self.post_audit = "enroll" if url.path == ENROLL else route and route.action
         try:
-            if self.valid_request(write=True) and self.same_origin_fetch(url):
+            if self.valid_request(write=True) and self.same_origin_fetch():
                 self.post_action(url, route)
         finally:
             self.audit_response(500)

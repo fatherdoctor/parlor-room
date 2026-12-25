@@ -66,6 +66,9 @@ class FakeAccess:
     def allows(self, token):
         return self.principal(token) is not None
 
+    def stamp(self):
+        return repr(self.record)
+
     @contextmanager
     def locked(self):
         with self._lock:

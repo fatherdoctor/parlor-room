@@ -6,19 +6,21 @@
 //
 // A site that knows passkeys also gives `mode` ("link" or "passkey"), `passkeys` ([{ id, label, syncs, made,
 // last_used_day, this }]) and in link mode `passkey_status`, which says why they are off (docs/designs/sign-in.md,
-// sections 5 and 11). POST /api/devices/link {} gives { link, seconds } after a touch.
+// sections 5 and 11). POST /api/devices/link {} gives { link, seconds } after a touch. A passkey is named with
+// /api/passkeys/label and removed with /api/passkeys/remove; lost-device.js has the lost one.
 import { answered, request } from "../core/api.js";
-import { can, identityEnded, me } from "../core/me.js";
-import { useStore } from "../core/store.js";
+import { can, me, refreshMe, setMe } from "../core/me.js";
+import { getState, useStore } from "../core/store.js";
+import { HISTORY_FULL, touchRefusal } from "../core/touch.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { ANSWER_MS, LinkOnce } from "./link-once.js";
+import { LostList, LostReport, dayWords, refusal } from "./lost-device.js";
 
-const ANSWER_MS = 20000;
 const LIST_FAILED = "Could not load the devices of the other people. Open Settings again to try again.";
 const REFUSED = {
   401: "Not signed out: this device has no access now. Open a new sign-in link.",
   403: "Not signed out: your role may not sign out this device.",
 };
-const LINK_SECONDS = 600;
 const PASSKEYS_OFF = {
   name_needed: "Passkeys are off: this site has no name that a passkey can use (HTTPS with a trusted certificate, or parlor.localhost).",
   openssl_needed: "Passkeys are off: they need the program openssl, version 1.1.1 or newer, at /usr/bin/openssl.",
@@ -26,12 +28,6 @@ const PASSKEYS_OFF = {
 };
 
 const listOf = value => (Array.isArray(value) ? value.filter(item => typeof item?.id === "string") : []);
-
-// The year is there only when it is not this one. A stored day has no time zone, so it is read and written in UTC.
-function dayWords(date, timeZone) {
-  const year = date.getFullYear() === new Date().getFullYear() ? undefined : "numeric";
-  return new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long", year, timeZone }).format(date);
-}
 
 function lastUse({ last_used_day: day, this_device: here }) {
   if (here) return "today";
@@ -50,12 +46,25 @@ function deviceWords(device) {
   return used ? `${signedIn}, last used ${used}` : signedIn;
 }
 
-const failure = error => REFUSED[error.status] ?? (error.status === undefined
-  ? "No answer came. The device may still be signed in. Try again."
-  : "Could not sign out the device. Try again.");
+function failure(error) {
+  if (touchRefusal(error.error)) return touchRefusal(error.error);
+  // A touch that was not given or not taken, and too many tries, have the words of every passkey act.
+  if (error.error?.startsWith("touch_") || error.error === "passkey_needed" || error.status === 429) return refusal(error);
+  return REFUSED[error.status] ?? (error.status === undefined
+    ? "No answer came. The device may still be signed in. Try again."
+    : "Could not sign out the device. Try again.");
+}
 
-// `turn` is not 0 when the row before or after this one went away and the focus comes here.
-function Device({ device, turn, onGone }) {
+// The focus can follow a row that changed: it is still on the row, or on something around it (some browsers give a
+// pressed button no focus). Else the person is somewhere else by now, and the focus stays there.
+function near(row) {
+  const at = document.activeElement;
+  return !at || !row || row.contains(at) || at.contains(row);
+}
+
+// `turn` is not 0 when the row before or after this one went away and the focus comes here. `of` is the name of the
+// other person whose device it is, and `passkeys` says that the site signs in with them.
+function Device({ device, of, passkeys, turn, onGone }) {
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
@@ -89,7 +98,9 @@ function Device({ device, turn, onGone }) {
     setBusy(true);
     setNote("Signing out…");
     try {
-      await answered(request("/api/devices/revoke", { device: device.id }), ANSWER_MS);
+      // Signing out another person's device takes a touch.
+      await answered(request("/api/devices/revoke", { device: device.id },
+        passkeys && of !== undefined ? `sign out a device of ${of}` : undefined), ANSWER_MS);
     } catch (error) {
       // 404: somebody else signed it out already.
       if (error.status !== 404) {
@@ -99,17 +110,15 @@ function Device({ device, turn, onGone }) {
         return;
       }
     }
-    // The person can be somewhere else by now, and the focus then stays there. Some browsers give a pressed button no
-    // focus: it is then on something around the row.
-    const at = document.activeElement;
-    onGone(device.id, !at || !row.current || row.current.contains(at) || at.contains(row.current));
+    onGone(device.id, near(row.current));
   }
 
   return html`
     <li class="device" ref=${row}>
       <p id=${words}>${device.this_device ? html`<strong>This device</strong>` : null}${deviceWords(device)}</p>
       ${device.this_device ? null : asking ? html`
-        <p class="device-line" key="question">Sign it out? It needs a new access link to sign in again.</p>
+        <p class="device-line" key="question">Sign it out? ${passkeys ? "It can sign in again with its passkey."
+          : "It needs a new access link to sign in again."}</p>
         <div class="device-actions" key="answers">
           <button type="button" class="secondary" ref=${cancel} aria-disabled=${busy ? "true" : undefined}
                   onClick=${() => ask(false)}>Cancel</button>
@@ -126,114 +135,209 @@ function Device({ device, turn, onGone }) {
 }
 
 function linkRefusal({ status, error, message }) {
+  if (error === "touch_cancelled") return "";
   // core/touch.js has the words for these two.
   if (error === "touch_failed" || error === "passkey_needed") return message;
   if (error === "link_mode") return "No link was made: passkeys are off on this site now.";
-  if (error === "touch_needed") return "No link was made: your passkey was not accepted. Try again.";
+  if (error === "history_full") return HISTORY_FULL;
+  if (touchRefusal(error)) return touchRefusal(error);
   if (status === 401) return "No link was made: this device has no access now.";
   if (status === 403) return "No link was made: you may not add a device.";
   if (status === 429) return "Too many tries. Wait a little, then try again.";
   return status === undefined ? "No answer came. Try again." : "Could not make a link. Try again.";
 }
 
-// The link is a way in, so only the state of this component holds it. DevicesSetting draws a new one, with a new `key`,
-// when Settings closes and when the identity ends.
-function AddDevice() {
-  const [made, setMade] = useState(null); // {link, seconds}
+// DevicesSetting draws a new one, with a new `key`, when Settings closes and when the identity ends.
+const AddDevice = () => html`
+  <${LinkOnce} className="device-add" label="Add a device" path="/api/devices/link" body=${{}} words="add a device"
+               ready="The link is ready. Open it on the new device." hint="Works once, for ten minutes."
+               over="The time of the link is over. Add a device again for a new one." refused=${linkRefusal} />
+`;
+
+function passkeyWords({ syncs, last_used_day, this: here }) {
+  const used = lastUse({ last_used_day });
+  return `${here ? "in use here, " : ""}${syncs ? "syncs" : "this device only"}${used ? `, last used ${used}` : ""}`;
+}
+
+// The question of each act on a passkey, in the row. `only` is the one passkey of the person, and `found` is the report
+// of this one after it was lost.
+function Passkey({ passkey, only, found, mail, turn, onRenamed, onRemoved, onLost, onFound, onClose }) {
+  const [asking, setAsking] = useState(null); // "rename", "remove" or "lost"
+  const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const sent = useRef(false);
-  const here = useRef(true);
-  const opener = useRef(null);
-  const box = useRef(null);
-  const code = useRef(null);
+  const asked = useRef(null);
+  const drawn = useRef(false);
+  const row = useRef(null);
+  const words = `passkey-${passkey.id}`;
+  const name = passkey.label || "No name";
+  const listed = Boolean(found);
 
-  useEffect(() => {
-    here.current = true;
-    return () => { here.current = false; };
-  }, []);
-  useEffect(() => {
-    if (!made) return undefined;
-    const timer = setTimeout(() => {
-      // The button "Copy" goes away with the link.
-      if (box.current?.contains(document.activeElement)) opener.current?.focus();
-      setMade(null);
-      setNote("The time of the link is over. Add a device again for a new one.");
-    }, made.seconds * 1000);
-    return () => clearTimeout(timer);
-  }, [made]);
+  // The pressed button goes away with each change, so the focus moves to the one that took its place.
+  useLayoutEffect(() => {
+    if (drawn.current && near(row.current)) {
+      row.current.querySelector(asking || listed ? "[data-first]" : `[data-ask="${asked.current}"]`)?.focus();
+    }
+    drawn.current = true;
+  }, [asking, listed]);
+  useLayoutEffect(() => {
+    if (turn) row.current.querySelector("button")?.focus();
+  }, [turn]);
 
-  async function add() {
+  function ask(value) {
     if (sent.current) return;
+    if (value) asked.current = value;
+    if (value === "rename") setText(passkey.label ?? "");
+    setAsking(value);
+    setNote("");
+  }
+
+  async function send(event, path, body, touch, done) {
+    event.preventDefault();
+    // The second press of a double click answers no question.
+    if (event.detail > 1 || sent.current) return;
     sent.current = true;
     setBusy(true);
     setNote("");
-    let words = "";
-    let answer = null;
     try {
-      answer = await answered(request("/api/devices/link", {}, "add a device"), ANSWER_MS);
-      if (typeof answer?.link !== "string" || !answer.link) {
-        answer = null;
-        words = "Could not make a link. Try again.";
-      }
+      const answer = await answered(request(path, body, touch), ANSWER_MS);
+      sent.current = false;
+      setBusy(false);
+      done(answer);
     } catch (error) {
-      if (error.error !== "touch_cancelled") words = linkRefusal(error);
+      sent.current = false;
+      setBusy(false);
+      if (error.error === "unknown_passkey") return onRemoved(passkey.id, near(row.current), `${name} is gone already.`);
+      setNote(refusal(error));
+      if (error.status === 401) void refreshMe();
     }
-    sent.current = false;
-    // Settings closed, or the identity ended, while the answer was on its way.
-    if (!here.current || identityEnded()) return;
-    setBusy(false);
-    if (answer) {
-      setMade({ link: answer.link, seconds: answer.seconds > 0 ? answer.seconds : LINK_SECONDS });
-      words = "The link is ready. Open it on the new device.";
-    }
-    setNote(words);
   }
 
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(made.link);
-      setNote("Copied.");
-    } catch {
-      // A page on plain HTTP has no clipboard, and a browser can refuse it. The link can be gone by now.
-      if (!code.current) return;
-      window.getSelection().selectAllChildren(code.current);
-      setNote("The link is selected. Copy it from here.");
-    }
-  }
+  const rename = event => send(event, "/api/passkeys/label", { passkey: passkey.id, label: text }, undefined, () => {
+    setAsking(null);
+    onRenamed(passkey.id, text);
+  });
+  const remove = event => send(event, "/api/passkeys/remove", { passkey: passkey.id }, `remove the passkey "${name}"`,
+    () => onRemoved(passkey.id, near(row.current), `${name} is removed.`));
+  const lose = event => send(event, "/api/passkeys/lost", { passkey: passkey.id }, `report "${name}" as lost`, answer => {
+    setAsking(null);
+    onLost(passkey, answer);
+  });
+  const off = busy ? "true" : undefined;
+  const opener = (kind, label) => html`
+    <button type="button" class="secondary" data-ask=${kind} aria-describedby=${words} onClick=${() => ask(kind)}>${label}</button>
+  `;
+  const answers = (label, confirm) => html`
+    <div class="device-actions">
+      <button type="button" class="secondary" data-first aria-disabled=${off} onClick=${() => ask(null)}>Cancel</button>
+      <button type="button" class="secondary" aria-describedby=${words} aria-disabled=${off} onClick=${confirm}>${label}</button>
+    </div>
+  `;
 
   return html`
-    <div class="device-add">
-      <button type="button" class="secondary" ref=${opener} aria-disabled=${busy ? "true" : undefined}
-              onClick=${add}>Add a device</button>
-      ${made ? html`
-        <div ref=${box}>
-          <code ref=${code}>${made.link}</code>
-          <button type="button" class="secondary" onClick=${copy}>Copy</button>
-          <p class="dialog-note">Works once, for ten minutes.</p>
+    <li class="device" ref=${row}>
+      <p id=${words}><strong>${name}</strong>${passkeyWords(passkey)}</p>
+      ${found ? html`
+        <${LostList} passkey=${passkey.id} name=${name} found=${found} mail=${mail}
+                     onFound=${next => onFound(passkey.id, next)} onClose=${() => onClose(passkey.id)} />
+      ` : asking === "rename" ? html`
+        <form class="passkey-name" key="rename" onSubmit=${rename}>
+          <input data-first aria-label="Name of the passkey" maxlength="60" autocomplete="off" value=${text}
+                 onInput=${event => setText(event.currentTarget.value)} />
+          <div class="device-actions">
+            <button type="button" class="secondary" aria-disabled=${off} onClick=${() => ask(null)}>Cancel</button>
+            <button type="submit" class="secondary" aria-disabled=${off}>Save</button>
+          </div>
+        </form>
+      ` : asking === "remove" ? html`
+        <p class="device-line" key="remove">Remove it?${passkey.syncs
+          ? " It is one passkey on many devices: removing it ends every copy at once." : ""}${passkey.this
+          ? " This device is signed out then." : ""}</p>
+        ${answers("Remove", remove)}
+      ` : asking === "lost" ? html`
+        <p class="device-line" key="lost">This ends its sign-ins at once.</p>
+        ${answers("Report as lost", lose)}
+      ` : html`
+        <div class="device-actions" key="openers">
+          ${opener("rename", "Rename")}
+          ${only ? html`<span class="dialog-note">Removed with <code>parlor-room key</code></span>` : html`
+            ${opener("remove", "Remove")}
+            ${passkey.this ? null : opener("lost", "This device is lost")}
+          `}
         </div>
-      ` : null}
-      <p class="dialog-note" role="status">${note}</p>
-    </div>
+      `}
+      <p class="device-line dialog-note" role="status">${note}</p>
+    </li>
   `;
 }
 
-function passkeyWords({ syncs, last_used_day }) {
-  const used = lastUse({ last_used_day });
-  return `${syncs ? "syncs" : "this device only"}${used ? `, last used ${used}` : ""}`;
-}
+function Passkeys({ passkeys, reports, mail, round }) {
+  // The lists of lost passkeys that are open, by ID: the passkey is gone from the person, and its row stays for the list.
+  const [open, setOpen] = useState({});
+  const [said, setSaid] = useState("");
+  const [next, setNext] = useState({ id: null, turn: 0 });
+  const title = useRef(null);
+  const rows = passkeys.filter(({ id }) => !open[id]);
+  for (const { passkey, place } of Object.values(open).sort((a, b) => a.place - b.place)) rows.splice(place, 0, passkey);
+  // A lost passkey whose list is not open in a row. One that the person has again is not asked about: to ask would
+  // remove it.
+  const reported = reports.filter(report => !open[report.passkey] && !passkeys.some(({ id }) => id === report.passkey));
 
-function Passkeys({ passkeys, round }) {
+  // With no row left to go to, the heading takes the focus.
+  useLayoutEffect(() => {
+    if (next.turn && next.id === null) title.current?.focus();
+  }, [next]);
+
+  // Shown at once; `refreshMe` then brings what the server has.
+  const change = edit => {
+    const person = getState().me;
+    setMe({ ...person, passkeys: edit(listOf(person.passkeys)) });
+    void refreshMe();
+  };
+  const without = id => list => list.filter(item => item.id !== id);
+  const goneFocus = id => {
+    const at = rows.findIndex(row => row.id === id);
+    const neighbor = (rows[at + 1] ?? rows[at - 1])?.id ?? null;
+    setNext(({ turn }) => ({ id: neighbor, turn: turn + 1 }));
+  };
+  const renamed = (id, label) => change(list => list.map(item => (item.id === id ? { ...item, label } : item)));
+  const removed = (id, focus, words) => {
+    if (focus) goneFocus(id);
+    setSaid(words);
+    change(without(id));
+  };
+  const lost = (passkey, found) => {
+    const place = rows.findIndex(row => row.id === passkey.id);
+    setOpen(all => ({ ...all, [passkey.id]: { passkey, place, found } }));
+    setSaid("");
+    change(without(passkey.id));
+  };
+  const listed = (id, found) => setOpen(all => ({ ...all, [id]: { ...all[id], found } }));
+  const close = id => {
+    goneFocus(id);
+    setOpen(({ [id]: closed, ...rest }) => rest);
+  };
+
   return html`
     <div class="device-person">
-      <h4 id="passkeys-title">Your passkeys</h4>
-      ${passkeys.length ? html`
+      <h4 id="passkeys-title" tabindex="-1" ref=${title}>Your passkeys</h4>
+      <p class="dialog-note">New phone? Add the new device first, then remove the old passkey.</p>
+      ${rows.length ? html`
         <ul class="device-list" role="list" aria-labelledby="passkeys-title">
-          ${passkeys.map(passkey => html`
-            <li class="device" key=${passkey.id}><p><strong>${passkey.label || "No name"}</strong>${passkeyWords(passkey)}</p></li>
+          ${rows.map(passkey => html`
+            <${Passkey} key=${passkey.id} passkey=${passkey} only=${passkeys.length === 1} found=${open[passkey.id]?.found}
+                        mail=${mail} turn=${next.id === passkey.id ? next.turn : 0} onRenamed=${renamed} onRemoved=${removed}
+                        onLost=${lost} onFound=${listed} onClose=${close} />
           `)}
         </ul>
       ` : html`<p class="dialog-note">You have none yet.</p>`}
+      ${reported.length ? html`
+        <ul class="device-list" role="list" aria-label="Lost passkeys">
+          ${reported.map(report => html`<${LostReport} key=${report.passkey} report=${report} mail=${mail} />`)}
+        </ul>
+      ` : null}
+      <p class="dialog-note" role="status">${said}</p>
       <${AddDevice} key=${round} />
     </div>
   `;
@@ -269,6 +373,8 @@ export function DevicesSetting() {
       if (!event.target.closest?.("#open-settings")) return;
       setOpened(count => count + 1);
       setEnded(false);
+      // Another device can have made or removed a passkey since the page was loaded.
+      if (me(getState()).mode === "passkey") void refreshMe();
     };
     document.addEventListener("click", look);
     return () => document.removeEventListener("click", look);
@@ -304,18 +410,22 @@ export function DevicesSetting() {
     const neighbor = order.current[at + 1] ?? order.current[at - 1] ?? null;
     setGone(ids => new Set(ids).add(id));
     setEnded(true);
+    if (person.mode === "passkey") void refreshMe();
     if (focus) setNext(({ turn }) => ({ id: neighbor, turn: turn + 1 }));
   }
 
   // A server from before has no devices in its answer.
   if (!known) return null;
-  const rows = devices => devices.map(device => html`
-    <${Device} key=${device.id} device=${device} turn=${next.id === device.id ? next.turn : 0} onGone=${remove} />
+  const rows = (devices, of) => devices.map(device => html`
+    <${Device} key=${device.id} device=${device} of=${of} passkeys=${person.mode === "passkey"}
+               turn=${next.id === device.id ? next.turn : 0} onGone=${remove} />
   `);
+  // The names of the mailboxes, for what a lost passkey allowed: an owner has all of them, a person the own ones.
+  const mail = new Map([...listOf(person.mail), ...listOf(others?.mail)].map(({ id, label }) => [id, label || id]));
   return html`
     <h3 id="devices-title" tabindex="-1" ref=${title}>Devices</h3>
     ${person.mode === "passkey" ? html`
-      <${Passkeys} passkeys=${listOf(person.passkeys)} round=${JSON.stringify([person.account, person.role, person.revision, ends])} />
+      <${Passkeys} passkeys=${listOf(person.passkeys)} reports=${person.lost ?? []} mail=${mail} round=${JSON.stringify([person.account, person.role, person.revision, ends])} />
     ` : person.mode === "link" ? html`
       <p class="dialog-note device-mode">${PASSKEYS_OFF[person.passkey_status] ?? "Passkeys are off."}</p>
     ` : null}
@@ -324,7 +434,7 @@ export function DevicesSetting() {
     ${people.map(({ id, label, devices }) => html`
       <div class="device-person" key=${id}>
         <h4 id=${`devices-of-${id}`}>${label || "No name"}</h4>
-        <ul class="device-list" role="list" aria-labelledby=${`devices-of-${id}`}>${rows(devices)}</ul>
+        <ul class="device-list" role="list" aria-labelledby=${`devices-of-${id}`}>${rows(devices, label || "No name")}</ul>
       </div>
     `)}
     <p class="dialog-note" role="status">${ended ? "The device is signed out." : owner && failed ? LIST_FAILED : ""}</p>

@@ -11,13 +11,14 @@ from dataclasses import dataclass
 from importlib import import_module
 
 from .access import digest
+from .access_history import ROLES
 from .messages import MessageError
 
 
 # Names, not modules: an API module imports the types below, so it is loaded only when the table is built.
 MODULES = ("sessions_api", "approvals_api", "settings_api", "usage_api", "room.api", "room.settings_api",
            "room.api_images", "room.rooms_api", "onboard.allow_api", "pictures_api", "access_api", "mail_api",
-           "passkey_api", "search.api")
+           "passkey_api", "search.api", "devices_api")
 # The enrollment has no cookie. It stays in server.py, and no module may name it.
 ENROLL = "/api/enroll"
 # The three steps of the passkey ceremonies have no cookie either (docs/designs/sign-in.md, sections 2 and 7).
@@ -50,7 +51,6 @@ class Route:
             raise ValueError("A bytes route needs max_bytes and a tuple of types")
 
 
-ROLES = ("viewer", "operator", "owner")  # each one may do what the one before it may
 CAPABILITIES = ("read", "write", "administer")  # the columns of the roles, in the order of ROLES
 
 # The minimum role of every route, or None for the four routes without a cookie. This is the whole policy: a route
@@ -63,8 +63,14 @@ PERMISSIONS = {
 
     ("GET", "/api/me"): "viewer",
     ("POST", "/api/logout"): "viewer",
-    ("POST", "/api/devices/revoke"): "viewer",  # the handler: the caller's own device, or the caller is an owner
+    # The handler: the caller's own device, or the caller is an owner. Another person's device needs a touch.
+    ("POST", "/api/devices/revoke"): ("viewer", "touch"),
     ("POST", "/api/devices/link"): ("viewer", "touch"),
+    ("POST", "/api/passkeys/label"): "viewer",  # the handler: one of the caller's own passkeys
+    ("POST", "/api/passkeys/remove"): ("viewer", "touch"),  # the handler: the caller's own, or the caller is an owner
+    ("POST", "/api/accounts/link"): ("owner", "touch"),
+    ("POST", "/api/passkeys/lost"): ("viewer", "touch"),  # the handler: one of the caller's own passkeys
+    ("POST", "/api/passkeys/lost/clean"): ("viewer", "touch"),  # the handler: a report of the caller's own
     ("GET", "/api/sessions"): "viewer",
     ("GET", "/api/events"): "viewer",
     ("GET", "/api/history"): "viewer",
@@ -88,8 +94,8 @@ PERMISSIONS = {
     ("POST", "/api/room/nudge"): "operator",
 
     ("GET", "/api/accounts"): "owner",
-    ("POST", "/api/accounts"): "owner",
-    ("POST", "/api/accounts/update"): "owner",
+    ("POST", "/api/accounts"): ("owner", "touch"),
+    ("POST", "/api/accounts/update"): ("owner", "touch"),  # its rule: only when the change gives something
     ("POST", "/api/room/mute"): "owner",
     ("POST", "/api/room/remove"): "owner",
     ("POST", "/api/room/add"): "owner",
@@ -106,9 +112,9 @@ PERMISSIONS = {
     ("POST", "/api/rooms/rename"): "owner",
     ("POST", "/api/rooms/delete"): "owner",
     ("GET", "/api/agents"): "owner",
-    ("POST", "/api/agents/allow"): "owner",
+    ("POST", "/api/agents/allow"): ("owner", "touch"),
     ("POST", "/api/agents/not-now"): "owner",
-    ("POST", "/api/agents/powers"): "owner",
+    ("POST", "/api/agents/powers"): ("owner", "touch"),  # its rule: only when a switch is turned on
     ("POST", "/api/agents/take-back"): "owner",
 }
 
@@ -176,8 +182,9 @@ class Device:
     The six fields are those of `access.principal` when the request came, read once. They are all None for a
     missing or expired cookie and on a cookie-free ceremony. `allowed()` asks again before a write."""
 
-    def __init__(self, access, token, *, identify=True):
+    def __init__(self, access, token, *, identify=True, touched=None):
         self.id = digest(token)
+        self._touched = touched  # the credential ID of the touch that came with this request, from `touch.authorize`
         self._access = access
         self._token = token
         # Cookie-free ceremonies carry the token for session replacement without updating its last-used date.
@@ -198,12 +205,15 @@ class Device:
         the browser presents in the write of the new one. The handler still never sees the cookie."""
         return commit(self._token)
 
+    def session_passkey(self):
+        """The passkey that made this session, or None."""
+        return self._access.session_passkey(self._token) if hasattr(self._access, "session_passkey") else None
+
     def maker(self):
-        """The `by` record of a touch made by this session, or None when it has no passkey."""
-        passkey = self._access.session_passkey(self._token) if hasattr(self._access, "session_passkey") else None
-        if not passkey or not self.account_id or not self.device_id:
+        """The `by` record of the touch of this request, or None without one."""
+        if not self._touched or not self.account_id or not self.device_id:
             return None
-        return {"account": self.account_id, "session": self.device_id, "passkey": passkey}
+        return {"account": self.account_id, "session": self.device_id, "passkey": self._touched}
 
 
 @dataclass(frozen=True)
@@ -221,7 +231,8 @@ class Request:
 class Response:
     code: int
     data: dict
-    audit: dict | None = None  # extra audit fields, from the allowed names only
+    # Extra audit fields, from the allowed names only; a tuple of such dicts for one record each.
+    audit: dict | tuple | None = None
     token: str | None = None  # the value of a new session: server.py sets the cookie, and no body carries it
     max_age: int | None = None  # cookie Max-Age in seconds when `token` is set; None uses SESSION_SECONDS
     retry_after: int | None = None  # Retry-After header in seconds, for 429

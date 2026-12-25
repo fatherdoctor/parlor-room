@@ -195,6 +195,27 @@ test("two acts at once both succeed, though the first touch ends the session of 
   });
 });
 
+test("a plain 401 while a proof is out waits for the new cookie, and the request goes once more", async () => {
+  let speak;
+  const silence = new Promise(resolve => { speak = resolve; });
+  let refused = 0;
+  await withPage(async ({ page, start, result, sheet, sends }) => {
+    await start({ act: "one", words: "add a device" });
+    await sheet(0, "press");
+    await start({ act: "two" });
+    await page.waitForTimeout(200);
+    assert.equal(sends.length, 3, "nothing more until the answer of the proof");
+    speak();
+    assert.deepEqual(await result("two"), { value: { done: "two" } });
+    assert.equal(sends.length, 4);
+  }, ({ body, touch }) => {
+    if (touch) return silence;
+    if (!body.includes("two")) return undefined;
+    refused += 1;
+    return refused === 1 ? { status: 401, json: { error: "unauthorized" } } : { json: { done: "two" } };
+  });
+});
+
 test("an old cookie with no passkey says what to do", async () => {
   const words = "Make your passkey: ask an owner for a link.";
   for (const via of BOTH) {

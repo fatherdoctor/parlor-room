@@ -24,6 +24,8 @@
 .join-handle > input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .join-handle > input[aria-invalid="true"] { border-color: var(--error); }
 .join-card .join-refusal, .join-refusal { margin: 0; color: var(--error); font-size: .8125rem; overflow-wrap: anywhere; }
+.join-all { min-inline-size: 0; overflow-wrap: anywhere; }
+.join-all .join-where { margin-block-end: 0; }
 .join-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: .5rem; }
 .agents-line { padding: .45rem .65rem; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
 
