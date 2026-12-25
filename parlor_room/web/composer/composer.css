@@ -48,6 +48,7 @@
   background: currentColor;
 }
 
+/* The text of the box takes the size of a message (`.message .copy`), so the typed text and the reply agree. */
 textarea {
   width: 100%;
   min-height: 2.75rem;
@@ -57,8 +58,13 @@ textarea {
   border-radius: .35rem;
   padding: .48rem .7rem;
   background: transparent;
-  font-size: max(1.06rem, 16px);
+  font-size: .875rem;
   color: inherit;
+}
+
+/* Keep at least 16 px on a touch screen so a phone does not zoom when the box takes focus. */
+@media (pointer: coarse) {
+  textarea { font-size: max(1.06rem, 16px); }
 }
 
 textarea::placeholder { color: var(--muted); }

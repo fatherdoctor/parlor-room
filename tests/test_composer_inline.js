@@ -90,6 +90,15 @@ test("on a phone the text has the only column, so the controls go below it", () 
   assert.equal(phone[1].trim(), "grid-template-columns: minmax(0, 1fr);");
 });
 
+test("the text takes the size of a message, and a touch screen keeps 16 px against the zoom", () => {
+  const text = rule("textarea");
+  assert.equal(text["font-size"], ".875rem");
+  // The floor is for a pointer, never for the width of the window, so a small window on a computer stays at .875rem.
+  const coarse = css.match(/@media \(pointer: coarse\) \{\n  textarea \{([^}]*)\}/);
+  assert.ok(coarse, "composer.css has a touch rule for the text");
+  assert.equal(coarse[1].trim(), "font-size: max(1.06rem, 16px);");
+});
+
 test("the tap area stays at least 44 px and the box padding is about half", () => {
   assert.equal(button["inline-size"], "var(--composer-control)");
   assert.equal(button["block-size"], "var(--composer-control)");
