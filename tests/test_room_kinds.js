@@ -192,9 +192,9 @@ for (const viewport of VIEWS) {
       await waitForLine(rowOf(page, "desk"), "Connected", "2 agents");
       await rowOf(page, "desk").locator('[data-face="house"]').waitFor();
       // The room with a count and the ones without have one height too, and a chat that comes is not opened.
-      summaries.desk = { last_at: talkedAt, last_seq: 5 };
+      summaries.desk = { last_at: talkedAt, last_seq: 5, new_to_person: 100 };
       await refresh([writable, second, { ...writable, id: "third", label: "Third chat" }, direct, desk, orchard]);
-      await rowOf(page, "desk").getByText("3 new").waitFor();
+      await rowOf(page, "desk").getByText("More than 99 unread messages for you").waitFor();
       await rowOf(page, "third").waitFor();
       assert.equal(await page.locator('#session-list [aria-current="true"]').count(), 0);
 

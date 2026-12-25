@@ -1,5 +1,6 @@
 // The row of a room in the chat list. The open room has its snapshot; another room is read from /api/room/summary each
-// time the list is refreshed. The unread count belongs to this device: the last `seq` it showed against the newest one.
+// time the list is refreshed. What is new belongs to this device: it is what came after the last `seq` that it showed. A
+// number counts the lines for the person; other new talk has a dot.
 import { request } from "../core/api.js";
 import { getState, useStore } from "../core/store.js";
 import { rowClock, rowDate } from "../messages/transcript-view.js";
@@ -8,6 +9,7 @@ import { html, render, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 import { isDirect, roomLabel } from "./direct.js";
 import { markSeen, roomUi, seenHere, seenSeq, setRoomUi } from "./feed.js";
 import { Face, agentsWords, roster } from "./members.js";
+import { News } from "./news.js";
 
 // --- The kind of a room ---
 
@@ -106,16 +108,20 @@ async function readSummary(roomId, needed = false) {
   if (asked !== undefined) void readSummary(roomId);
 }
 
-// How many messages are new, and whether notes are. The count of the server holds for the line it was asked about; for
-// another one, and from a server without the count, it is the difference of the numbers.
+// `forYou`, the number of new lines that go to the person, and `other`, whether there is other new talk or a new note.
+// The counts of the server hold for the line it was asked about. For another one, and from a server without them, the
+// difference of the numbers says that something is new, and there is no number.
 export function newsOf({ feed, summary, seen, fromFeed }) {
-  if (seen === null) return { unread: 0, notes: false };
+  if (seen === null) return { forYou: 0, other: false };
   if (fromFeed) {
     const later = feed.messages.filter(item => item.seq > seen);
-    return { unread: later.filter(item => item.kind === "message").length, notes: later.some(item => item.kind === "note") };
+    return { forYou: later.filter(item => item.to_person === true).length,
+      other: later.some(item => item.to_person !== true && (item.kind === "message" || item.kind === "note")) };
   }
-  const counted = Number.isSafeInteger(summary?.new) && summary.after === seen;
-  return { unread: counted ? summary.new : Math.max(0, (summary?.last_seq ?? 0) - seen), notes: (summary?.last_note ?? 0) > seen };
+  const counted = summary?.after === seen;
+  const forYou = counted && Number.isSafeInteger(summary.new_to_person) ? summary.new_to_person : 0;
+  const messages = counted && Number.isSafeInteger(summary.new) ? summary.new : Math.max(0, (summary?.last_seq ?? 0) - seen);
+  return { forYou, other: messages > 0 || (summary?.last_note ?? 0) > seen };
 }
 
 let listed = null;
@@ -185,7 +191,7 @@ function Row({ entry, current, agent, picture }) {
   const count = current || !Number.isSafeInteger(summary?.member_count) ? room && roster(room).length : summary.member_count;
   const fromFeed = feed && (current || !Number.isSafeInteger(summary?.last_seq));
   const seen = seenSeq(entry.id, fromFeed ? feed.generation : summary?.room_generation);
-  const { unread, notes } = newsOf({ feed, summary, seen, fromFeed });
+  const news = newsOf({ feed, summary, seen, fromFeed });
   const known = roomKind(room?.room?.kind ?? entry.room_kind);
   // A direct room is a chat with one agent, and its state says enough. A local room says nothing of its kind, as in its head.
   const detail = isDirect(entry, room) ? ""
@@ -219,9 +225,7 @@ function Row({ entry, current, agent, picture }) {
         <span class="state-word room-list-state" aria-hidden="true">${words}</span>
       ` : html`<span class="state-word" aria-hidden="true">${words}</span>`}
     </span>
-    ${unread > 0 && html`<span class="unread" data-new="true"><span class="visually-hidden">${unread} new</span><span
-      aria-hidden="true">${unread > 99 ? "99+" : unread}</span></span>`}
-    ${unread === 0 && notes && html`<span class="new-notes"><span class="visually-hidden">new notes</span></span>`}
+    <${News} ...${news} />
   `;
 }
 
