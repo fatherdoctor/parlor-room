@@ -15,9 +15,9 @@ import threading
 import time
 from weakref import WeakKeyDictionary
 
-from . import passkey
+from . import access_history, passkey
 from .access import Access, digest, public_id
-from .challenges import CHALLENGE_SECONDS, Challenges, Full, link_ended, link_failed
+from .challenges import CHALLENGE_SECONDS, TERMINAL, Challenges, Full, link_ended, link_failed
 from .passkey_verify import _finish, verification_slot
 from .routes import PASSKEY_OPTIONS, PASSKEY_REGISTER, PASSKEY_SIGN_IN, Response, Route
 
@@ -100,6 +100,9 @@ def _link(access, key):
     # A `session` link is the enrollment's: no purpose does the work of another.
     if row is None or row["purpose"] == "session" or link_ended(row, record, time.time()):
         raise _No("link")
+    # Several links can wait for one free place in the history of their maker. Refused here, no passkey is made.
+    if row["by"] != TERMINAL and not access_history.has_room(record, row["by"]["account"], time.time()):
+        raise _No("history")
     return row, record
 
 

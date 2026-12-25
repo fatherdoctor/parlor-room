@@ -39,6 +39,20 @@ def value():
     return secrets.token_hex(16)
 
 
+def end_child(child):
+    """End a child started by a test: close its input, so it sees the end and ends; wait for it; and kill it
+    if the machine was so slow that it still runs, so no child is left holding the run."""
+    if child.stdin is not None:
+        with contextlib.suppress(ValueError, OSError):
+            child.stdin.close()
+    try:
+        child.wait(3)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            child.kill()
+        child.wait(3)
+
+
 def picture(shade):
     """A picture of 2 by 2 pixels in one gray."""
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 0, 0, 0, 0))
@@ -648,19 +662,19 @@ class Delivery(unittest.TestCase):
             request = {**identity, "type": "send_pictures", "submission": value(), "text": "", "pictures": headers}
             replies.append(adapter.exchange(request, timeout=5, body=body))
 
-        with patch.object(gate, "call", side_effect=pause_paste):
-            worker = threading.Thread(target=send)
-            worker.start()
-            try:
-                self.assertTrue(paused.wait(2))
-                status = adapter.exchange({"type": "status"}, timeout=1)
-                self.assertEqual((status["ready"], status["pictures"], status["controls"]["stop"]),
-                                 (False, True, False))
-                result = adapter.exchange({**identity, "type": "stop", "turn": value()}, timeout=1)
-                self.assertEqual((result["accepted"], result["reason"], box.keys), (False, "busy", []))
-            finally:
-                resume.set()
-                worker.join(5)
+        self.enterContext(patch.object(gate, "call", side_effect=pause_paste))
+        worker = threading.Thread(target=send, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 5)
+        self.addCleanup(resume.set)
+
+        self.assertTrue(paused.wait(2))
+        status = adapter.exchange({"type": "status"}, timeout=1)
+        self.assertEqual((status["ready"], status["pictures"], status["controls"]["stop"]), (False, True, False))
+        result = adapter.exchange({**identity, "type": "stop", "turn": value()}, timeout=1)
+        self.assertEqual((result["accepted"], result["reason"], box.keys), (False, "busy", []))
+        resume.set()
+        worker.join(5)
         self.assertEqual(([reply["state"] for reply in replies], box.keys), (["delivered"], ["path", "enter"]))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
@@ -695,8 +709,14 @@ class Delivery(unittest.TestCase):
             barrier.wait(timeout=2)
             pictures.attempt(submission, records, lambda a: calls.append(a))
 
-        worker = threading.Thread(target=submit)
+        def submit_in_worker():
+            with contextlib.suppress(threading.BrokenBarrierError):
+                submit()
+
+        worker = threading.Thread(target=submit_in_worker, daemon=True)
         worker.start()
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(barrier.abort)
         submit()
         worker.join(2)
         self.assertEqual(len(calls), 1)
@@ -920,8 +940,7 @@ class Delivery(unittest.TestCase):
         other, _ = self.gate()
         # The caller runs in a child of this test. A second process of the same account is its sibling.
         sibling = subprocess.Popen([sys.executable, "-B", "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
-        self.addCleanup(sibling.wait, 3)
-        self.addCleanup(sibling.stdin.close)
+        self.addCleanup(end_child, sibling)
         other.owner_pid, other.owner_ticks = sibling.pid, process_start(sibling.pid)
         other.owner_current = lambda: True
         for gate in (first, other):
@@ -961,3 +980,36 @@ except show.Failed:
             shown = [event for event in right.read()["events"] if event["kind"] == "picture"]
             self.assertEqual([event["call_id"] for event in shown], ["Scout"])
         self.assertEqual(self.store.open("rivet", shown[0]["pictures"][0]["id"], "kite")[1], PNG)
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_a_failed_picture_delivery_step_exits_promptly(self):
+        program = """\
+import sys
+import unittest
+from unittest.mock import patch
+
+from test_picture_delivery import Delivery
+
+method, assertion = sys.argv[1:]
+case = Delivery(method)
+with patch.object(case, assertion, side_effect=case.failureException) as fail_step:
+    result = unittest.TextTestRunner(failfast=True).run(case)
+sys.exit(1 if fail_step.called and len(result.failures) == 1 and not result.errors else 2)
+"""
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+        for method, assertion in (
+            ("test_stop_replies_while_picture_send_holds_input", "assertEqual"),
+            ("test_show_is_bound_before_anyone_asks", "assertFalse"),
+        ):
+            with self.subTest(method=method):
+                answer = subprocess.run([sys.executable, "-B", "-c", program, method, assertion],
+                                        env=env, capture_output=True, text=True, timeout=8)
+                self.assertEqual(answer.returncode, 1, answer.stderr)
+
+    def test_end_child_kills_a_child_that_ignores_its_closed_input(self):
+        """A child that still runs after its input is closed and the wait expired is killed, so it cannot hold
+        the run. Without the kill, this test errors on the wait's timeout, and the child outlives it."""
+        child = subprocess.Popen([sys.executable, "-B", "-c", "import time; time.sleep(30)"], stdin=subprocess.PIPE)
+        self.addCleanup(end_child, child)
+        end_child(child)
+        self.assertIsNotNone(child.poll())

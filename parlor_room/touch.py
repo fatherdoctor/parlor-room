@@ -164,7 +164,7 @@ def authorize(request, route, path, raw, *, actor, token, proofs, peer, enroll_l
         new_token, max_age = rotated
         enroll_limit.give_back(peer)
         try:
-            response = route.handler(replace(request, device=Device(access, new_token)))
+            response = route.handler(replace(request, device=Device(access, new_token, touched=stored["id"])))
         except FAILURES as exc:
             # The old cookie is dead already: an act that fails must still hand over the new one.
             response = failure(exc)

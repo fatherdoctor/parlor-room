@@ -31,7 +31,8 @@ cd parlor-room
 - Search in one chat or in all of them, and a result opens its chat at that message.
 - Replies that wait for a receipt, so you know whether the agent actually got your message.
 - Send at any time, also while an agent works: the message goes to it at once, and nothing waits in a queue of ours.
-- A one-time link per device instead of a password, and one command to revoke them all.
+- [Passkeys](docs/sign-in.md) instead of a password, a one-time link for a new person or device, and one command to
+  revoke an owner's sign-ins.
 - Light and dark themes and a text size, remembered per device.
 - One Python process with no outside packages, no outside assets and no calls to any outside service.
 
@@ -58,11 +59,13 @@ Gemini, the session's owner runs a small gate that takes one message, checks tha
 the pane, types the message there and reports back. Codex takes the message into its own queue through the owner's endpoint,
 and only while the owner keeps sending switched on. No report means no retry, so a message is never sent twice.
 
-Each browser gets in with its own one-time link. Resetting access cancels every link and cookie at once.
+Each browser gets in with a passkey of its person, or with its own one-time link ([Sign-in with passkeys](docs/sign-in.md)).
+`parlor-room key` is the way back from the terminal.
 
 ## Documentation
 
 - [Your first ten minutes](docs/first-ten-minutes.md): from setup to two answers in a room.
+- [Sign-in with passkeys](docs/sign-in.md): passkeys, new devices and people, a lost phone.
 - [A second copy, to build on](docs/two-copies.md): your own version beside the everyday one, on one computer.
 - [Setup and recovery](docs/setup-and-recovery.md): starting the room, browser access, fixing a configuration
   that won't load, and what to check before you serve beyond loopback.

@@ -21,7 +21,7 @@ const people = () => ({
 });
 
 // `answer(body, site)` may give the answer of an update; without one the server makes the change.
-async function withPeople(run, { site = people(), answer = () => undefined, list = () => undefined, width = 1280 } = {}) {
+async function withPeople(run, { site = people(), answer = () => undefined, list = () => undefined, width = 1280, mode } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await browser.newPage({ viewport: { width, height: 740 } });
@@ -32,7 +32,7 @@ async function withPeople(run, { site = people(), answer = () => undefined, list
       Object.defineProperty(navigator, "clipboard", { value: { writeText: async text => { window.copiedText = text; } } });
     });
     const sends = [];
-    const owner = { account: RIVET, label: "Rivet", role: "owner", capabilities: ["read", "write", "administer"], mail: [], devices: [] };
+    const owner = { account: RIVET, label: "Rivet", role: "owner", capabilities: ["read", "write", "administer"], mail: [], devices: [], mode };
     await page.route(`${origin}/**`, async route => {
       const { pathname } = new URL(route.request().url());
       if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions: [] } });
@@ -243,4 +243,67 @@ test("a role is changed with the keyboard only, at 360 px, with full targets and
     assert.equal(await hasFocus(choice(MOSS, "Operator")), true);
     assert.deepEqual(sends, [["/api/accounts/update", { account: MOSS, revision: 4, role: "operator" }]]);
   }, { width: 360 });
+});
+
+test("in passkey mode the page makes the link, which ends with its time and with Settings", async () => {
+  let seconds = 1;
+  await withPeople(async ({ page, sends, row, open }) => {
+    const moss = await open(MOSS);
+    const make = moss.getByRole("button", { name: "Make a sign-in link" });
+    const link = moss.locator("code").getByText("join-here");
+    await make.click();
+    await link.waitFor();
+    await link.waitFor({ state: "detached" });
+    seconds = 600;
+    await make.click();
+    await link.waitFor();
+    await page.evaluate(() => document.getElementById("settings-dialog").close());
+    await link.waitFor({ state: "detached" });
+    assert.deepEqual(sends[0], ["/api/accounts/link", { account: MOSS }]);
+    await page.evaluate(() => document.getElementById("settings-dialog").showModal());
+    await moss.getByRole("button", { name: "Use the terminal" }).click();
+    assert.match(await moss.locator("code").textContent(), /enroll-device/);
+    assert.equal(await row("account-kite").locator("button").count(), 0, "no link for an account that is off");
+  }, { mode: "passkey", answer: () => ({ json: { link: "join-here", seconds } }) });
+});
+
+test("each change that gives names itself, and a cancel or a missing passkey is said in the row", async () => {
+  let word = "touch_needed";
+  await withPeople(async ({ page, dialog, row, open, choice, save, says }) => {
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "credentials", { value: { get: async () => {
+        window.title = document.getElementById("touch-title").textContent;
+        throw new DOMException("No", "NotAllowedError");
+      } } });
+    });
+    await open(MOSS);
+    await open("account-kite");
+    const cases = [
+      [MOSS, "Operator", ": make Moss an Operator"],
+      [MOSS, "Workshop", ": give Moss the mailbox Workshop"],
+      [MOSS, "Garden", ""],
+      [MOSS, "May sign in", ""],
+      ["account-kite", "May sign in", `: turn on access for ${MARKUP}`],
+    ];
+    for (const [id, name, words] of cases) {
+      const before = await choice(id, name).isChecked();
+      await choice(id, name).click();
+      await save(id).click();
+      await says(id, "Cancelled. Nothing was changed.");
+      assert.equal(await page.evaluate(() => window.title), `Confirm it is you${words}`);
+      assert.equal(await choice(id, name).isChecked(), before, name);
+    }
+    await dialog.getByLabel("Name of a new person").fill("Juniper");
+    await dialog.getByRole("button", { name: "Add a person" }).click();
+    await dialog.getByText("Cancelled. Nothing was changed.").last().waitFor();
+    await page.waitForFunction(() => window.title === "Confirm it is you: add Juniper");
+    word = "passkey_needed";
+    await choice(MOSS, "Operator").click();
+    await row(MOSS).getByText("can sign in again with the passkey").waitFor();
+    await save(MOSS).click();
+    await says(MOSS, "Make your passkey");
+  }, {
+    mode: "passkey", site: { ...people(), can_add: true },
+    answer: () => ({ status: word === "touch_needed" ? 401 : 403, json: { error: word, publicKey: { challenge: "AA" } } }),
+  });
 });

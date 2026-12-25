@@ -19,10 +19,10 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from .. import sessions
+from .. import passkeys_command, sessions
 from ..audit import audit
 from ..config_store import ConfigError, read_config, save_config, validated, write_atomic
-from ..first_setup import DEFAULT_PORT, apply_site, new_config, prepare_access_folder, run_setup
+from ..first_setup import DEFAULT_PORT, apply_site, hosts_line, new_config, prepare_access_folder, run_setup
 from ..registry import MAX_SESSIONS, at_terminal, suggestion, unique_label
 from ..site_config import DEFAULT_SITE, DISPLAY_CHOICES, MAX_NAME, ROOM_DATA_NAME, parse_site, valid_time_zone
 from . import browser_place, doctor, find, join, member_files, start_agent
@@ -398,9 +398,16 @@ class Setup:
         door = self.door() if self.has_agents() else None
         return door is None or join.listens(door)
 
-    def address(self):
+    def loopback(self):
+        """The first host of the site that is this computer, or None."""
         from ..main import is_loopback  # `main` imports this package.
-        host = next(filter(is_loopback, self.config["hosts"]), None)
+        return next(filter(is_loopback, self.config["hosts"]), None)
+
+    def address(self):
+        """What setup prints: the one origin of `sign_in`, where a passkey can be used, else the loopback host."""
+        sign_in, host = self.settings.site.sign_in, self.loopback()
+        if sign_in is not None:
+            return sign_in.origin
         return None if host is None else f"{self.settings.scheme}://{host}"
 
     def start(self):
@@ -528,24 +535,40 @@ class Setup:
         try:
             # The same two checks as in `parlor-room key`.
             need_person(terminal=settings.enrollment_uid is None)
-            allowed = settings.enrollment_uid in (None, os.geteuid()) and address is not None
+            allowed = settings.enrollment_uid in (None, os.geteuid()) and self.loopback() is not None
         except NoPerson:
             allowed = False
         if not allowed:
             self.tell(WORDS["key"].format(site=self.site))
             return
+        hosts = hosts_line(settings)
         if settings.access.valid_sessions(settings.access.read()):
             self.tell(WORDS["signed_in"].format(address=address, site=self.site))
             return
+        if hosts:
+            self.tell(hosts)
 
         def make_link():
             try:
-                value = settings.access.issue()
+                value, word = passkeys_command.terminal_link(settings, False, None)
+            except passkeys_command.Stopped as error:
+                audit("create_enrollment", "failed")
+                raise join.Stop(str(error)) from None
             except (OSError, ValueError):
                 audit("create_enrollment", "failed")
                 raise
             audit("create_enrollment", "accepted")
-            return f"{address}/#key={value}"
+            if word == "key":
+                # The session link stands first, as the way back that `turn_on` asks for. Where its proofs hold, its
+                # link replaces this one; else the access file is as before and this one stays good.
+                try:
+                    line = passkeys_command.turn_on(settings, None)
+                except (passkeys_command.Stopped, OSError, ValueError) as error:
+                    self.tell(str(error))
+                else:
+                    audit("passkeys_on", "accepted")
+                    return line
+            return f"{address}/#{word}={value}"
 
         browser_place.show_link(settings.port, make_link, wait=self.asks)
 

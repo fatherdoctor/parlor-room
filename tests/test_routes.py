@@ -29,7 +29,9 @@ PEOPLE = {
     ("GET", "/api/me"): None, ("POST", "/api/devices/revoke"): "device_revoke",
     ("POST", "/api/devices/link"): "device_link",
     ("GET", "/api/accounts"): None, ("POST", "/api/accounts"): "account_create",
-    ("POST", "/api/accounts/update"): "account_change"}
+    ("POST", "/api/accounts/update"): "account_change", ("POST", "/api/passkeys/label"): "passkey_label",
+    ("POST", "/api/passkeys/remove"): "passkey_remove", ("POST", "/api/accounts/link"): "account_link",
+    ("POST", "/api/passkeys/lost"): "passkey_lost", ("POST", "/api/passkeys/lost/clean"): "passkey_clean"}
 
 
 class FakeAdapter:
@@ -392,7 +394,7 @@ class RouteTests(unittest.TestCase):
                     self.assertNotIn("digest", json.dumps(body))
                 elif path == "/api/accounts":
                     self.assertEqual((status, body), (503, {"error": "not_built"}))
-                elif path == "/api/devices/link":
+                elif path.endswith("link") or path.startswith("/api/passkeys/"):
                     self.assertEqual((status, body), (409, {"error": "link_mode"}))
                 else:
                     self.assertEqual(status, 404 if path.endswith("revoke") else 422)

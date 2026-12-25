@@ -125,7 +125,8 @@ function checkScreen() {
     textElement: (_tag, text) => text, showDraftRecovery: state => recovered.push(...state.recoveredDrafts),
     closeStream: nothing, setNotice: nothing, renderContextChips: nothing,
     clearLinks: () => { ownLinks = []; },
-    setSessionStatus: nothing, renderSessions: nothing, syncComposer: nothing,
+    setSessionStatus: nothing, renderSessions: nothing, syncComposer: nothing, signInAgain: nothing,
+    document: { querySelectorAll: () => [] }, signedOutShown: false,
   };
   vm.createContext(env);
   vm.runInContext(`${declarations(["accessRequired"])}\naccessRequired(undefined, []);`, env);
