@@ -187,7 +187,7 @@ This is the top of the team chat on a phone:
 Use the faces at the top, in the row with the name of the team chat. One tap on a face opens the menu of that agent. The
 names in the list of chats open the agents' own chats.
 
-1. **Rename:** select the face of Ben (2), then **Name and icon**. Write `Benny` under **Name** and select **Save**. You
+1. **Rename:** select the face of Ben (2), then **Name and icon**. Write `Benny` under **Name in rooms** and select **Save**. You
    still write `@ben` to ask him.
 2. **Take out:** select the face of Benny, then **Remove from room**, then **Remove**. His own chat goes on.
 3. **Bring back:** select the three dots (3), then **Add an agent**, then **Ben**. That list shows his first name, but in the
