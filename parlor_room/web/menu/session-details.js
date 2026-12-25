@@ -2,9 +2,9 @@
 // line in the message box of a phone, and the rows of the Connection details dialog. All read this one model, so they
 // never disagree. A provider detail appears only when the provider gives it, so Claude, Codex and Gemini sessions share
 // one layout and differ only in which facts appear.
-// A fact is a button only while the session offers other values (live-settings.js).
+// A fact is a button only while the session offers other values, or an answer waits to be seen (live-settings.js).
 import {
-  followSettings, offerOf, openSettingList, permissionLabel, reportedContext, settingText,
+  followSettings, openSettingList, permissionLabel, reportedContext, settingOpens, settingText,
 } from "./live-settings.js";
 
 const FIELDS = [
@@ -132,16 +132,21 @@ function factIcon(doc, key) {
   return icon;
 }
 
-// The fact of a field after the list was built again, or what is near it when the session offers nothing there now.
+// The fact of a field after the list was built again, or what is near it when the session offers nothing there now. On a
+// page that became narrow, that is the line in the message box. A hidden node does not take the focus.
 export function focusChip(list, field) {
-  (list.querySelector(`[data-key="${field}"] button`) ?? list.querySelector("button")
-    ?? list.ownerDocument.getElementById("open-menu"))?.focus();
+  const doc = list.ownerDocument;
+  for (const node of [list.querySelector(`[data-key="${field}"] button`), list.querySelector("button"),
+    phoneLayers.get(list)?.firstChild, doc.getElementById("open-menu")]) {
+    node?.focus();
+    if (node && doc.activeElement === node) return;
+  }
 }
 
 // Snapshots arrive every second; the list is rebuilt only when a fact changes, so a text selection survives.
 export function renderContextChips(list, session, state) {
   followSettings(session, state);
-  const chips = contextChips(session, state).map(chip => ({ ...chip, offered: Boolean(offerOf(state, chip.key)) }));
+  const chips = contextChips(session, state).map(chip => ({ ...chip, offered: settingOpens(chip.key) }));
   const key = JSON.stringify(chips);
   if (list.dataset.chips === key) return;
   list.dataset.chips = key;

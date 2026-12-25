@@ -201,10 +201,11 @@ async function openWithOffers(browser, view, offers) {
   return { page, emit, context, asked: () => page.evaluate(() => window.asked) };
 }
 
+const ABOUT = "Asks before each change of a file, each command and each address that it wants to open.";
 const OFFERS = {
   model: { id: "m", choices: [{ id: "example-1", label: "Example 1" }, { id: "example-2", label: "<b>Example 2</b>" }] },
   permission_mode: { id: "p", choices: [
-    { id: "default", label: "Asks first", full_access: false, description: "Asks before a change." },
+    { id: "default", label: "Asks first", full_access: false, description: ABOUT },
     { id: "plan", label: "Plan", full_access: false },
     { id: "open", label: "Everything", full_access: true }] },
 };
@@ -288,10 +289,16 @@ for (const [name, view, row] of [
         await list.waitFor({ state: "detached" });
         await focused(label("model"), "the label is a new one and has the focus");
         assert.equal(await label("model").locator(".chip-value").textContent(), "example-2");
+        await open("model", 240);
+        await focused(rows.nth(1), "the value of now is the second one");
+        await page.keyboard.press("Escape");
+        await list.waitFor({ state: "detached" });
 
         await open("permission_mode", 300);
-        assert.deepEqual(await rows.locator("small").allTextContents(), ["Asks before a change."]);
-        await page.mouse.click(400, 300);
+        assert.deepEqual(await rows.locator("small").allTextContents(), [ABOUT], "all of the words for a screen reader");
+        assert.ok(await rows.locator("small").evaluate(node => node.scrollWidth > node.clientWidth && node.offsetHeight < 24), "one line");
+        if (view.hasTouch) await page.touchscreen.tap(400, 300);
+        else await page.mouse.click(400, 300);
         await list.waitFor({ state: "detached" });
         await focused(label("permission_mode"), "a press beside the list gives the focus back");
 
@@ -318,13 +325,31 @@ for (const [name, view, row] of [
         await page.keyboard.press("Escape");
         await list.waitFor({ state: "detached" });
 
+        await emit({ setting_offers: null });
+        await label("permission_mode").click();
+        await list.getByText("Asked the session.").waitFor();
+        assert.equal(await rows.count(), 0, "no choices, but the answer has its place");
+        await page.keyboard.press("Escape");
+        await emit();
+
         await page.evaluate(() => document.getElementById("open-details").click());
         assert.match(await page.locator("#connection-details").textContent(), /Modelexample-1PermissionsAsks first/);
         assert.equal(await page.locator("#connection-details button").count(), 0, "plain text on this page");
         await page.keyboard.press("Escape");
+        await emit({ context: { ...context, permission_mode: "open" } });
         await label("model").focus();
         await emit({ setting_offers: null });
         assert.equal(await page.evaluate(() => document.activeElement.id), "open-menu", "the offers are gone");
+
+        for (const asks of [false, true]) {
+          await emit();
+          await label("permission_mode").click();
+          if (asks) await rows.nth(2).click();
+          await page.setViewportSize({ width: 390, height: 844 });
+          await list.waitFor({ state: "detached" });
+          await focused(page.locator(".phone-context button"), "a page that became narrow has its line");
+          await page.setViewportSize(view.viewport);
+        }
       } finally {
         await browser.close();
       }

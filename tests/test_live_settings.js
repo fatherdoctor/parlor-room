@@ -237,7 +237,55 @@ test("live settings from snapshots", async t => {
     live.closeSettingList("model");
     live.openSettingList("model");
     assert.equal(at().open, null, "nothing to offer");
+    assert.equal(live.settingOpens("model"), false);
+
     await snapshot({ settingOffers: { model: offer } });
+    live.openSettingList("model");
+    choose();
+    live.closeSettingList("model");
+    await snapshot({ settingOffers: null });
+    assert.equal(live.settingOpens("model"), true, "the label opens while the answer is on its way");
+    answer("refused");
+    await settle();
+    live.openSettingList("model");
+    assert.equal(note(), "The session refused the change.", "also without choices");
+    live.closeSettingList("model");
+    assert.equal(live.settingOpens("model"), false);
+    await snapshot({ settingOffers: { model: offer } });
+  });
+
+  await t.test("full access needs its own open question", async () => {
+    calls.length = 0;
+    respond = async () => "refused";
+    await snapshot({ context: { model: "Old", permission_mode: "default" },
+      settingOffers: { model: offer, permission_mode: { id: "modes", choices: [edits, bypass] } } });
+    const [small, wide] = live.offerOf(state, "permission_mode").choices;
+    assert.equal(wide.full_access, true, "it counts as full access without the word");
+    const choose = (choice, confirmed, id = "modes", detail = 1) => live.choose("chat", "permission_mode", id, choice, confirmed, { detail });
+    live.openSettingList("permission_mode");
+    choose(wide, true);
+    assert.equal(calls.length, 0, "no question was open");
+    choose(small, false);
+    choose(wide, true);
+    assert.equal(calls.length, 0, "the question was about another choice");
+    choose(wide, false);
+    assert.equal(calls.length, 0, "the first press only asks");
+    choose(wide, true, "old-modes");
+    choose({ ...wide, label: "Other" }, true);
+    choose(wide, true, "modes", 2);
+    live.cancelQuestion(live.settingsState(getState()).question);
+    choose(wide, true);
+    choose(wide, false);
+    live.closeSettingList("permission_mode");
+    choose(wide, true);
+    live.openSettingList("permission_mode");
+    choose(wide, true);
+    assert.equal(calls.length, 0, "a question that was closed is gone");
+    choose(wide, false);
+    choose(wide, true);
+    assert.deepEqual(calls, [{ session: "chat", field: "permission_mode", offer: "modes", choice: "bypassPermissions", confirmed: true }]);
+    await settle();
+    live.closeSettingList("permission_mode");
   });
 
   await t.test("answers and timeout leave the reported value alone", async () => {

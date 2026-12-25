@@ -66,16 +66,20 @@ function List({ ui, field }) {
       else place(node, field);
     };
     node.showModal();
+    // The browser gives the focus to the first row.
+    node.querySelector('[aria-checked="true"]')?.focus();
     window.addEventListener("resize", follow);
     return () => {
       window.removeEventListener("resize", follow);
+      // While one of them is open, nothing else takes the focus.
+      for (const open of document.querySelectorAll(".setting-question[open]")) open.close();
       node.close();
       // A new value builds the labels again, so the browser cannot always give the focus back.
       focusChip(element("composer-context"), field);
     };
   }, []);
   useLayoutEffect(() => { place(dialog.current, field); });
-  // At the start, after the question, and when the row with the focus is gone.
+  // After the question, and when the row with the focus is gone.
   useLayoutEffect(() => {
     if (ui.question) asked.current = ui.question.choice.id;
     else if (!rows().includes(document.activeElement)) {
@@ -111,7 +115,7 @@ function List({ ui, field }) {
                     aria-disabled=${String(disabled)} aria-describedby=${disabled ? "setting-list-note" : undefined}
                     onClick=${event => choice === now ? closeSettingList(field)
                       : choose(ui.session, field, offer.id, choice, false, event)}>
-              <span>${choice.label}</span>${choice.about && html`<small>${choice.about}</small>`}
+              <span>${choice.label}</span> ${choice.about && html`<small title=${choice.about}>${choice.about}</small>`}
             </button>`)}
         </div>`}
       <p role="status" id="setting-list-note">${note}</p>

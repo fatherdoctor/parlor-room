@@ -168,12 +168,22 @@ export function startSettingsDetails(session, state) {
   slice.update(ui => ui.open || ui.above ? { ...ui, open: null, above: false, question: null } : ui);
 }
 
+// Whether a press on a label has something to show: choices, or the answer to a change that nobody saw yet.
+export function settingOpens(field) {
+  const ui = current();
+  return Boolean(ui.fields[field]?.offer || ui.waiting?.field === field || unseen(ui, field));
+}
+
+function unseen(ui, field) {
+  const text = ui.notices[field];
+  return text && text !== CHANGED && !text.startsWith(NOW) ? text : "";
+}
+
 // The list above a label (setting-list.js). An answer that came while the list was closed shows when it opens again.
 export function openSettingList(field) {
   slice.update(ui => {
-    if (!ui.fields[field]?.offer) return ui;
-    const old = ui.notices[field] === CHANGED || ui.notices[field]?.startsWith(NOW);
-    return withNotice({ ...ui, open: field, above: true, question: null }, field, old ? "" : ui.notices[field]);
+    if (!settingOpens(field)) return ui;
+    return withNotice({ ...ui, open: field, above: true, question: null }, field, unseen(ui, field));
   });
 }
 

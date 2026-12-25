@@ -110,6 +110,7 @@
 .setting-list button {
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: center;
   inline-size: 100%;
   min-block-size: 2rem;
@@ -126,7 +127,14 @@
 .setting-list button:is(:hover:not([aria-disabled="true"]), :focus) { background-color: var(--raised); filter: none; }
 .setting-list button:focus-visible { outline-offset: -2px; }
 .setting-list button[aria-disabled="true"] { color: var(--muted); cursor: default; }
-.setting-list small { color: var(--muted); font-size: .75rem; }
+/* One line for the eye. A screen reader has all of it, and so has the title. */
+.setting-list small {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: .75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* The check mark of the value of now. */
 .setting-list [aria-checked="true"]::before {
   content: "";
