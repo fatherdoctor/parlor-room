@@ -1,5 +1,6 @@
-// The session details model behind the chips, the line of a phone and the Connection details dialog, and the menu.
-// One test measures the page and runs only with Playwright and Chromium (CHROMIUM_PATH names a system browser).
+// The session details model behind the row of facts under the message box, the line of a phone and the Connection
+// details dialog, the menu, and the room view that draws the quiet row under the message bar. One test measures the
+// page and runs only with Playwright and Chromium (CHROMIUM_PATH names a system browser).
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -93,7 +94,7 @@ function chromiumOrNull() {
 }
 const chromium = chromiumOrNull();
 
-test("a phone has the line in the message box beside the arrow, a wide page has the chips below it",
+test("a phone has the line in the message box beside the arrow, a wide page has the row of facts below it",
   { skip: chromium ? false : "Playwright is not installed" }, async () => {
     const { serveApp } = require("./web_source.js");
     const origin = "http://localhost";
@@ -131,7 +132,16 @@ test("a phone has the line in the message box beside the arrow, a wide page has 
         await emit({ context });
         if (width === 1280) {
           assert.equal(await line.isVisible(), false);
-          assert.equal(await page.locator("#composer-context").isVisible(), true);
+          const row = page.locator("#composer-context");
+          assert.equal(await row.isVisible(), true);
+          // The row of facts is as wide as the box, and its words are one reading size.
+          const measure = item => item.evaluate(node => {
+            const { x, width } = node.getBoundingClientRect();
+            return [Math.round(x), Math.round(width), getComputedStyle(node).fontSize];
+          });
+          const [own, box] = await Promise.all([measure(row), measure(form)]);
+          assert.deepEqual(own.slice(0, 2), box.slice(0, 2), `${width} px: the row is as wide as the box`);
+          assert.equal(own[2], "12px", `${width} px: 0.75rem`);
           await page.close();
           continue;
         }
@@ -218,7 +228,7 @@ test("a refused request carries its status, word and wait; only a 422 brings its
   await assert.rejects(request("/api/sessions"), { message: "Parlor Room request failed", status: 502 });
 });
 
-// A small stand-in for the DOM: enough for the chip list to build its items.
+// A small stand-in for the DOM: enough for the fact list to build its items.
 function fakeList() {
   const node = tag => ({ tag, dataset: {}, children: [], append(...items) { this.children.push(...items); } });
   const list = node("ul");
@@ -229,7 +239,7 @@ function fakeList() {
   return list;
 }
 
-test("the chip list is rebuilt only when a chip changes, and hides with no session", async () => {
+test("the fact list is rebuilt only when a fact changes, and hides with no session", async () => {
   const { renderContextChips } = await load();
   const list = fakeList();
   const session = { id: "s", label: "S", send: true };
@@ -239,8 +249,9 @@ test("the chip list is rebuilt only when a chip changes, and hides with no sessi
   assert.equal(list.builds, 1);
   const [model] = list.children;
   assert.equal(model.title, "Model: m1");
+  // The row shows the value behind a small line; the words of the label reach a screen reader alone.
   assert.deepEqual(model.children.map(part => [part.className, part.textContent]),
-    [["chip-label", "Model"], ["chip-value", "m1"]]);
+    [["chip-label visually-hidden", "Model"], ["chip-value", "m1"]]);
 
   renderContextChips(list, session, { connection: "connected", context: { model: "m1" } });
   assert.equal(list.builds, 1, "an unchanged snapshot keeps the same items");
@@ -251,12 +262,30 @@ test("the chip list is rebuilt only when a chip changes, and hides with no sessi
   assert.deepEqual(list.children, []);
 });
 
+test("the row under the message box keeps the work of the project at the left and the session at the right", async () => {
+  const { renderContextChips } = await load();
+  const sides = context => {
+    const list = fakeList();
+    renderContextChips(list, { id: "s", label: "S", send: true }, { connection: "connected", context });
+    return list.children.map(item => [item.dataset.key, item.dataset.side]);
+  };
+  assert.deepEqual(sides(full), [
+    ["project", "start"], ["branch", "start"], ["model", "end"], ["effort", "end"], ["permission_mode", "end"],
+  ]);
+  // A fact the provider does not give is left out, and each one that stays keeps its end of the row.
+  assert.deepEqual(sides({ model: "m1" }), [["model", "end"]]);
+  assert.deepEqual(sides({ project: "demo-project", effort: "high" }), [["project", "start"], ["effort", "end"]]);
+  assert.deepEqual(sides({}), []);
+});
+
 // A small DOM for the menu: the nodes, attributes and bubbling events that Preact and the menu use, and no layout.
 class PageNode {
   constructor(localName, data) {
     Object.assign(this, { localName, data, nodeType: localName ? 1 : 3, parentNode: null, childNodes: [], onclick: null });
     this.attrs = new Map();
     this.listeners = [];
+    // Preact writes a style object through the style of the node; the stand-in keeps both ways.
+    this.style = { setProperty(name, value) { this[name] = value; } };
   }
 
   get attributes() { return Array.from(this.attrs, ([name, value]) => ({ name, value })); }
@@ -267,6 +296,7 @@ class PageNode {
   set hidden(value) { if (value) this.attrs.set("hidden", ""); else this.attrs.delete("hidden"); }
 
   get firstChild() { return this.childNodes[0] ?? null; }
+  get children() { return this.childNodes.filter(node => node.nodeType === 1); }
   get nextSibling() {
     const siblings = this.parentNode?.childNodes ?? [];
     return siblings[siblings.indexOf(this) + 1] ?? null;
@@ -291,12 +321,17 @@ class PageNode {
   set textContent(text) { this.replaceChildren(new PageNode(null, text)); }
 
   all() { return this.childNodes.flatMap(node => [node, ...node.all()]); }
+  // Preact writes a class through the attribute or through `className`; both count here.
+  classes() { return [...(this.getAttribute("class") ?? "").split(" "), ...(typeof this.className === "string" ? this.className.split(" ") : [])]; }
   matches(selector) {
-    return selector.startsWith(".") ? (this.getAttribute("class") ?? "").split(" ").includes(selector.slice(1))
-      : this.localName === selector;
+    return selector.startsWith(".") ? this.classes().includes(selector.slice(1)) : this.localName === selector;
   }
   closest(selector) { return this.matches(selector) ? this : this.parentNode?.closest(selector) ?? null; }
   querySelector(selector) { return this.all().find(node => node.matches(selector)) ?? null; }
+  querySelectorAll(selector) { return this.all().filter(node => node.matches(selector)); }
+  append(...nodes) { for (const node of nodes) this.appendChild(node); }
+  // The form a field stands in, as the page gives it.
+  get form() { let node = this.parentNode; while (node && node.localName !== "form") node = node.parentNode; return node; }
 
   addEventListener(type, fn) { this.listeners.push({ type, fn }); }
   removeEventListener(type, fn) {
@@ -311,6 +346,8 @@ class PageNode {
     return event;
   }
   focus() { globalThis.document.activeElement = this; }
+  // A redraw of the room can ask where a node stands; the stand-in has no layout, so every box is empty.
+  getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0 }; }
   showModal() { this.open = true; }
 }
 
@@ -416,7 +453,56 @@ test("Connection details lists the selected session, or only the status with non
   await until(() => panel.hidden);
 });
 
-globalThis.matchMedia ??= () => ({ matches: false }); // A wide page.
+globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} }); // A wide page.
+globalThis.window ??= { matchMedia: globalThis.matchMedia }; // The message box asks the media query through `window`.
+globalThis.ResizeObserver ??= class { observe() {} disconnect() {} }; // The feed watches its size; the stand-in does nothing.
+
+// The room view is a page component, so this draws it in the small DOM above: the quiet row of facts stands under the
+// message box, where the view of the room puts it. Every name here is invented.
+test("the room view stands the quiet row of facts under the message box of the room", async t => {
+  const { useSlot } = await page("core/slots.js");
+  const { createSlice } = await page("core/store.js");
+  const { html, render } = await page("vendor/preact-htm.js");
+  // The room module filled its slots in the test above; if it did not yet, this fills them here.
+  if (!useSlot("view:room").length) (await page("room-feed/index.js")).init();
+  const [RoomView] = useSlot("view:room");
+  const { doc, activeId } = await startMenu();
+  doc.head ??= doc.createElement("head"); // The view asks for the pitch style when it opens.
+  activeId.update(() => "table");
+  const rooms = createSlice("rooms", {
+    table: {
+      room: { id: "table", label: "Demo table", kind: "local", form: "group", needs_mention: true },
+      messages: [], earlier: null, images: {},
+      policy: { preset: "mentions", paused: false, window: null, may_send: true, in_order: false },
+      members: [
+        { id: "agent-a", handle: "agent-a", label: "Agent A", kind: "live", provider: "claude",
+          profile: { name: "Reader", look: "teal" }, state: "active", paused: false, muted: false,
+          running: false, session: null },
+        { id: "agent-b", handle: "agent-b", label: "Agent B", kind: "runner", provider: "codex",
+          profile: null, state: "active", paused: false, muted: false, running: true, session: null },
+      ],
+      offers: ["nudge", "mute"],
+    },
+  });
+  // The next test opens the menu of a room the page does not know, so this leaves the page as it found it.
+  t.after(() => { activeId.update(() => null); rooms.update(() => ({})); });
+  const host = doc.createElement("div");
+  render(html`<${RoomView} />`, host);
+  const room = host.querySelector("main");
+  assert.ok(room, "the view draws the room");
+  const named = (tag, name) => room.children.find(node => node.localName === tag && node.classes().includes(name));
+  const box = named("form", "composer");
+  const row = named("ul", "room-facts");
+  assert.ok(named("div", "draft-place"), "the place of the bar stands under the feed");
+  assert.ok(box, "the message box stands under the feed");
+  assert.ok(row, "the quiet row of facts stands under the feed");
+  assert.ok(room.children.indexOf(box) < room.children.indexOf(row), "the row follows the box");
+  assert.ok(box.querySelector("textarea"), "the box holds the text field of the room");
+  assert.deepEqual(row.children.filter(node => node.localName === "li")
+    .map(item => [item.getAttribute("data-side"), item.textContent]),
+    [["start", "2 agents"], ["start", "wakes on a mention"]], "the facts the room's own data says");
+});
+
 test("a slot entry renders in the menu: menu:all always, menu:session and menu:room by the selected kind", async () => {
   const { panel, open, activeId } = await startMenu();
   const { provide } = await page("core/slots.js");

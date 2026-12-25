@@ -1,7 +1,7 @@
-// What the provider says about one session: the read-only chips under the desktop composer, the short line in the message
-// box of a phone, and the rows of the Connection details dialog. All read this one model, so they never disagree. A
-// provider detail appears only when the provider gives it, so Claude, Codex and Gemini sessions share one layout and
-// differ only in which chips appear.
+// What the provider says about one session: the one quiet row of facts under the message box of a wide page, the short
+// line in the message box of a phone, and the rows of the Connection details dialog. All read this one model, so they
+// never disagree. A provider detail appears only when the provider gives it, so Claude, Codex and Gemini sessions share
+// one layout and differ only in which facts appear.
 const FIELDS = [
   ["project", "Project"],
   ["branch", "Branch"],
@@ -9,6 +9,9 @@ const FIELDS = [
   ["effort", "Effort"],
   ["permission_mode", "Permissions"],
 ];
+// Where a fact stands in the row under the message box on a wide page: the work of the project at the left, the session
+// itself at the right. Every other key of FIELDS stands at the right (menu/menu.css). A phone has no such row.
+const AT_LEFT = ["project", "branch"];
 // The permission modes of Claude Code. The page shows any other word as it is.
 const MODES = Object.freeze({
   default: "Asks first",
@@ -122,7 +125,7 @@ function renderPhoneLine(list, text) {
   layer.firstChild.setAttribute("aria-label", `Session details: ${text}`);
 }
 
-// Snapshots arrive every second; the list is rebuilt only when a chip changes, so a text selection survives.
+// Snapshots arrive every second; the list is rebuilt only when a fact changes, so a text selection survives.
 export function renderContextChips(list, session, state) {
   const chips = contextChips(session, state);
   const key = JSON.stringify(chips);
@@ -133,9 +136,12 @@ export function renderContextChips(list, session, state) {
   list.replaceChildren(...chips.map(chip => {
     const item = doc.createElement("li");
     item.dataset.key = chip.key;
+    // Which end of the row the fact stands on (menu/menu.css puts the first fact of the right end at that end).
+    item.dataset.side = AT_LEFT.includes(chip.key) ? "start" : "end";
     item.title = `${chip.label}: ${chip.value}`;
+    // The row shows a small line and the value; the words of the label reach a screen reader alone.
     const label = doc.createElement("span");
-    label.className = "chip-label";
+    label.className = "chip-label visually-hidden";
     label.textContent = chip.label;
     const value = doc.createElement("span");
     value.className = "chip-value";

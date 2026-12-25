@@ -1,15 +1,23 @@
-// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
 // The view of a room: the list, the names of the people, the handles, the reconnect and the paging. The picture,
 // the operator's post and the row in the chat list moved, unchanged, to tests/test_room_feed_more.js, so that each
 // file stays under 1,000 lines. That file takes the shared helpers from here. The snapshot is
 // tests/fixtures/room_snapshot.json; every other message is invented, and no request leaves the test.
+// The view needs Playwright and Chromium (CHROMIUM_PATH names a system browser); a computer without them skips the
+// view and runs the checks that need no browser, as tests/test_working_line.js does.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 const { pathToFileURL } = require("node:url");
-const { chromium } = require("playwright");
 const { serveApp, web } = require("./web_source.js");
+
+let chromium;
+try {
+  ({ chromium } = require("playwright"));
+} catch (error) {
+  if (error.code !== "MODULE_NOT_FOUND") throw error;
+}
+const noBrowser = !chromium && "Playwright is not installed";
 
 const origin = "http://localhost";
 const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
@@ -152,16 +160,92 @@ test("no script and no style file of the room holds a color, a face or the name 
     ["picker.css", "image.css"]);
 });
 
+// The facts of the quiet row under the message box, read from the room's own data: the agents and what wakes them at
+// the left, the open hours at the right. A fact the room does not give is left out, and the order of the row is part of
+// the promise. Every name here is invented.
+const roster = count => Array.from({ length: count }, (_, index) => ({ id: `agent-${index}` }));
+const openWindow = (days, start, end) => ({ days, start, end, zone: "UTC" });
+
+test("the quiet row of facts takes only what the room says, and keeps the agents and the wake at the left", async () => {
+  const { roomFacts } = await load("index.js");
+  for (const [name, snapshot, members, wanted] of [
+    ["two agents that wake on a mention, and no open hours",
+      { members: roster(2), policy: { preset: "mentions", window: null } }, roster(2),
+      [{ side: "start", word: "2 agents" }, { side: "start", word: "wakes on a mention" }]],
+    ["one agent on a schedule, open Monday to Friday",
+      { members: roster(1), policy: { preset: "scheduled", window: openWindow([0, 1, 2, 3, 4], "09:00", "17:00") } },
+      roster(1),
+      [{ side: "start", word: "1 agent" }, { side: "start", word: "a later mention joins the open ask" },
+        { side: "end", word: "Open Mon–Fri 09:00–17:00" }]],
+    ["open every day of the week, and paused",
+      { members: roster(2), policy: { preset: "paused", window: openWindow([6, 5, 4, 3, 2, 1, 0], "00:00", "23:59") } },
+      roster(2),
+      [{ side: "start", word: "2 agents" }, { side: "start", word: "wakes nobody" },
+        { side: "end", word: "Open 00:00–23:59" }]],
+    // The days come in any order and once each; a run in a row is one span, and the other days are listed.
+    ["the days of the window out of order",
+      { members: roster(1), policy: { window: openWindow([4, 1, 4, 2, 3], "08:30", "18:00") } }, roster(1),
+      [{ side: "start", word: "1 agent" }, { side: "end", word: "Open Tue–Fri 08:30–18:00" }]],
+    // A window of a single day is that day on its own, never a span from the day to itself.
+    ["a window of one day",
+      { members: roster(1), policy: { window: openWindow([1], "09:00", "17:00") } }, roster(1),
+      [{ side: "start", word: "1 agent" }, { side: "end", word: "Open Tue 09:00–17:00" }]],
+    ["a day outside the week, and a day that is not a number",
+      { members: roster(1), policy: { window: openWindow([0, 3, 9, "4"], "08:30", "18:00") } }, roster(1),
+      [{ side: "start", word: "1 agent" }, { side: "end", word: "Open Mon, Thu 08:30–18:00" }]],
+    // An older server says nothing of the roster, and a preset the page does not know has no words.
+    ["an older server that names no roster and no wake", { members: undefined, policy: {} }, [], []],
+    ["a wake and a window the page cannot read",
+      { members: undefined, policy: { preset: "toString", window: { days: [], start: "nine", end: "17:00" } } }, [], []],
+    // A clock the server would refuse never becomes a word of its own.
+    ["a clock that is not a time of day",
+      { members: roster(1), policy: { window: openWindow([0, 1], "99:99", "23:59") } }, roster(1),
+      [{ side: "start", word: "1 agent" }]],
+  ]) {
+    assert.deepEqual(roomFacts(snapshot, members), wanted, name);
+  }
+});
+
+// A component needs Preact to draw, so this reads the parts a room puts under its feed, in order.
+test("the quiet row of facts stands under the message bar of a room, and after the line of a person who only reads",
+  async () => {
+  const { roomUnder } = await load("index.js");
+  const under = writes => roomUnder({ writes, roomId: "desk", snapshot: { members: [], policy: {} }, members: [],
+    mention: false, field: () => null });
+  for (const [name, writes, wanted] of [
+    ["a person who may write", true, ["MessageBar", "RoomFacts"]],
+    ["a person who only reads", false, ["ViewOnly", "RoomFacts"]],
+  ]) {
+    assert.deepEqual(under(writes).map(part => part.type.name), wanted, name);
+  }
+  // The line of a person who only reads is drawn by the view: it takes the quiet colour and the centre of the row, and
+  // holds the words of the view. Preact keeps the children of a vnode in its props.
+  const [line] = under(false);
+  const words = part => {
+    const kids = part.props.children;
+    return Array.isArray(kids) ? kids.join("") : String(kids ?? "");
+  };
+  const paragraph = line.type();
+  assert.equal(paragraph.type, "p");
+  assert.equal(paragraph.props.class, "view-only");
+  assert.deepEqual(paragraph.props.style, { color: "var(--muted)", textAlign: "center" });
+  assert.equal(words(paragraph), "View only");
+  // The last part is the component itself: in a room with no fact it draws nothing, and in a room with one it draws a row.
+  const [row] = under(true).slice(-1);
+  assert.equal(row.type({ snapshot: { members: undefined, policy: {} }, members: [] }), null);
+  assert.ok(row.type({ snapshot: { members: roster(1), policy: { preset: "mentions" } }, members: roster(1) }));
+});
+
 // --- The view ---
 
-test("the view has its fixed parts with a room of two", async () => {
+test("the view has its fixed parts with a room of two", { skip: noBrowser }, async () => {
   await withRoom(async ({ page, emit }) => {
     assert.match(await page.evaluate(() => window.testStream.url), /^\/api\/room\/events\?room=desk$/);
     assert.equal(await page.locator(".send-line").textContent(), "Connecting…");
     await emit(fixture);
     await waitForSeq(page, 415);
     assert.deepEqual(await page.locator(".room").evaluate(node => Array.from(node.children, child => child.classList[0])),
-      ["room-head", "feed", "draft-place", "composer"]);
+      ["room-head", "feed", "draft-place", "composer", "room-facts"]);
     assert.equal(await page.locator(".room-title").textContent(), "Desk", "the head has the name alone");
     assert.equal(await page.locator(".send-line").textContent(), "");
     // Nobody follows the work of an agent here: no steps, no states of a delivery, no clock, no acknowledgement.
@@ -198,7 +282,44 @@ test("the view has its fixed parts with a room of two", async () => {
   });
 });
 
-test("a short message is marked, and text, names and mentions stay text", async () => {
+// The quiet row of facts under the message box takes only what the room's own data says: the number of the agents and
+// what wakes them at the left, the open hours at the right. One table of like cases; every name here is invented.
+const FACTS = ".room-facts";
+// The facts of the row, one entry per fact: the `<ul>` holds them, and each `<li>` carries its end and its words.
+const factsOf = page => page.evaluate(selector => [...document.querySelectorAll(`${selector} li`)]
+  .map(row => [row.dataset.side, row.textContent]), FACTS);
+
+test("the quiet row under the message box shows only what the room says, and stands on a wide page alone",
+  { skip: noBrowser }, async () => {
+  for (const [name, extra, wanted] of [
+    ["two agents that wake on a mention, and no open hours", {},
+      [["start", "2 agents"], ["start", "wakes on a mention"]]],
+    ["one agent on a schedule, open Monday to Friday",
+      { members: agents(1), policy: { preset: "scheduled", window: openWindow([0, 1, 2, 3, 4], "09:00", "17:00") } },
+      [["start", "1 agent"], ["start", "a later mention joins the open ask"],
+        ["end", "Open Mon–Fri 09:00–17:00"]]],
+    ["open every day of the week, and paused",
+      { policy: { preset: "paused", paused: true, window: openWindow([6, 5, 4, 3, 2, 1, 0], "00:00", "23:59") } },
+      [["start", "2 agents"], ["start", "wakes nobody"], ["end", "Open 00:00–23:59"]]],
+    ["an older server that names no roster and no window", { members: undefined, policy: {} }, []],
+    ["words the room does not give",
+      { members: undefined, policy: { preset: "toString", window: { days: [], start: "nine", end: "17:00" } } }, []],
+  ]) {
+    await withRoom(async ({ page, emit }) => {
+      await emit(snapshotOf(span(1, 2), extra));
+      await waitForSeq(page, 2);
+      assert.deepEqual(await factsOf(page), wanted, name);
+      assert.equal(await page.locator(FACTS).count(), wanted.length ? 1 : 0, name);
+      if (!wanted.length) return;
+      const size = await page.locator(FACTS).evaluate(node => getComputedStyle(node).fontSize);
+      assert.equal(size, "12px", `${name}: one reading size, 0.75rem`);
+      await page.setViewportSize({ width: 390, height: 740 });
+      assert.equal(await page.locator(FACTS).isVisible(), false, `${name}: a phone has no such row`);
+    });
+  }
+});
+
+test("a short message is marked, and text, names and mentions stay text", { skip: noBrowser }, async () => {
   await withRoom(async ({ page, emit }) => {
     const markup = "<img src=x onerror=alert(1)>";
     await emit(snapshotOf([
@@ -230,7 +351,7 @@ const namesAre = (page, expected) => page.waitForFunction(([rows, words]) => wor
   .catch(async () => assert.deepEqual(await page.locator(`${PEOPLE} .name`).allTextContents(), expected));
 const from = (seq, sender) => message(seq, { role: "user", sender_id: sender, text: `Post ${seq}` });
 
-test("a post of another person has the label of its account, and an own one says You", async () => {
+test("a post of another person has the label of its account, and an own one says You", { skip: noBrowser }, async () => {
   // Nothing in this page sent the post of kite: it came from another device.
   const posts = [from(1, "kite"), from(2, "moss"), from(3, "operator"), from(4, "pebble"), message(5)];
   await withRoom(async ({ page, emit }) => {
@@ -263,7 +384,8 @@ test("a post of another person has the label of its account, and an own one says
   }, { send: route => route.fulfill({ json: { ok: true } }) });
 });
 
-test("the label that an older page brings stays when the next snapshot does not have it", async () => {
+test("the label that an older page brings stays when the next snapshot does not have it", { skip: noBrowser },
+  async () => {
   const history = () => ({ json: { messages: [from(1, "juniper"), message(2)], earlier: null, images: {}, people: { juniper: "Juniper" } } });
   await withRoom(async ({ page, emit }) => {
     await signIn(page, "kite");
@@ -281,7 +403,8 @@ test("the label that an older page brings stays when the next snapshot does not 
 const renamed = [{ ...fixture.members[0], handle: "juniper", handles: ["juniper", "claude-a"] },
   { ...fixture.members[1], handle: "scout", handles: ["scout", "planner-b"] }];
 
-test("an old handle is marked as it was written, and only for a member that the message names", async () => {
+test("an old handle is marked as it was written, and only for a member that the message names", { skip: noBrowser },
+  async () => {
   const cases = [
     ["@Claude-A, then @juniper", ["claude-a"], ["@Claude-A", "@juniper"]],
     ["@scout, not @claude-a or @juniper", ["planner-b"], ["@scout"]],
@@ -303,14 +426,14 @@ test("an old handle is marked as it was written, and only for a member that the 
   });
 });
 
-test("the list of the @ picker has no old handle", async () => {
+test("the list of the @ picker has no old handle", { skip: noBrowser }, async () => {
   const { choicesFor, mentionAt } = await load("mention-picker.js");
   const found = words => choicesFor(mentionAt(words, words.length), snapshotOf([], { members: renamed })).map(row => row.handle);
   assert.deepEqual(found("@"), ["juniper", "scout", "everyone"], "Everyone stands at the end");
   assert.deepEqual(found("@claude-a"), []);
 });
 
-test("each message is shown once across a reconnect", async () => {
+test("each message is shown once across a reconnect", { skip: noBrowser }, async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(snapshotOf(span(1, 5)));
     await waitForSeq(page, 5);
@@ -326,7 +449,8 @@ test("each message is shown once across a reconnect", async () => {
   });
 });
 
-test("a snapshot that does not reach the held list replaces it, and Earlier messages fills the hole", async () => {
+test("a snapshot that does not reach the held list replaces it, and Earlier messages fills the hole",
+  { skip: noBrowser }, async () => {
   let refuse = true;
   const history = params => {
     if (refuse) {
@@ -357,7 +481,7 @@ test("a snapshot that does not reach the held list replaces it, and Earlier mess
   }, { history });
 });
 
-test("an arrival does not move the view; the button counts and jumps", async () => {
+test("an arrival does not move the view; the button counts and jumps", { skip: noBrowser }, async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(snapshotOf(span(1, 30)));
     await waitForSeq(page, 30);
@@ -385,7 +509,7 @@ test("an arrival does not move the view; the button counts and jumps", async () 
   });
 });
 
-test("an empty room offers its members", async () => {
+test("an empty room offers its members", { skip: noBrowser }, async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(snapshotOf([]));
     await page.getByRole("button", { name: "Write to Planner" }).click();
@@ -393,7 +517,8 @@ test("an empty room offers its members", async () => {
   });
 });
 
-test("the members stand once: in the column on a wide screen, as faces in the head on a narrow one", async () => {
+test("the members stand once: in the column on a wide screen, as faces in the head on a narrow one",
+  { skip: noBrowser }, async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(fixture);
     await waitForSeq(page, 415);
@@ -405,7 +530,8 @@ test("the members stand once: in the column on a wide screen, as faces in the he
   });
 });
 
-test("a code box of an agent in a room has its copy button, and one of a person has none", async () => {
+test("a code box of an agent in a room has its copy button, and one of a person has none", { skip: noBrowser },
+  async () => {
   await withRoom(async ({ page, emit }) => {
     const code = "```\nmake test\n```";
     await emit(snapshotOf([message(1, { sender_id: agents(1)[0].id, text: code }), message(2, { role: "user", sender_id: "operator", text: code })],
@@ -416,7 +542,8 @@ test("a code box of an agent in a room has its copy button, and one of a person 
   });
 });
 
-test("on a phone the members are in the three-dot menu, and their faces in the head", async () => {
+test("on a phone the members are in the three-dot menu, and their faces in the head", { skip: noBrowser },
+  async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(fixture);
     await waitForSeq(page, 415);

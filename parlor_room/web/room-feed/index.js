@@ -13,7 +13,7 @@ import { isDirect, roomLabel } from "./direct.js";
 import { Feed, followSnapshots, isShown, roomUi, setRoomUi } from "./feed.js";
 import { DraftImage, openPicker } from "./image.js";
 import { MemberMenu } from "./member-menu.js";
-import { Face, memberName, peopleWords, pressName, providerWords, stateWords, useMembers, withSleepLine } from "./members.js";
+import { Face, agentsWords, memberName, peopleWords, pressName, providerWords, stateWords, useMembers, withSleepLine } from "./members.js";
 import { MentionPicker } from "./mention-picker.js";
 import { cleanText, followPosts, postsOf, restorePosts, sendPost } from "./outbox.js";
 import { loadPitchStyle, withRequest } from "./pitch.js";
@@ -105,9 +105,71 @@ function MessageBar({ roomId, snapshot, members, mention, field }) {
   `;
 }
 
-// In the place of the bar for a person who only reads. It keeps the bar's space to the edges of the page.
-const VIEW_ONLY = { margin: ".3rem var(--room-edge) var(--room-bottom)", color: "var(--muted)", textAlign: "center" };
+// In the place of the bar for a person who only reads. room-feed.css keeps its space to the edges of the page and below
+// it, so that the row of facts can take the space the room keeps below the box.
+const VIEW_ONLY = { color: "var(--muted)", textAlign: "center" };
 const ViewOnly = () => html`<p class="view-only" style=${VIEW_ONLY}>View only</p>`;
+
+// --- The quiet row of facts ---
+
+// What the room's setting says wakes an agent: the preset of its policy. Only a preset the server gives gets words of its
+// own, and each word is what the room does with an ask: a mention opens one, a later mention joins the open one, and a
+// paused room asks nobody.
+const WAKES = Object.freeze({
+  mentions: "wakes on a mention",
+  scheduled: "a later mention joins the open ask",
+  paused: "wakes nobody",
+});
+// The days of a window as words: 0 is Monday. The clock is the one the server accepts: hours 00 to 23, minutes 00 to 59.
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const CLOCK = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
+
+// The open hours of a room in one line, such as "Open Mon–Fri 09:00–17:00", or null when the room holds no window, or a
+// window it cannot read. Every day of the week needs no word for the days; a run of days in a row is one span, and a
+// single day stands as one day, never as a span from the day to itself.
+export function openHours(setting) {
+  if (!setting || !Array.isArray(setting.days)) return null;
+  const clock = value => typeof value === "string" && CLOCK.test(value) ? value : null;
+  const from = clock(setting.start);
+  const to = clock(setting.end);
+  const days = [...new Set(setting.days)].filter(day => Number.isInteger(day) && day >= 0 && day <= 6)
+    .sort((first, next) => first - next);
+  if (!from || !to || !days.length) return null;
+  const words = days.map(day => DAYS[day]);
+  const inARow = days.every((day, at) => at === 0 || day === days[at - 1] + 1);
+  const run = words.length === DAYS.length ? "" : words.length === 1 ? ` ${words[0]}`
+    : inARow ? ` ${words[0]}–${words[words.length - 1]}` : ` ${words.join(", ")}`;
+  return `Open${run} ${from}–${to}`;
+}
+
+// The facts under the message box: how many agents are here and what wakes them at the left, the open hours at the
+// right. Only what the snapshot already says stands here, so a fact the room does not give is left out, and with no fact
+// at all the row has none. The words of each fact say what it is, so none carries a label of its own.
+export function roomFacts(snapshot, members) {
+  const wakes = Object.hasOwn(WAKES, snapshot.policy?.preset) ? WAKES[snapshot.policy.preset] : null;
+  // An older server says nothing of the roster: then there is no number to give.
+  const agents = Array.isArray(snapshot.members) ? agentsWords(members.length) : null;
+  const hours = openHours(snapshot.policy?.window);
+  return [...[agents, wakes].filter(Boolean).map(word => ({ side: "start", word })),
+    ...(hours ? [{ side: "end", word: hours }] : [])];
+}
+
+// The row of facts under the message box; with no fact there is no row to draw.
+function RoomFacts({ snapshot, members }) {
+  const facts = roomFacts(snapshot, members);
+  if (!facts.length) return null;
+  return html`<ul class="room-facts" aria-label="About this room">
+    ${facts.map((fact, index) => html`<li key=${`${fact.side}${index}`} data-side=${fact.side}>${fact.word}</li>`)}
+  </ul>`;
+}
+
+// What a room stands under its feed, in order: the bar of the message for a person who may write, the line of a person
+// who only reads, and the quiet row of facts under both.
+export function roomUnder({ writes, roomId, snapshot, members, mention, field }) {
+  return [writes
+    ? html`<${MessageBar} roomId=${roomId} snapshot=${snapshot} members=${members} mention=${mention} field=${field} />`
+    : html`<${ViewOnly} />`, html`<${RoomFacts} snapshot=${snapshot} members=${members} />`];
+}
 
 // --- The view ---
 
@@ -426,8 +488,7 @@ function Room({ entry }) {
           setRenaming(member.id);
         } : null} />`}
       ${nobody && !silent && noAgents}
-      ${writes ? html`<${MessageBar} roomId=${roomId} snapshot=${snapshot} members=${members} mention=${mention} field=${field} />`
-        : html`<${ViewOnly} />`}
+      ${roomUnder({ writes, roomId, snapshot, members, mention, field })}
       ${details && html`<${RoomDialog} key="details" title=${label} onClose=${() => setRoomUi("details", roomId, undefined)}>
         <${RoomDetails} room=${room} members=${members} direct=${direct} /></${RoomDialog}>`}
       ${listing && html`<${RoomDialog} key="members" title="Members" onClose=${() => setRoomUi("listing", roomId, undefined)}>
