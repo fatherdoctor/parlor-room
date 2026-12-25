@@ -1,20 +1,12 @@
 // "Name and icon" of an agent in the chat list, on two devices that share one server: a long press and the three-dot menu
 // open it, the name wins over the label of the configuration, survives a reload, shows on the other device and goes back.
-// The whole file needs Playwright and Chromium (CHROMIUM_PATH for a system browser), and is not run without them, as
-// scripts/release_check.sh leaves a file that names playwright. tests/test_settings_api.py has the server itself. Every
-// name is invented, and no request leaves the test.
+// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser. tests/test_settings_api.py has the server
+// itself. Every name is invented, and no request leaves the test.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { chromium } = require("playwright");
 const { serveApp } = require("./web_source.js");
-
-let chromium;
-try {
-  ({ chromium } = require("playwright"));
-} catch (error) {
-  // Anything else is a problem of the module, not of this machine.
-  if (error.code !== "MODULE_NOT_FOUND") throw error;
-}
 
 const origin = "http://localhost";
 const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
@@ -26,10 +18,12 @@ async function main() {
   const icons = { rivet: { look: null, face: null }, moss: { look: "rose", face: "owl" } };
   const roomNames = { rivet: "Rivet", moss: "Moss" };
   const saves = [];
+  // What the lists say of a session that is not open and of the room: both are well and have a time.
+  const well = { status: "Connected", lastActivity: 1797724800 };
+  let rivetNow = well;
+  let deskNow = { last_seq: 0, last_note: 0, last_at: 1797724800 };
   const list = () => [
-    // A summary of its own, so that this row is a state that is well and has a time of its own.
-    { id: "rivet", label: "Codex", provider: "codex", kind: "session",
-      summary: { status: "Connected", lastActivity: 1797724800 } },
+    { id: "rivet", label: "Codex", provider: "codex", kind: "session", summary: rivetNow },
     { id: "moss", label: "Claude", provider: "claude", kind: "session" },
     { id: "desk", label: "Signal Lab", kind: "room", form: "group", room_kind: "local",
       members: Object.entries(icons).map(([id, icon]) => ({ id, session: id, ...icon })) },
@@ -53,7 +47,7 @@ async function main() {
       const { pathname } = new URL(route.request().url());
       if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions: list() } });
       if (pathname === "/api/room/summary") {
-        return route.fulfill({ json: { room_generation: fixture.room_generation, last_seq: 0, member_count: 2, paused: false, muted: false } });
+        return route.fulfill({ json: { room_generation: fixture.room_generation, member_count: 2, paused: false, muted: false, ...deskNow } });
       }
       if (pathname === "/api/settings/chat") {
         const { chat, name, look, face } = route.request().postDataJSON();
@@ -135,10 +129,47 @@ async function main() {
     assert.equal(await row(desktop, "rivet").locator(".state-word").textContent(), "Connected");
     assert.equal(await row(desktop, "rivet").locator(".status-dot").getAttribute("aria-label"), "Connected");
     assert.equal(await row(desktop, "rivet").locator(".state-word").isVisible(), false, "a state that is well shows no word");
-    // The word of a room is not one of these words: it counts the agents, and so it stays.
-    assert.equal(await row(desktop, "desk").locator(".session-list-status > span:last-child").textContent(), "Connected · 2 agents");
-    assert.equal(await row(desktop, "desk").locator(".session-list-status > span:last-child").isVisible(), true,
-      "the word of a room stays");
+    // A room that is well shows no word either. Its dot has no text, so the word stays on the page for a screen reader, in a
+    // box of one pixel.
+    const roomWord = row(desktop, "desk").locator(".session-list-status > span:last-child");
+    await becomes(() => roomWord.textContent(), "Connected · 2 agents", "the word of a room");
+    assert.deepEqual(await side(roomWord), [1, 1], "the word of a room that is well is out of sight");
+    const roomTime = row(desktop, "desk").locator(".session-list-time");
+    assert.ok((await side(roomTime))[0] > 1, "nothing is new, so the room shows its time");
+
+    // Something new in a room, a note or a message: a dot in place of the time, and its words for a screen reader.
+    const refresh = () => desktop.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    for (const [now, part, words] of [
+      [{ last_note: 2 }, ".new-notes", "new notes"],
+      [{ last_seq: 3 }, ".unread", "3 new"],
+    ]) {
+      deskNow = { ...deskNow, ...now };
+      await refresh();
+      const news = row(desktop, "desk").locator(part);
+      await news.waitFor();
+      assert.deepEqual(await side(news), [8, 8], `${words}: a dot`);
+      assert.equal(await news.locator(".visually-hidden").textContent(), words);
+      assert.deepEqual(await side(roomTime), [1, 1], `${words}: the dot stands in place of the time`);
+      assert.equal(await font(news, "backgroundColor"), await desktop.evaluate(() => {
+        const probe = document.body.appendChild(document.createElement("i"));
+        probe.style.color = "var(--accent)";
+        const { color } = getComputedStyle(probe);
+        probe.remove();
+        return color;
+      }), `${words}: the main color`);
+      assert.equal((await side(row(desktop, "desk")))[1], 36, `${words}: the row keeps its height`);
+    }
+
+    // The longest word beside a time leaves the name a place.
+    rivetNow = { ...well, pending: 1 };
+    await refresh();
+    const asking = row(desktop, "rivet").locator(".state-word", { hasText: "Waiting for approval" });
+    await asking.waitFor();
+    const [name, word, time] = await Promise.all([row(desktop, "rivet").locator("strong"), asking,
+      row(desktop, "rivet").locator(".session-list-time")].map(part => part.boundingBox()));
+    assert.ok(name.width >= 47 && word.width >= 40 && name.x + name.width <= word.x && word.x + word.width <= time.x,
+      `the name, the word and the time stand side by side: ${JSON.stringify([name, word, time])}`);
+    rivetNow = well;
 
     // The three dots of the open chat.
     await desktop.locator("#open-menu").click();
@@ -239,13 +270,7 @@ async function main() {
   }
 }
 
-// A test that needs a browser is not run without one. The words are the ones scripts/release_check.sh uses for a file of
-// its own, so that a log says what did not run rather than leaving the reason to a stack trace.
-if (!chromium) {
-  console.log("Not run (browser required): tests/test_names_browser.js");
-} else {
-  main().catch(error => {
-    console.error(error);
-    process.exitCode = 1;
-  });
-}
+main().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
