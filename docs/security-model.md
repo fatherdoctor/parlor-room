@@ -324,6 +324,21 @@ and the account allow.
 Before it posts a reply, the runner looks for the member token and the lines of the owner's `secret_files`. This
 catches a plain copy only.
 
+## Search
+
+`GET /api/search` reads the text the page already shows and answers with the matches; it builds no index and keeps no
+copy. Every role that can read (viewer, operator and owner) may search.
+
+What is searched is the messages and the notes of the chats of that person's list: the sessions and the open rooms the
+page shows. A tool step is no message, and no mail is read. An agent that waits for Allow is in no list, so it is in
+no answer, and a room that was deleted drops out of an answer that was already under way.
+
+The route is a read: it has no action word, leaves no audit record, and the text of a search is written nowhere.
+
+The limits: an agent chat is searched over the last seven days only, one answer takes at most 5 seconds, one
+transcript is read to at most 64 MiB, one answer holds 50 hits, and this process runs two searches at once. A third
+one is told to come back (`429 search_busy`, `Retry-After: 1`) instead of waiting.
+
 ## Known limits of the room
 
 - Members that share an account can post as each other.

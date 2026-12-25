@@ -70,6 +70,7 @@ table and the new folders.
 | **approvals** | `approvals_api.py` (new), `claude_permission.py` (new), `gemini_prompts.py` (new), `messages.py` | `/api/decision`, the route of a permission request to its session, text checks |
 | **access** | `access.py`, `audit.py`, `local_socket.py`, `windows_pipe.py` (new) | devices, the cookie, the action log, local peer identity verification |
 | **settings** | `site_config.py`, `config_store.py`, `first_setup.py`, `registry.py`, `settings_api.py` (new) | site and session settings, preview, revision check, rollback |
+| **search** | `search/` (new), `transcript_file.py` | `/api/search`: it reads what the page shows, stores nothing |
 | **room** | `room/` (new package, section 4) | the shared room |
 
 **Sessions: the optional fields of an event for file changes and turns (`snapshot.py`, `Event`).** A field that does
@@ -109,7 +110,7 @@ ROUTES = {
   the handler. A handler cannot skip a check, because it never sees a request that failed one. `/api/enroll` stays
   the one route without a cookie, and it stays in `server.py`.
 - `routes.py` builds the table from a fixed tuple of modules: `sessions_api`, `approvals_api`, `settings_api`,
-  `room.api`, `room.settings_api`. A path that two modules name stops the start with an error.
+  `room.api`, `room.settings_api`, `search.api`. A path that two modules name stops the start with an error.
 - The module tuple changes only with a change to this page.
 - **Binary bodies (2026-12-21).** `Route(handler, action, body="json", max_bytes=None, types=())`. With
   `body="bytes"`, `server.py` checks `Content-Length` and `Content-Type` against the route's own `max_bytes` and
