@@ -1,14 +1,14 @@
-// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
 // The view of a room: the list, the names of the people, the handles, the reconnect and the paging. The picture,
 // the operator's post and the row in the chat list moved, unchanged, to tests/test_room_feed_more.js, so that each
 // file stays under 1,000 lines. That file takes the shared helpers from here. The snapshot is
 // tests/fixtures/room_snapshot.json; every other message is invented, and no request leaves the test.
+// The view needs Playwright and Chromium (CHROMIUM_PATH names a system browser). Without them each test of the view fails,
+// and the checks that need no browser still run.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 const { pathToFileURL } = require("node:url");
-const { chromium } = require("playwright");
 const { serveApp, web } = require("./web_source.js");
 
 const origin = "http://localhost";
@@ -27,6 +27,7 @@ const snapshotOf = (messages, extra = {}) => ({
 });
 
 async function withRoom(run, { sessions = [desk], viewport = { width: 1280, height: 720 }, send, history, summary, hash = "", touch = false, calm = false, locale = "en-US" } = {}) {
+  const { chromium } = require("playwright");
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await browser.newPage({ viewport, locale, isMobile: touch, hasTouch: touch,
@@ -152,6 +153,65 @@ test("no script and no style file of the room holds a color, a face or the name 
     ["picker.css", "image.css"]);
 });
 
+// The facts of the quiet row under the message box, read from the room's own data: the agents and what wakes them at
+// the left, the open hours at the right. A fact the room does not give is left out, and the order of the row is part of
+// the promise. Every name here is invented.
+const roster = count => Array.from({ length: count }, (_, index) => ({ id: `agent-${index}` }));
+const openWindow = (days, start, end, zone = "UTC") => ({ days, start, end, zone });
+
+test("the quiet row of facts takes only what the room says, and keeps the agents and the wake at the left", async () => {
+  const { roomFacts } = await load("index.js");
+  for (const [name, snapshot, members, wanted] of [
+    ["two agents that wake on a mention, and no open hours",
+      { members: roster(2), policy: { preset: "mentions", window: null } }, roster(2),
+      [{ side: "start", word: "2 agents" }, { side: "start", word: "wakes on a mention" }]],
+    ["one agent on a schedule, open Monday to Friday",
+      { members: roster(1), policy: { preset: "scheduled", window: openWindow([0, 1, 2, 3, 4], "09:00", "17:00") } },
+      roster(1),
+      [{ side: "start", word: "1 agent" }, { side: "start", word: "a later mention joins the open ask" },
+        { side: "end", word: "Open Mon–Fri 09:00–17:00 UTC" }]],
+    ["open every day of the week, and paused",
+      { members: roster(2), policy: { preset: "paused", window: openWindow([6, 5, 4, 3, 2, 1, 0], "00:00", "23:59") } },
+      roster(2),
+      [{ side: "start", word: "2 agents" }, { side: "start", word: "wakes nobody" },
+        { side: "end", word: "Open 00:00–23:59 UTC" }]],
+    // The days come in any order and once each; a run in a row is one span, and the other days are listed.
+    ["the days of the window out of order",
+      { members: roster(1), policy: { window: openWindow([4, 1, 4, 2, 3], "08:30", "18:00") } }, roster(1),
+      [{ side: "start", word: "1 agent" }, { side: "end", word: "Open Tue–Fri 08:30–18:00 UTC" }]],
+    // A window of a single day is that day on its own, never a span from the day to itself.
+    ["a window of one day",
+      { members: roster(1), policy: { window: openWindow([1], "09:00", "17:00") } }, roster(1),
+      [{ side: "start", word: "1 agent" }, { side: "end", word: "Open Tue 09:00–17:00 UTC" }]],
+    ["a day outside the week, and a day that is not a number",
+      { members: roster(1), policy: { window: openWindow([0, 3, 9, "4"], "08:30", "18:00") } }, roster(1),
+      [{ side: "start", word: "1 agent" }, { side: "end", word: "Open Mon, Thu 08:30–18:00 UTC" }]],
+    // The hours are of the room's own zone, so the line names it; without a zone there is no line.
+    ["a room in another zone",
+      { members: roster(1), policy: { window: openWindow([1], "09:00", "17:00", "America/New_York") } }, roster(1),
+      [{ side: "start", word: "1 agent" }, { side: "end", word: "Open Tue 09:00–17:00 New York time" }]],
+    ["a window with no zone",
+      { members: roster(1), policy: { window: openWindow([1], "09:00", "17:00", null) } }, roster(1),
+      [{ side: "start", word: "1 agent" }]],
+    // An older server says nothing of the roster, and a preset the page does not know has no words.
+    ["an older server that names no roster and no wake", { members: undefined, policy: {} }, [], []],
+    ["a wake and a window the page cannot read",
+      { members: undefined, policy: { preset: "toString", window: { days: [], start: "nine", end: "17:00" } } }, [], []],
+    // A clock the server would refuse never becomes a word of its own.
+    ["a clock that is not a time of day",
+      { members: roster(1), policy: { window: openWindow([0, 1], "99:99", "23:59") } }, roster(1),
+      [{ side: "start", word: "1 agent" }]],
+  ]) {
+    assert.deepEqual(roomFacts(snapshot, members).map(({ side, word }) => ({ side, word })), wanted, name);
+  }
+  // Where every message is for the one agent, no word of the row asks for a mention.
+  for (const [preset, wanted] of [["mentions", "wakes on every message"],
+    ["scheduled", "a later message joins the open ask"], ["paused", "wakes nobody"]]) {
+    const found = roomFacts({ members: roster(1), policy: { preset } }, roster(1), false);
+    assert.deepEqual(found.map(fact => fact.word), ["1 agent", wanted], preset);
+  }
+});
+
 // --- The view ---
 
 test("the view has its fixed parts with a room of two", async () => {
@@ -161,7 +221,7 @@ test("the view has its fixed parts with a room of two", async () => {
     await emit(fixture);
     await waitForSeq(page, 415);
     assert.deepEqual(await page.locator(".room").evaluate(node => Array.from(node.children, child => child.classList[0])),
-      ["room-head", "feed", "draft-place", "composer"]);
+      ["room-head", "feed", "draft-place", "composer", "room-facts"]);
     assert.equal(await page.locator(".room-title").textContent(), "Desk", "the head has the name alone");
     assert.equal(await page.locator(".send-line").textContent(), "");
     // Nobody follows the work of an agent here: no steps, no states of a delivery, no clock, no acknowledgement.
@@ -196,6 +256,45 @@ test("the view has its fixed parts with a room of two", async () => {
     assert.equal(await person.getAttribute("data-role"), "operator");
     assert.deepEqual([await person.locator(".name").textContent(), await person.locator("small").textContent()], ["You", "Here"]);
   });
+});
+
+// The quiet row of facts under the message box takes only what the room's own data says: the number of the agents and
+// what wakes them at the left, the open hours at the right. One table of like cases; every name here is invented.
+const FACTS = ".room-facts";
+// The facts of the row, one entry per fact: the `<ul>` holds them, and each `<li>` carries its end and its words.
+const factsOf = page => page.evaluate(selector => [...document.querySelectorAll(`${selector} li`)]
+  .map(row => [row.dataset.side, row.textContent]), FACTS);
+
+test("the quiet row under the message box shows only what the room says, and stands on a wide page alone",
+  async () => {
+  for (const [name, extra, wanted] of [
+    ["two agents that wake on a mention, and no open hours", {},
+      [["start", "2 agents"], ["start", "wakes on a mention"]]],
+    ["one agent on a schedule, open Monday to Friday",
+      { members: agents(1), policy: { preset: "scheduled", window: openWindow([0, 1, 2, 3, 4], "09:00", "17:00") } },
+      [["start", "1 agent"], ["start", "a later mention joins the open ask"],
+        ["end", "Open Mon–Fri 09:00–17:00 UTC"]]],
+    ["open every day of the week, and paused",
+      { policy: { preset: "paused", paused: true, window: openWindow([6, 5, 4, 3, 2, 1, 0], "00:00", "23:59") } },
+      [["start", "2 agents"], ["start", "wakes nobody"], ["end", "Open 00:00–23:59 UTC"]]],
+    ["one agent that every message is for", { members: agents(1), room: { ...fixture.room, needs_mention: false } },
+      [["start", "1 agent"], ["start", "wakes on every message"]]],
+    ["an older server that names no roster and no window", { members: undefined, policy: {} }, []],
+    ["words the room does not give",
+      { members: undefined, policy: { preset: "toString", window: { days: [], start: "nine", end: "17:00" } } }, []],
+  ]) {
+    await withRoom(async ({ page, emit }) => {
+      await emit(snapshotOf(span(1, 2), extra));
+      await waitForSeq(page, 2);
+      assert.deepEqual(await factsOf(page), wanted, name);
+      assert.equal(await page.locator(FACTS).count(), wanted.length ? 1 : 0, name);
+      if (!wanted.length) return;
+      const size = await page.locator(FACTS).evaluate(node => getComputedStyle(node).fontSize);
+      assert.equal(size, "12px", `${name}: one reading size, 0.75rem`);
+      await page.setViewportSize({ width: 390, height: 740 });
+      assert.equal(await page.locator(FACTS).isVisible(), false, `${name}: a phone has no such row`);
+    });
+  }
 });
 
 test("a short message is marked, and text, names and mentions stay text", async () => {
@@ -263,7 +362,8 @@ test("a post of another person has the label of its account, and an own one says
   }, { send: route => route.fulfill({ json: { ok: true } }) });
 });
 
-test("the label that an older page brings stays when the next snapshot does not have it", async () => {
+test("the label that an older page brings stays when the next snapshot does not have it",
+  async () => {
   const history = () => ({ json: { messages: [from(1, "juniper"), message(2)], earlier: null, images: {}, people: { juniper: "Juniper" } } });
   await withRoom(async ({ page, emit }) => {
     await signIn(page, "kite");
@@ -281,7 +381,8 @@ test("the label that an older page brings stays when the next snapshot does not 
 const renamed = [{ ...fixture.members[0], handle: "juniper", handles: ["juniper", "claude-a"] },
   { ...fixture.members[1], handle: "scout", handles: ["scout", "planner-b"] }];
 
-test("an old handle is marked as it was written, and only for a member that the message names", async () => {
+test("an old handle is marked as it was written, and only for a member that the message names",
+  async () => {
   const cases = [
     ["@Claude-A, then @juniper", ["claude-a"], ["@Claude-A", "@juniper"]],
     ["@scout, not @claude-a or @juniper", ["planner-b"], ["@scout"]],
@@ -326,7 +427,8 @@ test("each message is shown once across a reconnect", async () => {
   });
 });
 
-test("a snapshot that does not reach the held list replaces it, and Earlier messages fills the hole", async () => {
+test("a snapshot that does not reach the held list replaces it, and Earlier messages fills the hole",
+  async () => {
   let refuse = true;
   const history = params => {
     if (refuse) {
@@ -393,7 +495,8 @@ test("an empty room offers its members", async () => {
   });
 });
 
-test("the members stand once: in the column on a wide screen, as faces in the head on a narrow one", async () => {
+test("the members stand once: in the column on a wide screen, as faces in the head on a narrow one",
+  async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(fixture);
     await waitForSeq(page, 415);
@@ -405,7 +508,8 @@ test("the members stand once: in the column on a wide screen, as faces in the he
   });
 });
 
-test("a code box of an agent in a room has its copy button, and one of a person has none", async () => {
+test("a code box of an agent in a room has its copy button, and one of a person has none",
+  async () => {
   await withRoom(async ({ page, emit }) => {
     const code = "```\nmake test\n```";
     await emit(snapshotOf([message(1, { sender_id: agents(1)[0].id, text: code }), message(2, { role: "user", sender_id: "operator", text: code })],
@@ -416,7 +520,8 @@ test("a code box of an agent in a room has its copy button, and one of a person 
   });
 });
 
-test("on a phone the members are in the three-dot menu, and their faces in the head", async () => {
+test("on a phone the members are in the three-dot menu, and their faces in the head",
+  async () => {
   await withRoom(async ({ page, emit }) => {
     await emit(fixture);
     await waitForSeq(page, 415);

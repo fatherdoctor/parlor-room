@@ -13,7 +13,7 @@ import { isDirect, roomLabel } from "./direct.js";
 import { Feed, followSnapshots, isShown, roomUi, setRoomUi } from "./feed.js";
 import { DraftImage, openPicker } from "./image.js";
 import { MemberMenu } from "./member-menu.js";
-import { Face, memberName, peopleWords, pressName, providerWords, stateWords, useMembers, withSleepLine } from "./members.js";
+import { Face, agentsWords, memberName, peopleWords, pressName, providerWords, stateWords, useMembers, withSleepLine } from "./members.js";
 import { MentionPicker } from "./mention-picker.js";
 import { cleanText, followPosts, postsOf, restorePosts, sendPost } from "./outbox.js";
 import { loadPitchStyle, withRequest } from "./pitch.js";
@@ -105,9 +105,89 @@ function MessageBar({ roomId, snapshot, members, mention, field }) {
   `;
 }
 
-// In the place of the bar for a person who only reads. It keeps the bar's space to the edges of the page.
-const VIEW_ONLY = { margin: ".3rem var(--room-edge) var(--room-bottom)", color: "var(--muted)", textAlign: "center" };
+// In the place of the bar for a person who only reads. room-feed.css keeps its space to the edges of the page and below
+// it, so that the row of facts can take the space the room keeps below the box.
+const VIEW_ONLY = { color: "var(--muted)", textAlign: "center" };
 const ViewOnly = () => html`<p class="view-only" style=${VIEW_ONLY}>View only</p>`;
+
+// --- The quiet row of facts ---
+
+// What the room's setting says wakes an agent: the preset of its policy. Only a preset the server gives gets words of its
+// own, and each word is what the room does with an ask: a mention opens one, a later mention joins the open one, and a
+// paused room asks nobody.
+const WAKES = Object.freeze({
+  mentions: "wakes on a mention",
+  scheduled: "a later mention joins the open ask",
+  paused: "wakes nobody",
+});
+// Where every message is for the one agent (`needsMention` in row.js says no), an ask needs no mention.
+const WAKES_ONE = Object.freeze({ ...WAKES, mentions: "wakes on every message",
+  scheduled: "a later message joins the open ask" });
+// The days of a window as words: 0 is Monday. The clock is the one the server accepts: hours 00 to 23, minutes 00 to 59.
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const CLOCK = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
+
+// The open hours of a room in one line, such as "Open Mon–Fri 09:00–17:00 Chicago time", or null when the room holds no
+// window, or a window it cannot read. The hours are of the room's own zone, so the line names it: the last part of
+// "America/Chicago", and UTC as it is. Every day of the week needs no word for the days; a run of days in a row is one span, and a
+// single day stands as one day, never as a span from the day to itself.
+export function openHours(setting) {
+  if (!setting || !Array.isArray(setting.days)) return null;
+  const clock = value => typeof value === "string" && CLOCK.test(value) ? value : null;
+  const from = clock(setting.start);
+  const to = clock(setting.end);
+  const days = [...new Set(setting.days)].filter(day => Number.isInteger(day) && day >= 0 && day <= 6)
+    .sort((first, next) => first - next);
+  const place = typeof setting.zone === "string" ? setting.zone.split("/").pop().replaceAll("_", " ") : "";
+  if (!from || !to || !days.length || !place) return null;
+  const words = days.map(day => DAYS[day]);
+  const inARow = days.every((day, at) => at === 0 || day === days[at - 1] + 1);
+  const run = words.length === DAYS.length ? "" : words.length === 1 ? ` ${words[0]}`
+    : inARow ? ` ${words[0]}–${words[words.length - 1]}` : ` ${words.join(", ")}`;
+  return `Open${run} ${from}–${to} ${place === "UTC" ? place : `${place} time`}`;
+}
+
+// The facts under the message box: how many agents are here and what wakes them at the left, the open hours at the
+// right. Only what the snapshot already says stands here, so a fact the room does not give is left out, and with no fact
+// at all the row has none. The words of each fact say what it is, so none carries a label of its own; its key names its
+// icon.
+export function roomFacts(snapshot, members, mention = true) {
+  const words = mention ? WAKES : WAKES_ONE;
+  const wakes = Object.hasOwn(words, snapshot.policy?.preset) ? words[snapshot.policy.preset] : null;
+  // An older server says nothing of the roster: then there is no number to give.
+  const agents = Array.isArray(snapshot.members) ? agentsWords(members.length) : null;
+  const hours = openHours(snapshot.policy?.window);
+  return [{ key: "agents", side: "start", word: agents }, { key: "wakes", side: "start", word: wakes },
+    { key: "hours", side: "end", word: hours }].filter(fact => fact.word);
+}
+
+// The line icon before each fact, drawn on a grid of 16 by 16: a person, a bell and a clock.
+const FACT_ICONS = Object.freeze({
+  agents: "M5.5 5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M3 13.5c0-2.5 2-4 5-4s5 1.5 5 4",
+  wakes: "M4 11V7a4 4 0 0 1 8 0v4l1 1H3zM7 14h2",
+  hours: "M2.5 8a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0-11 0M8 5v3l2 1.5",
+});
+
+// The row of facts under the message box; with no fact there is no row to draw.
+function RoomFacts({ snapshot, members, mention }) {
+  const facts = roomFacts(snapshot, members, mention);
+  if (!facts.length) return null;
+  return html`<ul class="room-facts" aria-label="About this room">
+    ${facts.map(({ key, side, word }) => html`<li key=${key} data-key=${key} data-side=${side} title=${word}>
+      <svg class="fact-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${FACT_ICONS[key]} /></svg>
+      <span class="fact-words">${word}</span>
+    </li>`)}
+  </ul>`;
+}
+
+// What a room stands under its feed, in order: the bar of the message for a person who may write, the line of a person
+// who only reads, and the quiet row of facts under both.
+export function roomUnder({ writes, roomId, snapshot, members, mention, field }) {
+  return [writes
+    ? html`<${MessageBar} roomId=${roomId} snapshot=${snapshot} members=${members} mention=${mention} field=${field} />`
+    : html`<${ViewOnly} />`, html`<${RoomFacts} snapshot=${snapshot} members=${members} mention=${mention} />`];
+}
 
 // --- The view ---
 
@@ -426,8 +506,7 @@ function Room({ entry }) {
           setRenaming(member.id);
         } : null} />`}
       ${nobody && !silent && noAgents}
-      ${writes ? html`<${MessageBar} roomId=${roomId} snapshot=${snapshot} members=${members} mention=${mention} field=${field} />`
-        : html`<${ViewOnly} />`}
+      ${roomUnder({ writes, roomId, snapshot, members, mention, field })}
       ${details && html`<${RoomDialog} key="details" title=${label} onClose=${() => setRoomUi("details", roomId, undefined)}>
         <${RoomDetails} room=${room} members=${members} direct=${direct} /></${RoomDialog}>`}
       ${listing && html`<${RoomDialog} key="members" title="Members" onClose=${() => setRoomUi("listing", roomId, undefined)}>

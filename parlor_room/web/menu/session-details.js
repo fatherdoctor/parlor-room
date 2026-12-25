@@ -1,7 +1,7 @@
-// What the provider says about one session: the read-only chips under the desktop composer, the short line in the message
-// box of a phone, and the rows of the Connection details dialog. All read this one model, so they never disagree. A
-// provider detail appears only when the provider gives it, so Claude, Codex and Gemini sessions share one layout and
-// differ only in which chips appear.
+// What the provider says about one session: the one quiet row of facts under the message box of a wide page, the short
+// line in the message box of a phone, and the rows of the Connection details dialog. All read this one model, so they
+// never disagree. A provider detail appears only when the provider gives it, so Claude, Codex and Gemini sessions share
+// one layout and differ only in which facts appear.
 const FIELDS = [
   ["project", "Project"],
   ["branch", "Branch"],
@@ -9,6 +9,18 @@ const FIELDS = [
   ["effort", "Effort"],
   ["permission_mode", "Permissions"],
 ];
+// Where a fact stands in the row under the message box on a wide page: the work of the project at the left, the session
+// itself at the right. Every other key of FIELDS stands at the right (menu/menu.css). A phone has no such row.
+const AT_LEFT = ["project", "branch"];
+// The line icon before each fact of that row, drawn on a grid of 16 by 16: a folder, a fork, a chip, a dial and a shield.
+const ICONS = Object.freeze({
+  project: "M2 4.5A1.5 1.5 0 0 1 3.5 3H6l1.5 2h5A1.5 1.5 0 0 1 14 6.5v5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z",
+  branch: "M3 3.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M3 12.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0"
+    + "M10 5.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M4.5 5v6M11.5 7c0 2.5-7 1.5-7 4",
+  model: "M4.5 4.5h7v7h-7zM6.5 4.5V2M9.5 4.5V2M6.5 14v-2.5M9.5 14v-2.5M4.5 6.5H2M4.5 9.5H2M14 6.5h-2.5M14 9.5h-2.5",
+  effort: "M2.5 12a6 6 0 1 1 11 0M8 9.5l2.5-3",
+  permission_mode: "M8 2l5 2v4c0 3-2 5-5 6c-3-1-5-3-5-6V4z",
+});
 // The permission modes of Claude Code. The page shows any other word as it is.
 const MODES = Object.freeze({
   default: "Asks first",
@@ -122,7 +134,20 @@ function renderPhoneLine(list, text) {
   layer.firstChild.setAttribute("aria-label", `Session details: ${text}`);
 }
 
-// Snapshots arrive every second; the list is rebuilt only when a chip changes, so a text selection survives.
+// The page allows no inline style and no image from a `data:` address, so an icon is an SVG node with plain attributes.
+function factIcon(doc, key) {
+  const space = "http://www.w3.org/2000/svg";
+  const icon = doc.createElementNS(space, "svg");
+  const line = doc.createElementNS(space, "path");
+  for (const [name, value] of [["class", "fact-icon"], ["viewBox", "0 0 16 16"], ["fill", "none"],
+    ["stroke", "currentColor"], ["stroke-width", "1.25"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"],
+    ["aria-hidden", "true"]]) icon.setAttribute(name, value);
+  line.setAttribute("d", ICONS[key]);
+  icon.append(line);
+  return icon;
+}
+
+// Snapshots arrive every second; the list is rebuilt only when a fact changes, so a text selection survives.
 export function renderContextChips(list, session, state) {
   const chips = contextChips(session, state);
   const key = JSON.stringify(chips);
@@ -133,14 +158,17 @@ export function renderContextChips(list, session, state) {
   list.replaceChildren(...chips.map(chip => {
     const item = doc.createElement("li");
     item.dataset.key = chip.key;
+    // Which end of the row the fact stands on (menu/menu.css puts the first fact of the right end at that end).
+    item.dataset.side = AT_LEFT.includes(chip.key) ? "start" : "end";
     item.title = `${chip.label}: ${chip.value}`;
+    // The row shows a small line icon and the value; the words of the label reach a screen reader alone.
     const label = doc.createElement("span");
-    label.className = "chip-label";
+    label.className = "chip-label visually-hidden";
     label.textContent = chip.label;
     const value = doc.createElement("span");
     value.className = "chip-value";
     value.textContent = chip.value;
-    item.append(label, value);
+    item.append(factIcon(doc, chip.key), label, value);
     return item;
   }));
   list.hidden = !chips.length;

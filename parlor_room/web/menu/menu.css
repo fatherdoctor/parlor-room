@@ -1,4 +1,4 @@
-/* The More menu of the header and the list in Connection details. */
+/* The More menu of the header, the list in Connection details, and the row of facts under the message box. */
 .menu-anchor { position: relative; flex: none; }
 .app-menu {
   position: absolute;
@@ -28,3 +28,44 @@
 .connection-details { display: grid; grid-template-columns: auto 1fr; gap: .4rem .9rem; margin-block: .75rem; }
 .connection-details dt { color: var(--muted); }
 .connection-details dd { margin: 0; overflow-wrap: anywhere; }
+
+/* The one quiet row of facts under the message box of a chat, on a wide page only: the work of the project at the left,
+   the session at the right. session-details.js fills the list; shell/layout.css keeps it out of sight below 44.0625rem,
+   where a phone shows its one line instead. Every rule here names the footer, because shell/layout.css holds the rules
+   of the same list at that other width, and it is linked after this file. */
+@media (min-width: 44.0625rem) {
+  /* The row is as wide as the box, and its words begin a pixel short of the text of the box by the frame of the box:
+     the padding of the box and the padding of its text field (composer/composer.css). It is always one row: a value with
+     too little room ends in three dots, and its title has the whole of it. */
+  .conversation-footer .composer-context {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: .9rem;
+    min-inline-size: 0;
+    padding-inline: calc(.3rem + .7rem);
+    color: var(--muted);
+    font-size: .75rem;
+    line-height: 1.3;
+  }
+  /* No frame around a fact: a small line icon stands before it, the value takes the quiet color of the row, and the words of
+     its label reach a screen reader alone. */
+  .conversation-footer .composer-context li {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    min-width: 0;
+    max-inline-size: 18rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+  }
+  .conversation-footer .composer-context .chip-value { color: inherit; }
+  .conversation-footer .composer-context .fact-icon { flex: none; inline-size: .875rem; block-size: .875rem; }
+  /* The names of the project and the branch are the long ones, so they give way before the short words at the right. */
+  .conversation-footer .composer-context [data-side="start"] { flex-shrink: 1000; min-inline-size: 2.75rem; }
+  /* The first fact of the right end stands at that end; the facts of the left stay at the left. */
+  .conversation-footer .composer-context [data-side="end"]:is([data-side="start"] + [data-side="end"], :first-child) {
+    margin-inline-start: auto;
+  }
+}
