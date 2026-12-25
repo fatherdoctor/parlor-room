@@ -31,7 +31,7 @@ from parlor_room.codex_read_bridge import SnapshotRequest
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler
 from parlor_room.local_socket import unix_server
 from parlor_room.sessions import Session
-from parlor_room.terminal_readiness import picture_box, shows
+from parlor_room.terminal_readiness import cells, picture_box, shows
 from parlor_room.transcript import picture_prompt, process_start
 
 
@@ -75,6 +75,7 @@ class Box(terminal.FakeTerminal):
         super().__init__(gate.pane_pid, gate.probe_tag, gate.transcript)
         self.mode, self.draft = mode, draft
         self.gate = gate
+        self.title = ""  # The session name appears in the top divider.
         self.aside = "Kite" if mode == "aside" else ""
         self.off = False
         self.paths = []
@@ -100,7 +101,9 @@ class Box(terminal.FakeTerminal):
 
     def screen(self):
         rows = ("> " + self.draft.replace("\n", "\n  ")).split("\n")
-        return ["----", *(row.rstrip() if self.draft else row for row in rows), "----",
+        top = f"───── {self.title} ─" if self.title else "----"
+        bottom = "─" * cells(top) if self.title else "----"
+        return [top, *(row.rstrip() if self.draft else row for row in rows), bottom,
                 "Prompt stashed" if self.aside else "Ready"]
 
     def call(self, command, *args, **kwargs):
@@ -191,6 +194,66 @@ class Box(terminal.FakeTerminal):
                         print(json.dumps(row), file=out)
             return b"sent"
         raise AssertionError(command)
+
+
+class RedrawingBox(Box):
+    def __init__(self, gate, draft, looks, timeout, dialog):
+        super().__init__(gate, draft=draft)
+        self.old_cursor_reads = looks * 2
+        self.dialog_on_paste = dialog
+        self.redraw_duration = 0.25 if timeout else 0
+        self.redraw_until = 0
+
+    def call(self, command, *args, **kwargs):
+        result = super().call(command, *args, **kwargs)
+        if command == "if-shell" and "paste-buffer" in args[4]:
+            self.redraw_until = time.monotonic() + self.redraw_duration
+        return result
+
+    def values(self):
+        values = super().values()
+        if self.paths and (self.old_cursor_reads or time.monotonic() < self.redraw_until):
+            values["cursor_x"] = 2
+        return values
+
+    def marker(self):
+        marker = super().marker()
+        if self.paths and self.old_cursor_reads:
+            self.old_cursor_reads -= 1
+        return marker
+
+    def screen(self):
+        rows = super().screen()
+        if self.paths and self.old_cursor_reads and self.dialog_on_paste:
+            rows[-1] = "Do you want to proceed?"
+        return rows
+
+
+class LateCursor(Box):
+    """After each new text the first `reads` of the cursor give the old place. An odd number ends inside a look.
+    With `other` the cursor stands on another prompt for that time."""
+
+    def __init__(self, gate, draft, reads, other):
+        super().__init__(gate, draft=draft)
+        self.reads, self.other = reads, other
+        self.left, self.seen, self.place = 0, draft, None
+
+    def values(self):
+        values = super().values()
+        if self.draft != self.seen:
+            self.seen, self.left = self.draft, self.reads
+        if self.left:
+            self.left -= 1
+            x, y = (0, len(super().screen()) - 1) if self.other else self.place
+            return dict(values, cursor_x=x, cursor_y=y)
+        self.place = values["cursor_x"], values["cursor_y"]
+        return values
+
+    def screen(self):
+        rows = super().screen()
+        if self.left and self.other:
+            rows[-1] = "❯ 1. Kite"
+        return rows
 
 
 class MediaBox(terminal.FakeTerminal):
@@ -451,6 +514,58 @@ class Delivery(unittest.TestCase):
         box.paths.clear()
         self.assertEqual(self.send(gate, batch(4))["state"], "unsent")
         self.assertEqual((len(box.entered), box.draft, box.aside), (1, "Kite", ""))
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_picture_composer_redraw(self):
+        for looks, timeout, dialog, state, keys in (
+                (1, False, False, "delivered", "save path enter"),
+                (4, False, False, "delivered", "save path enter"),
+                (0, True, False, "unsent", "save path clear save"),
+                (4, False, True, "unsent", "save path")):
+            with self.subTest(looks=looks, timeout=timeout, dialog=dialog):
+                gate, _ = self.gate()
+                box = RedrawingBox(gate, "Kite", looks, timeout, dialog)
+                gate.call = box.call
+                with patch("parlor_room.claude_terminal.SIGN_WAIT", 0.15):
+                    answer = self.send(gate, batch(), "")
+                self.assertEqual((answer["state"], box.keys, box.off), (state, keys.split(), False))
+                if not dialog:
+                    self.assertEqual((box.draft, box.aside), ("Kite", ""))
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_readable_composer_with_changing_history_is_refused(self):
+        class ChangingHistory(Box):
+            history = 0
+
+            def screen(self):
+                if self.paths:
+                    self.history = 1
+                return super().screen()
+
+            def values(self):
+                return dict(super().values(), history_size=self.history)
+
+        gate, _ = self.gate()
+        box = ChangingHistory(gate)
+        gate.call = box.call
+        answer = self.send(gate, batch(), "")
+        self.assertEqual((answer["state"], box.entered, box.draft, box.off), ("unsent", [], "", False))
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_a_cursor_on_an_old_row_or_moving_inside_a_look(self):
+        for name, draft, text, reads, other, entered in (
+                ("text of three rows", "", "One\ncompacting\nThree", 2, False, ["[Image #1]One\ncompacting\nThree"]),
+                ("draft of two rows goes away", "Kite\nPebble", "", 2, False, ["[Image #1]"]),
+                ("moves inside the first look", "", "Moss", 1, False, ["[Image #1]Moss"]),
+                ("moves inside the second look", "", "Moss", 3, False, ["[Image #1]Moss"]),
+                ("another prompt", "", "", 2, True, [])):
+            with self.subTest(name):
+                gate, _ = self.gate()
+                box = LateCursor(gate, draft, reads, other)
+                gate.call = box.call
+                answer = self.send(gate, batch(), text)
+                self.assertEqual((answer["state"], box.entered, box.draft, box.off),
+                                 ("delivered" if entered else "unsent", entered, draft, False))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_another_box_than_one_more_sign_gets_no_enter(self):
@@ -717,6 +832,65 @@ class Delivery(unittest.TestCase):
             self.assertTrue(shows(box, wanted))
             if wanted.endswith(("\n", " ")):
                 self.assertTrue(box.endswith(wanted[-1]))
+
+    def test_the_top_line_with_a_name(self):
+        """Claude Code 2.1.358 draws one rule character after the session name."""
+        rule = "─" * 12
+        named = "───── Moss ─"
+        long_top = "─── Moss who sorts the notes for a long while ─"
+        long_rule = "─" * cells(long_top)
+        dash = "  ──────────"
+        cases = (
+            ("no name", rule, ["❯\u00a0Moss"], rule, 6, "Moss"),
+            ("one trailing rule character", named, ["❯\u00a0Moss"], rule, 6, "Moss"),
+            ("long name", long_top, ["❯\u00a0Moss"], long_rule, 6, "Moss"),
+            ("multiline draft", named, ["❯\u00a0Moss", "  Kite", "  Pebble"], rule, 8,
+             "Moss\nKite\nPebble"),
+            ("draft with dashes", named, ["❯\u00a0Moss", dash, "  Kite"], rule, 6,
+             "Moss\n──────────\nKite"),
+            ("cursor on dashes", named, ["❯\u00a0Moss", dash], rule, 12, "Moss\n──────────"),
+            ("narrow divider", "──── Moss ─", ["❯\u00a0Moss"], rule, 6, None),
+            ("indented divider", " ───────────", ["❯\u00a0Moss"], rule, 6, None),
+        )
+        for name, top, draft, bottom, x, wanted in cases:
+            with self.subTest(name):
+                self.assertEqual(picture_box([top, *draft, bottom, "Ready"], x, len(draft)), wanted)
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_a_picture_reaches_a_session_with_a_name(self):
+        cases = (
+            ("Moss", "", ["path", "enter"], "[Image #1]"),
+            ("Moss", "Kite", ["path", "text", "enter"], "[Image #1]Kite"),
+            ("Moss who sorts the notes for a long while", "", ["path", "enter"], "[Image #1]"),
+            ("Moss compacting notes", "", ["path", "enter"], "[Image #1]"),
+            ("Moss stashed notes", "", ["path", "enter"], "[Image #1]"),
+        )
+        for title, text, keys, entered in cases:
+            with self.subTest(title=title):
+                gate, box = self.gate()
+                box.title = title
+                answer = self.send(gate, batch(), text)
+                self.assertEqual((answer["state"], box.keys, box.entered), ("delivered", keys, [entered]))
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_a_composer_with_no_top_line(self):
+        fixture = terminal.ClaudeGateTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        gate = fixture.gate
+        gate.transcript = self.transcript
+
+        class NoTop(Box):
+            def screen(self):
+                return ["> ", "────", "Ready"]
+
+            def values(self):
+                return {**Box.values(self), "cursor_x": 2, "cursor_y": 0}
+
+        box = NoTop(gate)
+        gate.call = box.call
+        answer = self.send(gate, batch())
+        self.assertEqual((answer["state"], box.keys), ("unsent", []))
 
     def test_picture_prompt_with_folded_text(self):
         wrapper = '<pasted_content id="fa08">\nOne\nTwo\n</pasted_content id="fa08">'
