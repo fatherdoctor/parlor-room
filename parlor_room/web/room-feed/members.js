@@ -29,28 +29,30 @@ const isDirect = entry => isRoom(entry) && entry.form === "direct";
 const listed = (entry, live) => (live?.id === entry.id ? live.members : entry.members) ?? [];
 
 // The face and the color of every agent of the chat list, by the ID of the agent: { id, label, profile: { name, look,
-// face }, face, color }. The rooms come first, and a group room before a direct one, because two rooms that hold one
-// agent must agree on one face, and each room is worked out alone as the room itself does it. `live` is { id, members } of
-// the open room, and `person` the face that the person who runs the rooms chose, which no agent gets by itself.
+// face }, face, color }. Every unique agent is collected once (group rooms first, then direct rooms, then other sessions)
+// and faces/colors are worked out in a single pass so menu and rooms always agree and no two members of one room get the
+// same standard face. `live` is { id, members } of the open room, and `person` the face that the person chose.
 export function agentLooks(entries, look, live = null, person = null) {
-  const found = new Map();
-  const add = (rows, words, colors) => {
-    for (const { id, name, face, color } of rows) {
-      if (found.has(id)) continue;
-      found.set(id, { id, label: id, profile: { name: text(name), look: color ?? null, face: face ?? null },
-        face: words.get(id), color: colors.get(id) });
-    }
+  const seen = new Map();
+  const collect = (id, row) => {
+    if (typeof id === "string" && !seen.has(id)) seen.set(id, { id, role: "agent", ...row });
   };
-  const agents = entry => listed(entry, live).map(({ id, name, look: color, face }) => ({ id, role: "agent", name, color, face }));
   for (const room of entries.filter(isRoom).sort((first, next) => isDirect(first) - isDirect(next))) {
-    const members = agents(room);
-    add(members, faceWords(members, look, person), colorWords(members));
+    for (const { id, name, look: color, face } of listed(room, live)) {
+      collect(id, { name, color: word(color), face: word(face) });
+    }
   }
-  // The others get what the agents of the rooms leave.
-  const others = entries.filter(entry => !isRoom(entry) && !found.has(entry.id))
-    .map(({ id, given }) => ({ id, role: "agent", color: given?.look, face: given?.face }));
-  const everybody = [...[...found.values()].map(({ id, face, color }) => ({ id, role: "agent", face, color })), ...others];
-  add(others, faceWords(everybody, look, person), colorWords(everybody));
+  for (const entry of entries) {
+    if (!isRoom(entry)) collect(entry.id, { name: null, color: word(entry.given?.look), face: word(entry.given?.face) });
+  }
+  const everybody = [...seen.values()];
+  const words = faceWords(everybody, look, person);
+  const colors = colorWords(everybody);
+  const found = new Map();
+  for (const { id, name, color, face } of everybody) {
+    found.set(id, { id, label: id, profile: { name: text(name), look: color ?? null, face: face ?? null },
+      face: words.get(id), color: colors.get(id) });
+  }
   return { found };
 }
 
@@ -60,15 +62,13 @@ export function useMembers(snapshot) {
   const look = useStore(currentLook);
   const { profile: own } = usePerson();
   const entries = useStore(state => state.sessions) ?? [];
-  const openRoom = useStore(state => state.rooms?.[state.activeId]);
   const members = roster(snapshot);
   const mutes = Array.isArray(snapshot?.mute?.members) ? snapshot.mute.members : [];
   // One agent has one face in every room and in the chat list, so every member takes what the list works out for it. The
-  // open room names its row of the list, and speaks for it with the members of this snapshot, which are newer than the
-  // list. A view that gathers the rows of several rooms passes an object of its own, and keeps the rule of one room.
-  const open = (snapshot === openRoom ? openRoom?.id : snapshot?.room?.id) ?? null;
+  // open room names its row of the list in `snapshot.room.id`, and speaks for it with the members of this snapshot.
+  const open = snapshot?.room?.id ?? null;
   const live = open && entries.some(entry => entry.id === open)
-    ? { id: open, members: members.map(({ id, profile }) => ({ id, role: "agent", look: profile?.look, face: profile?.face })) }
+    ? { id: open, members: members.map(({ id, profile }) => ({ id, role: "agent", name: profile?.name, look: profile?.look, face: profile?.face })) }
     : null;
   const found = live ? agentLooks(entries, look, live, own.face).found : new Map();
   const faces = faceWords(members.map(({ id, role, profile }) => ({ id, role, face: word(profile?.face) })), look, own.face);

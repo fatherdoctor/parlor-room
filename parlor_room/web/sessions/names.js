@@ -110,10 +110,14 @@ function MoveButtons({ id }) {
 // The two names of one agent, as `/api/settings/chat` takes them: `list_name` is the formal name of the list and
 // `room_name` the name in a room. The route calls the formal one `name`, and refuses a wrong one with `invalid_name`; the
 // dialog reads that as the field of the list, so the word becomes `invalid_list_name` here.
-async function saveChat(id, values) {
+async function saveChat(id, values, changed = {}, currentListName = null) {
   try {
-    return await request("/api/settings/chat", { chat: id, name: values.list_name, room_name: values.name,
-      look: values.look, face: values.face });
+    // Only send `room_name` when the user actually changed "Name in rooms", so an icon or formal-name save leaves it alone.
+    return await request("/api/settings/chat", {
+      chat: id, name: changed.listName ? values.list_name : (currentListName ?? null),
+      ...(changed.name ? { room_name: values.name } : {}),
+      look: values.look, face: values.face,
+    });
   } catch (error) {
     if (error?.error === "invalid_name") throw { ...error, error: "invalid_list_name" };
     throw error;
@@ -143,10 +147,10 @@ function NameDialog() {
   if (!agent || !entry || !names) return null;
   return html`<div ref=${wrapper}><${RenameDialog} key=${id} subject=${agent} members=${all} onClose=${() => slice.update(() => null)}
     title=${`Name and icon of ${entry.label}`}
-    save=${async values => {
-      const answer = await saveChat(id, values);
+    save=${async (values, changed = {}) => {
+      const answer = await saveChat(id, values, changed, agent.listName);
       // The row of the list and the rooms that hold this agent show the answer at once.
-      chatNamed(id, { room_name: values.name, look: values.look, face: values.face }, answer);
+      chatNamed(id, { ...(changed.name ? { room_name: values.name } : {}), look: values.look, face: values.face }, answer);
       return answer;
     }} /></div>`;
 }

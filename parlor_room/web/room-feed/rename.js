@@ -151,8 +151,10 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
   const person = subject.role === "operator";
   const hasListName = subject.listName !== undefined;
   // What was chosen stays through every snapshot. An empty name and a null are the values of the configuration.
-  const [listName, setListName] = useState(text(subject.listName) ?? "");
-  const [name, setName] = useState(text(subject.profile?.name) ?? "");
+  const [firstListName] = useState(text(subject.listName) ?? "");
+  const [listName, setListName] = useState(firstListName);
+  const [firstName] = useState(text(subject.profile?.name) ?? "");
+  const [name, setName] = useState(firstName);
   const [nameTyped, setNameTyped] = useState(false);
   const [firstHandle] = useState(text(subject.handle) ?? "");
   const [handle, setHandle] = useState(firstHandle);
@@ -204,9 +206,11 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
   async function send(event) {
     event.preventDefault();
     if (sent.current) return;
+    const listChanged = hasListName && listName.trim() !== firstListName;
+    const nameChanged = name.trim() !== firstName;
     const values = { name: name.trim() || null, look: color, face };
-    // The formal name of the list goes with it, and only for a subject that has one.
-    if (hasListName) values.list_name = listName.trim() || null;
+    // Send the formal name only when the user actually changed it, so another device's rename is never overwritten.
+    if (listChanged) values.list_name = listName.trim() || null;
     // The route needs the other three each time. The handle goes only when the person changed it.
     if (hasHandles && handle.trim() !== firstHandle) values.handle = handle.trim() || null;
     // The present one can be longer than a new one, or have a "-" at an end. It stays valid.
@@ -217,7 +221,7 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
     sent.current = true;
     setRefused({ field: "", note: "" });
     try {
-      await save(values);
+      await save(values, { listName: listChanged, name: nameChanged });
     } catch (error) {
       sent.current = false;
       setRefused(refusal(error, values.handle, others));

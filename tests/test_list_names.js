@@ -71,10 +71,20 @@ async function main() {
     const withSolo = listAgents([solo, ...entries], look).byEntry;
     assert.deepEqual([withSolo.get("solo").id, withSolo.get("solo").face, withSolo.get("solo").listName,
       withSolo.get("solo").profile.name], ["moss", "owl", "Night shift", "Mossy"]);
-    // A direct room alone shows its member as that room does: worked out without the others.
-    const alone = { ...solo, members: [plain("tern")] };
-    assert.equal(listAgents([alone, ...entries], look).byEntry.get("solo").face,
-      faceWords([{ id: "tern", role: "agent" }], look).get("tern"));
+    // All rooms and sessions share one pass, so colliding standard-face IDs across rooms still get distinct faces and the
+    // list and the room agree on every member.
+    assert.equal(new Set(["rivet", "fern", "rook"].map(id => faceWords([{ id, role: "agent" }], look).get(id))).size, 1);
+    const alone = { ...solo, members: [plain("fern")] };
+    assert.notEqual(listAgents([alone, ...entries], look).byEntry.get("solo").face, byEntry.get("rivet").face);
+    const hall = { id: "hall", label: "Hall", kind: "room", form: "group", members: [plain("rivet"), plain("fern")] };
+    const yard = { id: "yard", label: "Yard", kind: "room", form: "group", members: [plain("fern"), plain("rook")] };
+    const shared = [row("rivet"), row("fern"), row("rook"), hall, yard];
+    const sharedList = listAgents(shared, look).byEntry;
+    const sharedRoom = agentLooks(shared, look).found;
+    assert.equal(new Set(["rivet", "fern", "rook"].map(id => sharedList.get(id).face)).size, 3);
+    for (const id of ["rivet", "fern", "rook"]) {
+      assert.deepEqual([sharedRoom.get(id).face, sharedRoom.get(id).color], [sharedList.get(id).face, sharedList.get(id).color], id);
+    }
 
     // No look, and a room that the server could not read: a row without a drawing, and no failure.
     assert.equal(listAgents(entries, null).byEntry.get("rivet").face, "blank");

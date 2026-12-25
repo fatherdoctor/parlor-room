@@ -93,8 +93,8 @@ test("on a phone the text has the only column, so the controls go below it", () 
 test("the text takes the size of a message, and a touch screen keeps 16 px against the zoom", () => {
   const text = rule("textarea");
   assert.equal(text["font-size"], ".875rem");
-  // The floor is for a pointer, never for the width of the window, so a small window on a computer stays at .875rem.
-  const coarse = css.match(/@media \(pointer: coarse\) \{\n  textarea \{([^}]*)\}/);
+  // The floor is for any coarse pointer, also with a trackpad attached, and never for the width of the window.
+  const coarse = css.match(/@media \(any-pointer: coarse\) \{\n  textarea \{([^}]*)\}/);
   assert.ok(coarse, "composer.css has a touch rule for the text");
   assert.equal(coarse[1].trim(), "font-size: max(1.06rem, 16px);");
 });

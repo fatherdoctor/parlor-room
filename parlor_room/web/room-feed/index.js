@@ -492,13 +492,39 @@ function Room({ entry }) {
   const picked = members.find(member => member.id === menu?.id);
   const chosen = picked && opens(picked) ? picked : undefined;
   const renamed = administers ? members.find(member => member.id === renaming) : undefined;
+  // When the room stream brings a member formal name or profile that differs from the chat list, refresh the list at once
+  // so a second open device's side menu updates without waiting for the 10-second poll.
+  const syncedSignature = useRef("");
+  const memberSignature = Array.isArray(snapshot.members)
+    ? JSON.stringify(snapshot.members.map(({ id, session, list_name, profile }) => [
+      id, session ?? null, list_name ?? null, profile?.name ?? null, profile?.look ?? null, profile?.face ?? null,
+    ])) : "";
+  useEffect(() => {
+    if (!memberSignature || syncedSignature.current === memberSignature) return;
+    const list = getState().sessions ?? [];
+    const roomEntry = list.find(one => one.id === roomId);
+    const stale = (snapshot.members ?? []).some(member => {
+      const sessionRow = member.session ? list.find(one => one.id === member.session) : (direct ? roomEntry : null);
+      if (sessionRow && typeof member.list_name === "string" && sessionRow.label !== member.list_name) return true;
+      const roomMember = roomEntry?.members?.find(one => one.id === member.id);
+      return Boolean(roomMember && member.profile && (
+        (roomMember.name ?? null) !== (member.profile.name ?? null)
+        || (roomMember.look ?? null) !== (member.profile.look ?? null)
+        || (roomMember.face ?? null) !== (member.profile.face ?? null)
+      ));
+    });
+    if (!stale) return;
+    syncedSignature.current = memberSignature;
+    void import("../core/legacy-dom.js").then(({ upcalls }) => upcalls("refreshSessionSummaries").refreshSessionSummaries());
+  }, [memberSignature, roomId, direct]);
+
   // A member that has a row of its own in the chat list also has its formal name there, and the dialog then asks for both
-  // names. A runner member has no row, and then the dialog shows the name in the rooms alone. The snapshot says the formal
-  // name in `list_name`, but it holds the label of the configuration when nothing was chosen.
+  // names. Prefer the snapshot's `list_name` (streamed live) over the chat list entry so a second device never opens stale.
   const chatEntry = renamed ? chatOf(renamed) : null;
+  const formalFromSnapshot = renamed?.list_name !== undefined
+    ? (renamed.list_name !== renamed.label ? renamed.list_name : null) : undefined;
   const subject = renamed && (renamed.session || direct)
-    ? { ...renamed, listName: chatEntry?.given?.name
-        ?? (renamed.list_name && renamed.list_name !== renamed.label ? renamed.list_name : null) }
+    ? { ...renamed, listName: formalFromSnapshot !== undefined ? formalFromSnapshot : (chatEntry?.given?.name ?? null) }
     : renamed;
   // A server that keeps names, colors and faces says so with the key `face`, which is null while no face was chosen.
   const canRename = administers && chosen?.profile?.face !== undefined;

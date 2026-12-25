@@ -62,8 +62,8 @@ textarea {
   color: inherit;
 }
 
-/* Keep at least 16 px on a touch screen so a phone does not zoom when the box takes focus. */
-@media (pointer: coarse) {
+/* Keep at least 16 px on any touch-capable screen (including a tablet with a trackpad) so it does not zoom on focus. */
+@media (any-pointer: coarse) {
   textarea { font-size: max(1.06rem, 16px); }
 }
 

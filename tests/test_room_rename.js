@@ -25,7 +25,7 @@ const LAST_DAY = Date.UTC(2027, 0, 21, 12) / 1000;
 const juniper = { ...withHandles[0], handle: "juniper", handles: ["juniper", "kite", "scout"],
   reserved: ["kite", "scout"].map(handle => ({ handle, until: LAST_DAY })), profile: { name: "Juniper", look: "teal", face: null } };
 
-async function withRoom(run, { list = members, removed = [], answer = () => ({ json: { profile: NONE } }),
+async function withRoom(run, { list = members, removed = [], sessions = [desk], answer = () => ({ json: { profile: NONE } }),
   viewport = { width: 1280, height: 720 } } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
@@ -46,7 +46,7 @@ async function withRoom(run, { list = members, removed = [], answer = () => ({ j
     const sends = [];
     await page.route(`${origin}/**`, async route => {
       const { pathname } = new URL(route.request().url());
-      if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions: [desk] } });
+      if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions } });
       if (pathname.startsWith("/api/room/") && route.request().method() === "POST") {
         sends.push([pathname, route.request().postDataJSON()]);
         return route.fulfill(await answer(sends.length));
@@ -145,6 +145,26 @@ test("an agent with a chat of its own is asked for both names, and a runner memb
       assert.deepEqual(sends.at(-1)[1], { room: "desk", member: "planner-b", name: "Critic", look: null, face: null });
     });
   });
+
+test("the formal name prefers the room snapshot over a stale session list, and goes only when changed", async () => {
+  const stale = { id: "claude-a", label: "Stale", kind: "session", given: { name: "Stale" } };
+  await withRoom(async ({ dialog, open, face, button, sends }) => {
+    await open(face(0));
+    const listField = dialog.getByLabel("Name in lists and in its own chat", { exact: true });
+    assert.equal(await listField.inputValue(), "Fresh");
+    await button("Blue").click();
+    await button("Save").click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(sends[0][1], { room: "desk", member: "claude-a", name: "Reviewer", look: "blue", face: null });
+
+    await open(face(0));
+    await listField.fill("Updated");
+    await button("Save").click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(sends[1][1], { room: "desk", member: "claude-a", name: "Reviewer", list_name: "Updated",
+      look: "teal", face: null });
+  }, { sessions: [stale, desk], list: [{ ...members[0], list_name: "Fresh" }, members[1]] });
+});
 
 test("the @ name is there only with the key handles, and is sent only when it was changed", async () => {
   await withRoom(async ({ page, sends, dialog, open, face, field, at, button }) => {
@@ -337,7 +357,7 @@ test("the dialog works by keyboard, and Escape and Cancel send nothing and give 
     await field.press("Enter");
     await dialog.waitFor({ state: "detached" });
     assert.deepEqual(sends.map(([, body]) => body),
-      [{ room: "desk", member: "claude-a", name: "Critic", list_name: FORMAL, look: "blue", face: null }]);
+      [{ room: "desk", member: "claude-a", name: "Critic", look: "blue", face: null }]);
   });
 });
 
@@ -363,7 +383,7 @@ test("the offer and the @ name work by keyboard", async () => {
     await page.keyboard.press("Enter");
     await dialog.waitFor({ state: "detached" });
     assert.deepEqual(sends.map(([, body]) => body), [{ room: "desk", member: "claude-a", name: "Juniper the Gardener",
-      list_name: FORMAL, look: "teal", face: null, handle: "juniper-2" }]);
+      look: "teal", face: null, handle: "juniper-2" }]);
   }, { list: withHandles });
 });
 

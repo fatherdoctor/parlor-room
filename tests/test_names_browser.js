@@ -22,7 +22,8 @@ async function main() {
   const well = { status: "Connected", lastActivity: 1797724800 };
   let rivetNow = well;
   let deskNow = { last_seq: 0, last_note: 0, last_at: 1797724800 };
-  const list = () => [
+  let extraRows = null;
+  const list = () => extraRows ?? [
     { id: "rivet", label: "Codex", provider: "codex", kind: "session", summary: rivetNow },
     { id: "moss", label: "Claude", provider: "claude", kind: "session" },
     { id: "desk", label: "Signal Lab", kind: "room", form: "group", room_kind: "local",
@@ -51,8 +52,9 @@ async function main() {
       }
       if (pathname === "/api/settings/chat") {
         // `name` is the formal name of the list, and `room_name` the name in the rooms.
-        const { chat, name, room_name, look, face } = route.request().postDataJSON();
-        saves.push({ chat, name, room_name, look, face });
+        const body = route.request().postDataJSON();
+        const { chat, name, room_name, look, face } = body;
+        saves.push(body);
         const wrong = value => value === "x".repeat(41);
         if (wrong(name)) return route.fulfill({ status: 422, json: { error: "invalid_name" } });
         if (wrong(room_name)) return route.fulfill({ status: 422, json: { error: "invalid_room_name" } });
@@ -287,7 +289,14 @@ async function main() {
     assert.equal(await desktop.locator(".member-menu .list-name").textContent(), "Day desk");
     await desktop.keyboard.press("Escape");
 
-    // The right button of a mouse, and "Standard" of the list brings the label of the configuration back.
+    // A rename that arrives on the room stream refreshes the side menu without waiting ten seconds.
+    given.rivet = "Swift desk";
+    const streamed = snapshot();
+    streamed.members[0].list_name = "Swift desk";
+    await desktop.evaluate(data => window.testStream.dispatchEvent(new MessageEvent("snapshot", { data })), JSON.stringify(streamed));
+    await becomes(() => nameOf(desktop, "rivet"), "Swift desk", "the room stream refreshes the side menu", 10);
+
+    // The right button of a mouse, and "Standard" of the list brings the label of the configuration back without sending room_name.
     await row(desktop, "moss").click({ button: "right" });
     await dialog(desktop).waitFor();
     assert.equal(await dialog(desktop).locator("#rename-list-name").inputValue(), "Night desk");
@@ -295,7 +304,7 @@ async function main() {
     await dialog(desktop).getByRole("button", { name: "Save" }).click();
     await dialog(desktop).waitFor({ state: "detached" });
     assert.equal(await nameOf(desktop, "moss"), "Claude");
-    assert.equal(saves.at(-1).name, null);
+    assert.deepEqual(saves.at(-1), { chat: "moss", name: null, look: "rose", face: "owl" });
     // A row of several agents has no dialog.
     await row(desktop, "desk").click({ button: "right" });
     assert.equal(await dialog(desktop).count(), 0);
@@ -307,6 +316,29 @@ async function main() {
       await phone.waitForTimeout(300);
       await phone.screenshot({ path: `${process.env.SHOTS}/names-dialog.png` });
     }
+
+    // With no chosen faces and colliding standard-face IDs across rooms, menu and open room agree and share no face.
+    const plain = id => ({ id, session: id, look: null, face: null });
+    extraRows = [
+      { id: "rivet", label: "Rivet", provider: "codex", kind: "session", summary: well },
+      { id: "fern", label: "Fern", provider: "claude", kind: "session", summary: well },
+      { id: "rook", label: "Rook", provider: "codex", kind: "session", summary: well },
+      { id: "hall", label: "Hall", kind: "room", form: "group", room_kind: "local", members: [plain("rivet"), plain("fern")] },
+      { id: "yard", label: "Yard", kind: "room", form: "group", room_kind: "local", members: [plain("fern"), plain("rook")] },
+    ];
+    await desktop.reload();
+    await row(desktop, "yard").click();
+    await desktop.waitForFunction(() => window.testStream?.url.includes("room=yard") && document.documentElement.dataset.look);
+    await desktop.evaluate(data => window.testStream.dispatchEvent(new MessageEvent("snapshot", { data })), JSON.stringify({
+      ...fixture, room: { ...fixture.room, id: "yard", label: "Yard" }, offers: [], removed: [], messages: [],
+      members: ["fern", "rook"].map(id => ({ ...fixture.members[0], id, handle: id, session: id, label: id,
+        profile: { name: null, look: null, face: null } })),
+    }));
+    const yardFaces = desktop.locator(".room-side .member[data-color]:not([data-role]) .face");
+    await yardFaces.nth(1).waitFor();
+    const [fernRoom, rookRoom] = [await yardFaces.nth(0).getAttribute("data-face"), await yardFaces.nth(1).getAttribute("data-face")];
+    assert.notEqual(fernRoom, rookRoom, "two members in the room never share a standard face");
+    assert.deepEqual([await faceOf(desktop, "fern"), await faceOf(desktop, "rook")], [fernRoom, rookRoom]);
     assert.deepEqual([...desktop.errors, ...phone.errors], []);
   } finally {
     await browser.close();
