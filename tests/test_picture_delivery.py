@@ -50,8 +50,7 @@ def end_child(child):
     except subprocess.TimeoutExpired:
         with contextlib.suppress(ProcessLookupError):
             child.kill()
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            child.wait(3)
+        child.wait(3)
 
 
 def picture(shade):
@@ -663,22 +662,19 @@ class Delivery(unittest.TestCase):
             request = {**identity, "type": "send_pictures", "submission": value(), "text": "", "pictures": headers}
             replies.append(adapter.exchange(request, timeout=5, body=body))
 
-        # The worker waits for `resume`, and the cleanup gives it also when a step of the test fails before
-        # its release step. A daemon worker cannot hold the run at its end.
+        self.enterContext(patch.object(gate, "call", side_effect=pause_paste))
+        worker = threading.Thread(target=send, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 5)
         self.addCleanup(resume.set)
-        with patch.object(gate, "call", side_effect=pause_paste):
-            worker = threading.Thread(target=send, daemon=True)
-            worker.start()
-            try:
-                self.assertTrue(paused.wait(2))
-                status = adapter.exchange({"type": "status"}, timeout=1)
-                self.assertEqual((status["ready"], status["pictures"], status["controls"]["stop"]),
-                                 (False, True, False))
-                result = adapter.exchange({**identity, "type": "stop", "turn": value()}, timeout=1)
-                self.assertEqual((result["accepted"], result["reason"], box.keys), (False, "busy", []))
-            finally:
-                resume.set()
-                worker.join(5)
+
+        self.assertTrue(paused.wait(2))
+        status = adapter.exchange({"type": "status"}, timeout=1)
+        self.assertEqual((status["ready"], status["pictures"], status["controls"]["stop"]), (False, True, False))
+        result = adapter.exchange({**identity, "type": "stop", "turn": value()}, timeout=1)
+        self.assertEqual((result["accepted"], result["reason"], box.keys), (False, "busy", []))
+        resume.set()
+        worker.join(5)
         self.assertEqual(([reply["state"] for reply in replies], box.keys), (["delivered"], ["path", "enter"]))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
@@ -713,10 +709,14 @@ class Delivery(unittest.TestCase):
             barrier.wait(timeout=2)
             pictures.attempt(submission, records, lambda a: calls.append(a))
 
-        worker = threading.Thread(target=submit, daemon=True)
+        def submit_in_worker():
+            with contextlib.suppress(threading.BrokenBarrierError):
+                submit()
+
+        worker = threading.Thread(target=submit_in_worker, daemon=True)
+        worker.start()
         self.addCleanup(worker.join, 2)
         self.addCleanup(barrier.abort)
-        worker.start()
         submit()
         worker.join(2)
         self.assertEqual(len(calls), 1)
@@ -981,44 +981,30 @@ except show.Failed:
             self.assertEqual([event["call_id"] for event in shown], ["Scout"])
         self.assertEqual(self.store.open("rivet", shown[0]["pictures"][0]["id"], "kite")[1], PNG)
 
-    def test_a_step_that_fails_in_a_child_leaves_nothing_running(self):
-        """Each child of the table runs a step on purpose: two of them fail and one ends at once. The test ends
-        at once: each worker waits for a release that only the cleanup gives, and the cleanup checks the worker
-        ended, and each sibling is ended by end_child, so no thread or child is left holding the run when a
-        step fails."""
-        for name, program, wanted in (
-                ("a step that raises", "import sys\nsys.stdin.buffer.read()\nraise SystemExit(2)\n", 2),
-                ("a show that no gate takes", "import sys\nfrom parlor_room import show\ntry:\n"
-                 "    show.ask('/none/here', sys.stdin.buffer.read(), 'Moss')\n"
-                 "except show.Failed:\n"
-                 "    sys.exit(3)\n", 3),
-                ("a step that ends at once", "import sys\nsys.stdin.buffer.read()\n", 0)):
-            with self.subTest(name):
-                sibling = subprocess.Popen([sys.executable, "-B", "-c", "import sys; sys.stdin.read()"],
-                                           stdin=subprocess.PIPE)
-                self.addCleanup(end_child, sibling)
-                resume = threading.Event()
-                # A daemon worker cannot hold the run at its end; end_worker below checks the release ends it.
-                worker = threading.Thread(target=resume.wait, args=(10,), daemon=True)
-                worker.start()
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_a_failed_picture_delivery_step_exits_promptly(self):
+        program = """\
+import sys
+import unittest
+from unittest.mock import patch
 
-                # The loop rebinds `resume` and `worker`; end_worker binds this case's objects now, because the
-                # cleanups run only after the loop.
-                def end_worker(release=resume.set, waiter=worker):
-                    # The release is the cleanup's: give it, then look for the worker. A missing release leaves
-                    # the worker waiting, and this raises instead of leaving a thread running.
-                    release()
-                    waiter.join(2)
-                    if waiter.is_alive():
-                        raise RuntimeError("the worker outlived its release")
+from test_picture_delivery import Delivery
 
-                self.addCleanup(end_worker)
-                answer = subprocess.run([sys.executable, "-B", "-c", program], input=PNG,
-                                        capture_output=True, timeout=5)
-                self.assertEqual(answer.returncode, wanted)
-                # The release belongs to the cleanup, not to the step: the worker still waits while the test runs.
-                self.assertFalse(resume.is_set())
-                self.assertTrue(worker.is_alive())
+method, assertion = sys.argv[1:]
+case = Delivery(method)
+with patch.object(case, assertion, side_effect=case.failureException) as fail_step:
+    result = unittest.TextTestRunner(failfast=True).run(case)
+sys.exit(1 if fail_step.called and len(result.failures) == 1 and not result.errors else 2)
+"""
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+        for method, assertion in (
+            ("test_stop_replies_while_picture_send_holds_input", "assertEqual"),
+            ("test_show_is_bound_before_anyone_asks", "assertFalse"),
+        ):
+            with self.subTest(method=method):
+                answer = subprocess.run([sys.executable, "-B", "-c", program, method, assertion],
+                                        env=env, capture_output=True, text=True, timeout=8)
+                self.assertEqual(answer.returncode, 1, answer.stderr)
 
     def test_end_child_kills_a_child_that_ignores_its_closed_input(self):
         """A child that still runs after its input is closed and the wait expired is killed, so it cannot hold
