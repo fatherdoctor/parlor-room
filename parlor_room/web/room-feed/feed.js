@@ -1,7 +1,7 @@
 // The feed of a room: the messages the page holds, how a snapshot and an earlier page join them, and the list of their
 // rows. message.js draws one row.
 import { request } from "../core/api.js";
-import { useStore } from "../core/store.js";
+import { getState, useStore } from "../core/store.js";
 import { currentLook } from "../looks.js";
 import { html, useEffect, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 import { isOwn, postsOf } from "./outbox.js";
@@ -60,21 +60,30 @@ export function joinPage(feed, page) {
   };
 }
 
+// The window of older messages around a search result, when the room shows one, and the list that is shown.
+export const windowOf = (roomId, state = getState()) => roomUi(state).found[roomId]?.messages ? roomUi(state).found[roomId] : null;
+export const shownFeed = (roomId, state = getState()) => windowOf(roomId, state) ?? roomUi(state).feeds[roomId];
+
+// A window from the pages around one hit (search/find.js). `key` says which window it is.
+export const windowFeed = (generation, page, key) =>
+  joinPage({ generation, key, messages: [], images: {}, people: {} }, page);
+
 export async function loadEarlier(roomId) {
-  const feed = roomUi().feeds[roomId];
+  const part = windowOf(roomId) ? "found" : "feeds";
+  const feed = roomUi()[part][roomId];
   if (!feed || feed.earlier === null || feed.loading !== null) return;
   const before = feed.earlier;
-  setRoomUi("feeds", roomId, { ...feed, loading: before, failed: false });
+  setRoomUi(part, roomId, { ...feed, loading: before, failed: false });
   let page = null;
   try {
     page = await request(`/api/room/history?${new URLSearchParams({ room: roomId, before })}`);
   } catch {
     // Shown beside the button, which stays for another try.
   }
-  const current = roomUi().feeds[roomId];
+  const current = roomUi()[part][roomId];
   // The list was replaced while the page was on its way, so the page belongs to a list that is gone.
   if (!current || current.generation !== feed.generation || current.loading !== before) return;
-  setRoomUi("feeds", roomId, page ? joinPage(current, page) : { ...current, loading: null, failed: true });
+  setRoomUi(part, roomId, page ? joinPage(current, page) : { ...current, loading: null, failed: true });
 }
 
 // Runs after every write of the store. Joining here and not in the view keeps the list when the view is closed.
@@ -85,9 +94,15 @@ export function followSnapshots(state) {
     if (Array.isArray(room?.messages) && held?.source !== room.messages) {
       setRoomUi("feeds", id, joinSnapshot(held, room));
     }
+    // A window, and one that is still loading, are of one generation of the room.
+    const past = roomUi().found[id];
+    if (past?.generation !== undefined && Array.isArray(room?.messages)
+        && past.generation !== (room.room_generation ?? null)) setRoomUi("found", id, undefined);
   }
   // A room that left the list, or a refused cookie, takes its messages out of the page's memory.
-  for (const id of Object.keys(roomUi().feeds)) if (!Object.hasOwn(rooms, id)) setRoomUi("feeds", id, undefined);
+  for (const part of ["feeds", "found"]) {
+    for (const id of Object.keys(roomUi()[part])) if (!Object.hasOwn(rooms, id)) setRoomUi(part, id, undefined);
+  }
 }
 
 // --- What this device has seen ---
@@ -186,19 +201,22 @@ const NO_POSTS = Object.freeze([]);
 // `writes` is false for a person who only reads. `onAsk` and `onName` are null for a person who names no agent, and then
 // the first page is not shown.
 export function Feed({ roomId, snapshot, members, about, direct, writes, opens, onMember, onPerson, onChoose, onAsk, onName }) {
-  const feed = useStore(state => roomUi(state).feeds[roomId]);
+  const feed = useStore(state => shownFeed(roomId, state));
+  const past = useStore(state => windowOf(roomId, state));
+  const note = useStore(state => roomUi(state).found[roomId]?.note);
   // Read below through seenSeq; this line draws again when it moves.
   useStore(state => roomUi(state).seen[roomId]);
   const messages = (feed?.messages ?? []).filter(isShown);
   // The person's messages that the room did not show yet stand at the end. The key of a message is the ID that this page
   // gave it, so the copy of the room takes over its row and nothing is drawn anew.
-  const posts = useStore(state => writes ? postsOf(roomId, state) : NO_POSTS).filter(post => !messages.some(item => item.client_msg_id === post.id));
+  // What is on its way stands at the live end, so a window shows none of it.
+  const posts = useStore(state => writes && !windowOf(roomId, state) ? postsOf(roomId, state) : NO_POSTS).filter(post => !messages.some(item => item.client_msg_id === post.id));
   const rows = [...messages.map(item => ({ key: isOwn(item) ? item.client_msg_id : item.id, item })),
     ...posts.map(post => ({ key: post.id, post, item: { id: post.id, kind: "message", role: "user", text: post.text,
       timestamp: post.at, mentions: members.map(member => member.id) } }))];
   // An acknowledgement or an earlier page says that the talk began. A note does not: the person did not speak yet.
   const nameless = useNameless(roomId, members);
-  const first = nameless && onAsk && onName && feed?.messages.every(isNote) === true && !posts.length && feed.earlier === null;
+  const first = !past && nameless && onAsk && onName && feed?.messages.every(isNote) === true && !posts.length && feed.earlier === null;
   const scroller = useRef(null);
   const opened = useRef(false);
   const pinned = useRef(true);
@@ -207,13 +225,17 @@ export function Feed({ roomId, snapshot, members, about, direct, writes, opens, 
   // The look can arrive after the messages and make them higher. A reader who was at the end stays there.
   const look = useStore(currentLook);
   const drawnIn = useRef(look);
-  const follow = !opened.current || !place || place.end || (pinned.current && drawnIn.current !== look);
+  // The window that the last draw showed. A reader who leaves a window goes to the live end.
+  const shownPast = useRef(null);
+  const left = shownPast.current !== null && !past;
+  const follow = left || !opened.current || !place || place.end || (pinned.current && drawnIn.current !== look);
   const seen = feed ? seenSeq(roomId, feed.generation) : null;
-  const arrivals = follow || seen === null ? 0 : messages.filter(item => item.seq > seen && !isNote(item)).length;
+  const arrivals = past || follow || seen === null ? 0 : messages.filter(item => item.seq > seen && !isNote(item)).length;
 
   function settle() {
     if (!scroller.current) return; // A scroll event can arrive after the person left the room.
-    pinned.current = atEnd(scroller.current);
+    // The end of a window is not the end of the talk: nothing there is seen.
+    pinned.current = !past && atEnd(scroller.current);
     if (pinned.current && feed) markSeen(roomId, feed.generation, newestSeq(feed));
   }
 
@@ -228,10 +250,18 @@ export function Feed({ roomId, snapshot, members, about, direct, writes, opens, 
 
   useLayoutEffect(() => {
     drawnIn.current = look;
+    const before = shownPast.current;
+    shownPast.current = past;
     if (!feed) return;
     opened.current = true;
     const sent = newest !== undefined && newest !== sentHere.current;
     sentHere.current = newest ?? sentHere.current;
+    if (past) {
+      // A new window stays where it is, for search/open.js to go to its message.
+      pinned.current = false;
+      if (before?.key === past.key && place) returnTo(scroller.current, place);
+      return;
+    }
     if (follow || sent) return toEnd();
     returnTo(scroller.current, place);
     settle();
@@ -262,6 +292,11 @@ export function Feed({ roomId, snapshot, members, about, direct, writes, opens, 
         members=${members} snapshot=${snapshot} roomId=${roomId} direct=${direct} opens=${opens}
         onMember=${onMember} onPerson=${onPerson} />`)}
       <div class="new-line" role="status" data-new=${arrivals ? "true" : undefined} key="new-line">
+        ${note && html`<p class="found-note">${note}</p>`}
+        ${past && html`<button type="button" class="secondary newest" onClick=${() => {
+          setRoomUi("found", roomId, undefined);
+          scroller.current.focus({ preventScroll: true });
+        }}>Newest messages</button>`}
         ${arrivals > 0 && html`<button type="button" class="primary" onClick=${() => {
           toEnd();
           scroller.current.focus({ preventScroll: true });

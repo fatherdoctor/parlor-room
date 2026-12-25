@@ -20,6 +20,7 @@ from .local_socket import peer_uid
 from .masking import mask_text
 from .snapshot import SHORTENED, Snapshot, file_changes, line_count, session_context, shown_answer, transcript_detail
 from .messages import TERMINAL_MULTILINE, MessageError, display_text, typed_text, validate_message
+from .transcript_file import HISTORY_SECONDS, event_id, open_transcript
 
 
 MAX_TAIL = 256 * 1024
@@ -1072,7 +1073,7 @@ class TranscriptAdapter:
                     if sent.replaced_by(self.followed[index + 1:]):
                         continue
                     before = sent.entry, sent.queued, sent.taken_back
-                    sent.see(row, self.provider, f"{info.st_ino}:{step}:0")
+                    sent.see(row, self.provider, event_id(info, step))
                     if before != (sent.entry, sent.queued, sent.taken_back) and row.get("operation") != "popAll":
                         break
 
@@ -1257,7 +1258,7 @@ class TranscriptAdapter:
 
     def history(self, source, info, end, *, paging=False, before=None):
         cutoff = time.time() - 2 * 60 * 60
-        week = time.time() - 7 * 86400
+        week = time.time() - HISTORY_SECONDS
         newest_first = []
         self.picture_messages = {}
         records = []
@@ -1320,7 +1321,7 @@ class TranscriptAdapter:
                     newest_first.reverse()
                     return newest_first, cursor if recorded is not None and recorded >= week else None
                 seen.add((step, index))
-                event = {"id": f"{info.st_ino}:{step}:{index}", "kind": entry.kind,
+                event = {"id": event_id(info, step, index), "kind": entry.kind,
                          "role": entry.role, "text": entry.text}
                 if isinstance(proof, PicturePrompt) and (entry.role == "user" or entry.text == PICTURE_NOTICE):
                     self.picture_messages[event["id"]] = proof.message
@@ -1360,12 +1361,9 @@ class TranscriptAdapter:
         self.adopt()
         if not self.owner_current() or not self.view or generation != self.view:
             raise ValueError("The conversation changed")
-        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-        with os.fdopen(os.open(self.path, flags), "rb") as source:
-            info = os.fstat(source.fileno())
-            if (not stat.S_ISREG(info.st_mode) or not info.st_nlink
-                    or (self.owner_uid is not None and info.st_uid != self.owner_uid)
-                    or f"{info.st_dev}:{info.st_ino}" != self.generation or not 0 < end <= info.st_size):
+        source, info = open_transcript(self.path, self.owner_uid)
+        with source:
+            if f"{info.st_dev}:{info.st_ino}" != self.generation or not 0 < end <= info.st_size:
                 raise ValueError("The transcript changed")
             source.seek(end - 1)
             if source.read(1) != b"\n" and not raw_position:

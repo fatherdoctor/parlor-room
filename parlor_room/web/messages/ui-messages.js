@@ -55,13 +55,15 @@ function workSince(state) {
 function showWork() {
   const working = element("session-status").dataset.state === "working";
   const last = events.lastElementChild;
-  const line = working && last?.classList.contains("activity") ? last : null;
+  // A window of older messages has no working line: the work is at the live end.
+  const past = Boolean(events.dataset?.window);
+  const line = working && !past && last?.classList.contains("activity") ? last : null;
   for (const old of events.querySelectorAll(".activity[data-live]")) if (old !== line) delete old.dataset.live;
   if (line) {
     line.dataset.live = "true";
     line.querySelector(".activity-clock").textContent = element("working-time").textContent;
   }
-  element("session-status").classList.toggle("visually-hidden", line !== null);
+  element("session-status").classList.toggle("visually-hidden", line !== null || (working && past));
 }
 
 export function sessionStatus(state, label) {
@@ -165,15 +167,27 @@ function keepPictureRows(next, previous, rows) {
 }
 
 export function renderEvents(state, resetScroll = false) {
+  // `found` is a window of older messages around a search result (search/open.js). It is drawn in place of the live
+  // list, and drawn again only when it changes itself: the live data goes on underneath and does not move it.
+  const found = state.found;
+  const drawnBefore = displayedActivity?.state === state ? displayedActivity : null;
+  if (found && !resetScroll && drawnBefore?.found === found && drawnBefore.events === found.events
+      && drawnBefore.loading === found.loadingEarlier) return;
+  // Whatever ends a window leads to the live end.
+  if (!found && drawnBefore?.found) resetScroll = true;
+  // The one place that says which list is shown: the window, or the live one with what is on its way. Nothing works and
+  // nothing waits in a window.
+  const view = found ? { ...state, older: undefined, events: found.events, earlier: found.earlier, outbox: undefined,
+    controls: null, status: "", pending: [], openChips: state.openChips ??= new Set() } : state;
   // The entry that brought the text of a message sent in this page takes over its mark. A picture that the agent shows is a
   // bubble of the agent, though its entry comes from a tool. The address of a picture needs the session.
-  const transcript = [...(state.older ?? []), ...state.events].map(item => {
+  const transcript = [...(view.older ?? []), ...view.events].map(item => {
     const shown = state.matchedEventIds?.has(item.id) ? { ...item, delivery: "delivered" } : item;
     if (item.kind === "picture") return { ...shown, session: state.id, role: "assistant" };
     return item.pictures?.length ? { ...shown, session: state.id } : shown;
   });
-  const rows = [...transcript, ...outboxRows(state, sendAgain)];
-  const sameView = displayedActivity?.state === state && displayedActivity.generation === state.generation;
+  const rows = found ? transcript : [...transcript, ...outboxRows(state, sendAgain)];
+  const sameView = drawnBefore !== null && drawnBefore.generation === state.generation && drawnBefore.found === found;
   const previous = sameView ? displayedActivity.rows : [];
   let append = !resetScroll && previous.length > 0 && previous.length <= rows.length
     && previous.every((item, index) => sameTranscriptEvent(item, rows[index]))
@@ -188,12 +202,15 @@ export function renderEvents(state, resetScroll = false) {
   // A chip of a row that stays can come, go or move with a new row, a late result or the status alone. The number of
   // helpers on the last line can change with the status alone. The whole list is then drawn again, as after a change
   // that is no append.
-  const chips = shownChips(state, transcript);
-  const helpers = rows.length && isStep(rows.at(-1)) ? helperCount(state) : 0;
+  const chips = shownChips(view, transcript);
+  const helpers = rows.length && isStep(rows.at(-1)) ? helperCount(view) : 0;
   const kept = all => JSON.stringify([...all].filter(([index]) => index < from));
   if (append && (kept(displayedActivity.chips) !== kept(chips)
       || (rows.length === previous.length && displayedActivity.helpers !== helpers))) append = false;
   const tail = append && from < previous.length && events.lastElementChild.classList.contains("activity") ? events.lastElementChild : null;
+  // The message of a search result keeps its mark, and the focus, when its row is built again (search/open.js).
+  const marked = sameView ? events.querySelector("[data-found]") : null;
+  const markedFocus = Boolean(marked) && document.activeElement === marked;
   const activityStates = new Map();
   let focusedActivityId;
   let focusedChipId;
@@ -215,7 +232,8 @@ export function renderEvents(state, resetScroll = false) {
     // The page tests run this function without the playback module.
     delete events.dataset.times;
   }
-  displayedActivity = { state, generation: state.generation, rows, chips, helpers };
+  displayedActivity = { state, generation: state.generation, rows, chips, helpers,
+    found, events: found?.events, loading: found?.loadingEarlier };
   if (append) {
     const added = rows.slice(previous.length);
     if (added.some(item => item.role === "user" && item.kind !== "peer")) {
@@ -224,9 +242,9 @@ export function renderEvents(state, resetScroll = false) {
       }
     }
     tail?.remove();
-    events.append(...eventRows(rows, activityStates, from, state));
+    events.append(...eventRows(rows, activityStates, from, view));
   } else if (rows.length) {
-    const drawn = eventRows(rows, activityStates, 0, state);
+    const drawn = eventRows(rows, activityStates, 0, view);
     const next = previous.some(item => item.pictures?.length) ? keepPictureRows(drawn, previous, rows) : drawn;
     // A regrouped tool or reconciled send can rebuild the list around a selected reply.
     // Keep the endpoints only when both messages and their markup are unchanged.
@@ -237,22 +255,46 @@ export function renderEvents(state, resetScroll = false) {
     events.replaceChildren(textElement("p", "No conversation messages yet.", "empty"));
   }
   events.querySelector(".load-earlier")?.remove();
-  if (state.earlier) {
+  events.querySelector(".newest")?.remove();
+  if (view.earlier) {
     const button = textElement("button", "Load earlier", "load-earlier");
     button.type = "button";
-    button.disabled = Boolean(state.loadingEarlier);
+    button.disabled = Boolean((found ?? state).loadingEarlier);
     button.addEventListener("click", () => loadEarlier(state));
     events.prepend(button);
   }
+  if (found) {
+    const button = textElement("button", "Newest messages", "secondary newest");
+    button.type = "button";
+    button.addEventListener("click", () => {
+      // Also a result that is still loading is not wanted any more.
+      state.found = state.finding = undefined;
+      renderEvents(state);
+      renderSessionStatus(state, active.label);
+      conversationHistory.focus({ preventScroll: true });
+    });
+    events.append(button);
+    events.dataset.window = "true";
+  } else if (events.dataset) delete events.dataset.window;
   // The page tests run this function without the working line.
   if (typeof showWork === "function") showWork();
-  conversationHistory.scrollTop = resetScroll || (nearBottom && !selecting) ? conversationHistory.scrollHeight : previousScroll;
+  conversationHistory.scrollTop = resetScroll || (nearBottom && !selecting && !found) ? conversationHistory.scrollHeight : previousScroll;
   if (focusedActivityId !== undefined) {
     for (const item of events.querySelectorAll("[data-activity-id]")) {
       if (item.dataset.activityId === focusedActivityId) {
         item.closest("details").firstElementChild.focus({ preventScroll: true });
         break;
       }
+    }
+  }
+  if (marked) {
+    const key = marked.dataset.messageId === undefined ? "activityId" : "messageId";
+    for (const row of events.querySelectorAll("[data-message-id], [data-activity-id]")) {
+      if (row.dataset[key] !== marked.dataset[key]) continue;
+      row.setAttribute("data-found", "");
+      row.tabIndex = -1;
+      if (markedFocus) row.focus({ preventScroll: true });
+      break;
     }
   }
   if (focusedChipId !== undefined) {
@@ -274,19 +316,24 @@ function sameTranscriptEvent(previous, current) {
 }
 
 async function loadEarlier(state) {
-  if (!active || state.loadingEarlier || !state.earlier) return;
+  // The list that is shown, and that gets the page: the window, or the live one.
+  const list = state.found ?? state;
+  if (!active || list.loadingEarlier || !list.earlier) return;
   const id = active.id;
   const generation = state.generation;
-  const before = state.earlier;
-  state.loadingEarlier = true;
+  const before = list.earlier;
+  list.loadingEarlier = true;
   renderEvents(state);
   try {
     const params = new URLSearchParams({ session: id, generation, before });
     const page = await request(`/api/history?${params}`);
-    if (state.generation !== generation || state.earlier !== before) return;
-    const known = new Set([...(state.older ?? []), ...state.events].map(item => item.id));
-    state.older = [...page.events.filter(item => !known.has(item.id)), ...(state.older ?? [])];
-    state.earlier = page.earlier;
+    if (state.generation !== generation || (state.found ?? state) !== list || list.earlier !== before) return;
+    const held = list === state ? [...(state.older ?? []), ...state.events] : list.events;
+    const known = new Set(held.map(item => item.id));
+    const added = page.events.filter(item => !known.has(item.id));
+    if (list === state) state.older = [...added, ...(state.older ?? [])];
+    else list.events = [...added, ...list.events];
+    list.earlier = page.earlier;
     reconcileOutbox(state);
     if (active?.id === id) {
       const height = conversationHistory.scrollHeight;
@@ -298,7 +345,7 @@ async function loadEarlier(state) {
   } catch {
     if (active?.id === id) setNotice("Could not load earlier messages. Try again.", true);
   } finally {
-    state.loadingEarlier = false;
+    list.loadingEarlier = false;
     if (active?.id === id) renderEvents(state);
   }
 }

@@ -375,6 +375,8 @@ function sendMessage() {
 
 // The person's own message is always in sight at the moment it is sent.
 function showOwnMessage(state) {
+  // A window of older messages goes, and so does one that is still loading.
+  state.found = state.finding = undefined;
   renderEvents(state);
   conversationHistory.scrollTop = conversationHistory.scrollHeight;
   renderFooter();

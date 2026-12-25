@@ -28,6 +28,7 @@ cd parlor-room
 
 - Every registered session in one list, updated live, on a phone or a desktop.
 - Messages rendered as Markdown, with copy that keeps the original text.
+- Search in one chat or in all of them, and a result opens its chat at that message.
 - Replies that wait for a receipt, so you know whether the agent actually got your message.
 - Send at any time, also while an agent works: the message goes to it at once, and nothing waits in a queue of ours.
 - A one-time link per device instead of a password, and one command to revoke them all.

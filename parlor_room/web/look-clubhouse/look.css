@@ -148,7 +148,7 @@
 }
 
 /* What the look draws in every view: corners and marks. The colors above do the rest. */
-[data-look="clubhouse"] .session-button { border-radius: 12px; }
+[data-look="clubhouse"] :is(.session-button, .search-result) { border-radius: 12px; }
 [data-look="clubhouse"] #mobile-session-list .session-button { border-inline-start-width: 4px; }
 [data-look="clubhouse"] #mobile-session-list .session-button[aria-current="true"] { border-inline-start-color: var(--signal); }
 [data-look="clubhouse"] #mobile-session-list .session-button strong { font-weight: 700; }

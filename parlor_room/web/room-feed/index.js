@@ -10,7 +10,7 @@ import { savePerson, usePerson } from "../settings/person.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Asks, askWords } from "./asks.js";
 import { isDirect, roomLabel } from "./direct.js";
-import { Feed, followSnapshots, isShown, roomUi, setRoomUi } from "./feed.js";
+import { Feed, followSnapshots, isShown, roomUi, setRoomUi, shownFeed } from "./feed.js";
 import { DraftImage, openPicker } from "./image.js";
 import { MemberMenu } from "./member-menu.js";
 import { Face, agentsWords, memberName, peopleWords, pressName, providerWords, stateWords, useMembers, withSleepLine } from "./members.js";
@@ -409,7 +409,7 @@ function Room({ entry }) {
   const administers = useStore(state => can("administer", state));
   const silent = useStore(state => isSilent(roomUi(state).feeds[roomId]) && !(writes && postsOf(roomId, state).length));
   // For RowMarks: each change of the rows draws this view, and the feed in it, in one go.
-  const feed = useStore(state => roomUi(state).feeds[roomId]);
+  const feed = useStore(state => shownFeed(roomId, state));
   const posts = useStore(state => postsOf(roomId, state));
   const account = useStore(state => me(state).account);
   // What an entry of the room in the menu "More" opened (rooms/room-menu.js).

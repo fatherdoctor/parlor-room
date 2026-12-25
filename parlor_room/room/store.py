@@ -350,6 +350,17 @@ class Row:
             events.append(event)
         return events
 
+    @staticmethod
+    def before(tx, seq, limit):
+        """The newest `limit` rows below `seq` (None: all of them) that are a message or a note, newest first, as
+        sqlite rows with the columns seq, msg_id, sender_id, sender_role, kind, body and created_at. Notes are left
+        out while `Notes.on(tx)` is false; the kinds `working` and `notice` are never here."""
+        return tx.execute(
+            "SELECT seq, msg_id, sender_id, sender_role, kind, body, created_at FROM messages"
+            " WHERE (:seq IS NULL OR seq < :seq) AND kind IN ('message', 'note')"
+            " AND (:notes OR kind <> 'note') ORDER BY seq DESC LIMIT :limit",
+            {"seq": seq, "limit": limit, "notes": Notes.on(tx)}).fetchall()
+
 
 class Notes:
     """The notes among the messages. A class, because every function of this file is part of its interface."""

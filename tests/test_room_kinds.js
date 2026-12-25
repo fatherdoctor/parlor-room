@@ -392,7 +392,9 @@ for (const viewport of VIEWS) {
         assert.equal(await page.locator("#events").getByText("Choose a chat").isVisible(), !phone);
         if (phone) assert.deepEqual([rail.x, rail.width], [0, viewport.width], "the list is the page");
         await page.keyboard.press("Tab");
-        assert.equal(await focused(), "demo", "the first Tab is in the list");
+        assert.equal(await focused(), "rail-search-field", "the search field stands above the list");
+        await page.keyboard.press("Tab");
+        assert.equal(await focused(), "demo", "the next Tab is in the list");
 
         await page.locator("#open-menu").click();
         await page.getByRole("menuitem", { name: "Settings", exact: true }).click();

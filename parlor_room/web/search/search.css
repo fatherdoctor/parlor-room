@@ -1,0 +1,89 @@
+/* The search line above the chat list, and its results, in the side menu and in the drawer. The colors are the tokens of
+   shell/app.css or of the look. */
+#rail-search, #drawer-search { flex: none; min-inline-size: 0; }
+#rail-search:not(:empty), #drawer-search:not(:empty) { margin-block-end: .6rem; }
+
+/* While the field has a text the results have the place of the list and of the quick links, which stay in the page. */
+#rail-search[data-searching] ~ .rail-chats, #drawer-search[data-searching] ~ nav { display: none; }
+
+/* 16px: a phone zooms into a field with smaller text. */
+.search-field {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: max(2.75rem, 44px);
+  margin: 0;
+  padding: .4rem .75rem;
+  border: 1px solid var(--muted);
+  border-radius: .75rem;
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+  font-size: max(1rem, 16px);
+}
+.search-field::placeholder { color: var(--muted); opacity: 1; }
+.search-field:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+.search-scopes { display: flex; flex-wrap: wrap; gap: .25rem; margin-block-start: .3rem; }
+.search-scopes > button {
+  padding-inline: .65rem;
+  border-radius: 999px;
+  background-color: transparent;
+  color: var(--muted);
+  font-size: .8125rem;
+  font-weight: 500;
+}
+.search-scopes > button[aria-pressed="true"] { background-color: var(--current); color: var(--text); }
+
+.search-status { margin: .25rem .65rem; color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
+.search-status:empty { margin: 0; }
+.search-status > span { display: block; }
+.search-status[data-state="failed"] { color: var(--error); }
+
+.search-results { display: grid; grid-template-columns: minmax(0, 1fr); gap: .25rem; margin: 0; padding: 0; list-style: none; }
+.search-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .1rem;
+  inline-size: 100%;
+  padding: .45rem .65rem;
+  border-width: 1px;
+  border-radius: .5rem;
+  background-color: transparent;
+  color: var(--text);
+  font-weight: 400;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.search-result:hover { background-color: var(--raised); }
+.search-result:focus-visible { outline-offset: -2px; }
+.search-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; column-gap: .5rem; }
+.search-head > strong { min-inline-size: 0; font-size: .875rem; font-weight: 650; }
+.search-head > time { color: var(--muted); font-size: .7rem; font-variant-numeric: tabular-nums; }
+.search-who { color: var(--muted); font-size: .75rem; font-weight: 600; }
+.search-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+  font-size: .8125rem;
+  line-height: 1.4;
+}
+.search-preview > mark { border-radius: 3px; background: var(--mark); color: var(--on-mark, var(--text)); font-weight: 700; }
+
+/* A wide page with a mouse: as low as the rows of the side menu. A finger keeps the whole target. */
+@media (min-width: 44.0625rem) and (pointer: fine) {
+  .search-field { min-block-size: 2rem; padding-block: .2rem; font-size: .8125rem; }
+  .search-scopes > button { min-block-size: 2rem; border-width: 2px; }
+}
+/* The side menu of a wide page does not scroll (rooms/rooms.css), so the results do, as the chats do. */
+@media (min-width: 44.0625rem) {
+  #rail-search[data-searching] { flex: 1 1 0; min-block-size: 0; overflow: auto; margin: 0 -.9rem; padding: 2px .9rem .9rem; }
+}
+
+/* The message of a chosen result, in its chat: a line around it, so the mark is a shape and not only a color. */
+.message[data-found], .activity-item[data-found] { outline: 3px solid var(--accent); outline-offset: 3px; border-radius: .5rem; }
+/* The way from a window of older messages back to the live end, and the word on a message that loads or is gone. */
+.events > .newest { position: sticky; inset-block-end: .25rem; flex: none; align-self: center; margin-inline: auto; }
+.events > .newest, .new-line > .newest, .new-line > .found-note { border-color: transparent; background-color: var(--raised); }
+.new-line:has(> .newest, > .found-note) { text-align: center; }
+.new-line > .found-note { margin: 0 0 .25rem; padding: .25rem .75rem; border-radius: .5rem; font-size: .8125rem; }

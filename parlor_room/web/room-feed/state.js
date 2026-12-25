@@ -7,7 +7,9 @@ import { createSlice, getState } from "../core/store.js";
 //   posts      the messages on their way to the room (outbox.js)
 //   listing    true while the list of the members is open (index.js)
 //   details    true while the dialog with the kind of the room is open (index.js)
-const slice = createSlice("ui.room-feed", { feeds: {}, seen: {}, summaries: {}, posts: {}, listing: {}, details: {} });
+//   found      around a search result (search/open.js): the window of older messages in the form of a feed, or a
+//              `note` while it loads or when it could not
+const slice = createSlice("ui.room-feed", { feeds: {}, seen: {}, summaries: {}, posts: {}, listing: {}, details: {}, found: {} });
 
 export function roomUi(state = getState()) {
   return state["ui.room-feed"];
