@@ -6,9 +6,9 @@ Each request leaves one audit record with the room and the member. The rules are
 `members.py`; the same call twice gives the same answer and changes nothing.
 
 `add` and `remove` write a notice into the room, once for each change, and answer `needs_mention`: whether a message must
-name an agent to ask it. `add` takes every linked agent of the site into a room of the catalog (`catalog.py`), and
-answers `open_asks`, and `handle` when the agent has another one here than its default. Its refusals are `409 not_linked` and
-`limit`.
+name an agent to ask it (`fanout.Audience.unnamed`). `add` takes every linked agent of the site into a room of the
+catalog (`catalog.py`), and answers `open_asks`, and `handle` when the agent has another one here than its default. Its
+refusals are `409 not_linked` and `limit`.
 
 `profile` also takes `name`, `look` and `face`: how the member is shown. All three must be there, and null gives the
 value of the configuration back. A refusal names its field: `422 invalid_name`, `invalid_look` or `invalid_face`, and
@@ -26,6 +26,12 @@ one without them is answered as before. A member cannot call this route, and its
 `POST /api/room/order` takes `room`, `revision`, `in_order` (true or false) and `order` (a list of member IDs, or null
 for the order of the room), and answers with the `policy` of the snapshot. `409 stale_revision`: another device changed
 the policy since `revision`. A one-to-one chat has no order (`409 not_offered`). No agent can reach it.
+
+`POST /api/room/without-name` takes `room`, `revision` and `without_name`, and answers with the `policy` of the
+snapshot, as `/api/room/order` does: `409 stale_revision` for another device, `422 invalid_setting` for a value that is
+not one of the two words, for null and for a missing key, and `409 not_offered` for a one-to-one chat. The word is
+`wait`, the default, which is stored as no row, or `wake_everybody`: what a message of a person that names nobody does
+(`fanout.Audience`).
 """
 
 import secrets
@@ -34,7 +40,7 @@ from dataclasses import replace
 from ..person import KEYS, read_person, write_person, wrong_field
 from ..routes import Response, Route
 from ..site_config import chat_name_key
-from . import catalog, in_order, members, pipeline
+from . import catalog, in_order, members, pipeline, policy
 from .api import configured_room, offers, refusal_response, refusing
 from .pipeline import Message, Principal, Refusal
 
@@ -75,7 +81,7 @@ def remove(gates, room_id, member_id, body):
         changed = gates.members.set_in_room(tx, member_id, False)
         if changed:
             notice(gates, tx, f"{shown_name(gates, tx, member_id)} left the room.")
-        return {"in_room": False, "needs_mention": not gates.fanout.Audience.one(tx)}, changed
+        return {"in_room": False, "needs_mention": not gates.fanout.Audience.unnamed(tx)}, changed
 
 
 def add(gates, room_id, member_id, body):
@@ -87,14 +93,15 @@ def add(gates, room_id, member_id, body):
             alone = len(gates.members.roster(tx)) == 1
             # Before the agent is in: it starts after these lines, so it has nothing to read.
             notice(gates, tx, f"{shown_name(gates, tx, member_id)} joined. It sees the room from here on.")
-            if alone:
+            # Where a message that names nobody asks every agent already, there is no need to say how to ask one.
+            if alone and not gates.fanout.Audience.everybody(tx):
                 notice(gates, tx, "Two agents are here now. Write @name or @everyone to ask.")
             gates.members.set_in_room(tx, member_id, True)
         gates.triggers.expire(tx)
         # No call of `triggers` counts them. One message that asks three agents is one ask here.
         asks = tx.execute("SELECT COUNT(DISTINCT trigger_seq) FROM reply_triggers WHERE state = 'open'"
                           " AND member_id <> ?", (member_id,)).fetchone()[0]
-        answer = {"in_room": True, "open_asks": asks, "needs_mention": not gates.fanout.Audience.one(tx)}
+        answer = {"in_room": True, "open_asks": asks, "needs_mention": not gates.fanout.Audience.unnamed(tx)}
         handle = gates.members.Handles(tx).present[member_id]
         if handle != gates.members.Roster.find(tx.room, member_id).handle:
             answer["handle"] = handle
@@ -155,32 +162,54 @@ def person(request):
     return Response(200, {"person": values})
 
 
-@refusing
-def order(request):
-    """Turn the answers in order on or off, and keep the order of the members."""
-    room = configured_room(request, request.body.get("room"))
-    audit = {"room_id": room.id}
-    try:
-        if room.form == "direct":
-            raise Refusal(409, "not_offered")
-        # Null and a key that is not there would both take the default, and no page means that.
-        if type(request.body.get("in_order")) is not bool or "order" not in request.body:
-            raise Refusal(422, "invalid_setting")
-        change = {"room": {key: request.body[key] for key in ("in_order", "order")}}
-        gates = pipeline.real_gates()
-        # As for a send: the device can be revoked while the request waits, and nothing changes then.
-        with request.settings.access.locked():
-            if not request.device.allowed():
-                return Response(401, {"error": "Open a one-time Parlor Room link"}, audit=audit)
-            with gates.store.transaction(room.id) as tx:
-                gates.policy.SECTION.apply(tx, change, request.body.get("revision"))
-                # A turn ends with the switch, also when the switch is on again before the next look.
-                in_order.advance(tx)
-                answer = {"policy": gates.policy.summary(tx)}
-    except Refusal as refusal:
-        response = refusal_response(refusal)
-        return replace(response, audit={**audit, **response.audit})
-    return Response(200, answer, audit=audit)
+def order_change(body):
+    """The room's change of `/api/room/order`: the answers in order, on or off, and the order of the members. Both of
+    its keys must be in the body."""
+    # Null and a key that is not there would both take the default, and no page means that.
+    if type(body.get("in_order")) is not bool or "order" not in body:
+        raise Refusal(422, "invalid_setting")
+    return {key: body[key] for key in ("in_order", "order")}
+
+
+def without_name_change(body):
+    """The room's change of `/api/room/without-name`: one of the words of `policy.ROOM_KEYS`, and nothing else."""
+    _, words, default = policy.ROOM_KEYS["without_name"]
+    value = body.get("without_name")
+    if value not in words:
+        raise Refusal(422, "invalid_setting")
+    # The default is no row: a server that knows no such key reads it as an unknown key and refuses the whole
+    # policy with `503 policy_unavailable`.
+    return {"without_name": None if value == default else value}
+
+
+def policy_route(word, take):
+    """The route of `order` or of `without_name`: the room, the direct room, the lock, the change, the answer and the
+    audit are the same in both, and `take` only reads the change from the body and refuses a wrong one."""
+    @refusing
+    def handler(request):
+        room = configured_room(request, request.body.get("room"))
+        audit = {"room_id": room.id}
+        try:
+            if room.form == "direct":
+                raise Refusal(409, "not_offered")
+            change = {"room": take(request.body)}
+            gates = pipeline.real_gates()
+            # As for a send: the device can be revoked while the request waits, and nothing changes then.
+            with request.settings.access.locked():
+                if not request.device.allowed():
+                    return Response(401, {"error": "Open a one-time Parlor Room link"}, audit=audit)
+                with gates.store.transaction(room.id) as tx:
+                    gates.policy.SECTION.apply(tx, change, request.body.get("revision"))
+                    # The room settles the turns now, and not at the next look of the controller: a turn ends with
+                    # the switch, also when the switch is on again before the next look.
+                    in_order.advance(tx)
+                    answer = {"policy": gates.policy.summary(tx)}
+        except Refusal as refusal:
+            response = refusal_response(refusal)
+            return replace(response, audit={**audit, **response.audit})
+        return Response(200, answer, audit=audit)
+
+    return Route(handler=handler, action=f"room_{word}")
 
 
 def icons(room):
@@ -250,4 +279,5 @@ def member_route(word, act):
 ROUTES = {("POST", f"/api/room/{act.__name__}"): member_route(act.__name__, act)
           for act in (mute, nudge, remove, add, profile)}
 ROUTES["POST", "/api/room/person"] = Route(handler=person, action="room_person")
-ROUTES["POST", "/api/room/order"] = Route(handler=order, action="room_order")
+ROUTES["POST", "/api/room/order"] = policy_route("order", order_change)
+ROUTES["POST", "/api/room/without-name"] = policy_route("without_name", without_name_change)

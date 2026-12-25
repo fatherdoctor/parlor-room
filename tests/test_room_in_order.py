@@ -575,5 +575,41 @@ class RouteTests(OrderCase):
         self.assertEqual(self.settings_of(), before)
 
 
+class WithoutNameTests(OrderCase):
+    def test_a_save_answers_with_the_policy_and_changes_what_the_room_asks(self):
+        status, answer = self.request("without-name", {"room": "desk", "revision": 0, "without_name": "wake_everybody"})
+        self.assertEqual((status, answer), (200, {"policy": self.snapshot()["policy"]}))
+        self.assertEqual([answer["policy"][key] for key in ("revision", "without_name")], [1, "wake_everybody"])
+        record = json.loads(self.log.getvalue().splitlines()[-1])
+        self.assertEqual([record.get(key) for key in ("action", "result", "room_id")],
+                         ["room_without_name", "accepted", "desk"])
+        self.assertIs(self.snapshot()["room"]["needs_mention"], False)
+        # With one agent left in between, a message without a name still asks everybody, and the room says nothing.
+        for word in ("remove", "add"):
+            self.assertEqual([self.call(word, member=member)[1]["needs_mention"] for member in (SECOND, THIRD)],
+                             [False, False])
+        self.assertFalse([body for body in self.notices() if body.startswith("Two agents")])
+        self.assertEqual(self.request("without-name", {"room": "desk", "revision": 1,
+                                                       "without_name": "wait"})[0], 200)
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM room_policy WHERE key = 'without_name'"), [(0,)])
+        self.assertIs(self.snapshot()["room"]["needs_mention"], True)
+
+    def test_a_refused_request_changes_nothing(self):
+        body = {"room": "desk", "revision": 0, "without_name": "wake_everybody"}
+        cases = [(404, {"room": "attic"}), (409, {"room": "solo"}),
+                 *((422, {"without_name": value}) for value in (None, "everybody", ["wait"]))]
+        for code, fields in cases:
+            with self.subTest(fields=fields):
+                self.assertEqual(self.request("without-name", {**body, **fields})[0], code)
+        self.assertEqual(self.request("without-name", {"room": "desk", "revision": 0})[0], 422)
+        # A save moves the revision on, and the request that names the revision before it is stale.
+        self.assertEqual(self.request("without-name", body)[0], 200)
+        after = self.settings_of()
+        with patch.object(Device, "allowed", return_value=False):
+            self.assertEqual(self.request("without-name", body)[0], 401)
+        self.assertEqual(self.request("without-name", body)[0], 409)
+        self.assertEqual(self.settings_of(), after)
+
+
 if __name__ == "__main__":
     unittest.main()

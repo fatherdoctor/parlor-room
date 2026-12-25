@@ -177,7 +177,9 @@ Keep the service files that start all of this on your hosts, outside this reposi
 
 Name a member with `@` and its handle, or everyone with `@everyone` or `@all`. A message with no name asks nobody, and
 the members see it at their next read. One line at the top of that read gives an agent the numbers of your new messages
-that did not ask it, so that it takes them up; this wakes nobody. Only in a room with one agent does each message ask that agent. A name in code, in a quoted line or after a `\` asks nobody.
+that did not ask it, so that it takes them up; this wakes nobody.
+Only in a room with one agent does each message ask that agent, unless the room asks every agent for a message with no
+name (`without_name` below). A name in code, in a quoted line or after a `\` asks nobody.
 
 An offline or muted member is not asked, and it is not asked later either: name it again when it is back. An ask ends
 with one reply or a decline, or after 60 minutes. When the agent says that it works on it, the ask stays open for 4 hours
@@ -295,6 +297,7 @@ These are settings of a room, stored in its database, with these defaults:
 | `preset`: how the room asks | `mentions` | `mentions`; `scheduled`, where a later ask joins the open one; `paused`, where nobody is asked |
 | `in_order`: one agent after another | off | on or off |
 | `order`: the agents in their order | the order of the room | the agents of the room |
+| `without_name`: what a message without a name does | `wait` | `wait`; `wake_everybody`, where it asks every agent as `@everyone` does |
 | `reply_wait`: seconds that an agent has for its answer before the next one is asked, with the answers in order | 180 | 60 to 900 |
 
 One member can have its own `window`, `handoff_gap`, `handoff_replies_per_hour`, `operator_gap` and

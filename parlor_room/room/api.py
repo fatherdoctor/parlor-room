@@ -101,8 +101,10 @@ def snapshot(gates, room_id, role="owner", access=None):
     from . import fanout
     with gates.store.transaction(room_id) as tx:
         writer = routes.permitted(role, "operator")
-        data = {**gates.store.summary(tx), "room": {**describe_room(tx.room), "needs_mention": not fanout.Audience.one(tx)},
-                "removed": gates.members.removed(tx), "offers": offers(tx.room, role)}
+        # No name is needed where a message that names nobody asks somebody (`fanout.Audience.unnamed`).
+        room = {**describe_room(tx.room), "needs_mention": not fanout.Audience.unnamed(tx)}
+        data = {**gates.store.summary(tx), "room": room, "removed": gates.members.removed(tx),
+                "offers": offers(tx.room, role)}
         if writer:
             wakes = gates.wake.summary(tx) or {}
             data.update(allowance=wakes.get("allowance") or {}, automation=wakes.get("automation") or {},
