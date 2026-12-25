@@ -372,4 +372,10 @@ A signed-in browser can end its own session with `POST /api/logout`, which passe
 
 A signed-in browser can also change how the page looks: its color with `POST /api/settings/color`, and the name and the icon of an agent in the chat list with `POST /api/settings/chat`. Both pass the same checks, take only values of a fixed form, leave a `set_color` or `set_chat` audit record without the name, and write one small file beside the access file; the icon of an agent in a room goes into that room. A name here is for display only: it changes no ID, no handle and no configuration.
 
+An owner can hide or restore an agent row with `POST /api/settings/hidden`. The route checks Host, Origin, sign-in
+and owner role, then checks revocation again under the access lock before it reads or writes the saved choices. It
+leaves a `set_hidden` audit record without the chat ID. Hidden agent rows leave the list for every role; only an owner
+gets the names of hidden rows that are linked now. Hiding is presentation only: it changes no access, stream, grant,
+room or conversation. An absent saved ID can still be restored.
+
 `POST /api/room/person` does the same for how the person is shown in the rooms: a chat name, one of eight color names and a face word. It refuses a name that a reader could take for a member, leaves a `room_person` audit record without the name, and no agent gets the values.

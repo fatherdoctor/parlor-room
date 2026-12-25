@@ -9,7 +9,7 @@ from .onboard.powers import under_tap
 from .person import read_person
 from .room.catalog import open_rooms
 from .routes import Response, Route, Stream, on_session, permitted
-from .settings_api import described, kept_order, ordered_rows
+from .settings_api import chat_group, described, kept_order, ordered_rows, read_hidden
 
 
 # What a viewer gets of a session, by key (docs/designs/card-172.md, section 5.3). A key that is not named here does
@@ -78,6 +78,15 @@ def list_sessions(request):
                 for room in open_rooms(request.settings))
     rows = ordered_rows(rows, kept_order(request.settings, rows))
     site = request.settings.site.description()
+    hidden = read_hidden(request.settings.access)
+    if hidden:
+        hidden_rows = {row["id"]: row for row in rows if row["id"] in hidden and not chat_group(row)}
+        rows = [row for row in rows if row["id"] not in hidden_rows]
+        if permitted(getattr(getattr(request, "device", None), "role", None), "owner"):
+            names = [{"id": chat, "label": hidden_rows[chat].get("given", {}).get("name", hidden_rows[chat]["label"])}
+                     for chat in hidden if chat in hidden_rows]
+            if names:
+                site["hidden"] = names
     # Only a choice that was made: a site without one answers as it always did.
     if color:
         site["color"] = color

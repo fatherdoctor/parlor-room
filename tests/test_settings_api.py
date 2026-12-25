@@ -3,10 +3,12 @@
 import http.client
 import json
 import stat
+from copy import copy
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room import settings_api
+from parlor_room import sessions_api, settings_api
 from parlor_room.access import digest
 from parlor_room.settings_api import beside
 from test_logout import REFUSED_ORIGIN, UNAUTHORIZED, ServedCase
@@ -71,6 +73,71 @@ class ColorTests(ServedCase):
 
 
 STANDARD = {"name": None, "look": None, "face": None}
+
+
+class HiddenTests(ServedCase):
+    def hidden(self, chat, value, token=None, **kwargs):
+        return self.call("POST", "/api/settings/hidden", token, data={"chat": chat, "hidden": value}, **kwargs)
+
+    def test_permissions_validation_and_revocation_leave_the_store_unchanged(self):
+        self.assertEqual(self.hidden("demo", True, self.token), (200, {"chat": "demo", "hidden": True}))
+        path = beside(self.access, "hidden")
+        before = path.read_bytes()
+        for chat, value, expected in [("demo", 1, (422, "invalid_hidden")), ("demo", None, (422, "invalid_hidden")),
+                                      ([], True, (404, "unknown_chat")), ("gone", True, (404, "unknown_chat"))]:
+            with self.subTest(chat=chat, value=value):
+                code, body = self.hidden(chat, value, self.token)
+                self.assertEqual((code, body["error"]), expected)
+                self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.hidden("demo", False), UNAUTHORIZED)
+        self.assertEqual(self.hidden("demo", False, self.token, origin="http://other.test"), REFUSED_ORIGIN)
+        principal = self.access.principal
+        for role in ("viewer", "operator"):
+            with patch.object(self.access, "principal", lambda token: replace(principal(token), role=role)):
+                self.assertEqual(self.hidden("demo", False, self.token)[0], 403)
+        with self.access.locked():
+            answer = self.in_thread(lambda: self.hidden("demo", False, self.other))
+            self.access.sign_out(digest(self.other))
+        self.assertEqual(answer(), UNAUTHORIZED)
+        self.assertEqual(path.read_bytes(), before)
+        records = [json.loads(line) for line in self.log.getvalue().splitlines()]
+        record = next(row for row in records if row.get("action") == "set_hidden" and row.get("result") == "accepted")
+        self.assertNotIn("demo", json.dumps(record))
+        self.assertNotIn("Demo", json.dumps(record))
+
+    def test_filter_labels_roles_and_restore_at_saved_place(self):
+        rows = self.settings.static_sessions
+        for name in ("moss", "kite"):
+            row = copy(rows["demo"])
+            row.id, row.label = name, name.title()
+            rows[name] = row
+        self.call("POST", "/api/settings/chat", self.token, data={"chat": "demo", **STANDARD, "name": "Desk"})
+        self.call("POST", "/api/settings/order", self.token, data={"chat": "kite", "before": "demo"})
+        for name in ("moss", "demo", "moss"):
+            self.assertEqual(self.hidden(name, True, self.token)[0], 200)
+        self.assertEqual(settings_api.read_hidden(self.access), ["moss", "demo"])
+        for role in ("owner", "operator", "viewer", "unknown", None):
+            request = SimpleNamespace(settings=self.settings, query={}, device=SimpleNamespace(role=role))
+            answer = sessions_api.list_sessions(request).data
+            self.assertEqual([row["id"] for row in answer["sessions"]], ["kite"])
+            self.assertEqual(answer["site"].get("hidden"),
+                             [{"id": "moss", "label": "Moss"}, {"id": "demo", "label": "Desk"}]
+                             if role == "owner" else None)
+        self.assertEqual(self.call("GET", "/api/sessions", self.other)[1]["site"]["hidden"],
+                         [{"id": "moss", "label": "Moss"}, {"id": "demo", "label": "Desk"}])
+        request.device = None
+        self.assertNotIn("hidden", sessions_api.list_sessions(request).data["site"])
+        self.assertEqual(self.hidden("demo", False, self.token)[0], 200)
+        self.assertEqual(self.hidden("demo", False, self.token)[0], 200)
+        self.assertEqual([row["id"] for row in self.call("GET", "/api/sessions", self.token)[1]["sessions"]],
+                         ["kite", "demo"])
+        moss = rows.pop("moss")
+        self.assertNotIn("hidden", self.call("GET", "/api/sessions", self.token)[1]["site"])
+        rows["moss"] = moss
+        self.assertNotIn("moss", [row["id"] for row in self.call("GET", "/api/sessions", self.token)[1]["sessions"]])
+        rows.pop("moss")
+        self.assertEqual(self.hidden("moss", False, self.token), (200, {"chat": "moss", "hidden": False}))
+        self.assertEqual(settings_api.read_hidden(self.access), [])
 
 
 class ChatTests(ServedCase):
@@ -164,6 +231,22 @@ class RoomChatTests(RoomCase):
 
     def shown(self, room_id="desk"):
         return {member["id"]: member["profile"] for member in self.snapshot(room_id)["members"]}
+
+    def test_hidden_direct_room_and_group_refusal(self):
+        request = SimpleNamespace(settings=self.settings, body={"chat": "solo", "hidden": True},
+                                  device=SimpleNamespace(allowed=lambda: True))
+        hide = settings_api.saving(settings_api.set_hidden)
+        self.assertEqual(hide(request).data, {"chat": "solo", "hidden": True})
+        path = beside(self.settings.access, "hidden")
+        before = path.read_bytes()
+        request.body["chat"] = "desk"
+        refused = hide(request)
+        self.assertEqual((refused.code, refused.data), (422, {"error": "invalid_hidden"}))
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(set(self.rows()), {"desk", "claude-a"})
+        request.body = {"chat": "solo", "hidden": False}
+        self.assertEqual(hide(request).code, 200)
+        self.assertIn("solo", self.rows())
 
     def test_the_icon_is_the_one_of_the_room_and_the_names_stay_two(self):
         self.assertEqual(self.call("profile", name="Critic", look="rose", face="owl")[0], 200)

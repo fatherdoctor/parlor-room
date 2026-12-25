@@ -9,8 +9,12 @@ of its own for the same agent. The icon is one: for an agent that is in a room i
 the configuration does not change, and an answer always holds it. A group room is no agent and takes only a `face`, its
 picture in the list: a name (`/api/rooms/rename` changes it) and a color are refused. Its picture goes with the room.
 
+`hidden` takes `{"chat": ID, "hidden": true}` or false. An owner can hide an agent row or restore it, even while
+it is absent. Hiding changes the list only; it does not change access to the agent or its conversation.
+
 Each choice belongs to the person and not to a device, so it is in a small file beside the access file, and
-`GET /api/sessions` gives it to every signed-in device. All other settings are edited on the host.
+`GET /api/sessions` applies them to every signed-in device. Only an owner gets hidden-row metadata. All other
+settings are edited on the host.
 """
 
 import json
@@ -38,12 +42,15 @@ def beside(access, name):
     return Path(access.path).with_name(f"{Path(access.path).name}.{name}")
 
 
-def read_beside(access, name, limit):
+def read_beside(access, name, limit, *, complete=False):
     """The JSON of a file of the person's choices, or None: no such file, or one that is damaged. A choice never keeps
     the page from its start."""
     try:
         with open(beside(access, name), encoding="utf-8") as source:
-            return json.loads(source.read(limit))
+            text = source.read(limit + int(complete))
+            if complete and len(text) > limit:
+                return None
+            return json.loads(text)
     except (OSError, ValueError, RecursionError):
         return None
 
@@ -120,20 +127,39 @@ def saving(act):
     return handler
 
 
+def valid_ids(values):
+    """Keep the first occurrence of each printable, bounded ID in a stored list."""
+    if not isinstance(values, list):
+        return []
+    return list(dict.fromkeys(value for value in values
+                              if isinstance(value, str) and 0 < len(value) <= MAX_SESSION_ID
+                              and value.isprintable()))
+
+
 def read_order(access):
     stored = read_beside(access, "order", 4_000_000)
     if not isinstance(stored, dict):
         return [], []
 
-    def ids(field):
-        values = stored.get(field)
-        if not isinstance(values, list):
-            return []
-        return list(dict.fromkeys(value for value in values
-                                  if isinstance(value, str) and 0 < len(value) <= MAX_SESSION_ID
-                                  and value.isprintable()))
+    return valid_ids(stored.get("order")), valid_ids(stored.get("away"))
 
-    return ids("order"), ids("away")
+
+def read_hidden(access):
+    """Read hidden IDs in oldest-first order; a damaged file hides nobody."""
+    if access is None:
+        return []
+    # JSON can encode each supplementary character as two six-character escapes.
+    limit = len('{"hidden": []}\n') + MAX_CHATS * (12 * MAX_SESSION_ID + 4)
+    stored = read_beside(access, "hidden", limit, complete=True)
+    if not isinstance(stored, dict):
+        return []
+    return valid_ids(stored.get("hidden"))[-MAX_CHATS:]
+
+
+def write_hidden(access, hidden):
+    """Replace the hidden IDs; the caller holds the access file lock."""
+    kept = valid_ids(hidden)[-MAX_CHATS:]
+    write_atomic(beside(access, "hidden"), json.dumps({"hidden": kept}) + "\n")
 
 
 def chat_group(row):
@@ -231,6 +257,23 @@ def agent_of(settings, chat):
     raise Refusal(404, "unknown_chat")
 
 
+def set_hidden(request):
+    chat, hidden = request.body.get("chat"), request.body.get("hidden")
+    if not isinstance(hidden, bool):
+        raise Refusal(422, "invalid_hidden")
+    stored = read_hidden(request.settings.access)
+    if not (isinstance(chat, str) and not hidden and chat in stored):
+        if agent_of(request.settings, chat) is None:
+            raise Refusal(422, "invalid_hidden")
+    if hidden and chat not in stored:
+        stored.append(chat)
+        write_hidden(request.settings.access, stored)
+    elif not hidden and chat in stored:
+        stored.remove(chat)
+        write_hidden(request.settings.access, stored)
+    return {"chat": chat, "hidden": hidden}
+
+
 def keep_choice(settings, chat, values):
     """Store the values that are not None for one row of the list, and return them. Without one the row has no choice."""
     chats = without_deleted(settings, read_chats(settings.access))
@@ -269,12 +312,15 @@ def set_chat(request):
 
 
 ORDER_ROUTE = ("POST", "/api/settings/order")
-# Like the other shared settings, order is changed by the owner.
+HIDDEN_ROUTE = ("POST", "/api/settings/hidden")
+# Only the owner changes order and hidden rows.
 PERMISSIONS[ORDER_ROUTE] = "owner"
+PERMISSIONS[HIDDEN_ROUTE] = "owner"
 
 
 ROUTES = {
     ORDER_ROUTE: Route(handler=saving(set_order), action="set_order"),
+    HIDDEN_ROUTE: Route(handler=saving(set_hidden), action="set_hidden"),
     ("POST", "/api/settings/color"): Route(handler=saving(set_color), action="set_color"),
     ("POST", "/api/settings/chat"): Route(handler=saving(set_chat), action="set_chat"),
 }
