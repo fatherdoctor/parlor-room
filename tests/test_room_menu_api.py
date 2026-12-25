@@ -302,6 +302,41 @@ class ProfileTests(MenuCase):
         self.refused(409, "name_taken", settings_api.set_agent_profile, rooms, "claude-a", "planner-b", None, None)
         self.assertEqual((self.profiles(), self.profiles("solo")), ([CRITIC, NO_PROFILE], [CRITIC]))
 
+    def test_list_name_sets_the_formal_name_of_the_chat_list(self):
+        self.assertEqual(self.call("profile", **NO_PROFILE, list_name="Critic")[0], 200)
+        shown = json.loads(api.snapshot(pipeline.real_gates(), "desk", access=self.settings.access))
+        self.assertEqual([member["list_name"] for member in shown["members"]], ["Critic", "Planner"])
+        # A wrong name is refused and changes nothing; null gives the label of the configuration back.
+        self.assertEqual(self.call("profile", **NO_PROFILE, list_name="x" * 41)[0], 422)
+        self.assertEqual(self.call("profile", **NO_PROFILE, list_name=None)[0], 200)
+        shown = json.loads(api.snapshot(pipeline.real_gates(), "desk", access=self.settings.access))
+        self.assertEqual([member["list_name"] for member in shown["members"]], ["Claude desk", "Planner"])
+
+    def test_list_name_of_a_direct_room_chat_that_is_no_session(self):
+        # A runner member has no session here, so the one-to-one chat stands for the room itself.
+        guest = RoomMember(None, "guest-b", "ff" * 32, member_id="guest-b", kind="runner", uid=4243)
+        self.settings.rooms = tuple(replace(room, members=(*room.members, guest)) if room.id == "solo" else room
+                                    for room in self.settings.rooms)
+        store.configure(self.settings.rooms)
+        self.assertEqual(self.request("profile", {"room": "solo", "member": "guest-b", **NO_PROFILE,
+                                                  "list_name": "Guest"})[0], 200)
+        shown = json.loads(api.snapshot(pipeline.real_gates(), "solo", access=self.settings.access))
+        self.assertEqual({member["id"]: member["list_name"] for member in shown["members"]},
+                         {"claude-a": "Claude desk", "guest-b": "Guest"})
+
+    def test_list_name_of_a_member_of_another_site_writes_no_chat(self):
+        # A member of another site has no session here, also when a session of this site has the same ID, and the
+        # snapshot reads no chat under that ID. So the formal name goes to no chat of the site.
+        ghost = RoomMember("claude-a", "ghost", "ee" * 32, member_id="ghost", site="remote", uid=4244)
+        self.settings.rooms = tuple(replace(room, members=(*room.members, ghost)) if room.id == "desk" else room
+                                    for room in self.settings.rooms)
+        store.configure(self.settings.rooms)
+        self.assertEqual(self.request("profile", {"room": "desk", "member": "ghost", **NO_PROFILE,
+                                                  "list_name": "Ghost"})[0], 200)
+        shown = json.loads(api.snapshot(pipeline.real_gates(), "desk", access=self.settings.access))
+        self.assertEqual({member["id"]: member["list_name"] for member in shown["members"]},
+                         {"claude-a": "Claude desk", "planner-b": "Planner", "ghost": "ghost"})
+
 
 class RemovalTests(MenuCase):
     def test_a_member_leaves_during_an_open_ask_and_comes_back_at_the_newest_message(self):

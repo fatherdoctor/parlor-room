@@ -6,8 +6,11 @@ standard.
 `chat` takes `{"chat": ID, "name": NAME, "look": WORD, "face": WORD}`: the name and the icon of one agent in the chat
 list. All of them must be there, and null is the standard. The name is the one of the list alone: a room has a chat name
 of its own for the same agent. The icon is one: for an agent that is in a room it is the one of the room. The label of
-the configuration does not change, and an answer always holds it. A group room is no agent and takes only a `face`, its
-picture in the list: a name (`/api/rooms/rename` changes it) and a color are refused. Its picture goes with the room.
+the configuration does not change, and an answer always holds it. An optional `room_name` key is the site-wide chat
+name of the agent: it writes every open room the agent is in before it writes anything, and a name the person or
+another member takes refuses it (`409 name_taken`). An agent in no room keeps it in its choice. A group room is no
+agent and takes only a `face`, its picture in the list: a name (`/api/rooms/rename` changes it), a color and a
+`room_name` are refused. Its picture goes with the room.
 
 `hidden` takes `{"chat": ID, "hidden": true}` or false. An owner can hide an agent row or restore it, even while
 it is absent. Hiding changes the list only; it does not change access to the agent or its conversation.
@@ -23,10 +26,10 @@ from contextlib import suppress
 from pathlib import Path
 
 from .config_store import write_atomic
-from .person import KEYS, wrong_field
-from .room.catalog import is_deleted, open_rooms
+from .person import KEYS, read_person, wrong_field
+from .room.catalog import is_deleted, open_rooms, usable
 from .room.pipeline import Refusal
-from .room.settings_api import icons, set_icon
+from .room.settings_api import icons, same_name, set_agent_profile, set_icon
 from .routes import PERMISSIONS, Response, Route
 from .site_config import MAX_SESSION_ID
 
@@ -67,14 +70,19 @@ def read_color(access):
 
 
 def good_values(row):
-    """The values of a stored row that can be shown. Each one counts alone."""
+    """The values of a stored row that can be shown. Each one counts alone. `room_name` is the site-wide chat name of
+    an agent; it stays under its own key, because `name` is the one of the chat list."""
     standard = dict.fromkeys(KEYS)
-    return {key: row[key] for key in KEYS
-            if row.get(key) is not None and wrong_field({**standard, key: row[key]}) is None}
+    values = {key: row[key] for key in KEYS
+              if row.get(key) is not None and wrong_field({**standard, key: row[key]}) is None}
+    if row.get("room_name") is not None and wrong_field({**standard, "name": row["room_name"]}) is None:
+        values["room_name"] = row["room_name"]
+    return values
 
 
 def read_chats(access):
-    """What the person chose for each agent: `{ID: {"name", "look", "face"}}`, each key only with a good value."""
+    """What the person chose for each agent: `{ID: {"name", "look", "face", "room_name"}}`, each key only with a good
+    value; `room_name` is there only when the person chose a site-wide chat name."""
     stored = read_beside(access, "chats", MAX_CHATS * 2000)
     found = {}
     for chat, row in stored.items() if isinstance(stored, dict) else ():
@@ -284,6 +292,21 @@ def keep_choice(settings, chat, values):
     return given
 
 
+def set_formal_name(settings, chat, name):
+    """Keep the formal name of one row of the chat list beside the other choices of that row. The caller holds the
+    lock of the access file. Null gives the standard back, and the row goes out when the name was all it held."""
+    chats = without_deleted(settings, read_chats(settings.access))
+    if name is None:
+        row = chats.get(chat)
+        if row is not None:
+            row.pop("name", None)
+            if not row:
+                chats.pop(chat)
+    else:
+        chats[chat] = {**chats.get(chat, {}), "name": name}
+    write_chats(settings.access, chats)
+
+
 def set_chat(request):
     settings, body = request.settings, request.body
     chat = body.get("chat")
@@ -291,10 +314,17 @@ def set_chat(request):
     if wrong := wrong_field(body):
         raise Refusal(422, f"invalid_{wrong}")
     name, look, face = (body[key] for key in KEYS)
+    if "room_name" in body:
+        # The site-wide chat name is checked as any chat name, for a reader takes it as one.
+        if wrong_field({**dict.fromkeys(KEYS), "name": body["room_name"]}) is not None:
+            raise Refusal(422, "invalid_room_name")
     if agent is None:
         for key in ("name", "look"):
             if body[key] is not None:
                 raise Refusal(422, f"invalid_{key}")
+        if body.get("room_name") is not None:
+            # A group room is no agent: `/api/rooms/rename` gives its label, not this route.
+            raise Refusal(422, "invalid_room_name")
         return {"chat": chat, "agent": None, "given": keep_choice(settings, chat, {"face": face})}
     # A live member has the ID of its session. A member that was taken out of its room is not in it.
     rooms = []
@@ -306,8 +336,23 @@ def set_chat(request):
         if any(member["id"] == agent for member in listed):
             rooms.append(room)
     # First, because it can be refused: then nothing changed.
-    set_icon(rooms, agent, look, face)
-    given = keep_choice(settings, chat, {"name": name, **({} if rooms else {"look": look, "face": face})})
+    if "room_name" in body:
+        room_name = body["room_name"]
+        if room_name is not None and same_name(room_name, read_person(settings.access)["name"]):
+            raise Refusal(409, "name_taken")
+        set_agent_profile(rooms, agent, room_name, look, face)
+        if (owner := usable(settings)) is not None:
+            # The catalog keeps the one profile for the rooms that are not open yet.
+            owner.set_profile(agent, room_name, look, face)
+        given = keep_choice(settings, chat,
+                            {"name": name, **({} if rooms else {"room_name": room_name, "look": look, "face": face})})
+    else:
+        set_icon(rooms, agent, look, face)
+        if (owner := usable(settings)) is not None:
+            # This request changes the icon alone, so the name of the catalog stays as it is.
+            previous = owner.profile_of(agent)
+            owner.set_profile(agent, previous["name"] if previous is not None else None, look, face)
+        given = keep_choice(settings, chat, {"name": name, **({} if rooms else {"look": look, "face": face})})
     return {"chat": chat, "agent": agent, "given": given}
 
 

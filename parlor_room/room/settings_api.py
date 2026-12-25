@@ -16,13 +16,16 @@ value of the configuration back. A refusal names its field: `422 invalid_name`, 
 name or a handle that another member takes in any of them refuses it before it writes any. It works in every room, so
 it is no word of `api.offers`.
 
-Two more keys of `profile` are optional. `handle` is the word after the `@`: it is chosen in every room the member is
-in; without the key it stays, and null gives the default back. `free` is one old handle of this member that others may
-take from now on; a room that never had that handle keeps its own. The refusals are
+Three more keys of `profile` are optional. `handle` is the word after the `@`: it is chosen in every room the member
+is in; without the key it stays, and null gives the default back. `free` is one old handle of this member that others
+may take from now on; a room that never had that handle keeps its own. `list_name` is the formal name of the member in
+the chat list: it is kept beside the access file under the same lock, and every open device sees it as `list_name` of
+a room snapshot and in `GET /api/rooms`; `422 invalid_list_name` refuses a wrong one, and null gives the label of the
+configuration back. The refusals are
 `422 invalid_handle` (also for an unknown `free`), `409 handle_taken`, and `409 handle_reserved` with `agent`, `name` and
 `until`. All values are written or none: every room is checked before the first write, and only a change of another
-writer between a check and its write could part the rooms. The answer to a request with one of the two keys has the
-`handle` that counts now; one without them is answered as before. A member cannot call this route, and its socket has
+writer between a check and its write could part the rooms. The answer to a request with `handle` or `free` has the
+`handle` that counts now; one without either is answered as before. A member cannot call this route, and its socket has
 no verb for it.
 
 `POST /api/room/person` takes the same three values for the person who runs the rooms, and no room and no member
@@ -386,6 +389,10 @@ def member_route(word, act):
             audit["member_id"] = member_id
             if word != "profile" and word not in offers(room):
                 raise Refusal(409, "not_offered")
+            if act is profile and "list_name" in request.body:
+                # Free text like the name above, so it is checked only here; a wrong one changes nothing.
+                if wrong_field({**dict.fromkeys(KEYS), "name": request.body["list_name"]}) is not None:
+                    raise Refusal(422, "invalid_list_name")
             # As for a send: the device can be revoked while the request waits, and nothing changes then.
             with request.settings.access.locked():
                 if not request.device.allowed():
@@ -398,6 +405,19 @@ def member_route(word, act):
                     # An add and a new default choose a handle in one transaction and use it in the next. Nobody takes it between.
                     with catalog.changing(request.settings):
                         answer = profile(pipeline.real_gates(), room.id, member_id, request.body, request.settings)
+                    if "list_name" in request.body:
+                        # The formal name is one choice beside the access file, under this same lock. Imported here:
+                        # the top package reaches this one through `settings_api`, so a top import is a circle.
+                        from .. import settings_api
+                        member = next(one for one in room.members if one.member_id == member_id)
+                        # The chat of a member is its session as the roster lists it: a member of another site has
+                        # none here, also when a session of this site has the same ID, and the snapshot reads none
+                        # of its raw ID (`roster.listed_session`, `roster.describe`). A one-to-one chat stands for
+                        # its room alone.
+                        chat_id = (member.session if members.Roster.listed_session(member) is not None
+                                   else room.id if room.form == "direct" else None)
+                        if chat_id is not None:
+                            settings_api.set_formal_name(request.settings, chat_id, request.body["list_name"])
                 else:
                     answer = act(pipeline.real_gates(), room.id, member_id, request.body)
         except Refusal as refusal:

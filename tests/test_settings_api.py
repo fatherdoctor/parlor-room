@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from parlor_room import sessions_api, settings_api
 from parlor_room.access import digest
+from parlor_room.room import api, pipeline
 from parlor_room.settings_api import beside
 from test_logout import REFUSED_ORIGIN, UNAUTHORIZED, ServedCase
 from test_room_menu_api import MenuCase as RoomCase
@@ -251,16 +252,40 @@ class RoomChatTests(RoomCase):
     def test_the_icon_is_the_one_of_the_room_and_the_names_stay_two(self):
         self.assertEqual(self.call("profile", name="Critic", look="rose", face="owl")[0], 200)
         self.assertEqual(self.rows()["desk"]["members"][0],
-                         {"id": "claude-a", "session": "claude-a", "look": "rose", "face": "owl"})
+                         {"id": "claude-a", "session": "claude-a", "name": "Critic", "look": "rose", "face": "owl"})
         status, answer = self.give("claude-a", name="Day desk", look="teal", face="frog")
         self.assertEqual((status, answer), (200, {"chat": "claude-a", "agent": "claude-a", "given": {"name": "Day desk"}}))
         self.assertEqual(self.shown()["claude-a"], {"name": "Critic", "look": "teal", "face": "frog"})
-        self.assertEqual(self.shown("solo")["claude-a"], {"name": None, "look": "teal", "face": "frog"})
+        # One chat name over the site: the one-to-one chat holds the name of the room, not the list's.
+        self.assertEqual(self.shown("solo")["claude-a"], {"name": "Critic", "look": "teal", "face": "frog"})
         rows = self.rows()
         self.assertEqual((rows["claude-a"]["label"], rows["claude-a"]["given"]), ("Claude desk", {"name": "Day desk"}))
         # A new name in the room leaves the one of the list.
         self.assertEqual(self.call("profile", name="Judge", look="teal", face="frog")[0], 200)
         self.assertEqual(self.rows()["claude-a"]["given"], {"name": "Day desk"})
+
+    def test_room_name_writes_every_room_or_none_and_the_formal_name_streams(self):
+        # The site-wide chat name writes every open room the agent is in, and a name another member takes in any of
+        # them refuses all of them before the first write.
+        self.assertEqual(self.give("claude-a", room_name="Critic")[0], 200)
+        self.assertEqual((self.shown()["claude-a"]["name"], self.shown("solo")["claude-a"]["name"]),
+                         ("Critic", "Critic"))
+        self.assertEqual(self.give("claude-a", room_name="Planner"), (409, {"error": "name_taken"}))
+        self.assertEqual((self.shown()["claude-a"]["name"], self.shown("solo")["claude-a"]["name"]),
+                         ("Critic", "Critic"))
+        # A wrong room name is refused like any other field, and a group room is no agent.
+        self.assertEqual(self.give("claude-a", room_name=7), (422, {"error": "invalid_room_name"}))
+        self.assertEqual(self.give("desk", room_name="Hall"), (422, {"error": "invalid_room_name"}))
+        # The formal name of the chat list streams as `list_name`, so a change shows without a reload.
+        self.assertEqual(self.give("claude-a", name="Day desk")[0], 200)
+        shown = json.loads(api.snapshot(pipeline.real_gates(), "desk", access=self.settings.access))
+        members = {member["id"]: member["list_name"] for member in shown["members"]}
+        self.assertEqual(members, {"claude-a": "Day desk", "planner-b": "Planner"})
+        # A name the person takes refuses like any other taken name, and changes nothing.
+        self.assertEqual(self.request("person", {"name": "Keeper", "look": None, "face": None})[0], 200)
+        self.assertEqual(self.give("claude-a", room_name="Keeper"), (409, {"error": "name_taken"}))
+        self.assertEqual((self.shown()["claude-a"]["name"], self.shown("solo")["claude-a"]["name"]),
+                         ("Critic", "Critic"))
 
     def test_a_direct_room_stands_for_its_member_and_a_group_room_for_nobody(self):
         self.assertEqual(self.give("solo", name="Night shift", face="owl")[0], 200)
