@@ -80,3 +80,11 @@
 @media (min-width: 44.0625rem) {
   #rail-search[data-searching] { flex: 1 1 0; min-block-size: 0; overflow: auto; margin: 0 -.9rem; padding: 2px .9rem .9rem; }
 }
+
+/* The message of a chosen result, in its chat: a line around it, so the mark is a shape and not only a color. */
+.message[data-found], .activity-item[data-found] { outline: 3px solid var(--accent); outline-offset: 3px; border-radius: .5rem; }
+/* The way from a window of older messages back to the live end, and the word on a message that loads or is gone. */
+.events > .newest { position: sticky; inset-block-end: .25rem; flex: none; align-self: center; margin-inline: auto; }
+.events > .newest, .new-line > .newest, .new-line > .found-note { border-color: transparent; background-color: var(--raised); }
+.new-line:has(> .newest, > .found-note) { text-align: center; }
+.new-line > .found-note { margin: 0 0 .25rem; padding: .25rem .75rem; border-radius: .5rem; font-size: .8125rem; }

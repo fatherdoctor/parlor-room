@@ -1,9 +1,11 @@
 // The search line of the side menu and of the drawer: what a person types, when it is asked and what a chosen result
 // does. The requests are find.js, the drawing is line.js. Text and results live only in the slice `ui.search`.
 import { createSlice, getState, subscribe } from "../core/store.js";
+import { closeView } from "../core/view.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { searcher } from "./find.js";
 import { SearchLine } from "./line.js";
+import { followChats, openFound } from "./open.js";
 
 const PAUSE_MS = 300;
 const NOTHING = Object.freeze({ state: "idle", results: [], more: false, unread: [], words: "" });
@@ -50,9 +52,12 @@ export function init() {
   }
 
   function choose(result) {
+    // The mail has the place of the chat, also of one that is open already.
+    closeView();
     // As a room opens the chat of a member. A wide page keeps the line and the results for the next one.
     location.hash = `s=${encodeURIComponent(result.chat)}`;
     document.getElementById("session-drawer").close();
+    void openFound(result);
   }
 
   const actions = {
@@ -68,6 +73,8 @@ export function init() {
   const hosts = ["rail", "drawer"].map(place => [place, document.getElementById(`${place}-search`)])
     .filter(([, host]) => host);
   for (const [place, host] of hosts) render(html`<${SearchLine} place=${place} ...${actions} />`, host);
+
+  followChats();
 
   let listed = false;
   let open = null;

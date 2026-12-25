@@ -5,6 +5,7 @@ import { useStore } from "../core/store.js";
 import { rowClock, rowDate } from "../messages/transcript-view.js";
 import { memberName, roster, text as said } from "../room-feed/members.js";
 import { html } from "../vendor/preact-htm.js";
+import { LONGEST } from "./find.js";
 
 const NAMED = 3;  // the most chats that the line about unread messages names
 const SCOPES = [["all", "All chats"], ["this", "This chat"]];
@@ -80,7 +81,7 @@ export function SearchLine({ place, type, enter, clear, scope, choose }) {
   };
   return html`
     <label class="visually-hidden" for=${field}>Search messages</label>
-    <input id=${field} class="search-field" type="search" placeholder="Search messages" maxlength="100" autocomplete="off"
+    <input id=${field} class="search-field" type="search" placeholder="Search messages" maxlength=${LONGEST} autocomplete="off"
       enterkeyhint="search" value=${search.text} onInput=${event => type(event.currentTarget.value)} onKeyDown=${keys} />
     ${search.text !== "" && html`<div class="search-scopes" role="group" aria-label="Search in">
       ${SCOPES.filter(([value]) => value === "all" || open !== null).map(([value, label]) => html`

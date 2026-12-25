@@ -198,7 +198,7 @@ export function connectSession() {
     const serialized = JSON.stringify(nextEvents);
     const previousCursor = state.earlier;
     if (previousGeneration !== state.generation) {
-      state.older = undefined;
+      state.older = state.found = state.finding = undefined;
       if (typeof holdOutbox === "function") holdOutbox(state);
     }
     if (typeof restoreOutbox === "function") restoreOutbox(state, snapshot);

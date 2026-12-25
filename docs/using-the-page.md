@@ -62,9 +62,28 @@ end of their group. The owner can change the order, and the server keeps it for 
 
 ## Search
 
-The field **Search messages** stands above the chat list, on a wide page and on a phone. Type at least two characters: the page searches after a short pause, or at once with Enter. While the field has a text, the results take the place of the chat list and the quick links. Under the field, choose **All chats** or, with a chat open, **This chat**. A line says how many messages were found, and which chats were not searched to the end.
+The field **Search messages** stands above the chat list, on a wide page and on
+a phone. Type at least two characters: the page searches after a short pause,
+or at once with Enter. While the field has a text, the results take the place
+of the chat list and the quick links. Under the field, choose **All chats** or,
+with a chat open, **This chat**. A line says how many messages were found, and
+which chats were not searched to the end.
 
-Each result shows the chat, who wrote the message, the time and the words around the match. Select it to open its chat. The page opens the chat as it usually does and does not go to the message itself. On a wide page the results stay, so the next one is one press away. Escape or an empty field brings the list back. The page keeps the text and the results in memory only.
+Each result shows the chat, who wrote the message, the time and the words
+around the match. Select it to open its chat at that message. The page scrolls
+there, puts a line around the message and gives it the focus. On a wide page
+the results stay, so the next one is one press away.
+
+A message that the chat does not show yet opens in a window of older messages.
+**Load earlier** (in a room, **Earlier messages**) goes further back, and
+**Newest messages** returns to the end of the chat. New messages do not move
+the window. It also closes when you send a message, open another chat or choose
+another result, and when the session starts a new conversation. A room marks
+nothing as seen while its window is open.
+
+A notice says when a message is gone or could not be loaded. Escape or an empty
+field brings the list back. The page keeps the text and the results in memory
+only.
 
 ## Name and icon
 

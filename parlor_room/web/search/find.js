@@ -4,7 +4,7 @@
 import { request } from "../core/api.js";
 
 const SHORTEST = 2;    // the fewest characters of a text that can be searched, as parlor_room/search/match.py
-const LONGEST = 100;   // the most characters of the same, counted as Python counts a str
+export const LONGEST = 100;   // the most characters of the same, counted as Python counts a str
 const RETRIES = 5;     // the times the same text goes out again after a 429, before the search fails
 const WAIT = 1;        // the seconds of one wait when the server gave no positive number
 const PAGES = 4;       // the most pages `around` reads for one hit
