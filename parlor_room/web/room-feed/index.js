@@ -18,7 +18,7 @@ import { MentionPicker } from "./mention-picker.js";
 import { cleanText, followPosts, postsOf, restorePosts, sendPost } from "./outbox.js";
 import { loadPitchStyle, withRequest } from "./pitch.js";
 import { RenameDialog, loadRenameStyle } from "./rename.js";
-import { RoomRow, followSummaries, needsMention, roomKind } from "./row.js";
+import { RoomRow, followSummaries, needsMention, roomKind, takesMention } from "./row.js";
 
 // --- The message bar ---
 
@@ -55,7 +55,7 @@ const UNREACHED = { margin: ".3rem var(--room-edge) 0", color: "var(--muted)", t
 const EMPTY_LINE = { margin: "0" };
 
 // The message bar. It alone reads the draft, so a key in the text draws no message again.
-function MessageBar({ roomId, snapshot, members, mention, field }) {
+function MessageBar({ roomId, snapshot, members, mention, needed, field }) {
   const draft = useStore(state => state.drafts[roomId] ?? "");
   const posts = useStore(state => postsOf(roomId, state));
   const [, redraw] = useState(0);
@@ -77,11 +77,12 @@ function MessageBar({ roomId, snapshot, members, mention, field }) {
   const speaks = snapshot.connection !== "connected" || draft.trim();
   // Before the first snapshot the place is there already, so that the text keeps its width when the members come.
   const hasAsks = mention && (!Array.isArray(snapshot.members) || members.length > 1);
-  // A paused room asks nobody, and a reason of the send goes first.
+  // A paused room asks nobody, and a reason of the send goes first. Where no name is needed a text that names nobody
+  // asks the whole room, and says the words of "@everyone".
   const asked = snapshot.policy?.paused === true ? members.map(member => ({ ...member, paused: true })) : members;
-  const words = hasAsks && members.length && !reason ? askWords(cleanText(draft), asked) : "";
-  // The press is stopped so that the field keeps its focus and the phone keyboard stays open.
-  // With one agent every message is for it, so there is nobody to pick.
+  const words = hasAsks && members.length && !reason ? askWords(cleanText(draft), asked, !needed) : "";
+  // The press is stopped so that the field keeps its focus and the phone keyboard stays open. In a direct room, and
+  // with one agent that every message is for, there is nobody to pick (`takesMention` in row.js).
   const actions = html`
     ${mention && html`<button type="button" class="icon-button at-button" title="Mention a member" aria-label="Mention a member"
       onMouseDown=${event => event.preventDefault()} onClick=${() => typeMention(field())}>@</button>`}
@@ -120,8 +121,9 @@ const WAKES = Object.freeze({
   scheduled: "a later mention joins the open ask",
   paused: "wakes nobody",
 });
-// Where every message is for the one agent (`needsMention` in row.js says no), an ask needs no mention.
-const WAKES_ONE = Object.freeze({ ...WAKES, mentions: "wakes on every message",
+// An ask needs no mention where a message without a name wakes every agent: a direct room, a group of one agent, and
+// a group whose owner chose it (`needsMention` in row.js says no).
+const WAKES_ANY = Object.freeze({ ...WAKES, mentions: "wakes on every message",
   scheduled: "a later message joins the open ask" });
 // The days of a window as words: 0 is Monday. The clock is the one the server accepts: hours 00 to 23, minutes 00 to 59.
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -151,8 +153,8 @@ export function openHours(setting) {
 // right. Only what the snapshot already says stands here, so a fact the room does not give is left out, and with no fact
 // at all the row has none. The words of each fact say what it is, so none carries a label of its own; its key names its
 // icon.
-export function roomFacts(snapshot, members, mention = true) {
-  const words = mention ? WAKES : WAKES_ONE;
+export function roomFacts(snapshot, members, needed = true) {
+  const words = needed ? WAKES : WAKES_ANY;
   const wakes = Object.hasOwn(words, snapshot.policy?.preset) ? words[snapshot.policy.preset] : null;
   // An older server says nothing of the roster: then there is no number to give.
   const agents = Array.isArray(snapshot.members) ? agentsWords(members.length) : null;
@@ -168,9 +170,9 @@ const FACT_ICONS = Object.freeze({
   hours: "M2.5 8a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0-11 0M8 5v3l2 1.5",
 });
 
-// The row of facts under the message box; with no fact there is no row to draw.
-function RoomFacts({ snapshot, members, mention }) {
-  const facts = roomFacts(snapshot, members, mention);
+// The row of facts under the message box; with no fact there is no row to draw. `needed` gives the words of the wake.
+function RoomFacts({ snapshot, members, needed }) {
+  const facts = roomFacts(snapshot, members, needed);
   if (!facts.length) return null;
   return html`<ul class="room-facts" aria-label="About this room">
     ${facts.map(({ key, side, word }) => html`<li key=${key} data-key=${key} data-side=${side} title=${word}>
@@ -182,11 +184,12 @@ function RoomFacts({ snapshot, members, mention }) {
 }
 
 // What a room stands under its feed, in order: the bar of the message for a person who may write, the line of a person
-// who only reads, and the quiet row of facts under both.
-export function roomUnder({ writes, roomId, snapshot, members, mention, field }) {
+// who only reads, and the quiet row of facts under both. `needed` counts as true when it is not given.
+export function roomUnder({ writes, roomId, snapshot, members, mention, needed = true, field }) {
   return [writes
-    ? html`<${MessageBar} roomId=${roomId} snapshot=${snapshot} members=${members} mention=${mention} field=${field} />`
-    : html`<${ViewOnly} />`, html`<${RoomFacts} snapshot=${snapshot} members=${members} mention=${mention} />`];
+    ? html`<${MessageBar} roomId=${roomId} snapshot=${snapshot} members=${members} mention=${mention} needed=${needed}
+      field=${field} />`
+    : html`<${ViewOnly} />`, html`<${RoomFacts} snapshot=${snapshot} members=${members} needed=${needed} />`];
 }
 
 // --- The view ---
@@ -423,7 +426,11 @@ function Room({ entry }) {
 
   const room = snapshot.room ?? {};
   const direct = isDirect(entry, snapshot);
-  const mention = needsMention(entry, snapshot);
+  const mention = takesMention(entry, snapshot);
+  // Whether a message must name an agent to ask one. The row of facts and the line of the draft say it.
+  const needed = needsMention(entry, snapshot);
+  // Where the "@" is there and no name is needed, a message asks the whole room.
+  const everybody = mention && !needed;
   const label = roomLabel(entry, snapshot);
   const members = useMembers(snapshot);
   // Only a snapshot can say that nobody is here.
@@ -495,7 +502,7 @@ function Room({ entry }) {
       ${nobody && silent ? html`<section class="feed" aria-label="Messages">${noAgents}</section>`
         : html`<${Feed} roomId=${roomId} snapshot=${snapshot} members=${members} about=${roomKind(room.kind)?.line}
         direct=${mention ? null : members[0]} writes=${writes} opens=${opens} onMember=${openMenu} onPerson=${onPerson}
-        onChoose=${writes ? member => {
+        everybody=${everybody} onChoose=${writes ? member => {
           if (mention) writeDraft(roomId, text => text.startsWith(`@${member.handle} `) ? text : `@${member.handle} ${text}`);
           field()?.focus();
         } : null} onAsk=${administers ? () => {
@@ -506,7 +513,7 @@ function Room({ entry }) {
           setRenaming(member.id);
         } : null} />`}
       ${nobody && !silent && noAgents}
-      ${roomUnder({ writes, roomId, snapshot, members, mention, field })}
+      ${roomUnder({ writes, roomId, snapshot, members, mention, needed, field })}
       ${details && html`<${RoomDialog} key="details" title=${label} onClose=${() => setRoomUi("details", roomId, undefined)}>
         <${RoomDetails} room=${room} members=${members} direct=${direct} /></${RoomDialog}>`}
       ${listing && html`<${RoomDialog} key="members" title="Members" onClose=${() => setRoomUi("listing", roomId, undefined)}>

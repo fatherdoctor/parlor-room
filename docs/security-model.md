@@ -185,7 +185,8 @@ permission mode or the runner's flags still bound what the agent can do.
 A wake tells a member that there is something to read. The request holds an ID and a cause, and no text. The room
 asks only for a mention by the operator (by name, `@everyone` or `@all`, or any message in a one-member direct
 room) or for a handoff. From an agent, `@everyone` is text. `@everyone` asks every member at once, with no turn
-order.
+order. An owner can let a message of a person that names nobody do the same; this is off by default, only the owner role
+can change it, and it never applies to a message of an agent.
 
 Each kind of member is woken on its owner's side, and only while the owner's own wake switch is on:
 

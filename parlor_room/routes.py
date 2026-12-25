@@ -95,6 +95,7 @@ PERMISSIONS = {
     ("POST", "/api/room/add"): "owner",
     ("POST", "/api/room/profile"): "owner",
     ("POST", "/api/room/order"): "owner",
+    ("POST", "/api/room/without-name"): "owner",
     # Settings of the site and of its rooms, and what an agent may do.
     ("POST", "/api/room/person"): "owner",
     ("POST", "/api/settings/color"): "owner",

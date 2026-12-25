@@ -36,7 +36,7 @@ EVERY_DAY = (0, 1, 2, 3, 4, 5, 6)
 WORK_DAYS = (0, 1, 2, 3, 4)
 ZONE = "America/Chicago"
 
-ROOM_DEFAULTS = {"preset": "mentions", "window": None, "handoff_gap": 60, "handoff_replies_per_hour": 6,
+ROOM_DEFAULTS = {"preset": "mentions", "without_name": "wait", "window": None, "handoff_gap": 60, "handoff_replies_per_hour": 6,
                  "room_handoff_replies_per_hour": 20, "operator_gap": None, "operator_replies_per_hour": None,
                  "handoffs": 0, "reply_wait": 180, "working_life": 14400, "in_order": False, "order": None}
 MEMBER_DEFAULTS = {"paused": False, "window": None, "handoff_gap": None, "handoff_replies_per_hour": None,
@@ -224,7 +224,7 @@ class ModuleTests(PolicyCase):
                          "reply_wait": 240, "working_life": 2 * HOUR})
         found = json.loads(json.dumps(self.call(policy.summary)))
         self.assertEqual(sorted(found), sorted(expected))
-        self.assertEqual(found, {"revision": 1, "preset": "scheduled", "paused": False,
+        self.assertEqual(found, {"revision": 1, "preset": "scheduled", "paused": False, "without_name": "wait",
                                  "window": window("09:00", "17:00", WORK_DAYS), "handoffs": 2, "reply_wait": 240,
                                  "working_life": 2 * HOUR, "in_order": False, "order": None, "may_send": True, "send_reason": None})
 

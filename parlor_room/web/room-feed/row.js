@@ -20,9 +20,15 @@ const KINDS = {
 // The words of a kind, or null: the page says nothing about a kind that it does not know.
 export const roomKind = kind => Object.hasOwn(KINDS, kind ?? "") ? KINDS[kind] : null;
 
-// False where every message is for the one agent: in a direct room, and in a group while the server says so. A server that
-// says nothing about a group needs the "@".
+// False where a message without a name asks somebody: in a direct room, in a group of one agent, and in a group whose
+// owner chose that such a message wakes everybody. The server says `needs_mention: false` then, as for one agent. A
+// server that says nothing about a group needs the "@".
 export const needsMention = (entry, snapshot) => !isDirect(entry, snapshot) && snapshot?.room?.needs_mention !== false;
+
+// Whether there is somebody to pick with the "@": not in a direct room, and a name is needed, or the room has more
+// members, and then a message without a name wakes all of them.
+export const takesMention = (entry, snapshot) => !isDirect(entry, snapshot)
+  && (needsMention(entry, snapshot) || roster(snapshot).length > 1);
 
 // --- The heading of the rooms in the chat list ---
 

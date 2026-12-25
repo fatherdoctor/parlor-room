@@ -179,10 +179,12 @@ function returnTo(node, place) {
   }
 }
 
-// `onChoose` is null for a person who only reads: the words about writing and the buttons go.
-function EmptyRoom({ members, about, direct, onChoose }) {
+// `onChoose` is null for a person who only reads: the words about writing and the buttons go. `everybody` says that a
+// message without a name asks the whole room, while the "@" is still there to name one agent.
+function EmptyRoom({ members, about, direct, everybody, onChoose }) {
   const words = !onChoose ? "No messages yet." : direct ? `Every message is for ${memberName(direct)}: no @ is needed.`
-    : "No messages yet. Name a member with @ to ask it for a reply.";
+    : everybody ? "No messages yet. A message asks every agent here. Name one with @ to ask only that one."
+      : "No messages yet. Name a member with @ to ask it for a reply.";
   return html`
     <div class="empty-room">
       <div class="faces" aria-hidden="true">${members.map(member => html`<${Face} key=${member.id} member=${member} />`)}</div>
@@ -199,8 +201,9 @@ function EmptyRoom({ members, about, direct, onChoose }) {
 const NO_POSTS = Object.freeze([]);
 
 // `writes` is false for a person who only reads. `onAsk` and `onName` are null for a person who names no agent, and then
-// the first page is not shown.
-export function Feed({ roomId, snapshot, members, about, direct, writes, opens, onMember, onPerson, onChoose, onAsk, onName }) {
+// the first page is not shown. `everybody` is true where the "@" is there and no name is needed.
+export function Feed({ roomId, snapshot, members, about, direct, everybody, writes, opens, onMember, onPerson,
+  onChoose, onAsk, onName }) {
   const feed = useStore(state => shownFeed(roomId, state));
   const past = useStore(state => windowOf(roomId, state));
   const note = useStore(state => roomUi(state).found[roomId]?.note);
@@ -287,7 +290,7 @@ export function Feed({ roomId, snapshot, members, about, direct, writes, opens, 
       </div>`}
       ${first && html`<${FirstPage} roomId=${roomId} members=${members} about=${about} onAsk=${onAsk} onName=${onName} />`}
       ${feed && !rows.length && !first && html`<${EmptyRoom}members=${members} about=${about} direct=${direct}
-        onChoose=${onChoose} />`}
+        everybody=${everybody} onChoose=${onChoose} />`}
       ${feed && rows.map(({ key, item, post }) => html`<${Message} key=${key} item=${item} post=${post} feed=${feed}
         members=${members} snapshot=${snapshot} roomId=${roomId} direct=${direct} opens=${opens}
         onMember=${onMember} onPerson=${onPerson} />`)}

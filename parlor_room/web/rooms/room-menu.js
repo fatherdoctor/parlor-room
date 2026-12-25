@@ -1,6 +1,7 @@
-// The entries of a group room in the menu "More": Rename, Agents, Answers in order and Delete room
-// (docs/designs/rooms-from-the-page.md, section 11), and what they open. index.js puts the entries into the menu, and room-feed/index.js draws the open part in the
-// head or in the view of the room. `act` says which one is open: "rename", "agents", "order", "delete" or null.
+// The entries of a group room in the menu "More": Rename, Agents, Answers in order, Unnamed messages and Delete room
+// (docs/designs/rooms-from-the-page.md, section 11), and what they open. index.js puts the entries into the menu, and
+// room-feed/index.js draws the open part in the head or in the view of the room. `act` says which one is open: "rename",
+// "agents", "order", "without-name", "delete" or null.
 import { can } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { currentView } from "../core/view.js";
@@ -164,15 +165,26 @@ export function RoomName({ roomId, label, act, setAct }) {
   `;
 }
 
+// --- The settings of the room in the menu ---
+
+// What a message without a name can do: the word of the server, the words of the choice and the line below them.
+const WITHOUT_NAME = [
+  ["wait", "Wait", "Asks nobody. The agents see it at their next read."],
+  ["wake_everybody", "Wake everybody", "Asks every agent, as @everyone does."],
+];
+
+// An older server says nothing of a setting, and then the page offers no change of it.
+const hasOrder = policy => typeof policy?.in_order === "boolean";
+const hasWithoutName = policy => WITHOUT_NAME.some(([word]) => word === policy?.without_name);
+
 // --- The menu ---
 
 // The entries of a room. They stand in "More", the one menu of the head (menu/ui-menu.js).
 function Menu({ onChoose }) {
   // Without the routes of the rooms there is nothing to rename or to delete. Agents still brings one back.
   const full = useStore(state => roomsState(state).state === "ready");
-  // An older server says nothing of the order.
-  const ordered = useStore(state => roomsState(state).state !== "none"
-    && typeof state.rooms?.[state.activeId]?.policy?.in_order === "boolean");
+  const ordered = useStore(state => roomsState(state).state !== "none" && hasOrder(state.rooms?.[state.activeId]?.policy));
+  const unnamed = useStore(state => roomsState(state).state !== "none" && hasWithoutName(state.rooms?.[state.activeId]?.policy));
   const item = (act, words) => html`<button type="button" role="menuitem" key=${act} onClick=${() => {
     // The entry goes with the menu. "More" has the focus before the next part opens, so that it gives the focus back there.
     focusMore();
@@ -184,6 +196,7 @@ function Menu({ onChoose }) {
         ${full && item("rename", "Rename")}
         ${item("agents", "Agents")}
         ${ordered && item("order", "Answers in order")}
+        ${unnamed && item("without-name", "Unnamed messages")}
         ${full && item("delete", "Delete room")}
       </div>
       <div role="separator"></div>
@@ -271,6 +284,47 @@ function Agents({ roomId, members, snapshot, onClose }) {
   `;
 }
 
+// --- A dialog that changes a setting of the room ---
+
+// The draft, the save and the refusal line. `current` is the setting as the stream has it: the revision and the fields
+// that `route` takes, under the names of the server.
+function useSettingDraft(roomId, route, current) {
+  const dialog = useRef(null);
+  const sent = useRef(false);
+  // What the person changed, with the revision that it is a change of. Until then the stream decides.
+  const [draft, setDraft] = useState(null);
+  const [note, setNote] = useState("");
+  const [saving, setSaving] = useState(false);
+  const shown = draft ?? current;
+  const edit = part => {
+    // A box or a radio button flips by itself, so the draw puts it back. A change now would go with the dialog.
+    if (sent.current) return setDraft(current => ({ ...current }));
+    setNote("");
+    setDraft({ ...shown, ...part });
+  };
+
+  async function save(event) {
+    event.preventDefault();
+    if (sent.current) return;
+    if (!draft) return dialog.current.close();
+    sent.current = true;
+    setSaving(true);
+    setNote("");
+    try {
+      await ask(route, { room: roomId, ...draft });
+      dialog.current?.close();
+    } catch (error) {
+      const stale = error.answer?.error === "stale_revision";
+      if (stale) setDraft(null);
+      setNote(stale ? "Another device changed this room. This is how it is now." : refusal(error));
+    }
+    sent.current = false;
+    setSaving(false);
+  }
+
+  return { dialog, sent, shown, edit, save, saving, note };
+}
+
 // --- Answers in order ---
 
 // As the server reads it: an agent that is not in the list comes after it, in the order of the room.
@@ -280,23 +334,11 @@ function inOrder(members, order) {
 }
 
 function AnswersInOrder({ roomId, members, snapshot, onClose }) {
-  const dialog = useRef(null);
-  const sent = useRef(false);
+  const { revision, in_order, order } = snapshot.policy;
+  const { dialog, sent, shown, edit, save, saving, note } = useSettingDraft(roomId, "/api/room/order", { revision, in_order, order });
   // The button that moved an agent: a browser takes the focus away with the row.
   const pressed = useRef(null);
-  // What the person changed, with the revision that it is a change of. Until then the stream decides.
-  const [draft, setDraft] = useState(null);
-  const [note, setNote] = useState("");
-  const [saving, setSaving] = useState(false);
-  const { revision, in_order: on, order } = snapshot.policy;
-  const shown = draft ?? { revision, on, order };
   const rows = inOrder(members, shown.order);
-  const edit = part => {
-    // The box flips by itself, so the draw puts it back. A change now would go with the dialog.
-    if (sent.current) return setDraft(current => ({ ...current }));
-    setNote("");
-    setDraft({ ...shown, ...part });
-  };
   useLayoutEffect(() => {
     pressed.current?.focus();
     pressed.current = null;
@@ -309,25 +351,6 @@ function AnswersInOrder({ roomId, members, snapshot, onClose }) {
     edit({ order: ids });
   }
 
-  async function save(event) {
-    event.preventDefault();
-    if (sent.current) return;
-    if (!draft) return dialog.current.close();
-    sent.current = true;
-    setSaving(true);
-    setNote("");
-    try {
-      await ask("/api/room/order", { room: roomId, revision: draft.revision, in_order: draft.on, order: draft.order });
-      dialog.current?.close();
-    } catch (error) {
-      const stale = error.answer?.error === "stale_revision";
-      if (stale) setDraft(null);
-      setNote(stale ? "Another device changed this room. This is how it is now." : refusal(error));
-    }
-    sent.current = false;
-    setSaving(false);
-  }
-
   // An end of the list keeps its button, so that the focus stays on it.
   const button = (row, place, step, word) => {
     const end = !rows[place + step];
@@ -337,8 +360,8 @@ function AnswersInOrder({ roomId, members, snapshot, onClose }) {
   return html`
     <${RoomsDialog} dialog=${dialog} title="Answers in order" onClose=${onClose}>
       <form noValidate onSubmit=${save}>
-        <label class="erase"><input type="checkbox" role="switch" checked=${shown.on} aria-disabled=${String(saving)}
-          onChange=${event => edit({ on: event.currentTarget.checked })} /> One agent after another</label>
+        <label class="erase"><input type="checkbox" role="switch" checked=${shown.in_order} aria-disabled=${String(saving)}
+          onChange=${event => edit({ in_order: event.currentTarget.checked })} /> One agent after another</label>
         <p>Each agent is asked when the one before it is done, and reads its answer first. @everyone takes this order. Names in a
           message have their own.</p>
         <ol class="agent-order">${rows.map((row, place) => html`
@@ -348,6 +371,32 @@ function AnswersInOrder({ roomId, members, snapshot, onClose }) {
             ${button(row, place, -1, "Up")}
             ${button(row, place, 1, "Down")}
           </li>`)}</ol>
+        <p class="refusal" role="alert">${note}</p>
+        <div class="actions">
+          <button type="button" class="secondary" onClick=${() => dialog.current.close()}>Cancel</button>
+          <button type="submit" class="primary">Save</button>
+        </div>
+      </form>
+    </${RoomsDialog}>
+  `;
+}
+
+// --- Unnamed messages ---
+
+function WithoutName({ roomId, snapshot, onClose }) {
+  const { revision, without_name } = snapshot.policy;
+  const { dialog, shown, edit, save, saving, note } = useSettingDraft(roomId, "/api/room/without-name", { revision, without_name });
+  return html`
+    <${RoomsDialog} dialog=${dialog} title="Unnamed messages" onClose=${onClose}>
+      <form noValidate onSubmit=${save}>
+        <div role="radiogroup" aria-labelledby="rooms-dialog-title">${WITHOUT_NAME.map(([word, words, line]) => html`
+          <label class="room-choice" key=${word}>
+            <input type="radio" name="without-name" value=${word} checked=${shown.without_name === word}
+              autofocus=${shown.without_name === word} aria-disabled=${String(saving)}
+              onChange=${() => edit({ without_name: word })} />
+            <span>${words}<small>${line}</small></span>
+          </label>`)}</div>
+        <p>A message that names an agent asks only that agent.</p>
         <p class="refusal" role="alert">${note}</p>
         <div class="actions">
           <button type="button" class="secondary" onClick=${() => dialog.current.close()}>Cancel</button>
@@ -433,8 +482,11 @@ export function RoomActs({ roomId, label, members, snapshot, act, setAct }) {
     return html`<${Agents} key="agents" roomId=${roomId} members=${members} snapshot=${snapshot} onClose=${closed("agents")} />`;
   }
   // A stream that begins again has no policy for a moment, or none any more.
-  if (act === "order" && typeof snapshot.policy?.in_order === "boolean") {
+  if (act === "order" && hasOrder(snapshot.policy)) {
     return html`<${AnswersInOrder} key="order" roomId=${roomId} members=${members} snapshot=${snapshot} onClose=${closed("order")} />`;
+  }
+  if (act === "without-name" && hasWithoutName(snapshot.policy)) {
+    return html`<${WithoutName} key="without-name" roomId=${roomId} snapshot=${snapshot} onClose=${closed("without-name")} />`;
   }
   if (act === "delete") return html`<${DeleteRoom} key="delete" roomId=${roomId} label=${label} onClose=${closed("delete")} />`;
   return null;

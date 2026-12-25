@@ -99,12 +99,14 @@ export function askedBy(text, members) {
 const awayWord = member => member.state === "offline" ? "offline" : member.muted === true ? "muted"
   : member.paused === true ? "paused" : null;
 
-// The line for a text: "" for an empty one.
-export function askWords(text, members) {
+// The line for a text: "" for an empty one. `everybody` says that the room takes a text that names nobody for the whole
+// room, as `@everyone` does; a text that names a member still asks that one alone.
+export function askWords(text, members, everybody = false) {
   if (!text.trim()) return "";
   const { everyone, named } = askedBy(text, members);
-  const reached = (everyone ? members : named).filter(member => !awayWord(member));
-  if (everyone) {
+  const whole = everyone || (everybody && !named.length);
+  const reached = (whole ? members : named).filter(member => !awayWord(member));
+  if (whole) {
     return reached.length === members.length ? `Asks all ${members.length}` : `Asks ${reached.length} of ${members.length}`;
   }
   if (reached.length > 2) return `Asks ${reached.length}`;
