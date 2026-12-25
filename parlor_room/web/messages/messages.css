@@ -207,6 +207,9 @@
   cursor: pointer;
 }
 .turn-diff summary::-webkit-details-marker { display: none; }
+@media (pointer: coarse) {
+  .turn-diff summary::after { content: ""; position: absolute; inset: -12px 0; }
+}
 .turn-diff summary .row-meta { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .turn-diff summary:is(:hover, :focus-visible) .row-meta,
 .turn-diff summary:is(:hover, :focus-visible) .activity-caret { color: var(--hover-muted); }

@@ -39,7 +39,7 @@ vm.createContext(env);
 const view = fs.readFileSync(path.join(__dirname, "../parlor_room/web/messages/transcript-view.js"), "utf8");
 // The helper count reads the same fields as the rows: the name of a call, and the start of the current turn.
 vm.runInContext(declarations(["isToolStep", "isStep", "isToolResult", "toolName", "HELPER_CALLS", "helperCalls",
-  "workingNow", "turnStarts", "helperCount", "elapsedLabel"], view), env);
+  "workingNow", "provenStart", "turnStarts", "helperCount", "elapsedLabel"], view), env);
 vm.runInContext(code, env);
 const state = { connection: "connected", generation: "g", status: "Connected" };
 state.controls = { active: true, queued: ["Message"], stop: "stop-token" };
@@ -104,7 +104,10 @@ assert.equal(statusElements["working-time"].textContent, "· 1s");
 // visibility change alone: a heartbeat after a stall sends no event, yet the chip and the number must follow.
 let redraws = 0;
 env.renderEvents = () => { redraws += 1; };
-state.events = [{ id: "h1", kind: "tool", role: "system", text: "Task", summary: "Task", call_id: "h1", timestamp: 990 }];
+state.events = [
+  { id: "u0", kind: "message", role: "user", text: "Go", turn_boundary: true, timestamp: 989 },
+  { id: "h1", kind: "tool", role: "system", text: "Task", summary: "Task", call_id: "h1", timestamp: 990 },
+];
 env.renderSessionStatus(state, "Codex");
 assert.equal(statusElements["session-status-text"].textContent, "Working · 1 helper call running", "the open helper has its number");
 state.events = [...state.events, { id: "h1r", kind: "tool", role: "system", tool_result: true, call_id: "h1", text: "Done", timestamp: 991 }];

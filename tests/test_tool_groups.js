@@ -265,6 +265,8 @@ const chipCases = [
   ["a clipped start leaves no chip until Load earlier supplies it", [toolCall("c1", "Edit"), resultOf("c1", [change("a.js", 1, 0)]), answerOf("r1"),
     askOf("u2"), toolCall("c2", "Edit"), resultOf("c2", [change("b.js", 2, 1)]), answerOf("r2")], { clipped: true, latest: true },
     [["r2", 2, 1, [["b.js", 2, 1]]]]],
+  ["an unproven start without earlier history leaves no partial chip", [toolCall("c1", "Edit"), resultOf("c1", [change("a.js", 1, 0)]), answerOf("r1")],
+    { clipped: false, latest: true }, []],
   ["an edit whose result is lost leaves the count unknown, beside a counted one", [askOf("u1"), toolCall("c1", "Edit"),
     resultOf("c1", [change("a.js", 9, 1)]), toolCall("c2", "Write"), answerOf("r1")], { latest: true }, []],
   ["a failed result answers the call", [askOf("u1"), toolCall("c1", "Edit"), resultOf("c1", [change("a.js", 9, 1)]),
@@ -299,6 +301,10 @@ const codexTurn = [
 ];
 assert.deepEqual(plain(sandbox.turnStarts(codexTurn)), [0, 4], "a new turn ID starts a group");
 assert.deepEqual(chipsOf(codexTurn, { latest: true }).map(chip => chip[0]), ["r1", "r2"], "each Codex turn shows its own chip");
+assert.deepEqual(chipsOf(codexTurn, { clipped: true, latest: true }).map(chip => chip[0]), ["r2"],
+  "a clipped Codex start omits the first turn until Load earlier");
+const codexWithGap = [...codexTurn.slice(0, 4), progressOf("gap"), ...codexTurn.slice(4)];
+assert.deepEqual(plain(sandbox.turnStarts(codexWithGap)), [0, 5], "a row without a turn ID does not join two Codex turns");
 
 // The last group shows its chip only while the view is live and one of two proofs says the turn is over.
 const noProof = [askOf("u1"), toolCall("c1", "Edit"), resultOf("c1", [change("a.js", 1, 0)]), answerOf("r1")];
@@ -327,6 +333,9 @@ const countCases = [
   ["the name-only call form counts", [askOf("u1"), { id: "n1", kind: "tool", role: "system", text: "Task", call_id: "n1", timestamp: 1700000101 }], 1, {}],
   ["a tool of an MCP server is no helper", [askOf("u1"), toolCall("t1", "mcp__board__Task")], 0, {}],
   ["a clipped turn has no count", helperTurn, 0, { earlier: true }],
+  ["an unproven start without earlier history has no count", [toolCall("t1", "Task")], 0, {}],
+  ["an unsupported provider has no count", [{ id: "u1", kind: "message", role: "user", text: "Go" }, toolCall("t1", "Task")], 0, {}],
+  ["a Codex turn has no helper count", [{ id: "u1", kind: "message", role: "user", text: "Go", turn_id: "t1" }, toolCall("t1", "Task", { turn_id: "t1" })], 0, {}],
   ["a proven start counts after a clip", [toolCall("t1", "Task"), askOf("u2"), toolCall("t2", "Agent")], 1, { earlier: true }],
   ["a stalled view has no count", helperTurn, 0, { connection: "stalled" }],
   ["an approval has no count", helperTurn, 0, { pending: [{ id: "one", summary: "Run it?" }] }],
@@ -431,6 +440,15 @@ console.log("The chip is plain text under the reply, and the working line names 
   const chip = byId.get("events").children.find(row => row.className.split(" ").includes("turn-diff"));
   assert.ok(chip, "the chip stands below the last reply");
   assert.equal(chip.dataset.replyId, "r2", "the appended reply takes the chip with it");
+  // A stall hides the latest-turn chip through renderSessionStatus, and reconnecting brings it back.
+  turn.connection = "stalled";
+  drawStatus(turn, "Claude");
+  assert.equal(byId.get("events").children.some(row => row.className.split(" ").includes("turn-diff")), false,
+    "a stall hides the latest-turn chip");
+  turn.connection = "connected";
+  drawStatus(turn, "Claude");
+  assert.equal(byId.get("events").children.find(row => row.className.split(" ").includes("turn-diff"))?.dataset.replyId, "r2",
+    "reconnecting brings the chip back");
   console.log("The real ES modules of the conversation count the helpers and move the chip with the group.");
 })().catch(error => { console.error(error); process.exitCode = 1; });
 }

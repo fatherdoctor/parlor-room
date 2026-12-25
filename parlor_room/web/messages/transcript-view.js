@@ -128,29 +128,53 @@ export function workingNow(state) {
   return Boolean(state.controls?.active) || state.status === "Working" || state.status?.startsWith("The session is busy.");
 }
 
+// True when the start of the group at `start` is proven: Codex needs a turn_id and either no earlier history or a
+// different turn_id before it; Claude needs an explicit prompt boundary when at the start of the list (and no
+// clipped history), while any later group already starts at a boundary or after a recorded completion.
+function provenStart(items, start, clipped, codex) {
+  const first = items[start];
+  if (!first) return false;
+  if (codex) {
+    if (typeof first.turn_id !== "string" || !first.turn_id) return false;
+    return !clipped || items.slice(0, start).some(item => typeof item.turn_id === "string" && item.turn_id && item.turn_id !== first.turn_id);
+  }
+  if (start === 0) return !clipped && first.turn_boundary === true && first.kind !== "peer";
+  return true;
+}
+
 // The number of helper calls that run now, from the proven start of the current turn to the last confirmed row.
 // Progress bubbles and queued user messages stand in the scan. A clipped or unproven start, or a view without a
 // live working status, has no number.
 export function helperCount(state) {
   if (!workingNow(state)) return 0;
   const items = [...(state.older ?? []), ...(state.events ?? [])];
+  if (!items.length || items.some(item => typeof item.turn_id === "string" && item.turn_id)) return 0;
   const starts = turnStarts(items);
   const start = starts.at(-1);
-  return start === 0 && state.earlier ? 0 : helperCalls(items.slice(start));
+  return provenStart(items, start, Boolean(state.earlier), false) ? helperCalls(items.slice(start)) : 0;
 }
 
-// The places where a turn of `items` starts. Codex names its turns: a new `turn_id` is a boundary. Claude marks the
-// prompts that start a turn (`turn_boundary`), and a reply with a recorded duration ends its turn, so a turn that a
-// colleague or a finished helper starts has a group of its own. A queued prompt or a progress bubble splits nothing.
+// The places where a turn of `items` starts. Codex names its turns: a new `turn_id` is a boundary, even across a
+// row without one. Claude marks the prompts that start a turn (`turn_boundary`), and a reply with a recorded
+// duration ends its turn, so a turn that a colleague or a finished helper starts has a group of its own. A queued
+// prompt or a progress bubble splits nothing.
 export function turnStarts(items) {
-  const codex = items.some(item => typeof item.turn_id === "string");
+  const codex = items.some(item => typeof item.turn_id === "string" && item.turn_id);
   const starts = [0];
+  let lastTurnId = codex && typeof items[0]?.turn_id === "string" && items[0].turn_id ? items[0].turn_id : null;
   for (let index = 1; index < items.length; index++) {
     const item = items[index], before = items[index - 1];
-    const split = codex
-      ? typeof item.turn_id === "string" && typeof before.turn_id === "string" && item.turn_id !== before.turn_id
-      : (item.turn_boundary === true && item.kind !== "peer")
-        || (before.role === "assistant" && Number.isFinite(before.duration_seconds));
+    let split = false;
+    if (codex) {
+      const id = typeof item.turn_id === "string" && item.turn_id ? item.turn_id : null;
+      if (id !== null && id !== lastTurnId) {
+        split = true;
+        lastTurnId = id;
+      }
+    } else {
+      split = (item.turn_boundary === true && item.kind !== "peer")
+        || (before.role === "assistant" && Number.isFinite(before.duration_seconds) && item.mid_turn !== true);
+    }
     if (split) starts.push(index);
   }
   return starts;
@@ -211,13 +235,13 @@ function groupDiff(group, claude) {
 // chip now. A group whose start is cut from the history shows no chip until Load earlier supplies it.
 export function turnChips(items, { clipped = false, latest = false } = {}) {
   const starts = turnStarts(items);
-  const claude = !items.some(item => typeof item.turn_id === "string");
+  const codex = items.some(item => typeof item.turn_id === "string" && item.turn_id);
   const chips = new Map();
   for (const [position, start] of starts.entries()) {
     const end = starts[position + 1] ?? items.length;
-    const diff = groupDiff(items.slice(start, end), claude);
+    const diff = groupDiff(items.slice(start, end), !codex);
     if (!diff) continue;
-    if (start === 0 && clipped) continue;
+    if (!provenStart(items, start, clipped, codex)) continue;
     if (position === starts.length - 1 && !latest) continue;
     chips.set(start + diff.reply, { replyId: String(items[start + diff.reply].id), files: diff.files,
       added: diff.added, removed: diff.removed });
@@ -227,7 +251,7 @@ export function turnChips(items, { clipped = false, latest = false } = {}) {
 
 // The chips that the view may show now. `items` are its confirmed rows, without the messages of the outbox.
 export function shownChips(state, items) {
-  return turnChips(items, { clipped: state.earlier, latest: turnLive(state, items, turnStarts(items).at(-1)) });
+  return turnChips(items, { clipped: Boolean(state.earlier), latest: turnLive(state, items, turnStarts(items).at(-1)) });
 }
 
 // No time in the page has seconds.

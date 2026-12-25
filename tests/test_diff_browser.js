@@ -153,6 +153,15 @@ async function main() {
       await emit(ending, { pending: [{ id: "one", summary: "Run it?" }] });
       await page.waitForFunction(() => !document.querySelector(".turn-diff"));
 
+      // After a stall on a finished turn, the chip disappears and a heartbeat alone brings it back.
+      await emit(ending);
+      await chip.waitFor();
+      await page.waitForTimeout(8300);
+      await page.waitForFunction(() => !document.querySelector(".turn-diff"));
+      await page.evaluate(() => window.testStream.dispatchEvent(new MessageEvent("heartbeat")));
+      await chip.waitFor();
+      assert.equal(await chipWords.textContent(), "Diff +3", "the heartbeat alone brings the chip back");
+
       // The number of helpers on the live line of steps, and the steps still open.
       const helpers = (id, name) => ({ id, kind: "tool", role: "system", text: name, summary: name, call_id: id, timestamp: 1700000500 });
       await emit([

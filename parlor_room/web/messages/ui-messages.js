@@ -95,7 +95,8 @@ export function renderSessionStatus(state, label) {
   // function. The page tests run this function without the transcript.
   const visibility = [state.id, state.connection, state.status, state.pendingCount ?? state.pending?.length ?? 0,
     Boolean(state.controls?.active)].join("|");
-  if (renderSessionStatus.seen !== undefined && renderSessionStatus.seen !== visibility
+  if ((renderSessionStatus.seen !== undefined || (typeof displayedActivity !== "undefined" && displayedActivity?.state === state))
+      && renderSessionStatus.seen !== visibility
       && typeof renderEvents === "function") renderEvents(state);
   renderSessionStatus.seen = visibility;
   setSessionStatus(kind, words, workSince(state), kind === "working" ? `${label} is working` : text);
@@ -195,12 +196,18 @@ export function renderEvents(state, resetScroll = false) {
   const tail = append && from < previous.length && events.lastElementChild.classList.contains("activity") ? events.lastElementChild : null;
   const activityStates = new Map();
   let focusedActivityId;
+  let focusedChipId;
   if (tail || (sameView && !append)) {
     for (const disclosure of tail ? [tail] : events.querySelectorAll("details.activity")) {
       const items = disclosure.querySelectorAll("[data-activity-id]");
       for (const item of items) activityStates.set(item.dataset.activityId, disclosure.open);
       if (document.activeElement === disclosure.firstElementChild) {
         focusedActivityId = items[0]?.dataset.activityId;
+      }
+    }
+    if (!append && document.activeElement) {
+      for (const chip of events.querySelectorAll("details.turn-diff")) {
+        if (document.activeElement === chip.firstElementChild) focusedChipId = chip.dataset.replyId;
       }
     }
   }
@@ -244,6 +251,14 @@ export function renderEvents(state, resetScroll = false) {
     for (const item of events.querySelectorAll("[data-activity-id]")) {
       if (item.dataset.activityId === focusedActivityId) {
         item.closest("details").firstElementChild.focus({ preventScroll: true });
+        break;
+      }
+    }
+  }
+  if (focusedChipId !== undefined) {
+    for (const chip of events.querySelectorAll("details.turn-diff")) {
+      if (chip.dataset.replyId === focusedChipId) {
+        chip.firstElementChild.focus({ preventScroll: true });
         break;
       }
     }

@@ -98,7 +98,9 @@ export function eventRows(items, activityStates = new Map(), from = 0, state = {
   const folded = new Set(paired.values());
   const turnStart = items.findLastIndex(item => item.role === "user" && item.kind !== "peer");
   // The messages of the outbox stand last. They are not confirmed, so they neither start nor end a turn.
-  const chips = shownChips(state, items.slice(0, items.length - (state.outbox?.length ?? 0)));
+  const outboxIds = new Set((state.outbox ?? []).map(copy => copy.id));
+  const confirmed = outboxIds.size ? items.filter(item => !outboxIds.has(item.id)) : items;
+  const chips = shownChips(state, confirmed);
   const openChips = state.openChips ?? new Set();
   // The number of helpers stands on the live line of steps, which is the last one only when a step is last.
   const helpers = items.length > from && isStep(items.at(-1)) ? helperCount(state) : 0;
