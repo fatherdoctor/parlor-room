@@ -379,12 +379,17 @@ class Rules:
     def describe(self):
         """The key `policy` of the stream snapshot (design, section 4.7, the fixture). The operator's own post
         passes no gate of this module, so `may_send` is true in every preset: a paused room stores the message
-        and asks nobody."""
+        and asks nobody. `active` is the room's own window at this read, as `gate_window` reads it."""
         room = self.room
+        try:
+            active = room["window"] is None or Window.open(room["window"], self.now)
+        except Exception as error:
+            # A window the clock cannot read counts as unreadable, as in `gate_window`.
+            raise Refusal(503, "policy_unavailable") from error
         return {"revision": self.revision, "preset": room["preset"], "paused": room["preset"] == "paused",
-                "window": room["window"], "handoffs": room["handoffs"], "reply_wait": room["reply_wait"],
-                "working_life": room["working_life"], "in_order": room["in_order"], "order": room["order"],
-                "without_name": room["without_name"], "may_send": True, "send_reason": None}
+                "active": active, "window": room["window"], "handoffs": room["handoffs"],
+                "reply_wait": room["reply_wait"], "working_life": room["working_life"], "in_order": room["in_order"],
+                "order": room["order"], "without_name": room["without_name"], "may_send": True, "send_reason": None}
 
 
 class Budget:

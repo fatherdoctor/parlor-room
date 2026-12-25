@@ -18,7 +18,7 @@
  "allowance": {"room_auto_left": 9,
                "members": {"claude-a": {"operator_in": 0, "auto_in": 140}, "planner-b": {"operator_in": 0, "auto_in": 0}}},
  "automation": {"state": "on", "reason": null, "asleep": [], "reachable": true},
- "policy": {"revision": 7, "preset": "mentions", "paused": false, "window": null, "handoffs": 0,
+ "policy": {"revision": 7, "preset": "mentions", "paused": false, "active": true, "window": null, "handoffs": 0,
             "reply_wait": 180, "working_life": 14400, "in_order": false, "order": null, "without_name": "wait",
             "may_send": true, "send_reason": null},
  "mute": {"active": [{"id": "m1", "scope": "member", "member": "planner-b", "until": 1797728400,

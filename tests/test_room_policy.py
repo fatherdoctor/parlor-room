@@ -224,9 +224,11 @@ class ModuleTests(PolicyCase):
                          "reply_wait": 240, "working_life": 2 * HOUR})
         found = json.loads(json.dumps(self.call(policy.summary)))
         self.assertEqual(sorted(found), sorted(expected))
-        self.assertEqual(found, {"revision": 1, "preset": "scheduled", "paused": False, "without_name": "wait",
-                                 "window": window("09:00", "17:00", WORK_DAYS), "handoffs": 2, "reply_wait": 240,
-                                 "working_life": 2 * HOUR, "in_order": False, "order": None, "may_send": True, "send_reason": None})
+        # `self.now` (2026-12-20) is a Sunday: outside the window of the working days, so the room is not active.
+        self.assertEqual(found, {"revision": 1, "preset": "scheduled", "paused": False, "active": False,
+                                 "without_name": "wait", "window": window("09:00", "17:00", WORK_DAYS),
+                                 "handoffs": 2, "reply_wait": 240, "working_life": 2 * HOUR, "in_order": False,
+                                 "order": None, "may_send": True, "send_reason": None})
 
     def assert_nothing_is_allowed(self):
         self.assertIs(self.call(policy.healthy), False)
@@ -373,6 +375,23 @@ class WindowTests(PolicyCase):
             (utc(2027, 3, 6, 6), Decision(False, "window", 160.0 * HOUR)),
             # Saturday is not a day of the window.
             (utc(2027, 3, 6, 23), Decision(False, "window", 143.0 * HOUR))))
+
+    def test_the_summary_says_when_the_room_is_active(self):
+        # 2027-03-05 is a Friday, 2027-03-06 a Saturday and 2027-03-08 a Monday.
+        cases = ((None, utc(2027, 3, 6, 12), True), (window("09:00", "17:00", WORK_DAYS), utc(2027, 3, 8, 10), True),
+                 (window("09:00", "17:00", WORK_DAYS), utc(2027, 3, 6, 12), False),
+                 (window("22:00", "06:00", (4,)), utc(2027, 3, 5, 23), True),
+                 (window("22:00", "06:00", (4,)), utc(2027, 3, 6, 7), False))
+        for setting, at, active in cases:
+            with self.subTest(window=setting, at=datetime.fromtimestamp(at, timezone.utc).isoformat()):
+                self.apply(room={"window": setting})
+                self.now = at
+                self.assertIs(self.call(policy.summary)["active"], active)
+
+    def test_a_window_the_clock_cannot_read_is_unreadable(self):
+        self.apply(room={"window": window("09:00", "17:00")})
+        with patch.object(policy.Window, "open", side_effect=OSError("the clock cannot read")):
+            self.refused(503, "policy_unavailable", policy.summary)
 
     def test_the_same_start_and_end_is_the_whole_day(self):
         # 2027-03-07 is a Sunday.
