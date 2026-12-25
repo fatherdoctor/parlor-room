@@ -159,6 +159,30 @@ class TurnTests(OrderCase):
                     self.tick(20)
                 self.assertEqual(self.open_for(ask), [])
 
+    def test_a_message_without_a_name_asks_everybody_where_the_owner_chose_it(self):
+        every = [FIRST, SECOND, THIRD]
+        cases = ((None, "Please look", []), ("wait", "Please look", []),
+                 ("wake_everybody", "Please look", every),
+                 ("wake_everybody", "@nobody-here please look", every),
+                 ("wake_everybody", "\\@planner-b please look", every),
+                 ("wake_everybody", "@everyone please look", every),
+                 ("wake_everybody", "@planner-b please look", [SECOND]))
+        for setting, text, asked in cases:
+            with self.subTest(without_name=setting, text=text):
+                self.apply(room={"without_name": setting})
+                ask = self.say(text)
+                self.assertEqual(self.open_for(ask), asked)
+        self.call("mute", member=THIRD)
+        self.assertEqual(self.open_for(self.say("Please look")), [FIRST, SECOND], "the muted one is not asked")
+        self.assertEqual(self.open_for(self.say("@scout-c please look")), [], "named and muted is still named")
+        self.apply(room={"in_order": True})
+        ask = self.say("Please look")
+        self.assertEqual(self.steps(ask), [(FIRST, 1, "open", None)], "the turn starts with the first one")
+        before = self.rows("SELECT COUNT(*) FROM reply_triggers")[0][0]
+        self.apply(room={"without_name": None})
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM reply_triggers")[0][0], before,
+                         "what is there asks nobody new")
+
 
 class StepTests(OrderCase):
     def test_each_end_of_a_step(self):
