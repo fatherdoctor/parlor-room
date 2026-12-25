@@ -27,6 +27,13 @@ one without them is answered as before. A member cannot call this route, and its
 for the order of the room), and answers with the `policy` of the snapshot. `409 stale_revision`: another device changed
 the policy since `revision`. A one-to-one chat has no order (`409 not_offered`). No agent can reach it.
 
+`POST /api/room/limits` takes `room`, `revision` and at least one of `paused` (true or false), `window` (a window, or
+null for none) and `handoffs` (0 to 5), and answers with the `policy` of the snapshot, as `/api/room/order` does. A
+key that is not there changes nothing; `paused: false` ends only a pause that holds, and a body with no key left to
+change writes nothing and counts no revision. A change of `window` signals the wake controller for each agent of the
+room, so a wake that the closed hours deferred comes due at once. The refusals are `422 invalid_setting` for a wrong
+value or for no key of the three, `409 stale_revision` and `409 not_offered` for a one-to-one chat.
+
 `POST /api/room/without-name` takes `room`, `revision` and `without_name`, and answers with the `policy` of the
 snapshot, as `/api/room/order` does: `409 stale_revision` for another device, `422 invalid_setting` for a value that is
 not one of the two words, for null and for a missing key, and `409 not_offered` for a one-to-one chat. The word is
@@ -162,16 +169,16 @@ def person(request):
     return Response(200, {"person": values})
 
 
-def order_change(body):
+def order_change(body, tx):
     """The room's change of `/api/room/order`: the answers in order, on or off, and the order of the members. Both of
-    its keys must be in the body."""
+    its keys must be in the body. The open transaction (`tx`) is no use here; `limits` reads it."""
     # Null and a key that is not there would both take the default, and no page means that.
     if type(body.get("in_order")) is not bool or "order" not in body:
         raise Refusal(422, "invalid_setting")
     return {key: body[key] for key in ("in_order", "order")}
 
 
-def without_name_change(body):
+def without_name_change(body, tx):
     """The room's change of `/api/room/without-name`: one of the words of `policy.ROOM_KEYS`, and nothing else."""
     _, words, default = policy.ROOM_KEYS["without_name"]
     value = body.get("without_name")
@@ -182,31 +189,78 @@ def without_name_change(body):
     return {"without_name": None if value == default else value}
 
 
+def limits_change(body, tx):
+    """The room's change of `/api/room/limits`: the pause, the window and the handoff number, each key optional, and
+    a key that is not there changes nothing. The change holds the keys of `policy.ROOM_KEYS`: `paused` is the room's
+    `preset`, and the open transaction (`tx`) says which pause holds now."""
+    if not {"paused", "window", "handoffs"} & body.keys():
+        raise Refusal(422, "invalid_setting")
+    change = {}
+    if "paused" in body:
+        # `type(v) is bool`: a true number is no pause.
+        if type(body["paused"]) is not bool:
+            raise Refusal(422, "invalid_setting")
+        if body["paused"]:
+            change["preset"] = "paused"
+        elif policy.Rules.read(tx).room["preset"] == "paused":
+            # Only a pause that holds ends here; otherwise the preset stays as it is and the change may be empty.
+            change["preset"] = None
+    if "window" in body:
+        # `None` takes the window back, and a window is `policy.Check.window`'s, which `SECTION.apply` runs.
+        change["window"] = body["window"]
+    if "handoffs" in body:
+        # `None` would take the number back to its default, and this route has no such word.
+        if body["handoffs"] is None:
+            raise Refusal(422, "invalid_setting")
+        change["handoffs"] = body["handoffs"]
+    return change
+
+
 def policy_route(word, take):
-    """The route of `order` or of `without_name`: the room, the direct room, the lock, the change, the answer and the
-    audit are the same in both, and `take` only reads the change from the body and refuses a wrong one."""
+    """The route of `order`, of `without_name` or of `limits`: the room, the direct room, the lock, the change, the
+    answer and the audit are the same in all of them, and `take(body, tx)` only reads the change from the body in the
+    room's open transaction and refuses a wrong one."""
     @refusing
     def handler(request):
         room = configured_room(request, request.body.get("room"))
         audit = {"room_id": room.id}
+        # The members of the room while its window changes, and no others: a wake that the closed hours deferred
+        # holds the old opening time, and only a named signal makes it due before then.
+        waking = ()
         try:
             if room.form == "direct":
                 raise Refusal(409, "not_offered")
-            change = {"room": take(request.body)}
             gates = pipeline.real_gates()
             # As for a send: the device can be revoked while the request waits, and nothing changes then.
             with request.settings.access.locked():
                 if not request.device.allowed():
                     return Response(401, {"error": "Open a one-time Parlor Room link"}, audit=audit)
                 with gates.store.transaction(room.id) as tx:
-                    gates.policy.SECTION.apply(tx, change, request.body.get("revision"))
-                    # The room settles the turns now, and not at the next look of the controller: a turn ends with
-                    # the switch, also when the switch is on again before the next look.
-                    in_order.advance(tx)
+                    room_change = take(request.body, tx)
+                    revision = request.body.get("revision")
+                    if room_change:
+                        gates.policy.SECTION.apply(tx, {"room": room_change}, revision)
+                        # The room settles the turns now, and not at the next look of the controller: a turn ends with
+                        # the switch, also when the switch is on again before the next look.
+                        in_order.advance(tx)
+                    else:
+                        # A change with no key left in it, an unpause of a room that is not paused: the revision is
+                        # still checked, and nothing is written and no revision counted.
+                        rules = policy.Rules.read(tx)
+                        if type(revision) is not int or revision != rules.revision:
+                            raise Refusal(409, "stale_revision")
+                    if "window" in room_change:
+                        # Every agent of the room now. The next pass of the controller checks every gate again, so
+                        # it wakes nobody that the new hours do not allow.
+                        waking = tuple(member.member_id for member in gates.members.roster(tx))
                     answer = {"policy": gates.policy.summary(tx)}
         except Refusal as refusal:
             response = refusal_response(refusal)
             return replace(response, audit={**audit, **response.audit})
+        # After the commit and outside the lock: the controller makes its own pass, so no request waits for an
+        # endpoint. A refusal returns above, and a change that was not stored names nobody.
+        for member_id in waking:
+            gates.wake.Controller.signal(room.id, member_id)
         return Response(200, answer, audit=audit)
 
     return Route(handler=handler, action=f"room_{word}")
@@ -280,4 +334,5 @@ ROUTES = {("POST", f"/api/room/{act.__name__}"): member_route(act.__name__, act)
           for act in (mute, nudge, remove, add, profile)}
 ROUTES["POST", "/api/room/person"] = Route(handler=person, action="room_person")
 ROUTES["POST", "/api/room/order"] = policy_route("order", order_change)
+ROUTES["POST", "/api/room/limits"] = policy_route("limits", limits_change)
 ROUTES["POST", "/api/room/without-name"] = policy_route("without_name", without_name_change)

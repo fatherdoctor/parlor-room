@@ -167,6 +167,7 @@ const CONTROLS = [
   ["Rename of the room", page => roomEntry(page, "Rename"), ".name-edit"],
   ["Agents of the room", page => roomEntry(page, "Agents"), "dialog[open]"],
   ["Answers in order", page => roomEntry(page, "Answers in order"), "dialog[open]"],
+  ["Room limits", page => roomEntry(page, "Room limits"), "dialog[open]"],
   ["Unnamed messages", page => roomEntry(page, "Unnamed messages"), "dialog[open]"],
   ["Delete room", page => roomEntry(page, "Delete room"), "dialog[open]"],
   ["the menu of a face", faceMenu, "dialog.member-menu[open]"],
