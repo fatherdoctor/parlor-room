@@ -8,7 +8,7 @@
 import { answered, request } from "../core/api.js";
 import { me } from "../core/me.js";
 import { useStore } from "../core/store.js";
-import { touchRefusal } from "../core/touch.js";
+import { HISTORY_FULL, touchRefusal } from "../core/touch.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { LinkOnce } from "./link-once.js";
 
@@ -50,6 +50,7 @@ function linkRefusal(error) {
   if (touchRefusal(error.error)) return touchRefusal(error.error);
   if (error.error === "link_mode") return "No link was made: passkeys are off on this site now.";
   if (error.error === "account_off") return "No link was made: access is off for this account.";
+  if (error.error === "history_full") return HISTORY_FULL;
   if (error.status === 401) return "No link was made: you are signed out.";
   if (error.status === 403) return "No link was made: only an owner may do this.";
   if (error.status === 429) return "Too many tries. Wait a little, then try again.";
@@ -300,6 +301,7 @@ export function PeopleSetting() {
     if (["touch_cancelled", "touch_failed", "passkey_needed"].includes(error.error)) return error.message;
     if (touchRefusal(error.error)) return touchRefusal(error.error);
     if (error.error === "last_owner") return "One owner must stay.";
+    if (error.error === "history_full") return HISTORY_FULL;
     if (error.error === "stale") {
       await load();
       return "Changed on another device.";

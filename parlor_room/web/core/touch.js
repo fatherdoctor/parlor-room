@@ -11,6 +11,11 @@ const LINES = {
 export const touchRefusal = word => word === "Touch was refused" || word === "touch_needed"
   ? "Your passkey was not accepted. Nothing was changed." : null;
 
+// A gift that the server refused because it could not write it down (`history_full`).
+export const HISTORY_FULL = "Not done: the list of what you gave in the last 30 days is full. If a device is lost, "
+  + "report it first. Else take back a right that you gave, remove a passkey that you no longer use, or try again when "
+  + "older entries have run out.";
+
 // An answer with a word of ours. `line` is for the person, and stands in the answer too, where the refusals of the rooms have it.
 const withLine = (result, word) =>
   ({ ...result, answer: { ...result.answer, error: word, line: LINES[word] }, line: LINES[word] });

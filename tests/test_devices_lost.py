@@ -1,6 +1,7 @@
 """"This device is lost": the report, its list and the clean-up (docs/designs/sign-in.md, section 4)."""
 
 import unittest
+from unittest.mock import patch
 
 from parlor_room import access_history
 from parlor_room.passkey_api import challenges_of
@@ -49,18 +50,26 @@ class EntryRuleTests(unittest.TestCase):
         self.assertEqual(access_history.taken_back(ann, [acts[4]["change"]]),
                          {"role": "viewer", "enabled": False, "mail": []})
         # A living report keeps what it reaches, also when that is more than 30 days old by now.
-        self.assertEqual(len(access_history.added(acts[:1], acts[1], [report], now + 29 * DAY)), 2)
+        record.update(acts=acts[:1], reports=[report])
+        self.assertEqual(len(access_history.added(record, acts[1], now + 29 * DAY)), 2)
 
-    def test_the_history_is_bounded_for_each_account_and_drops_only_its_own_oldest(self):
-        for limit, add, valid, row in (
-                (100, lambda rows, new: access_history.added(rows, new, [], new["at"]), access_history.valid,
-                 lambda who, at: changed(by("p", who), "ann", {"enabled": True}, at)),
-                (16, lambda rows, new: access_history.reported(rows, new, new["at"]), access_history.valid_reports,
-                 lambda who, at: access_history.new_report(who, "p", "Lost", at))):
-            other, *own, new = [row("bo", 0), *(row("ann", at) for at in range(limit + 1))]
-            self.assertEqual(add([other, *own], new), [other, *own[1:], new])
-            self.assertEqual([valid([other, *own], {"ann", "bo"}), valid([other, *own, new], {"ann", "bo"})],
+    def test_the_history_is_bounded_for_each_account_and_drops_only_what_has_nothing_to_take_back(self):
+        account = {"id": "ann", "role": "owner", "enabled": True, "mail": []}
+        for covered in (True, False):  # The same two passkeys each time, so the newest covers the rest; or all differ.
+            other, *own, new = [changed(by("p" if covered else f"p{at}", who), "ann", {"enabled": True}, at)
+                                for at, who in enumerate(["bo", *["ann"] * 101])]
+            record = {"accounts": [account], "passkeys": [], "reports": [], "acts": [other, *own]}
+            if covered:
+                self.assertEqual(access_history.added(record, new, 101), [other, *own[1:], new])
+            else:
+                with self.assertRaises(access_history.Full):
+                    access_history.added(record, new, 101)
+            self.assertEqual([access_history.valid(rows, {"ann", "bo"}) for rows in (record["acts"], [*own, new])],
                              [True, False])
+        for count, good in ((16, True), (17, False)):
+            rows = [access_history.new_report("ann", "p", "Lost", at) for at in range(count)]
+            self.assertEqual(access_history.valid_reports(rows, {"ann"}), good)
+        self.assertEqual(access_history.reported(rows[:16], rows[16], 16), rows[1:])
 
 
 class LostDeviceTests(PasskeySite):
@@ -160,6 +169,41 @@ class LostDeviceTests(PasskeySite):
         self.assertEqual((status, [(row["removable"], row["only"]) for row in after["entries"]]),
                          (200, [(False, True), (False, False)]))
         self.assertIn(text(made[0][0].ident), [row["id"] for row in self.access.read()["passkeys"]])
+
+    def flip(self, account, who, times=6):
+        for number in range(times):
+            self.role(account, ("operator", "viewer")[number % 2], who)
+
+    def test_changes_of_a_role_push_no_passkey_and_no_role_out_of_the_list(self):
+        owner, _, thief = self.people()
+        self.add_person("kite", "viewer", 4, make_passkey=False)
+        with patch.object(access_history, "MAX_ACTS", 4):  # The rule at a small history: a touch for each change.
+            made = self.linked("moss", 5, thief)
+            self.role("moss", "operator", thief)
+            self.flip("kite", thief)
+            report = self.act(LOST, {"passkey": short(thief[0])}, owner)[1]
+        rows = [row for row in report["entries"] if row["removable"]]
+        self.assertEqual([(row["account"], row["kind"]) for row in rows], [("moss", "passkey"), ("moss", "account")])
+        body = {"report": report["report"], "remove": [row["id"] for row in rows]}
+        self.assertEqual(self.act(CLEAN, body, owner)[0], 200)
+        self.assertNotIn(text(made[0].ident), [row["id"] for row in self.access.read()["passkeys"]])
+        self.assertEqual(self.access.read()["accounts"][1]["role"], "viewer")
+
+    def test_at_a_full_history_a_right_is_taken_away_and_nothing_is_given(self):
+        owner, _, _ = self.people()
+        maker = by(text(owner[0].ident), self.owner)
+        self.access.change(lambda data: (data["accounts"][1].update(role="operator"), data["acts"].extend(
+            access_history.account_act(maker, "moss", {"enabled": True}, data["sign_in"]["changed"], f"s{number}")
+            for number in range(access_history.MAX_ACTS))))
+        acts = self.access.read()["acts"]
+        self.role("moss", "viewer", owner)
+        self.assertEqual((self.access.read()["accounts"][1]["role"], self.access.read()["acts"]), ("viewer", acts))
+        before = self.stored()
+        row = self.access.read()["accounts"][1]
+        body = {"account": "moss", "revision": row["revision"], "role": "operator"}
+        for path, data in (("/api/accounts/update", body), (LINK, {"account": "moss"})):
+            self.assertEqual(self.act(path, data, owner), (409, {"error": "history_full"}))
+        self.assertEqual((self.stored(), self.access.read()["invitations"]), (before, []))
 
     def test_who_is_no_owner_any_more_sees_and_removes_the_own_account_only(self):
         owner, moss, _ = self.people()

@@ -222,14 +222,6 @@ def update(request, audit):
             gave["enabled"] = True
         if pairs := sorted(set(body.get("mail", ())) - set(account["mail"])):
             gave["mail"] = pairs
-        # In link mode nothing is touched, so nothing is an act.
-        if gave and record["sign_in"]["mode"] == "passkey":
-            now = time.time()
-            by = request.device.maker()
-            if by is None:
-                raise Refused(403, "passkey_needed")
-            act = access_history.account_act(by, account["id"], gave, now, request.device.session_passkey())
-            record["acts"] = access_history.added(record["acts"], act, record["reports"], now)
         if "label" in body:
             account["label"] = body["label"]
         moved = [key for key in WITH_REVISION if key in body
@@ -240,6 +232,18 @@ def update(request, audit):
             account[key] = body[key]
         if moved:
             account["revision"] += 1
+        # Written after the change: the history asks what is left to take back now. A refusal stores none of this.
+        # In link mode nothing is touched, so nothing is an act.
+        if gave and record["sign_in"]["mode"] == "passkey":
+            now = time.time()
+            by = request.device.maker()
+            if by is None:
+                raise Refused(403, "passkey_needed")
+            act = access_history.account_act(by, account["id"], gave, now, request.device.session_passkey())
+            try:
+                record["acts"] = access_history.added(record, act, now)
+            except access_history.Full:
+                raise Refused(409, "history_full") from None
         return {"account": account["id"], "revision": account["revision"]}
 
     return change(request, UPDATE, audit, edit)
@@ -300,6 +304,9 @@ def passkey_link(request, audit, key, wanted):
         by = request.device.maker()
         if by is None:
             raise Refused(403, "passkey_needed")
+        # The use of the link is an act, so a link that could not be used is not made.
+        if not access_history.has_room(access.read(), by["account"], time.time()):
+            raise Refused(409, "history_full")
         try:
             value = access.issue(account=account["id"], purpose="passkey", by=by)
         except ValueError:

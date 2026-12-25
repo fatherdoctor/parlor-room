@@ -60,8 +60,10 @@ Untick what you want to keep, then:  [Remove what is ticked]  ->  your touch
 
 The list cannot remove the only passkey of a person: to stop it, turn that person's access off in **People**.
 
-The list keeps 100 acts and 16 reports of each person: beyond that the oldest of that person falls out, and nobody
-else's.
+The list keeps 100 acts of each person. At the limit only an act with nothing left to take back falls out; when there
+is none, a new gift is refused until you take back a right that you gave, remove a passkey that you no longer use, or
+older entries run out after 30 days. Taking a right away always happens, even when it cannot be written down. Of the
+reports of each person the last 16 stay.
 
 **No other device is signed in.** Go to the terminal of the computer of Parlor Room. `parlor-room key` is for owners
 (with `--account ID` when there is more than one).

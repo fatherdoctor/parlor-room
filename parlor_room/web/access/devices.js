@@ -11,7 +11,7 @@
 import { answered, request } from "../core/api.js";
 import { can, me, refreshMe, setMe } from "../core/me.js";
 import { getState, useStore } from "../core/store.js";
-import { touchRefusal } from "../core/touch.js";
+import { HISTORY_FULL, touchRefusal } from "../core/touch.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { ANSWER_MS, LinkOnce } from "./link-once.js";
 import { LostList, LostReport, dayWords, refusal } from "./lost-device.js";
@@ -139,6 +139,7 @@ function linkRefusal({ status, error, message }) {
   // core/touch.js has the words for these two.
   if (error === "touch_failed" || error === "passkey_needed") return message;
   if (error === "link_mode") return "No link was made: passkeys are off on this site now.";
+  if (error === "history_full") return HISTORY_FULL;
   if (touchRefusal(error)) return touchRefusal(error);
   if (status === 401) return "No link was made: this device has no access now.";
   if (status === 403) return "No link was made: you may not add a device.";

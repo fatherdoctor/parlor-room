@@ -52,9 +52,13 @@ it made, and lists what it authorized with a touch in the last 30 days: links th
 them, and accounts that it changed. The limits: nothing older than 30 days, nothing done at the terminal, no message or
 other act without a touch, and no Allow or switch of an agent. A synced passkey ends on every device that holds it.
 
-The page lists by the passkey that touched and by the passkey of the session that asked. The history keeps at most
-100 acts and 16 reports for each account that made them. At the limit the oldest one of that account falls out, and
-none of another account does.
+The page lists by the passkey that touched and by the passkey of the session that asked. The history keeps at most 100
+acts for each account that made them. At the limit the oldest act through which nothing is left to take back falls
+out. When there is none, a new gift is refused (a link, a role, a mailbox, access turned on) and nothing of the
+request is stored. Taking a right away always happens, even when it cannot be written down. No act of another account
+falls out. Whoever holds a lost device can fill that person's history, so gifts of that person can be refused until
+the device is reported and its list cleaned; taking away and reporting still work. It keeps 16 reports of each
+account: at that limit the oldest one of the account falls out.
 
 **Streams.** When a session loses a right (a removed passkey or device, a role, access off, `key`), its open streams
 close within a moment, not at its next request.

@@ -529,7 +529,10 @@ class Access:
                 "made": now, "last_used_day": _day(now), "by": link["by"]})
             if link["by"] != TERMINAL:
                 act = access_history.link_act(link["by"], who, passkey["id"], now, asked)
-                record["acts"] = access_history.added(record["acts"], act, record["reports"], now)
+                try:
+                    record["acts"] = access_history.added(record, act, now)
+                except access_history.Full:  # The last guard: nothing of this link is written.
+                    return None
             return self._admit(record, who, passkey["id"], previous, now)
 
     def store_sign_in(self, seen, result, previous=None):

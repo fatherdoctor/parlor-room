@@ -12,10 +12,14 @@ from operator import itemgetter
 
 
 ACT_SECONDS = 30 * 24 * 60 * 60
-# The history has a limit for each account, so that no person can grow the file without end, or push out what another did.
-MAX_ACTS = 100  # by the account that made them
-MAX_REPORTS = 16  # by the account that made them
+# A limit for each account, so that no person can grow the file without end, or push out what another did.
+MAX_ACTS = 100  # by the account that made them; only a spent act falls out (`spent`), else a new gift is refused
+MAX_REPORTS = 16  # of one account; the oldest falls out, and a report is never refused
 ROLES = ("viewer", "operator", "owner")  # each one may do what the one before it may
+
+
+class Full(Exception):
+    """The history of an account has no room for one more act through which something can be taken back."""
 
 
 def _identifier(value):
@@ -77,11 +81,59 @@ def _maker(act):
     return act["by"]["account"]
 
 
-def added(acts, act, reports, now):
-    """The history with one more act, without those that are older than the history reaches. A living report reaches
-    back from its own day, so it keeps its entries for as long as it lives."""
-    since = min([now, *(row["at"] for row in living(reports, now))]) - ACT_SECONDS
-    return _bounded((row for row in acts if row["at"] > since), act, MAX_ACTS, _maker)
+def spent(acts, accounts, passkeys):
+    """The IDs of the acts through which nothing is left to take back, in this state of the accounts and passkeys. One
+    pass from the newest act to the oldest is enough, since each maker of an act is older than the act.
+
+    An account act is live while it adds to what the newer live acts of the same two passkeys take back. A link act is
+    live while its passkey is stored, or while a live newer act names that passkey as its maker: else the list of a
+    lost passkey would no longer reach that act."""
+    accounts = {row["id"]: row for row in accounts}
+    stored = {row["id"] for row in passkeys}
+    newer, makers, gone = {}, set(), set()
+    for act in reversed(acts):
+        if act["kind"] == "link":
+            live = act["passkey"] in stored or act["passkey"] in makers
+        else:
+            account = accounts[act["account"]]
+            changes = newer.setdefault((account["id"], act["by"]["passkey"], act["session_passkey"]), [])
+            live = taken_back(account, [*changes, act["change"]]) != taken_back(account, changes)
+            changes.append(act["change"])
+        if live:
+            makers.update((act["by"]["passkey"], act["session_passkey"]))
+        else:
+            gone.add(act["id"])
+    return gone
+
+
+def _reached(record, now):
+    """The acts that the history still reaches. A living report reaches back from its own day, so it keeps its entries
+    for as long as it lives."""
+    since = min([now, *(row["at"] for row in living(record["reports"], now))]) - ACT_SECONDS
+    return [row for row in record["acts"] if row["at"] > since]
+
+
+def added(record, act, now):
+    """The history of `record` with one more act; `record` holds the accounts and passkeys as they are after what the
+    act did. Beyond the limit of its maker the oldest spent acts of that account fall out, the new one too: what only
+    takes away is spent at once, so it is never refused. With no spent act left, `Full` is raised."""
+    acts = [*_reached(record, now), act]
+    own = [row for row in acts if _maker(row) == _maker(act)]
+    over = len(own) - MAX_ACTS
+    if over > 0:
+        idle = spent(acts, record["accounts"], record["passkeys"])
+        gone = [row["id"] for row in own if row["id"] in idle][:over]
+        if len(gone) < over:
+            raise Full()
+        acts = [row for row in acts if row["id"] not in gone]
+    return acts
+
+
+def has_room(record, account, now):
+    """Whether the history takes one more live act of `account`: asked for a link, before its passkey exists."""
+    acts = _reached(record, now)
+    own = {row["id"] for row in acts if _maker(row) == account}
+    return len(own) < MAX_ACTS or bool(own & spent(acts, record["accounts"], record["passkeys"]))
 
 
 def new_report(account, passkey, label, now):
