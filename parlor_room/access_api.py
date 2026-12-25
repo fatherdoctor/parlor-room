@@ -232,15 +232,22 @@ def revoke(request, audit):
     return change(request, REVOKE, audit, edit)
 
 
-def link(request, audit):
-    """Make a one-use passkey link for the caller's own account, bound to the touched session."""
+def passkey_link(request, audit, key, wanted):
+    """Make a one-use passkey link for the account `wanted`, or the caller's own for None, bound to the touched
+    session. The answer of both routes that make a link."""
     access = request.settings.access
     with access.locked():
         listing = access.accounts()
-        account = caller(listing, request.device, LINK)
-        audit["subject_id"] = account["id"]
+        actor = caller(listing, request.device, key)
+        account = one(listing["accounts"], actor["id"] if wanted is None else wanted)
+        if account:
+            audit["subject_id"] = account["id"]
         if request.device.mode == "link" or (hasattr(access, "mode") and access.mode() == "link"):
             raise Refused(409, "link_mode")
+        if account is None:
+            raise Refused(404, "unknown_account")
+        if account["enabled"] is not True:
+            raise Refused(409, "account_off")
         sign_in = getattr(getattr(request.settings, "site", None), "sign_in", None)
         if sign_in is None:
             raise Refused(409, "name_needed")
@@ -253,6 +260,10 @@ def link(request, audit):
             raise Refused(401, SIGN_IN) from None
     audit["passkey"] = public_id(by["passkey"])
     return Response(200, {"link": f"{sign_in.origin}/#passkey={value}", "seconds": LINK_SECONDS}, audit=audit)
+
+
+def link(request, audit):
+    return passkey_link(request, audit, LINK, None)
 
 
 ROUTES = {

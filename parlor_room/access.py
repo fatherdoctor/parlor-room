@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+from . import access_history
+from .access_history import _identifier, _number, _touch
 from .challenges import LINK_PURPOSES, LINK_TRIES, TERMINAL, link_ended, new_link, pending_ended
 
 
@@ -26,7 +28,7 @@ MAX_DEVICES = 4
 MAX_ACCOUNTS = 16
 MAX_PASSKEYS = 8
 MODES = ("link", "passkey")
-RECORD_FIELDS = {"schema", "sign_in", "accounts", "invitations", "devices", "passkeys"}
+RECORD_FIELDS = {"schema", "sign_in", "accounts", "invitations", "devices", "passkeys", "acts"}
 LINK_FIELDS = {"account", "revision", "digest", "expires", "purpose", "by", "failed"}
 DEVICE_FIELDS = {"account", "revision", "digest", "expires", "id", "issued", "last_used_day", "passkey"}
 V2_FIELDS = {"invitations": LINK_FIELDS - {"purpose", "by", "failed"},
@@ -45,14 +47,6 @@ def _unique_fields(pairs):
     return result
 
 
-def _identifier(value):
-    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]+", value)
-
-
-def _number(value):
-    return type(value) in (int, float) and 0 <= value < 253402300800
-
-
 def _label(value):
     return isinstance(value, str) and 1 <= len(value) <= 60 and value.isprintable() and bool(value.strip())
 
@@ -63,8 +57,7 @@ def _is_day(value):
 
 def _maker(by):
     """Who made a link, a passkey or the mode: the terminal, or the account, session and passkey of a touch."""
-    return by == TERMINAL or (isinstance(by, dict) and set(by) == {"account", "session", "passkey"}
-                              and all(map(_identifier, by.values())))
+    return by == TERMINAL or _touch(by)
 
 
 def _of_account(row, accounts):
@@ -77,6 +70,9 @@ def _of_account(row, accounts):
 def _upgraded(record):
     """A version-2 record in the form of version 3: the mode `link`, no passkey, and each link a `session` link of the
     terminal. So the update changes no sign-in, and the first write stores version 3."""
+    # The history came to version 3 before its release (0.4), so the number stays: a record without it has none.
+    if isinstance(record, dict) and set(record) == RECORD_FIELDS - {"acts"} and record["schema"] == 3:
+        return {**record, "acts": []}
     if (not isinstance(record, dict) or set(record) != {"schema", "accounts", "invitations", "devices"}
             or type(record["schema"]) is not int or record["schema"] != 2
             or not all(isinstance(record[kind], list)
@@ -84,6 +80,7 @@ def _upgraded(record):
                        for kind, fields in V2_FIELDS.items())):
         return record
     return {**record, "schema": 3, "sign_in": {"mode": "link", "changed": time.time(), "by": TERMINAL}, "passkeys": [],
+            "acts": [],
             "invitations": [{**row, "purpose": "session", "by": TERMINAL, "failed": 0} for row in record["invitations"]],
             "devices": [{**row, "passkey": None} for row in record["devices"]]}
 
@@ -134,6 +131,9 @@ def _valid(record):
         held[row["account"]] = held.get(row["account"], 0) + 1
         if held[row["account"]] > MAX_PASSKEYS:
             return False
+
+    if not access_history.valid(record["acts"], accounts):
+        return False
 
     digests = set()
     device_ids = set()
@@ -438,7 +438,7 @@ class Access:
                 owner = {"id": secrets.token_hex(6), "label": "Owner", "role": "owner",
                          "enabled": True, "revision": 1, "mail": []}
                 record = {"schema": 3, "sign_in": {"mode": "link", "changed": now, "by": TERMINAL},
-                          "accounts": [owner], "invitations": [], "devices": [], "passkeys": []}
+                          "accounts": [owner], "invitations": [], "devices": [], "passkeys": [], "acts": []}
             person = _chosen(record, account, reset or purpose == "mode-change")
             record["devices"] = [] if reset else _active(record, "devices", now)
             record["invitations"] = [] if reset else [
@@ -499,7 +499,8 @@ class Access:
 
         `pending` is the `challenges.Pending` of the proof and `passkey` the judged record of that credential, with
         the counter and the backup state of the proof. One write stores the passkey with the link's `by`, uses the
-        link up and makes the device. A `mode-change` link sets the mode `passkey` in that same write."""
+        link up and makes the device, and adds the act to the history when a touch made the link. A `mode-change` link
+        sets the mode `passkey` in that same write."""
         if self._refused():
             return None
         with self.locked():
@@ -524,6 +525,9 @@ class Access:
                 "id": passkey["id"], "account": who, "revision": link["revision"], "label": label,
                 **{name: passkey[name] for name in ("algorithm", "key", "count", "backup_eligible", "backed_up")},
                 "made": now, "last_used_day": _day(now), "by": link["by"]})
+            if link["by"] != TERMINAL:
+                act = access_history.link_act(link["by"], who, passkey["id"], now)
+                record["acts"] = access_history.added(record["acts"], act, now)
             return self._admit(record, who, passkey["id"], previous, now)
 
     def store_sign_in(self, seen, result, previous=None):

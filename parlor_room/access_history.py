@@ -1,0 +1,57 @@
+"""The history of the access file: what a touch of a passkey did in the last 30 days (design, section 4).
+
+Pure rules without I/O, stored by `access`. It is a list of its own and is not read from the passkeys, so that what a
+lost passkey authorized is still known after that passkey is removed.
+"""
+
+import re
+import secrets
+
+
+ACT_SECONDS = 30 * 24 * 60 * 60
+
+
+def _identifier(value):
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]+", value)
+
+
+def _number(value):
+    return type(value) in (int, float) and 0 <= value < 253402300800
+
+
+def _touch(by):
+    """Whether `by` names the account, session and passkey of a touch."""
+    return isinstance(by, dict) and set(by) == {"account", "session", "passkey"} and all(map(_identifier, by.values()))
+
+
+def link_act(by, account, passkey, now):
+    """The act of a used link: `by` made the link, and `passkey` of `account` was made with it."""
+    return {"id": secrets.token_hex(6), "kind": "link", "at": now, "by": by, "account": account, "passkey": passkey}
+
+
+def added(acts, act, now):
+    """The history with one more act, without those that are older than the history reaches."""
+    return [*(row for row in acts if row["at"] > now - ACT_SECONDS), act]
+
+
+def valid(acts, accounts):
+    """Check every row, for the accounts with these IDs. The maker of an act is a touch, never the terminal."""
+    def known(value):
+        return isinstance(value, str) and value in accounts
+
+    # The fields of each kind beside those of every act, each with its check.
+    kinds = {"link": {"account": known, "passkey": _identifier}}
+    if not isinstance(acts, list):
+        return False
+    seen = set()
+    for row in acts:
+        kind = row.get("kind") if isinstance(row, dict) else None
+        fields = kinds.get(kind) if isinstance(kind, str) else None
+        if fields is None or set(row) != {"id", "kind", "at", "by", *fields}:
+            return False
+        if (not isinstance(row["id"], str) or not re.fullmatch("[0-9a-f]{12}", row["id"]) or row["id"] in seen
+                or not _number(row["at"]) or not _touch(row["by"]) or not known(row["by"]["account"])
+                or not all(check(row[name]) for name, check in fields.items())):
+            return False
+        seen.add(row["id"])
+    return True

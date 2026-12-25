@@ -1,0 +1,111 @@
+"""Naming and removing a passkey, and an owner's sign-in link for a person (docs/designs/sign-in.md, sections 3, 4)."""
+
+import unittest
+
+from parlor_room.access import public_id
+from parlor_room.passkey_api import challenges_of
+from passkey_fakes import text
+from passkey_site import OPTIONS, PasskeySite
+
+LABEL, REMOVE, LINK = "/api/passkeys/label", "/api/passkeys/remove", "/api/accounts/link"
+
+
+def short(device):
+    return public_id(text(device.ident))
+
+
+class DevicesApiTests(PasskeySite):
+    def act(self, path, data, who):
+        """Send as `who`, a list of device and cookie, with the touch where the route asks for one."""
+        device, cookie = who
+        touch = None if path == LABEL else self.touch_for(path, data, cookie, device)[1]
+        status, body, fresh, _ = self.call(path, data, cookie=cookie, touch=touch)
+        who[1] = fresh or cookie
+        return status, body
+
+    def another(self, account, number):
+        device = self.device(account=account, number=number)
+        return [device, self.enroll_with_link(self.access.issue(account=account), device)[2]]
+
+    def test_each_refusal_of_the_three_routes(self):
+        for path in (LABEL, REMOVE, LINK):
+            self.assertEqual(self.call(path, {}, cookie=self.old)[:2], (409, {"error": "link_mode"}))
+        owner = list(self.turn_on())
+        moss = list(self.add_person("moss", "viewer", 2, second_key=True))
+        self.add_person("pebble", "viewer", 3, make_passkey=False)
+        self.access.change(lambda data: data["accounts"][2].update(enabled=False))
+        for path in (LABEL, REMOVE, LINK):
+            self.assertEqual(self.call(path, {})[0], 401)
+        self.assertEqual(self.call(LINK, {"account": "moss"}, cookie=moss[1])[0], 403)
+        own, other = short(owner[0]), short(moss[0])
+        for who, path, body, status, error in (
+                (moss, LABEL, {"passkey": own, "label": "Mine"}, 404, "unknown_passkey"),
+                (moss, LABEL, {"passkey": "0" * 12, "label": "Mine"}, 404, "unknown_passkey"),
+                (owner, LABEL, {"passkey": other, "label": "Mine"}, 404, "unknown_passkey"),
+                (moss, REMOVE, {"passkey": own}, 404, "unknown_passkey"),
+                (moss, REMOVE, {"passkey": "0" * 12}, 404, "unknown_passkey"),
+                (moss, REMOVE, {"passkey": other}, 409, "last_passkey"),
+                (owner, REMOVE, {"passkey": other}, 409, "last_passkey"),
+                (owner, LINK, {"account": "pebble"}, 409, "account_off"),
+                (owner, LINK, {"account": "nobody"}, 404, "unknown_account"),
+                (owner, LINK, {"account": 1}, 422, "invalid_account"),
+                (owner, REMOVE, {"passkey": [own]}, 422, "invalid_passkey"),
+                (owner, LABEL, {"passkey": own, "label": " "}, 422, "invalid_label"),
+                (owner, LABEL, {"passkey": own, "label": "Phone", "account": "moss"}, 422, "invalid_key")):
+            with self.subTest(path=path, body=body):
+                self.assertEqual(self.act(path, body, who), (status, {"error": error}))
+
+    def test_a_removed_passkey_takes_its_sessions_and_links_with_it(self):
+        owner = list(self.turn_on())
+        first = list(self.add_person("moss", "viewer", 2, second_key=True))
+        second, third = self.another("moss", 3), self.another("moss", 4)
+        self.assertEqual(self.act(LABEL, {"passkey": short(second[0]), "label": "Old phone"}, first)[0], 200)
+        self.assertIn("Old phone", [row["label"] for row in self.access.accounts()["passkeys"]])
+        link = self.act("/api/devices/link", {}, second)[1]["link"].partition("=")[2]
+        self.touch_for(REMOVE, {}, second[1], second[0])  # A challenge that waits.
+
+        self.assertEqual(self.act(REMOVE, {"passkey": short(second[0])}, owner)[0], 200)
+
+        record = self.records()[-1]
+        self.assertEqual((record["action"], record["passkey"], record["subject_id"]),
+                         ("passkey_remove", short(second[0]), "moss"))
+        self.assertNotIn("Old phone", self.log.getvalue())
+        self.assertEqual(challenges_of(self.access).end(passkey=text(second[0].ident)), 0)
+        self.assertEqual((self.access.allows(second[1]), self.access.allows(first[1])), (False, True))
+        self.assertEqual(self.call(OPTIONS, {"key": link})[0], 401)
+        # The passkey of the session that asks: the act is done, and its new session is dead.
+        self.assertEqual(self.act(REMOVE, {"passkey": short(third[0])}, third)[0], 200)
+        self.assertFalse(self.access.allows(third[1]))
+
+    def test_a_link_of_a_touch_stays_in_the_history_and_ends_with_its_maker(self):
+        owner = list(self.turn_on())
+        spare = self.another(self.owner, 5)
+        self.add_person("moss", "viewer", 2, second_key=True)
+        self.assertEqual(self.access.read()["acts"], [])  # A link of the terminal is no act.
+        by = self.access.principal(owner[1]).device_id
+        link = self.act(LINK, {"account": "moss"}, owner)[1]["link"].partition("=")[2]
+        self.assertEqual((self.records()[-1]["action"], self.records()[-1]["subject_id"]), ("account_link", "moss"))
+        self.assertNotIn(link, self.log.getvalue())
+        made = self.device(account="moss", number=6)
+        self.assertEqual(self.enroll_with_link(link, made)[0], 200)
+        acts = self.access.read()["acts"]
+        self.assertEqual([(row["kind"], row["by"], row["account"], row["passkey"]) for row in acts], [
+            ("link", {"account": self.owner, "session": by, "passkey": text(owner[0].ident)}, "moss", text(made.ident))])
+        self.assertEqual(self.act(REMOVE, {"passkey": short(made)}, owner)[0], 200)
+        self.assertEqual(self.access.read()["acts"], acts)
+        with self.assertRaises(ValueError):  # The terminal is the maker of no act.
+            self.access.change(lambda data: data["acts"][0].update(by="terminal"))
+
+        # An act older than 30 days goes when the next one is added.
+        self.access.change(lambda data: data["acts"][0].update(at=0))
+        link = self.act(LINK, {"account": "moss"}, owner)[1]["link"].partition("=")[2]
+        self.enroll_with_link(link, self.device(account="moss", number=7))
+        self.assertEqual(len(self.access.read()["acts"]), 1)
+
+        link = self.act(LINK, {"account": "moss"}, owner)[1]["link"].partition("=")[2]
+        self.assertEqual(self.act(REMOVE, {"passkey": short(owner[0])}, spare)[0], 200)
+        self.assertEqual(self.call(OPTIONS, {"key": link})[0], 401)
+
+
+if __name__ == "__main__":
+    unittest.main()

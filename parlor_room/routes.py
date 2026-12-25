@@ -17,7 +17,7 @@ from .messages import MessageError
 # Names, not modules: an API module imports the types below, so it is loaded only when the table is built.
 MODULES = ("sessions_api", "approvals_api", "settings_api", "usage_api", "room.api", "room.settings_api",
            "room.api_images", "room.rooms_api", "onboard.allow_api", "pictures_api", "access_api", "mail_api",
-           "passkey_api", "search.api")
+           "passkey_api", "search.api", "devices_api")
 # The enrollment has no cookie. It stays in server.py, and no module may name it.
 ENROLL = "/api/enroll"
 # The three steps of the passkey ceremonies have no cookie either (docs/designs/sign-in.md, sections 2 and 7).
@@ -65,6 +65,9 @@ PERMISSIONS = {
     ("POST", "/api/logout"): "viewer",
     ("POST", "/api/devices/revoke"): "viewer",  # the handler: the caller's own device, or the caller is an owner
     ("POST", "/api/devices/link"): ("viewer", "touch"),
+    ("POST", "/api/passkeys/label"): "viewer",  # the handler: one of the caller's own passkeys
+    ("POST", "/api/passkeys/remove"): ("viewer", "touch"),  # the handler: the caller's own, or the caller is an owner
+    ("POST", "/api/accounts/link"): ("owner", "touch"),
     ("GET", "/api/sessions"): "viewer",
     ("GET", "/api/events"): "viewer",
     ("GET", "/api/history"): "viewer",
