@@ -83,7 +83,7 @@ label.agent-row, .erase { cursor: pointer; }
 .agent-order .name { min-width: 0; overflow-wrap: anywhere; }
 .agent-order [aria-disabled="true"] { opacity: .5; cursor: default; }
 
-/* Room limits: the pause, then the number of asks between agents. Each has its own line of words under it. */
+/* Room limits: the pause, the active hours, then the number of asks between agents. Each has its own line of words under it. */
 .room-limits { display: grid; gap: .25rem; }
 .room-limits > p { margin: 0; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
 .room-limits-pick { display: grid; gap: .25rem; min-inline-size: 0; margin-block-start: .5rem; color: var(--text); font-size: 1rem; }
@@ -99,6 +99,35 @@ label.agent-row, .erase { cursor: pointer; }
   color: var(--text);
 }
 .room-limits-pick > select[aria-disabled="true"] { color: var(--muted); cursor: default; }
+
+/* The active hours: a row of day buttons, the two times beside each other, and the zone below them. */
+.room-limits-days { display: flex; flex-wrap: wrap; gap: .35rem; }
+.room-limits-days > button { min-inline-size: 44px; min-block-size: 44px; padding-inline: .5rem; border: 2px solid transparent; }
+.room-limits-days > [aria-pressed="true"] { border-color: var(--accent); background-color: var(--current); }
+.room-limits-times { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; margin-block-start: .5rem; }
+.room-limits-time { display: grid; gap: .25rem; min-inline-size: 0; color: var(--text); font-size: 1rem; }
+.room-limits-time > input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: max(2.75rem, 44px);
+  padding: .45rem .5rem;
+  border: 1px solid var(--muted);
+  border-radius: .5rem;
+  background: var(--page);
+  color: var(--text);
+}
+.room-limits-zone { display: grid; gap: .25rem; min-inline-size: 0; margin-block-start: .5rem; color: var(--text); font-size: 1rem; }
+.room-limits-zone > input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: max(2.75rem, 44px);
+  padding: .45rem .75rem;
+  border: 1px solid var(--muted);
+  border-radius: .5rem;
+  background: var(--page);
+  color: var(--text);
+}
+.room-limits-zone + button { min-block-size: max(2.75rem, 44px); max-inline-size: 100%; margin-block-start: .5rem; white-space: normal; overflow-wrap: anywhere; }
 
 .room > .no-agents { padding-inline: var(--room-edge); }
 

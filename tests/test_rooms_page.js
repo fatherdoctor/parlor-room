@@ -711,6 +711,78 @@ test("a server that says nothing of the limits has no entry for them", async () 
   }, { rooms: [trio] });
 });
 
+test("at 360 px the active hours are set, refused with no day, and saved", async () => {
+  await withPage(async ({ page, server, emit, dialog, choose }) => {
+    const zone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+    const hours = dialog.getByRole("switch", { name: "Active hours" });
+    const day = name => dialog.getByRole("group", { name: "Active days" }).getByRole("button", { name, exact: true });
+    const start = dialog.getByLabel("Start", { exact: true }), end = dialog.getByLabel("End", { exact: true });
+    const save = dialog.getByRole("button", { name: "Save", exact: true });
+    await emit(withPolicy({}));
+    await choose("Room limits");
+    await hours.click();
+    for (const name of ["Tuesday", "Thursday", "Friday"]) await day(name).click();
+    await start.fill("17:00");
+    await end.fill("09:00");
+    await dialog.getByText("Ends on the next day.").waitFor();
+    for (const name of ["Monday", "Wednesday"]) await day(name).click();
+    await save.click();
+    await dialog.getByRole("alert").filter({ hasText: "Choose at least one day." }).waitFor();
+    assert.deepEqual(server.posts, [], "no day is no request");
+    await day("Monday").click();
+    await day("Wednesday").click();
+    await start.fill("09:00");
+    await end.fill("17:00");
+    const boxes = await dialog.locator(".room-limits-days button, .room-limits-times input, .room-limits-zone input")
+      .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+    assert.ok(boxes.every(box => box.width >= 44 && box.height >= 44), JSON.stringify(boxes));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
+    await save.click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(server.posts, [["/api/room/limits", { room: garden.id, revision: 7,
+      window: { days: [0, 2], start: "09:00", end: "17:00", zone } }]]);
+  }, { width: 360, rooms: [trio] });
+});
+
+test("stored active hours keep their zone, and the switch off sends null", async () => {
+  await withPage(async ({ page, server, emit, dialog, choose }) => {
+    const zone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+    const other = zone === "UTC" ? "America/New_York" : "UTC";
+    await emit(withPolicy({ window: { days: [1, 3], start: "08:00", end: "20:00", zone: other } }));
+    await choose("Room limits");
+    assert.equal(await dialog.getByRole("switch", { name: "Active hours" }).isChecked(), true);
+    assert.equal(await dialog.getByLabel("Start", { exact: true }).inputValue(), "08:00");
+    assert.equal(await dialog.getByLabel("End", { exact: true }).inputValue(), "20:00");
+    assert.equal(await dialog.getByLabel("Time zone", { exact: true }).inputValue(), other);
+    const days = dialog.getByRole("group", { name: "Active days" });
+    assert.equal(await days.getByRole("button", { name: "Tuesday", exact: true }).getAttribute("aria-pressed"), "true");
+    assert.equal(await days.getByRole("button", { name: "Wednesday", exact: true }).getAttribute("aria-pressed"), "false");
+    await dialog.getByRole("button", { name: "Use this device's time zone" }).click();
+    assert.equal(await dialog.getByLabel("Time zone", { exact: true }).inputValue(), zone);
+    await dialog.getByRole("switch", { name: "Active hours" }).click();
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(server.posts, [["/api/room/limits", { room: garden.id, revision: 7, window: null }]]);
+  }, { rooms: [trio] });
+});
+
+test("the active hours words follow the order policy", async () => {
+  for (const [policy, words] of [
+    [{ in_order: true, reply_wait: 180 }, /one agent waits for the hours for 60 minutes.*passed over after 3 minutes/],
+    [{ in_order: true, reply_wait: 60 }, /passed over after 1 minute and is not woken/],
+    [{ in_order: false }, /Its ask waits for the hours for 60 minutes at most and then ends\./],
+  ]) {
+    await withPage(async ({ emit, dialog, choose }) => {
+      await emit(withPolicy(policy));
+      await choose("Room limits");
+      const line = await dialog.locator(".room-limits p").filter({ hasText: "Outside these hours" }).textContent();
+      assert.match(line, words);
+      if (policy.in_order !== true) assert.doesNotMatch(line, /passed over after/);
+    }, { rooms: [trio] });
+  }
+});
+
 // --- Rename and Delete ---
 
 for (const width of WIDTHS) {

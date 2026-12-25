@@ -334,7 +334,7 @@ function useSettingDraft(roomId, route, current, prepare = null) {
     setSaving(false);
   }
 
-  return { dialog, sent, shown, edit, save, saving, note };
+  return { dialog, sent, shown, edit, save, saving, note, setNote };
 }
 
 // --- Answers in order ---
@@ -398,28 +398,92 @@ function AnswersInOrder({ roomId, members, snapshot, onClose }) {
 // The numbers the server takes for the asks between agents: 0 is off, and 1 to 5 are rounds for each of your messages.
 const HANDOFFS = [0, 1, 2, 3, 4, 5];
 
+// The active hours: seven days, a start and an end time, and the zone they are read in. The browser's own zone is the
+// first choice for a person who has not said otherwise.
+const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+const defaultWindow = () => ({ days: [0, 1, 2, 3, 4], start: "09:00", end: "17:00", zone: browserZone() });
+
+// Two windows are the same when both are off, or both are on with the same start, end, zone and days (in any order).
+function sameWindow(a, b) {
+  if ((a == null) !== (b == null)) return false;
+  if (a == null) return true;
+  const days = one => JSON.stringify([...one.days].sort((x, y) => x - y));
+  return a.start === b.start && a.end === b.end && a.zone === b.zone && days(a) === days(b);
+}
+
 // Only the keys that the person changed go with the revision, so the server sees one setting and not the other. A draft
 // that differs from nothing sends nothing.
 function limitsBody(draft, current) {
   const changed = {};
   for (const key of ["paused", "handoffs"]) if (draft[key] !== current[key]) changed[key] = draft[key];
+  if (!sameWindow(draft.window, current.window)) {
+    changed.window = draft.window ? { ...draft.window, days: [...draft.window.days].sort((one, other) => one - other) } : null;
+  }
   return Object.keys(changed).length ? { revision: draft.revision, ...changed } : null;
 }
 
 function RoomLimits({ roomId, snapshot, onClose }) {
-  const { revision, paused, handoffs } = snapshot.policy;
-  const current = { revision, paused, handoffs };
-  const { dialog, shown, edit, save, saving, note } = useSettingDraft(roomId, "/api/room/limits", current, limitsBody);
+  const { revision, paused, handoffs, window } = snapshot.policy;
+  const current = { revision, paused, window, handoffs };
+  const { dialog, shown, edit, save, saving, note, setNote } = useSettingDraft(roomId, "/api/room/limits", current, limitsBody);
+  const policy = snapshot.policy;
+  const waitMinutes = Math.round((policy.reply_wait ?? 180) / 60);
+  const hoursWords = policy.in_order === true
+    ? ` An ask for one agent waits for the hours for 60 minutes at most and then ends. For a message that asks two or more agents, each is passed over after ${waitMinutes} ${waitMinutes === 1 ? "minute" : "minutes"} and is not woken for that message later.`
+    : ` Its ask waits for the hours for 60 minutes at most and then ends.`;
+  const hoursLine = `Outside these hours no agent is woken and none can answer. Your message is stored at once.${hoursWords}`;
+
+  function toggleDay(day) {
+    if (saving) return;
+    const days = shown.window.days.includes(day) ? shown.window.days.filter(one => one !== day)
+      : [...shown.window.days, day].sort((one, other) => one - other);
+    edit({ window: { ...shown.window, days } });
+  }
+
+  function submit(event) {
+    // A window with no day would wake nobody, so the save waits for a day to be chosen.
+    if (shown.window && shown.window.days.length === 0) {
+      event.preventDefault();
+      setNote("Choose at least one day.");
+      return;
+    }
+    save(event);
+  }
+
   // The option that stands also says `selected`, so that the number shows on the first draw whatever order the page puts
   // the value of the select and its options in.
   return html`
     <${RoomsDialog} dialog=${dialog} title="Room limits" onClose=${onClose}>
-      <form noValidate onSubmit=${save}>
+      <form noValidate onSubmit=${submit}>
         <div class="room-limits">
           <label class="erase"><input type="checkbox" role="switch" checked=${shown.paused} aria-disabled=${String(saving)}
             onChange=${event => edit({ paused: event.currentTarget.checked })} /> Pause the room</label>
           <p>Nobody is asked while the room is paused, and the agents cannot answer. Open asks end at the save, and ending the
             pause brings none back. Your messages are still stored.</p>
+          <label class="erase"><input type="checkbox" role="switch" checked=${Boolean(shown.window)} aria-disabled=${String(saving)}
+            onChange=${event => edit({ window: event.currentTarget.checked ? defaultWindow() : null })} /> Active hours</label>
+          ${shown.window && html`
+            <div class="room-limits-days" role="group" aria-label="Active days">
+              ${DAYS.map((name, day) => html`<button type="button" class="secondary" key=${day}
+                aria-pressed=${String(shown.window.days.includes(day))} aria-label=${name}
+                aria-disabled=${String(saving)}
+                onClick=${() => toggleDay(day)}>${name.slice(0, 3)}</button>`)}
+            </div>
+            <div class="room-limits-times">
+              <label class="room-limits-time">Start<input type="time" value=${shown.window.start} aria-disabled=${String(saving)}
+                onChange=${event => edit({ window: { ...shown.window, start: event.currentTarget.value } })} /></label>
+              <label class="room-limits-time">End<input type="time" value=${shown.window.end} aria-disabled=${String(saving)}
+                onChange=${event => edit({ window: { ...shown.window, end: event.currentTarget.value } })} /></label>
+            </div>
+            ${shown.window.start && shown.window.end && shown.window.end <= shown.window.start && html`
+              <p class="room-limits-next">Ends on the next day.</p>`}
+            <label class="room-limits-zone">Time zone<input type="text" value=${shown.window.zone} aria-disabled=${String(saving)}
+              onChange=${event => edit({ window: { ...shown.window, zone: event.currentTarget.value } })} /></label>
+            ${shown.window.zone !== browserZone() && html`<button type="button" class="secondary" aria-disabled=${String(saving)}
+              onClick=${() => { if (!saving) edit({ window: { ...shown.window, zone: browserZone() } }); }}>Use this device's time zone</button>`}
+          `}
+          <p>${hoursLine}</p>
           <label class="room-limits-pick">Asks between agents
             <select value=${String(shown.handoffs)} aria-disabled=${String(saving)}
               onChange=${event => edit({ handoffs: Number(event.currentTarget.value) })}>
