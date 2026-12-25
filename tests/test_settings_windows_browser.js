@@ -1,0 +1,63 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { chromium } = require("playwright");
+const { serveApp } = require("./web_source.js");
+
+const pageHtml = `<!doctype html><link rel="stylesheet" href="/settings/settings.css">
+<button id="open-menu">More</button><div id="app-menu"><button id="open-settings" aria-controls="settings-dialog">Settings</button></div>
+<dialog id="text-size-dialog"></dialog><dialog id="theme-dialog"></dialog>
+<script type="module">
+import { provide } from '/core/slots.js';
+import { setMe, me } from '/core/me.js';
+import { getState } from '/core/store.js';
+import { html } from '/vendor/preact-htm.js';
+import { mountSettings, mountDisplayDialogs } from '/settings/dialogs.js';
+function First() { return html\`<h3>First section</h3><input aria-label="Draft" />\`; }
+function Second() { return html\`<h3>Another section</h3><p>Second content</p>\`; }
+provide('settings', {id:'first', component:First});
+provide('settings', {id:'second', component:Second});
+mountDisplayDialogs(); mountSettings();
+window.poll = () => setMe({...me(getState())});
+document.querySelector('#app-menu').addEventListener('click', () => document.querySelector('#app-menu').hidden = true);
+</script>`;
+
+test("settings sections keep their content through selection and updates", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1180, height: 820 }, hasTouch: true });
+    await page.route('http://localhost/**', route => {
+      const pathname = new URL(route.request().url()).pathname;
+      return pathname === '/' ? route.fulfill({ contentType: 'text/html', body: pageHtml }) : serveApp(route, pathname);
+    });
+    await page.goto('http://localhost/');
+    await page.locator('#open-settings').click();
+    const dialog = page.locator('#settings-dialog');
+    await page.getByRole('button', { name: 'First section' }).waitFor();
+    assert.equal(await dialog.evaluate(node => node.matches(':modal')), true);
+    const first = page.getByRole('button', { name: 'First section' });
+    const second = page.getByRole('button', { name: 'Another section' });
+    const size = await first.boundingBox();
+    assert.ok(size.width >= 44 && size.height >= 44);
+    await page.getByLabel('Draft').fill('kept draft');
+    await page.getByLabel('Draft').evaluate(node => window.draftNode = node);
+    await second.click();
+    await page.evaluate(() => window.poll());
+    assert.equal(await second.getAttribute('aria-current'), 'true');
+    await first.click();
+    assert.equal(await page.getByLabel('Draft').inputValue(), 'kept draft');
+    assert.equal(await page.getByLabel('Draft').evaluate(node => node === window.draftNode), true);
+    await page.evaluate(() => {
+      const nested = document.createElement('dialog');
+      nested.id = 'nested';
+      nested.textContent = 'Question';
+      document.body.append(nested);
+      nested.showModal();
+    });
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('#nested').open);
+    assert.equal(await dialog.evaluate(node => node.open), true);
+    await page.keyboard.press('Escape');
+    assert.equal(await dialog.evaluate(node => node.open), false);
+    await page.waitForFunction(() => document.activeElement.id === 'open-menu');
+  } finally { await browser.close(); }
+});

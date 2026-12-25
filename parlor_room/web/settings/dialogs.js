@@ -113,16 +113,47 @@ function ThisDevice() {
 // One section for each entry of the slot, by order, and the one of this device last. An entry that draws nothing
 // leaves its section empty, and settings.css hides that section.
 function Settings() {
-  // The slot leaves out what the person may not use, and this draws again when that changes.
   useStore(me);
   const entries = useSlot("settings");
+  const container = useRef(null);
+  const [sections, setSections] = useState([]);
+  const [selected, setSelected] = useState(null);
+  useLayoutEffect(() => {
+    const scan = () => {
+      const next = [...container.current.children].flatMap(node => {
+        const title = node.querySelector("h1, h2, h3, h4, h5, h6")?.textContent.trim();
+        return title ? [{ node, title }] : [];
+      });
+      setSections(previous => previous.length === next.length && previous.every((item, i) =>
+        item.node === next[i].node && item.title === next[i].title) ? previous : next);
+      setSelected(previous => next.some(item => item.node === previous) ? previous : next[0]?.node ?? null);
+    };
+    const observer = new MutationObserver(scan);
+    observer.observe(container.current, { childList: true, subtree: true, characterData: true });
+    scan();
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    for (const node of container.current.children) node.toggleAttribute("data-selected", node === selected);
+  }, [sections, selected]);
   return html`
-    <h2 id="settings-title">Settings</h2>
-    ${entries.map(Entry => html`<section class="settings-section"><${Entry} /></section>`)}
-    <section class="settings-section this-device"><${ThisDevice} /></section>
-    <form method="dialog" class="settings-close">
-      <button type="submit" class="secondary" autofocus>Done</button>
-    </form>
+    <div class="settings-sidebar">
+      <h2 id="settings-title">Settings</h2>
+      <nav aria-label="Settings sections" class="settings-nav">
+        ${sections.map(({ node, title }) => html`<button type="button" key=${node} aria-current=${node === selected ? "true" : undefined}
+          onClick=${() => setSelected(node)}>${title}</button>`)}
+      </nav>
+    </div>
+    <div class="settings-main">
+      <form method="dialog" class="desktop-window-close"><button type="submit" aria-label="Close settings" title="Close">×</button></form>
+      <div class="settings-sections" ref=${container}>
+        ${entries.map(Entry => html`<section key=${Entry} class="settings-section"><${Entry} /></section>`)}
+        <section key="this-device" class="settings-section this-device"><${ThisDevice} /></section>
+      </div>
+      <form method="dialog" class="settings-close">
+        <button type="submit" class="secondary" autofocus>Done</button>
+      </form>
+    </div>
   `;
 }
 
@@ -158,10 +189,15 @@ function openDialog(event) {
     gear.focus();
     // The entry of the menu opens the dialog, because other modules read their lists again when it is pressed.
     element("open-settings").click();
+    element("settings-dialog").dataset.menuOpener = "false";
     return;
   }
   const opener = event.target.closest("#open-text-size, #open-theme, #open-settings");
-  if (opener) element(opener.getAttribute("aria-controls")).showModal();
+  if (opener) {
+    const dialog = element(opener.getAttribute("aria-controls"));
+    if (dialog.id === "settings-dialog") dialog.dataset.menuOpener = String(Boolean(opener.closest("#app-menu")));
+    dialog.showModal();
+  }
 }
 
 // The two dialog elements are in index.html; what they hold is drawn here, in place of the markup they came with.
@@ -178,7 +214,11 @@ export function mountDisplayDialogs() {
 export function mountSettings() {
   const dialog = document.createElement("dialog");
   dialog.id = "settings-dialog";
-  dialog.setAttribute("class", "settings-dialog");
+  dialog.setAttribute("class", "settings-dialog desktop-window");
+  dialog.addEventListener("close", () => {
+    if (dialog.dataset.menuOpener === "true") element("open-menu")?.focus();
+    delete dialog.dataset.menuOpener;
+  });
   dialog.setAttribute("aria-labelledby", "settings-title");
   document.body.append(dialog);
   render(html`<${Settings} />`, dialog);
