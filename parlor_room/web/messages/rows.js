@@ -3,7 +3,7 @@ import { showToolSteps } from "../settings/settings.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { activityWords } from "./activity.js";
 import { Markdown, MessageRow, rowTime } from "./row.js";
-import { elapsedLabel, helperCount, isStep, isToolStep, peerResults, runningTool, stepFailed, stepParts, stepSeconds, turnChips, turnLive, turnStarts } from "./transcript-view.js";
+import { elapsedLabel, helperCount, isStep, isToolStep, peerResults, runningTool, shownChips, stepFailed, stepParts, stepSeconds } from "./transcript-view.js";
 
 const PEER_TITLES = { sent: "Sent a message", received: "Message from a colleague" };
 
@@ -97,7 +97,8 @@ export function eventRows(items, activityStates = new Map(), from = 0, state = {
   const paired = peerResults(items);
   const folded = new Set(paired.values());
   const turnStart = items.findLastIndex(item => item.role === "user" && item.kind !== "peer");
-  const chips = turnChips(items, { clipped: state.earlier, latest: turnLive(state, items, turnStarts(items).at(-1) ?? 0) });
+  // The messages of the outbox stand last. They are not confirmed, so they neither start nor end a turn.
+  const chips = shownChips(state, items.slice(0, items.length - (state.outbox?.length ?? 0)));
   const openChips = state.openChips ?? new Set();
   // The number of helpers stands on the live line of steps, which is the last one only when a step is last.
   const helpers = items.length > from && isStep(items.at(-1)) ? helperCount(state) : 0;

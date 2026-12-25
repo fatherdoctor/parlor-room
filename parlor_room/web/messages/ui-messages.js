@@ -4,7 +4,7 @@ import { request } from "../core/api.js";
 import { conversationHistory, element, events, followSessions, setNotice, textElement, upcalls } from "../core/legacy-dom.js";
 import { eventRows } from "./rows.js";
 import { outboxRows, reconcileOutbox } from "./ui-outbox.js";
-import { elapsedLabel, hasPeerResultChanges, helperCount, isStep, turnChips, turnStarts } from "./transcript-view.js";
+import { elapsedLabel, hasPeerResultChanges, helperCount, isStep, shownChips } from "./transcript-view.js";
 
 
 // The selected entry, read from the store. sessions/ui-sessions.js owns and writes it.
@@ -93,7 +93,8 @@ export function renderSessionStatus(state, label) {
   // The chip below a reply and the helper number follow the status and the connection. A change of one alone (a
   // heartbeat after a stall, a status without a new event) must re-run the rows, so the last fields are kept on the
   // function. The page tests run this function without the transcript.
-  const visibility = `${state.connection}|${state.status}|${state.pendingCount ?? state.pending?.length ?? 0}`;
+  const visibility = [state.id, state.connection, state.status, state.pendingCount ?? state.pending?.length ?? 0,
+    Boolean(state.controls?.active)].join("|");
   if (renderSessionStatus.seen !== undefined && renderSessionStatus.seen !== visibility
       && typeof renderEvents === "function") renderEvents(state);
   renderSessionStatus.seen = visibility;
@@ -182,18 +183,15 @@ export function renderEvents(state, resetScroll = false) {
   const selecting = sameView && selection?.anchorNode && !selection.isCollapsed && events.contains(selection.anchorNode);
   // New rows after a line of steps belong to that line, or end it. Only this line is built again.
   let from = previous.length;
-  if (append && rows.length > from) {
-    while (from > 0 && isStep(previous[from - 1])) from--;
-    // A chip below the last reply moves with its group: when the last group held one, the rows of that group are
-    // built again from its start, so a queued message or a new reply cannot leave the chip under an old reply. The
-    // group holds bubbles too, so the whole list is drawn again, by the way of a change that is no append.
-    const groupStart = turnStarts(previous).at(-1) ?? 0;
-    const chips = turnChips(previous, { clipped: state.earlier, latest: true });
-    if (from > groupStart && (chips.size ? Math.max(...chips.keys()) : -1) >= groupStart) {
-      append = false;
-      from = 0;
-    }
-  }
+  if (append && rows.length > from) while (from > 0 && isStep(previous[from - 1])) from--;
+  // A chip of a row that stays can come, go or move with a new row, a late result or the status alone. The number of
+  // helpers on the last line can change with the status alone. The whole list is then drawn again, as after a change
+  // that is no append.
+  const chips = shownChips(state, transcript);
+  const helpers = rows.length && isStep(rows.at(-1)) ? helperCount(state) : 0;
+  const kept = all => JSON.stringify([...all].filter(([index]) => index < from));
+  if (append && (kept(displayedActivity.chips) !== kept(chips)
+      || (rows.length === previous.length && displayedActivity.helpers !== helpers))) append = false;
   const tail = append && from < previous.length && events.lastElementChild.classList.contains("activity") ? events.lastElementChild : null;
   const activityStates = new Map();
   let focusedActivityId;
@@ -210,7 +208,7 @@ export function renderEvents(state, resetScroll = false) {
     // The page tests run this function without the playback module.
     delete events.dataset.times;
   }
-  displayedActivity = { state, generation: state.generation, rows };
+  displayedActivity = { state, generation: state.generation, rows, chips, helpers };
   if (append) {
     const added = rows.slice(previous.length);
     if (added.some(item => item.role === "user" && item.kind !== "peer")) {

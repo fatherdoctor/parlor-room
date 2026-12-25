@@ -89,13 +89,13 @@ export function stepSeconds(before, items, after) {
   return start === null || end === null ? 0 : Math.max(0, end - start);
 }
 
-// The name of a tool call, as the closed table of activity.js reads it: the summary, or the whole text of the
-// adapter's name-only call form. Empty for a call whose name is not a plain word.
+// The name of a tool call, as the closed table of activity.js reads it: the whole summary, or the whole text of the
+// adapter's name-only call form. A tool of an MCP server keeps its long name, so it is never one of the agent's own.
 export function toolName(item) {
   if (!isToolStep(item) || isToolResult(item)) return "";
   const summary = typeof item.summary === "string"
     ? item.summary.replace(/^Tool (?:failed|declined): /, "").trim() : "";
-  if (summary) return summary.split("__").at(-1);
+  if (summary) return summary;
   const text = typeof item.text === "string" ? item.text.trim() : "";
   return /^[A-Za-z][\w-]*$/.test(text) ? text : "";
 }
@@ -223,6 +223,11 @@ export function turnChips(items, { clipped = false, latest = false } = {}) {
       added: diff.added, removed: diff.removed });
   }
   return chips;
+}
+
+// The chips that the view may show now. `items` are its confirmed rows, without the messages of the outbox.
+export function shownChips(state, items) {
+  return turnChips(items, { clipped: state.earlier, latest: turnLive(state, items, turnStarts(items).at(-1)) });
 }
 
 // No time in the page has seconds.

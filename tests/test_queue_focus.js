@@ -215,7 +215,7 @@ async function testSentCopies() {
   const sentCode = outbox + declarations([
     "renderEvents", "sameTranscriptEvent", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
     "logBlockReason", "syncComposer", ...SEND,
-  ]) + declarations(["isToolStep", "isToolResult", "toolName", "EDIT_CALLS", "turnStarts", "turnChips", "groupDiff"], view);
+  ]) + declarations(["isToolStep", "isToolResult", "toolName", "EDIT_CALLS", "turnStarts", "turnLive", "turnChips", "groupDiff", "shownChips"], view);
   const primary = { id: "codex", label: "Codex", send: true };
   const other = { id: "claude", label: "Claude", send: true };
   const state = {

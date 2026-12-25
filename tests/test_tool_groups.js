@@ -207,6 +207,29 @@ if (!process.env.BASELINE_APP) {
   assert.equal(sandbox.events.children[0], drawnBefore[0], "a diff rebuilt by value keeps the append path");
   assert.equal(sandbox.events.children.length, drawnBefore.length + 1, "only the new row is built");
   console.log("A diff list compared by value keeps an append on the append path.");
+
+  // The same rows with another status: the chip and the number of helpers follow it.
+  const show = change => { Object.assign(state, change); sandbox.renderEvents(state); };
+  show({ events: moved, status: "Working" });
+  assert.equal(chipRow(), undefined, "no proof that the turn is over");
+  show({ status: "Connected" });
+  assert.equal(chipRow()?.dataset.replyId, "ra", "the status alone brings the chip");
+  show({ pending: [{ id: "one" }] });
+  assert.equal(chipRow(), undefined, "an approval takes it away");
+  show({ pending: [], events: [askOf("h"), toolCall("h1", "Task")] });
+  show({ status: "Working" });
+  assert.ok(nowOf(sandbox.events.lastElementChild).endsWith("1 helper call running"), "the status alone brings the number");
+  // The result of the last edit comes after the reply.
+  const late = [askOf("l"), answerOf("lr"), toolCall("l1", "Edit")];
+  show({ status: "Connected", events: late });
+  show({ events: [...late, resultOf("l1", [change("l.js", 2, 0)])] });
+  assert.equal(sandbox.events.children[2].dataset.replyId, "lr", "a late result brings the chip to the reply before it");
+  // A message of the outbox ends no turn.
+  show({ connection: "stalled", events: finishedTurn, outbox: [{ id: "sent-1", text: "Next", delivery: "sent", line: "", pictures: [] }] });
+  assert.equal(chipRow(), undefined, "the finished turn is still the latest one");
+  show({ connection: "connected" });
+  assert.equal(chipRow()?.dataset.replyId, "r1");
+  console.log("The chip and the number follow the status, a late result and the confirmed rows alone.");
 }
 for (const item of [{ ...tools[0], summary: "Command" }, { ...tools[0], timestamp: null },
   { ...tools[0], time_source: "turn_start" }]) {
@@ -302,6 +325,7 @@ const countCases = [
   ["a failed result closes the call", [askOf("u1"), toolCall("t1", "Task"), resultOf("t1", undefined, { failed: true }), toolCall("t2", "Agent")], 1, {}],
   ["a completed helper stays out", [askOf("u1"), toolCall("t1", "Task"), resultOf("t1")], 0, {}],
   ["the name-only call form counts", [askOf("u1"), { id: "n1", kind: "tool", role: "system", text: "Task", call_id: "n1", timestamp: 1700000101 }], 1, {}],
+  ["a tool of an MCP server is no helper", [askOf("u1"), toolCall("t1", "mcp__board__Task")], 0, {}],
   ["a clipped turn has no count", helperTurn, 0, { earlier: true }],
   ["a proven start counts after a clip", [toolCall("t1", "Task"), askOf("u2"), toolCall("t2", "Agent")], 1, { earlier: true }],
   ["a stalled view has no count", helperTurn, 0, { connection: "stalled" }],

@@ -136,6 +136,23 @@ async function main() {
       const [mark, history] = await Promise.all([chip.boundingBox(), page.locator("#history").boundingBox()]);
       assert.ok(mark.y >= history.y - 1 && mark.y < history.y + history.height, "a reader at the end sees the new rows");
 
+      // The status alone brings the chip when the turn ends, and an approval takes it away.
+      const ending = [
+        { id: "u7", kind: "message", role: "user", text: "Last", turn_boundary: true, timestamp: 1700000450 },
+        { id: "c7", kind: "tool", role: "system", text: "Edit", summary: "Edit", call_id: "c7", timestamp: 1700000451 },
+        { id: "c7r", kind: "tool", role: "system", tool_result: true, call_id: "c7", text: "Done", timestamp: 1700000452,
+          changes: [{ path: "src/notes/gamma.js", added: 3, removed: 0 }] },
+        { id: "r7", kind: "message", role: "assistant", text: "The last change.", timestamp: 1700000453 },
+      ];
+      await emit(ending, { status: "Working", controls: { active: true } });
+      await page.getByText("The last change.").waitFor();
+      assert.equal(await chip.count(), 0, "no chip while the turn runs");
+      await emit(ending);
+      await chip.waitFor();
+      assert.equal(await chipWords.textContent(), "Diff +3");
+      await emit(ending, { pending: [{ id: "one", summary: "Run it?" }] });
+      await page.waitForFunction(() => !document.querySelector(".turn-diff"));
+
       // The number of helpers on the live line of steps, and the steps still open.
       const helpers = (id, name) => ({ id, kind: "tool", role: "system", text: name, summary: name, call_id: id, timestamp: 1700000500 });
       await emit([
