@@ -68,17 +68,23 @@ async function signOut() {
 function ThisDevice() {
   const [asking, setAsking] = useState(false);
   const [note, setNote] = useState("");
+  const [wide, setWide] = useState(false);
+  const question = useRef(null);
   const sent = useRef(false);
   const drawn = useRef(false);
   const opener = useRef(null);
   const cancel = useRef(null);
   // The pressed button goes away with each change, so the focus moves to the one that took its place.
   useLayoutEffect(() => {
-    if (drawn.current) (asking ? cancel : opener).current?.focus();
+    if (drawn.current) {
+      if (asking && wide) question.current?.showModal();
+      (asking ? cancel : opener).current?.focus();
+    }
     drawn.current = true;
   }, [asking]);
 
   function ask(value) {
+    if (value) setWide(window.matchMedia("(min-width: 44.0625rem)").matches);
     setAsking(value);
     setNote("");
   }
@@ -98,14 +104,27 @@ function ThisDevice() {
 
   return html`
     <h3>This device</h3>
-    ${asking ? html`
+    ${!asking || wide ? html`
+      <p class="dialog-note">Other devices stay signed in.</p>
+      <button type="button" key="ask" class="secondary" ref=${opener} onClick=${() => { if (!asking) ask(true); }}>Sign out this device</button>
+    ` : null}
+    ${asking && !wide ? html`
       <p>Sign out this device? You need a new access link to sign in again. Drafts on this page are lost.</p>
       <button type="button" key="cancel" class="secondary" ref=${cancel} onClick=${() => ask(false)}>Cancel</button>
       ${" "}<button type="button" key="confirm" class="secondary" onClick=${confirm}>Sign out</button>
-    ` : html`
-      <p class="dialog-note">Other devices stay signed in.</p>
-      <button type="button" key="ask" class="secondary" ref=${opener} onClick=${() => ask(true)}>Sign out this device</button>
-    `}
+    ` : null}
+    ${asking && wide ? html`
+      <dialog class="desktop-window desktop-question" ref=${question} aria-labelledby="sign-out-title"
+              onClose=${() => ask(false)}>
+        <h3 id="sign-out-title">Sign out this device?</h3>
+        <p>You need a new access link to sign in again. Drafts on this page are lost.</p>
+        <div class="desktop-actions">
+          <button type="button" class="secondary" ref=${cancel} onClick=${() => question.current.close()}>Cancel</button>
+          <button type="button" class="secondary" onClick=${confirm}>Sign out</button>
+        </div>
+        <p class="dialog-note" role="status">${note}</p>
+      </dialog>
+    ` : null}
     <p class="dialog-note" role="status">${note}</p>
   `;
 }

@@ -111,14 +111,14 @@ body:not(:has(.settings-section:not(:empty))) #open-settings { display: none; }
 .desktop-window-close, .settings-nav { display: none; }
 @media (min-width: 44.0625rem) {
   dialog.desktop-window {
-    width: min(57.5rem, calc(100% - 2rem));
-    height: min(40rem, calc(var(--visible-height, 100vh) - 2rem));
     max-width: calc(100% - 2rem);
-    padding: 0;
     border-radius: .75rem;
     box-shadow: 0 1.5rem 4rem #0004;
-    overflow: hidden;
   }
+  dialog.desktop-window.settings-dialog { width: min(57.5rem, calc(100% - 2rem)); height: min(40rem, calc(var(--visible-height, 100vh) - 2rem)); padding: 0; overflow: hidden; }
+  dialog.desktop-window.desktop-compact { width: min(34rem, calc(100% - 2rem)); padding: 1.5rem; }
+  dialog.desktop-window.desktop-question { width: min(27.5rem, calc(100% - 2rem)); padding: 1.5rem; }
+  .desktop-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: .5rem; }
   .settings-dialog[open] { display: grid; grid-template-columns: minmax(12rem, 13.5rem) minmax(0, 1fr); }
   .settings-sidebar { overflow: auto; padding: 1.25rem .65rem; background: var(--raised); border-inline-end: 1px solid var(--line); }
   .settings-sidebar h2 { margin: 0 .65rem 1rem; font-size: 1rem; }
