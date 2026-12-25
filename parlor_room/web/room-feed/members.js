@@ -35,13 +35,13 @@ const listed = (entry, live) => (live?.id === entry.id ? live.members : entry.me
 export function agentLooks(entries, look, live = null, person = null) {
   const found = new Map();
   const add = (rows, words, colors) => {
-    for (const { id, face, color } of rows) {
+    for (const { id, name, face, color } of rows) {
       if (found.has(id)) continue;
-      found.set(id, { id, label: id, profile: { name: null, look: color ?? null, face: face ?? null },
+      found.set(id, { id, label: id, profile: { name: text(name), look: color ?? null, face: face ?? null },
         face: words.get(id), color: colors.get(id) });
     }
   };
-  const agents = entry => listed(entry, live).map(({ id, look: color, face }) => ({ id, role: "agent", color, face }));
+  const agents = entry => listed(entry, live).map(({ id, name, look: color, face }) => ({ id, role: "agent", name, color, face }));
   for (const room of entries.filter(isRoom).sort((first, next) => isDirect(first) - isDirect(next))) {
     const members = agents(room);
     add(members, faceWords(members, look, person), colorWords(members));

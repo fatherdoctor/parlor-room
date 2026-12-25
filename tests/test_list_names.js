@@ -41,9 +41,10 @@ async function main() {
     assert.deepEqual([byEntry.get("kite").face, byEntry.get("kite").color], ["frog", "amber"]);
     assert.equal(new Set(all.map(agent => agent.face)).size, 6);
     assert.deepEqual(all.map(agent => agent.id).sort(), ["clerk", "kite", "moss", "quill", "rivet", "scout"]);
-    // `listName` is the formal name of the list and `label` the one of the configuration. A row that is no room has no
-    // `members` of its own, so it has no chat name of its own either. A room of several is no agent.
-    assert.deepEqual([byEntry.get("moss").listName, byEntry.get("moss").label], ["Reviewer", "MOSS"]);
+    // `listName` is the formal name of the list, `profile.name` is the chat name from its rooms, and `label` is the
+    // configuration label. A room of several is no agent.
+    assert.deepEqual([byEntry.get("moss").listName, byEntry.get("moss").profile.name, byEntry.get("moss").label],
+      ["Reviewer", "Mossy", "MOSS"]);
     assert.deepEqual([byEntry.get("rivet").listName, byEntry.get("rivet").profile.name], [null, null]);
     assert.equal(byEntry.has("desk"), false);
 

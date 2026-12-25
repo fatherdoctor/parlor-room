@@ -6,7 +6,7 @@ import { upcalls } from "../core/legacy-dom.js";
 import { can } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { currentLook, roomPictures } from "../looks.js";
-import { agentLooks, text } from "../room-feed/members.js";
+import { agentLooks } from "../room-feed/members.js";
 import { RenameDialog, loadRenameStyle } from "../room-feed/rename.js";
 import { connectPictures } from "../rooms/room-menu.js";
 import { usePerson } from "../settings/person.js";
@@ -35,10 +35,10 @@ export function listAgents(entries, look, live = null, person = null) {
     const id = isDirect(entry) ? member?.id : isRoom(entry) ? undefined : entry.id;
     const agent = found.get(id);
     if (!agent) continue;
-    // The name of the room is the one of its own member; an agent that is in no room keeps the choice of the site. The
-    // formal name of the list is another one, and the label of the configuration stands apart from both.
+    // The chat name comes from the agent's rooms (`agent.profile.name`), else from the site choice when in no room.
+    // The formal name of the list is another one, and the label of the configuration stands apart from both.
     const row = { ...agent, label: entry.standard ?? entry.label, listName: entry.given?.name ?? null,
-      profile: { ...agent.profile, name: text(member?.name) ?? entry.given?.room_name ?? null } };
+      profile: { ...agent.profile, name: agent.profile.name ?? entry.given?.room_name ?? null } };
     byEntry.set(entry.id, row);
     // The dialog says who has a face, by the name in the list.
     if (!isRoom(entry) || found.get(id).label === id) found.set(id, row);
