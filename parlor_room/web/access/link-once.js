@@ -8,7 +8,6 @@ import { identityEnded } from "../core/me.js";
 import { html, useEffect, useRef, useState } from "../vendor/preact-htm.js";
 
 export const ANSWER_MS = 20000;
-const LINK_SECONDS = 600;
 const NO_LINK = "Could not make a link. Try again.";
 
 // `path`, `body` and `words` are the request. `ready` and `over` say what came of it, `hint` stands under the link, and
@@ -47,7 +46,7 @@ export function LinkOnce({ className, label, path, body, words, ready, hint, ove
     let answer = null;
     try {
       answer = await answered(request(path, body, words), ANSWER_MS);
-      if (typeof answer?.link !== "string" || !answer.link) {
+      if (typeof answer?.link !== "string" || !answer.link || !(answer.seconds > 0)) {
         answer = null;
         said = NO_LINK;
       }
@@ -59,7 +58,7 @@ export function LinkOnce({ className, label, path, body, words, ready, hint, ove
     if (!here.current || identityEnded()) return;
     setBusy(false);
     if (answer) {
-      setMade({ link: answer.link, seconds: answer.seconds > 0 ? answer.seconds : LINK_SECONDS });
+      setMade({ link: answer.link, seconds: answer.seconds });
       said = ready;
     }
     setNote(said);

@@ -85,7 +85,8 @@ export function init() {
   // On a wide page the list is always there, and its button is not.
   connectList(refreshSessionSummaries, () => {
     const button = document.getElementById("open-sessions");
-    if (document.querySelector("#session-rail")?.offsetWidth === 0) button.click();
+    // Without a list there is nothing to open: the sign-in closes every dialog, and it stays in front.
+    if (getState().sessions?.length && document.querySelector("#session-rail")?.offsetWidth === 0) button.click();
   });
   const host = document.createElement("div");
   document.body.append(host);

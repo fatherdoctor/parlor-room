@@ -18,7 +18,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from . import access_history
-from .access_history import ACCOUNT_ROLES, _identifier, _label, _number, _touch
+from .access_history import ROLES, _identifier, _label, _number, _touch
 from .challenges import LINK_PURPOSES, LINK_TRIES, TERMINAL, link_ended, new_link, pending_ended
 
 
@@ -101,7 +101,7 @@ def _valid(record):
             return False
         mail = row["mail"]
         if (not _identifier(row["id"]) or row["id"] in accounts or not _label(row["label"])
-                or row["role"] not in ACCOUNT_ROLES or type(row["enabled"]) is not bool
+                or row["role"] not in ROLES or type(row["enabled"]) is not bool
                 or type(row["revision"]) is not int or row["revision"] < 1
                 or not isinstance(mail, list) or not all(map(_identifier, mail)) or len(set(mail)) != len(mail)):
             return False
@@ -513,6 +513,9 @@ class Access:
             if ((pending.account, pending.revision, pending.purpose) != (who, link["revision"], purpose)
                     or held >= MAX_PASSKEYS or any(row["id"] == passkey["id"] for row in record["passkeys"])):
                 return None
+            # Read before the sessions of the account can go: the look at the link above saw that it stands.
+            asked = next((row["passkey"] for row in record["devices"]
+                          if link["by"] != TERMINAL and row["id"] == link["by"]["session"]), None)
             if purpose == "mode-change":
                 record["sign_in"] = {"mode": "passkey", "changed": now, "by": link["by"]}
             if purpose == "mode-change" or not held:
@@ -525,7 +528,7 @@ class Access:
                 **{name: passkey[name] for name in ("algorithm", "key", "count", "backup_eligible", "backed_up")},
                 "made": now, "last_used_day": _day(now), "by": link["by"]})
             if link["by"] != TERMINAL:
-                act = access_history.link_act(link["by"], who, passkey["id"], now)
+                act = access_history.link_act(link["by"], who, passkey["id"], now, asked)
                 record["acts"] = access_history.added(record["acts"], act, record["reports"], now)
             return self._admit(record, who, passkey["id"], previous, now)
 

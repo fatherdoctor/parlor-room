@@ -107,7 +107,7 @@ def remove(request, audit):
 
 def _session_passkey(request):
     """The passkey of the session that asks, read before a write that can end it."""
-    return (request.device.maker() or {}).get("passkey")
+    return request.device.session_passkey()
 
 
 class _Again(Exception):
@@ -126,7 +126,7 @@ def lost(request, audit):
     def report_it(record, row):
         _drop(record, [row], gone)
         report = access_history.new_report(row["account"], row["id"], row["label"], now)
-        record["reports"] = [*access_history.living(record["reports"], now), report]
+        record["reports"] = access_history.reported(record["reports"], report, now)
         answered(record, report)
 
     def again(record, actor):

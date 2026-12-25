@@ -19,6 +19,10 @@ const ROLES = [
   ["viewer", "Viewer", "Reads sessions, history, room posts and granted mail. Sends nothing."],
 ];
 export const roleName = role => ROLES.find(([word]) => word === role)?.[1] ?? role;
+
+// For an act elsewhere in Settings that changed people: the drawn list is loaded again, and a question in it stays.
+let loadAgain = () => {};
+export const reloadPeople = () => void loadAgain();
 const nameOf = account => account.label || account.id;
 const grants = account => account.mail ?? [];
 
@@ -231,6 +235,11 @@ export function PeopleSetting() {
       return absent ? "absent" : "failed";
     }
   }
+
+  useEffect(() => {
+    loadAgain = load;
+    return () => { loadAgain = () => {}; };
+  }, []);
 
   // The page draws Settings before anybody opens it, and perhaps before anybody signed in. So the list is asked for each
   // time the dialog opens, which also brings what another device changed.

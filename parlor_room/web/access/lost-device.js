@@ -10,7 +10,7 @@ import { useStore } from "../core/store.js";
 import { touchRefusal } from "../core/touch.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { ANSWER_MS } from "./link-once.js";
-import { roleName } from "./people.js";
+import { reloadPeople, roleName } from "./people.js";
 
 // The year is there only when it is not this one. A stored day has no time zone, so it is read and written in UTC.
 export function dayWords(date, timeZone) {
@@ -57,9 +57,11 @@ export function LostList({ passkey, name, found, mail, onFound, onClose }) {
   const sent = useRef(false);
   const { entries } = found;
   const own = useStore(state => me(state).account);
-  // The passkey that is in use here is not ticked: to remove it signs this device out.
-  const ticked = entry => picks[entry.id] ?? !entry.this;
+  // The passkey that is in use here is not ticked: to remove it signs this device out. Nor is the one that a person
+  // keeps, without which all the ticks together would be refused.
+  const ticked = entry => picks[entry.id] ?? !(entry.this || entry.only);
   const removable = entries.filter(entry => entry.removable);
+  const stop = entry => entry.account === own ? "" : " To stop it, turn access off in People.";
   const chosen = removable.filter(ticked).map(entry => entry.id);
 
   async function send(event, path, body, words, done) {
@@ -94,6 +96,7 @@ export function LostList({ passkey, name, found, mail, onFound, onClose }) {
         setCleaned(true);
         onFound({ report: found.report, entries: answer.entries });
         void refreshMe();
+        reloadPeople();
       });
   };
   // The server gives the same report again, with its entries as they are now.
@@ -112,10 +115,11 @@ export function LostList({ passkey, name, found, mail, onFound, onClose }) {
                 <label class="lost-entry">
                   <input type="checkbox" checked=${ticked(entry)} disabled=${busy}
                          onChange=${event => setPicks({ ...picks, [entry.id]: event.currentTarget.checked })} />
-                  <span>Remove: ${entryWords(entry, mail)}${entry.this ? " (this device)" : ""}</span>
+                  <span>Remove: ${entryWords(entry, mail)}${entry.this ? " (this device)" : ""}${entry.only && !ticked(entry)
+                    ? `: kept as the only passkey of this person.${stop(entry)}` : ""}</span>
                 </label>
               ` : html`<p class="lost-entry">${entryWords(entry, mail)}: ${!entry.only ? "already gone"
-                : `the only passkey of this person.${entry.account === own ? "" : " To stop it, turn access off in People."}`}</p>`}
+                : `the only passkey of this person.${stop(entry)}`}</p>`}
             </li>
           `)}
         </ul>

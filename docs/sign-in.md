@@ -60,6 +60,9 @@ Untick what you want to keep, then:  [Remove what is ticked]  ->  your touch
 
 The list cannot remove the only passkey of a person: to stop it, turn that person's access off in **People**.
 
+The list keeps 100 acts and 16 reports of each person: beyond that the oldest of that person falls out, and nobody
+else's.
+
 **No other device is signed in.** Go to the terminal of the computer of Parlor Room. `parlor-room key` is for owners
 (with `--account ID` when there is more than one).
 

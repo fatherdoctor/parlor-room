@@ -16,10 +16,17 @@ def by(passkey, account="ann"):
     return {"account": account, "session": "s", "passkey": passkey}
 
 
+def link(maker, account, passkey, now):
+    return access_history.link_act(maker, account, passkey, now, maker["passkey"])
+
+
+def changed(maker, account, change, now):
+    return access_history.account_act(maker, account, change, now, maker["passkey"])
+
+
 class EntryRuleTests(unittest.TestCase):
     def test_the_list_follows_the_chain_and_taking_back_gives_nothing(self):
         now = 100 * DAY
-        link, changed = access_history.link_act, access_history.account_act
         acts = [link(by("lost"), "bo", "second", now - DAY), link(by("second"), "ann", "third", now),
                 link(by("third"), "ann", "second", now),  # A loop.
                 changed(by("third"), "bo", {"role": ["viewer", "owner"]}, now),
@@ -43,6 +50,17 @@ class EntryRuleTests(unittest.TestCase):
                          {"role": "viewer", "enabled": False, "mail": []})
         # A living report keeps what it reaches, also when that is more than 30 days old by now.
         self.assertEqual(len(access_history.added(acts[:1], acts[1], [report], now + 29 * DAY)), 2)
+
+    def test_the_history_is_bounded_for_each_account_and_drops_only_its_own_oldest(self):
+        for limit, add, valid, row in (
+                (100, lambda rows, new: access_history.added(rows, new, [], new["at"]), access_history.valid,
+                 lambda who, at: changed(by("p", who), "ann", {"enabled": True}, at)),
+                (16, lambda rows, new: access_history.reported(rows, new, new["at"]), access_history.valid_reports,
+                 lambda who, at: access_history.new_report(who, "p", "Lost", at))):
+            other, *own, new = [row("bo", 0), *(row("ann", at) for at in range(limit + 1))]
+            self.assertEqual(add([other, *own], new), [other, *own[1:], new])
+            self.assertEqual([valid([other, *own], {"ann", "bo"}), valid([other, *own, new], {"ann", "bo"})],
+                             [True, False])
 
 
 class LostDeviceTests(PasskeySite):
@@ -116,13 +134,40 @@ class LostDeviceTests(PasskeySite):
         with self.assertRaises(ValueError):  # A report names a known account.
             self.access.change(lambda data: data["reports"][0].update(account="nobody"))
 
+    def test_an_act_names_the_passkey_that_touched_and_either_one_lists_it(self):
+        owner, _, other = self.people()
+        who = [other[0], owner[1]]  # The session of the first passkey, the touch of another one.
+        made = self.linked("moss", 5, who)
+        act = self.access.read()["acts"][-1]
+        self.assertEqual(act["by"]["passkey"], text(other[0].ident))
+        self.assertEqual(act["session_passkey"], text(owner[0].ident))
+        session = [owner[0], who[1]]
+        # The loss of the one that touched, and after it that of the one of the session, asked from a new session.
+        for lost, asking in ((other, session), (owner, None)):
+            asking = asking or self.another(self.owner, 7)
+            report = self.act(LOST, {"passkey": short(lost[0])}, asking)[1]
+            self.assertIn(short(made[0]), [row.get("passkey") for row in report["entries"]])
+
+    def test_the_default_ticks_keep_one_passkey_of_a_person_and_go_through(self):
+        owner, _, thief = self.people()
+        self.add_person("kite", "viewer", 4, make_passkey=False)
+        made = [self.linked("kite", number, thief) for number in (5, 6)]
+        report = self.act(LOST, {"passkey": short(thief[0])}, owner)[1]
+        rows = report["entries"]
+        self.assertEqual([(row["removable"], row["only"]) for row in rows], [(True, True), (True, False)])
+        ticked = [row["id"] for row in rows if not row["only"]]
+        status, after = self.act(CLEAN, {"report": report["report"], "remove": ticked}, owner)
+        self.assertEqual((status, [(row["removable"], row["only"]) for row in after["entries"]]),
+                         (200, [(False, True), (False, False)]))
+        self.assertIn(text(made[0][0].ident), [row["id"] for row in self.access.read()["passkeys"]])
+
     def test_who_is_no_owner_any_more_sees_and_removes_the_own_account_only(self):
         owner, moss, _ = self.people()
         lost = self.another("moss", 7)
         maker = by(text(lost[0].ident), "moss")
         self.access.change(lambda data: data["accounts"][1].update(role="owner"))
         self.access.change(lambda data: data["acts"].extend(
-            access_history.account_act(maker, account, {"role": ["viewer", "owner"]}, data["sign_in"]["changed"])
+            changed(maker, account, {"role": ["viewer", "owner"]}, data["sign_in"]["changed"])
             for account in ("moss", self.owner)))
         moss[1] = self.sign_in(moss[0])
         status, report = self.act(LOST, {"passkey": short(lost[0])}, moss)

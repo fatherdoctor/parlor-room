@@ -225,7 +225,10 @@ def update(request, audit):
         # In link mode nothing is touched, so nothing is an act.
         if gave and record["sign_in"]["mode"] == "passkey":
             now = time.time()
-            act = access_history.account_act(request.device.maker(), account["id"], gave, now)
+            by = request.device.maker()
+            if by is None:
+                raise Refused(403, "passkey_needed")
+            act = access_history.account_act(by, account["id"], gave, now, request.device.session_passkey())
             record["acts"] = access_history.added(record["acts"], act, record["reports"], now)
         if "label" in body:
             account["label"] = body["label"]

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from importlib import import_module
 
 from .access import digest
+from .access_history import ROLES
 from .messages import MessageError
 
 
@@ -50,7 +51,6 @@ class Route:
             raise ValueError("A bytes route needs max_bytes and a tuple of types")
 
 
-ROLES = ("viewer", "operator", "owner")  # each one may do what the one before it may
 CAPABILITIES = ("read", "write", "administer")  # the columns of the roles, in the order of ROLES
 
 # The minimum role of every route, or None for the four routes without a cookie. This is the whole policy: a route
@@ -181,8 +181,9 @@ class Device:
     The six fields are those of `access.principal` when the request came, read once. They are all None for a
     missing or expired cookie and on a cookie-free ceremony. `allowed()` asks again before a write."""
 
-    def __init__(self, access, token, *, identify=True):
+    def __init__(self, access, token, *, identify=True, touched=None):
         self.id = digest(token)
+        self._touched = touched  # the credential ID of the touch that came with this request, from `touch.authorize`
         self._access = access
         self._token = token
         # Cookie-free ceremonies carry the token for session replacement without updating its last-used date.
@@ -203,12 +204,15 @@ class Device:
         the browser presents in the write of the new one. The handler still never sees the cookie."""
         return commit(self._token)
 
+    def session_passkey(self):
+        """The passkey that made this session, or None."""
+        return self._access.session_passkey(self._token) if hasattr(self._access, "session_passkey") else None
+
     def maker(self):
-        """The `by` record of a touch made by this session, or None when it has no passkey."""
-        passkey = self._access.session_passkey(self._token) if hasattr(self._access, "session_passkey") else None
-        if not passkey or not self.account_id or not self.device_id:
+        """The `by` record of the touch of this request, or None without one."""
+        if not self._touched or not self.account_id or not self.device_id:
             return None
-        return {"account": self.account_id, "session": self.device_id, "passkey": passkey}
+        return {"account": self.account_id, "session": self.device_id, "passkey": self._touched}
 
 
 @dataclass(frozen=True)

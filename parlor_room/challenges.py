@@ -204,7 +204,9 @@ def _touch_gone(by, record, now):
     passkey = _row(record, "passkeys", by["passkey"])
     if maker is None or maker.get("enabled") is not True or session is None or passkey is None:
         return True
-    if session.get("account") != by["account"] or session.get("passkey") != by["passkey"]:
+    # The passkey of the session can be another one than the one that touched. A session ends with its own passkey.
+    own = _row(record, "passkeys", session.get("passkey"))
+    if session.get("account") != by["account"] or own is None or own.get("account") != by["account"]:
         return True
     if not _current(session, maker):
         return True  # A session from before a change of its account is no session.

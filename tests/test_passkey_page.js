@@ -73,11 +73,17 @@ test("from the first passkey to a lost device and a new person", { skip: !exists
     await second.goto(new URL("/#s=wren", link).href);
     await second.reload();
     await reads;
+    await settings(second);
     await first.evaluate(() => { window.cancel = false; });
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await report();
     // Signed out at once, with the button of a passkey and no reload.
     await second.getByRole("button", { name: "Sign in with a passkey" }).waitFor({ timeout: 2000 });
+    // No dialog stays in front. One that is opened now stays open when the list is refused again.
+    assert.equal(await second.locator("dialog[open]").count(), 0);
+    await settings(second);
+    await second.evaluate(async () => (await import("/sessions/ui-sessions.js")).refreshSessionSummaries());
+    assert.equal(await second.locator("dialog[open]").count(), 1);
     await dialog.getByText("is signed out everywhere").waitFor();
 
     // A new person's link from People.
