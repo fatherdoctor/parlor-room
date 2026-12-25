@@ -145,6 +145,13 @@
 }
 .quick-links a:hover { background: var(--raised); text-decoration: underline; }
 .quick-links a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* A wide page: a link has the text size and the height of a chat's row above it. A finger keeps its 44 px. */
+@media (min-width: 44.0625rem) {
+  .rail .quick-links a { min-height: 2.25rem; padding-block: .375rem; font-size: .8125rem; }
+}
+@media (min-width: 44.0625rem) and (pointer: coarse) {
+  .rail .quick-links a { min-height: var(--tap); }
+}
 
 /* The part "Quick links" of Settings. */
 .link-rows { margin: .5rem 0 0; padding-inline-start: 1.25rem; overflow-wrap: anywhere; }
