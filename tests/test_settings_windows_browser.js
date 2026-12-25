@@ -12,7 +12,7 @@ import { setMe, me } from '/core/me.js';
 import { getState } from '/core/store.js';
 import { html } from '/vendor/preact-htm.js';
 import { mountSettings, mountDisplayDialogs } from '/settings/dialogs.js';
-function First() { return html\`<h3>First section</h3><input aria-label="Draft" />\`; }
+function First() { return html\`<h3>First section</h3><p>Body text</p><div class="color-sets"><label class="color-set"><span class="color-pair"></span><span class="color-name">Soft blue</span></label></div><input aria-label="Draft" />\`; }
 function Second() { return html\`<h3>Another section</h3><p>Second content</p>\`; }
 provide('settings', {id:'first', component:First});
 provide('settings', {id:'second', component:Second});
@@ -234,5 +234,27 @@ function First()`);
       await page.waitForFunction(() => !document.querySelector('.device-add code'));
       await page.close();
     }
+  } finally { await browser.close(); }
+});
+
+test("wide settings text scales and color labels fit", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1180, height: 820 } });
+    await page.route('http://localhost/**', route => {
+      const pathname = new URL(route.request().url()).pathname;
+      return pathname === '/' ? route.fulfill({ contentType: 'text/html', body: pageHtml }) : serveApp(route, pathname);
+    });
+    await page.goto('http://localhost/');
+    await page.locator('#open-settings').click();
+    const body = page.getByText('Body text');
+    const label = page.locator('.color-name');
+    assert.equal(await body.evaluate(node => getComputedStyle(node).fontSize), '14px');
+    await page.evaluate(() => { document.documentElement.style.fontSize = '150%'; });
+    assert.equal(await body.evaluate(node => getComputedStyle(node).fontSize), '21px');
+    assert.equal(await label.evaluate(node => {
+      const text = node.getBoundingClientRect(), row = node.parentElement.getBoundingClientRect();
+      return getComputedStyle(node).whiteSpace === 'nowrap' && text.right <= row.right && text.left >= row.left;
+    }), true);
   } finally { await browser.close(); }
 });

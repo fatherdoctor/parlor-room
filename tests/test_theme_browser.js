@@ -150,3 +150,24 @@ test("wide choices support keyboard navigation and return focus to More", async 
     }
   } finally { await browser.close(); }
 });
+
+test("wide chooser rows scale and keep touch targets", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    for (const hasTouch of [false, true]) {
+      const context = await browser.newContext({ viewport: { width: 1180, height: 820 }, hasTouch });
+      await context.route(`${origin}/**`, route => serveApp(route, new URL(route.request().url()).pathname));
+      const page = await context.newPage();
+      await page.goto(origin);
+      await page.click('#open-menu');
+      await page.click('#open-theme');
+      const row = page.locator('#theme-dialog [role="radio"]').first();
+      assert.equal(await row.evaluate(node => getComputedStyle(node).fontSize), '14px');
+      const box = await row.boundingBox();
+      assert.ok(box.height >= (hasTouch ? 44 : 32));
+      await page.evaluate(() => { document.documentElement.dataset.textSize = 'extra-large'; });
+      assert.equal(await row.evaluate(node => getComputedStyle(node).fontSize), '21px');
+      await context.close();
+    }
+  } finally { await browser.close(); }
+});

@@ -126,7 +126,12 @@ body:not(:has(.settings-section:not(:empty))) #open-settings { display: none; }
   .settings-nav button { min-height: 2rem; font-size: .875rem; font-weight: 500; text-align: start; padding: .5rem .65rem; border: 0; border-radius: .5rem; background: transparent; color: inherit; font-family: inherit; cursor: pointer; }
   .settings-nav button[aria-current="true"] { background: var(--line); font-weight: 700; }
   .settings-main { min-width: 0; min-height: 0; overflow: auto; padding: 1.25rem 1.75rem; }
-  .settings-sections > .settings-section { display: none; padding: 0; border: 0; }
+  .settings-sections > .settings-section { display: none; padding: 0; border: 0; font-size: .875rem; }
+  .settings-section :is(.account-own, .account-facts, .account legend, .account-choice small, .device-person h4, .dialog-note) { font-size: .875rem; }
+  .settings-section .color-sets { grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr)); }
+  .settings-section .color-name { white-space: nowrap; }
+  .settings-section :is(.agents-setting-row > summary, .account > summary) { min-block-size: 2rem; padding-block: .4rem; }
+  .settings-section .color-set { min-block-size: 2rem; padding-block: .15rem; }
   .settings-sections > .settings-section[data-selected] { display: block; }
   .settings-section h3 { font-size: 1.125rem; }
   .settings-main :is(.secondary, .primary) { font-size: .875rem; }
@@ -140,6 +145,8 @@ body:not(:has(.settings-section:not(:empty))) #open-settings { display: none; }
 @media (min-width: 44.0625rem) and (any-pointer: coarse) {
   dialog.desktop-window.settings-dialog { width: min(53.75rem, calc(100% - 2rem)); height: min(37.5rem, calc(var(--visible-height, 100vh) - 2rem)); }
   .settings-nav button, .device-link-window button { min-height: 44px; min-width: 44px; }
+  .settings-section :is(.agents-setting-row > summary, .account > summary, .color-set) { min-block-size: 44px; }
+  .settings-section :is(.agents-setting-row > summary, .account > summary) { padding-block: .6rem; }
 }
 
 .display-choices { display: none; }
@@ -152,8 +159,8 @@ body:not(:has(.settings-section:not(:empty))) #open-settings { display: none; }
   dialog.desktop-panel::backdrop { background: transparent; }
   .text-size-dialog.desktop-panel { width: min(18rem, calc(100vw - 16px)); }
   .text-size-dialog.desktop-panel select, .text-size-dialog.desktop-panel form { display: none; }
-  .display-choices { display: grid; margin-top: .5rem; }
-  .display-choices button { display: flex; justify-content: space-between; gap: 1rem; padding: .6rem .75rem; border: 0; border-radius: .4rem; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+  .display-choices { display: grid; margin-top: .5rem; font-size: .875rem; }
+  .display-choices button { display: flex; justify-content: space-between; gap: 1rem; min-height: 2rem; padding: .35rem .75rem; border: 0; border-radius: .4rem; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
   .display-choices button[aria-checked="true"] { background: var(--raised); font-weight: 700; }
   .display-choices button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 }

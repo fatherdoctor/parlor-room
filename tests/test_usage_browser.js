@@ -187,3 +187,13 @@ test("removing the open family closes the sheet and allows a fresh opening", asy
     await sheet.waitFor();
   }, { claude: family([week(40)]) });
 });
+
+test("wide usage panel text scales with the site text size", async () => {
+  await withPage(async ({ page, ring, sheet }) => {
+    await ring.click();
+    const label = sheet.locator('.usage-label').first();
+    assert.equal(await label.evaluate(node => getComputedStyle(node).fontSize), '14px');
+    await page.evaluate(() => { document.documentElement.dataset.textSize = 'extra-large'; });
+    assert.equal(await label.evaluate(node => getComputedStyle(node).fontSize), '21px');
+  }, { claude: family([week(42)]) }, { width: 1280 });
+});
