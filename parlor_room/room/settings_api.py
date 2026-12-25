@@ -29,6 +29,7 @@ the policy since `revision`. A one-to-one chat has no order (`409 not_offered`).
 """
 
 import secrets
+from contextlib import suppress
 from dataclasses import replace
 
 from ..person import KEYS, read_person, write_person, wrong_field
@@ -101,6 +102,18 @@ def add(gates, room_id, member_id, body):
         return answer, changed
 
 
+def copy_icon(settings, gates, room_id, member_id):
+    """Before an agent comes in, the room gets the icon that was chosen for it. One that is in the room keeps its own."""
+    from .. import settings_api
+    with suppress(Refusal, *gates.store.DATABASE_ERRORS):
+        with gates.store.transaction(room_id) as tx:
+            if any(member.member_id == member_id for member in gates.members.roster(tx)):
+                return
+        if icon := settings_api.chosen_icons(settings).get(member_id):
+            with gates.store.transaction(room_id) as tx:
+                gates.members.set_icon(tx, member_id, **icon)
+
+
 def change_roster(act, settings, gates, room_id, member_id, body):
     """`add` or `remove`, one at a time on the site. `add` also takes a linked agent that was never in the room."""
     owner = catalog.usable(settings)
@@ -108,6 +121,8 @@ def change_roster(act, settings, gates, room_id, member_id, body):
     with catalog.changing(settings):
         if in_catalog and act is add:
             owner.let_in(room_id, member_id)
+        if act is add:
+            copy_icon(settings, gates, room_id, member_id)
         answer, changed = act(gates, room_id, member_id, body)
         if in_catalog and changed:
             owner.changed(room_id)

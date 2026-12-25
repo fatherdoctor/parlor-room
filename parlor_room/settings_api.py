@@ -106,6 +106,18 @@ def described(settings):
             {room.id: found for room in open_rooms(settings) if (found := icons(room)) is not None})
 
 
+def chosen_icons(settings):
+    """`{agent ID: {"look", "face"}}` as the chat list draws them (web/sessions/names.js): a room that holds the agent
+    decides, a group room before a direct one, and the file of the choices counts only for an agent in none."""
+    held = {}
+    for room in sorted(open_rooms(settings), key=lambda room: room.form == "direct"):
+        for member in icons(room) or ():
+            held.setdefault(member["id"], member)
+    found = {agent: {key: given.get(key) for key in ("look", "face")}
+             for agent, given in {**read_chats(settings.access), **held}.items()}
+    return {agent: icon for agent, icon in found.items() if any(icon.values())}
+
+
 def saving(act):
     """Run `act(request)` for a device that is still signed in: it can be revoked while the request waits, as for a
     send, and nothing changes then."""
