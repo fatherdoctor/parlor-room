@@ -1,8 +1,8 @@
-// Keep a modal panel beside its opener, including when the viewport or its contents change.
-export function anchorDialog(dialog, opener) {
-  const wide = window.matchMedia('(min-width: 44.0625rem)');
+// Keep a modal panel beside its opener on a wide page.
+export function anchorDialog(dialog, opener, { phoneBackdrop = false } = {}) {
+  const wide = typeof window.matchMedia === 'function' ? window.matchMedia('(min-width: 44.0625rem)') : { matches: false };
   const position = () => {
-    if (!wide.matches) {
+    if (!wide.matches || !opener) {
       dialog.style.removeProperty('left'); dialog.style.removeProperty('top');
       return;
     }
@@ -18,19 +18,26 @@ export function anchorDialog(dialog, opener) {
   };
   const outside = event => {
     if (event.target !== dialog) return;
+    if (!wide.matches) {
+      if (phoneBackdrop) dialog.close();
+      return;
+    }
     const box = dialog.getBoundingClientRect();
     if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
   };
-  const observer = new ResizeObserver(position);
-  dialog.addEventListener('click', outside);
-  window.addEventListener('resize', position);
-  window.addEventListener('scroll', position, true);
-  observer.observe(dialog);
-  position();
-  dialog.addEventListener('close', () => {
-    observer.disconnect();
+  const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(position) : null;
+  const cleanup = () => {
+    observer?.disconnect();
     dialog.removeEventListener('click', outside);
+    dialog.removeEventListener('close', cleanup);
     window.removeEventListener('resize', position);
     window.removeEventListener('scroll', position, true);
-  }, { once: true });
+  };
+  dialog.addEventListener('click', outside);
+  dialog.addEventListener('close', cleanup);
+  window.addEventListener('resize', position);
+  window.addEventListener('scroll', position, true);
+  observer?.observe(dialog);
+  position();
+  return cleanup;
 }

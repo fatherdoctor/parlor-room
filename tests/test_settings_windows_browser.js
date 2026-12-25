@@ -118,3 +118,28 @@ test("repeated sign out presses send only one request while it is pending", asyn
     assert.equal(requests, 1);
   } finally { await browser.close(); }
 });
+
+test("settings preserves slot content when the viewport crosses the breakpoint", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 820 } });
+    await page.route('http://localhost/**', route => {
+      const pathname = new URL(route.request().url()).pathname;
+      return pathname === '/' ? route.fulfill({ contentType: 'text/html', body: pageHtml }) : serveApp(route, pathname);
+    });
+    await page.goto('http://localhost/');
+    await page.locator('#open-settings').click();
+    await page.getByLabel('Draft').fill('still here');
+    await page.getByLabel('Draft').evaluate(node => window.draftNode = node);
+    assert.equal(await page.locator('.settings-nav').count(), 0);
+    assert.equal(await page.getByLabel('Close settings').count(), 0);
+    await page.setViewportSize({ width: 1180, height: 820 });
+    await page.getByRole('button', { name: 'Another section' }).click();
+    await page.getByRole('button', { name: 'First section' }).click();
+    assert.equal(await page.getByLabel('Draft').evaluate(node => node === window.draftNode), true);
+    assert.equal(await page.getByLabel('Draft').inputValue(), 'still here');
+    await page.setViewportSize({ width: 390, height: 820 });
+    await page.waitForFunction(() => !document.querySelector('.settings-nav'));
+    assert.equal(await page.getByLabel('Draft').inputValue(), 'still here');
+  } finally { await browser.close(); }
+});

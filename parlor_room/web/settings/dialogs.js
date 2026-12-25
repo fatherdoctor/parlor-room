@@ -80,6 +80,8 @@ async function signOut() {
   window.location.reload();
 }
 
+const wideScreen = () => typeof window.matchMedia === "function" && window.matchMedia("(min-width: 44.0625rem)").matches;
+
 function ThisDevice() {
   const [asking, setAsking] = useState(false);
   const [note, setNote] = useState("");
@@ -99,7 +101,7 @@ function ThisDevice() {
   }, [asking]);
 
   function ask(value) {
-    if (value) setWide(window.matchMedia("(min-width: 44.0625rem)").matches);
+    if (value) setWide(wideScreen());
     setAsking(value);
     setNote("");
   }
@@ -135,12 +137,12 @@ function ThisDevice() {
         <p>You need a new access link to sign in again. Drafts on this page are lost.</p>
         <div class="desktop-actions">
           <button type="button" class="secondary" ref=${cancel} onClick=${() => question.current.close()}>Cancel</button>
-          <button type="button" class="secondary" onClick=${confirm}>Sign out</button>
+          <button type="button" class="primary" onClick=${confirm}>Sign out</button>
         </div>
         <p class="dialog-note" role="status">${note}</p>
       </dialog>
     ` : null}
-    <p class="dialog-note" role="status">${note}</p>
+    ${!wide || !asking ? html`<p class="dialog-note" role="status">${note}</p>` : null}
   `;
 }
 
@@ -150,9 +152,18 @@ function Settings() {
   useStore(me);
   const entries = useSlot("settings");
   const container = useRef(null);
+  const [wide, setWide] = useState(wideScreen);
   const [sections, setSections] = useState([]);
   const [selected, setSelected] = useState(null);
   useLayoutEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(min-width: 44.0625rem)");
+    const update = () => setWide(media.matches);
+    media.addEventListener?.("change", update);
+    return () => media.removeEventListener?.("change", update);
+  }, []);
+  useLayoutEffect(() => {
+    if (!wide) return;
     const scan = () => {
       const next = [...container.current.children].flatMap(node => {
         const title = node.querySelector("h1, h2, h3, h4, h5, h6")?.textContent.trim();
@@ -166,20 +177,21 @@ function Settings() {
     observer.observe(container.current, { childList: true, subtree: true, characterData: true });
     scan();
     return () => observer.disconnect();
-  }, []);
+  }, [wide]);
   useLayoutEffect(() => {
+    if (!wide) return;
     for (const node of container.current.children) node.toggleAttribute("data-selected", node === selected);
-  }, [sections, selected]);
+  }, [wide, sections, selected]);
   return html`
     <div class="settings-sidebar">
       <h2 id="settings-title">Settings</h2>
-      <nav aria-label="Settings sections" class="settings-nav">
+      ${wide && html`<nav aria-label="Settings sections" class="settings-nav">
         ${sections.map(({ node, title }) => html`<button type="button" key=${node} aria-current=${node === selected ? "true" : undefined}
           onClick=${() => setSelected(node)}>${title}</button>`)}
-      </nav>
+      </nav>`}
     </div>
     <div class="settings-main">
-      <form method="dialog" class="desktop-window-close"><button type="submit" aria-label="Close settings" title="Close">×</button></form>
+      ${wide && html`<form method="dialog" class="desktop-window-close"><button type="submit" aria-label="Close settings" title="Close">×</button></form>`}
       <div class="settings-sections" ref=${container}>
         ${entries.map(Entry => html`<section key=${Entry} class="settings-section"><${Entry} /></section>`)}
         <section key="this-device" class="settings-section this-device"><${ThisDevice} /></section>
@@ -236,8 +248,8 @@ function openDialog(event) {
       dialog.classList.add("desktop-panel");
       dialog.showModal();
       anchorDialog(dialog, anchor);
-      dialog.addEventListener("close", () => more?.focus(), { once: true });
-      if (window.matchMedia("(min-width: 44.0625rem)").matches) dialog.querySelector('[role="radio"][aria-checked="true"]')?.focus();
+      if (wideScreen()) dialog.addEventListener("close", () => more?.focus(), { once: true });
+      if (wideScreen()) dialog.querySelector('[role="radio"][aria-checked="true"]')?.focus();
     } else dialog.showModal();
   }
 }

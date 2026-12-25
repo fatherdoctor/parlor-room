@@ -67,8 +67,9 @@ function UsageSheet({ family, opener, onClose }) {
   const dialog = useRef(null);
   useLayoutEffect(() => {
     dialog.current.showModal();
-    anchorDialog(dialog.current, opener);
+    const cleanup = anchorDialog(dialog.current, opener, { phoneBackdrop: true });
     void loadUsage();
+    return cleanup;
   }, []);
   const age = ageWords(family.read_at);
   return html`
@@ -89,6 +90,7 @@ export function UsageRing() {
   const opener = useRef(null);
   // The file has the limit of the week that matters most first. The short window colors the ring only when it is nearly full.
   const week = family?.meters.find(({ window }) => window === "week");
+  useLayoutEffect(() => { if (!week) setOpen(false); }, [Boolean(week)]);
   if (!week) return null;
   const short = family.meters.find(({ window, used }) => window === "5h" && levelOf(used) === "full");
   const age = ageWords(family.read_at);

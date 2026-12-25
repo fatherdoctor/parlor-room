@@ -170,3 +170,20 @@ test("wide usage panel flips above the ring and stays clamped after resize", asy
     assert.equal(await ring.evaluate(node => node === document.activeElement), true);
   }, { claude: family([week(42)]) }, { width: 1280 });
 });
+
+test("removing the open family closes the sheet and allows a fresh opening", async () => {
+  await withPage(async ({ page, server, ring, sheet }) => {
+    await ring.waitFor();
+    await ring.click();
+    await sheet.waitFor();
+    server.families = {};
+    await page.evaluate(async () => (await import('/usage/ring.js')).loadUsage());
+    await sheet.waitFor({ state: 'detached' });
+    server.families = { claude: family([week(42)]) };
+    await page.evaluate(async () => (await import('/usage/ring.js')).loadUsage());
+    await ring.waitFor();
+    assert.equal(await sheet.count(), 0);
+    await ring.click();
+    await sheet.waitFor();
+  }, { claude: family([week(40)]) });
+});

@@ -70,7 +70,8 @@ export function AgentsSetting({ TakeBack }) {
     const target = targets.current.get(pending.id)?.[pending.hidden ? "show" : "summary"];
     if (target) { focus.current = null; target.focus(); }
     else if (busy === null) {
-      const fallback = document.querySelector("#settings-dialog .settings-close button") ?? dialog;
+      const fallback = document.querySelector("#settings-dialog .desktop-window-close button") ??
+        document.querySelector("#settings-dialog .settings-close button") ?? dialog;
       pending.fallback = fallback;
       fallback.focus();
       if (pending.hidden) focus.current = null;
@@ -110,11 +111,10 @@ export function AgentsSetting({ TakeBack }) {
     if (Object.keys(parts).length) targets.current.set(id, parts);
     else targets.current.delete(id);
   };
-  const icon = (label, symbol) => html`<span class="agent-action-label">${label}</span><span class="agent-action-icon" aria-hidden="true">${symbol}</span>`;
   const move = (entry, step, label) => {
     const before = adjacentMove(entries, entry.id, step);
-    return html`<button type="button" class="secondary agent-action" aria-label=${label} title=${label} aria-disabled=${String(before === undefined)}
-      onClick=${() => before !== undefined && moveChat(entry.id, before)}>${icon(label, step < 0 ? "↑" : "↓")}</button>`;
+    return html`<button type="button" class="secondary agent-action" data-icon=${step < 0 ? "↑" : "↓"} aria-label=${label} title=${label} aria-disabled=${String(before === undefined)}
+      onClick=${() => before !== undefined && moveChat(entry.id, before)}>${label}</button>`;
   };
   if (!rows.length && !hiddenRows.length && !message) return null;
   return html`
@@ -126,22 +126,23 @@ export function AgentsSetting({ TakeBack }) {
         return html`<details class="agents-setting-row" key=${entry.id}>
           <summary ref=${target(entry.id, "summary")}>${entry.label}</summary>
           <div class="agents-setting-actions">
-            <button type="button" class="secondary agent-action" aria-label="Name and icon" title="Name and icon" aria-haspopup="dialog" onClick=${event => {
+            <button type="button" class="secondary agent-action" data-icon="✎" aria-label="Name and icon" title="Name and icon" aria-haspopup="dialog" onClick=${event => {
               event.currentTarget.focus();
               openNames(entry.id);
-            }}>${icon("Name and icon", "✎")}</button>
+            }}>Name and icon</button>
             ${move(entry, -1, "Move up")} ${move(entry, 1, "Move down")}
-            <button type="button" class="secondary agent-action" aria-label="Hide from the list" title="Hide from the list" aria-disabled=${String(busy !== null)}
-              onClick=${event => save(entry, true, event.currentTarget)}>${icon("Hide from the list", "−")}</button>
+            <button type="button" class="secondary agent-action" data-icon="−" aria-label="Hide from the list" title="Hide from the list" aria-disabled=${String(busy !== null)}
+              onClick=${event => save(entry, true, event.currentTarget)}>Hide from the list</button>
           </div>
           ${agent && html`<${TakeBack} agent=${agent} onDone=${() =>
-            document.querySelector("#settings-dialog .settings-close button")?.focus()} />`}
+            (document.querySelector("#settings-dialog .desktop-window-close button") ??
+              document.querySelector("#settings-dialog .settings-close button"))?.focus()} />`}
         </details>`;
       })}
       ${hiddenRows.length > 0 && html`<h4>Hidden from the list</h4>`}
       ${hiddenRows.map(row => html`<div class="agents-setting-hidden" key=${row.id}>
-        <span>${row.label}</span><button type="button" class="secondary agent-action" aria-label="Show in the list" title="Show in the list" ref=${target(row.id, "show")}
-          aria-disabled=${String(busy !== null)} onClick=${event => save(row, false, event.currentTarget)}>${icon("Show in the list", "+")}</button>
+        <span>${row.label}</span><button type="button" class="secondary agent-action" data-icon="+" aria-label="Show in the list" title="Show in the list" ref=${target(row.id, "show")}
+          aria-disabled=${String(busy !== null)} onClick=${event => save(row, false, event.currentTarget)}>Show in the list</button>
       </div>`)}
       <p role="status">${message}</p>
       <p role="status" class=${notice.failed ? "order-note" : "visually-hidden"}>${notice.text}</p>
