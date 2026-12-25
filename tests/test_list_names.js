@@ -21,7 +21,8 @@ async function main() {
     const { default: look } = await load("look-clubhouse/look.js");
 
     const plain = id => ({ id, session: id, look: null, face: null });
-    const members = [plain("rivet"), { ...plain("moss"), look: "rose", face: "owl" }, plain("scout"),
+    // `name` is the name in the room, and `given.name` the formal name of the list.
+    const members = [plain("rivet"), { ...plain("moss"), look: "rose", face: "owl", name: "Mossy" }, plain("scout"),
       { ...plain("clerk"), session: null }];
     const row = (id, extra = {}) => ({ id, label: id.toUpperCase(), standard: id.toUpperCase(), kind: "session", given: null, ...extra });
     const desk = { id: "desk", label: "Desk", kind: "room", form: "group", members };
@@ -40,9 +41,10 @@ async function main() {
     assert.deepEqual([byEntry.get("kite").face, byEntry.get("kite").color], ["frog", "amber"]);
     assert.equal(new Set(all.map(agent => agent.face)).size, 6);
     assert.deepEqual(all.map(agent => agent.id).sort(), ["clerk", "kite", "moss", "quill", "rivet", "scout"]);
-    // The name and the label of the configuration stand apart, and a room of several is no agent.
-    assert.deepEqual([byEntry.get("moss").profile.name, byEntry.get("moss").label], ["Reviewer", "MOSS"]);
-    assert.equal(byEntry.get("rivet").profile.name, null);
+    // `listName` is the formal name of the list and `label` the one of the configuration. A row that is no room has no
+    // `members` of its own, so it has no chat name of its own either. A room of several is no agent.
+    assert.deepEqual([byEntry.get("moss").listName, byEntry.get("moss").label], ["Reviewer", "MOSS"]);
+    assert.deepEqual([byEntry.get("rivet").listName, byEntry.get("rivet").profile.name], [null, null]);
     assert.equal(byEntry.has("desk"), false);
 
     // A row that comes or goes outside the rooms changes no face of a room.
@@ -53,10 +55,21 @@ async function main() {
     const live = { id: "desk", members: members.map(member => member.id === "rivet" ? { ...member, face: "wizard" } : member) };
     assert.equal(listAgents(entries, look, live).byEntry.get("rivet").face, "wizard");
 
-    // A direct room stands for its one member, also when the member is in the group room too.
+    // One source of truth: room-feed/members.js works out the faces that the list draws, so useMembers takes them from the
+    // same place, and a member of two rooms has one face in both.
+    const { agentLooks } = await load("room-feed/members.js");
+    const { found } = agentLooks(entries, look, live);
+    for (const id of ["rivet", "moss", "scout"]) {
+      const drawn = listAgents(entries, look, live).byEntry.get(id);
+      assert.deepEqual([found.get(id).face, found.get(id).color], [drawn.face, drawn.color], id);
+    }
+
+    // A direct room stands for its one member, also when the member is in the group room too, and it has both names: the
+    // formal one of its row, and the name of the member in the room.
     const solo = { id: "solo", label: "Solo", standard: "Solo", kind: "room", form: "direct", given: { name: "Night shift" }, members: [members[1]] };
     const withSolo = listAgents([solo, ...entries], look).byEntry;
-    assert.deepEqual([withSolo.get("solo").id, withSolo.get("solo").face, withSolo.get("solo").profile.name], ["moss", "owl", "Night shift"]);
+    assert.deepEqual([withSolo.get("solo").id, withSolo.get("solo").face, withSolo.get("solo").listName,
+      withSolo.get("solo").profile.name], ["moss", "owl", "Night shift", "Mossy"]);
     // A direct room alone shows its member as that room does: worked out without the others.
     const alone = { ...solo, members: [plain("tern")] };
     assert.equal(listAgents([alone, ...entries], look).byEntry.get("solo").face,

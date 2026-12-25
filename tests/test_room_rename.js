@@ -11,10 +11,12 @@ const origin = "http://localhost";
 const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
 const desk = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" };
 const [reviewer, planner] = fixture.members;
+// The formal name that claude-a has in the chat list, and none for a runner member of a group room.
+const FORMAL = "Review desk";
 const NONE = { name: null, look: null, face: null };
 // As a server sends them that cannot change it.
-const members = [{ ...reviewer, profile: { name: "Reviewer", look: "teal", face: null } }, { ...planner, profile: NONE }]
-  .map(({ handles, ...member }) => member);
+const members = [{ ...reviewer, list_name: FORMAL, profile: { name: "Reviewer", look: "teal", face: null } },
+  { ...planner, profile: NONE }].map(({ handles, ...member }) => member);
 // As a server sends them that can change the word after the "@".
 const withHandles = members.map(member => ({ ...member, handles: [member.handle] }));
 // Noon, so that it is this day in the time zone of the test.
@@ -66,7 +68,8 @@ async function withRoom(run, { list = members, removed = [], answer = () => ({ j
     };
     await run({
       page, emit, sends, dialog, open, face: index => page.locator(page.viewportSize().width < 800 ? ".face-row button" : '.room-side .member[data-color]:not([data-role]) button.name').nth(index),
-      field: dialog.getByLabel("Name", { exact: true }), offer: dialog.getByRole("button", { name: /^Use @/ }),
+      // The field of the name: "Name in rooms" for a member, and "Name" alone for the person, who has no second name.
+      field: dialog.getByLabel(/^Name( in rooms)?$/), offer: dialog.getByRole("button", { name: /^Use @/ }),
       // Found by what a screen reader hears, with the "@".
       at: dialog.getByRole("textbox", { name: "@ name", exact: true }), button: name => dialog.getByRole("button", { name, exact: true }),
       hasFocus: locator => locator.evaluate(node => node === document.activeElement),
@@ -115,6 +118,33 @@ test("the dialog sends the three values once, and the room shows them with the n
     assert.deepEqual(sends[1][1], { room: "desk", member: "planner-b", ...NONE });
   }, { answer: async () => { await waiting; return { json: { profile: NONE } }; } });
 });
+
+test("an agent with a chat of its own is asked for both names, and a runner member for the name in rooms alone",
+  async () => {
+    await withRoom(async ({ dialog, open, face, field, sends }) => {
+      await open(face(0));
+      const listField = dialog.getByLabel("Name in lists and in its own chat", { exact: true });
+      assert.deepEqual([await listField.inputValue(), await field.inputValue()], [FORMAL, "Reviewer"]);
+      for (const words of ["Shows in the side menu and at the top of its chat.", "Shows on its messages and in a room's member list."]) {
+        assert.ok(await dialog.getByText(words).isVisible(), words);
+      }
+      // Empty fields ask for the values of the configuration: the label of the one of the list, and none of the other.
+      await listField.fill("  ");
+      await field.fill("Reviewer");
+      await dialog.getByRole("button", { name: "Save" }).click();
+      await dialog.waitFor({ state: "detached" });
+      assert.deepEqual(sends.at(-1)[1], { room: "desk", member: "claude-a", name: "Reviewer", list_name: null,
+        look: "teal", face: null });
+
+      // A runner member of a group room has no row of the chat list, and so no formal name.
+      await open(face(1));
+      assert.equal(await dialog.locator('[data-part="list-name"]').count(), 0);
+      await field.fill("Critic");
+      await dialog.getByRole("button", { name: "Save" }).click();
+      await dialog.waitFor({ state: "detached" });
+      assert.deepEqual(sends.at(-1)[1], { room: "desk", member: "planner-b", name: "Critic", look: null, face: null });
+    });
+  });
 
 test("the @ name is there only with the key handles, and is sent only when it was changed", async () => {
   await withRoom(async ({ page, sends, dialog, open, face, field, at, button }) => {
@@ -174,7 +204,8 @@ test("a typed name offers its short form, and a tap only fills the field", async
 });
 
 test("a refusal shows at its field, keeps the edit and frees Save again", async () => {
-  const cases = [[422, "invalid_name", "name"], [409, "name_taken", "name"], [422, "invalid_handle", "handle"],
+  const cases = [[422, "invalid_name", "name"], [422, "invalid_list_name", "list-name"],
+    [422, "invalid_room_name", "name"], [409, "name_taken", "name"], [422, "invalid_handle", "handle"],
     [409, "handle_taken", "handle"], [422, "invalid_look", "look"],
     [422, "invalid_face", "face"], [503, "policy_unavailable", null]];
   await withRoom(async ({ page, sends, dialog, open, face, field, button }) => {
@@ -306,19 +337,18 @@ test("the dialog works by keyboard, and Escape and Cancel send nothing and give 
     await field.press("Enter");
     await dialog.waitFor({ state: "detached" });
     assert.deepEqual(sends.map(([, body]) => body),
-      [{ room: "desk", member: "claude-a", name: "Critic", look: "blue", face: null }]);
+      [{ room: "desk", member: "claude-a", name: "Critic", list_name: FORMAL, look: "blue", face: null }]);
   });
 });
 
 test("the offer and the @ name work by keyboard", async () => {
   await withRoom(async ({ page, sends, dialog, open, face, at, offer, button, hasFocus }) => {
     await open(face(0));
-    await dialog.getByLabel("Name", { exact: true }).focus();
+    await dialog.getByLabel("Name in rooms", { exact: true }).focus();
     await page.keyboard.press("Control+A");
     await page.keyboard.type("Juniper the Gardener");
     await offer.waitFor();
-    // "Standard" stands at the end of the line of the name.
-    await page.keyboard.press("Tab");
+    // The offer stands after the field of the name, so one Tab reaches it: the label and its "Standard" come before.
     await page.keyboard.press("Tab");
     assert.equal(await hasFocus(offer), true);
     await page.keyboard.press("Enter");
@@ -333,7 +363,7 @@ test("the offer and the @ name work by keyboard", async () => {
     await page.keyboard.press("Enter");
     await dialog.waitFor({ state: "detached" });
     assert.deepEqual(sends.map(([, body]) => body), [{ room: "desk", member: "claude-a", name: "Juniper the Gardener",
-      look: "teal", face: null, handle: "juniper-2" }]);
+      list_name: FORMAL, look: "teal", face: null, handle: "juniper-2" }]);
   }, { list: withHandles });
 });
 
@@ -400,4 +430,13 @@ test("the dialog of a member that leaves closes for good, and a server that cann
     await page.getByRole("menuitem", { name: "Nudge" }).waitFor();
     assert.equal(await page.getByRole("menuitem", { name: "Name and icon" }).count(), 0);
   });
+});
+
+// The layout of the two name fields (rename.css): a field takes the whole width of its part, its label ends before its
+// button, and the helper text under it stays quiet.
+test("rename.css gives each name field the whole width, and its label the room beside its button", () => {
+  const style = fs.readFileSync(path.join(__dirname, "..", "parlor_room/web/room-feed/rename.css"), "utf8");
+  for (const rule of [".rename .part-head label { flex: 1 1 auto; min-width: 0; }", ".rename .hint { color: var(--muted); font-size: .8125rem; }",
+    '.rename [data-part="list-name"] .field-note { min-block-size: 0; }']) assert.ok(style.includes(rule), rule);
+  assert.match(style, /\.rename input \{[^}]*width: 100%;\s*box-sizing: border-box;/);
 });

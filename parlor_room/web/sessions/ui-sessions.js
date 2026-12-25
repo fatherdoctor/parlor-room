@@ -236,14 +236,16 @@ function named(row, standard, given) {
   return Object.assign(row, { standard, given: given ?? null, label: given?.name ?? standard });
 }
 
-// The server has a new name and icon for a row of the list (names.js), which shows them at once.
-function chatNamed(id, { look, face }, { given, agent }) {
+// The server has a new name and icon for a row of the list (names.js), which shows them at once. `room_name` is the name
+// in a room; without the key the icon alone changed.
+function chatNamed(id, { room_name, look, face }, { given, agent }) {
   namedAt = performance.now();
   const entry = sessions.find(session => session.id === id);
   if (!entry) return;
   named(entry, entry.standard, given);
   for (const room of sessions) {
-    room.members = room.members?.map(member => member.id === agent ? { ...member, look, face } : member);
+    room.members = room.members?.map(member => member.id === agent
+      ? { ...member, ...(room_name !== undefined ? { name: room_name } : {}), look, face } : member);
   }
   if (active === entry) element("session-title").textContent = entry.label;
   sessions = [...sessions];

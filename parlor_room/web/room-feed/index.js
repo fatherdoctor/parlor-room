@@ -2,6 +2,7 @@
 // look (a folder of its own): this module names no look, no color and no face, only the words a look can read.
 import { ComposerBox, writeDraft } from "../composer/box.js";
 import { request } from "../core/api.js";
+import { upcalls } from "../core/legacy-dom.js";
 import { can, me } from "../core/me.js";
 import { provide } from "../core/slots.js";
 import { getState, subscribe, useStore } from "../core/store.js";
@@ -21,6 +22,10 @@ import { RenameDialog, loadRenameStyle } from "./rename.js";
 import { RoomRow, followSummaries, needsMention, roomKind, takesMention } from "./row.js";
 
 // --- The message bar ---
+
+// A call into sessions/ui-sessions.js, which holds the list (see core/legacy-dom.js). A name that the room keeps also
+// stands in the side menu and in the title of a one-to-one chat, and those read the list.
+const { refreshSessionSummaries } = upcalls("refreshSessionSummaries");
 
 const MAX_MESSAGE = 8000;
 
@@ -476,6 +481,14 @@ function Room({ entry }) {
   const picked = members.find(member => member.id === menu?.id);
   const chosen = picked && opens(picked) ? picked : undefined;
   const renamed = administers ? members.find(member => member.id === renaming) : undefined;
+  // A member that has a row of its own in the chat list also has its formal name there, and the dialog then asks for both
+  // names. A runner member has no row, and then the dialog shows the name in the rooms alone. The snapshot says the formal
+  // name in `list_name`, but it holds the label of the configuration when nothing was chosen.
+  const chatEntry = renamed ? chatOf(renamed) : null;
+  const subject = renamed && (renamed.session || direct)
+    ? { ...renamed, listName: chatEntry?.given?.name
+        ?? (renamed.list_name && renamed.list_name !== renamed.label ? renamed.list_name : null) }
+    : renamed;
   // A server that keeps names, colors and faces says so with the key `face`, which is null while no face was chosen.
   const canRename = administers && chosen?.profile?.face !== undefined;
   const listed = chatOf(chosen);
@@ -534,8 +547,14 @@ function Room({ entry }) {
         offers=${offers} refused=${snapshot.allowance?.members?.[chosen.id]?.refused}
         rename=${canRename ? () => { setMenu(null); setRenaming(chosen.id); } : null}
         openChat=${chat && (() => { location.hash = `s=${encodeURIComponent(chat)}`; })} onClose=${() => setMenu(null)} />`}
-      ${renamed && html`<${RenameDialog} key=${`rename ${renamed.id}`} subject=${renamed} members=${members} removed=${snapshot.removed}
-        save=${values => request("/api/room/profile", { room: roomId, member: renamed.id, ...values })}
+      ${renamed && html`<${RenameDialog} key=${`rename ${renamed.id}`} subject=${subject} members=${members} removed=${snapshot.removed}
+        save=${async values => {
+          const answer = await request("/api/room/profile", { room: roomId, member: renamed.id, ...values });
+          // The side menu and the title of a one-to-one chat read the list, so it is asked now and not at the next turn of
+          // its ten seconds.
+          void refreshSessionSummaries();
+          return answer;
+        }}
         onClose=${() => setRenaming(null)} />`}
       ${ownOpen && writes && html`<${RenameDialog} key="person" subject=${person} members=${members} save=${savePerson}
         onClose=${() => setOwnOpen(false)} />`}

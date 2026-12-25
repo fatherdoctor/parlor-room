@@ -5,7 +5,8 @@ import { request } from "../core/api.js";
 import { upcalls } from "../core/legacy-dom.js";
 import { can } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
-import { colorWords, currentLook, faceWords, roomPictures } from "../looks.js";
+import { currentLook, roomPictures } from "../looks.js";
+import { agentLooks, text } from "../room-feed/members.js";
 import { RenameDialog, loadRenameStyle } from "../room-feed/rename.js";
 import { connectPictures } from "../rooms/room-menu.js";
 import { usePerson } from "../settings/person.js";
@@ -18,40 +19,26 @@ const { chatNamed, moveChat } = upcalls("chatNamed", "moveChat");
 const isRoom = entry => entry.kind === "room";
 const isDirect = entry => isRoom(entry) && entry.form === "direct";
 
+// The members of one room as the list draws them: the open room speaks from its stream, which is newer than the list.
+const listed = (entry, live) => (live?.id === entry.id ? live.members : entry.members) ?? [];
+
 // The agents of the list: { byEntry, all }. `byEntry` has the agent of each row that stands for one, by the ID of the row,
 // and `all` has each agent once, also a member of a room without a row. `live` is { id, members } of the open room, whose
-// stream is newer than the list. `person` is the face that the person chose, which no agent gets by itself.
+// stream is newer than the list. `person` is the face that the person chose, which no agent gets by itself. The faces and
+// the colors are the ones that room-feed/members.js works out for the room, so one agent has one face everywhere.
 export function listAgents(entries, look, live = null, person = null) {
-  const found = new Map();
-  const add = (rows, words, colors) => {
-    for (const { id, face, color } of rows) {
-      if (found.has(id)) continue;
-      found.set(id, { id, label: id, profile: { name: null, look: color ?? null, face: face ?? null },
-        face: words.get(id), color: colors.get(id) });
-    }
-  };
-  const membersOf = room => (live?.id === room.id ? live.members : room.members ?? [])
-    .map(({ id, look: color, face }) => ({ id, role: "agent", color, face }));
-  // The group room first: when two rooms would draw one agent with two faces, the list has the one of the group. Each room
-  // is worked out alone, as the room itself does it.
-  const rooms = entries.filter(isRoom).sort((a, b) => isDirect(a) - isDirect(b));
-  for (const room of rooms) {
-    const members = membersOf(room);
-    add(members, faceWords(members, look, person), colorWords(members));
-  }
-  // The others get what the agents of the rooms leave.
-  const others = entries.filter(entry => !isRoom(entry) && !found.has(entry.id))
-    .map(({ id, given }) => ({ id, role: "agent", color: given?.look, face: given?.face }));
-  const everybody = [...[...found.values()].map(({ id, face, color }) => ({ id, role: "agent", face, color })), ...others];
-  add(others, faceWords(everybody, look, person), colorWords(everybody));
+  const { found } = agentLooks(entries, look, live, person);
 
   const byEntry = new Map();
   for (const entry of entries) {
-    const id = isDirect(entry) ? membersOf(entry)[0]?.id : isRoom(entry) ? undefined : entry.id;
+    const member = listed(entry, live)[0];
+    const id = isDirect(entry) ? member?.id : isRoom(entry) ? undefined : entry.id;
     const agent = found.get(id);
     if (!agent) continue;
-    const row = { ...agent, label: entry.standard ?? entry.label,
-      profile: { ...agent.profile, name: entry.given?.name ?? null } };
+    // The name of the room is the one of its own member; an agent that is in no room keeps the choice of the site. The
+    // formal name of the list is another one, and the label of the configuration stands apart from both.
+    const row = { ...agent, label: entry.standard ?? entry.label, listName: entry.given?.name ?? null,
+      profile: { ...agent.profile, name: text(member?.name) ?? entry.given?.room_name ?? null } };
     byEntry.set(entry.id, row);
     // The dialog says who has a face, by the name in the list.
     if (!isRoom(entry) || found.get(id).label === id) found.set(id, row);
@@ -60,12 +47,12 @@ export function listAgents(entries, look, live = null, person = null) {
 }
 
 // What the open room says of its members' icons, as text: a snapshot comes each time somebody works, and the list draws
-// again only when an icon changed.
+// again only when an icon changed. The name in the room is there too, so a new one shows at once.
 function liveIcons({ rooms, sessions = [], activeId }) {
   const members = rooms?.[activeId]?.members;
   if (!Array.isArray(members) || !sessions.some(entry => entry.id === activeId && isRoom(entry))) return "";
   return JSON.stringify({ id: activeId, members: members.filter(member => typeof member?.id === "string")
-    .map(({ id, profile }) => ({ id, look: profile?.look ?? null, face: profile?.face ?? null })) });
+    .map(({ id, profile }) => ({ id, name: profile?.name ?? null, look: profile?.look ?? null, face: profile?.face ?? null })) });
 }
 
 export function useAgents(entries) {
@@ -120,11 +107,27 @@ function MoveButtons({ id }) {
     <p role="status" class=${notice.failed ? "order-note" : "visually-hidden"}>${notice.text}</p>`;
 }
 
+// The two names of one agent, as `/api/settings/chat` takes them: `list_name` is the formal name of the list and
+// `room_name` the name in a room. The route calls the formal one `name`, and refuses a wrong one with `invalid_name`; the
+// dialog reads that as the field of the list, so the word becomes `invalid_list_name` here.
+async function saveChat(id, values) {
+  try {
+    return await request("/api/settings/chat", { chat: id, name: values.list_name, room_name: values.name,
+      look: values.look, face: values.face });
+  } catch (error) {
+    if (error?.error === "invalid_name") throw { ...error, error: "invalid_list_name" };
+    throw error;
+  }
+}
+
 function NameDialog() {
   const id = useStore(state => state["ui.naming"]);
   const wrapper = useRef(null);
-  const { byEntry, all } = useAgents(useStore(state => state.sessions) ?? []);
+  const entries = useStore(state => state.sessions) ?? [];
+  const { byEntry, all } = useAgents(entries);
   const agent = byEntry.get(id);
+  // The row of the list that the dialog is of. Its label is the name that the person gave, which is the formal name.
+  const entry = entries.find(one => one.id === id);
   const names = useStore(canName);
   // It closes with the right, and does not come back by itself.
   useLayoutEffect(() => { if (id !== null && !names) slice.update(() => null); }, [id, names]);
@@ -137,10 +140,15 @@ function NameDialog() {
     render(html`<${MoveButtons} id=${id} />`, controls);
     return () => { render(null, controls); controls.remove(); };
   }, [id, Boolean(agent), names]);
-  if (!agent || !names) return null;
+  if (!agent || !entry || !names) return null;
   return html`<div ref=${wrapper}><${RenameDialog} key=${id} subject=${agent} members=${all} onClose=${() => slice.update(() => null)}
-    hint=${`The name in this list. Standard: ${agent.label}.`}
-    save=${async values => chatNamed(id, values, await request("/api/settings/chat", { chat: id, ...values }))} /></div>`;
+    title=${`Name and icon of ${entry.label}`}
+    save=${async values => {
+      const answer = await saveChat(id, values);
+      // The row of the list and the rooms that hold this agent show the answer at once.
+      chatNamed(id, { room_name: values.name, look: values.look, face: values.face }, answer);
+      return answer;
+    }} /></div>`;
 }
 
 let host = null;
