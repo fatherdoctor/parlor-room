@@ -97,7 +97,7 @@ and so does the way back.
    It holds the configuration, the sign-ins, the settings, the rooms and their pictures, so keep it to yourself: `ls -ld ~/parlor-room-before-beta-*`
    must show `drwx------`. If `cp` reports an error, for example a full disk, delete the unfinished copy and do not go on. With another setup, copy the
    configuration, the folder of the access file, the folder `room_data`, and each room's database with its image folder.
-2. In the clone: `git fetch --tags && git checkout v0.3.0`, or the tag of the beta. Start Parlor Room again. `parlor-room --version` says which one runs.
+2. In the clone: `git fetch --tags && git checkout v0.3.1`, or the tag of the beta. Start Parlor Room again. `parlor-room --version` says which one runs.
 3. From a beta to the next one or to its release: the same two commands with the tag. No copy has to go back.
 
 **To go back,** stop it, `git checkout v0.2.8`, and start it. 0.2.8 opens the data of 0.3.0 and of its betas as it is: the messages of a configured room are all
