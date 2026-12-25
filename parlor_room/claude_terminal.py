@@ -34,7 +34,7 @@ from .messages import MAX_JSON, typed_text, validate_message
 from .pictures import owner_sweeps
 from .terminal_gate import AgentEnded, CURSOR_FORMAT, DeliveryUnconfirmed, VIM_BADGES
 from .terminal_owner import RegisteredGate, read_registration
-from .terminal_readiness import box_top, cells, picture_box, shows
+from .terminal_readiness import PROMPT_PREFIXES, box_top, cells, is_rule_line, picture_box, shows
 from .transcript import (
     CLAUDE_INTERRUPTS, HistoryScan, LatestTurn, MAX_HISTORY_SCAN, MAX_RECORD, NEW, NO_TURN, claude_hidden,
     claude_user_text, complete_lines_backwards, is_written, new_place, picture_record, proofs,
@@ -512,6 +512,18 @@ class PictureWaitExpired(ValueError):
     """The expected composer did not become readable and ready in time."""
 
 
+def drawn_row(rows, y):
+    """The last text row of the drawn composer, or None. The cursor can still stand on a row of the box from before,
+    but a cursor on a prompt outside the composer belongs to something else."""
+    if box_top(rows, y) is not None:
+        return y
+    last = next((at for at in range(len(rows) - 2, 0, -1) if is_rule_line(rows[at + 1])), None)
+    top = None if last is None else box_top(rows, last)
+    if top is None or (not top < y <= last and y < len(rows) and rows[y].lstrip().startswith(PROMPT_PREFIXES)):
+        return None
+    return last
+
+
 class PictureSend:
     """One locked sequence. Every wait accepts only the previous box or the expected next box."""
 
@@ -533,15 +545,16 @@ class PictureSend:
             raise ValueError
         reason, seen = gate.inspect(input_off=off)
         marker = self.state[0].rsplit(":", 1)[0] + f":{int(off)}"
-        if (seen != (marker, self.state[1]) or not gate.look or not gate.look[-1]
+        if (seen != (marker, self.state[1]) or not gate.look
                 or gate.pane != self.pane or reason == "dialog" or not gate.program_accepted(self.state[2])
                 or gate.program() != self.state[2] or not gate.owner_current() or not gate.enabled()):
             raise ValueError
-        _, rows, x, y, _ = gate.look
+        _, rows, x, y, steady = gate.look
         # The session name and draft can contain status words. Scan outside the composer.
-        top = box_top(rows, y)
+        last = drawn_row(rows, y)
+        top = box_top(rows, last) if last is not None else None
         above = rows[max(0, top - 2):top] if top is not None else rows[:1]
-        band = "\n".join(above + rows[y + 1:])
+        band = "\n".join(above + rows[(y if last is None else last) + 1:])
         if any(badge in band for badge in VIM_BADGES) or "compacting" in band.casefold():
             raise ValueError
         aside = r"stashed|saved prompt|prompt saved|ctrl\+s.*(?:restore|bring back|swap)|draft.*aside"
@@ -550,10 +563,11 @@ class PictureSend:
             raise ValueError
         _, empty, cursor = gate.screen_hints()
         box = picture_box(rows, x, y, empty_rows=empty, prompt_cursor_x=cursor)
-        if box is None:
-            # A cursor at the drawn end can identify the composer for polling only.
-            if top is not None and picture_box(rows, cells(rows[y]) or 2, y,
-                                               empty_rows=empty, prompt_cursor_x=cursor) is not None:
+        if box is None or not steady:
+            # A cursor at the drawn end can identify the composer for polling only. A cursor that moved during the
+            # look is the same redraw.
+            if last is not None and picture_box(rows, cells(rows[last]) or 2, last,
+                                                empty_rows=empty, prompt_cursor_x=cursor) is not None:
                 raise PictureBoxRedrawing
             raise ValueError
         return box, (marker, *self.state[1:]), x, y

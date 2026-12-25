@@ -229,6 +229,33 @@ class RedrawingBox(Box):
         return rows
 
 
+class LateCursor(Box):
+    """After each new text the first `reads` of the cursor give the old place. An odd number ends inside a look.
+    With `other` the cursor stands on another prompt for that time."""
+
+    def __init__(self, gate, draft, reads, other):
+        super().__init__(gate, draft=draft)
+        self.reads, self.other = reads, other
+        self.left, self.seen, self.place = 0, draft, None
+
+    def values(self):
+        values = super().values()
+        if self.draft != self.seen:
+            self.seen, self.left = self.draft, self.reads
+        if self.left:
+            self.left -= 1
+            x, y = (0, len(super().screen()) - 1) if self.other else self.place
+            return dict(values, cursor_x=x, cursor_y=y)
+        self.place = values["cursor_x"], values["cursor_y"]
+        return values
+
+    def screen(self):
+        rows = super().screen()
+        if self.left and self.other:
+            rows[-1] = "❯ 1. Kite"
+        return rows
+
+
 class MediaBox(terminal.FakeTerminal):
     """Antigravity CLI: the number of attached pictures stands over the box, and each picture is copied under a new name."""
 
@@ -504,6 +531,22 @@ class Delivery(unittest.TestCase):
                 self.assertEqual((answer["state"], box.keys, box.off), (state, keys.split(), False))
                 if not dialog:
                     self.assertEqual((box.draft, box.aside), ("Kite", ""))
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_a_cursor_on_an_old_row_or_moving_inside_a_look(self):
+        for name, draft, text, reads, other, entered in (
+                ("text of three rows", "", "One\ncompacting\nThree", 2, False, ["[Image #1]One\ncompacting\nThree"]),
+                ("draft of two rows goes away", "Kite\nPebble", "", 2, False, ["[Image #1]"]),
+                ("moves inside the first look", "", "Moss", 1, False, ["[Image #1]Moss"]),
+                ("moves inside the second look", "", "Moss", 3, False, ["[Image #1]Moss"]),
+                ("another prompt", "", "", 2, True, [])):
+            with self.subTest(name):
+                gate, _ = self.gate()
+                box = LateCursor(gate, draft, reads, other)
+                gate.call = box.call
+                answer = self.send(gate, batch(), text)
+                self.assertEqual((answer["state"], box.entered, box.draft, box.off),
+                                 ("delivered" if entered else "unsent", entered, draft, False))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_another_box_than_one_more_sign_gets_no_enter(self):
