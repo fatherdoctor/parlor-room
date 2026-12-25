@@ -108,13 +108,13 @@ const HELPER_CALLS = new Set(["Task", "Agent"]);
 export function helperCalls(items) {
   const open = new Set();
   for (const item of items) {
-    if (!isToolStep(item)) continue;
-    const id = item.call_id ?? item.id;
+    const id = item.call_id;
+    if (!isToolStep(item) || typeof id !== "string" || !id) continue;
     if (isToolResult(item)) {
-      if (id !== undefined && id !== null) open.delete(String(id));
+      open.delete(id);
       continue;
     }
-    if (HELPER_CALLS.has(toolName(item)) && id !== undefined && id !== null) open.add(String(id));
+    if (HELPER_CALLS.has(toolName(item))) open.add(id);
   }
   return open.size;
 }
@@ -123,14 +123,17 @@ export function helperCalls(items) {
 export function workingNow(state) {
   if (state.connection !== "connected") return false;
   if (state.pendingCount ?? state.pending?.length) return false;
+  if (state.status === "Terminal status is slow.") return false;
   if (state.status?.includes("did not come back") || state.status?.startsWith("Reconnecting")
       || state.status?.includes("unavailable") || state.status?.startsWith("Session moved")) return false;
   return Boolean(state.controls?.active) || state.status === "Working" || state.status?.startsWith("The session is busy.");
 }
 
-// True when the start of the group at `start` is proven: Codex needs a turn_id and either no earlier history or a
-// different turn_id before it; Claude needs an explicit prompt boundary when at the start of the list (and no
-// clipped history), while any later group already starts at a boundary or after a recorded completion.
+function isPromptBoundary(item) {
+  return item.turn_boundary === true && item.kind !== "peer" && item.mid_turn !== true;
+}
+
+// Claude needs an explicit prompt boundary. Codex needs a turn ID and either all earlier history or an earlier turn ID.
 function provenStart(items, start, clipped, codex) {
   const first = items[start];
   if (!first) return false;
@@ -138,8 +141,7 @@ function provenStart(items, start, clipped, codex) {
     if (typeof first.turn_id !== "string" || !first.turn_id) return false;
     return !clipped || items.slice(0, start).some(item => typeof item.turn_id === "string" && item.turn_id && item.turn_id !== first.turn_id);
   }
-  if (start === 0) return !clipped && first.turn_boundary === true && first.kind !== "peer";
-  return true;
+  return isPromptBoundary(first);
 }
 
 // The number of helper calls that run now, from the proven start of the current turn to the last confirmed row.
@@ -151,7 +153,10 @@ export function helperCount(state) {
   if (!items.length || items.some(item => typeof item.turn_id === "string" && item.turn_id)) return 0;
   const starts = turnStarts(items);
   const start = starts.at(-1);
-  return provenStart(items, start, Boolean(state.earlier), false) ? helperCalls(items.slice(start)) : 0;
+  if (!provenStart(items, start, Boolean(state.earlier), false)) return 0;
+  const group = items.slice(start);
+  if (group.some(item => item.role === "assistant" && Number.isFinite(item.duration_seconds))) return 0;
+  return helperCalls(group);
 }
 
 // The places where a turn of `items` starts. Codex names its turns: a new `turn_id` is a boundary, even across a
@@ -162,6 +167,7 @@ export function turnStarts(items) {
   const codex = items.some(item => typeof item.turn_id === "string" && item.turn_id);
   const starts = [0];
   let lastTurnId = codex && typeof items[0]?.turn_id === "string" && items[0].turn_id ? items[0].turn_id : null;
+  let completed = false;
   for (let index = 1; index < items.length; index++) {
     const item = items[index], before = items[index - 1];
     let split = false;
@@ -172,8 +178,13 @@ export function turnStarts(items) {
         lastTurnId = id;
       }
     } else {
-      split = (item.turn_boundary === true && item.kind !== "peer")
-        || (before.role === "assistant" && Number.isFinite(before.duration_seconds) && item.mid_turn !== true);
+      completed ||= before.role === "assistant" && Number.isFinite(before.duration_seconds);
+      // A peer message or a tool step can be the first evidence of work after completion. A progress bubble or
+      // queued prompt can appear first, and belongs to the group already on screen.
+      split = isPromptBoundary(item) || (completed && item.mid_turn !== true
+        && (isToolStep(item) || (item.kind === "peer" && item.direction === "received")
+          || (item.role === "assistant" && Number.isFinite(item.duration_seconds))));
+      if (split) completed = false;
     }
     if (split) starts.push(index);
   }
@@ -212,7 +223,7 @@ function groupDiff(group, claude) {
   const results = new Map();
   for (const item of group) {
     if (isToolResult(item) && typeof item.call_id === "string" && item.call_id) {
-      results.set(item.call_id, Boolean(item.changes?.length) || item.failed === true);
+      results.set(item.call_id, Array.isArray(item.changes) || item.failed === true);
     }
   }
   if (claude) {

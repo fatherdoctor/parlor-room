@@ -48,18 +48,20 @@ async function main() {
           close() {}
         };
       });
+      let historyPage = earlierPage;
       await page.route(`${origin}/**`, route => {
         const file = new URL(route.request().url()).pathname;
         if (file === "/api/sessions") return route.fulfill({ json: { sessions } });
-        if (file === "/api/history") return route.fulfill({ json: earlierPage });
+        if (file === "/api/history") return route.fulfill({ json: historyPage });
         return serveApp(route, file);
       });
       await page.goto(origin);
       await page.waitForFunction(() => window.testStream);
 
+      let generation = "fixture";
       const emit = (events, more = {}) => page.evaluate(data => window.testStream.dispatchEvent(
         new MessageEvent("snapshot", { data: JSON.stringify(data) })), {
-        status: "Connected", generation: "fixture", send: false, controls: null,
+        status: "Connected", generation, send: false, controls: null,
         events, pending: [], ...more,
       });
       const chip = page.locator(".turn-diff");
@@ -85,6 +87,7 @@ async function main() {
       await chip.waitFor();
       assert.equal(await chip.getAttribute("data-reply-id"), "r1", "the chip stands below the last reply");
       assert.equal(await chipWords.textContent(), "Diff +140 −12");
+      if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/diff-chip-closed-${view.replaceAll(" ", "-")}.png` });
       await chip.locator("> summary").click();
       await chip.locator(".diff-file").waitFor();
       assert.equal(await chip.locator(".diff-file").textContent(), "notes/alpha.js +140 −12", "the last two parts, with its numbers");
@@ -113,6 +116,7 @@ async function main() {
       assert.equal(await page.locator(".load-earlier").count(), 0, "the whole history is loaded");
 
       // An append moves the chip to the final reply of its group, and a reader at the end sees the new rows.
+      generation = "append-fixture";
       await emit([
         { id: "u4", kind: "message", role: "user", text: "More", turn_boundary: true, timestamp: 1700000400 },
         { id: "c4", kind: "tool", role: "system", text: "Edit", summary: "Edit", call_id: "c4", timestamp: 1700000401 },
@@ -147,6 +151,10 @@ async function main() {
       await emit(ending, { status: "Working", controls: { active: true } });
       await page.getByText("The last change.").waitFor();
       assert.equal(await chip.count(), 0, "no chip while the turn runs");
+      await emit(ending, { status: "View only. Send from the terminal." });
+      const viewOnlyStatus = page.getByText("View only. Send from the terminal.", { exact: true });
+      await viewOnlyStatus.waitFor({ state: "attached" });
+      assert.equal(await chip.count(), 0, "a positive diff in a live view-only turn needs proof of completion");
       await emit(ending);
       await chip.waitFor();
       assert.equal(await chipWords.textContent(), "Diff +3");
@@ -202,6 +210,18 @@ async function main() {
       await page.evaluate(() => window.testStream.dispatchEvent(new MessageEvent("heartbeat")));
       await page.waitForFunction(() => /helper call/.test(document.querySelector("#session-status-text").textContent));
       assert.equal(await statusText.textContent(), "Working · 1 helper call running", "the heartbeat alone is enough");
+
+      // Loading the missing start updates the already-visible working fallback.
+      generation = "helper-history-fixture";
+      historyPage = { earlier: null, events: fallback.slice(0, 1) };
+      await emit(fallback.slice(1), { earlier: "helper-start", status: "Working", controls: { active: true } });
+      const earlier = page.locator(".load-earlier");
+      await earlier.waitFor();
+      assert.doesNotMatch(await statusText.textContent(), /helper/);
+      await earlier.click();
+      await earlier.waitFor({ state: "detached" });
+      assert.match(await statusText.textContent(), /\b1\b/);
+      assert.equal(await statusRow.isVisible(), true);
 
       assert.deepEqual(page.errors, [], view);
       await context.close();

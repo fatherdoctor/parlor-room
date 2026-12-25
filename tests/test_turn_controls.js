@@ -39,7 +39,7 @@ vm.createContext(env);
 const view = fs.readFileSync(path.join(__dirname, "../parlor_room/web/messages/transcript-view.js"), "utf8");
 // The helper count reads the same fields as the rows: the name of a call, and the start of the current turn.
 vm.runInContext(declarations(["isToolStep", "isStep", "isToolResult", "toolName", "HELPER_CALLS", "helperCalls",
-  "workingNow", "provenStart", "turnStarts", "helperCount", "elapsedLabel"], view), env);
+  "workingNow", "isPromptBoundary", "provenStart", "turnStarts", "helperCount", "elapsedLabel"], view), env);
 vm.runInContext(code, env);
 const state = { connection: "connected", generation: "g", status: "Connected" };
 state.controls = { active: true, queued: ["Message"], stop: "stop-token" };

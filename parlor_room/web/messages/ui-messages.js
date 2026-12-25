@@ -292,6 +292,7 @@ async function loadEarlier(state) {
       const height = conversationHistory.scrollHeight;
       const top = conversationHistory.scrollTop;
       renderEvents(state);
+      renderSessionStatus(state, active.label);
       conversationHistory.scrollTop = top + conversationHistory.scrollHeight - height;
     }
   } catch {

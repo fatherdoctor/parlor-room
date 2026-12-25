@@ -22,13 +22,14 @@ function ActivityItem({ item }) {
 
 // The one line for all steps between two bubbles. It has both of its texts from the start: while the agent works, the
 // page shows the second one (showWork in ui-messages.js), so the line turns into the finished one in its place.
-// `helpers` is the number of helper calls that run now; it stands at the end of the working words.
+// The live line names the running helpers when there are any. The disclosure still shows all of the steps.
 function ActivityRow({ items, folded, seconds, open, helpers = 0 }) {
   const tool = runningTool(items);
   const doneWords = parts => parts.join(" · ");
   const running = helpers > 0 ? `${helpers} helper ${helpers === 1 ? "call" : "calls"} running` : null;
-  const nowWords = ([first, ...rest]) => [...(tool ? [tool] : []), first.replace(/^(Ran|Sent|Got) /, word => word.toLowerCase()),
-    ...rest, ...(running ? [running] : [])].join(" · ");
+  const nowWords = ([first, ...rest]) => running ?? [
+    ...(tool ? [tool] : []), first.replace(/^(Ran|Sent|Got) /, word => word.toLowerCase()), ...rest,
+  ].join(" · ");
   const parts = stepParts(items, folded), whole = stepParts(items, folded, true);
   // A line that is shortened for the eye has its whole words for a screen reader.
   const short = doneWords(parts) !== doneWords(whole) ? "true" : undefined;
