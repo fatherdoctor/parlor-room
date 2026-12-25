@@ -15,8 +15,10 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from parlor_room import settings_api as page_settings
 from parlor_room.main import main
 from parlor_room.room import agents, catalog, images, members, pipeline, settings_api, store, wake
 from parlor_room.room.pipeline import Message, PostContext, Principal, Refusal
@@ -271,6 +273,81 @@ class ProfileTests(RoomsCase):
         with patch.object(catalog.Catalog, "set_profile", side_effect=sqlite3.OperationalError):
             self.open()
         self.assertEqual(self.stored("desk"), [("Rivet here", None, None)])
+
+    def test_one_start_fills_a_room_without_a_row_and_checks_its_clashes(self):
+        self.open()
+        hall = self.rooms.create("Hall", ["rivet", "kite"]).id
+        with store.transaction(hall) as tx:
+            members.set_profile(tx, "rivet", "Harbor", "teal", "owl")
+        self.open()
+        self.assertEqual((self.stored("desk"), self.stored(hall)), ([("Harbor", "teal", "owl")],) * 2)
+
+        garden = self.rooms.create("Garden", ["kite", "moss"]).id
+        meadow = self.rooms.create("Meadow", ["kite"]).id
+        orchard = self.rooms.create("Orchard", ["kite"]).id
+        with store.transaction(meadow) as tx:
+            members.set_profile(tx, "kite", "Moss", None, None)
+        with store.transaction(orchard) as tx:
+            members.set_profile(tx, "kite", "Beacon", None, None)
+        self.open()
+        self.assertEqual(self.rooms.profile_of("kite")["name"], "Beacon")
+        self.assertEqual((self.stored(garden, "kite"), self.stored(meadow, "kite"), self.stored(orchard, "kite")),
+                         ([("Beacon", None, None)],) * 3)
+
+    def test_a_removed_member_that_comes_back_takes_the_new_or_cleared_name(self):
+        self.open()
+        hall = self.rooms.create("Hall", ["rivet", "kite"]).id
+        settings_api.profile(pipeline.real_gates(), "desk", "rivet",
+                             {"name": "Old", "look": "teal", "face": "owl"}, self.settings)
+        self.change("remove", hall, "rivet")
+        self.rooms.set_profile("rivet", "Harbor", "rose", "frog")
+        with store.transaction("desk") as tx:
+            members.set_profile(tx, "rivet", "Harbor", "rose", "frog")
+        self.change("add", hall, "rivet")
+        self.assertEqual(self.stored(hall), [("Harbor", "rose", "frog")])
+        self.open()
+        self.assertEqual((self.stored("desk"), self.stored(hall)), ([("Harbor", "rose", "frog")],) * 2)
+
+        self.change("remove", hall, "rivet")
+        self.rooms.set_profile("rivet", None, None, None)
+        with store.transaction("desk") as tx:
+            members.set_profile(tx, "rivet", None, None, None)
+        self.change("add", hall, "rivet")
+        self.assertEqual(self.stored(hall), [])
+        self.open()
+        self.assertEqual((self.stored("desk"), self.stored(hall)), ([], []))
+
+    def test_a_second_room_that_fails_answers_503_and_the_next_start_keeps_the_new_name(self):
+        self.open()
+        hall = self.rooms.create("Hall", ["rivet", "kite"]).id
+        settings_api.profile(pipeline.real_gates(), "desk", "rivet",
+                             {"name": "Old", "look": "teal", "face": "owl"}, self.settings)
+        real = members.set_profile
+
+        def flaky(tx, member_id, name, look, face):
+            if tx.room.id == hall:
+                raise sqlite3.OperationalError("locked")
+            return real(tx, member_id, name, look, face)
+
+        request = SimpleNamespace(
+            settings=self.settings,
+            body={"room": "desk", "member": "rivet", "name": "Beacon", "look": "rose", "face": "frog"},
+            device=SimpleNamespace(allowed=lambda: True))
+        with patch.object(members, "set_profile", flaky):
+            response = settings_api.ROUTES["POST", "/api/room/profile"].handler(request)
+        self.assertEqual((response.code, response.data["error"]), (503, "room_unavailable"))
+        self.open()
+        self.assertEqual((self.stored("desk"), self.stored(hall)), ([("Beacon", "rose", "frog")],) * 2)
+
+        chat_request = SimpleNamespace(
+            settings=self.settings,
+            body={"chat": "rivet", "name": None, "room_name": "Harbor", "look": "teal", "face": "owl"},
+            device=SimpleNamespace(allowed=lambda: True))
+        with patch.object(members, "set_profile", flaky):
+            response = page_settings.ROUTES["POST", "/api/settings/chat"].handler(chat_request)
+        self.assertEqual((response.code, response.data["error"]), (503, "room_unavailable"))
+        self.open()
+        self.assertEqual((self.stored("desk"), self.stored(hall)), ([("Harbor", "teal", "owl")],) * 2)
 
 
 class ImportTests(RoomsCase):

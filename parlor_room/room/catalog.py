@@ -47,7 +47,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ..audit import audit
-from ..site_config import (CATALOG_NAME, DELETED_NAME, MAX_NAME, MAX_ROOM_MEMBERS, RoomConfig, RoomMember, chat_name_key,
+from ..site_config import (CATALOG_NAME, DELETED_NAME, MAX_NAME, MAX_ROOM_MEMBERS, RoomConfig, RoomMember,
                            plain_path, room_path, room_text, session_id)
 from . import store
 from .pipeline import Refusal
@@ -409,11 +409,14 @@ class Catalog:
                 connection.execute("DELETE FROM agent_profiles WHERE agent_id = ?", (agent_id,))
 
     def apply_profile(self, room_id, agent_id):
-        """Write the one profile of an agent into one room. A name that another member of the room takes is dropped,
-        so a new room or an add never fails on it; the look and the face still apply."""
+        """Write the one profile of an agent into one room, or clear what the room stored when there is none. A name
+        that another member of the room takes is dropped, so a new room or an add never fails on it; the look and the
+        face still apply."""
         from . import members
         profile = self.profiles.get(agent_id)
         if profile is None:
+            with suppress(Refusal), store.transaction(room_id) as tx:
+                members.set_profile(tx, agent_id, None, None, None)
             return
         try:
             with store.transaction(room_id) as tx:
@@ -437,10 +440,7 @@ class Catalog:
             for room in rooms:
                 try:
                     with store.transaction(room.id) as tx:
-                        stored = members.Profiles.stored(tx)
-                        present = members.Handles(tx).present
-                        clash = any(chat_name_key(name) in members.Profiles.names(other, stored, present[other.member_id])
-                                    for other in members.Roster.of(room) if other.member_id != agent_id)
+                        clash = members.Profiles.clash(tx, agent_id, name)
                 except Refusal:
                     # A room that cannot be read clashes with nobody.
                     continue
@@ -463,10 +463,12 @@ class Catalog:
             except Refusal:
                 # A room that cannot be read unifies nothing.
                 continue
-        where = {}  # agent ID -> the readable open rooms it is in, oldest first
-        for room, stored in rooms:
+        needed = {member.member_id for room, stored in rooms for member in room.members
+                  if member.member_id in self.profiles or stored.get(member.member_id)}
+        where = {}  # agent ID -> every readable open room it is in, oldest first
+        for room, _ in rooms:
             for member in room.members:
-                if member.member_id in self.profiles or stored.get(member.member_id):
+                if member.member_id in needed:
                     where.setdefault(member.member_id, []).append(room)
         rows_of = {room.id: stored for room, stored in rooms}  # the stored room_profile rows by room ID
         for agent_id, places in where.items():
@@ -477,9 +479,10 @@ class Catalog:
                         stored = rows_of[room.id]
                         member = members.Roster.find(room, agent_id)
                         shown = members.Profiles.shown(member, stored) if member is not None else {}
-                        # A room already shows the one name when every given value is what it shows now. A None
-                        # gives the configured value back, so a configured name equal to the one is a match too.
-                        if any(canonical[key] is not None and shown.get(key) != canonical[key]
+                        # A room already shows the one profile when every given value is what it shows now and no
+                        # cleared value is still stored over the configuration.
+                        if any((shown.get(key) != canonical[key]) if canonical[key] is not None
+                               else (stored.get(agent_id, {}).get(key) is not None)
                                for key in members.Profiles.KEYS):
                             self.apply_profile(room.id, agent_id)
                     continue
@@ -665,6 +668,7 @@ class Catalog:
             raise No(409, "limit", limit="agents", most=MAX_AGENTS)
         self.may_join(agent_id)
         if any(member.member_id == agent_id for member in room.members):
+            self.apply_profile(room_id, agent_id)
             return
         member = self.agent(agent_id)
         with store.transaction(room_id) as tx:

@@ -328,6 +328,23 @@ class RoomChatTests(RoomCase):
         self.assertEqual(self.give("claude-a", face="owl")[1]["given"], {"face": "owl"})
         self.assertEqual([member["id"] for member in self.rows()["desk"]["members"]], ["planner-b"])
 
+    def test_set_chat_updates_a_room_where_the_member_was_removed(self):
+        self.assertEqual(self.give("claude-a", room_name="Old")[0], 200)
+        self.assertEqual(self.call("remove")[0], 200)
+        self.assertEqual(self.give("claude-a", room_name="Harbor", look="teal", face="frog")[0], 200)
+        self.assertEqual(self.call("add")[0], 200)
+        self.assertEqual(self.shown("desk")["claude-a"], {"name": "Harbor", "look": "teal", "face": "frog"})
+
+    def test_clearing_a_room_profile_drops_a_saved_room_name(self):
+        rooms = self.settings.rooms
+        self.settings.rooms = ()
+        try:
+            self.assertEqual(self.give("claude-a", room_name="Harbor")[1]["given"], {"room_name": "Harbor"})
+        finally:
+            self.settings.rooms = rooms
+        self.assertEqual(self.call("profile", name=None, look=None, face=None)[0], 200)
+        self.assertNotIn("given", self.rows()["claude-a"])
+
     def test_a_room_that_cannot_be_read_leaves_the_list(self):
         self.assertIn("members", self.rows()["desk"])
         (self.folder / "rooms" / "desk.sqlite3").write_bytes(b"no database")

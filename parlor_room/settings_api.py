@@ -30,6 +30,7 @@ from .person import KEYS, read_person, wrong_field
 from .room.catalog import is_deleted, open_rooms, usable
 from .room.pipeline import Refusal
 from .room.settings_api import icons, same_name, set_agent_profile, set_icon
+from .room.store import DATABASE_ERRORS
 from .routes import PERMISSIONS, Response, Route
 from .site_config import MAX_SESSION_ID
 
@@ -132,6 +133,8 @@ def saving(act):
                 return Response(200, act(request))
             except Refusal as refusal:
                 return Response(refusal.code, {"error": refusal.error})
+            except DATABASE_ERRORS:
+                return Response(503, {"error": "room_unavailable"})
     return handler
 
 
@@ -292,6 +295,18 @@ def keep_choice(settings, chat, values):
     return given
 
 
+def drop_room_name(settings, chat):
+    """Drop a saved `room_name` once a room holds the profile of the agent. The caller holds the access lock."""
+    chats = without_deleted(settings, read_chats(settings.access))
+    row = chats.get(chat)
+    if row is None or "room_name" not in row:
+        return
+    row.pop("room_name")
+    if not row:
+        chats.pop(chat)
+    write_chats(settings.access, chats)
+
+
 def set_formal_name(settings, chat, name):
     """Keep the formal name of one row of the chat list beside the other choices of that row. The caller holds the
     lock of the access file. Null gives the standard back, and the row goes out when the name was all it held."""
@@ -326,33 +341,35 @@ def set_chat(request):
             # A group room is no agent: `/api/rooms/rename` gives its label, not this route.
             raise Refusal(422, "invalid_room_name")
         return {"chat": chat, "agent": None, "given": keep_choice(settings, chat, {"face": face})}
-    # A live member has the ID of its session. A member that was taken out of its room is not in it.
-    rooms = []
+    # Every open room of the agent takes the profile, also one it was removed from (`rooms`); while it is active in
+    # none (`active_rooms`), the chat list still keeps its icon beside the access file.
+    rooms, active_rooms = [], []
     for room in open_rooms(settings):
         if all(member.member_id != agent for member in room.members):
             continue
         if (listed := icons(room)) is None:
             raise Refusal(503, "room_unavailable")
+        rooms.append(room)
         if any(member["id"] == agent for member in listed):
-            rooms.append(room)
+            active_rooms.append(room)
     # First, because it can be refused: then nothing changed.
     if "room_name" in body:
         room_name = body["room_name"]
         if room_name is not None and same_name(room_name, read_person(settings.access)["name"]):
             raise Refusal(409, "name_taken")
-        set_agent_profile(rooms, agent, room_name, look, face)
-        if (owner := usable(settings)) is not None:
-            # The catalog keeps the one profile for the rooms that are not open yet.
-            owner.set_profile(agent, room_name, look, face)
-        given = keep_choice(settings, chat,
-                            {"name": name, **({} if rooms else {"room_name": room_name, "look": look, "face": face})})
+        set_agent_profile(rooms, agent, room_name, look, face, settings)
+        given = keep_choice(settings, chat, {
+            "name": name,
+            **({} if rooms else {"room_name": room_name}),
+            **({} if active_rooms else {"look": look, "face": face}),
+        })
     else:
-        set_icon(rooms, agent, look, face)
         if (owner := usable(settings)) is not None:
             # This request changes the icon alone, so the name of the catalog stays as it is.
             previous = owner.profile_of(agent)
             owner.set_profile(agent, previous["name"] if previous is not None else None, look, face)
-        given = keep_choice(settings, chat, {"name": name, **({} if rooms else {"look": look, "face": face})})
+        set_icon(rooms, agent, look, face)
+        given = keep_choice(settings, chat, {"name": name, **({} if active_rooms else {"look": look, "face": face})})
     return {"chat": chat, "agent": agent, "given": given}
 
 

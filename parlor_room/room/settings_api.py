@@ -55,7 +55,7 @@ from dataclasses import replace
 from ..person import KEYS, read_person, write_person, wrong_field
 from ..routes import Response, Route
 from ..site_config import chat_name_key, chosen_handle
-from . import catalog, in_order, members, pipeline, policy
+from . import catalog, in_order, members, pipeline, policy, store
 from .api import configured_room, offers, refusal_response, refusing
 from .pipeline import Message, Principal, Refusal
 
@@ -136,14 +136,6 @@ def change_roster(act, settings, gates, room_id, member_id, body):
     return answer
 
 
-def name_taken(tx, member_id, name):
-    """Whether a reader can take this name for another member of this room, also for a removed one."""
-    stored, present = members.Profiles.stored(tx), members.Handles(tx).present
-    member = members.Roster.find(tx.room, member_id)
-    return any(chat_name_key(name) in members.Profiles.names(other, stored, present[other.member_id])
-               for other in members.Roster.of(tx.room) if other is not member)
-
-
 def wanted_handle(tx, member_id, value):
     """The handle `Handles.set` takes for this value in this room. A bad form is `422 invalid_handle`, as there."""
     handles = members.Handles(tx)
@@ -165,7 +157,7 @@ def refuse_early(gates, room_id, member_id, body):
     """Every refusal this request can meet in one room it would change, before the first write anywhere: the chat
     name and the wanted handle. One room refusing is enough to leave all of them unchanged."""
     with gates.store.transaction(room_id) as tx:
-        if body["name"] is not None and name_taken(tx, member_id, body["name"]):
+        if members.Profiles.clash(tx, member_id, body["name"]):
             raise Refusal(409, "name_taken")
         if "handle" in body:
             refusal = members.Handles(tx).refusal(member_id, wanted_handle(tx, member_id, body["handle"]))
@@ -173,15 +165,36 @@ def refuse_early(gates, room_id, member_id, body):
                 raise refusal
 
 
-def set_agent_profile(rooms, member_id, name, look, face):
+def refuse_bad_free(gates, room_id, member_id, body):
+    """Check `free` in the target room before the catalog writes anything, accounting for a handle left in the same call."""
+    if "free" not in body:
+        return
+    with gates.store.transaction(room_id) as tx:
+        if members.Roster.find(tx.room, member_id) is None:
+            raise Refusal(404, "unknown_member")
+        handles = members.Handles(tx)
+        present = handles.present[member_id]
+        wanted = wanted_handle(tx, member_id, body["handle"]) if "handle" in body else present
+        word = body["free"].lower() if isinstance(body["free"], str) and body["free"].isascii() else None
+        old = [handle for handle in handles.old(member_id) if handle != wanted]
+        if wanted != present:
+            old.insert(0, present)
+        if word not in old:
+            raise Refusal(422, "invalid_handle")
+
+
+def set_agent_profile(rooms, member_id, name, look, face, settings=None):
     """Give an agent one chat name, look and face in every one of these rooms. The name is checked in all of them
     first, so a name that another member takes in any room writes nothing anywhere."""
     gates = pipeline.real_gates()
     if name is not None:
         for room in rooms:
             with gates.store.transaction(room.id) as tx:
-                if name_taken(tx, member_id, name):
+                if members.Profiles.clash(tx, member_id, name):
                     raise Refusal(409, "name_taken")
+    if settings is not None and (owner := catalog.usable(settings)) is not None:
+        # Before the rooms, so a room that fails mid-way gets the new profile at the next start and not the old one.
+        owner.set_profile(member_id, name, look, face)
     for room in rooms:
         with gates.store.transaction(room.id) as tx:
             members.set_profile(tx, member_id, name, look, face)
@@ -197,6 +210,10 @@ def profile(gates, room_id, member_id, body, settings=None):
     # Before the first write: a name or a handle that another member takes in any of them refuses all of them.
     for target in [room_id, *(room.id for room in others)]:
         refuse_early(gates, target, member_id, body)
+    refuse_bad_free(gates, room_id, member_id, body)
+    if settings is not None and (owner := catalog.usable(settings)) is not None:
+        # The catalog gets the one profile first, so a room that fails mid-way takes the new one at the next start.
+        owner.set_profile(member_id, *(body[key] for key in KEYS))
     with gates.store.transaction(room_id) as tx:
         if "handle" in body:
             gates.members.set_handle(tx, member_id, body["handle"])
@@ -220,9 +237,6 @@ def profile(gates, room_id, member_id, body, settings=None):
                     if (refusal.code, refusal.error) != (422, "invalid_handle"):
                         raise
             members.set_profile(tx, member_id, *(body[key] for key in KEYS))
-    if settings is not None and (owner := catalog.usable(settings)) is not None:
-        # The catalog keeps the one profile for the rooms that are not open yet.
-        owner.set_profile(member_id, *(body[key] for key in KEYS))
     return answer
 
 
@@ -405,23 +419,27 @@ def member_route(word, act):
                     # An add and a new default choose a handle in one transaction and use it in the next. Nobody takes it between.
                     with catalog.changing(request.settings):
                         answer = profile(pipeline.real_gates(), room.id, member_id, request.body, request.settings)
-                    if "list_name" in request.body:
-                        # The formal name is one choice beside the access file, under this same lock. Imported here:
-                        # the top package reaches this one through `settings_api`, so a top import is a circle.
-                        from .. import settings_api
-                        member = next(one for one in room.members if one.member_id == member_id)
-                        # The chat of a member is its session as the roster lists it: a member of another site has
-                        # none here, also when a session of this site has the same ID, and the snapshot reads none
-                        # of its raw ID (`roster.listed_session`, `roster.describe`). A one-to-one chat stands for
-                        # its room alone.
-                        chat_id = (member.session if members.Roster.listed_session(member) is not None
-                                   else room.id if room.form == "direct" else None)
-                        if chat_id is not None:
+                    # The choices of the chat list live beside the access file, under this same lock. Imported here:
+                    # the top package reaches this one through `settings_api`, so a top import is a circle.
+                    from .. import settings_api
+                    member = next(one for one in room.members if one.member_id == member_id)
+                    # The chat of a member is its session as the roster lists it: a member of another site has
+                    # none here, also when a session of this site has the same ID, and the snapshot reads none
+                    # of its raw ID (`roster.listed_session`, `roster.describe`). A one-to-one chat stands for
+                    # its room alone.
+                    chat_id = (member.session if members.Roster.listed_session(member) is not None
+                               else room.id if room.form == "direct" else None)
+                    if chat_id is not None:
+                        settings_api.drop_room_name(request.settings, chat_id)
+                        if "list_name" in request.body:
                             settings_api.set_formal_name(request.settings, chat_id, request.body["list_name"])
                 else:
                     answer = act(pipeline.real_gates(), room.id, member_id, request.body)
         except Refusal as refusal:
             response = refusal_response(refusal)
+            return replace(response, audit={**audit, **response.audit})
+        except store.DATABASE_ERRORS:
+            response = refusal_response(Refusal(503, "room_unavailable"))
             return replace(response, audit={**audit, **response.audit})
         return Response(200, answer, audit=audit)
 

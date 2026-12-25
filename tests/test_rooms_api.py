@@ -197,6 +197,19 @@ class LifeTests(RoutesCase):
         sessions = {row["id"]: row for row in self.call("/api/rooms")[1]["sessions"]}
         self.assertEqual(sessions["pebble"]["profile"], {"name": "Pee", "look": None, "face": "owl"})
 
+    def test_clearing_the_name_in_a_room_drops_the_saved_room_name(self):
+        body = {"chat": "moss", "name": None, "room_name": "Harbor", "look": None, "face": None}
+        self.assertEqual(self.call("/api/settings/chat", body)[0], 200)
+        listed = {row["id"]: row for row in self.call("/api/sessions")[1]["sessions"]}
+        self.assertEqual(listed["moss"]["given"], {"room_name": "Harbor"})
+        self.assertEqual(self.call("/api/room/add", {"room": "desk", "member": "moss"})[0], 200)
+        cleared = {"room": "desk", "member": "moss", "name": None, "look": None, "face": None}
+        self.assertEqual(self.call("/api/room/profile", cleared)[0], 200)
+        listed = {row["id"]: row for row in self.call("/api/sessions")[1]["sessions"]}
+        self.assertNotIn("given", listed["moss"])
+        sessions = {row["id"]: row for row in self.call("/api/rooms")[1]["sessions"]}
+        self.assertEqual(sessions["moss"]["profile"], {"name": None, "look": None, "face": None})
+
     def test_a_room_is_made_used_and_deleted_and_the_others_go_on(self):
         room = self.made()
         self.assertRegex(room["id"], r"\Ar-[0-9a-f]{8}\Z")
