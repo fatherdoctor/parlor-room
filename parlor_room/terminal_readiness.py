@@ -6,8 +6,8 @@ import unicodedata
 
 # Horizontal divider lines drawn by terminal composers at any pane width.
 RULE_ROW = re.compile(r"^\s*[─━═\-—]{3,}\s*$")
-# A divider with a title in it, as an anchor row of a profile matches it.
-TITLED_RULE_ROW = re.compile(r"^\s*[─━═\-—]{3,}(?P<title>.*?)[─━═\-—]{3,}\s*$")
+# A profile anchor can match a named divider with one rule character after the title.
+TITLED_RULE_ROW = re.compile(r"^\s*[─━═\-—]{3,}(?P<title>.*?)[─━═\-—]+\s*$")
 # Active background-task row ("● [time] command") that does not block an idle composer.
 ACTIVITY_ROW = re.compile(r"^\s*●\s+\[(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\]\s+\S")
 SPINNER_CHARS = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷◐◓◑◒"
@@ -183,8 +183,10 @@ def is_rule_line(line):
 
 
 def _titled_rule(line):
-    """True for a divider that holds a title: rule characters at both ends, three or more each, and text between
-    them. The title of a session changes, so a profile cannot name it."""
+    """Match three or more rule characters before a title and one or more after it.
+
+    The title of a session changes, so a profile cannot name it.
+    """
     found = TITLED_RULE_ROW.match(line) if isinstance(line, str) else None
     return found is not None and bool(found["title"].strip())
 
@@ -512,14 +514,30 @@ def shows(box, wanted):
     return re.fullmatch(pattern, wanted) is not None
 
 
-def picture_box(rows, x, y, *, empty_rows=None, prompt_cursor_x=None):
-    """Read the whole ruled composer. Refuse a clipped prompt or a cursor inside the text."""
+BOX_TOP_ROW = re.compile(r"[─━═\-—]{3,}(?:.*[─━═\-—])?")
+
+
+def is_box_top(line, width):
+    """Match a full-width divider starting in the first cell, with or without a title."""
+    return isinstance(line, str) and cells(line) == width and bool(BOX_TOP_ROW.fullmatch(line))
+
+
+def box_top(rows, y):
+    """Find the composer top above cursor row y, using the bottom divider for width."""
     if not 0 < y < len(rows) - 1 or not is_rule_line(rows[y + 1]):
         return None
+    width = cells(rows[y + 1])
     top = y - 1
-    while top >= 0 and not is_rule_line(rows[top]):
+    # Draft rows start with two spaces or the prompt sign, so they cannot match.
+    while top >= 0 and not is_box_top(rows[top], width):
         top -= 1
-    if top < 0:
+    return top if top >= 0 else None
+
+
+def picture_box(rows, x, y, *, empty_rows=None, prompt_cursor_x=None):
+    """Read the whole ruled composer. Refuse a clipped prompt or a cursor inside the text."""
+    top = box_top(rows, y)
+    if top is None:
         return None
     first = rows[top + 1]
     if top == y - 1 and on_empty_prompt(rows, x, y, empty_rows=empty_rows, prompt_cursor_x=prompt_cursor_x):

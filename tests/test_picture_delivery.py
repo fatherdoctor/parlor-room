@@ -31,7 +31,7 @@ from parlor_room.codex_read_bridge import SnapshotRequest
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler
 from parlor_room.local_socket import unix_server
 from parlor_room.sessions import Session
-from parlor_room.terminal_readiness import picture_box, shows
+from parlor_room.terminal_readiness import cells, picture_box, shows
 from parlor_room.transcript import picture_prompt, process_start
 
 
@@ -75,6 +75,7 @@ class Box(terminal.FakeTerminal):
         super().__init__(gate.pane_pid, gate.probe_tag, gate.transcript)
         self.mode, self.draft = mode, draft
         self.gate = gate
+        self.title = ""  # The session name appears in the top divider.
         self.aside = "Kite" if mode == "aside" else ""
         self.off = False
         self.paths = []
@@ -100,7 +101,9 @@ class Box(terminal.FakeTerminal):
 
     def screen(self):
         rows = ("> " + self.draft.replace("\n", "\n  ")).split("\n")
-        return ["----", *(row.rstrip() if self.draft else row for row in rows), "----",
+        top = f"───── {self.title} ─" if self.title else "----"
+        bottom = "─" * cells(top) if self.title else "----"
+        return [top, *(row.rstrip() if self.draft else row for row in rows), bottom,
                 "Prompt stashed" if self.aside else "Ready"]
 
     def call(self, command, *args, **kwargs):
@@ -717,6 +720,65 @@ class Delivery(unittest.TestCase):
             self.assertTrue(shows(box, wanted))
             if wanted.endswith(("\n", " ")):
                 self.assertTrue(box.endswith(wanted[-1]))
+
+    def test_the_top_line_with_a_name(self):
+        """Claude Code 2.1.358 draws one rule character after the session name."""
+        rule = "─" * 12
+        named = "───── Moss ─"
+        long_top = "─── Moss who sorts the notes for a long while ─"
+        long_rule = "─" * cells(long_top)
+        dash = "  ──────────"
+        cases = (
+            ("no name", rule, ["❯\u00a0Moss"], rule, 6, "Moss"),
+            ("one trailing rule character", named, ["❯\u00a0Moss"], rule, 6, "Moss"),
+            ("long name", long_top, ["❯\u00a0Moss"], long_rule, 6, "Moss"),
+            ("multiline draft", named, ["❯\u00a0Moss", "  Kite", "  Pebble"], rule, 8,
+             "Moss\nKite\nPebble"),
+            ("draft with dashes", named, ["❯\u00a0Moss", dash, "  Kite"], rule, 6,
+             "Moss\n──────────\nKite"),
+            ("cursor on dashes", named, ["❯\u00a0Moss", dash], rule, 12, "Moss\n──────────"),
+            ("narrow divider", "──── Moss ─", ["❯\u00a0Moss"], rule, 6, None),
+            ("indented divider", " ───────────", ["❯\u00a0Moss"], rule, 6, None),
+        )
+        for name, top, draft, bottom, x, wanted in cases:
+            with self.subTest(name):
+                self.assertEqual(picture_box([top, *draft, bottom, "Ready"], x, len(draft)), wanted)
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_a_picture_reaches_a_session_with_a_name(self):
+        cases = (
+            ("Moss", "", ["path", "enter"], "[Image #1]"),
+            ("Moss", "Kite", ["path", "text", "enter"], "[Image #1]Kite"),
+            ("Moss who sorts the notes for a long while", "", ["path", "enter"], "[Image #1]"),
+            ("Moss compacting notes", "", ["path", "enter"], "[Image #1]"),
+            ("Moss stashed notes", "", ["path", "enter"], "[Image #1]"),
+        )
+        for title, text, keys, entered in cases:
+            with self.subTest(title=title):
+                gate, box = self.gate()
+                box.title = title
+                answer = self.send(gate, batch(), text)
+                self.assertEqual((answer["state"], box.keys, box.entered), ("delivered", keys, [entered]))
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_a_composer_with_no_top_line(self):
+        fixture = terminal.ClaudeGateTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        gate = fixture.gate
+        gate.transcript = self.transcript
+
+        class NoTop(Box):
+            def screen(self):
+                return ["> ", "────", "Ready"]
+
+            def values(self):
+                return {**Box.values(self), "cursor_x": 2, "cursor_y": 0}
+
+        box = NoTop(gate)
+        gate.call = box.call
+        answer = self.send(gate, batch())
+        self.assertEqual((answer["state"], box.keys), ("unsent", []))
 
     def test_picture_prompt_with_folded_text(self):
         wrapper = '<pasted_content id="fa08">\nOne\nTwo\n</pasted_content id="fa08">'
