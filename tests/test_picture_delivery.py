@@ -196,6 +196,39 @@ class Box(terminal.FakeTerminal):
         raise AssertionError(command)
 
 
+class RedrawingBox(Box):
+    def __init__(self, gate, draft, looks, timeout, dialog):
+        super().__init__(gate, draft=draft)
+        self.old_cursor_reads = looks * 2
+        self.dialog_on_paste = dialog
+        self.redraw_duration = 0.25 if timeout else 0
+        self.redraw_until = 0
+
+    def call(self, command, *args, **kwargs):
+        result = super().call(command, *args, **kwargs)
+        if command == "if-shell" and "paste-buffer" in args[4]:
+            self.redraw_until = time.monotonic() + self.redraw_duration
+        return result
+
+    def values(self):
+        values = super().values()
+        if self.paths and (self.old_cursor_reads or time.monotonic() < self.redraw_until):
+            values["cursor_x"] = 2
+        return values
+
+    def marker(self):
+        marker = super().marker()
+        if self.paths and self.old_cursor_reads:
+            self.old_cursor_reads -= 1
+        return marker
+
+    def screen(self):
+        rows = super().screen()
+        if self.paths and self.old_cursor_reads and self.dialog_on_paste:
+            rows[-1] = "Do you want to proceed?"
+        return rows
+
+
 class MediaBox(terminal.FakeTerminal):
     """Antigravity CLI: the number of attached pictures stands over the box, and each picture is copied under a new name."""
 
@@ -454,6 +487,23 @@ class Delivery(unittest.TestCase):
         box.paths.clear()
         self.assertEqual(self.send(gate, batch(4))["state"], "unsent")
         self.assertEqual((len(box.entered), box.draft, box.aside), (1, "Kite", ""))
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_picture_composer_redraw(self):
+        for looks, timeout, dialog, state, keys in (
+                (1, False, False, "delivered", "save path enter"),
+                (4, False, False, "delivered", "save path enter"),
+                (0, True, False, "unsent", "save path clear save"),
+                (4, False, True, "unsent", "save path")):
+            with self.subTest(looks=looks, timeout=timeout, dialog=dialog):
+                gate, _ = self.gate()
+                box = RedrawingBox(gate, "Kite", looks, timeout, dialog)
+                gate.call = box.call
+                with patch("parlor_room.claude_terminal.SIGN_WAIT", 0.15):
+                    answer = self.send(gate, batch(), "")
+                self.assertEqual((answer["state"], box.keys, box.off), (state, keys.split(), False))
+                if not dialog:
+                    self.assertEqual((box.draft, box.aside), ("Kite", ""))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_another_box_than_one_more_sign_gets_no_enter(self):
