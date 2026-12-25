@@ -20,9 +20,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from parlor_room.main import main
 from parlor_room.messages import MAX_MESSAGE
 from parlor_room.room import cli
-from parlor_room.server import main
 
 FIXTURE = json.loads((Path(__file__).resolve().parent / "fixtures" / "room_read.json").read_text(encoding="utf-8"))
 TRIGGER = FIXTURE["triggers"][0]["trigger"]
@@ -67,7 +67,8 @@ class MemberCase(unittest.TestCase):
         environment = patch.dict(os.environ, {"HOME": str(self.folder)})
         environment.start()
         self.addCleanup(environment.stop)
-        os.environ.pop("PARLOR_ROOM_MEMBER", None)
+        for name in ("PARLOR_ROOM_MEMBER", "PARLOR_ROOM_HOME"):
+            os.environ.pop(name, None)
         # The fake socket belongs to the account that runs the tests, whatever its UID is.
         peer = patch.object(cli, "peer_uid", return_value=CONSOLE_UID)
         self.peer = peer.start()
@@ -163,7 +164,7 @@ class MemberFileTests(MemberCase):
         with patch.object(cli.os, "geteuid", return_value=os.geteuid() + 1):
             self.assert_refused(self.command("read"), "member file", "of this account")
             with self.assertRaisesRegex(ValueError, "token file"):
-                cli._read_token(str(self.token_file))
+                cli.read_token(str(self.token_file))
 
     def test_a_bad_member_file_is_refused(self):
         bad = {"id": "", "room": 7, "kind": "Local", "socket": "desk.sock", "console_uid": 0,
@@ -172,7 +173,7 @@ class MemberFileTests(MemberCase):
             with self.subTest(key=key):
                 self.assert_refused(self.command("read", file=self.member("bad.json", **{key: value})), key)
         self.assert_refused(self.command("read", file=self.member("bad.json", console_uid=True)), "console_uid")
-        for key in self.fields:
+        for key in set(self.fields) - {"id", "room"}:
             fields = {name: value for name, value in self.fields.items() if name != key}
             with self.subTest(missing=key):
                 self.assert_refused(self.command("read", file=self.write("bad.json", json.dumps(fields))), key)
@@ -270,6 +271,25 @@ class ReadTests(MemberCase):
         return out
 
     def test_the_fixture_is_printed_in_the_fixed_form(self):
+        printed = cli.LOCAL_HEADER.format(label="Desk").replace("working TRIGGER", "working TRIGGER --room desk") + f"""
+You are @planner-b.
+[412] operator, local room | 2026-12-20 00:00 UTC | asks you: trigger {TRIGGER}
+      action key {cli.action_key(TRIGGER)}
+      answer with "parlor-room member post {TRIGGER} --room desk"
+  | @planner-b please review the plan
+  | (image 1280x720 image/png 47 KiB: run "parlor-room member image 412 --room desk")
+[413] agent @claude-a, working on 412 | 2026-12-20 00:00 UTC
+  | On it.
+[414] agent @claude-a | 2026-12-20 00:01 UTC
+  | Reviewed. Two points.
+  | (reference mail:t-4821a)
+  | (outcome uncertain: action key k-ca000000000000000000000000000414)
+When you have read this: "parlor-room member ack 414 --room desk".
+Notes (they ask nothing of you):
+  | claude-a to planner-b | 2026-12-20 00:02 UTC | Blue it is. Ship it.
+"""
+        self.assertEqual(self.read(), printed)
+        # The prompt of a runner has no room in its commands: its member file names the one room.
         expected = cli.LOCAL_HEADER.format(label="Desk") + f"""
 [412] operator, local room | 2026-12-20 00:00 UTC | asks you: trigger {TRIGGER}
       action key {cli.action_key(TRIGGER)}
@@ -284,10 +304,9 @@ class ReadTests(MemberCase):
 Notes (they ask nothing of you):
   | claude-a to planner-b | 2026-12-20 00:02 UTC | Blue it is. Ship it.
 """
-        self.assertEqual(self.read(), expected)
         # A room before the notes sends none, and the command prints what it did.
         older = {key: value for key, value in FIXTURE.items() if key != "notes"}
-        self.assertEqual(self.read(older), expected[:expected.index("Notes (")])
+        self.assertEqual(self.read(older), printed[:printed.index("Notes (")])
         self.assertEqual(cli.render(FIXTURE) + "\n", expected)
 
     def test_the_two_headers(self):
@@ -313,7 +332,7 @@ Notes (they ask nothing of you):
                 # The room cannot speak for the member file.
                 answer["pinned_kind"] = said
                 out = self.read(answer, kind=pinned)
-                self.assertTrue(out.startswith(cli.SHARED_HEADER.format(label="Desk")))
+                self.assertTrue(out.startswith(cli.SHARED_HEADER.format(label="Desk").replace("TRIGGER", "TRIGGER --room desk")))
                 self.assertIn("[412] operator, shared room |", out)
                 self.assertNotIn("operator, local room", out)
                 self.assertIn(f'The room says "{said}" and your member file says "{pinned}"', out)
@@ -371,10 +390,10 @@ Notes (they ask nothing of you):
 
     def test_more_names_the_next_page(self):
         self.assertNotIn("--after", self.read())
-        self.assertIn('run "parlor-room member read --after 414"', self.read({**FIXTURE, "more": True}))
+        self.assertIn('run "parlor-room member read --after 414 --room desk"', self.read({**FIXTURE, "more": True}))
         # Only triggers were left out: a later page would not hold them.
         out = self.read({**FIXTURE, "items": [], "more": True})
-        self.assertIn('then run "parlor-room member read" again', out)
+        self.assertIn('then run "parlor-room member read --room desk" again', out)
         self.assertNotIn("--after", out)
 
     def test_a_waiting_reply_shows_its_reason_and_time(self):
@@ -510,7 +529,7 @@ class OwnerHelperTests(MemberCase):
         code, out, err = run("token", path)
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-        token = cli._read_token(str(path))
+        token = cli.read_token(str(path))
         self.assertEqual(out, hashlib.sha256(token.encode()).hexdigest() + "\n")
         self.assertNotIn(token, out)
         # The command sends exactly the text whose hash was printed.

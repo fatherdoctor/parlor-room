@@ -3,14 +3,17 @@
 // face of that room here. The server keeps both (settings_api.py), and the dialog is the one of the rooms.
 import { request } from "../core/api.js";
 import { upcalls } from "../core/legacy-dom.js";
+import { can } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
-import { colorWords, currentLook, faceWords } from "../looks.js";
+import { colorWords, currentLook, faceWords, roomPictures } from "../looks.js";
 import { RenameDialog, loadRenameStyle } from "../room-feed/rename.js";
+import { connectPictures } from "../rooms/room-menu.js";
 import { usePerson } from "../settings/person.js";
-import { html, render, useRef } from "../vendor/preact-htm.js";
+import { adjacentMove } from "./arrange.js";
+import { html, render, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 
 // A call into ui-sessions.js, which holds the list (see core/legacy-dom.js).
-const { chatNamed } = upcalls("chatNamed");
+const { chatNamed, moveChat } = upcalls("chatNamed", "moveChat");
 
 const isRoom = entry => entry.kind === "room";
 const isDirect = entry => isRoom(entry) && entry.form === "direct";
@@ -70,21 +73,81 @@ export function useAgents(entries) {
   return listAgents(entries, useStore(currentLook), live ? JSON.parse(live) : null, usePerson().profile.face);
 }
 
+// --- The pictures of the group rooms ---
+
+// { face, color } of each group room by its ID, as the list draws it. `without` leaves the choice of one room out.
+function picturesOf(entries, look, without = null) {
+  return roomPictures(entries.filter(entry => isRoom(entry) && !isDirect(entry))
+    .map(({ id, given }) => ({ id, face: id === without ? null : given?.face })), look);
+}
+
+export const useRoomPictures = entries => picturesOf(entries, useStore(currentLook));
+
+// What Rename of a room needs of the list (rooms/room-menu.js). It cannot import this file, which looks up page elements.
+connectPictures({
+  // `choice` is the picture that the person chose, or null, and `standard` the one that the room has without a choice. The
+  // pictures that another room was given are `taken`. No picture at all is null.
+  describe(state, id) {
+    const { sessions = [] } = state;
+    const look = currentLook(state);
+    const pictures = look?.rooms ?? [];
+    const room = sessions.find(entry => entry.id === id);
+    const { face: standard, color } = picturesOf(sessions, look, id).get(id) ?? {};
+    if (!pictures.length || !standard) return null;
+    return { pictures, color, standard, choice: pictures.includes(room.given?.face) ? room.given.face : null,
+      taken: new Map(sessions.filter(entry => entry.id !== id && isRoom(entry) && !isDirect(entry) && entry.given?.face)
+        .map(entry => [entry.given.face, entry.label])) };
+  },
+  async save(id, face) {
+    const values = { name: null, look: null, face };
+    chatNamed(id, values, await request("/api/settings/chat", { chat: id, ...values }));
+  },
+});
+
 // --- The dialog ---
 
 const slice = createSlice("ui.naming", null);
 
+function MoveButtons({ id }) {
+  const entries = useStore(state => state.sessions) ?? [];
+  const notice = useStore(state => state["ui.orderNotice"]);
+  const button = (step, label) => {
+    const before = adjacentMove(entries, id, step);
+    return html`<button type="button" class="secondary" aria-disabled=${String(before === undefined)}
+      onClick=${() => before !== undefined && moveChat(id, before)}>${label}</button>`;
+  };
+  return html`${button(-1, "Move up")} ${button(1, "Move down")}
+    <p role="status" class=${notice.failed ? "order-note" : "visually-hidden"}>${notice.text}</p>`;
+}
+
 function NameDialog() {
   const id = useStore(state => state["ui.naming"]);
+  const wrapper = useRef(null);
   const { byEntry, all } = useAgents(useStore(state => state.sessions) ?? []);
   const agent = byEntry.get(id);
-  if (!agent) return null;
-  return html`<${RenameDialog} key=${id} subject=${agent} members=${all} onClose=${() => slice.update(() => null)}
+  const names = useStore(canName);
+  // It closes with the right, and does not come back by itself.
+  useLayoutEffect(() => { if (id !== null && !names) slice.update(() => null); }, [id, names]);
+  useLayoutEffect(() => {
+    if (!agent || !names) return;
+    // The shared dialog keeps its own form. Mount these chat-list controls beside its heading.
+    const controls = document.createElement("div");
+    controls.className = "order-actions";
+    wrapper.current.querySelector(".dialog-head").after(controls);
+    render(html`<${MoveButtons} id=${id} />`, controls);
+    return () => { render(null, controls); controls.remove(); };
+  }, [id, Boolean(agent), names]);
+  if (!agent || !names) return null;
+  return html`<div ref=${wrapper}><${RenameDialog} key=${id} subject=${agent} members=${all} onClose=${() => slice.update(() => null)}
     hint=${`The name in this list. Standard: ${agent.label}.`}
-    save=${async values => chatNamed(id, values, await request("/api/settings/chat", { chat: id, ...values }))} />`;
+    save=${async values => chatNamed(id, values, await request("/api/settings/chat", { chat: id, ...values }))} /></div>`;
 }
 
 let host = null;
+
+// A name in the list is the same for everybody, so it is for an owner. The server does not check the role yet
+// (core/me.js).
+export const canName = state => can("administer", state);
 
 // Opens "Name and icon" for a row of the list. A room of several agents has none.
 export function openNames(id) {
@@ -101,56 +164,10 @@ export function openNames(id) {
 export function NameEntry() {
   const { sessions = [], activeId } = getState();
   const entry = sessions.find(({ id }) => id === activeId);
-  if (!entry || (isRoom(entry) && !isDirect(entry))) return null;
+  if (!entry || !canName() || (isRoom(entry) && !isDirect(entry))) return null;
   return html`<button type="button" role="menuitem" aria-haspopup="dialog" onClick=${() => {
     // The entry goes with the menu, so the dialog gives the focus back to the menu's own button.
     document.getElementById("open-menu").focus();
     openNames(entry.id);
   }}>Name and icon</button>`;
-}
-
-// --- The long press ---
-
-const HOLD_MS = 500;
-const MOVED_PX = 10;
-
-// { handlers, ended } of a row. A finger that stays opens the dialog, and `ended()` tells the click after it, once, that it
-// does not select the row. A
-// finger that moves scrolls. Some browsers report a long press as a request for a context menu, and so do the right
-// button of a mouse and the menu key; all of them open the dialog.
-export function useLongPress(open) {
-  const press = useRef({ timer: null, x: 0, y: 0, done: false }).current;
-  if (!open) return { handlers: {}, ended: () => false };
-  const stop = () => clearTimeout(press.timer);
-  const start = () => {
-    stop();
-    if (press.done) return;
-    press.done = true;
-    open();
-  };
-  const handlers = {
-    onPointerDown: event => {
-      stop();
-      Object.assign(press, { x: event.clientX, y: event.clientY, done: false });
-      if (event.pointerType !== "mouse") press.timer = setTimeout(start, HOLD_MS);
-    },
-    onPointerMove: event => {
-      if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > MOVED_PX) stop();
-    },
-    onPointerUp: stop,
-    onPointerCancel: stop,
-    onPointerLeave: stop,
-    onContextMenu: event => {
-      event.preventDefault();
-      // A key has no press before it.
-      if (event.pointerType !== "touch" && event.pointerType !== "pen") press.done = false;
-      start();
-    },
-  };
-  const ended = () => {
-    const { done } = press;
-    press.done = false;
-    return done;
-  };
-  return { handlers, ended };
 }

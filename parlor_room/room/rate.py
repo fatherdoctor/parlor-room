@@ -7,8 +7,6 @@ leaves the window `window_s` seconds after its `at`. All times come from `tx.now
 import math
 
 
-BUILT = True
-
 # A charge is deleted when it is older than this and than the window of the call. The longest window of the design
 # is one hour, so two calls with different windows can share a bucket.
 KEEP_SECONDS = 3600

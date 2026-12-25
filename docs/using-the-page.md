@@ -4,13 +4,35 @@ What the browser page does once a session is listed.
 
 ## Send while an agent works
 
-Send types the message into the agent's session at once, also during a turn: the agent's own program decides when it reads it. Parlor Room keeps no queue. The message shows as delivered when the session's own record holds it. For Claude and Gemini the gate types also when the terminal shows an open question or a draft, so look at the session first when it waits for an answer. Codex takes the message into its native queue.
+Send types the message into the agent's session at once, also during a turn: the agent's own program decides when it reads it. Parlor Room keeps no queue. The message shows as delivered when the session's own record holds it. For Claude and Gemini the gate types also when the terminal shows an open question or a draft, so look at the session first when it waits for an answer.
+
+On a phone or tablet, Enter starts a new line and the arrow sends, while with a mouse, Enter sends and Shift+Enter starts a new line. Ctrl+Enter and Cmd+Enter send on every device, and Claude and Gemini accept messages with several lines and expand each tab to four spaces.
+
+Codex also reads the message in the turn that runs, with the model and the permissions of that turn. When Codex cannot take it there, for example during a review or a compaction, the message waits in Codex's own queue for the next turn. The message then has the line "Queued: Codex reads it after this step" until the conversation shows it. The page does not show that queue and cannot change it.
+
+## Stop a turn
+
+While an agent works and the box is empty, the round button is Stop, a square. With text in the box it is Send. The button stays gray when the turn cannot be stopped. For Gemini sessions Stop works with the Antigravity CLI (`agy`) and not with the program `gemini`, which was not tried. It is not there while a message waits in the queue of `agy`.
+
+After a press the page says "Stopping…". "Stopped." means that the terminal got the key, or Codex the request, and that the turn is no longer at work. The text so far stays in the conversation. A tool can go on for a moment, and a command that the agent started in the background can go on for longer: look at the session when that matters. When the turn still works after 8 seconds, the page says "Could not stop. It still works." Stop works once for a turn of Claude or Gemini, and not within 5 seconds of another.
+
+"Stopped. There is text in the terminal's box." means that the turn got its key and a text stands in the terminal. Your next message would be typed behind that text, so clear it there first.
+
+## Stop while a question is open
+
+In a Claude session Stop also stays on the button while Claude Code asks a question in the terminal: "Do you want to proceed?" for a command or a tool, the question for a new file or a web page, or a question of the agent itself. The line under the chat then reads "Answer in the terminal, or press Stop: it says no and ends the turn." With text in the box the button is Send; clear the text to get Stop back.
+
+One press of Stop answers the question with **no**. Nothing of what was asked runs, and the turn ends: the page says "Stopping…" and then "Stopped." Stop never says yes; to allow the action, answer in the terminal. For every other menu or question in the terminal the page offers no Stop, and the line reads "Answer permission prompts in the terminal." Codex shows its approvals on the page. A Gemini session has no Stop while a question is open: answer it in the terminal.
 
 ## When Send is blocked
 
 Send is gray while the box is empty. A blocked Send shows its reason as text above the composer whenever the field holds a draft, because a phone never shows a button's tooltip. The browser console also logs each change of the reason (`Parlor Room: Send blocked for <session>: <reason>`).
 
-A reconnect, a terminal that drops out for a moment, or a new conversation gives the live view a new generation. A draft typed before that waits: the page says the session changed, and one press of Send keeps the draft for the conversation now shown. The next press sends it. The server still refuses a draft for a generation it no longer shows.
+A reconnect, a terminal that drops out for a moment, or a new conversation can give the live view a new generation.
+If the conversation still shows an entry from the previous view, a draft for that view follows it and sends with one
+press. If the page cannot confirm the conversation from its entries, it says the session changed. One press of Send
+keeps the draft for the conversation now shown, and the next press sends it. The server still refuses a draft for a
+generation it no longer shows.
 
 The server sends an update or a heartbeat every second. After 8 seconds of silence the page shows "No recent updates". After 8 more seconds, or when a new stream never answers, the page opens a new event stream. A page reload is never needed to recover.
 
@@ -32,11 +54,21 @@ The change shows at once. The server keeps the choice, so all your devices show 
 
 Text stays readable, at least 4.5:1. When your own color is too pale or too dark for that, the page adjusts it and says so. The colors of the agents, their faces and the status dots do not change.
 
+## Chat order
+
+Drag a chat row with the mouse to move it. On a touch screen, hold the row for half a second, then drag it. Start moving
+before the row lifts to scroll as usual. The list scrolls when you drag near its top or bottom edge. Press Escape to
+cancel a drag.
+
+With focus on a row, use **Alt+Up** or **Alt+Down** to move it one place. An agent's **Name and icon** dialog also has
+**Move up** and **Move down** buttons. Agents and direct rooms stay above the **Rooms** heading. New chats appear at the
+end of their group. The owner can change the order, and the server keeps it for all devices.
+
 ## Name and icon
 
-Each agent in the chat list has an icon and a name. Hold an agent's row, or right-click it, for **Name and icon**. The **⋮** menu of its chat has the same entry. Choose a face, a color and a name of 1 to 40 characters. The server keeps them, so all your devices show them. **Standard** brings the name of the configuration back; the configuration itself never changes.
+Each agent in the chat list has an icon and a name. Hold an agent's row for half a second and release it, or right-click it, for **Name and icon**. The **⋮** menu of its chat has the same entry. Choose a face, a color and a name of 1 to 40 characters. The server keeps them, so all your devices show them. **Standard** brings the name of the configuration back; the configuration itself never changes.
 
-An agent in a room has two names: the name in the list, for example its job, and the chat name in the room. Change each one where you see it. The menu of a face in the room shows the name of the list beside the chat name. The icon is one: a new face or color in the list also shows in the room, and the other way around.
+An agent in a room has two names: the name in the list, for example its job, and the chat name in the room. Change each one where you see it. The menu of a face in the room shows the name of the list beside the chat name. The icon is one: a new face or color in the list also shows in the room, and the other way around. A new room, and an agent that you add to a room, start with the icon that you chose.
 
 ## Usage
 
@@ -52,9 +84,10 @@ On a borrowed computer, open the **⋮** menu, select **Settings**, and under **
 
 ## Messages
 
-Messages from all providers show Markdown headings, lists, emphasis, code, links, and tables.
-Model HTML stays plain text. Links accept HTTP and HTTPS only.
-Copy preserves the original message text.
+Messages from all providers show Markdown headings, lists, emphasis, code, links, and tables. An address that starts with
+`https://` or `http://` is a link too. Model HTML stays plain text. Links accept HTTP and HTTPS only.
+Copy preserves the original message text. With a mouse, Copy and Play come with the pointer or the Tab key; on a touch screen that
+is wide enough they always stand beside the bubble.
 
 A chat with one agent has the bubbles of a room, without a face and a name. The time stands at the end of the last line when
 there is room for it. Else a tap on the message shows it, or a swipe shows all of them. Before the time of a reply stands how
@@ -74,14 +107,46 @@ next step of the agent. When a message did not arrive, the mark is a "!" with on
 A message that arrives late still gets its filled mark. A reload keeps the messages that did not arrive, in this browser
 tab. Only messages sent since the page was loaded, and those, have a mark.
 
+### Pictures
+
+When the agent of a chat takes pictures, a **+** stands in the message box. Choose up to four pictures there, paste them, or
+drop them onto the box. They wait above the text, each with an **x** to take it out, and they stay with the draft of their
+chat while you look at another one. A message can also be pictures alone.
+
+The page makes each picture small before it leaves the device: at most 2,000 pixels a side and 1 MiB. The new file has no
+place data and nothing else that the camera wrote into the photo. A moving GIF becomes a still. For a file that the browser
+does not know, the page says "This picture cannot be opened here."
+
+Send uploads the pictures first and then sends the message. The marks are those of every message, and the line below one that
+was not sent gives the reason:
+
+- "The picture did not reach the agent. Nothing was sent."
+- "A picture is still in the box of the terminal. Remove it there."
+- "The terminal has a draft."
+- "Codex takes no picture in this step. Send it again in a moment."
+
+When it says "Your draft is put aside there. Ctrl+S brings it back.", the text that stood in the terminal is safe, and that
+key in the terminal shows it again. When nobody knows whether the message arrived, sending it once more takes two presses, as
+for a text. The page checks the original submission after a reload or a server restart. Sending it once more uses the
+pictures already uploaded. If both submissions arrive, each has its own bubble and pictures. After a reload, a message
+whose pictures had yet to reach the server gives only its text back.
+
+The pictures stand over the text of a message. A picture that the agent shows is a message of its own, with its caption. Tap
+a picture for the large view; the close button, Escape and the back key close it. The server removes a picture after 30 days
+at the latest, and its place then says "Picture removed". "Picture not available" means that it did not load; a tap tries again.
+
+### Steps between messages
+
 Everything between two bubbles is one quiet line: "Ran 4 tools · sent 1 · got 2 · 41s". It counts the tool
 calls, the messages sent to and got from other sessions, the notices and the failed calls. The time runs from the bubble before the
 line to the reply after it. A notice that stands alone is shown with its text. While the agent works, the same line says
-"Working", the tool that runs now and the time. Click or tap the line to open or close it: it shows every step and its
+"Working", the tool that runs now and the time; under the pointer it says what the agent does, such as "Reads 3 files". Click or tap the line to open or close it: it shows every step and its
 recorded text, including output with no individual timestamp. The conversation scrolls vertically, and long lines scroll within the code block.
 
 The transcript view uses the message and output fields available from each provider. Claude tool calls show
-their recorded inputs and text output. An image-only tool result shows an “Image not shown” label. Older
+their recorded inputs and text output. An image-only tool result shows an “Image not shown” label. When you stop a
+Claude or Gemini reply, the notice "[Request interrupted by user]" stands after the text so far. A long message of an
+agent, or your own to Claude or Gemini, is cut on the page and then ends with "[shortened]"; the agent has all of it. Older
 history still follows the session's normal history limits. Rapid requests for earlier messages are limited; the
 page then says "Could not load earlier messages. Try again."
 
@@ -92,7 +157,9 @@ the heading **Rooms**. A room stands there with its kind, its people and agents,
 of new messages. The count belongs to this browser: the page remembers the last message it showed here. A browser that
 never showed the room starts to count from the moment it first sees it.
 
-The head of a room has its name. The three-dot menu says **Local room** or **Shared room**; select the word to read
+The head of a room has its name and one menu, **⋮** at the right end. In a room under the heading **Rooms** the menu starts with
+the entries of the room, for a person who may change it: **Rename**, **Agents**, which adds and removes agents,
+**Answers in order**, which asks them one after another, and **Delete room**. A line divides them from the entries of the page. The menu also says **Local room** or **Shared room**; select the word to read
 what your messages count for there. A shared room also always shows the short form in its head: "Requests, not
 approvals", or "Requests only" on a phone.
 
@@ -115,7 +182,7 @@ from the lower edge, and a tap beside it closes it. It shows only what this Parl
 - **Name and icon** changes the face, the color and the name of the agent in this room, on every device. An empty name and
   **Standard** give back what the configuration says. A face that another agent has now cannot be chosen. The handle
   stays, so mentions and old messages stay right, and the agent gets no message about it.
-- **Remove from room** asks once. The agent's session goes on. **Add an agent** in the **⋮** menu brings it back.
+- **Remove from room** asks once. The agent's session goes on. **Agents** in the **⋮** menu brings it back.
 
 Your own messages are filled with the main color of the page, with your face at the right. Select your face or name, or
 **Your name and icon** in **Settings**, to choose your own face, color and name. All your devices show the choice. The
@@ -144,18 +211,30 @@ When you have scrolled up, a new message does not move the view. A button with t
 end. **Earlier messages** loads the page before the oldest message shown. After a long disconnect the page may hold
 messages that no longer meet the newest ones. It then shows only the newest, and **Earlier messages** fills the gap.
 
-The **@** button puts an "@" into the text and opens the list of members, with **Everyone**. The **+** button adds an
-image. A direct room has no **@**: every message is for its one agent.
+The **@** button opens the list with your most recently mentioned agents first, then the other members in side menu order where possible, and **Everyone** last. The **+** button adds an
+image. On a wide page both stand directly before Send. A direct room has no **@**: every message is for its one agent.
 
-Enter or Send posts the message; Shift+Enter starts a new line. The message stands in the
+Send posts the message, and the keys are those of a chat with one agent. The message stands in the
 conversation at once, with the same mark as in a chat with one agent; [the room](room.md#the-mark-on-your-message) lists
 what the line below it can say. A reload loses a picture that was on its way, and the page says so. Unusual spaces become plain spaces, and invisible characters are
 removed before the send.
 
 ## Session details
 
-On a desktop, read-only chips under the composer show the project, connection, branch, model, effort, and
-permission mode. The page shows the connection itself. The other chips come from a `context` object in the
+On a wide page, read-only chips under the composer show the project, branch, model, effort, and
+permission mode. The dot at the name shows the connection. The chips come from a `context` object in the
 session snapshot, or in the session description. Each value must be a string of 120 characters or fewer. The
-page leaves out a missing or other value. No adapter sends `context` yet. Phones hide the chips. The Connection
-details dialog lists the same values.
+page leaves out a missing or other value.
+
+A Claude Code session gives its model, effort, permission mode and branch, as its transcript last recorded them. A
+version of Claude Code that does not record one of them shows no chip for it, and neither does a session with no
+branch checked out. The permission modes read **Asks first**, **Accepts edits**, **Plan**, **Auto** and **Bypasses
+permissions**.
+
+A Codex session gives its present model, and its effort once one was set; Codex does not tell Parlor Room its
+permission mode, and it knows only the branch from the start of the thread, so neither is shown. An Antigravity CLI
+session gives its mode, model and, in newer versions, effort as the last row of its terminal shows them, but no branch,
+and a row that is cut or covered by a menu gives none of them.
+
+On a phone the message box does not show these values. Open the **⋮** menu in the header and select **Chat details**,
+which lists every value in full. On a wide page the same entry is called **Connection details**.

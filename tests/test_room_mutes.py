@@ -155,8 +155,7 @@ class MuteCase(unittest.TestCase):
 
 
 class SwitchTests(MuteCase):
-    def test_the_module_is_built_and_reads_its_table(self):
-        self.assertIs(mutes.BUILT, True)
+    def test_the_module_reads_its_table(self):
         self.assertIs(self.call(mutes.healthy), True)
         self.assertEqual(self.rows("SELECT version FROM schema_versions WHERE module = 'mutes'"), [{"version": 1}])
         self.assertEqual([row["name"] for row in self.rows("PRAGMA table_info(mutes)")], ["member_id", "since"])

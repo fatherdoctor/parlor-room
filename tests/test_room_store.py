@@ -88,9 +88,6 @@ class StoreCase(unittest.TestCase):
 
 
 class FileTests(StoreCase):
-    def test_the_module_is_built(self):
-        self.assertIs(store.BUILT, True)
-
     def test_only_the_store_imports_sqlite3(self):
         found = []
         for path in (ROOT / "parlor_room").rglob("*.py"):
@@ -418,6 +415,28 @@ class PageTests(StoreCase):
              "outcome": {"state": "uncertain", "key": "k-" + "ca" * 16}},
             {"id": stored[3].msg_id, "seq": 4, "kind": "notice", "role": "system", "text": "Turn finished.",
              "timestamp": time, "sender_id": "room", "mentions": []}])
+
+
+class ReplyLinkTests(StoreCase):
+    def test_a_final_message_names_its_ask_while_the_ask_is_stored(self):
+        ask = self.append(operator())
+        reply = self.append(agent(2, for_seq=ask.seq)).seq
+        working = self.append(agent(3, "On it.", kind="working", for_seq=ask.seq)).seq
+        old = self.append(agent(4)).seq  # A row from before the link.
+
+        def links():
+            """What the page gets: the ID of the ask and the number, for each message."""
+            with store.transaction("desk") as tx:
+                shown = [store.Row.events(tx, rows) for rows in (store.latest(tx, 10), store.page(tx, old + 1, 10))]
+            self.assertEqual(shown[0], shown[1])
+            return {event["seq"]: {key: event[key] for key in ("in_reply_to", "for_seq") if key in event}
+                    for event in shown[0]}
+
+        self.assertEqual(links(), {ask.seq: {}, reply: {"in_reply_to": ask.msg_id}, working: {"for_seq": ask.seq},
+                                   old: {}})
+        with store.transaction("desk") as tx:
+            tx.execute("DELETE FROM messages WHERE seq = ?", (ask.seq,))
+        self.assertEqual(links(), {reply: {}, working: {"for_seq": ask.seq}, old: {}})
 
 
 class PruneTests(StoreCase):

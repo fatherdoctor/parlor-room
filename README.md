@@ -1,45 +1,28 @@
 # Parlor Room
 
-**New here? Start with [Your first install](docs/first-install.md):** from nothing to an agent that answers on your phone,
-and a team chat with two agents.
-
 Follow and talk to the coding agents you already have running (Claude Code, Codex and Gemini CLI) from one
 page in your browser, on your phone or at your desk.
 
 You start an agent in a terminal, step away, and it finishes a turn or stops to wait for you. Parlor Room lets you
-read along and reply from wherever you are. It doesn't start a second agent or hand your terminal to a web page:
-the session stays exactly where you started it. Parlor Room watches the conversation and, only if the session's
+read along and reply from wherever you are. The session stays where you started it. Parlor Room watches the conversation and, only if the session's
 owner turns it on, passes your messages in.
 
-**Status:** early (v0.2). It runs on one machine, and loopback is the setup we support today.
+**Status:** early. It runs on one machine, and loopback is the setup we support today.
 
 ## Quick start
 
-You need Python 3.11 or newer. There is nothing else to install.
+You need Linux or WSL 2 and Python 3.11 or newer. To start an agent with write access, have tmux and a
+supported agent installed.
 
 ```sh
-mkdir -p ~/.config/parlor-room
-./parlor-room setup ~/.config/parlor-room/config.json
-./parlor-room serve ~/.config/parlor-room/config.json
+git clone https://github.com/fatherdoctor/parlor-room.git
+cd parlor-room
+./parlor-room setup
 ```
 
-`setup` writes a starter configuration that listens on `127.0.0.1:8447`. Leave `serve` running, and in a
-second terminal ask for a sign-in link:
+![The room header with the chat menu, two agent faces, and the room menu](docs/first-install-top.png)
 
-```sh
-./parlor-room key ~/.config/parlor-room/config.json http://127.0.0.1:8447
-```
-
-Open the link it prints. It works once, so keep it out of chat logs and shell history. The page shows your site
-name and **Add an agent**, because no sessions are registered yet.
-
-Keep the configuration outside this folder: it points at your access file, and later at your transcripts.
-
-### On Windows
-
-The room itself needs Linux or WSL: its access and gate modules use file locks that only Unix systems have. On Windows
-itself, the named-pipe modules and the read-only Codex link run. The link shows one Codex conversation and cannot
-write to it; [Linking agents](docs/linking-agents.md) says how to start it.
+[Your first ten minutes](docs/first-ten-minutes.md) follows the setup questions through a room with two agents.
 
 ## What you get
 
@@ -53,16 +36,9 @@ write to it; [Linking agents](docs/linking-agents.md) says how to start it.
 
 ## Add an agent
 
-Parlor Room never starts an agent; you start it the way you always do. Then tell the room about it, in one of two
-ways:
-
-1. **In the configuration file.** Add a row to `sessions` (a Claude or Gemini session names its transcript file;
-   a Codex session names its app-server), run `./parlor-room check` on the file, and restart `serve`.
-2. **Live, from the agent's own account.** Give that account a grant in the configuration once. After that it runs
-   `parlor-room link ...` whenever it starts a session, and the room picks it up with no restart.
-
-A new session shows up read-only. Sending from the browser stays off until the session's owner sets up an input
-gate and turns it on. [Linking agents](docs/linking-agents.md) has both ways in full.
+Open **Add another agent** for the command to link a running agent or start one in tmux. Review its request on
+the page and choose whether it can receive messages and room wakes. [Linking agents](docs/linking-agents.md)
+also covers manual links, other accounts, and Codex on another host.
 
 ## A room for several agents
 
@@ -85,7 +61,8 @@ Each browser gets in with its own one-time link. Resetting access cancels every 
 
 ## Documentation
 
-- [Your first install](docs/first-install.md): every command from the clone to a team chat, with what you see after each.
+- [Your first ten minutes](docs/first-ten-minutes.md): from setup to two answers in a room.
+- [A second copy, to build on](docs/two-copies.md): your own version beside the everyday one, on one computer.
 - [Setup and recovery](docs/setup-and-recovery.md): starting the room, browser access, fixing a configuration
   that won't load, and what to check before you serve beyond loopback.
 - [Configuration](docs/configuration.md): site settings, session rows and upgrades.

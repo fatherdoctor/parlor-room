@@ -5,6 +5,7 @@ import { renderEvents } from "../messages/ui-messages.js";
 import { holdOutbox, reconcileOutbox, restoreOutbox } from "../messages/ui-outbox.js";
 import { request } from "./api.js";
 import { followSessions, message, upcalls } from "./legacy-dom.js";
+import { identityEnded } from "./me.js";
 import { createSlice } from "./store.js";
 
 // `rooms[id]` is the last snapshot of a room, with the keys the server gave it, and `connection`: the same four words
@@ -66,6 +67,10 @@ function resumeConnection() {
 }
 
 export function connectSession() {
+  // The end of the identity closed the stream, and each listener below drops an event of a stream that is not `source`.
+  // So it is enough that no new one opens until the page has loaded again. The page tests run this function without the
+  // imports, hence the `typeof`.
+  if (typeof identityEnded === "function" && identityEnded()) return closeStream();
   // A session list can finish loading after the tab has gone into the background.
   if (document.hidden) return suspendConnection();
   source?.close();
@@ -184,19 +189,17 @@ export function connectSession() {
     state.turnStartedAt = snapshot.turn_started_at;
     state.lastActivity = snapshot.last_activity;
     state.context = snapshot.context;
-    // Text typed before the page ever knew a conversation belongs to the first one it learns.
-    if (state.draft && state.draftGeneration === null) state.draftGeneration = state.generation;
-    if (state.draft && state.generation && state.draftGeneration !== state.generation) {
-      state.feedback = { text: STALE_DRAFT, error: true };
-    }
+    const hasDraft = state.draft || state.draftPictures?.length;
+    // A draft started before the page knows a conversation belongs to the first one it learns.
+    if (hasDraft && state.draftGeneration === null) state.draftGeneration = state.generation;
     const nextEvents = Array.isArray(snapshot.events) ? snapshot.events.filter(item => item && typeof item === "object") : [];
     const serialized = JSON.stringify(nextEvents);
     const previousCursor = state.earlier;
     if (previousGeneration !== state.generation) {
       state.older = undefined;
-      if (typeof holdOutbox === "function") holdOutbox(state);
+      if (typeof holdOutbox === "function") holdOutbox(state, previousGeneration);
     }
-    if (typeof restoreOutbox === "function") restoreOutbox(state);
+    if (typeof restoreOutbox === "function") restoreOutbox(state, snapshot);
     if (state.older === undefined) state.earlier = snapshot.earlier ?? null;
     if (state.serialized !== serialized || previousCursor !== state.earlier || previousGeneration !== state.generation) {
       if (state.older && previousGeneration === state.generation) {
@@ -208,8 +211,15 @@ export function connectSession() {
       state.serialized = serialized;
       if (typeof reconcileOutbox === "function") reconcileOutbox(state);
       renderEvents(state);
-    } else if (state.outbox?.length && reconcileOutbox(state)) {
+    } else if ((state.outbox?.length || state.heldMessages) && reconcileOutbox(state)) {
       renderEvents(state);
+    }
+    if (state.generation) {
+      if (hasDraft && state.draftGeneration !== state.generation) {
+        state.feedback = { text: STALE_DRAFT, error: true };
+      } else if (state.feedback?.text === STALE_DRAFT) {
+        state.feedback = undefined;
+      }
     }
     const pending = Array.isArray(snapshot.pending) ? snapshot.pending.filter(item =>
       item && (typeof item.id === "string" || Number.isSafeInteger(item.id)) && typeof item.summary === "string") : [];

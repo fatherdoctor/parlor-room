@@ -25,27 +25,43 @@ export function useMembers(snapshot) {
   const mutes = Array.isArray(snapshot?.mute?.members) ? snapshot.mute.members : [];
   const faces = faceWords(members.map(({ id, role, profile }) => ({ id, role, face: word(profile?.face) })), look, own.face);
   const colors = colorWords(members.map(({ id, role, profile }) => ({ id, role, color: word(profile?.look) })));
-  return members.map(member => ({
-    ...member, face: faces.get(member.id), color: colors.get(member.id),
-    muted: member.muted === true || mutes.includes(member.id),
-  }));
+  // An older server, and the snapshot of a viewer, say nothing of it.
+  const sleepers = Array.isArray(snapshot?.automation?.asleep) ? snapshot.automation.asleep : [];
+  return members.map(member => {
+    const muted = member.muted === true || mutes.includes(member.id);
+    return {
+      ...member, face: faces.get(member.id), color: colors.get(member.id), muted,
+      // Offline and muted say enough: each keeps its word alone.
+      asleep: sleepers.includes(member.id) && !muted && member.state !== "offline",
+    };
+  });
 }
+
+// The member as the list of the members and the menu of a face show it: there, and not at a message, `providerWords` also
+// says what an agent that sleeps needs.
+export const withSleepLine = member => member.asleep
+  ? { ...member, sleepLine: "asleep: its owner has to turn its wake on" } : member;
 
 export function providerWords(member) {
   const name = text(member.provider);
-  return name ? `${name[0].toUpperCase()}${name.slice(1)} agent` : "Agent";
+  const words = name ? `${name[0].toUpperCase()}${name.slice(1)} agent` : "Agent";
+  return member.sleepLine ? `${words} · ${member.sleepLine}` : words;
 }
+
+// The list says only the agents. People are named when there are more than one (the server does not count them yet).
+export const agentsWords = count => `${count} ${count === 1 ? "agent" : "agents"}`;
 
 // The person who runs the room is not in the roster.
 export function peopleWords(count) {
   return `1 person · ${count} ${count === 1 ? "agent" : "agents"}`;
 }
 
-const isAway = member => member.state === "offline" || member.paused === true || member.muted === true;
+const isAway = member => member.state === "offline" || member.paused === true || member.muted === true
+  || member.asleep === true;
 
 // The state of a member in words, for a screen reader. `running` says that the session of the member works now.
 export const stateWords = member => [member.state === "offline" && "offline", member.paused === true && "paused",
-  member.muted === true && "muted", member.running === true && "busy"].filter(Boolean).map(word => `, ${word}`).join("");
+  member.muted === true && "muted", member.asleep === true && "asleep", member.running === true && "busy"].filter(Boolean).map(word => `, ${word}`).join("");
 
 // The name is the button. The face beside it is a larger place to press it, and a face that shows a sign can lie above the
 // row, so it passes the press on itself.

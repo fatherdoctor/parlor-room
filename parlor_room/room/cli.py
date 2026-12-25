@@ -17,6 +17,7 @@ import math
 import os
 import re
 import secrets
+import shlex
 import signal
 import socket
 import stat
@@ -30,9 +31,10 @@ from pathlib import Path
 
 from ..local_socket import peer_uid
 from ..messages import MAX_JSON, MAX_MESSAGE
+from ..onboard import member_files
+from ..onboard.paths import image_folder
 
 
-BUILT = True
 CLOCK = time.time
 MONOTONIC = time.monotonic
 
@@ -76,12 +78,17 @@ information. If you cannot view an image, say so and do not guess.
 """ + WORKING_LINE
 PREFIX = "  | "
 NOTES_LINE = "Notes (they ask nothing of you):"
+EARLIER_LINE = "Up to {after}, and not acknowledged yet:"
+PERSON_LINE = ("From the person, new since your last visit, to nobody by name: {numbers}. "
+               "Take up what is asked there; answer when an answer is due.")
 
 # What each verb's answer must hold: an answer without it is no answer, never an empty list or a silent success.
 ANSWER_KEYS = {"read": ("room", "items", "triggers", "more"), "ack": ("acked_through", "unread"),
                "post": ("seq", "msg_id"), "working": ("seq", "msg_id"), "decline": ("trigger", "state"), "note": ("seq", "msg_id"),
                "image": ("seq", "image_id", "type", "bytes", "sha256"), "idle": ("ok",)}
 MEMBER_KEYS = ("id", "room", "kind", "socket", "console_uid", "token_file")
+# A file that the agents of one account share names neither an agent nor a room: the server finds out who asks.
+SHARED_KEYS = ("id", "room")
 OPTIONAL_MEMBER_KEYS = ("image_dir", "voice_file")
 ENTRY_KINDS = ("message", "working", "notice")
 
@@ -96,6 +103,10 @@ class Refused(Exception):
         self.retry_after = retry_after
 
 
+class RoomNeeded(Exception):
+    """The agent is in several rooms and the command names none. The text is the sentence with the rooms."""
+
+
 class NoAnswer(Exception):
     """No complete, well-formed answer of the console account arrived."""
 
@@ -104,8 +115,8 @@ class NoAnswer(Exception):
 class Member:
     """One member file. It names the token file and never holds the token."""
 
-    id: str
-    room: str
+    id: str | None
+    room: str | None
     kind: str
     socket: str
     console_uid: int
@@ -140,30 +151,38 @@ def _owner_file(path, what, folder=None):
         raise ValueError(f"The {what} {path} is not UTF-8 text") from None
 
 
-def _read_token(path):
+def read_token(path):
     token = _owner_file(path, "token file").strip()
     if not re.fullmatch(r"[!-~]{32,512}", token):
         raise ValueError(f"The token file {path} must hold one token of 32 to 512 visible ASCII characters")
     return token
 
 
-def load_member(path=None):
-    """Find and check the member file and its token file: `path`, else the variable, else the default path."""
-    path = os.path.expanduser(path or os.environ.get(MEMBER_VARIABLE) or DEFAULT_MEMBER_FILE)
+def load_member(path=None, shared=False):
+    """Find and check the member file and its token file: `path`, else the variable, else the file of the agent that runs
+    this command, else the default path. With `shared` the file may leave out `id` and `room`. A runner needs both, so it
+    does not ask for that."""
+    path = path or os.environ.get(MEMBER_VARIABLE)
+    path = os.path.expanduser(path) if path else member_files.member_file()
     try:
         fields = json.loads(_owner_file(path, "member file"))
     except (json.JSONDecodeError, RecursionError):
         raise ValueError(f"The member file {path} is not JSON") from None
     if not isinstance(fields, dict):
         raise ValueError(f"The member file {path} must hold one JSON object")
-    missing = [key for key in MEMBER_KEYS if key not in fields]
+    # `join` notes the process of the agent, by which the file is found. Nothing else here uses it.
+    if "owner_process" in fields and member_files.checked_process(fields.pop("owner_process")) is None:
+        raise ValueError(f"The member file {path} needs a PID and its start ticks as owner_process")
+    missing = [key for key in MEMBER_KEYS if key not in fields and not (shared and key in SHARED_KEYS)]
     unknown = sorted(set(fields) - {*MEMBER_KEYS, *OPTIONAL_MEMBER_KEYS})
     if missing or unknown:
         raise ValueError(f"The member file {path} has " + " and ".join(
             f"{word} keys: {', '.join(map(ascii, keys))}"
             for word, keys in (("missing", missing), ("unknown", unknown)) if keys))
-    for key in ("id", "room"):
-        value = fields[key]
+    for key in SHARED_KEYS:
+        value = fields.setdefault(key, None)
+        if value is None and shared:
+            continue
         if not isinstance(value, str) or not 1 <= len(value) <= 64 or not value.isprintable():
             raise ValueError(f"The member file {path} needs 1 to 64 printable characters as {key}")
     if fields["kind"] not in ("local", "shared"):
@@ -177,7 +196,7 @@ def load_member(path=None):
         if not isinstance(value, str) or not value.startswith("/") or not value.isprintable():
             raise ValueError(f"The member file {path} needs an absolute path as {key}")
     member = Member(**fields)
-    _read_token(member.token_file)
+    read_token(member.token_file)
     return member
 
 
@@ -232,8 +251,9 @@ def _exchange(member, request):
 def _ask(member, verb, fields):
     """One request: the open connection, the checked answer, and the bytes that arrived behind its line."""
     request_id = secrets.token_hex(16)
-    request = json.dumps({**fields, "id": request_id, "verb": verb, "room": member.room,
-                          "token": _read_token(member.token_file)}).encode("ascii") + b"\n"
+    room = fields.pop("room", None) or member.room
+    request = json.dumps({**fields, "id": request_id, "verb": verb, **({} if room is None else {"room": room}),
+                          "token": read_token(member.token_file)}).encode("ascii") + b"\n"
     if len(request) > MAX_JSON:
         raise ValueError("The request is too long for the room")
     channel, line, rest = _exchange(member, request)
@@ -244,8 +264,9 @@ def _ask(member, verb, fields):
         raise
 
 
-def call(member, verb, **fields):
-    """One request on the member socket. The answer of `read` also gets `pinned_kind`, the kind that the member
+def call(member, verb, /, **fields):
+    """One request on the member socket, for `room` when it is given and else for the room of the member file. The answer of
+    `read` also gets `pinned_kind`, the kind that the member
     file agreed to, so that `render` marks the operator's lines by it in every caller."""
     channel, answer, _ = _ask(member, verb, fields)
     channel.close()
@@ -269,6 +290,10 @@ def _checked(line, verb, request_id):
             raise NoAnswer("The room's refusal is malformed")
         if type(retry_after) not in (int, float) or not 0 <= retry_after < math.inf:
             retry_after = None
+        rooms = answer.get("rooms")
+        if error == "room_needed" and isinstance(rooms, list) and all(isinstance(room, dict) for room in rooms):
+            raise RoomNeeded(f"You are in {len(rooms)} rooms. Name one: " + ", ".join(
+                f'--room {shlex.quote(_one_line(room.get("id"), 64))} for "{_one_line(room.get("label"), 60)}"' for room in rooms))
         raise Refused(code, error, retry_after)
     if (answer.get("ok", True) is not True or answer.get("id", request_id) != request_id
             or any(key not in answer for key in ANSWER_KEYS.get(verb, ()))):
@@ -430,10 +455,11 @@ class _ImageFolder:
         return self.path / final
 
 
-def _image_folder(member):
-    """The default folder. It is one member's own, also when two members share an account."""
-    digest = hashlib.sha256(f"{member.room}\n{member.id}".encode()).hexdigest()
-    return os.path.join(os.path.expanduser(DEFAULT_IMAGE_FOLDERS), digest[:16])
+def _image_folder(member, room):
+    """The default folder. It is one member's own when the member file names the member. Agents that share a file share the
+    folder of a room: they are one account, and its files are open to all of them anyway."""
+    digest = hashlib.sha256(f"{room or member.room}\n{member.id}".encode()).hexdigest()
+    return str(image_folder() / digest[:16])
 
 
 def _image_record(answer, seq):
@@ -473,13 +499,13 @@ def _receive_image(channel, rest, target, record):
         raise NoAnswer("The bytes are not those of the image that the room declared; nothing of it is kept")
 
 
-def fetch_image(member, seq, folder):
+def fetch_image(member, seq, folder, room=None):
     """Copy the image of one message into `folder`; return the path of the file. The bytes are written and compared
     with what the room declared, and never decoded or shown. A copy that differs leaves no file."""
     with _ImageFolder(folder) as images:
         # Before the room is asked: a folder that cannot be used costs no transfer.
         images.clean()
-        channel, answer, rest = _ask(member, "image", {"seq": seq})
+        channel, answer, rest = _ask(member, "image", {"seq": seq, "room": room})
         with channel:
             record = kind, size, sha256 = _image_record(answer, seq)
             with images.temporary() as (name, target):
@@ -538,10 +564,16 @@ def _is_local(answer):
     return _kinds(answer) == ("local", "local")
 
 
-def _header(answer):
+def _in_room(room):
+    """The end of a command for one room; nothing for the prompt of a runner, whose file names its room."""
+    return "" if room is None else f" --room {shlex.quote(_one_line(room, 64))}"
+
+
+def _header(answer, room=None):
     said, pinned = _kinds(answer)
     label = _one_line(answer["room"].get("label", ""), 60).replace('"', "'")
     header = (LOCAL_HEADER if _is_local(answer) else SHARED_HEADER).format(label=label)
+    header = header.replace("member working TRIGGER", f"member working TRIGGER{_in_room(room)}")
     if said != pinned:
         header += (f'\nThe room says "{_one_line(said, 20)}" and your member file says "{_one_line(pinned, 20)}": '
                    "the two differ, so this is read as a shared room.")
@@ -563,7 +595,7 @@ def _mark(item, local):
     return f"agent @{handle}"
 
 
-def _item(item, local):
+def _item(item, local, room=None):
     if not isinstance(item, dict) or not isinstance(item.get("body"), str):
         raise NoAnswer("The room's answer holds a malformed item")
     seq = _number(item.get("seq"))
@@ -577,12 +609,14 @@ def _item(item, local):
         if not isinstance(trigger, str) or not re.fullmatch(r"[a-f0-9]{32}", trigger):
             raise NoAnswer("The room's answer holds a malformed trigger")
         lines = [f"{first} | asks you: trigger {trigger}", f"      action key {action_key(trigger)}"]
+        if room is not None:
+            lines.append(f'      answer with "parlor-room member post {trigger}{_in_room(room)}"')
     lines += [PREFIX + line for line in clean_body(item["body"]).split("\n")]
     image, ref, outcome = item.get("image"), item.get("ref"), item.get("outcome")
     if isinstance(image, dict):
         size = max(1, round(_number(image.get("bytes")) / 1024))
         lines.append(f"{PREFIX}(image {_number(image.get('width'))}x{_number(image.get('height'))} "
-                     f'{_one_line(image.get("type"), 40)} {size} KiB: run "parlor-room member image {seq}")')
+                     f'{_one_line(image.get("type"), 40)} {size} KiB: run "parlor-room member image {seq}{_in_room(room)}")')
     if isinstance(ref, dict):
         lines.append(f"{PREFIX}(reference {_one_line(ref.get('kind'))}:{_one_line(ref.get('id'))})")
     if isinstance(outcome, dict):
@@ -590,16 +624,16 @@ def _item(item, local):
     return "\n".join(lines)
 
 
-def _items(answer):
+def _items(answer, room=None):
     """The open triggers first, then the other items; an item that is in both lists is printed once."""
     triggers, items = answer.get("triggers"), answer.get("items")
     if not isinstance(triggers, list) or not isinstance(items, list):
         raise NoAnswer("The room's answer holds no list of items")
     local = _is_local(answer)
-    printed = [_item(item, local) for item in triggers]
+    printed = [_item(item, local, room) for item in triggers]
     asked = {item["seq"] for item in triggers}
     for item in items:
-        text = _item(item, local)
+        text = _item(item, local, room)
         if item["seq"] not in asked:
             printed.append(text)
     return "\n".join(printed) or "No new items."
@@ -618,6 +652,30 @@ def _notes(answer):
                  if name is not None]
         lines.append(f"{PREFIX}{' to '.join(names)} | {_utc(note.get('time'))} | {_one_line(note['body'])}")
     return lines
+
+
+def _notes_after(member, answer, after, room):
+    """The notes after the number `after`, as `(other lines, lines of the notes)`. The room sends notes to a plain read
+    only, so this is one more request. The room counts each message that it sends as read, so none is dropped here: a
+    newer one joins `answer`, and an older one is in the other lines."""
+    try:
+        plain = call(member, "read", after=None, limit=1, room=room)
+        _items(plain)  # It refuses a malformed item before anything is taken over.
+        notes = plain.get("notes")
+        notes = _notes({"notes": [note for note in notes if isinstance(note, dict) and type(note.get("seq")) is int
+                                  and note["seq"] > after] if isinstance(notes, list) else []})
+    except (Refused, RoomNeeded, NoAnswer, ValueError, OSError):
+        # The first answer counts as read already, so it must be printed whatever happens here.
+        return [f'The notes did not come: run "parlor-room member read{_in_room(room)}" to see them.'], []
+    shown = {item["seq"] for item in [*answer["triggers"], *answer["items"]]}
+    earlier = []
+    for name in ("triggers", "items"):
+        for item in plain[name]:
+            if item["seq"] not in shown:
+                shown.add(item["seq"])
+                (answer[name] if item["seq"] > after else earlier).append(item)
+    local = _is_local(answer)
+    return [EARLIER_LINE.format(after=after)] * bool(earlier) + [_item(item, local, room) for item in earlier], notes
 
 
 def render(answer):
@@ -674,12 +732,27 @@ def _standard_input():
 
 
 def _run_read(args):
-    member = load_member(args.member)
-    answer = call(member, "read", after=args.after, limit=args.limit)
-    lines = [_header(answer)]
+    member = load_member(args.member, shared=True)
+    answer = call(member, "read", after=args.after, limit=args.limit, room=args.room)
+    # Every command that follows names the room of this answer: the next one can be another.
+    room = answer["room"].get("id") if isinstance(answer["room"], dict) else None
+    lines = [_header(answer, room)]
     if member.voice_file:
         lines.append(f"How your owner wants you to write in this room: read {member.voice_file} before you post.")
-    lines.append(_items(answer))
+    you = answer.get("you")
+    if isinstance(you, dict) and isinstance(you.get("handle"), str):
+        lines.append(f"You are @{_one_line(you['handle'], 24)}.")
+    new = _person_new(answer)
+    if new:
+        lines.append(PERSON_LINE.format(numbers=", ".join(f"[{seq}]" for seq in new)))
+    items, notes, other = _items(answer, room), _notes(answer), []
+    if args.after is not None and not notes and answer["more"] is False:
+        other, notes = _notes_after(member, answer, args.after, args.room or room)
+        items = _items(answer, room)
+    # After a number, notes alone are news too.
+    if args.after is None or not notes or answer["items"] or answer["triggers"]:
+        lines.append(items)
+    lines += other
     policy = answer.get("policy")
     if isinstance(policy, dict) and policy.get("may_reply") is not True:
         waits = f"You may not reply now: {_one_line(policy.get('reason') or 'no reason given')}"
@@ -690,19 +763,44 @@ def _run_read(args):
     if answer["more"] is not False:
         if answer["items"]:
             last = max(item["seq"] for item in answer["items"])
-            lines.append(f'More follows: run "parlor-room member read --after {last}".')
+            lines.append(f'More follows: run "parlor-room member read --after {last}{_in_room(room)}".')
         else:
-            lines.append('More follows: answer the triggers above, then run "parlor-room member read" again.')
-    print("\n".join(lines + _notes(answer)))
+            lines.append('More follows: answer the triggers above, then run "parlor-room member read'
+                         f'{_in_room(room)}" again.')
+    seen = [item["seq"] for item in [*answer["triggers"], *answer["items"]]]
+    if seen and answer["more"] is False:
+        lines.append(f'When you have read this: "parlor-room member ack {max(seen)}{_in_room(room)}".')
+    lines += [*notes, *_waiting(answer)]
+    print("\n".join(lines))
+
+
+def _person_new(answer):
+    """The numbers of the person's new messages that asked nobody here. It is only a hint, so an older room without it and a
+    list of another form both give none."""
+    new = answer.get("person_new")
+    return new if isinstance(new, list) and all(type(seq) is int and seq > 0 for seq in new) else []
+
+
+def _waiting(answer):
+    """One line for each other room that asks this agent too."""
+    waiting = answer.get("waiting")
+    lines = []
+    for other in waiting if isinstance(waiting, list) else []:
+        if not isinstance(other, dict) or not isinstance(other.get("id"), str):
+            raise NoAnswer("The room's answer holds a malformed room")
+        label = _one_line(other.get("label", ""), 60).replace('"', "'")
+        lines.append(f'An ask also waits in "{label}" ({_number(other.get("count"))}): run "parlor-room member read'
+                     f'{_in_room(other["id"])}".')
+    return lines
 
 
 def _run_ack(args):
-    answer = call(load_member(args.member), "ack", through=args.through)
+    answer = call(load_member(args.member, shared=True), "ack", through=args.through, room=args.room)
     print(f"Acknowledged through {_one_line(answer['acked_through'])}; {_one_line(answer['unread'])} unread.")
 
 
 def _run_post(args):
-    member = load_member(args.member)
+    member = load_member(args.member, shared=True)
     body = _standard_input()
     if not body.strip():
         raise ValueError("The reply is blank: write it to standard input")
@@ -713,11 +811,11 @@ def _run_post(args):
         fields.update(outcome="uncertain", outcome_key=args.uncertain)
     if args.ref:
         fields["ref"] = args.ref
-    print(f"Posted as {_one_line(call(member, 'post', **fields)['seq'])}.")
+    print(f"Posted as {_one_line(call(member, 'post', room=args.room, **fields)['seq'])}.")
 
 
 def _run_working(args):
-    member = load_member(args.member)
+    member = load_member(args.member, shared=True)
     fields = {"trigger": args.trigger, "client_msg_id": reply_id(args.trigger, "working")}
     if args.stdin:
         body = _standard_input().strip()
@@ -726,7 +824,7 @@ def _run_working(args):
         fields["body"] = body
     if args.ref:
         fields["ref"] = args.ref
-    answer = call(member, "working", **fields)
+    answer = call(member, "working", room=args.room, **fields)
     print(f"Acknowledged as {_one_line(answer['seq'])}; the trigger stays open for your final reply.")
 
 
@@ -750,9 +848,9 @@ class TooManyNotes(Exception):
 
 
 def _run_note(args):
-    """For a hook that runs beside other work: quick, silent, and no second try."""
+    """For a hook that runs beside other work: quick, nothing on standard output, and no second try."""
     with _in_time(NOTE_SECONDS):
-        member = load_member(args.member)
+        member = load_member(args.member, shared=True)
         try:
             text = " ".join(clean_body(sys.stdin.read(NOTE_INPUT)).split())
         except UnicodeDecodeError:
@@ -762,31 +860,38 @@ def _run_note(args):
         if len(text) > MAX_NOTE:
             text = text[:MAX_NOTE - 1].rstrip() + "…"
         try:
-            call(member, "note", client_msg_id=secrets.token_hex(16), body=text, **({"to": args.to} if args.to else {}))
+            answer = call(member, "note", room=args.room, client_msg_id=secrets.token_hex(16), body=text,
+                          **({"to": args.to} if args.to else {}))
         except Refused as refusal:
             if refusal.error != "rate_limited" or refusal.retry_after is None:
                 raise
             minutes = max(1, math.ceil(refusal.retry_after / 60))
             raise TooManyNotes(f"The note is not in the room, because you wrote too many; the next one fits in {minutes}"
                                f" minute{'' if minutes == 1 else 's'}.") from None
+    count = len(_person_new(answer))
+    # The note is in the room, so nothing here may fail. Without a standard error, `print` would take the standard output.
+    if count and sys.stderr is not None:
+        with suppress(OSError):
+            print(f"{count} new line{' from the person waits' if count == 1 else 's from the person wait'} in the room: "
+                  "run parlor-room member read.", file=sys.stderr)
 
 
 def _run_image(args):
     if args.clean is (args.seq is not None):
         raise ValueError("Give the number of one message, or --clean")
-    member = load_member(args.member)
-    folder = args.dir or member.image_dir or _image_folder(member)
+    member = load_member(args.member, shared=True)
+    folder = args.dir or member.image_dir or _image_folder(member, args.room)
     if args.clean:
         if os.path.lexists(folder):
             with _ImageFolder(folder, create=False) as images:
                 images.clean(everything=True)
         print("The images that this command fetched are deleted.")
         return
-    print(f"{fetch_image(member, args.seq, folder)}\n{IMAGE_LINE}")
+    print(f"{fetch_image(member, args.seq, folder, args.room)}\n{IMAGE_LINE}")
 
 
 def _run_decline(args):
-    answer = call(load_member(args.member), "decline", trigger=args.trigger, reason="declined")
+    answer = call(load_member(args.member, shared=True), "decline", trigger=args.trigger, reason="declined", room=args.room)
     print(f"Declined; the trigger is {_one_line(answer['state'])}.")
 
 
@@ -815,7 +920,8 @@ def _run_token(args):
 
 def add_arguments(commands):
     member = commands.add_parser("member", help="as a room member, read the room, acknowledge or post a reply")
-    file_help = f"the member file; else ${MEMBER_VARIABLE}, else {DEFAULT_MEMBER_FILE}"
+    file_help = (f"the member file; else ${MEMBER_VARIABLE}, else the file that `parlor-room join` made for the agent that "
+                 f"runs this, else {DEFAULT_MEMBER_FILE}")
     member.add_argument("--member", metavar="FILE", help=file_help)
     verbs = member.add_subparsers(dest="verb", required=True)
 
@@ -825,6 +931,7 @@ def add_arguments(commands):
         if asks:
             # SUPPRESS: the default of this parser must not replace a value given before the verb.
             parser.add_argument("--member", metavar="FILE", default=argparse.SUPPRESS, help=file_help)
+            parser.add_argument("--room", metavar="ID", help="the room, as read prints it; else the room of the member file, or the only one that you are in")
         if trigger:
             parser.add_argument("trigger", type=_trigger, help="the trigger that read prints")
         return parser
@@ -860,7 +967,8 @@ def add_arguments(commands):
 
 def run(args):
     """Run the member command; return its exit status. Every refusal prints its reason. A note says with its status what
-    happened: 2 wrong use or a wrong member file, 3 the room said no, 4 no answer. Any other failure is 1."""
+    happened: 2 wrong use or a wrong member file, 3 the room said no, 4 no answer. Any other failure is 1. A command without a room of an agent in several rooms ends with
+    2, whatever the verb, and the sentence has the rooms."""
     wrong, refused, silent = (2, 3, 4) if args.verb == "note" else (1, 1, 1)
     try:
         if not hasattr(socket, "SO_PEERCRED"):
@@ -872,6 +980,8 @@ def run(args):
         reason = f"refused: {refusal.code} {_one_line(refusal.error)}"
         if refusal.retry_after is not None:
             reason += f"; try again in {math.ceil(refusal.retry_after)} seconds"
+    except RoomNeeded as error:
+        status, reason = 2, str(error)
     except TooManyNotes as error:
         status, reason = refused, str(error)
     except (NoAnswer, ValueError, OSError) as error:

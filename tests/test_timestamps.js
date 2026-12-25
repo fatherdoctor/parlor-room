@@ -48,7 +48,7 @@ const context = vm.createContext({
 vm.runInContext(`(() => {${fs.readFileSync(path.join(web, "vendor/preact-htm.js"), "utf8").replace(/export\s*\{([^}]*)\};?\s*$/,
   (_, names) => `Object.assign(globalThis, {${names.replace(/(\w+) as (\w+)/g, "$2: $1")}});`)}})();`, context);
 vm.runInContext("const showToolSteps = false;", context);
-for (const name of ["lib/markdown.js", "messages/transcript-view.js", "messages/receipt.js", "messages/bubble.js", "messages/row.js", "messages/rows.js"]) {
+for (const name of ["lib/markdown.js", "messages/transcript-view.js", "messages/activity.js", "messages/receipt.js", "messages/bubble.js", "messages/row.js", "messages/rows.js"]) {
   vm.runInContext(fs.readFileSync(path.join(web, name), "utf8").replace(/^import .*;$/gm, "").replaceAll("export ", ""), context);
 }
 const drawn = item => context.eventRows([item])[0];
@@ -86,7 +86,7 @@ assert.deepEqual(inRoom.children.map(child => child.textContent), ["Face", "Plan
 for (const [bubble, name] of [[inRoom, "message"], [inChat, "message assistant"]]) {
   assert.deepEqual([bubble.className, bubble.dataset.kind, bubble.dataset.role], [name, "message", "agent"]);
 }
-assert.deepEqual(inChat.children.map(child => child.className), ["body", "message-actions"]);
+assert.deepEqual(inChat.children.map(child => child.className), ["body"]);
 assert.equal(drawn(row).dataset.role, "operator");
 console.log("A room and a one-on-one chat draw their messages with one bubble.");
 
@@ -99,9 +99,9 @@ const events = {
 };
 const selection = { isCollapsed: true };
 const phone = { matches: true };
-const { declarations } = require("./web_source.js");
+const { declarations, moduleScript } = require("./web_source.js");
 const messages = fs.readFileSync(path.join(__dirname, "../parlor_room/web/messages/ui-messages.js"), "utf8");
-vm.runInNewContext(declarations(["initReplyActions"], messages) + "\ninitReplyActions();", {
+vm.runInNewContext(moduleScript("shell/phone.js") + "\n" + declarations(["initReplyActions"], messages) + "\ninitReplyActions();", {
   events, window: { matchMedia: () => phone }, getSelection: () => selection,
 });
 const pointer = { pointerId: 7, isPrimary: true, button: 0, clientX: 150, clientY: 40, target: { closest: () => null } };

@@ -1,21 +1,25 @@
 // The shared room's view: its head, the feed, the members, and the operator's own post. The markup is the same for every
 // look (a folder of its own): this module names no look, no color and no face, only the words a look can read.
+import { PHONE } from "../shell/phone.js";
 import { ComposerBox, writeDraft } from "../composer/box.js";
 import { request } from "../core/api.js";
+import { can } from "../core/me.js";
 import { provide } from "../core/slots.js";
 import { getState, subscribe, useStore } from "../core/store.js";
+import { NoAgents, RoomActs, RoomName, useAct } from "../rooms/room-menu.js";
 import { savePerson, usePerson } from "../settings/person.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { Asks, askWords } from "./asks.js";
 import { isDirect, roomLabel } from "./direct.js";
-import { Feed, followSnapshots, roomUi, setRoomUi } from "./feed.js";
+import { Feed, followSnapshots, isShown, roomUi, setRoomUi } from "./feed.js";
 import { DraftImage, openPicker } from "./image.js";
-import { MemberMenu, changeMember } from "./member-menu.js";
-import { Face, memberName, peopleWords, pressName, providerWords, stateWords, useMembers } from "./members.js";
+import { MemberMenu } from "./member-menu.js";
+import { Face, memberName, peopleWords, pressName, providerWords, stateWords, useMembers, withSleepLine } from "./members.js";
 import { MentionPicker } from "./mention-picker.js";
 import { cleanText, followPosts, postsOf, restorePosts, sendPost } from "./outbox.js";
 import { loadPitchStyle, withRequest } from "./pitch.js";
 import { RenameDialog, loadRenameStyle } from "./rename.js";
-import { RoomRow, followSummaries, roomKind } from "./row.js";
+import { RoomRow, followSummaries, needsMention, roomKind } from "./row.js";
 
 // --- The message bar ---
 
@@ -48,8 +52,11 @@ function typeMention(field) {
   field.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+const UNREACHED = { margin: ".3rem var(--room-edge) 0", color: "var(--muted)", textAlign: "center" };
+const EMPTY_LINE = { margin: "0" };
+
 // The message bar. It alone reads the draft, so a key in the text draws no message again.
-function MessageBar({ roomId, snapshot, direct, field }) {
+function MessageBar({ roomId, snapshot, members, mention, field }) {
   const draft = useStore(state => state.drafts[roomId] ?? "");
   const posts = useStore(state => postsOf(roomId, state));
   const [, redraw] = useState(0);
@@ -69,22 +76,39 @@ function MessageBar({ roomId, snapshot, direct, field }) {
     if (!reason && cleanText(text).trim()) sendPost(roomId, text);
   }
   const speaks = snapshot.connection !== "connected" || draft.trim();
+  // Before the first snapshot the place is there already, so that the text keeps its width when the members come.
+  const hasAsks = mention && (!Array.isArray(snapshot.members) || members.length > 1);
+  // A paused room asks nobody, and a reason of the send goes first.
+  const asked = snapshot.policy?.paused === true ? members.map(member => ({ ...member, paused: true })) : members;
+  const words = hasAsks && members.length && !reason ? askWords(cleanText(draft), asked) : "";
   // The press is stopped so that the field keeps its focus and the phone keyboard stays open.
-  // In a direct room every message is for the one member.
+  // With one agent every message is for it, so there is nobody to pick.
   const actions = html`
-    ${!direct && html`<button type="button" class="icon-button at-button" title="Mention a member" aria-label="Mention a member"
+    ${mention && html`<button type="button" class="icon-button at-button" title="Mention a member" aria-label="Mention a member"
       onMouseDown=${event => event.preventDefault()} onClick=${() => typeMention(field())}>@</button>`}
     <button type="button" class="icon-button add-button" title="Add an image" aria-label="Add an image"
       onClick=${() => openPicker(context)}>+</button>
+    ${hasAsks && html`<${Asks} words=${words} draft=${draft} field=${field} onPress=${() => typeMention(field())} />`}
     <p class="send-line" role="status">${speaks ? reason : ""}</p>
   `;
-  // The place of the image is always there. A part that comes and goes beside the box would take the focus out of it.
+  // Only a server that says so: an older one does not have the key.
+  const unreached = snapshot.automation?.reachable === false;
+  // The place of the image is always there. A part that comes and goes beside the box would take the focus out of it. So the
+  // line about the agents stands in that place too, and is there while it is empty: a screen reader then reads its words.
   return html`
-    <div class="draft-place"><${DraftImage} context=${context} /></div>
+    <div class="draft-place">
+      <p class="unreached" role="status" style=${unreached ? UNREACHED : EMPTY_LINE}>${unreached
+        ? "Agents cannot reach this room now. Your message waits here for them." : ""}</p>
+      <${DraftImage} context=${context} />
+    </div>
     <${ComposerBox} viewId=${roomId} kind="room" onSubmit=${submit}
       controls=${{ reason, actions, placeholder: "Message" }} />
   `;
 }
+
+// In the place of the bar for a person who only reads. It keeps the bar's space to the edges of the page.
+const VIEW_ONLY = { margin: ".3rem var(--room-edge) var(--room-bottom)", color: "var(--muted)", textAlign: "center" };
+const ViewOnly = () => html`<p class="view-only" style=${VIEW_ONLY}>View only</p>`;
 
 // --- The view ---
 
@@ -114,23 +138,29 @@ function RoomDetails({ room, members, direct }) {
   `;
 }
 
-// The whole row is the target of its button.
-function MemberList({ members, onMember, onPerson }) {
+// The whole row is the target of its button. A name that opens nothing is no button: `opens(member)` says it for a member,
+// and `onPerson` is null for a person who changes nothing.
+function MemberList({ members, opens, onMember, onPerson }) {
   const person = usePerson();
   return html`<div role="list">
     <div class="member" role="listitem" data-role="operator" data-color=${person.color}>
-      <${Face} member=${person} onClick=${pressName} />
-      <button type="button" class="name" aria-haspopup="dialog" title="Your name and icon" onClick=${onPerson}>${person.name}</button>
+      <${Face} member=${person} onClick=${onPerson ? pressName : undefined} />
+      ${onPerson ? html`<button type="button" class="name" aria-haspopup="dialog" title="Your name and icon"
+        onClick=${onPerson}>${person.name}</button>` : html`<span class="name">${person.name}</span>`}
       <small>${person.profile.name ? "You" : "Here"}</small>
     </div>
-    ${members.map(member => html`
-      <div class="member" role="listitem" key=${member.id} data-color=${member.color}>
-        <${Face} member=${member} state onClick=${pressName} />
-        <button type="button" class="name" aria-haspopup="menu" onClick=${event => onMember(member, event.currentTarget)}>
-          ${memberName(member)}<span class="visually-hidden">${stateWords(member)}</span></button>
-        <small><span class="handle">@${member.handle}</span> · <span class="provider">${providerWords(member)}</span></small>
-      </div>
-    `)}
+    ${members.map(member => {
+      const open = opens(member);
+      const name = html`${memberName(member)}<span class="visually-hidden">${stateWords(member)}</span>`;
+      return html`
+        <div class="member" role="listitem" key=${member.id} data-color=${member.color}>
+          <${Face} member=${member} state onClick=${open ? pressName : undefined} />
+          ${open ? html`<button type="button" class="name" aria-haspopup="menu"
+            onClick=${event => onMember(member, event.currentTarget)}>${name}</button>` : html`<span class="name">${name}</span>`}
+          <small><span class="handle">@${member.handle}</span> · <span class="provider">${providerWords(withSleepLine(member))}</span></small>
+        </div>
+      `;
+    })}
   </div>`;
 }
 
@@ -154,13 +184,14 @@ function RoomDialog({ title, onClose, children }) {
 // targets beside the title: four, or three below 352 px. With more members the last place is the button "+2", which
 // opens the list.
 const NARROW = "(max-width: 21.99rem)";
-const PHONE = "(max-width: 49.99rem)";
-const places = () => (matchMedia(NARROW).matches ? 3 : matchMedia(PHONE).matches ? 4 : Infinity);
+const COMPACT_ROOM = "(max-width: 49.99rem)";
+const isCompactRoom = () => matchMedia(COMPACT_ROOM).matches || matchMedia(PHONE).matches;
+const places = () => (matchMedia(NARROW).matches ? 3 : isCompactRoom() ? 4 : Infinity);
 function usePlaces() {
   const [count, setCount] = useState(places);
   useEffect(() => {
     const read = () => setCount(places());
-    const queries = [NARROW, PHONE].map(query => matchMedia(query));
+    const queries = [NARROW, COMPACT_ROOM, PHONE].map(query => matchMedia(query));
     for (const query of queries) query.addEventListener("change", read);
     return () => { for (const query of queries) query.removeEventListener("change", read); };
   }, []);
@@ -203,7 +234,10 @@ function useBusyFirst(members) {
   }];
 }
 
-function HeadFaces({ members, onMember, onList }) {
+// The place of a face that is no button, as large as the buttons beside it (room-feed.css).
+const FACE_PLACE = { display: "grid", placeItems: "center", minWidth: "40px", minHeight: "44px" };
+
+function HeadFaces({ members, opens, onMember, onList }) {
   const [ordered, holds] = useBusyFirst(members);
   const count = usePlaces();
   const cut = members.length > count;
@@ -211,88 +245,67 @@ function HeadFaces({ members, onMember, onList }) {
   const rest = members.length - shown.length;
   return html`
     <div class="face-row" role="group" aria-label="Members" ...${holds}>
-      ${shown.map(member => html`
+      ${shown.map(member => opens(member) ? html`
         <button type="button" key=${member.id} title=${memberName(member)} aria-haspopup="menu"
           aria-label=${`${memberName(member)}${stateWords(member)}`} onClick=${event => onMember(member, event.currentTarget)}>
           <${Face} member=${member} state />
-        </button>`)}
+        </button>` : html`
+        <span role="img" key=${member.id} title=${memberName(member)} style=${FACE_PLACE}
+          aria-label=${`${memberName(member)}${stateWords(member)}`}><${Face} member=${member} state /></span>`)}
       ${cut && html`<button type="button" class="open-members" key="more" aria-haspopup="dialog" title="Members"
         aria-label=${`All members: ${peopleWords(members.length)}`} onClick=${onList}>+${rest}</button>`}
     </div>
   `;
 }
 
-// --- Adding an agent again ---
-
-const removedOf = snapshot => (Array.isArray(snapshot?.removed) ? snapshot.removed : [])
-  .filter(agent => typeof agent?.id === "string");
 // What the server can do with a member now: any of "nudge", "mute", "remove" and "add". An entry without its word would
 // be dead, so it is not drawn.
 const offersOf = snapshot => Array.isArray(snapshot?.offers) ? snapshot.offers : [];
+// Those that the menu of a face draws (member-menu.js).
+const MENU_WORDS = ["nudge", "mute", "remove"];
 
-// The entry of the three-dot menu. The menu draws it each time it opens, so it holds no hook.
-function AddEntry() {
-  const entry = activeRoom(getState());
-  const snapshot = getState().rooms?.[entry?.id];
-  if (!offersOf(snapshot).includes("add") || !removedOf(snapshot).length) return null;
-  return html`<button type="button" role="menuitem" aria-haspopup="dialog" onClick=${() => {
-    // The entry goes with the menu, so the dialog gives the focus back to the menu's own button.
-    document.getElementById("open-menu").focus();
-    setRoomUi("adding", entry.id, true);
-  }}>Add an agent</button>`;
-}
+// The member's own chat, when the list has it.
+const chatOf = member => member?.session ? getState().sessions.find(({ id }) => id === member.session) ?? null : null;
 
-// What the operator's words count for in this room: a word in the menu, the sentence behind it.
+// What the operator's words count for in this room: a word in the page's menu, the sentence behind it. The menu draws the
+// entry each time it opens, so it holds no hook.
 function KindEntry() {
   const entry = activeRoom(getState());
   const snapshot = getState().rooms?.[entry?.id];
   const words = roomKind(snapshot?.room?.kind);
   if (!words) return null;
   return html`<button type="button" role="menuitem" aria-haspopup="dialog" onClick=${() => {
+    // The entry goes with the menu, so the dialog gives the focus back to the menu's own button.
     document.getElementById("open-menu").focus();
     setRoomUi("details", entry.id, true);
   }}>${kindTitle(words, isDirect(entry, snapshot))}</button>`;
 }
 
-// The list of the members stands beside the feed on a wide page. On a phone it is behind this entry, and behind "+2".
+// The list of the members stands beside the feed on a wide page. On a phone or a narrow page it is behind this entry, and behind "+2".
 function MembersEntry() {
   const entry = activeRoom(getState());
-  if (!entry || !matchMedia(PHONE).matches) return null;
+  if (!entry || !isCompactRoom()) return null;
   return html`<button type="button" role="menuitem" aria-haspopup="dialog" onClick=${() => {
     document.getElementById("open-menu").focus();
     setRoomUi("listing", entry.id, true);
   }}>Members</button>`;
 }
 
-function AddAgent({ roomId, agents }) {
-  const [note, setNote] = useState("");
-  // One press adds an agent once. Only a failure frees its button again.
-  const sent = useRef(new Set());
-  async function add(agent) {
-    if (sent.current.has(agent.id)) return;
-    sent.current.add(agent.id);
-    const { note: refused } = await changeMember("add", roomId, agent.id);
-    if (refused) sent.current.delete(agent.id);
-    setNote(refused ?? `${memberName(agent)} is in the room again.`);
-  }
-  return html`
-    <div role="list">${agents.map(agent => html`
-      <div class="member" role="listitem" key=${agent.id}>
-        <${Face} member=${null} />
-        <button type="button" class="name" aria-label=${`Add ${memberName(agent)}`} onClick=${() => add(agent)}>${memberName(agent)}</button>
-        <small>${agent.handle && `@${agent.handle} · `}${providerWords(agent)}</small>
-      </div>`)}
-    </div>
-    <p class="menu-note" role="status">${note}</p>
-  `;
+// True when the room has no message to show, and no earlier page that could have one.
+function isSilent(feed) {
+  return Boolean(feed) && feed.earlier === null && !feed.messages.some(isShown);
 }
 
 function Room({ entry }) {
   const roomId = entry.id;
   const snapshot = useStore(state => state.rooms?.[roomId]) ?? {};
-  const adding = useStore(state => roomUi(state).adding[roomId]);
   const details = useStore(state => roomUi(state).details[roomId]);
   const listing = useStore(state => roomUi(state).listing[roomId]);
+  const writes = useStore(state => can("write", state));
+  const administers = useStore(state => can("administer", state));
+  const silent = useStore(state => isSilent(roomUi(state).feeds[roomId]) && !(writes && postsOf(roomId, state).length));
+  // What an entry of the room in the menu "More" opened (rooms/room-menu.js).
+  const [act, setAct] = useAct(roomId);
   const [menu, setMenu] = useState(null);
   const [renaming, setRenaming] = useState(null);
   const [ownOpen, setOwnOpen] = useState(false);
@@ -300,10 +313,13 @@ function Room({ entry }) {
   const root = useRef(null);
   useLayoutEffect(loadPitchStyle, []);
 
-  const room =snapshot.room ?? {};
+  const room = snapshot.room ?? {};
   const direct = isDirect(entry, snapshot);
+  const mention = needsMention(entry, snapshot);
   const label = roomLabel(entry, snapshot);
   const members = useMembers(snapshot);
+  // Only a snapshot can say that nobody is here.
+  const nobody = !direct && Array.isArray(snapshot.members) && !members.length;
   const paused = snapshot.policy?.paused === true;
 
   const field = () => root.current?.querySelector(".composer textarea") ?? null;
@@ -326,61 +342,83 @@ function Room({ entry }) {
     setRenaming(null);
     if (document.activeElement !== document.body) return;
     const places = [...root.current.querySelectorAll("dialog[open] button"),
-      ...root.current.querySelectorAll(".face-row button")];
+      ...root.current.querySelectorAll(".face-row button"),
+      ...root.current.parentElement.querySelectorAll(".room-side .member:not([data-role]) button.name")];
     places.find(node => node.offsetParent !== null || node.closest("dialog"))?.focus();
   });
-  const chosen = members.find(member => member.id === menu?.id);
-  const renamed = members.find(member => member.id === renaming);
+  const offers = offersOf(snapshot).filter(word => word !== "remove" || !direct);
+  // For an owner the menu of a face always opens: with no entry it still says who the member is.
+  const opens = member => administers || offers.some(word => MENU_WORDS.includes(word)) || chatOf(member) !== null;
+  const picked = members.find(member => member.id === menu?.id);
+  const chosen = picked && opens(picked) ? picked : undefined;
+  const renamed = administers ? members.find(member => member.id === renaming) : undefined;
   // A server that keeps names, colors and faces says so with the key `face`, which is null while no face was chosen.
-  const canRename = chosen?.profile?.face !== undefined;
-  const listed = chosen?.session ? getState().sessions.find(({ id }) => id === chosen.session) : null;
+  const canRename = administers && chosen?.profile?.face !== undefined;
+  const listed = chatOf(chosen);
   const chat = listed?.id ?? null;
+  // What a lost right closes does not come back by itself with the right.
+  const closes = Boolean(menu) && Boolean(picked) && !chosen;
+  useLayoutEffect(() => {
+    if (closes) setMenu(null);
+    if (!administers) {
+      setAct(null);
+      setRenaming(null);
+    }
+    if (!writes) setOwnOpen(false);
+  }, [closes, administers, writes]);
+  const onPerson = writes ? openPerson : null;
+  const noAgents = administers ? html`<${NoAgents} setAct=${setAct} />`
+    : html`<div class="empty-room no-agents"><p>No agent is in this room</p></div>`;
 
   // index.html already has a `main` around every view, and a page has one: this one is a region for a screen reader.
   return html`
     <main class="room" role="region" aria-labelledby="room-title" ref=${root} data-form=${direct ? "direct" : "group"}>
       <header class="room-head">
         <div class="room-title">
-          <h1 id="room-title">${label}</h1>
+          <${RoomName} roomId=${roomId} label=${label} act=${!direct && administers ? act : null} setAct=${setAct} />
           ${(roomKind(room.kind)?.short || paused) && html`<p class="room-about">
             <${RoomKind} kind=${room.kind} direct=${direct} onOpen=${() => setRoomUi("details", roomId, true)} />
             ${paused && html`<span class="room-state">Paused</span>`}
           </p>`}
         </div>
-        <${HeadFaces} members=${members} onMember=${openMenu} onList=${() => setRoomUi("listing", roomId, true)} />
+        <${HeadFaces} members=${members} opens=${opens} onMember=${openMenu} onList=${() => setRoomUi("listing", roomId, true)} />
       </header>
-      <${Feed} roomId=${roomId} snapshot=${snapshot} members=${members} about=${roomKind(room.kind)?.line}
-        direct=${direct ? members[0] : null} onMember=${openMenu} onPerson=${openPerson} onChoose=${member => {
-          if (!direct) writeDraft(roomId, text => text.startsWith(`@${member.handle} `) ? text : `@${member.handle} ${text}`);
+      ${nobody && silent ? html`<section class="feed" aria-label="Messages">${noAgents}</section>`
+        : html`<${Feed} roomId=${roomId} snapshot=${snapshot} members=${members} about=${roomKind(room.kind)?.line}
+        direct=${mention ? null : members[0]} writes=${writes} opens=${opens} onMember=${openMenu} onPerson=${onPerson}
+        onChoose=${writes ? member => {
+          if (mention) writeDraft(roomId, text => text.startsWith(`@${member.handle} `) ? text : `@${member.handle} ${text}`);
           field()?.focus();
-        }} onAsk=${() => {
+        } : null} onAsk=${administers ? () => {
           writeDraft(roomId, withRequest);
           field()?.focus();
-        }} onName=${member => {
+        } : null} onName=${administers ? member => {
           pressed.current = member.id;
           setRenaming(member.id);
-        }} />
-      <${MessageBar} roomId=${roomId} snapshot=${snapshot} direct=${direct} field=${field} />
+        } : null} />`}
+      ${nobody && !silent && noAgents}
+      ${writes ? html`<${MessageBar} roomId=${roomId} snapshot=${snapshot} members=${members} mention=${mention} field=${field} />`
+        : html`<${ViewOnly} />`}
       ${details && html`<${RoomDialog} key="details" title=${label} onClose=${() => setRoomUi("details", roomId, undefined)}>
         <${RoomDetails} room=${room} members=${members} direct=${direct} /></${RoomDialog}>`}
       ${listing && html`<${RoomDialog} key="members" title="Members" onClose=${() => setRoomUi("listing", roomId, undefined)}>
-        <${MemberList} members=${members} onMember=${openMenu} onPerson=${openPerson} /></${RoomDialog}>`}
-      ${adding && html`<${RoomDialog} key="add" title="Add an agent" onClose=${() => setRoomUi("adding", roomId, undefined)}>
-        <${AddAgent} roomId=${roomId} agents=${removedOf(snapshot)} /></${RoomDialog}>`}
-      ${chosen && html`<${MemberMenu} key=${`menu ${chosen.id}`} roomId=${roomId} member=${chosen} at=${menu.at}
+        <${MemberList} members=${members} opens=${opens} onMember=${openMenu} onPerson=${onPerson} /></${RoomDialog}>`}
+      ${!direct && administers && html`<${RoomActs} key="acts" roomId=${roomId} label=${label} members=${members} snapshot=${snapshot}
+        act=${act} setAct=${setAct} />`}
+      ${chosen && html`<${MemberMenu} key=${`menu ${chosen.id}`} roomId=${roomId} member=${withSleepLine(chosen)} at=${menu.at}
         listName=${listed?.label}
-        offers=${offersOf(snapshot).filter(word => word !== "remove" || !direct)}
+        offers=${offers} refused=${snapshot.allowance?.members?.[chosen.id]?.refused}
         rename=${canRename ? () => { setMenu(null); setRenaming(chosen.id); } : null}
         openChat=${chat && (() => { location.hash = `s=${encodeURIComponent(chat)}`; })} onClose=${() => setMenu(null)} />`}
-      ${renamed && html`<${RenameDialog} key=${`rename ${renamed.id}`} subject=${renamed} members=${members}
+      ${renamed && html`<${RenameDialog} key=${`rename ${renamed.id}`} subject=${renamed} members=${members} removed=${snapshot.removed}
         save=${values => request("/api/room/profile", { room: roomId, member: renamed.id, ...values })}
         onClose=${() => setRenaming(null)} />`}
-      ${ownOpen && html`<${RenameDialog} key="person" subject=${person} members=${members} save=${savePerson}
+      ${ownOpen && writes && html`<${RenameDialog} key="person" subject=${person} members=${members} save=${savePerson}
         onClose=${() => setOwnOpen(false)} />`}
     </main>
     <aside class="room-side" aria-label="Members">
       <h2>Members</h2>
-      <${MemberList} members=${members} onMember=${openMenu} onPerson=${openPerson} />
+      <${MemberList} members=${members} opens=${opens} onMember=${openMenu} onPerson=${onPerson} />
     </aside>
   `;
 }
@@ -420,10 +458,9 @@ export function init() {
   provide("view:room", { id: "room-feed", order: 10, component: RoomView });
   provide("list-row:room", { id: "room-feed", order: 10, component: RoomRow });
   provide("composer-extra:room", { id: "room-feed", order: 10, component: MentionPicker });
-  provide("settings", { id: "person", order: 30, component: PersonSetting });
+  provide("settings", { id: "person", order: 30, needs: "write", component: PersonSetting });
   provide("menu:room", { id: "room-feed-members", order: 3, component: MembersEntry });
   provide("menu:room", { id: "room-feed-kind", order: 4, component: KindEntry });
-  provide("menu:room", { id: "room-feed", order: 5, component: AddEntry });
   // Before the feed takes a snapshot, so that a message of this page keeps its row.
   subscribe(followPosts);
   subscribe(followSnapshots);

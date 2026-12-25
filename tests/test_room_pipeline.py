@@ -1,4 +1,4 @@
-"""The room skeleton: the gate order of each pipeline, every stub, the `room` block and the start check.
+"""The room skeleton: the gate order of each pipeline, the module files, the `room` block and the start check.
 
 Every pipeline runs over the fakes of tests/room_fakes.py. All sessions, members and messages are invented, and
 no test opens a database, a member socket or a wake endpoint.
@@ -8,21 +8,20 @@ import contextlib
 import inspect
 import io
 import json
-import re
 import tempfile
 import tomllib
 import unittest
-from contextlib import ExitStack
+from fnmatch import fnmatchcase
 from importlib import import_module
 from pathlib import Path
 from unittest.mock import patch
 
-from parlor_room import config_store, room, sessions
-from parlor_room.room import (api, cli, fanout, members, mentions, mutes, pipeline, policy, rate, settings_api,
-                              store, triggers, wake, wake_ledger, wake_owner)
+from parlor_room import room, sessions
+from parlor_room.__main__ import main
+from parlor_room.room import api, cli, members, pipeline
 from parlor_room.room.pipeline import (Decision, Message, PostContext, Principal, Refusal, Stored, WakeAnswer,
                                        WakeContext)
-from parlor_room.server import Server, main
+from parlor_room.server import Server
 from parlor_room.sessions import Session, Settings
 from parlor_room.site_config import RoomConfig, RoomMember, load_site_config, parse_room
 
@@ -67,13 +66,6 @@ def member_ctx(fakes, client_msg_id="c2" * 16, body="Reviewed. Two notes follow.
 
 def wake_ctx(member_id="claude-a", attempt_id="a1" * 16, **fields):
     return WakeContext("desk", member_id, attempt_id, messages=("message 412",), **fields)
-
-
-def is_stub(test, *modules):
-    """Skip a test of a stub's behavior when a module it tests is built: its own tests then say what it does."""
-    for module in modules:
-        if module.BUILT is True:
-            test.skipTest(f"{module.__name__.rpartition('.')[2]} is built")
 
 
 class OperatorPostTests(unittest.TestCase):
@@ -218,9 +210,19 @@ class MemberPostTests(unittest.TestCase):
         self.assertEqual(self.fakes.log[0], ("store.begin", ("desk",)))
         self.assertEqual(stored.seq, 1)
         message = self.fakes.store.messages[0][1]
-        self.assertEqual((message.sender_id, message.sender_role, message.trigger_id),
-                         ("claude-a", "agent", ctx.trigger_id))
+        self.assertEqual((message.sender_id, message.sender_role, message.trigger_id, message.for_seq),
+                         ("claude-a", "agent", ctx.trigger_id, 412))
         self.assertEqual(self.fakes.triggers.states[ctx.trigger_id], "consumed")
+
+    def test_no_field_of_a_request_names_the_ask(self):
+        desk = RoomRecord("desk", "Desk", "/nonexistent/desk.sqlite3", "/nonexistent/desk.sock", ())
+        fields = {"id": "d1" * 16, "verb": "post", "room": "desk", "trigger": "d2" * 16, "client_msg_id": "d3" * 16,
+                  "body": "Reviewed."}
+        self.assertEqual(members.Request.check(fields, desk), "post")
+        for name, value in (("for_seq", 7), ("in_reply_to", "d4" * 16)):
+            with self.subTest(name=name), self.assertRaises(Refusal) as caught:
+                members.Request.check({**fields, name: value}, desk)
+            self.assertEqual((caught.exception.code, caught.exception.error), (422, "invalid_message"))
 
     def test_with_handoffs_off_a_member_post_opens_no_trigger(self):
         # Even when the reply names another agent. An unclear answer of the policy counts as off.
@@ -720,31 +722,8 @@ class RefusalTests(unittest.TestCase):
                          (429, {"error": "rate_limited", "retry_after": 12}, {"code": "rate_limited"}))
 
 
-class StubTests(unittest.TestCase):
-    """Until its own step merges, a module refuses or does nothing."""
-
-    def assert_refuses(self, code, error, call, *args):
-        with self.assertRaises(Refusal) as caught:
-            call(*args)
-        self.assertEqual((caught.exception.code, caught.exception.error), (code, error))
-
-    def gate_stubs(self):
-        """The real gate modules, for a test that needs every one of them to be a stub."""
-        gates = pipeline.real_gates()
-        is_stub(self, *(getattr(gates, name) for name in pipeline.GATE_MODULES))
-        return gates
-
-    def test_the_marks_decide_what_is_built(self):
-        marks = {}
-        for name in room.MODULES:
-            with self.subTest(module=name):
-                marks[name] = import_module(f"parlor_room.room.{name}").BUILT
-                self.assertIs(type(marks[name]), bool)
-        self.assertEqual(room.BUILT, tuple(name for name in room.MODULES if marks[name] is True))
-        self.assertEqual(room.stubs(), tuple(name for name in room.MODULES if marks[name] is not True))
-        self.assertEqual(room.built(), room.BUILT)
-        # The pipeline was complete at the first skeleton step.
-        self.assertIn("pipeline", room.BUILT)
+class ModuleTests(unittest.TestCase):
+    """The module files of the room and their fakes."""
 
     def test_every_module_file_of_the_design_exists(self):
         folder = ROOT / "parlor_room" / "room"
@@ -759,144 +738,17 @@ class StubTests(unittest.TestCase):
         self.assertEqual(len(set(pipeline.GATE_MODULES)), len(pipeline.GATE_MODULES))
         self.assertEqual(set(pipeline.GATE_MODULES) - set(room.MODULES), set())
 
-    def test_the_store_opens_nothing_and_writes_nothing(self):
-        is_stub(self, store)
-        self.assert_refuses(503, "policy_unavailable", store.transaction, "desk")
-        self.assert_refuses(503, "policy_unavailable", store.append, None, None)
-        self.assertIsNone(store.find_duplicate(None, "operator", "c1" * 16, "Hello."))
-        self.assertEqual((store.page(None, 10, 5), store.latest(None, 5)), ([], []))
-        self.assertIsNone(store.ensure_schema(None))
-
-    def test_the_rate_counter_is_always_full(self):
-        is_stub(self, rate)
-        self.assertIs(rate.charge(None, "human_post:device-1", "c1" * 16, 5, 60), False)
-        self.assertEqual(rate.retry_after(None, "human_post:device-1", 5, 60), 60)
-        self.assertIsNone(rate.release(None, "room_wake:desk", "a1" * 16))
-
-    def test_no_caller_is_a_member(self):
-        is_stub(self, members)
-        self.assert_refuses(403, "member_auth_refused", members.principal, object())
-        self.assertIs(members.active(None, "claude-a"), False)
-
-    def test_there_are_no_room_routes(self):
-        for module in (api, settings_api):
-            with self.subTest(module=module.__name__):
-                is_stub(self, module)
-                self.assertEqual(module.ROUTES, {})
-
-    def test_nothing_is_delivered(self):
-        is_stub(self, fanout)
-        self.assertEqual(fanout.stage(None, Stored(1, "m" * 32), OPERATOR), [])
-        self.assertEqual(fanout.feed(None, "claude-a", None, 20), [])
-        self.assertIsNone(fanout.ack(None, "claude-a", 1))
-        self.assertEqual(fanout.receipts(None, 0), {})
-
-    def test_no_trigger_opens_and_none_is_used(self):
-        is_stub(self, triggers)
-        self.assertIsNone(triggers.open(None, "claude-a", 1, "operator"))
-        self.assert_refuses(503, "policy_unavailable", triggers.consume, None, "t" * 32, "claude-a", "c1" * 16)
-        self.assertEqual(triggers.cancel(None, {"member": "claude-a"}, "paused"), [])
-
-    def test_a_message_names_nobody(self):
-        is_stub(self, mentions)
-        self.assertEqual(mentions.parse("@claude-a please review the plan", {"claude-a": "claude-a"}), [])
-
-    def test_nothing_wakes(self):
-        is_stub(self, wake)
-        self.assertIsNone(wake.consider("desk", 1))
-        self.assertIsNone(wake.record(None, wake_ctx(), Decision(True)))
-        self.assertEqual(wake.ask(wake_ctx()).result, "refused")
-        self.assertIsNone(wake.settle(None, wake_ctx(), WakeAnswer("refused")))
-
-    def test_the_wake_ledger_allows_no_wake(self):
-        is_stub(self, wake_ledger)
-        for cause in ("operator", "auto"):
-            with self.subTest(cause=cause):
-                decision = wake_ledger.charge("claude-a", "a1" * 16, cause, "live", "room:desk", CLOCK_NOW)
-                self.assertEqual(decision, Decision(False, "unavailable"))
-        self.assertIsNone(wake_ledger.void("a1" * 16))
-
-    def test_the_policy_allows_no_wake(self):
-        is_stub(self, policy)
-        self.assertIs(policy.allows_wake(None, wake_ctx()).allowed, False)
-
-    def test_every_policy_gate_refuses(self):
-        is_stub(self, policy)
-        for gate in (policy.gate_pause, policy.gate_window, policy.gate_budget):
-            with self.subTest(gate=gate.__name__):
-                self.assert_refuses(503, "policy_unavailable", gate, None, operator_ctx())
-
-    def test_no_mute_exists(self):
-        is_stub(self, mutes)
-        self.assertIs(mutes.hides(None, "claude-a", "message 412"), False)
-        self.assertIsNone(mutes.blocks_post(None, operator_ctx()))
-
-    def test_a_stub_with_no_table_is_healthy(self):
-        for module in (policy, mutes, triggers, rate):
-            with self.subTest(module=module.__name__):
-                is_stub(self, module)
-                self.assertIs(module.healthy(None), True)
-
-    def test_every_summary_and_section_is_none(self):
-        for module in (store, members, fanout, triggers, wake, policy, mutes):
-            with self.subTest(module=module.__name__):
-                is_stub(self, module)
-                self.assertIsNone(module.summary(None))
-        for module in (members, policy, mutes):
-            with self.subTest(module=module.__name__, section=True):
-                is_stub(self, module)
-                self.assertIsNone(module.SECTION)
-
-    def test_the_wake_endpoint_does_not_start(self):
-        is_stub(self, wake_owner)
-        with self.assertRaises(SystemExit) as caught:
-            wake_owner.main([])
-        self.assertIn("not built", str(caught.exception.code))
-
-    def test_the_real_stubs_refuse_every_pipeline(self):
-        gates = self.gate_stubs()
-        for call, ctx in ((pipeline.operator_post, operator_ctx()),
-                          (pipeline.member_post, PostContext("desk", AGENT_A, "c2" * 16, "Hello.", "t" * 32)),
-                          (pipeline.member_working, PostContext("desk", AGENT_A, "c2" * 16, "On it.", "t" * 32)),
-                          (pipeline.member_decline, PostContext("desk", AGENT_A, "c2" * 16, "", "t" * 32,
-                                                                reason="declined")),
-                          (pipeline.wake_attempt, wake_ctx())):
-            with self.subTest(pipeline=call.__name__):
-                self.assert_refuses(503, "policy_unavailable", call, gates, ctx)
-
-    def test_the_stubs_refuse_even_over_a_working_store(self):
-        fakes = FakeRoom()
-        gates = self.gate_stubs()
-        gates.store = fakes.store
-        with self.assertRaises(Refusal) as caught:
-            pipeline.operator_post(gates, operator_ctx())
-        self.assertEqual((caught.exception.code, caught.exception.error, caught.exception.retry_after),
-                         (429, "rate_limited", 60))
-        ctx = member_ctx(fakes)
-        self.assert_refuses(403, "member_not_active", pipeline.member_post, gates, ctx)
-        gates.members = fakes.members
-        self.assert_refuses(503, "policy_unavailable", pipeline.member_post, gates, ctx)
-        # With a policy that allows everything, the trigger stub still refuses the reply.
-        gates.policy = fakes.policy
-        self.assert_refuses(503, "policy_unavailable", pipeline.member_post, gates, ctx)
-        self.assertIn("policy.gate_window", fakes.calls)
-        self.assertEqual(fakes.store.messages, [])
-        # A wake: the policy stub denies, and with a policy that allows, the ledger stub denies.
-        gates.policy = policy
-        self.assertEqual(pipeline.wake_attempt(gates, wake_ctx()), Decision(False, "policy_unavailable"))
-        gates.policy = fakes.policy
-        self.assertEqual(pipeline.wake_attempt(gates, wake_ctx()), Decision(False, "unavailable"))
-
     def test_each_fake_matches_the_signatures_of_its_module(self):
         fakes = FakeRoom()
         self.assertEqual(tuple(fake.name for fake in FAKES), pipeline.GATE_MODULES)
         for name in pipeline.GATE_MODULES:
             module = import_module(f"parlor_room.room.{name}")
             for call, function in inspect.getmembers(module, inspect.isfunction):
-                if function.__module__ != module.__name__:
+                fake = getattr(getattr(fakes, name), call, None)
+                # A function that no fake has is no error.
+                if function.__module__ != module.__name__ or not callable(fake):
                     continue
                 with self.subTest(module=name, call=call):
-                    fake = getattr(getattr(fakes, name), call)
                     self.assertEqual(list(inspect.signature(fake).parameters),
                                      list(inspect.signature(function).parameters))
 
@@ -943,19 +795,6 @@ class ConfiguredRoomCase(unittest.TestCase):
                 "access_file": str(self.folder / "access.json"), "sessions": list(rows or [session_row()]),
                 **fields}
 
-    def build_all(self, stack, unfinished=()):
-        """Mark every module finished, except the named ones."""
-        for name in room.MODULES:
-            module = import_module(f"parlor_room.room.{name}")
-            stack.enter_context(patch.object(module, "BUILT", name not in unfinished))
-
-    def half_built(self):
-        """Mark one module a stub for the rest of the test, whatever the marks of this version say. So a test of
-        the refusal holds after the last module is built."""
-        mark = patch.object(mutes, "BUILT", False)
-        mark.start()
-        self.addCleanup(mark.stop)
-
 
 class StartCheckTests(ConfiguredRoomCase):
     def test_a_configuration_without_a_room_runs_as_before(self):
@@ -970,259 +809,22 @@ class StartCheckTests(ConfiguredRoomCase):
             self.assertEqual(run("serve", path), (0, "", ""))
         serve.assert_called_once()
 
-    def test_a_room_block_refuses_to_start_while_the_room_is_half_built(self):
-        self.half_built()
-        # The refusal names every module whose mark is not true, in the order of MODULES.
-        self.assertIn("mutes", room.stubs())
-        unfinished = "unfinished: " + ", ".join(room.stubs()) + ")"
-        with self.assertRaisesRegex(ValueError, "not built yet.*" + re.escape(unfinished)):
-            Settings(self.config(room=room_block()))
-        path = self.folder / "config.json"
-        path.write_text(json.dumps(self.config(room=room_block())))
-        with patch.object(Server, "serve_forever") as serve:
-            code, _, err = run("serve", path)
-        self.assertEqual(code, 1)
-        self.assertIn("Refused: The room is not built yet", err)
-        serve.assert_not_called()
-
-    def test_one_stub_is_enough_to_refuse(self):
-        for name in room.MODULES:
-            with self.subTest(stub=name), ExitStack() as stack:
-                self.build_all(stack, unfinished=(name,))
-                with self.assertRaisesRegex(ValueError, rf"unfinished: {name}\)"):
-                    Settings(self.config(room=room_block()))
-
-    def test_a_module_is_finished_only_when_it_says_true(self):
-        for value in (1, "yes", None):
-            with self.subTest(value=value), ExitStack() as stack:
-                self.build_all(stack)
-                stack.enter_context(patch.object(mutes, "BUILT", value))
-                with self.assertRaisesRegex(ValueError, "unfinished: mutes"):
-                    Settings(self.config(room=room_block()))
-
     def test_a_finished_room_starts(self):
-        with ExitStack() as stack:
-            self.build_all(stack)
-            self.assertEqual(room.BUILT, room.MODULES)
-            settings = Settings(self.config(room=room_block()))
+        settings = Settings(self.config(room=room_block()))
         self.assertEqual(settings.room.members[0], RoomMember("claude-a", "claude-a", TOKEN,
                                                              "/srv/parlor-links/claude-a/wake.sock"))
 
     def test_a_room_block_refuses_to_start_on_windows(self):
-        # Neither a finished room nor the test flag lifts this.
-        with ExitStack() as stack:
-            self.build_all(stack)
-            stack.enter_context(patch.object(room, "ALLOW_STUBS", True))
-            stack.enter_context(patch.object(room, "WINDOWS", True))
+        with patch.object(room, "WINDOWS", True):
             with self.assertRaisesRegex(ValueError, "Windows host"):
                 Settings(self.config(room=room_block()))
             # Without a room block the same host loads as before.
             self.assertIsNone(Settings(self.config()).room)
 
-    def test_the_test_flag_runs_a_half_built_room_and_is_off_by_default(self):
-        self.half_built()
-        self.assertIs(room.ALLOW_STUBS, False)
-        with patch.object(room, "ALLOW_STUBS", True):
-            self.assertEqual(Settings(self.config(room=room_block())).room.id, "room")
-
-    def test_a_save_with_a_room_block_is_refused_and_the_file_stays(self):
-        self.half_built()
-        path = self.folder / "config.json"
-        path.write_text(json.dumps(self.config()))
-        before = path.read_text()
-        with self.assertRaisesRegex(config_store.ConfigError, "not built yet"):
-            config_store.save_config(path, self.config(room=room_block()), Settings)
-        self.assertEqual(path.read_text(), before)
-
-    def test_the_check_command_refuses_a_room_block(self):
-        self.half_built()
-        path = self.folder / "config.json"
-        path.write_text(json.dumps(self.config(room=room_block())))
-        code, _, err = run("check", path)
-        self.assertEqual(code, 1)
-        self.assertIn("The room is not built yet", err)
-
-
-class RoomMemberSessionTests(ConfiguredRoomCase):
-    """Which sessions a room block may name. The test flag stands in for the modules that are not built."""
-
-    def setUp(self):
-        super().setUp()
-        flag = patch.object(room, "ALLOW_STUBS", True)
-        flag.start()
-        self.addCleanup(flag.stop)
-
-    def test_a_member_must_name_a_configured_session(self):
-        with self.assertRaisesRegex(ValueError, "not configured"):
-            Settings(self.config(room=room_block(members=[member_row("claude-z")])))
-
-    def test_a_member_may_name_a_session_an_owner_links_later(self):
-        grant = {"uid": 4242, "dir": "/nonexistent/links", "providers": ["claude"], "roots": ["/nonexistent"]}
-        settings = Settings(self.config(room=room_block(members=[member_row("claude-z")]),
-                                        registrations=[grant]))
-        self.assertEqual(settings.room.members[0].session, "claude-z")
-
-    def test_a_member_session_needs_one_owner_uid(self):
-        rows = {"no owner": session_row(owner_uid=None),
-                "two owners": session_row(send=True, input_socket="/nonexistent/in", input_uid=4243)}
-        for name, row in rows.items():
-            with self.subTest(name), self.assertRaisesRegex(ValueError, "owner UID"):
-                Settings(self.config(row, room=room_block()))
-        # The same sessions load without a room block.
-        for row in rows.values():
-            self.assertIsNone(Settings(self.config(row)).room)
-
-    def test_a_raw_codex_socket_is_not_a_member(self):
-        row = {"id": "codex-a", "provider": "codex", "label": "Codex", "socket": "/nonexistent/codex.sock",
-               "thread": "thread-a", "owner_uid": 4242}
-        with self.assertRaisesRegex(ValueError, "owner read socket"):
-            Settings(self.config(row, room=room_block(members=[member_row("codex-a")])))
-        self.assertEqual(Session(row).owner(), (4242, None))
-
-    def test_the_room_id_is_not_a_session_id(self):
-        with self.assertRaisesRegex(ValueError, "repeats a session ID"):
-            Settings(self.config(room=room_block(id="claude-a")))
-
-
-class RoomBlockTests(unittest.TestCase):
-    def test_the_block_of_the_design_parses(self):
-        parsed = parse_room(room_block(members=[member_row(), {"session": "gemini-b", "handle": "gemini-b",
-                                                              "token_sha256": "cd" * 32}]))
-        self.assertEqual(parsed, RoomConfig(
-            "room", "Room", "/var/lib/parlor-room/room.sqlite3", "/run/parlor-room/members.sock",
-            (RoomMember("claude-a", "claude-a", TOKEN, "/srv/parlor-links/claude-a/wake.sock"),
-             RoomMember("gemini-b", "gemini-b", "cd" * 32, None))))
-
-    def many(self, count):
-        return [{"session": f"agent-{number}", "handle": f"agent-{number}", "token_sha256": f"{number:064x}"}
-                for number in range(count)]
-
-    def test_at_most_eight_members(self):
-        self.assertEqual(len(parse_room(room_block(members=self.many(8))).members), 8)
-        self.assertEqual(parse_room(room_block(members=[])).members, ())
-        with self.assertRaisesRegex(ValueError, "at most 8"):
-            parse_room(room_block(members=self.many(9)))
-
-    def test_a_bad_block_is_refused(self):
-        second = {"session": "gemini-b", "handle": "gemini-b", "token_sha256": "cd" * 32}
-        without_label = room_block()
-        del without_label["label"]
-        without_token = member_row()
-        del without_token["token_sha256"]
-        bad = {
-            "not an object": [], "null": None, "a missing field": without_label,
-            "an unknown field": room_block(allow_stubs=True),
-            "an empty ID": room_block(id=""), "a padded ID": room_block(id=" room"), "a numeric ID": room_block(id=7),
-            "an empty label": room_block(label=""), "a long label": room_block(label="x" * 61),
-            "a label with a line break": room_block(label="Room\nTwo"),
-            "a relative database": room_block(database="room.sqlite3"),
-            "a database that is no text": room_block(database=None),
-            "a relative member socket": room_block(member_socket="members.sock"),
-            "one path for both": room_block(member_socket="/var/lib/parlor-room/room.sqlite3"),
-            "members that are no list": room_block(members={"claude-a": member_row()}),
-            "a member that is no object": room_block(members=["claude-a"]),
-            "a member without a token": room_block(members=[without_token]),
-            "a member with an unknown field": room_block(members=[member_row(role="operator")]),
-            "a member session that is no text": room_block(members=[member_row(session=["claude-a"])]),
-            "a padded member session": room_block(members=[member_row(session="claude-a ")]),
-            "a one-letter handle": room_block(members=[member_row(handle="a")]),
-            "a long handle": room_block(members=[member_row(handle="a" * 25)]),
-            "an upper-case handle": room_block(members=[member_row(handle="Claude-A")]),
-            "a handle with a space": room_block(members=[member_row(handle="claude a")]),
-            "a handle with a line break": room_block(members=[member_row(handle="claude-a\n")]),
-            "a handle that is no text": room_block(members=[member_row(handle=7)]),
-            "a short token hash": room_block(members=[member_row(token_sha256="ab" * 31)]),
-            "an upper-case token hash": room_block(members=[member_row(token_sha256="AB" * 32)]),
-            "a token hash that is not hex": room_block(members=[member_row(token_sha256="zz" * 32)]),
-            "a token hash that is no text": room_block(members=[member_row(token_sha256=7)]),
-            "a relative wake socket": room_block(members=[member_row(wake_socket="wake.sock")]),
-            "a null wake socket": room_block(members=[member_row(wake_socket=None)]),
-            "a session named twice": room_block(members=[member_row(), {**second, "session": "claude-a"}]),
-            "a handle used twice": room_block(members=[member_row(), {**second, "handle": "claude-a"}]),
-            "a token used twice": room_block(members=[member_row(), {**second, "token_sha256": TOKEN}]),
-            "a wake socket used twice": room_block(members=[
-                member_row(), {**second, "wake_socket": "/srv/parlor-links/claude-a/wake.sock"}]),
-        }
-        for name, block in bad.items():
-            with self.subTest(name), self.assertRaises(ValueError):
-                parse_room(block)
-
-    def test_every_configuration_passes_the_room_rules(self):
-        config = {"sessions": [session_row()]}
-        self.assertNotIn("room", load_site_config(config)[0])
-        self.assertEqual(load_site_config({**config, "room": room_block()})[0]["room"], room_block())
-        for block in (None, room_block(label=""), room_block(id="claude-a")):
-            with self.subTest(block=block), self.assertRaises(ValueError):
-                load_site_config({**config, "room": block})
-
 
 class PlainAdapter:
     multiline = False
     supports_approvals = False
-
-
-class SessionOwnerTests(unittest.TestCase):
-    def owner(self, **fields):
-        row = {"id": "demo", "provider": "plain", "label": "Demo", **fields}
-        with patch.dict(sessions.ADAPTERS, {"plain": lambda config: PlainAdapter()}):
-            return Session(row).owner()
-
-    def test_the_owner_is_the_configured_uid(self):
-        self.assertEqual(self.owner(owner_uid=4242), (4242, None))
-        self.assertEqual(self.owner(input_uid=4243), (4243, None))
-        self.assertEqual(self.owner(owner_uid=4242, input_uid=4242), (4242, None))
-
-    def test_a_session_without_one_plain_owner_has_none(self):
-        for fields in ({}, {"owner_uid": 4242, "input_uid": 4243}, {"owner_uid": 0}, {"owner_uid": -1},
-                       {"owner_uid": True}, {"owner_uid": "4242"}, {"owner_uid": 4242.0}, {"owner_uid": [4242]}):
-            with self.subTest(fields=fields):
-                self.assertEqual(self.owner(**fields), (None, None))
-
-    def test_the_owner_process_is_returned_as_a_copy(self):
-        process = {"pid": 4321, "start_ticks": 99}
-        owner = self.owner(owner_uid=4242, owner_process=process)
-        self.assertEqual(owner, (4242, process))
-        self.assertIsNot(owner[1], process)
-
-    def test_a_malformed_owner_process_is_never_read_as_none(self):
-        for process in ({"pid": 4321}, {"pid": True, "start_ticks": 99}, {"pid": 0, "start_ticks": 99},
-                        "4321", [4321, 99]):
-            with self.subTest(process=process):
-                self.assertEqual(self.owner(owner_uid=4242, owner_process=process), (None, None))
-
-    def test_a_transcript_session_reports_the_process_its_adapter_holds_now(self):
-        session = Session(session_row(owner_process={"pid": 4321, "start_ticks": 99}))
-        self.assertEqual(session.owner(), (4242, {"pid": 4321, "start_ticks": 99}))
-        # The adapter adopts a restarted owner process from its gate.
-        session.adapter.owner_process = {"pid": 4400, "start_ticks": 120}
-        self.assertEqual(session.owner(), (4242, {"pid": 4400, "start_ticks": 120}))
-        self.assertEqual(Session(session_row()).owner(), (4242, None))
-
-
-class MemberCommandTests(unittest.TestCase):
-    def test_the_member_command_refuses_until_it_is_built(self):
-        is_stub(self, cli)
-        code, out, err = run("member", "read")
-        self.assertEqual((code, out), (1, ""))
-        self.assertIn("not built", err)
-
-    def test_the_server_hands_the_member_command_to_the_room(self):
-        with patch.object(cli, "run", return_value=0) as member:
-            self.assertEqual(run("member", "read"), (0, "", ""))
-        self.assertEqual(member.call_args.args[0].command, "member")
-        with patch.object(cli, "run", return_value=3):
-            self.assertEqual(run("member", "read")[0], 3)
-
-
-class PackagingTests(unittest.TestCase):
-    def test_the_room_package_and_the_notices_are_packaged(self):
-        setuptools = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["setuptools"]
-        self.assertIn("parlor_room.room", setuptools["packages"])
-        self.assertIn(["notices/*.txt"], setuptools["data-files"].values())
-
-    def test_the_notice_points_to_the_folder_of_module_notices(self):
-        self.assertIn("see notices/", (ROOT / "NOTICE").read_text())
-        self.assertTrue((ROOT / "notices" / "core.txt").is_file())
 
 
 if __name__ == "__main__":

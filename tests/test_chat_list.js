@@ -19,6 +19,7 @@ class Node {
     return siblings[siblings.indexOf(this) + 1] ?? null;
   }
   get children() { return this.childNodes.filter(node => node.tag !== null); }
+  contains(node) { return node === this || this.childNodes.some(child => child.contains(node)); }
   get textContent() { return this.tag === null ? this.data : this.childNodes.map(node => node.textContent).join(""); }
 
   insertBefore(node, next) {
@@ -48,7 +49,7 @@ globalThis.document = {
   createTextNode: text => new Node(null, text),
 };
 
-const { css, declarations, web } = require("./web_source.js");
+const { css, declarations, moduleScript, web } = require("./web_source.js");
 const page = name => import(pathToFileURL(path.join(web, name)).href);
 
 // The body is not indented: it is one script that needs a function only to wait for the imports.
@@ -74,6 +75,8 @@ let selected;
 const linkSections = { "quick-links": new Node("nav"), "mobile-quick-links": new Node("nav") };
 const env = {
   html, render, ChatList, QuickLinks,
+  document: globalThis.document,
+  moveChat() {},
   quickLinks: [],
   element: id => linkSections[id],
   active: sessions[0],
@@ -87,13 +90,20 @@ vm.runInContext(declarations(["renderQuickLinks", "renderSessions",
   "sessionStatus", "validSessions", "named", "newSessionState", "loadSessions"]), env);
 // The parts of a row beside the icon of its agent.
 const parts = row => row.children.filter(node => node.attributes.class !== "face");
+// The rows of a list, which stand below the heading of the agents.
+const rowsOf = list => {
+  const [notice, heading, ...rows] = list.children;
+  assert.equal(notice.attributes.role, "status");
+  assert.deepEqual([heading.tag, heading.textContent], ["h2", "Agents"]);
+  return rows;
+};
 env.renderSessions();
 
 for (const list of [rail, drawer]) {
-  assert.deepEqual(list.children.map(button => parts(button)[0].children.map(node => node.textContent)),
+  assert.deepEqual(rowsOf(list).map(button => parts(button)[0].children.map(node => node.textContent)),
     [["Studio Planning"], ["Release Desk"], ["Evening Review"], ["Claude"]], "the name stands alone");
-  assert.deepEqual(list.children.map(button => button.children[0].attributes.class), ["face", "face", "face", "face"]);
-  const [first, second, third, fourth] = list.children;
+  assert.deepEqual(rowsOf(list).map(button => button.children[0].attributes.class), ["face", "face", "face", "face"]);
+  const [first, second, third, fourth] = rowsOf(list);
   assert.deepEqual([first, second, third, fourth].map(button => parts(button)[2].children[1].textContent),
     ["Connected", "Waiting for approval", "Unreachable", "Working"]);
   assert.deepEqual([first, second, third, fourth].map(button => parts(button)[2].children[0].attributes["data-state"]),
@@ -105,18 +115,18 @@ for (const list of [rail, drawer]) {
   assert.equal(parts(first)[1].hidden, false);
   assert.equal(parts(second)[1].dateTime, new Date(sessions[1].summary.lastActivity * 1000).toISOString());
   assert.equal(parts(third)[1].hidden, true);
-  assert.deepEqual(list.children.map(button => button.attributes["aria-current"]), ["true", "false", "false", "false"]);
-  assert.deepEqual(list.children.map(button => button.attributes["data-session"]), ["a", "b", "c", "d"]);
+  assert.deepEqual(rowsOf(list).map(button => button.attributes["aria-current"]), ["true", "false", "false", "false"]);
+  assert.deepEqual(rowsOf(list).map(button => button.attributes["data-session"]), ["a", "b", "c", "d"]);
   assert.deepEqual([first.tag, first.type, first.attributes.class], ["button", "button", "session-button"]);
   selected = undefined;
   second.click();
   assert.equal(selected, "b");
 }
 
-const first = rail.children[0];
+const [first] = rowsOf(rail);
 activeState.connection = "stalled";
 env.renderSessions();
-assert.equal(rail.children[0], first);
+assert.equal(rowsOf(rail)[0], first);
 assert.equal(parts(first)[2].children[1].textContent, "Unreachable");
 activeState.connection = "connected";
 activeState.pending = [{}];
@@ -125,13 +135,13 @@ assert.equal(parts(first)[2].children[1].textContent, "Waiting for approval");
 assert.equal(env.sessionStatus(activeState, "Studio Planning")[0], "approval");
 
 // A linked agent gets a row and a removed one loses it; the other rows stay in place and keep their focus.
-const [, second, third, fourth] = rail.children;
+const [, second, third, fourth] = rowsOf(rail);
 moves = 0;
 env.sessions = [sessions[1], sessions[2], { id: "e", label: "Night Desk", provider: "codex" }, sessions[3]];
 env.renderSessions();
-assert.deepEqual(rail.children.map(button => button.attributes["data-session"]), ["b", "c", "e", "d"]);
-for (const [index, button] of [[0, second], [1, third], [3, fourth]]) assert.equal(rail.children[index], button);
-assert.equal(parts(rail.children[2])[2].children[1].textContent, "Connecting…", "no summary yet");
+assert.deepEqual(rowsOf(rail).map(button => button.attributes["data-session"]), ["b", "c", "e", "d"]);
+for (const [index, button] of [[0, second], [1, third], [3, fourth]]) assert.equal(rowsOf(rail)[index], button);
+assert.equal(parts(rowsOf(rail)[2])[2].children[1].textContent, "Connecting…", "no summary yet");
 assert.equal(moves, 0);
 
 // The slots: a row shows every component of its kind's slot, by order, and nothing of the other kind.
@@ -148,10 +158,10 @@ env.sessions = [sessions[0], { ...sessions[1], kind: "session" }, room];
 env.active = room;
 env.renderSessions();
 for (const list of [rail, drawer]) {
-  assert.deepEqual(list.children.map(button => parts(button).map(node => node.tag)),
+  assert.deepEqual(rowsOf(list).map(button => parts(button).map(node => node.tag)),
     [["span", "time", "span", "em"], ["span", "time", "span", "em"], ["b"]]);
-  assert.equal(parts(list.children[0])[3].textContent, "Note a");
-  const row = list.children[2];
+  assert.equal(parts(rowsOf(list)[0])[3].textContent, "Note a");
+  const row = rowsOf(list)[2];
   assert.equal(row.textContent, "Side Table");
   assert.equal(row.attributes["aria-current"], "true");
   selected = undefined;
@@ -165,7 +175,10 @@ assert.equal(given[0].current, true);
 env.active = sessions[0];
 env.sessions = [];
 env.renderSessions();
-assert.equal(rail.children.length + drawer.children.length, 0);
+for (const list of [rail, drawer]) {
+  assert.equal(list.children.length, 1);
+  assert.equal(list.children[0].attributes.role, "status");
+}
 
 // Quick links: hidden while empty, drawn in both menus from the first answer, and opened outside the app.
 const sections = Object.values(linkSections);
@@ -284,8 +297,10 @@ function makeChatListEnv({ mobile }) {
     querySelector: selector => selector === "dialog[open]" && openDialog ? sessionDrawer : null,
   };
 
+  const PHONE = vm.runInNewContext(moduleScript("shell/phone.js") + "\nPHONE");
   const chatEnv = {
-    window: { matchMedia: query => (assert.equal(query, "(max-width: 44rem)"), media) },
+    PHONE,
+    window: { matchMedia: query => (assert.equal(query, PHONE), media) },
     document: doc,
     drawer: sessionDrawer,
     rail: sessionRail,

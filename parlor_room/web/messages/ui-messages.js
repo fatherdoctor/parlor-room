@@ -1,13 +1,12 @@
 // The conversation: the list of rows, the working row under it, and the touch gestures. The rows are Preact components
 // (row.js, rows.js); what their buttons do is in ui-actions.js.
+import { PHONE, keepPhonePlace } from "../shell/phone.js";
 import { request } from "../core/api.js";
 import { conversationHistory, element, events, followSessions, setNotice, textElement, upcalls } from "../core/legacy-dom.js";
 import { eventRows } from "./rows.js";
-import { outboxRows } from "./ui-outbox.js";
+import { didNotArrive, reconcileOutbox, rowsInOrder } from "./ui-outbox.js";
 import { elapsedLabel, hasPeerResultChanges, isStep } from "./transcript-view.js";
-import { stopPlayback } from "./ui-actions.js";
 
-export { stopPlayback };
 
 // The selected entry, read from the store. sessions/ui-sessions.js owns and writes it.
 let active;
@@ -46,7 +45,7 @@ function showWorkingTime(startedAt) {
 
 // The seconds of the working line count from the last bubble, as those of the finished one do, or from the start of the turn.
 function workSince(state) {
-  const bubble = (state.events ?? []).findLast(item => !isStep(item));
+  const bubble = (state.events ?? []).findLast(item => item.kind === "picture" || !isStep(item));
   const start = state.turnStartedAt;
   if (!Number.isSafeInteger(start) || start <= 0) return null;
   return Number.isSafeInteger(bubble?.timestamp) ? Math.max(start, bubble.timestamp) : start;
@@ -135,11 +134,52 @@ function saveMessageSelection(selection, next) {
   return () => selection.setBaseAndExtent(anchor, anchorOffset, focus, focusOffset);
 }
 
+// The rows of `next` with a picture that did not change are those of the page: a new one would load its picture again.
+function keepPictureRows(next, previous, rows) {
+  const old = new Map([...events.children].map(row => [row.dataset.messageId, row]));
+  const before = new Map(previous.map(item => [item.id, item]));
+  const same = new Set(rows.filter(item => item.pictures?.length && before.has(item.id)
+    && sameTranscriptEvent(before.get(item.id), item)).map(item => String(item.id)));
+  return next.map(row => {
+    const kept = same.has(row.dataset.messageId) && old.get(row.dataset.messageId);
+    if (!kept) return row;
+    kept.dataset.currentTurn = row.dataset.currentTurn;
+    return kept;
+  });
+}
+
+// Call it before the list is built again. The result puts the first row in sight back to its height on the screen, because a
+// message that did not arrive can come or go above it. When that row is gone, the next one that is still there counts.
+function readingPlace() {
+  const places = () => {
+    const found = new Map();
+    for (const node of events.querySelectorAll(".message, .activity:not([open]), .activity[open] .activity-item")) {
+      // A closed line of steps stands for each of its steps: it can be cut in two, or become one again.
+      const ids = node.classList.contains("activity")
+        ? Array.from(node.querySelectorAll("[data-activity-id]"), step => step.dataset.activityId)
+        : [node.dataset.messageId ?? node.dataset.activityId];
+      for (const id of ids) if (id !== undefined) found.set(id, node);
+    }
+    return found;
+  };
+  const edge = conversationHistory.getBoundingClientRect().top;
+  const seen = [...places()].map(([id, node]) => ({ id, box: node.getBoundingClientRect() })).filter(({ box }) => box.bottom > edge);
+  return () => {
+    const now = places();
+    const kept = seen.find(({ id }) => now.has(id));
+    if (kept) conversationHistory.scrollTop += now.get(kept.id).getBoundingClientRect().top - kept.box.top;
+  };
+}
+
 export function renderEvents(state, resetScroll = false) {
-  // The entry that brought the text of a message sent in this page takes over its mark.
-  const transcript = [...(state.older ?? []), ...state.events]
-    .map(item => state.matchedEventIds?.has(item.id) ? { ...item, delivery: "delivered" } : item);
-  const rows = [...transcript, ...outboxRows(state, sendAgain)];
+  // The entry that brought the text of a message sent in this page takes over its mark. A picture that the agent shows is a
+  // bubble of the agent, though its entry comes from a tool. The address of a picture needs the session.
+  const transcript = [...(state.older ?? []), ...state.events].map(item => {
+    const shown = state.matchedEventIds?.has(item.id) ? { ...item, delivery: "delivered" } : item;
+    if (item.kind === "picture") return { ...shown, session: state.id, role: "assistant" };
+    return item.pictures?.length ? { ...shown, session: state.id } : shown;
+  });
+  const rows = rowsInOrder(transcript, state, sendAgain);
   const sameView = displayedActivity?.state === state && displayedActivity.generation === state.generation;
   const previous = sameView ? displayedActivity.rows : [];
   const append = !resetScroll && previous.length > 0 && previous.length <= rows.length
@@ -149,6 +189,8 @@ export function renderEvents(state, resetScroll = false) {
   const previousScroll = conversationHistory.scrollTop;
   const selection = globalThis.getSelection?.();
   const selecting = sameView && selection?.anchorNode && !selection.isCollapsed && events.contains(selection.anchorNode);
+  const toEnd = resetScroll || (nearBottom && !selecting);
+  const backToPlace = !append && sameView && !toEnd && [...previous, ...rows].some(didNotArrive) ? readingPlace() : null;
   // New rows after a line of steps belong to that line, or end it. Only this line is built again.
   let from = previous.length;
   if (append && rows.length > from) while (from > 0 && isStep(previous[from - 1])) from--;
@@ -166,7 +208,6 @@ export function renderEvents(state, resetScroll = false) {
   }
   if (!append) {
     // The page tests run this function without the playback module.
-    if (typeof stopPlayback === "function") stopPlayback();
     delete events.dataset.times;
   }
   displayedActivity = { state, generation: state.generation, rows };
@@ -180,7 +221,8 @@ export function renderEvents(state, resetScroll = false) {
     tail?.remove();
     events.append(...eventRows(rows, activityStates, from));
   } else if (rows.length) {
-    const next = eventRows(rows, activityStates);
+    const drawn = eventRows(rows, activityStates);
+    const next = previous.some(item => item.pictures?.length) ? keepPictureRows(drawn, previous, rows) : drawn;
     // A regrouped tool or reconciled send can rebuild the list around a selected reply.
     // Keep the endpoints only when both messages and their markup are unchanged.
     const restore = selecting && saveMessageSelection(selection, next);
@@ -199,7 +241,8 @@ export function renderEvents(state, resetScroll = false) {
   }
   // The page tests run this function without the working line.
   if (typeof showWork === "function") showWork();
-  conversationHistory.scrollTop = resetScroll || (nearBottom && !selecting) ? conversationHistory.scrollHeight : previousScroll;
+  conversationHistory.scrollTop = toEnd ? conversationHistory.scrollHeight : previousScroll;
+  backToPlace?.();
   if (focusedActivityId !== undefined) {
     for (const item of events.querySelectorAll("[data-activity-id]")) {
       if (item.dataset.activityId === focusedActivityId) {
@@ -211,10 +254,11 @@ export function renderEvents(state, resetScroll = false) {
 }
 
 function sameTranscriptEvent(previous, current) {
-  // Stream objects are recreated for each snapshot; all displayed fields are primitives.
+  // Stream objects are recreated for each snapshot; all displayed fields but the list of pictures are primitives.
   const keys = Object.keys(previous);
   return keys.length === Object.keys(current).length
-    && keys.every(key => Object.hasOwn(current, key) && previous[key] === current[key]);
+    && keys.every(key => Object.hasOwn(current, key) && (previous[key] === current[key]
+      || (key === "pictures" && JSON.stringify(previous[key]) === JSON.stringify(current[key]))));
 }
 
 async function loadEarlier(state) {
@@ -231,6 +275,7 @@ async function loadEarlier(state) {
     const known = new Set([...(state.older ?? []), ...state.events].map(item => item.id));
     state.older = [...page.events.filter(item => !known.has(item.id)), ...(state.older ?? [])];
     state.earlier = page.earlier;
+    reconcileOutbox(state);
     if (active?.id === id) {
       const height = conversationHistory.scrollHeight;
       const top = conversationHistory.scrollTop;
@@ -246,7 +291,8 @@ async function loadEarlier(state) {
 }
 
 export function initReplyActions() {
-  const phone = window.matchMedia?.("(max-width: 44rem)") ?? { matches: false };
+  const phone = window.matchMedia?.(PHONE) ?? { matches: false };
+  if (window.addEventListener) keepPhonePlace(phone);
   let drag;
   let suppressTap = false;
   const finish = event => {

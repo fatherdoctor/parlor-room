@@ -1,14 +1,62 @@
 """The routes of the one-to-one sessions: the chat list, the stream, earlier pages, send and stop."""
 
+import json
 import re
 
+from . import pictures
+from .room.api import refusing
+from .onboard.powers import under_tap
 from .person import read_person
-from .routes import Response, Route, Stream, on_session
-from .settings_api import described
+from .room.catalog import open_rooms
+from .routes import Response, Route, Stream, on_session, permitted
+from .settings_api import described, kept_order, ordered_rows
+
+
+# What a viewer gets of a session, by key (docs/designs/card-172.md, section 5.3). A key that is not named here does
+# not reach a viewer: one that a session or an adapter adds later is shown only when it is added here too.
+# Left out of a snapshot: `controls`, and what is about a message of the page (`delivery`, `delivery_id`, `taken_back`,
+# `sent_as`, `hold`). Left out of a summary: `pending`.
+VIEWER_ROW = ("id", "label", "provider", "send", "approvals", "multiline", "kind", "given", "summary")
+VIEWER_SUMMARY = ("status", "working", "lastActivity")
+VIEWER_SNAPSHOT = ("events", "pending", "status", "send", "generation", "earlier", "last_activity", "turn_started_at",
+                   "phase", "context")
+# `earlier` is the position of the page before this one: without it the page cannot ask for the next one.
+VIEWER_PAGE = ("events", "earlier")
+# The values that a viewer always gets, whatever the session says.
+VIEWER_ROW_FIXED = {"send": False, "approvals": False}
+VIEWER_SNAPSHOT_FIXED = {"send": False, "pending": []}
+
+
+def sees_all(request):
+    """Whether the device of the request gets the answer as the session gives it: an operator or an owner, at the
+    time of the request. A viewer does not, and neither does a role of None (a cookie that is gone), an unknown role
+    or a request without a device: they get the form with the least."""
+    return permitted(getattr(getattr(request, "device", None), "role", None), "operator")
+
+
+def chosen(data, keys, fixed=None):
+    """The `keys` of `data` that it has, in the order of `keys`, with the values of `fixed` in place of its own."""
+    if not isinstance(data, dict):
+        return {}
+    return {key: (fixed or {}).get(key, data[key]) for key in keys if key in data}
+
+
+def viewer_row(row):
+    shown = chosen(row, VIEWER_ROW, VIEWER_ROW_FIXED)
+    if "summary" in shown:
+        shown["summary"] = chosen(shown["summary"], VIEWER_SUMMARY)
+    return shown
+
+
+def viewer_snapshot(raw):
+    """The bytes of a snapshot for a viewer, from the bytes of the session: also its slow and its unavailable form."""
+    shown = chosen(json.loads(raw), VIEWER_SNAPSHOT, VIEWER_SNAPSHOT_FIXED)
+    return json.dumps(shown, ensure_ascii=True, separators=(",", ":")).encode()
 
 
 def list_sessions(request):
     include_summary = request.query.get("summary") == ["1"]
+    whole = sees_all(request)
     color, given, members = described(request.settings)
     rows = []
     for item in request.settings.sessions.values():
@@ -19,14 +67,16 @@ def list_sessions(request):
             row["given"] = given[item.id]
         if include_summary:
             row["summary"] = item.summary()
-        rows.append(row)
+        rows.append(row if whole else viewer_row(row))
     # `kind` is the kind of the entry here, so the kind of the room has a name of its own. The page reads the newest
     # message of a room from `/api/room/summary`.
+    # `given` of a group room has only a `face`, its picture in the list.
     # `members` has their colors and faces, so that the list draws each agent as its room does.
     rows.extend({"id": room.id, "label": room.label, "kind": "room", "form": room.form, "room_kind": room.kind,
                  **({"given": given[room.id]} if room.id in given else {}),
                  **({"members": members[room.id]} if room.id in members else {})}
-                for room in request.settings.rooms)
+                for room in open_rooms(request.settings))
+    rows = ordered_rows(rows, kept_order(request.settings, rows))
     site = request.settings.site.description()
     # Only a choice that was made: a site without one answers as it always did.
     if color:
@@ -40,16 +90,47 @@ def named_session(request):
     return request.settings.sessions.get(request.query.get("session", [""])[0])
 
 
-def snapshots(session):
-    while True:
-        yield session.snapshot()
+def snapshots(session, listed=None, whole=True):
+    """The snapshots of a session. With `listed`, which gives the sessions of now, the stream ends when the session is
+    not among them any more: an agent that the person took back is in no stream.
+
+    With `whole` they are the bytes of the session, not encoded again. Without it each one is the viewer's form."""
+    raw = shown = None
+    while listed is None or listed().get(session.id) is session:
+        if whole:
+            yield session.snapshot()
+            continue
+        # The session gives the same bytes for a second, and the same content for much longer.
+        if (now := session.snapshot()) != raw:
+            raw, shown = now, viewer_snapshot(now)
+        yield shown
 
 
 def events(request):
     session = named_session(request)
     if not session:
         return Response(404, {"error": "Unknown session"})
-    return Stream(snapshots(session))
+    # The role of the start holds for the whole stream: server.py ends a stream whose role changed.
+    return Stream(snapshots(session, lambda: request.settings.sessions, sees_all(request)))
+
+
+class WriteOff(Exception):
+    """The person at the page turned "You can write to it" off for this agent, or its owner never gave that power."""
+
+
+def writing(request, act):
+    """`on_session` for a send or a stop. For an agent under the tap whose `write` is off the answer is `409 write_off`,
+    and its gate is not asked. An agent that never asked has no switch, and nothing changes for it."""
+    def checked(session):
+        tap = under_tap(request.settings, session.id)
+        if tap is not None and not tap.write:
+            raise WriteOff
+        return act(session)
+
+    try:
+        return on_session(request, checked)
+    except WriteOff:
+        return Response(409, {"error": "write_off"}, audit={"code": "write_off"})
 
 
 def history(request):
@@ -60,24 +141,33 @@ def history(request):
         with session.lock:
             page = session.adapter.earlier_page(request.query.get("generation", [""])[0],
                                                 request.query.get("before", [""])[0])
+            if hasattr(session, "decorate"):
+                session.decorate(page, history=True)
     except (ValueError, OSError, RuntimeError):
         return Response(409, {"error": "Refresh the conversation"})
-    return Response(200, page)
+    return Response(200, page if sees_all(request) else chosen(page, VIEWER_PAGE))
 
 
+@refusing
 def send(request):
     def act(session):
         message, generation = request.body.get("text"), request.body.get("generation")
         if not isinstance(generation, str) or len(generation) != 32:
             raise ValueError("The draft needs a current session")
-        # "confirmed" when the agent has the message, "pending" while its record does not show it yet.
+        if "pictures" in request.body:
+            return session.send_pictures(pictures.of(request.settings.access), request.device.id,
+                                         message, generation, request.body.get("submission"),
+                                         request.body["pictures"], request.body.get("again"))
         message_id = request.body.get("id")
         if not isinstance(message_id, str) or not re.fullmatch(r"[a-f0-9]{32}", message_id):
             message_id = None
-        delivery = session.send(message, generation, message_id)
-        return {"delivery": delivery} if delivery else None
+        # "confirmed" when the agent has the message, "pending" while its record does not show it yet. Codex keeps a message
+        # from its answer on, also one that waits in its queue for the next turn.
+        word = session.send(message, generation, message_id)
+        delivery = "confirmed" if word in ("turn", "queue") else word
+        return {**({"delivery": delivery} if delivery else {}), **({"queued": True} if word == "queue" else {})}
 
-    return on_session(request, act)
+    return writing(request, act)
 
 
 def control(request):
@@ -88,7 +178,7 @@ def control(request):
             raise ValueError("Invalid turn control")
         session.control(action, token, generation)
 
-    return on_session(request, act)
+    return writing(request, act)
 
 
 ROUTES = {

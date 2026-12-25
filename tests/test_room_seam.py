@@ -149,7 +149,7 @@ class SeamTests(unittest.TestCase):
         done = subprocess.run(
             [sys.executable, "-B", "-m", "parlor_room", "member", "--member", self.member_files[member_id], *argv],
             input=stdin, capture_output=True, encoding="utf-8", timeout=60, cwd=ROOT,
-            env={**os.environ, "PYTHONPATH": str(ROOT), "HOME": str(self.folder)})
+            env={**os.environ, "PYTHONPATH": str(ROOT), "HOME": str(self.folder), "PARLOR_ROOM_HOME": ""})
         return done.returncode, done.stdout, done.stderr
 
     def answer(self, member_id):
@@ -178,10 +178,12 @@ class SeamTests(unittest.TestCase):
         found = re.search(r"asks you: trigger ([0-9a-f]{32})$", out, re.MULTILINE)
         self.assertIsNotNone(found, out)
         trigger, key = found[1], cli.action_key(found[1])
-        header = cli.LOCAL_HEADER.format(label="Desk")
-        image = '  | (image 4x3 image/png 1 KiB: run "parlor-room member image 1")\n'
-        self.assertEqual(out, f"{header}\n[1] operator, local room | {STAMP} | asks you: trigger {trigger}\n"
-                              f"      action key {key}\n  | {ASK}\n{image}")
+        header = cli.LOCAL_HEADER.format(label="Desk").replace("working TRIGGER", "working TRIGGER --room desk")
+        image = '  | (image 4x3 image/png 1 KiB: run "parlor-room member image 1 --room desk")\n'
+        self.assertEqual(out, f"{header}\nYou are @reviewer.\n[1] operator, local room | {STAMP} | asks you: trigger {trigger}\n"
+                              f"      action key {key}\n"
+                              f'      answer with "parlor-room member post {trigger} --room desk"\n  | {ASK}\n{image}'
+                              'When you have read this: "parlor-room member ack 1 --room desk".\n')
         row = self.trigger()
         self.assertEqual({name: row[name] for name in ("trigger_id", "member_id", "trigger_seq", "source", "state")},
                          {"trigger_id": trigger, "member_id": "claude-a", "trigger_seq": 1, "source": "mention",
@@ -210,15 +212,16 @@ class SeamTests(unittest.TestCase):
                                                               "for_seq", "outcome", "outcome_key", "ref_kind",
                                                               "ref_id")},
                          {"sender_id": "claude-a", "sender_role": "agent", "kind": "message", "body": REPLY,
-                          "trigger_id": trigger, "for_seq": None, "outcome": "uncertain", "outcome_key": key,
+                          "trigger_id": trigger, "for_seq": 1, "outcome": "uncertain", "outcome_key": key,
                           "ref_kind": "mail", "ref_id": "t-4821a"})
 
-        # The second member reads the three lines, each with its mark, and is asked nothing.
+        # The second member reads the three lines, each with its mark, and is asked nothing. The person's one is new to it.
         self.assertEqual(self.command("planner-b", "read"), (0, (
-            f"{header}\n[1] operator, local room | {STAMP}\n  | {ASK}\n{image}"
+            f"{header}\nYou are @planner-b.\n{cli.PERSON_LINE.format(numbers='[1]')}\n[1] operator, local room | {STAMP}\n  | {ASK}\n{image}"
             f"[2] agent @reviewer, working on 1 | {STAMP}\n  | On it.\n"
             f"[3] agent @reviewer | {STAMP}\n  | {REPLY}\n"
-            f"  | (reference mail:t-4821a)\n  | (outcome uncertain: action key {key})\n"), ""))
+            f"  | (reference mail:t-4821a)\n  | (outcome uncertain: action key {key})\n"
+            'When you have read this: "parlor-room member ack 3 --room desk".\n'), ""))
 
         # The controller was told of the ask and of the reply: not of the acknowledgement, and not of the repeat.
         self.assertEqual(self.wake.considered, [("desk", 1), ("desk", 3)])
@@ -244,7 +247,11 @@ class SeamTests(unittest.TestCase):
         self.assertEqual(self.command("claude-a", "note", "--to", "planner-b", stdin=READ["notes"][0]["body"]), (0, "", ""))
 
         second = self.answer("planner-b")
+        # The message asked the first member only. The fixture is from before this key, and the first answer has none.
+        self.assertEqual(second.pop("person_new"), [1])
         self.assertEqual((second["triggers"], len(second["items"])), ([], 3))
+        # Only the reply names the ask that it answers. The fixture is a reader's answer from before that key.
+        self.assertEqual([item.pop("in_reply_to", None) for item in second["items"]], [None, None, ask["msg_id"]])
         self.assertEqual(shape({**second, "items": second["items"][1:], "triggers": READ["triggers"]}), shape(READ))
         self.assertEqual((second["notes"][0]["from"], second["notes"][0]["to"]), ("reviewer", "planner-b"))
         self.assertEqual(second["you"], READ["you"])

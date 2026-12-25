@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from parlor_room import room
+from parlor_room import private
 from parlor_room.room import wake_stamp
 from parlor_room.room.wake_stamp import Limits, Taken, give_back, take
 
@@ -429,17 +429,21 @@ class LockTests(StampCase):
 
 
 class ModuleTests(unittest.TestCase):
-    def test_the_module_is_marked_built(self):
-        self.assertIs(wake_stamp.BUILT, True)
-        self.assertIn("wake_stamp", room.BUILT)
+    def test_only_private_and_the_standard_library_are_needed(self):
+        for module in (wake_stamp, private):
+            with self.subTest(module=module.__name__):
+                self.check_imports(module)
 
-    def test_it_imports_the_standard_library_only(self):
-        tree = ast.parse(Path(wake_stamp.__file__).read_text(encoding="utf-8"))
+    def check_imports(self, module):
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
         names = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 names.update(alias.name.partition(".")[0] for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
+                if module is wake_stamp and node.level == 2 and node.module is None:
+                    self.assertEqual([alias.name for alias in node.names], ["private"])
+                    continue
                 self.assertEqual(node.level, 0)
                 names.add(node.module.partition(".")[0])
         self.assertTrue(names)

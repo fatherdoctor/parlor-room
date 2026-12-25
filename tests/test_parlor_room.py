@@ -6,6 +6,8 @@ import json
 import os
 import socket
 import ssl
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -23,8 +25,9 @@ from parlor_room.gemini_terminal import GeminiHandler
 from parlor_room.terminal_gate import Handler
 
 from parlor_room.access import Access
+from parlor_room.main import main
 from parlor_room.server import Handler as WebHandler
-from parlor_room.server import Server, main
+from parlor_room.server import Server
 from parlor_room.sessions import Session, Settings
 from parlor_room.transcript import MAX_HISTORY_SCAN, Receipt, TranscriptAdapter, display, matches_receipt
 
@@ -59,7 +62,7 @@ class ConsoleUserReachTests(unittest.TestCase):
             for caller_uid in (uid, uid + 1):
                 for action in ("status", "send"):
                     with self.subTest(handler=handler.__name__, caller_uid=caller_uid, action=action):
-                        gate = Mock(caller_uid=caller_uid)
+                        gate = Mock(caller_uid=caller_uid, uid=caller_uid, turnstile=threading.RLock())
                         gate.status.return_value = {"ready": True, "generation": "fixture"}
                         gate.send.return_value = True
                         request = {"type": action, "id": "a" * 32, "text": "Fixture"}
@@ -601,7 +604,7 @@ class TranscriptTests(unittest.TestCase):
     def test_a_message_in_the_queue_of_claude_code_is_confirmed_while_the_turn_runs(self):
         # The rows of Claude Code 2.1.355: the queue at Enter, and the prompt when the turn before it ends.
         busy = {"generation": "owner", "ready": True, "phase": "busy"}
-        text = "A long line about the tides. " * 40 + "End"
+        text = "A note about the tides.  \n\nCheck it again when the turn ends."
         marked = f'<pasted_content id="d616">\n{text}\n</pasted_content id="d616">'
         with tempfile.TemporaryDirectory() as directory:
             path, adapter, gate = self.receipt_session(directory, [busy, {"reason": "unconfirmed"}] + [busy] * 5)
@@ -704,6 +707,8 @@ class TranscriptTests(unittest.TestCase):
         row = {"type": "user", "timestamp": now, "message": {"role": "user", "content": message}}
         self.assertTrue(matches_receipt(row, "claude", message, 0))
         self.assertFalse(matches_receipt(row, "claude", message + "!", 0))
+        row["message"]["content"] = "What is one in the log?"
+        self.assertFalse(matches_receipt(row, "claude", message, 0))
 
     def test_the_marks_of_a_paste_are_no_part_of_a_message(self):
         from parlor_room.transcript import claude_typed
@@ -1222,7 +1227,7 @@ class WebTests(unittest.TestCase):
                                      "sessions": []}))
         stdout = io.StringIO()
         with (contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()),
-              patch("parlor_room.server.Access.issue") as issue):
+              patch("parlor_room.access.Access.issue") as issue):
             with self.assertRaises(SystemExit):
                 main(["key", str(config), "http://parlor-room.test"])
         issue.assert_not_called()
@@ -1236,17 +1241,67 @@ class WebTests(unittest.TestCase):
         args = ["key", str(config)]
         origin = "http://parlor-room.test"
         stdout = io.StringIO()
+        # An agent may run these tests, so what is above this process does not count here.
         with (contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()),
-              patch("parlor_room.server.Access.issue", return_value="synthetic-link") as issue):
-            with patch("parlor_room.server.os.geteuid", return_value=1000):
+              patch("parlor_room.onboard.person.agent_above", return_value=False),
+              patch("parlor_room.access.Access.issue", return_value="synthetic-link") as issue):
+            with patch("parlor_room.main.os.geteuid", return_value=1000):
                 with self.assertRaises(SystemExit):
                     main([*args, origin])
-            with patch("parlor_room.server.os.geteuid", return_value=999):
+            with patch("parlor_room.main.os.geteuid", return_value=999):
                 with self.assertRaises(SystemExit):
                     main([*args, "http://unrelated.test"])
                 main([*args, origin])
         issue.assert_called_once_with(reset=True)
         self.assertEqual(stdout.getvalue(), origin + "/#key=synthetic-link\n")
+
+    @unittest.skipUnless(hasattr(os, "openpty"), "needs a pseudo terminal")
+    def test_the_link_stands_alone_on_standard_output(self):
+        config = Path(self.temp.name) / "cli.json"
+        config.write_text(json.dumps({"binds": ["127.0.0.1"], "port": 0, "hosts": ["parlor-room.test"],
+                                     "clients": ["127.0.0.1/32"], "access_file": str(Path(self.temp.name) / "cli-access"),
+                                     "sessions": []}))
+        # The check for a person is not the subject here, and an agent may run these tests.
+        code = ("import sys; from unittest.mock import patch; from parlor_room.main import main; "
+                "patch('parlor_room.main.need_person').start(); main(sys.argv[1:])")
+
+        def run(command, **streams):
+            return subprocess.run([sys.executable, "-B", "-c", code, command, str(config), "http://parlor-room.test"],
+                                  cwd=Path(__file__).resolve().parents[1], check=True, timeout=30, **streams)
+
+        def in_a_pipe(command):
+            done = run(command, capture_output=True, text=True)
+            return done.stdout, done.stderr
+
+        def in_a_terminal(command):
+            # One terminal for each output stream, so that each is read alone.
+            pairs = [os.openpty(), os.openpty()]
+            try:
+                try:
+                    run(command, stdin=pairs[0][1], stdout=pairs[0][1], stderr=pairs[1][1])
+                finally:
+                    # Before the read: a stream with nothing in it then ends, and does not wait.
+                    for _, child_end in pairs:
+                        os.close(child_end)
+                return tuple(everything(main_end) for main_end, _ in pairs)
+            finally:
+                for main_end, _ in pairs:
+                    os.close(main_end)
+
+        def everything(end):
+            data = b""
+            # Linux ends a terminal without a child side with an error.
+            with contextlib.suppress(OSError):
+                while piece := os.read(end, 65536):
+                    data += piece
+            return data.decode().replace("\r\n", "\n")
+
+        for command, action in (("enroll-device", "create_enrollment"), ("key", "reset_access")):
+            for where in (in_a_pipe, in_a_terminal):
+                with self.subTest(command=command, where=where.__name__):
+                    out, err = where(command)
+                    self.assertRegex(out, r"\Ahttp://parlor-room\.test/#\S+\n\Z")
+                    self.assertEqual(json.loads(err)["action"], action)
 
     def test_unchanged_stream_snapshot_still_reports_liveness(self):
         cookie = self.check(200, "POST", "/api/enroll", data={"key": self.access.rotate()}).split(";", 1)[0]
@@ -1282,18 +1337,25 @@ class WebTests(unittest.TestCase):
         self.assertEqual(record["action"], "enroll")
         self.assertEqual(record["result"], "accepted")
 
-    def test_terminal_provider_rejects_multiline_with_clear_error(self):
+    def test_terminal_provider_takes_several_lines_and_refuses_other_controls(self):
+        # Before #307 a line break was refused here with "accepts one line". Now the text rule takes a line feed
+        # (CR LF as one) and a tab, and keeps refusing every other control with a sentence (422). The session of
+        # this test has no gate, so a text that passes the rule ends as "not current" (409).
+        self.assertIs(self.settings.sessions["demo"].description()["multiline"], True)
         self.settings.sessions["demo"].send_enabled = True
         key = self.access.rotate()
         cookie = self.check(200, "POST", "/api/enroll", data={"key": key}).split(";", 1)[0]
-        connection, response = self.request("POST", "/api/send", cookie=cookie,
-                                            data={"session": "demo", "generation": "0" * 32,
-                                                  "text": "Line one\nLine two"})
-        try:
-            self.assertEqual(response.status, 422)
-            self.assertIn("accepts one line", json.load(response)["error"])
-        finally:
-            connection.close()
+        end_mark = "[201~"
+        for text, status in (("Line one\nLine two", 409), ("Line one\r\nLine two", 409), ("One\ttwo", 409),
+                             ("Line one\rLine two", 422), (f"Line one\n\x1b{end_mark}Line two", 422)):
+            with self.subTest(text=ascii(text)):
+                connection, response = self.request("POST", "/api/send", cookie=cookie,
+                                                    data={"session": "demo", "generation": "0" * 32, "text": text})
+                try:
+                    self.assertEqual(response.status, status)
+                    self.assertTrue(json.load(response)["error"])
+                finally:
+                    connection.close()
 
     def test_event_stream_delivers_snapshot_and_ends_on_reset(self):
         cookie = self.check(200, "POST", "/api/enroll", data={"key": self.access.rotate()}).split(";", 1)[0]

@@ -53,7 +53,8 @@ export function stepFailed(item) {
 }
 
 // What happened between two bubbles, as the parts of one line. `folded` has the results that belong to a sent message.
-export function stepParts(items, folded = new Set()) {
+// `whole` keeps each noun, for a reader that hears the line.
+export function stepParts(items, folded = new Set(), whole = false) {
   if (items.length === 1 && items[0].kind === "notice" && !isToolStep(items[0])) return [String(items[0].text ?? "")];
   const tools = items.filter(item => isToolStep(item) && !folded.has(item));
   const peers = items.filter(item => item.kind === "peer");
@@ -62,7 +63,7 @@ export function stepParts(items, folded = new Set()) {
   const calls = new Set(tools.map(callOf)).size;
   const failed = new Set(items.filter(stepFailed).map(callOf)).size;
   // A phone has room for two parts with all of their words. With more, "sent 2" and "got 3" say enough.
-  const messages = [failed, calls, sent, received, notes].filter(Boolean).length > 2 ? String : number => count(number, "message");
+  const messages = !whole && [failed, calls, sent, received, notes].filter(Boolean).length > 2 ? String : number => count(number, "message");
   const parts = [failed && `${failed} failed`, calls && `ran ${count(calls, "tool")}`, sent && `sent ${messages(sent)}`,
     received && `got ${messages(received)}`, notes && count(notes, "note")].filter(Boolean);
   parts[0] = parts[0][0].toUpperCase() + parts[0].slice(1);

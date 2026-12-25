@@ -3,7 +3,8 @@
 import unittest
 
 from parlor_room.messages import (
-    COMMAND_PREFIXES, MAX_MESSAGE, MAX_TEXT, MessageError, approval_field, display_text, validate_message,
+    COMMAND_PREFIXES, MAX_MESSAGE, MAX_TEXT, MessageError, approval_field, display_text,
+    validate_message,
 )
 
 FAMILY = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
@@ -97,6 +98,18 @@ class ValidateMessageTests(unittest.TestCase):
     def test_newline_needs_multiline(self):
         validate_message("one\ntwo", multiline=True)
         self.assert_refused("one\ntwo", multiline=False)
+
+    def test_several_lines_take_a_line_feed_and_a_tab_and_no_other_control(self):
+        # A command sign counts only at the start of the whole text, as in the programs themselves.
+        for message in ("one\n\ntwo", "one  \ntwo", "one\ttwo", "one\n/two", "one\n!two", "one\n#two",
+                        "\n".join(f"line {number}" for number in range(40))):
+            with self.subTest(message=ascii(message[:20])):
+                validate_message(message, multiline=True)
+        end_mark = "[201~"
+        for message in ("one\rtwo", f"one\n\x1b{end_mark}two", f"one\n\u009b{end_mark[1:]}two", "one\n\x07two",
+                        "one\x0btwo", "one\u2028two", "\n/one\ntwo", "\n!one"):
+            self.assert_refused(message, multiline=True)
+
 
 
 if __name__ == "__main__":

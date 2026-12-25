@@ -6,7 +6,7 @@ const vm = require("node:vm");
 const { declarations } = require("./web_source.js");
 const code = "let workingClock = null; let workingSince = null;\n" + declarations(["sessionStatus",
   "showWorkingTime", "workSince", "showWork", "renderSessionStatus", "setSessionStatus", "renderTurnControls",
-  "STALE_DRAFT", "sendBlockReason", "visibleBlockReason", "renderActivity"]);
+  "judgeStop", "STALE_DRAFT", "sendBlockReason", "visibleBlockReason", "renderActivity"]);
 const statusElements = {
   "session-status": { dataset: {}, classList: { toggle(name, on) { statusElements["session-status"].covered = on; } } }, "session-status-text": {}, "working-dots": {}, "working-time": { hidden: true },
   "status-dot": { dataset: {} },
@@ -107,7 +107,85 @@ const composer = html.match(/<form id="composer"[\s\S]*?<\/form>/)?.[0];
 assert.match(composer, /type="button" id="stop-turn"/);
 assert.match(composer, /type="submit" id="send"/);
 assert.match(composer, /<textarea id="message"[^>]*autocorrect="on"[^>]*spellcheck="true"/);
-console.log("Stop and Send are separate controls in the message composer.");
+console.log("Stop and Send are separate elements in the message composer.");
+for (const name of ["box.js", "ui-composer.js", "composer.css"]) {
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, "../parlor_room/web/composer", name), "utf8"),
+    /voice|recognition/i, `${name} has nothing for a voice`);
+}
+
+// What the page says after a press of Stop, from the server's answer and the stream.
+function openStop() {
+  const state = { connection: "connected", generation: "g", canSend: true, status: "Working",
+    controls: { active: true, stop: "one" } };
+  const page = { state, sent: 0, wait: null };
+  const env = {
+    active: { id: "codex" }, states: new Map([["codex", state]]), stopButton: {}, accessRequired() {},
+    setTimeout(callback) { page.wait = callback; return 1; },
+    clearTimeout() { page.wait = null; },
+    renderFooter() { env.renderTurnControls(state); },
+    request: () => new Promise((resolve, reject) => {
+      page.sent += 1;
+      page.answer = { resolve, reject };
+    }),
+  };
+  vm.runInNewContext(declarations(["renderTurnControls", "STOP_WAIT_MS", "turnIsOver", "judgeStop", "stopTurn"]), env);
+  page.button = env.stopButton;
+  page.press = () => env.stopTurn();
+  page.see = change => { Object.assign(state, change); env.renderFooter(); };
+  env.renderFooter();
+  return page;
+}
+
+const taken = page => page.answer.resolve({ ok: true });
+const refused = error => page => page.answer.reject({ status: 422, error });
+const lost = page => page.answer.reject(new TypeError("Failed to fetch"));
+const sees = change => page => page.see({ connection: "connected", ...change });
+const same = sees({});
+const over = sees({ status: "Connected", controls: { active: false, stop: null } });
+const another = sees({ controls: { active: true, stop: "two" } });
+const slow = sees({ status: "Provider is slow.", canSend: false, controls: null });
+const breaks = page => page.see({ connection: "disconnected" });
+const waits = page => page.wait?.();
+// A question is open in the turn, and Stop is still offered: the words after the press are the same.
+const asked = sees({ status: "A question is open in the terminal." });
+const sentences = ["The turn ended.", "Could not stop: a menu is open.", "Stopped. There is text in the terminal's box."];
+const verdicts = [
+  ["no answer yet", [], /^Stopping/],
+  ["taken, and the turn goes", [taken, same, over], /^Stopped/],
+  ["the turn goes before the answer", [over, taken], /^Stopped/],
+  ["another turn at once", [taken, another], /^Stopped/],
+  ["the same turn after the wait", [taken, same, waits], /still works/],
+  ["a question is open, no answer yet", [asked], /^Stopping/],
+  ["a question is open, and the turn goes", [asked, taken, over], /^Stopped/],
+  ["a question is open, and it stays", [asked, taken, same, waits], /still works/],
+  ["the turn ends by itself after that", [taken, waits, over], /^$/],
+  ["a slow provider says nothing about the turn", [taken, slow, waits], /^Stopping/],
+  ["the stream breaks", [taken, breaks, waits], /^Stopping/],
+  ["it is back, and the turn is gone", [taken, breaks, waits, over], /^Stopped/],
+  ["it is back, and the turn still works", [taken, breaks, waits, same], /still works/],
+  ["the answer is lost", [lost, waits, over], /no answer/],
+  ...sentences.map(sentence => [`422: ${sentence}`, [refused(sentence), waits, over],
+    { test: line => line === sentence }]),
+];
+(async () => {
+  for (const [name, steps, line] of verdicts) {
+    const page = openStop();
+    void page.press();
+    for (const step of steps) {
+      step(page);
+      await new Promise(resolve => setImmediate(resolve));
+      if (page.state.controls?.stop === "one") {
+        assert.equal(page.button.disabled, true, `${name}: Stop is gray until the token changes`);
+        await page.press();
+      }
+    }
+    assert.equal(page.sent, 1, `${name}: one press for one token`);
+    const shown = page.state.feedback?.text ?? "";
+    assert.ok(line.test(shown), `${name}: ${shown}`);
+    if (steps.includes(another)) assert.equal(page.button.disabled, false, `${name}: the new turn can be stopped`);
+  }
+  console.log("The word after Stop follows the server's answer and the stream.");
+})().catch(error => { console.error(error); process.exitCode = 1; });
 const header = html.match(/<header class="topbar">[\s\S]*?<\/header>/)?.[0];
 assert.match(header, /id="open-sessions"/);
 assert.match(header, /id="session-title"/);
@@ -216,7 +294,7 @@ const kindEnv = {
   source: null, active: null, document: { hidden: false }, message: { value: "" }, console: { info() {} },
   sessions: [{ id: "codex", label: "Codex", kind: "session" }, { id: "side table", label: "Side table", kind: "room" }],
   states: new Map([["codex", chatState], ["side table", roomState]]),
-  drawer: { close() {} }, approvals: { replaceChildren() {} }, element: () => ({}), stopPlayback() {},
+  drawer: { close() {} }, approvals: { replaceChildren() {} }, element: () => ({}),
   renderFooter() {}, renderSessions() {}, renderEvents() { drawn += 1; }, request: async () => ({}), rememberSession() {},
   roomsSlice: { update(change) { rooms = change(rooms); } },
   setTimeout(callback) { silence = callback; return 1; },

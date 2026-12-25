@@ -12,10 +12,10 @@ from parlor_room.sessions import Settings
 
 
 class InterruptedStream(Handler):
-    def events(self, session):
+    def events(self, snapshots, principal):
         self.server.attempt += 1
         if self.server.attempt > 2:
-            return super().events(session)
+            return super().events(snapshots, principal)
         self.headers_for(200, "text/event-stream; charset=utf-8")
         self.end_headers()
         if self.server.attempt == 1:

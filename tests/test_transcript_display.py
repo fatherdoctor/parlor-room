@@ -11,9 +11,10 @@ from parlor_room.codex_adapter import CodexAdapter
 from parlor_room.transcript import Receipt, TranscriptAdapter, display, display_gemini
 
 
-def codex_text(body):
+def codex_text(body, person=False):
+    row = {"type": "userMessage", "content": [{"type": "text", "text": body}]} if person else {"type": "agentMessage", "text": body}
     events = {}
-    CodexAdapter("/no/socket", "thread")._remember({"id": "a", "type": "agentMessage", "text": body}, events)
+    CodexAdapter("/no/socket", "thread")._remember({"id": "a", **row}, events)
     return events["a"]["text"]
 
 
@@ -62,6 +63,24 @@ class TranscriptDisplayTests(unittest.TestCase):
                 (16384, lambda body: codex_text(body))):
             self.assertEqual(show("x" * limit), "x" * limit)
             self.assertEqual(show("x" * (limit + 1)), "x" * limit + "\n\n[shortened]")
+
+    def test_a_long_message_of_the_person_says_that_it_is_cut(self):
+        def claude(body):
+            return display({"type": "user", "message": {"role": "user", "content": body}})
+
+        def claude_mid_turn(body):
+            return display({"type": "attachment", "attachment": {"type": "queued_command", "prompt": body}})
+
+        def gemini(body):
+            return display_gemini({"step_index": 1, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": body})
+
+        for show in (claude, claude_mid_turn, gemini):
+            for length, end in ((5999, ""), (6000, ""), (6001, "\n\n[shortened]")):
+                with self.subTest(show=show.__name__, length=length):
+                    self.assertEqual([(row.role, row.text) for row in show("x" * length)],
+                                     [("user", "x" * min(length, 6000) + end)])
+        for length, end in ((16383, ""), (16384, ""), (16385, "\n\n[shortened]")):
+            self.assertEqual(codex_text("x" * length, person=True), "x" * min(length, 16384) + end)
 
     def test_claude_history_keeps_received_peers_and_native_durations(self):
         def message(role, content, **more):

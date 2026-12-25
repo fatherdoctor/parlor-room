@@ -12,12 +12,22 @@
 .markdown :is(ul, ol) { padding-inline-start: 1.5em; }
 .markdown li + li { margin-block-start: .3em; }
 .markdown a { color: var(--accent); text-decoration: underline; }
+/* An address in the text is whole for a reader and for a copy. The eye gets as much of it as one line has room for. */
+.markdown a.address { display: inline-block; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .markdown code { font: .9em ui-monospace, monospace; background: var(--raised); padding: .1em .25em; border-radius: .25rem; }
 .markdown pre { max-width: 100%; overflow: hidden; background: var(--raised); border: 1px solid var(--line); border-radius: .25rem; }
 .markdown pre code { display: block; overflow-x: auto; white-space: pre; overflow-wrap: normal; padding: .8em; }
-.code-bar { display: flex; justify-content: flex-start; border-bottom: 1px solid var(--line); padding-inline: .4em; }
-.code-copy { min-height: 44px; padding-inline: .5rem; background-color: transparent; color: var(--muted); font-size: .8125rem; }
-.code-copy[data-done]::after { content: " ✓"; color: var(--ok); }
+/* The one button of a code box stands in its top right corner. The box keeps that column free, so no code lies under it. */
+.markdown pre:has(> .code-bar) { position: relative; min-height: 46px; padding-inline-end: 44px; }
+.code-bar { display: flex; justify-content: flex-start; position: absolute; inset-block-start: 0; inset-inline-end: 0; }
+.code-copy { display: grid; place-items: center; width: 44px; min-height: 44px; padding: 0; background-color: transparent; color: var(--muted); }
+.code-copy:focus-visible { outline-offset: -3px; }
+/* Two sheets, one over the other. After a copy: a check mark. */
+.code-copy::before, .code-copy::after { content: ""; grid-area: 1 / 1; box-sizing: border-box; width: 11px; height: 13px; border: 1.5px solid currentColor; border-radius: 2px; }
+.code-copy::before { translate: -2px -2px; }
+.code-copy::after { translate: 2px 2px; background: var(--raised); }
+.code-copy[data-done]::before { display: none; }
+.code-copy[data-done]::after { width: 7px; height: 13px; translate: 0 -2px; rotate: 45deg; border-width: 0 2px 2px 0; border-radius: 0; background: none; color: var(--ok); }
 .markdown-table { max-width: 100%; overflow-x: auto; }
 /* In a cell, a word that breaks anywhere would make the column one letter wide. The table scrolls instead. */
 .markdown-table :is(th, td) { overflow-wrap: normal; }

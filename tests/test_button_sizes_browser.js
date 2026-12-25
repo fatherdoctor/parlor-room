@@ -52,12 +52,12 @@ const buttonsOf = page => page.evaluate(() => [...document.querySelectorAll("but
     const { width, height } = node.getBoundingClientRect();
     const style = getComputedStyle(node);
     const clear = color => color === "rgba(0, 0, 0, 0)";
-    // The button of a member's row and the line about the kind of a room reach further than their own box.
+    // The button of a member's row, the line about the kind of a room and its three dots reach further than their own box.
     const after = getComputedStyle(node, "::after");
-    const reach = after.position === "absolute" && after.content !== "none" ? parseFloat(after.height) : 0;
+    const [wide, high] = after.position === "absolute" && after.content !== "none" ? [after.width, after.height].map(parseFloat) : [0, 0];
     const edge = style.backgroundClip === "padding-box" ? parseFloat(style.borderTopWidth) : 0;
     const drawn = !clear(style.borderTopColor) && parseFloat(style.borderTopWidth) ? height : clear(style.backgroundColor) ? 0 : height - 2 * edge;
-    return { name: (node.getAttribute("aria-label") ?? node.textContent).trim().slice(0, 40), width, height: Math.max(height, reach),
+    return { name: (node.getAttribute("aria-label") ?? node.textContent).trim().slice(0, 40), width: Math.max(width, wide), height: Math.max(height, high),
       drawn, row: node.matches(".session-button, [role=menuitem]"), face: node.matches(".face-row button") };
   }));
 

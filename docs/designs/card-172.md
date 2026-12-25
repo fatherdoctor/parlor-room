@@ -22,8 +22,8 @@ describes today's behavior, it cites the v0.1 code in this checkout.
 5. **Mail is read from local folders that the host names in the configuration.** Parlor opens them read-only. No role
    and no agent can change, move, send or forward mail through Parlor.
 6. **One policy table.** `routes.py` holds the minimum role of every route. A route without a row stops the start.
-7. **Stubs first, as in v0.2.** New modules land as stubs that refuse. A second person cannot be enrolled until every
-   conversation route enforces roles (task 7 comes after tasks 4 to 6).
+7. **No second person before the checks exist.** The route that makes an account refuses until every conversation route
+   enforces roles (section 11, task 26).
 
 **What stays as it is.** One host process, Python standard library only, packaged page files, loopback by default,
 the [install gate](../setup-and-recovery.md#install-gate), sends and approvals off by default, every registration
@@ -194,13 +194,16 @@ tables unchanged. The whole policy is one file to review.
 | `POST /api/devices/revoke` | viewer | The device is the caller's own, or the caller is an owner |
 | `GET /api/accounts`, `POST /api/accounts`, `POST /api/accounts/update` | owner | The account revision in the request is current. The last-owner rule |
 | `GET /api/sessions`, `GET /api/events`, `GET /api/history` | viewer | The projection of section 5.3 |
-| `POST /api/send`, `POST /api/control`, held-queue actions | operator | Every v0.1 and v0.2 gate. The author of a held send |
+| `POST /api/send`, `POST /api/control` | operator | Every v0.1 and v0.2 gate. The author of a held send, once the queue of issue #22 exists |
 | `POST /api/decision` | operator | The session's `approvals` flag and the adapter's checks |
-| Site settings routes, the action history | owner | The settings revision |
-| `GET /api/room/events`, `GET /api/room/history` | viewer | The projection of section 5.3 |
-| `POST /api/room/send` | operator | The operator pipeline |
-| `GET` and `POST /api/room/settings` | owner | The policy revision |
+| `GET /api/room/events`, `GET /api/room/history`, `GET /api/room/summary` | viewer | The projection of section 5.3 |
+| `GET /api/room/image` | viewer | As today: the room and the image exist |
+| `POST /api/room/send`, `POST /api/room/image` | operator | The operator pipeline |
+| `POST /api/room/nudge` | operator | The word is in `offers` |
+| `POST /api/room/mute`, `/remove`, `/add`, `/profile` | owner | The word is in `offers`; for `profile`, the checks of a chat name |
 | `GET /api/mail`, `GET /api/mail/list`, `GET /api/mail/item` | viewer | The pair is in the caller's grants (section 7) |
+
+Site settings and room settings have no route today. A later route brings its own row: owner.
 
 Answers: `401` when the caller is not signed in, `403` for an action above the role, and the same `404` for a
 resource that is hidden and one that does not exist. Private data keeps `Cache-Control: no-store`.
@@ -212,9 +215,12 @@ A route check is not enough, because one snapshot serves all roles.
 - **Viewer session view.** `send` and `approvals` are false in the session description and the snapshot, `pending`
   is empty, and `controls`, the held queue and the pending count of the summary are left out. The v0.1 page already
   disables its composer and hides prompts on those flags, so a viewer needs no separate page code for sessions.
-- **Viewer room view.** `messages`, `earlier`, `receipts`, `members`, `policy` and `mute` stay. `allowance` and
-  `automation` are left out.
-- **Held sends.** An operator sees the count and state of every held send, and the text of their own only.
+- **Viewer room view.** `room_generation`, `room`, `messages`, `earlier`, `images`, `members`, `removed`, `policy` and
+  `mute` stay. `allowance` and `automation` are left out.
+- **What a role may do with a member.** `offers` holds only the words whose route the role may call, so the page draws
+  no dead entry.
+- **Held sends** (with the queue of issue #22). An operator sees the count and state of every held send, and the text of
+  their own only.
 - **Settings.** The display defaults that every page needs travel in `site` of `/api/sessions`, as today. Editable
   settings come only from the owner routes.
 
@@ -227,13 +233,15 @@ A route check is not enough, because one snapshot serves all roles.
   the others.
 - **Writes.** A send, a control and a decision check the principal inside the access lock, as `post_action` does
   today, so a revocation and a write cannot interleave. Text already handed to a provider cannot be recalled.
-- **Held sends.** Each is bound to its author's account, device and the target generation. At dequeue the server
+- **Held sends** (with the queue of issue #22). Each is bound to its author's account, device and the target generation.
+  At dequeue the server
   checks all three again. A revoked device, a lost operator role or a changed conversation cancels the item without
   dispatch. An uncertain delivery is never retried.
 - **Room posts.** Both posting roles map to the v0.2 operator principal. The sender ID is the account ID, so the
   duplicate key and the budget of five posts a minute belong to a person across their devices. The role is checked
   before the duplicate lookup. The pipeline order, fanout, mentions, triggers, wake limits and receipts do not change.
-  The page shows the account's label beside a human post. The member feed that agents read shows "operator" only, so
+  The snapshot and the history name the authors under `people`, and the page shows the account's label beside a human
+  post. The member feed that agents read shows "operator" only, so
   people's labels do not enter agent transcripts.
 
 ### 5.5 Action history
@@ -258,9 +266,10 @@ body, conversation text or the details of a prompt.
   Revoke. An owner sees all devices by account.
 - **Hidden, not disabled.** A slot entry may name the capability it needs, and `core/slots.js` leaves out entries
   the person lacks. An entry of the `settings` slot that names none is owner-only, except a short list of entry IDs
-  in `core/slots.js` that are open to everyone: This device and Devices. So the v0.2 settings sections need no edit,
-  and a new section is hidden until someone decides otherwise. `ComposerBox` shows a "View only" line in place of
-  the room composer for a viewer. The server refuses the same actions regardless.
+  in `core/slots.js` that are open to everyone: Devices. "This device" is no entry of the slot: `settings/dialogs.js`
+  draws it last, for everyone. So the v0.2 settings sections need no edit, and a new section is hidden until someone
+  decides otherwise. A viewer sees a "View only" line in place of the room's message bar. The server refuses the same
+  actions regardless.
 - **On sign out, expiry, revocation or a changed identity:** close the streams, abort open requests, and clear
   private views, drafts, cursors and pending notifications in every tab. Tabs tell one another through a broadcast
   that carries no credential. The page asks `/api/me` again on focus, and once a minute while Mail is open.
@@ -357,18 +366,20 @@ All three are `GET`. There is no mail route with another method, and a test asse
 | Module | Files (under `parlor_room/`) | Change |
 |---|---|---|
 | access | `access.py`, `audit.py`, `enroll_limit.py` (new), `access_api.py` (new) | The version-2 file, the throttle, account and device routes, audit fields |
-| http | `server.py`, `routes.py` | Resolve the principal, `PERMISSIONS`, two modules in the tuple, `--account` on the command line |
-| sessions | `sessions_api.py`, `sessions.py`, `snapshot.py`, `held_queue.py` | Projection by role, authored held sends, the call to `mail.parse_pairs` |
-| room | `room/api.py` | Account ID as sender, viewer projection. `pipeline.py` stays frozen |
+| http | `server.py`, `routes.py`, `main.py` (new: `main()` moved out of `server.py`) | Resolve the principal, `PERMISSIONS`, two modules in the tuple, `--account` on the command line |
+| sessions | `sessions_api.py`, `sessions.py`, the queue module of issue #22 | Projection by role, authored held sends, the call to `mail.parse_pairs` |
+| room | `room/api.py`, `room/api_images.py` | Account ID as sender and as the name of both budgets, projection by role |
+| room, before sign-in | `room/roster.py` (new, moved out of `room/members.py`), `private.py` (new) | The clean ground of section 11: no new behavior |
+| room, replies | `room/triggers.py`, `room/pipeline.py`, `room/store.py`, `room/fanout.py` | A final message names its ask; a call that broke off has a visible end |
 | mail (new) | `mail.py`, `mail_api.py` | The folder reader and the three routes |
 
 **Browser** (under `parlor_room/web/`)
 
 | Module | Folder | Change |
 |---|---|---|
-| core | `core/`, `app.js`, `modules.js`, `index.html` | The `me` slice, the `/api/me` gate, purge on identity loss, capability on a slot entry. Opened once for this, then frozen again |
+| core | `core/`, `app.js`, `modules.js`, `index.html` | The `me` slice, the `/api/me` gate, purge on identity loss, capability on a slot entry. A new folder needs its line in `modules.js` and its stylesheet link in `index.html` |
 | access (new) | `access/` | The sign-in shell, People, Devices |
-| composer | `composer/` | The "View only" line |
+| room-feed | `room-feed/index.js`, `room-feed/feed.js`, `room-feed/message.js` (new, moved out of `feed.js`) | The "View only" line; the label beside a person's post |
 | mail (new) | `mail/` | The mail view |
 
 **Sources** ([docs/sources](../sources/index.md#v03-mail-room)). All server pieces are learn only, as in v0.2.
@@ -390,111 +401,280 @@ All three are `GET`. There is no mail route with another method, and a test asse
 |---|---|
 | A new route ships with no role | The start check of `PERMISSIONS`. A test calls every route as each role and signed out |
 | A viewer snapshot leaks a prompt or held text | Projection tests compare the viewer answer with a fixed key list, for snapshot, summary, stream and history |
+| A second person exists before every route knows roles | `POST /api/accounts` refuses until task 26, which comes after every check |
 | A demoted person's open stream keeps running | The revision check each second. A test demotes during a stream and during a slow history read |
 | A revoked device's queued send is delivered | The three checks at dequeue. A test revokes between enqueue and idle |
+| A post budget per person, an image budget per device | An image binds to a post through the name of the post's budget (`room/images.py`, `attach`). Task 22 changes both names in one pull request |
 | Two people redeem one link | One lock, one winner. A test races two redemptions |
 | The last owner locks everyone out | The last-owner rule under the lock. `key` at the terminal recovers |
 | A folder is swapped for a link after start | The recorded device and inode, the walk without links, the check on every read |
 | Reading mail changes it | The reader has no write call. A test compares content, times, names and folder before and after repeated reads |
 | A mail title carries markup | Text nodes only. A browser test with hostile text under the real header |
-| A late mail answer lands in another person's view | The request generation and the purge on identity change. A two-tab test |
+| A late mail answer lands in another person's view | The request generation, and a changed identity loads the page again. A two-tab test |
+| An unconfirmed room post of one person appears for the next | The page keeps such a post in the tab's session storage. A changed identity clears it before the page loads again |
 | The sign-in log leaks a key or address | The audit allow-list. A test calls `audit` with a `key` field and expects a failure |
 
 ## 10. Open points
 
 1. **The mail file contract (section 7.1) is a proposal.** Confirm it against the real producer of the folders
-   before task 11 starts. A different format changes `mail.py` only.
-2. **Who may mute.** Room settings, mutes included, are owner-only here. An operator mute only reduces automatic
-   activity, so it could be allowed later. It would need a split of the room settings route.
+   before task 10 starts. A different format changes `mail.py` only.
+2. **Who may mute.** Mute, remove, add and the chat name of a member are owner-only here, and Nudge is for operators
+   too. An operator mute only reduces automatic activity, so it could be allowed later. That is one word in
+   `PERMISSIONS`.
 3. **Head-of-line held sends.** A "Not delivered" item blocks the session's queue for everyone until its author or
    an owner removes it. If that proves awkward in use, a later change can skip to the next author's item.
 4. **Windows.** Mail is refused there until the folder checks have an equivalent proof on that platform.
+5. **Reading the action history.** Section 2 gives it to an owner, and no route or screen for it is designed. The
+   records are in the server's log. **Recommendation:** leave it there in v0.3.
+6. **An ask that only ran out of its hour.** Task 24 writes a notice when a call broke off, ran out of its time or was
+   stopped. An ask that nobody answered simply ends today, and the room is meant to be quiet.
+   **Recommendation:** no notice for it.
+7. **The answer and its ask on the page.** Task 7 carries the link in the data. **Recommendation:** the page draws
+   nothing for it in v0.3.
+8. **"Mail behind a chat line"** stands in the roadmap for v0.3 and not in this design. **Recommendation:** move that
+   row to the next version. A room can already link a reference to an outside address.
 
 ## 11. Build tasks
 
-Each item is one pull request. **Sizes:** `mech` is an edit with no design choice left. `build` is feature work
-inside a settled interface. `deep` holds a security boundary or a race: its pull request states the safety reasoning,
-adds tests that fail without the change, and gets a review by two different models, as the v0.2 safety gates do.
+Each item is one pull request and one coding run of about 30 minutes, with its tests. **Sizes:** `mech` is an edit with
+no design choice left. `build` is new code inside a settled interface. `deep` holds a security boundary or a race: its
+pull request states the safety reasoning, adds tests that fail without the change, and gets a review by two different
+models.
 
-All tests use invented data, temporary folders and local sockets. Tasks 5, 6 and 11 can run in parallel after
-task 4. Tasks 9, 10 and 12 can run in parallel once the tasks they name are merged.
+**How the plan is made wide.** Tasks that remove lines come first. Tasks 4 and 8 fix every shared name, for the server
+and for the page. After them a task is built against those names, the fakes of `tests/v03_fakes.py` and the answers that
+sections 5 and 7 describe. "After" names only what a task cannot be built without, or an earlier task that edits the
+same file. No two tasks of one step name the same file. Words for the pages of `docs/` go into the pull request under
+"For the docs"; only the task that names a page edits it.
 
-1. **mech: Record v0.3 in the architecture page.** After: this design.
-   Files: `docs/architecture.md`.
-   Copy sections 5.2, 5.5 and 8 of this page into it: the two new modules in the route tuple, the `Device` fields,
-   the audit fields, the new server and browser modules, the slot capability and the source rows.
+**No second person before the checks exist.** This is a refusal in the code and not an order of the tasks:
+`POST /api/accounts` answers `503 not_built` from task 4 on, and task 26 fills it.
 
-2. **deep: Version the access file.** After: 1.
-   Files: `parlor_room/access.py`, `tests/test_access.py`, `docs/setup-and-recovery.md`.
-   Accounts, invitations, devices, revisions and `resolve(token)`. `key` creates the first owner. The existing calls
-   of `server.py` keep working for that one owner. Tests: refusal of a version-1 file, a redemption race, expiry, the
-   device limit with no eviction, one device revoked out of two, the last-owner rule, malformed state.
+**[Issue #22](https://github.com/fatherdoctor/parlor-room/issues/22) goes first** where the two meet. It edits
+`sessions.py`, `snapshot.py` and `terminal_gate.py`, and it brings the queue that
+[the page guide](../using-the-page.md) describes and the code does not have. Tasks 23 and 25 wait for it. Task 10 adds
+one call to `sessions.py` and does not wait: whichever merges second takes the other's lines in.
 
-3. **build: Throttle and record sign-ins.** After: 2.
-   Files: `parlor_room/enroll_limit.py` (new), `parlor_room/audit.py`, `parlor_room/server.py` (the enroll branch),
-   `tests/test_enroll_limit.py`, `tests/test_audit.py`, `docs/security-model.md`.
-   Tests: both counters, `Retry-After`, one answer for every kind of bad key, forwarded headers ignored, no secret
-   or address in a record.
+All tests use invented data, temporary folders and local sockets.
 
-4. **deep: Principal, policy table and stubs.** After: 3.
-   Files: `parlor_room/routes.py`, `parlor_room/server.py`, `parlor_room/sessions.py` (the `parse_pairs` call),
-   `parlor_room/access_api.py`, `parlor_room/mail_api.py`, `parlor_room/mail.py` (three stubs),
-   `tests/test_routes.py`, `docs/security-model.md`.
-   The stubs refuse every request, and `parse_pairs` refuses a non-empty `mail` block. Tests: every route as each
-   role and signed out, a route with no row, the stream slot limit, revocation during a stream and a history read.
+### 11.1 The shared names
 
-5. **deep: Project sessions by role and bind held sends.** After: 4.
-   Files: `parlor_room/sessions_api.py`, `parlor_room/sessions.py`, `parlor_room/snapshot.py`,
-   `parlor_room/held_queue.py`, `tests/test_sessions_roles.py`, `docs/using-the-page.md`.
-   Tests: the viewer key list, held text for its author only, an owner removing without reading, a stale target,
-   revocation and demotion before dispatch, no retry.
+| Name | Meaning | Made by |
+|---|---|---|
+| `access.principal(token)` | `Principal(device_id, account_id, role, revision, mail)` of a cookie, or None | 4 for the file of today, where every valid cookie is one owner; 12 |
+| `access.accounts()`, `access.change(edit)` | The accounts and devices without a digest; one read, `edit(record)` and write under the lock, with the last-owner rule | 12; the fake: 4 |
+| `routes.PERMISSIONS`, `routes.capabilities(role)` | The minimum role of each route; the words `read`, `write` and `administer` that a role has, as the columns of section 2 | 4 |
+| `enroll_limit.Limit.reserve(peer)`, `.give_back(peer)` | The seconds to wait, 0 when the try may go on; a success gives its place back | 9 |
+| `mail.parse_pairs(config)`, `mail.Reader(pairs)` with `counts`, `page` and `item` | The checked pairs; the three reads of section 7.3 for one pair | 10; the fake: 4 |
+| `core/me.js` | The store slice `me` with the answer of `/api/me`. Before task 16 it holds one owner | 8 |
+| `provide(slot, { …, needs })` | The capability that an entry needs. A `settings` entry without one needs `administer` | 8 |
+| `people` in the room's snapshot and history | The label of each account that wrote a message in it, by account ID | 22; used by 21 |
 
-6. **build: Attribute room posts to a person.** After: 4.
-   Files: `parlor_room/room/api.py`, `tests/test_room_api.py`.
-   Tests: one budget across two devices, separate duplicate keys for two people, the viewer projection, a refused
-   post opens no trigger and no wake, the member feed shows no label.
+### 11.2 Step 1: remove, and fix the names
 
-7. **deep: Accounts, devices and targeted enrollment.** After: 5 and 6.
-   Files: `parlor_room/access_api.py`, `parlor_room/access.py`, `parlor_room/server.py` (the `--account` argument),
-   `tests/test_access_api.py`, `docs/setup-and-recovery.md`.
-   The first task that can create a second person. Tests: a stale revision, self-promotion, revoking another
-   person's device as operator, a role change ending all of that person's sessions, `key` recovery with two owners.
+1. **mech: The tests of stubs and the exact-function tables go.** After: this design.
+   Files: `tests/test_room_stubs.py`, `tests/test_room_pipeline.py`, `tests/test_room_members.py`.
+   Delete the tests of a stub's behavior (55 of them are always skipped), the start-check tests with a missing mark, and
+   the tables that list every function of a room module. The two checks of the fakes look only at the calls that a fake
+   has. `test_room_pipeline.py` takes `main` from `parlor_room.__main__`, so task 2 does not meet it.
+   Tests: a new top-level function in `room/policy.py` breaks no test; the rest passes unchanged. About 350 lines less.
 
-8. **build: Gate the page on identity.** After: 7.
-   Files: `parlor_room/web/app.js`, `parlor_room/web/modules.js`, `parlor_room/web/index.html`,
-   `parlor_room/web/core/api.js`, `parlor_room/web/core/store.js`, `parlor_room/web/core/stream.js`,
-   `parlor_room/web/core/slots.js`, `parlor_room/web/access/index.js`, `parlor_room/web/access/access.css`,
-   `parlor_room/web/mail/index.js`, `parlor_room/web/mail/mail.css` (two module stubs), `tests/web_source.js`,
-   `tests/test_core_identity.js`.
-   Tests: nothing loads before `/api/me`, two tabs, a changed account, a late event after sign out, a settings
-   entry with no capability hidden from an operator, This device shown to a viewer.
+2. **mech: `main()` out of `server.py`, and packages by pattern.** After: this design.
+   Files: `parlor_room/server.py`, `parlor_room/main.py` (new), `parlor_room/__main__.py`, `pyproject.toml`, and the
+   imports and patches of `tests/test_parlor_room.py`, `tests/test_http_bytes.py`, `tests/test_registry.py`,
+   `tests/test_room_cli.py`, `tests/test_setup_refusals.py`, `tests/test_room_member_image.py` and
+   `tests/test_first_setup.py`.
+   Move the function as it is. `[tool.setuptools.packages.find]` with `parlor_room*` takes the place of the fixed list.
+   Tests: every subcommand as before; the release check installs and starts the server.
 
-9. **build: People and devices screens.** After: 8.
-   Files: `parlor_room/web/access/index.js`, `parlor_room/web/access/people.js`,
-   `parlor_room/web/access/devices.js`, `parlor_room/web/access/access.css`, `notices/access.txt`,
-   `tests/test_access_people.js`, `docs/using-the-page.md`.
-   Tests: a role change, a mail grant, losing one of two devices, the view of a viewer.
+4. **deep: The server's shared names.** After: this design.
+   Files: `parlor_room/routes.py`, `parlor_room/access.py` (`principal` for the file of today),
+   `parlor_room/access_api.py`, `parlor_room/mail_api.py` (both new, every route answers `503 not_built`),
+   `tests/v03_fakes.py`, `tests/test_routes.py`.
+   `PERMISSIONS` as section 5.2 has it, `capabilities`, the five fields on `Device`, two names in `MODULES`. The
+   assertion that writes `routes.MODULES` a second time goes, and the test takes `main` from `parlor_room.__main__`.
+   Tests: a route with no row and a row with no route are errors; every route of the real table has its row; the fake
+   access and the fake reader answer in the shape of 11.1.
 
-10. **build: View-only composer.** After: 8.
-    Files: `parlor_room/web/composer/box.js`, `parlor_room/web/composer/composer.css`,
-    `tests/test_composer_view_only.js`.
-    Tests: a viewer in a session and in the room, the 360 px width test still green.
+8. **build: The page's shared names.** After: this design.
+   Files: `parlor_room/web/modules.js`, `parlor_room/web/index.html`, `parlor_room/web/core/slots.js`,
+   `parlor_room/web/core/me.js` (new), `tests/test_page_names.js`, and the stubs that later tasks fill:
+   `parlor_room/web/access/` with `index.js`, `people.js`, `people.css`, `devices.js` and `devices.css`, and
+   `parlor_room/web/mail/` with `index.js`, `view.js` and `mail.css`.
+   Two lines in the module list, three stylesheet links, the slot `view:mail`, `needs` on a slot entry.
+   Tests: an entry that the role may not use is left out; a `settings` entry without `needs` is hidden from an operator;
+   with the owner of today the page looks as before.
 
-11. **deep: Read mailbox pairs.** After: 4, and open point 1.
-    Files: `parlor_room/mail.py`, `tests/test_mail.py`, `docs/configuration.md`.
-    Tests: overlapping and swapped folders, links, special files, a second hard link, a wrong owner, each limit,
-    invalid text, and unchanged content, times, names and folder after repeated reads.
+9. **build: The throttle and the audit fields.** After: this design.
+   Files: `parlor_room/enroll_limit.py` (new), `parlor_room/audit.py`, `tests/test_enroll_limit.py`,
+   `tests/test_audit.py`.
+   Tests: both counters over a simulated clock, a success gives its place back, two peers, the six new fields, a role
+   that is none of the three words, a `key` field fails.
 
-12. **build: Serve mail to granted people.** After: 7 and 11.
-    Files: `parlor_room/mail_api.py`, `tests/test_mail_api.py`, `docs/security-model.md`.
-    Tests: counts, filters, search, pages, an ID from another pair, a move between list and open, a lost grant
-    between pages, incomplete scans, and no mail route with a write method.
+10. **deep: Read mailbox pairs.** After: this design, and open point 1.
+    Files: `parlor_room/mail.py` (new), `parlor_room/sessions.py` (the call of `parse_pairs`), `tests/test_mail.py`,
+    `docs/configuration.md`.
+    Tests: overlapping and swapped folders, links, special files, a second hard link, a wrong owner, each limit, invalid
+    text, and unchanged content, times, names and folder after repeated reads; a configuration without `mail` is as
+    before.
 
-13. **build: The mail view.** After: 9 and 12.
-    Files: `parlor_room/web/mail/index.js`, `parlor_room/web/mail/list.js`, `parlor_room/web/mail/item.js`,
-    `parlor_room/web/mail/mail.css`, `notices/mail.txt`, `tests/test_mail_view.js`, `docs/using-the-page.md`.
-    Tests: stale searches, hostile text, an incomplete scan, an empty and a failed folder, returning to the room.
+### 11.3 Step 2: twelve tasks at once
 
-14. **mech: Upgrade guide and whole-flow test.** After: 10 and 13.
-    Files: `README.md`, `docs/setup-and-recovery.md`, `tests/test_multiuser.js`.
-    Walk through the first owner, a second person, two devices, view-only browsing and revoking one device.
+3. **mech: The stub machinery goes.** After: 1.
+   Files: `parlor_room/room/__init__.py`, the line `BUILT = True` in the modules of `parlor_room/room/`, the three
+   guards in `room/wake_owner.py`, `room/runner.py` and `codex_read_bridge.py`, and the assertions about `BUILT` and
+   `ALLOW_STUBS` in the tests of those modules.
+   Only deletions, one to eight lines in a file. `MODULES` stays for the order of the schemas, and the refusal of a room
+   on Windows stays. Tests: a room starts; a room on Windows does not; no `BUILT` is left.
+
+11. **deep: Ask the table on every request.** After: 2, 4 and 9.
+    Files: `parlor_room/server.py`, `tests/test_server_roles.py`.
+    The start check of the table, `403` above the role, the principal again at each look of a stream and before a slow
+    answer, three streams for one person, the throttle at `/api/enroll`, the actor in each record.
+    Tests: every route as each role and signed out, over the fake access; a demotion during a stream and during a
+    history read; the slot limit; `429` with `Retry-After`; one body for every kind of bad key; a forwarded header
+    changes nothing.
+
+12. **deep: Version the access file.** After: 2 and 4.
+    Files: `parlor_room/access.py`, `parlor_room/main.py` (`--account`), `tests/test_access_file.py`,
+    `tests/test_access_accounts.py` (new), `tests/test_parlor_room.py`.
+    Accounts, invitations, devices, revisions. `key` makes the first owner. Tests: refusal of a version-1 file, a
+    redemption race, expiry, the fifth device refused with nothing evicted, one device revoked out of two, the
+    last-owner rule, a link for a disabled account, malformed state.
+
+13. **deep: Sessions by role.** After: 4.
+    Files: `parlor_room/sessions_api.py`, `tests/test_sessions_roles.py`.
+    The viewer's form is made from the answer that the session gives, so `sessions.py` and `snapshot.py` stay as they
+    are. Tests: the key list of a viewer for the list, the summary, the stream and a page of history; an operator's
+    answers are as before.
+
+14. **deep: Accounts and devices.** After: 4.
+    Files: `parlor_room/access_api.py`, `tests/test_access_api.py`.
+    `GET /api/me`, the list and the change of an account, the revocation of a device. Making an account still refuses.
+    Tests, over the fake: a stale revision, self-promotion, another person's device as operator, the last owner, no
+    digest and no link in any answer.
+
+15. **build: Serve mail to granted people.** After: 4.
+    Files: `parlor_room/mail_api.py`, `tests/test_mail_api.py`.
+    Tests, over the fake reader: a pair outside the grants and an unknown pair give the same `404` before the reader is
+    asked; filters, search and pages; a grant lost between two pages; an incomplete scan; no mail route has another
+    method than `GET`.
+
+16. **build: Identity before anything else.** After: 8.
+    Files: `parlor_room/web/app.js`, `parlor_room/web/core/me.js`, `parlor_room/web/core/stream.js`,
+    `tests/test_core_identity.js`.
+    `/api/me` comes first. A lost or changed identity ends the streams, clears the saved room posts and loads the page
+    again, so nothing of the person before is left in memory. Tests: no other request before `/api/me`; two tabs; a
+    changed account; a late event after sign-out.
+
+17. **build: The People section.** After: 8.
+    Files: `parlor_room/web/access/people.js`, `parlor_room/web/access/people.css`, `notices/access.txt`,
+    `tests/test_access_people.js`.
+    Tests: a role change and a mail grant with the account's revision; the command for a new link; a refusal is words
+    on the page; hostile text in a label.
+
+18. **build: The Devices section.** After: 8.
+    Files: `parlor_room/web/access/devices.js`, `parlor_room/web/access/devices.css`, `tests/test_access_devices.js`.
+    Open to everyone. "Sign out this device" stays where it is, in `settings/dialogs.js`. Tests: revoking one of two
+    own devices; an owner sees all by account; a viewer sees their own.
+
+19. **build: The mail view.** After: 8.
+    Files: `parlor_room/web/mail/index.js`, `parlor_room/web/mail/view.js`, `parlor_room/web/mail/mail.css`,
+    `notices/mail.txt`, `tests/test_mail_view.js`.
+    Tests: a stale search answer, hostile text, an incomplete scan, an empty and a failed folder, the place in the list
+    after Back, and the room as it was.
+
+20. **build: A viewer in a room.** After: 8.
+    Files: `parlor_room/web/room-feed/index.js`, `tests/test_room_view_only.js`.
+    The line "View only" in place of the message bar, and no chat-name controls without `administer`. The menu of a face
+    needs nothing: it draws the words of `offers`. Tests: a viewer and an operator, 360 px wide.
+
+21. **build: The name beside a person's post.** After: 8.
+    Files: `parlor_room/web/room-feed/message.js` (new), `parlor_room/web/room-feed/feed.js`,
+    `tests/test_room_feed.js`.
+    First move `Message()` and its helpers out of `feed.js` as they are. Then a post of another person shows the label
+    from `people`, and an own one still says "You". Tests: two people, a post from before the upgrade ("Operator"), an
+    account that is gone.
+
+### 11.4 Step 3
+
+5. **deep: One check for owner-only files, first half.** After: 3.
+   Files: `parlor_room/private.py` (new), `parlor_room/room/runner.py`, `parlor_room/room/wake_stamp.py`,
+   `parlor_room/room/wake_ledger.py`, `parlor_room/room/wake_owner.py`, `tests/test_private.py`.
+   `file(info)`: a regular file of this account with mode 0600. `folder(info)`: a folder of this account with no right for
+   anybody else. The copies differ today: a folder with mode 0500 passes for the stamp file and is refused for the
+   runner. Tests, one table: owner, kind and each mode, for both calls.
+
+6. **mech: The roster out of `members.py`.** After: 3.
+   Files: `parlor_room/room/roster.py` (new), `parlor_room/room/members.py`.
+   Move `Site`, `Removal`, `Profiles` and `Roster` as they are; `members.py` imports them, so no caller changes. The
+   proof of a caller, the verbs and the socket stay. Tests: the existing ones, unchanged.
+
+7. **build: A final message names the ask that it answers.** After: 3.
+   Files: `parlor_room/room/triggers.py`, `parlor_room/room/pipeline.py`, `parlor_room/room/store.py`,
+   `parlor_room/room/fanout.py`, `tests/test_room_triggers.py`, `tests/test_room_store.py`, `tests/test_room_fanout.py`.
+   `consume` gives the `seq` of the message that asked, as `working` does, and the reply keeps it in the column `for_seq`
+   that is there today. The page's event and a member's `read` give the ID of that message as `in_reply_to`. No new
+   column. In `read`, a message of a person is always from `operator`, whatever its sender ID is; task 22 needs it.
+   Tests: a reply, a reply by handoff, a message that answers nothing, an ask that was pruned, a row from before the
+   change, a payload that names an ask of its own.
+
+22. **deep: Room posts by person, and the room by role.** After: 3 and 4.
+    Files: `parlor_room/room/api.py`, `parlor_room/room/api_images.py`, `tests/test_room_api.py`,
+    `tests/test_room_api_images.py`.
+    The account ID as the sender of a post, and as the name of the budgets of posts and of images, both in this pull
+    request. `people`. The viewer's room without `allowance` and `automation`, and `offers` with only the words that the
+    role may use. Tests: one budget across two devices; an image sent from one device and posted from the other; the same
+    `client_msg_id` from two people; a refused post opens no trigger and no wake; the key list of a viewer.
+
+23. **deep: Held sends by author.** After: 13, and issue #22.
+    Files: the queue module that issue #22 makes, `parlor_room/sessions.py`, `parlor_room/sessions_api.py`,
+    `tests/test_held_authors.py`.
+    Tests: the text for its author only; an owner removes without reading; a stale target; a revocation and a demotion
+    between enqueue and dispatch; nothing is sent twice.
+
+### 11.5 Steps 4 and 5: the whole
+
+24. **build: A call that broke off has a visible end.** After: 7.
+    Files: `parlor_room/room/triggers.py`, `tests/test_room_triggers.py`.
+    When a member ends an ask with `failed`, `timeout` or `stopped`, the room writes one notice with the `for_seq` of
+    the ask. The room already says "Wakes stopped for …" and names the limit of handoffs; those stay the only others.
+    Tests: one notice for one ask, also after a repeat and a restart; none after `declined`; none after a reply.
+
+25. **deep: One check for owner-only files, second half.** After: 5 and 7, and issue #22.
+    Files: `parlor_room/terminal_owner.py`, `parlor_room/terminal_gate.py`, `parlor_room/codex_read_bridge.py`,
+    `parlor_room/first_setup.py`, `parlor_room/room/store.py`, `parlor_room/room/cli.py`.
+    The copies in these six files use `private.py`. Tests: the existing ones of each file; a database with mode 0400 is
+  refused
+    with words that name the mode.
+
+26. **deep: The second person.** After: 10, 11, 12, 14, 15, 22 and 23.
+    Files: `parlor_room/access_api.py`, `tests/test_second_person.py`.
+    `POST /api/accounts` makes an account. This is the first moment at which two people can exist, so the test runs the
+    real server with the real access file: every route of the table as owner, operator, viewer and signed out; a role
+    change ends that person's streams and devices and no other's; no label in what an agent reads; `key` recovers with
+    two owners.
+
+27. **build: The page with two people.** After: 16 to 21, and 26.
+    Files: `tests/test_multiuser.js`.
+    The first owner, a second person, two devices, a viewer in a chat, in a room and in Mail, and one revoked device.
+
+28. **mech: The pages of the documentation.** After: 26.
+    Files: `docs/architecture.md`, `docs/security-model.md`, `docs/using-the-page.md`, `docs/setup-and-recovery.md`,
+    `README.md`, `AGENTS.md`.
+    The words that each pull request left under "For the docs", the module tables of section 8 and the upgrade guide.
+
+### 11.6 What can run together
+
+| Step | Tasks that can run at the same time | Count | Waits for |
+|---|---|---|---|
+| 1 | 1, 2, 4, 8, 9, 10 | 6 | this design; 10 also for open point 1 |
+| 2 | 3, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21 | 12 | 3 for 1; 11 for 2, 4, 9; 12 for 2, 4; 13 to 15 for 4; 16 to 21 for 8 |
+| 3 | 5, 6, 7, 22, 23 | 5 | 5, 6, 7 for 3; 22 for 3, 4; 23 for 13 and issue #22 |
+| 4 | 24, 25, 26 | 3 | 24 for 7; 25 for 5, 7 and issue #22; 26 for 10, 11, 12, 14, 15, 22, 23 |
+| 5 | 27, 28 | 2 | 26; 27 also for 16 to 21 |
+
+**The longest chain** is five tasks: 1, 3, 22, 26, 27. A second of the same length is 4, 13, 23, 26, 27, and it also waits
+for issue #22. When that issue is late, everything but 23, 25, 26, 27 and 28 can still be built.
+
+The numbers 4 (the policy table) and 8 (the capability of a slot entry) are kept, because later design pages name them.

@@ -287,8 +287,8 @@ class IdleTests(AgyCase):
         self.pane.dialog = UPGRADE
         self.assertEqual(self.wake(), refused("busy"))
         watch, sent = self.watches[0], []
-        with patch.object(wake_owner.cli, "load_member", lambda path: path), \
-                patch.object(wake_owner.cli, "call", lambda member, verb, **fields: sent.append((member, verb))):
+        with patch.object(wake_owner.cli, "load_member", lambda path, shared: SimpleNamespace(id=None, path=path)), \
+                patch.object(wake_owner.cli, "call", lambda member, verb, **fields: sent.append((member.path, verb))):
             self.assertIs(watch.step(), True)
             self.ticks += 2
             self.assertIs(watch.step(), True)
@@ -454,6 +454,24 @@ class RediscoverTests(AgyCase):
                 self.assertEqual(self.wake(), refused("unavailable"))
                 self.assert_nothing_typed()
                 self.assertEqual((self.gate.pane, self.audits), ("%1", [("gate_wake", "unavailable")]))
+
+    def test_a_search_by_the_clock_takes_no_pane_for_a_transcript_without_a_pin(self):
+        self.restart()
+        self.gate.transcript_identity = None
+        self.assertEqual(self.gate.search(), "none")
+        self.assertEqual((self.gate.pane, self.gate.owner_current()), ("%1", False))
+        self.assert_nothing_typed()
+
+    def test_a_wake_after_a_relink_with_no_record_is_the_only_line_until_its_receipt(self):
+        self.restart()
+        self.short()
+        self.pane.records = False
+        self.assertEqual(self.wake(), refused("unconfirmed"))
+        # The process lives and its screen is idle, and nothing more is typed.
+        self.pane.status_line = IDLE_FOOTER
+        self.now += 400
+        self.assertEqual(self.wake(), refused("unavailable"))
+        self.assertEqual((self.pane.pasted, self.gate.status().get("away")), ([WAKE_LINE], "no_receipt"))
 
     def test_a_server_of_another_owner_is_not_searched(self):
         self.restart()

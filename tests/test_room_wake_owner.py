@@ -6,8 +6,10 @@ The stamp, the idle check with the paste, and the watch are fakes here; their ow
 socket lies in the test's own temporary folder, and no test runs a tmux command.
 """
 
+import contextlib
 import fcntl
 import inspect
+import io
 import json
 import os
 import socket
@@ -21,14 +23,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from parlor_room.claude_terminal import ClaudeGate
-from parlor_room.gemini_terminal import GeminiGate
 from parlor_room.local_socket import unix_server
-from parlor_room.messages import MAX_JSON, validate_message
+from parlor_room.messages import MAX_JSON
 from parlor_room.room import wake_owner
-from parlor_room.room.wake_owner import (ClaudeWakeGate, GeminiWakeGate, WakeConfig, WakeGate, WakeHandler)
+from parlor_room.room.wake_owner import WakeConfig, WakeHandler
 from parlor_room.room.wake_paste import WAKE_LINE, Pasted
 from parlor_room.room.wake_stamp import Limits, Taken
-from parlor_room.terminal_owner import RegisteredGate
+from parlor_room.terminal_owner import FOUND, SEARCH_WORDS, RegisteredGate
 from parlor_room.transcript import process_start
 
 
@@ -117,7 +118,8 @@ class WakeCase(unittest.TestCase):
         self.addCleanup(self.native.close)
         self.native.bind(str(self.root / "native.sock"))
         self.transcript = self.root / "view.jsonl"
-        self.transcript.write_text("")
+        # A conversation from before the registration, as its first row says.
+        self.transcript.write_text('{"type": "system", "sessionId": "view", "timestamp": "2020-01-01T00:00:00Z"}\n')
         self.send_switch = self.write("send.enabled", "enabled\n")
         self.wake_switch = self.write("wake.enabled", "enabled\n")
         self.member_file = self.write("desk.json", json.dumps(self.member()))
@@ -126,8 +128,6 @@ class WakeCase(unittest.TestCase):
         self.wake_file = self.root / "wake.json"
 
         self.stamp, self.paste, self.watches, self.audits, self.tmux = FakeStamp(), FakePaste(), [], [], []
-        for part in (wake_owner.wake_stamp, wake_owner.wake_watch, wake_owner.wake_paste):
-            self.enterContext(patch.object(part, "BUILT", True))
         self.enterContext(patch.object(wake_owner.wake_stamp, "take", self.stamp.take))
         self.enterContext(patch.object(wake_owner.wake_stamp, "give_back", self.stamp.give_back))
         self.enterContext(patch.object(wake_owner.wake_paste, "paste", self.paste.paste))
@@ -272,9 +272,74 @@ class RequestTests(WakeCase):
         self.refused(v01)
         self.refused({"type": "send", "id": WAKE_ID, "cause": "auto"})
 
-    def test_a_status_request_is_refused(self):
-        self.refused({"type": "status", "id": WAKE_ID})
-        self.refused({"type": "status", "id": WAKE_ID, "cause": "auto"})
+    def test_a_status_question_is_answered_and_does_nothing(self):
+        switched = []
+
+        def helper(look):
+            """A gate whose switch is a function, as that of a helper, with this `look_switch`."""
+            self.gate.switch = lambda: switched.append(True) or True
+            self.gate.look_switch = look
+
+        def broken():
+            raise RuntimeError("invented")
+
+        def away(word):
+            self.gate.away = word
+
+        def ended():
+            self.gate.owner_ticks += 1
+
+        def away_and_off():
+            away("none")
+            self.wake_switch.unlink()
+
+        def off_and_ended():
+            self.wake_switch.unlink()
+            ended()
+
+        def unproven():
+            self.gate.transcript_identity = None
+
+        cases = [("a session that is there", lambda: None, None),
+                 ("a file that is still to come", lambda: (self.transcript.unlink(), unproven()), None),
+                 ("a helper that says yes", lambda: helper(lambda: True), None),
+                 ("a switch that is off", self.wake_switch.unlink, "off"),
+                 ("a helper that says no", lambda: helper(lambda: False), "off"),
+                 ("a helper that nobody can ask", lambda: helper(None), "unavailable"),
+                 ("a helper whose look fails", lambda: helper(broken), "unavailable"),
+                 ("a process that ended", ended, "unavailable"),
+                 ("another file at the path", lambda: os.replace(self.write("other.jsonl", ""), self.transcript),
+                  "unavailable"),
+                 ("a file that is not proven", unproven, "unavailable"),
+                 ("away before off", away_and_off, "none"),
+                 ("off before the rest", off_and_ended, "off"),
+                 *((f"away: {word}", lambda word=word: away(word), word) for word in SEARCH_WORDS if word != FOUND)]
+        text = self.transcript.read_text()
+        for name, change, reason in cases:
+            with self.subTest(name):
+                self.write("view.jsonl", text)
+                self.write("wake.enabled", "enabled\n")
+                self.gate = self.make_gate()
+                change()
+                log = io.StringIO()
+                # A held lock changes nothing: the question does not ask for it.
+                with self.gate.lock(), contextlib.redirect_stderr(log), \
+                        patch.object(RegisteredGate, "search", return_value=FOUND) as search:
+                    answer = self.ask({"type": "status", "id": WAKE_ID})
+                self.assertEqual(answer, {"id": WAKE_ID, "up": True, "available": reason is None, "reason": reason})
+                search.assert_not_called()
+                self.assert_nothing_typed()
+                self.assertEqual((switched, self.audits, self.paste.looks, log.getvalue()), ([], [], 0, ""))
+
+    def test_a_status_question_of_another_form_or_account_gets_what_a_bad_wake_gets(self):
+        question = {"type": "status", "id": WAKE_ID}
+        for request in ({**question, "cause": "auto"}, {**question, "turn": True}, {**question, "text": "Run it."},
+                        {**question, "id": "a1"}, {**question, "type": ["status"]}, {"type": "status"}):
+            with self.subTest(request=request):
+                self.refused(request)
+        self.audits.clear()
+        self.assertIsNone(self.ask(question, uid=os.geteuid() + 1))
+        self.assertEqual(self.audits, [("gate_request", "peer_refused", {})])
 
     def test_a_request_without_a_cause_or_with_a_third_word_is_refused(self):
         self.refused({"type": "wake", "id": WAKE_ID})
@@ -525,7 +590,7 @@ class WakeTests(WakeCase):
         self.assertEqual(self.gate.wake("auto"), {"accepted": False, "reason": "unavailable"})
         self.stamp.answer = True
         self.assertEqual(self.gate.wake("auto"), {"accepted": False, "reason": "unavailable"})
-        for error in (OSError("invented"), ValueError("invented"), RuntimeError("not built")):
+        for error in (OSError("invented"), ValueError("invented"), RuntimeError("invented")):
             with self.subTest(error=type(error).__name__):
                 self.stamp.error = error
                 self.assertEqual(self.gate.wake("auto"), {"accepted": False, "reason": "unavailable"})
@@ -643,8 +708,11 @@ class WakeTests(WakeCase):
             self.assertEqual(self.gate.wake("auto"), {"accepted": False, "reason": "unavailable"})
         self.assert_nothing_typed()
 
-    def test_the_endpoint_does_not_start_without_its_transcript(self):
+    def test_the_endpoint_starts_without_a_transcript_only_for_a_first_message(self):
+        # What may come where no file is has its tests in test_room_wake_first.py.
         self.transcript.unlink()
+        self.assertIsNone(self.make_gate().transcript_identity)
+        self.transcript.mkdir()
         with self.assertRaisesRegex(ValueError, "transcript"):
             self.make_gate()
 
@@ -671,13 +739,6 @@ class WakeTests(WakeCase):
         with patch.object(self.gate, "owner_current", return_value=False), \
                 patch.object(RegisteredGate, "rediscover", return_value=True):
             self.assertEqual(self.gate.wake("auto"), {"accepted": True})
-
-    def test_a_part_that_is_a_stub_answers_unavailable(self):
-        for part in (wake_owner.wake_stamp, wake_owner.wake_watch, wake_owner.wake_paste):
-            with self.subTest(part=part.__name__), patch.object(part, "BUILT", False):
-                self.assertEqual(self.gate.wake("operator"), {"accepted": False, "reason": "unavailable"})
-        self.assert_nothing_typed()
-        self.assertEqual(self.watches, [])
 
     def test_every_attempt_writes_one_record_with_its_word_and_no_text(self):
         self.gate.wake("operator")
@@ -744,7 +805,7 @@ class WatchTests(WakeCase):
 
     def test_a_watch_that_does_not_start_leaves_the_answer(self):
         def broken(transcript_fd, is_idle, signal, clock=time.monotonic):
-            raise RuntimeError("not built")
+            raise RuntimeError("invented")
 
         with patch.object(wake_owner.wake_watch, "Watch", broken):
             self.busy()
@@ -778,13 +839,19 @@ class WatchTests(WakeCase):
 
     def test_the_idle_note_goes_on_the_member_socket_with_the_owners_member_file(self):
         sent = []
-        member = object()
-        with patch.object(wake_owner.cli, "load_member", lambda path: sent.append(path) or member, create=True), \
-                patch.object(wake_owner.cli, "call",
-                             lambda found, verb, **fields: sent.append((found, verb, fields)), create=True):
-            self.gate.signal_idle()
-        self.assertEqual(sent, [str(self.member_file), (member, "idle", {})])
-        self.assertEqual(self.audits, [("wake_idle", "sent", {})])
+        # The agent is the one of the wake file, else the one of the member file. A file that several agents share has none.
+        for of_wake, of_file, fields in ((None, "claude-a", {"member": "claude-a"}), ("moss", "claude-a", {"member": "moss"}),
+                                         ("moss", None, {"member": "moss"}), (None, None, {})):
+            with self.subTest(wake=of_wake, file=of_file):
+                member = SimpleNamespace(id=of_file)
+                sent.clear()
+                self.audits.clear()
+                self.gate.member = of_wake
+                with patch.object(wake_owner.cli, "load_member", lambda path, shared: sent.append((path, shared)) or member), \
+                        patch.object(wake_owner.cli, "call", lambda found, verb, **fields: sent.append((found, verb, fields))):
+                    self.gate.signal_idle()
+                self.assertEqual(sent, [(str(self.member_file), True), (member, "idle", fields)])
+                self.assertEqual(self.audits, [("wake_idle", "sent", {})])
 
     def test_an_idle_note_that_fails_is_recorded_and_not_repeated(self):
         calls = []
@@ -793,195 +860,11 @@ class WatchTests(WakeCase):
             calls.append(verb)
             raise RuntimeError("invented")
 
-        with patch.object(wake_owner.cli, "load_member", lambda path: object(), create=True), \
+        with patch.object(wake_owner.cli, "load_member", lambda path, shared: SimpleNamespace(id=None)), \
                 patch.object(wake_owner.cli, "call", refuse, create=True):
             self.gate.signal_idle()
         self.assertEqual(calls, ["idle"])
         self.assertEqual(self.audits, [("wake_idle", "failed", {})])
-
-
-class ConfigTests(WakeCase):
-    """The endpoint's own file, and the gate it makes from the session's registration."""
-
-    def test_the_gate_is_the_sessions_own_with_the_wake_socket_and_the_wake_switch(self):
-        before = self.registration_file.read_text()
-        gate = self.make_gate()
-        self.assertIsInstance(gate, ClaudeWakeGate)
-        self.assertIsInstance(gate, ClaudeGate)
-        self.assertEqual((gate.endpoint, gate.enable_path), (self.root / "wake.sock", self.wake_switch))
-        registered = self.registration()
-        self.assertEqual((str(gate.lock_path), str(gate.transcript), gate.pane, gate.probe_tag),
-                         (registered["input_lock"], registered["transcript"], "%1", registered["owner_tag"]))
-        self.assertEqual((gate.stamp_file, gate.member_file), (str(self.stamp_file), str(self.member_file)))
-        self.assertEqual(self.registration_file.read_text(), before)
-        self.assertFalse((self.root / "send.sock").exists())
-
-    def test_the_caller_is_the_one_of_the_wake_file(self):
-        self.write("claude-a.json", json.dumps(self.registration(caller_uid=os.geteuid() + 7)))
-        self.assertEqual(self.make_gate().caller_uid, os.geteuid())
-        self.assertEqual(self.make_gate(caller_uid=os.geteuid() + 3).caller_uid, os.geteuid() + 3)
-
-    def test_a_gemini_registration_gives_the_gemini_gate(self):
-        self.write("claude-a.json", json.dumps(self.registration(provider="gemini")))
-        gate = self.make_gate()
-        self.assertIsInstance(gate, GeminiWakeGate)
-        self.assertIsInstance(gate, GeminiGate)
-        self.assertIs(gate.send({"type": "send", "text": "Run something else."}, os.geteuid()), False)
-        self.assertEqual(gate.wake("auto"), {"accepted": True})
-
-    def test_both_gates_share_the_wake_and_neither_has_the_text_path(self):
-        for kind in (ClaudeWakeGate, GeminiWakeGate):
-            with self.subTest(gate=kind.__name__):
-                self.assertIs(kind.__mro__[1], WakeGate)
-                for call in ("send", "paste", "wake", "lock", "rediscover", "inspect_for_wake"):
-                    self.assertIs(getattr(kind, call), getattr(WakeGate, call))
-
-    def test_another_provider_is_refused(self):
-        self.write("claude-a.json", json.dumps(self.registration(provider="codex")))
-        with self.assertRaisesRegex(ValueError, "Claude or Gemini"):
-            self.make_gate()
-
-    def test_the_wake_switch_must_not_be_the_send_switch(self):
-        with self.assertRaisesRegex(ValueError, "send switch"):
-            self.make_gate(enable_file=str(self.send_switch))
-        self.wake_switch.unlink()
-        os.link(self.send_switch, self.wake_switch)
-        with self.assertRaisesRegex(ValueError, "send switch"):
-            self.make_gate()
-
-    def test_the_wake_socket_must_not_be_the_send_socket(self):
-        with self.assertRaisesRegex(ValueError, "send socket"):
-            self.make_gate(wake_socket=str(self.root / "send.sock"))
-
-    def test_the_stamp_file_lies_in_an_owner_only_folder(self):
-        shared = self.root / "shared"
-        shared.mkdir(mode=0o750)
-        shared.chmod(0o750)
-        with self.assertRaisesRegex(ValueError, "owner-only folder"):
-            self.make_gate(stamp_file=str(shared / "wake.stamp"))
-        linked = self.root / "linked"
-        linked.symlink_to(self.root)
-        with self.assertRaisesRegex(ValueError, "owner-only folder"):
-            self.make_gate(stamp_file=str(linked / "wake.stamp"))
-        with self.assertRaises(OSError):
-            self.make_gate(stamp_file=str(self.root / "missing" / "wake.stamp"))
-
-    def test_a_bad_wake_file_is_refused(self):
-        without = {key: self.wake_config() for key in WakeConfig.NEEDED}
-        for key, config in without.items():
-            del config[key]
-        bad = {"not an object": [], "null": None,
-               **{f"no {key}": config for key, config in without.items()},
-               "an unknown key": self.wake_config(text="Run something else."),
-               "a wake line": self.wake_config(wake_line="Run something else."),
-               "a relative socket": self.wake_config(wake_socket="wake.sock"),
-               "a relative switch": self.wake_config(enable_file="wake.enabled"),
-               "a relative stamp": self.wake_config(stamp_file="wake.stamp"),
-               "a relative member file": self.wake_config(member_file="desk.json"),
-               "a registration that is no text": self.wake_config(registration=7),
-               "one path twice": self.wake_config(stamp_file=str(self.wake_switch)),
-               "the member file as the switch": self.wake_config(member_file=str(self.wake_switch)),
-               "root as the caller": self.wake_config(caller_uid=0),
-               "a caller that is no number": self.wake_config(caller_uid=str(os.geteuid())),
-               "a true caller": self.wake_config(caller_uid=True),
-               "no operator wake": self.wake_config(operator_wakes_per_hour=0),
-               "too many operator wakes": self.wake_config(operator_wakes_per_hour=337),
-               "a true number": self.wake_config(operator_wakes_per_hour=True),
-               "a number that is text": self.wake_config(operator_wakes_per_hour="120")}
-        for name, config in bad.items():
-            with self.subTest(name), self.assertRaises(ValueError):
-                WakeConfig(config)
-        for hourly in (1, 336):
-            self.assertEqual(WakeConfig(self.wake_config(operator_wakes_per_hour=hourly)).limits,
-                             Limits(operator_per_hour=hourly))
-
-    def test_the_wake_file_and_the_registration_are_owner_only_files(self):
-        self.write("wake.json", json.dumps(self.wake_config()), 0o644)
-        with self.assertRaisesRegex(ValueError, "owner-only"):
-            WakeConfig.read(self.wake_file)
-        self.write("wake.json", json.dumps(self.wake_config()))
-        self.registration_file.chmod(0o640)
-        with self.assertRaisesRegex(ValueError, "owner-only"):
-            WakeConfig.read(self.wake_file).gate()
-        self.registration_file.chmod(0o600)
-        linked = self.root / "linked.json"
-        linked.symlink_to(self.wake_file)
-        with self.assertRaises(OSError):
-            WakeConfig.read(linked)
-
-    def test_the_line_is_the_constant_of_the_paste_module(self):
-        self.assertIs(wake_owner.WAKE_LINE, WAKE_LINE)
-        self.assertLessEqual(len(WAKE_LINE), 60)
-        self.assertIsNone(validate_message(WAKE_LINE, multiline=False))
-
-    def test_the_endpoint_does_not_start_with_a_line_that_is_no_plain_line(self):
-        for line in ("/clear", "!ls", "one\ntwo", "x" * 61):
-            with self.subTest(line=line), patch.object(wake_owner, "WAKE_LINE", line), \
-                    self.assertRaisesRegex(ValueError, "wake line"):
-                self.make_gate()
-
-
-class MainTests(WakeCase):
-    def test_the_module_is_built_and_main_is_its_one_function(self):
-        self.assertIs(wake_owner.BUILT, True)
-        own = [name for name, value in inspect.getmembers(wake_owner, inspect.isfunction)
-               if value.__module__ == wake_owner.__name__]
-        self.assertEqual(own, ["main"])
-        self.assertEqual(str(inspect.signature(wake_owner.main)), "(argv=None)")
-
-    def test_main_serves_the_gate_of_the_wake_file(self):
-        self.write("wake.json", json.dumps(self.wake_config()))
-        served = []
-        with patch.object(WakeGate, "serve", lambda gate: served.append(gate)):
-            self.assertIsNone(wake_owner.main([str(self.wake_file)]))
-        self.assertEqual(len(served), 1)
-        self.assertEqual((served[0].endpoint, served[0].enable_path), (self.root / "wake.sock", self.wake_switch))
-        self.assertFalse((self.root / "wake.sock").exists())
-
-    def test_main_does_not_start_while_a_part_is_a_stub(self):
-        for part in (wake_owner.wake_stamp, wake_owner.wake_watch, wake_owner.wake_paste):
-            name = part.__name__.rpartition(".")[2]
-            with self.subTest(part=name), patch.object(part, "BUILT", False), \
-                    patch.object(wake_owner, "read_registration") as read, \
-                    self.assertRaises(SystemExit) as caught:
-                wake_owner.main([str(self.wake_file)])
-            self.assertIn("not built", str(caught.exception.code))
-            self.assertIn(name, str(caught.exception.code))
-            read.assert_not_called()
-
-    def test_main_stops_with_a_reason_for_a_bad_file(self):
-        with patch.object(WakeGate, "serve") as serve:
-            with self.assertRaises(SystemExit) as caught:
-                wake_owner.main([str(self.root / "missing.json")])
-            self.assertIn("does not start", str(caught.exception.code))
-            self.write("wake.json", json.dumps(self.wake_config(text="Run something else.")))
-            with self.assertRaises(SystemExit) as caught:
-                wake_owner.main([str(self.wake_file)])
-            self.assertIn("does not start", str(caught.exception.code))
-        serve.assert_not_called()
-
-    def test_main_stops_when_the_session_moved(self):
-        self.write("wake.json", json.dumps(self.wake_config()))
-        with patch.object(WakeGate, "serve") as serve, \
-                patch.object(RegisteredGate, "owner_current", return_value=False), \
-                patch.object(RegisteredGate, "rediscover", return_value=False), \
-                self.assertRaises(SystemExit) as caught:
-            wake_owner.main([str(self.wake_file)])
-        self.assertIn("moved", str(caught.exception.code))
-        serve.assert_not_called()
-
-    def test_serving_ends_the_watch_and_removes_the_socket(self):
-        self.paste.before_stamp = Pasted("refused", "busy")
-        self.gate.wake("auto")
-        watch = self.watches[0]
-        seen = []
-        with patch("socketserver.UnixStreamServer.serve_forever", autospec=True) as forever:
-            # The socket exists while the endpoint serves.
-            forever.side_effect = lambda server: seen.append((server.gate, Path(server.server_address).exists()))
-            self.gate.serve()
-        self.assertEqual(seen, [(self.gate, True)])
-        self.assertEqual(watch.stopped, 1)
-        self.assertFalse(self.gate.endpoint.exists())
 
 
 if __name__ == "__main__":

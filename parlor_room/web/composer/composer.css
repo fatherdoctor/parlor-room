@@ -37,14 +37,15 @@
 
 .composer .icon-button { inline-size: var(--composer-control); block-size: var(--composer-control); }
 
+/* Stop has this class too, so in every look it has the size and the colors of Send. */
 .send-button { background-color: var(--send); color: var(--on-send); }
 .send-button:disabled, .send-button[aria-disabled="true"] { background-color: var(--raised); color: var(--muted); opacity: 1; cursor: not-allowed; }
 .stop-symbol {
   inline-size: .8rem;
   block-size: .8rem;
   flex: none;
-  border: 2px solid currentColor;
   border-radius: .15rem;
+  background: currentColor;
 }
 
 textarea {
@@ -79,14 +80,44 @@ textarea::placeholder { color: var(--muted); }
 /* What a room adds to the box, such as the mention picker, sits above the text. */
 .composer-extra { grid-column: 1 / -1; }
 .composer-extra:empty { display: none; }
-@media (min-width: 44.0625rem) {
-  .composer .send-button[data-turn="true"] { inline-size: auto; padding-inline: .8rem; border-radius: 1.5rem; }
-  .send-button[data-turn="true"] .send-arrow { display: none; }
-  .send-button[data-turn="true"]::before { content: "Send now"; font-size: .875rem; }
+/* The pictures that wait for the next message. Four of them fit beside each other on a phone. The "x" has the whole target
+   of a finger, and its ground is a small circle. */
+.composer-pictures { grid-column: 1 / -1; min-width: 0; padding: .25rem .25rem 0; }
+.composer-pictures ul { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.composer-pictures li {
+  position: relative;
+  inline-size: 68px;
+  block-size: 68px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--raised);
 }
+.composer-pictures canvas { display: block; inline-size: 100%; block-size: 100%; object-fit: cover; }
+.composer .picture-remove {
+  position: absolute;
+  inset: 0 0 auto auto;
+  inline-size: 44px;
+  block-size: 44px;
+  min-height: 44px;
+  padding: 0;
+  border-radius: .5rem;
+  color: var(--text);
+}
+.composer .picture-remove, .composer .picture-remove:is(:hover, :active) {
+  background: radial-gradient(circle at 24px 12px, var(--panel) 11.5px, transparent 12px) padding-box;
+}
+.composer .picture-remove .close-cross { position: absolute; inset: 5px 5px auto auto; inline-size: 14px; block-size: 14px; }
+.picture-note { margin: 0; padding: .25rem .4rem; color: var(--muted); font-size: .8125rem; line-height: 1.35; overflow-wrap: anywhere; }
+.add-picture { margin-inline-end: auto; }
 /* Phone: the text takes the full width in every state, and all controls share one row below it. The row is the same
-   whether or not a turn runs, so the text does not move when one starts. With no control to show, the row goes. */
-@media (max-width: 44rem) {
+   whether or not a turn runs, so the text does not move when one starts. */
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   .composer { grid-template-columns: minmax(0, 1fr); }
-  .composer-actions:not(:has(> :not([hidden]))) { display: none; }
+}
+
+@media (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) and (min-width: 560px) and (orientation: landscape) {
+  .composer { grid-template-columns: minmax(0, 1fr) auto; padding-block: .1rem; }
+  .composer textarea { max-height: var(--composer-control); }
+  .composer-pictures li { inline-size: 46px; block-size: 46px; }
 }

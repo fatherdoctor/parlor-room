@@ -16,11 +16,9 @@ from .api import HEX_ID, queried_room, refusal_response, refusing
 from .pipeline import Refusal
 
 
-BUILT = True
-
 # One upload, in bytes.
 MAX_BYTES = 10 * 1024 * 1024
-# Uploads: 10 per 600 seconds per device owner. `server.py` holds the number of uploads at once.
+# Uploads: 10 per 600 seconds per account. `server.py` holds the number of uploads at once.
 UPLOAD_LIMIT, UPLOAD_WINDOW = 10, 600
 
 # `server.py` adds no protection to a Blob. With these an image can never run as a page or a script.
@@ -28,6 +26,20 @@ HEADERS = (("X-Content-Type-Options", "nosniff"),
            ("Content-Security-Policy", "default-src 'none'; sandbox"),
            ("Cross-Origin-Resource-Policy", "same-origin"),
            ("Cache-Control", "no-store"))
+
+
+class AccountImages:
+    """Check ownership in the post transaction, after the duplicate check."""
+
+    def __init__(self, images):
+        self.images = images
+
+    def attach(self, tx, image_id, stored, sender):
+        # Two accounts can have a post charge for the same client_msg_id. The charge alone cannot prove ownership.
+        if tx.execute("SELECT 1 FROM images WHERE image_id = ? AND uploader <> ?",
+                      (image_id, sender.member_id)).fetchone():
+            raise Refusal(422, "invalid_image")
+        return self.images.attach(tx, image_id, stored, sender)
 
 
 def save(gates, room_id, uploader, client_msg_id, image, data):
@@ -55,7 +67,7 @@ def upload(request):
         with request.settings.access.locked():
             if not request.device.allowed():
                 return Response(401, {"error": "Open a one-time Parlor Room link"}, audit=audit)
-            record = save(pipeline.real_gates(), room.id, request.device.id, client_msg_id, image, data)
+            record = save(pipeline.real_gates(), room.id, request.device.account_id, client_msg_id, image, data)
     except Refusal as refusal:
         response = refusal_response(refusal)
         return replace(response, audit={**audit, **response.audit})

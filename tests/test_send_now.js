@@ -33,6 +33,7 @@ async function test() {
     crypto, renderEvents() {}, conversationHistory: {}, setTimeout: () => 0, clearTimeout() {},
     async request(url, body) {
       attempts.push([url, JSON.parse(JSON.stringify(body))]);
+      return env.answer;
     },
   };
   vm.createContext(env);
@@ -54,8 +55,41 @@ async function test() {
     }]);
     assert.match(attempts.at(-1)[1].id, /^[a-f0-9]{32}$/);
     assert.equal(env.message.value, "");
+    assert.equal(state.outbox.at(-1).line, "", "a message that a turn reads needs no line");
   }
   assert.equal(attempts.length, 2);
+
+  // A message that waits for the next turn has arrived. Its row says that it waits, until the transcript shows it, and a
+  // press on it sends nothing.
+  state.outbox = [];
+  env.answer = { ok: true, delivery: "confirmed", queued: true };
+  env.message.value = state.draft = "First";
+  state.draftGeneration = state.generation;
+  env.sendMessage();
+  await new Promise(resolve => setImmediate(resolve));
+  const [row] = env.outboxRows(state, () => assert.fail("sent again"));
+  assert.equal(row.delivery, "delivered");
+  assert.match(row.line, /^Queued/);
+  assert.equal(row.again, undefined);
+  state.events = [{ id: "row-1", role: "user", kind: "message", text: "First" }];
+  env.reconcileOutbox(state);
+  assert.equal(env.outboxRows(state).length, 0);
+
+  // Only whole empty lines at the start go. The row in the page has the text of the request.
+  for (const [name, typed, sent] of [
+    ["empty lines at the start", "\n \t\n  one\n\ntwo ", "  one\n\ntwo "],
+    ["no empty line at the start", "  one\n\n \ntwo \n\n", "  one\n\n \ntwo \n\n"],
+  ]) {
+    state.outbox = [];
+    env.message.value = state.draft = typed;
+    state.draftGeneration = state.generation;
+    const before = attempts.length;
+    env.sendMessage();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts.length, before + 1, name);
+    assert.equal(attempts.at(-1)[1].text, sent, name);
+    assert.deepEqual(Array.from(env.outboxRows(state), item => item.text), [sent], name);
+  }
 }
 
 test().catch(error => { console.error(error); process.exitCode = 1; });

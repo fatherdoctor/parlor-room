@@ -17,11 +17,12 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room.room import cli, members, pipeline, store
+from parlor_room.main import main
+from parlor_room.room import cli, members, pipeline, store, triggers
 from parlor_room.room.pipeline import Message, PostContext, Principal, Refusal
-from parlor_room.server import main
 from parlor_room.site_config import parse_room
 from test_room_menu_api import LIVE, RUNNER, MenuCase
 
@@ -126,6 +127,19 @@ class ToPersonTests(NotesCase):
             tx.execute("UPDATE reply_triggers SET asked_seq = 1")
         self.assertIs(self.lines()["Reviewed."], True, "the person asked for it too")
 
+    def test_an_answer_to_an_agent_has_none_after_its_ask_is_pruned(self):
+        self.say("@planner-b please review the plan")
+        with store.transaction("desk") as tx:
+            tx.execute("UPDATE reply_triggers SET source = 'handoff'")
+        ask = self.rows("SELECT trigger_seq FROM reply_triggers")[0][0]
+        self.reply("Reviewed.")
+        with store.transaction("desk") as tx:
+            triggers.prune(tx, ask + 1)
+        self.assertIs(self.lines()["Reviewed."], False)
+        with store.transaction("desk") as tx:
+            triggers.prune(tx, ask + 2)
+        self.assertEqual(self.rows("SELECT * FROM reply_triggers"), [], "the row goes with its answer")
+
     def test_a_reply_that_names_the_person_and_the_room_wakes_nobody(self):
         self.say("@planner-b please review the plan")
         self.tick()
@@ -205,7 +219,7 @@ class OrderTests(NotesCase):
         self.assertEqual(self.read("planner-b")["notes"], [])
         self.assertEqual([item["kind"] for item in self.snapshot()["messages"]], [])
         with store.transaction("desk") as tx:
-            self.assertEqual(store.Notes.news(tx, 0), {"last_seq": 0, "last_note": 0, "new": 0})
+            self.assertEqual(store.Notes.news(tx, 0), {"last_seq": 0, "last_note": 0, "last_at": None, "new": 0})
 
 
 class ReadTests(NotesCase):
@@ -256,6 +270,139 @@ class ReadTests(NotesCase):
         # A room can send anything: control characters and a second line go.
         self.assertEqual(cli._notes({"notes": [{"from": "a\nb", "to": None, "time": 0, "body": "x\n\x1b[2J y"}]})[1:],
                          ["  | a?b | 1970-01-01 00:00 UTC | x [2J y"])
+
+
+class ReadAfterTests(NotesCase):
+    """`read --after N` of `planner-b`, as the command prints it, with the answers of the room."""
+
+    def command(self, after, plain_fails=False):
+        def call(member, verb, /, **fields):
+            if plain_fails and fields["after"] is None:
+                raise cli.NoAnswer("The room did not answer in time")
+            listener = members.Listener(self.settings.room)
+            given = {key: value for key, value in fields.items() if key in ("after", "limit") and value is not None}
+            answer = listener.read(pipeline.real_gates(), Principal("planner-b", "agent"), given)[0]
+            return {**answer, "pinned_kind": "local"}
+
+        out = io.StringIO()
+        args = SimpleNamespace(member=None, after=after, limit=20, room=None)
+        with patch.object(cli, "load_member", return_value=SimpleNamespace(voice_file=None)), \
+                patch.object(cli, "call", call), contextlib.redirect_stdout(out):
+            cli._run_read(args)
+        return out.getvalue()
+
+    def test_what_is_new_after_a_number(self):
+        self.note("Old news.")
+        cases = (("nothing", False, False), ("only notes", False, True), ("only an item", True, False),
+                 ("both", True, True))
+        for name, item, note in cases:
+            with self.subTest(name):
+                after = self.say("Good morning.")
+                if item:
+                    self.say(f"The item of {name}.")
+                if note:
+                    self.note(f"The note of {name}.")
+                text = self.command(after)
+                self.assertEqual((f"The item of {name}." in text, f"The note of {name}." in text), (item, note))
+                self.assertEqual("No new items." in text, not item and not note)
+                self.assertNotIn("Old news.", text)
+
+    def test_what_counts_as_read_was_printed(self):
+        for name, plain_fails in (("both requests", False), ("the second one fails", True)):
+            with self.subTest(name):
+                self.say(f"Skipped, {name}.")
+                after = self.say("Good morning.")
+                new = self.say("The plan is ready.")
+                self.note()
+                before = self.fetched()
+                text = self.command(after, plain_fails)
+                fetched = self.fetched() - before
+                self.assertIn(new, fetched)
+                for seq in fetched:
+                    self.assertIn(f"[{seq}] ", text)
+
+    def fetched(self):
+        return {seq for seq, in self.rows("SELECT seq FROM deliveries WHERE member_id = 'planner-b' AND state = 'fetched'")}
+
+
+class PersonNewTests(NotesCase):
+    """What the person wrote without asking this member, in the answers of `read` and `note`. The member is `claude-a`."""
+
+    ME = Principal("claude-a", "agent")
+
+    def answers(self):
+        """The list as `read` and as `note` give it."""
+        listener, gates = members.Listener(self.settings.room), pipeline.real_gates()
+        self.count += 1
+        note = {"client_msg_id": f"{self.count:032x}", "body": "The tests are green."}
+        return [verb(gates, self.ME, fields)[0].get("person_new", [])
+                for verb, fields in ((listener.read, {}), (listener.note, note))]
+
+    def visit(self):
+        """Read everything and acknowledge it."""
+        gates = pipeline.real_gates()
+        members.Listener(self.settings.room).read(gates, self.ME, {"limit": 50})
+        with store.transaction("desk") as tx:
+            gates.fanout.ack(tx, "claude-a", 10 ** 6)
+
+    def acknowledged(self):
+        self.say("The check mark, please.")
+        self.visit()
+        return []
+
+    def hidden(self):
+        self.assertEqual(self.call("mute")[0], 200)
+        self.say("The check mark, please.")
+        self.assertEqual(self.call("mute", muted=False)[0], 200)
+        return []
+
+    def pruned(self):
+        self.say("The check mark, please.")
+        self.now += 5
+        last = self.say("And the border.")
+        with patch.object(store, "KEEP_MESSAGES", 1), patch.object(store, "KEEP_SECONDS", 0), \
+                store.transaction("desk") as tx:
+            store.prune(tx)
+        return [last]
+
+    def answered_by_an_agent(self):
+        asked = self.say("@planner-b please review the plan")
+        self.reply(self.rows("SELECT trigger_id FROM reply_triggers WHERE member_id = 'planner-b' ORDER BY rowid DESC")[0][0],
+                   "planner-b")
+        return [asked]
+
+    def joined(self):
+        """In the preset "Scheduled" the later messages are part of the open ask."""
+        with patch.object(triggers.Room, "attaches", return_value=True):
+            for body in ("@claude-a the plan", "@claude-a the border", "@claude-a the check mark"):
+                self.say(body)
+            return [self.say("And the color.")]
+
+    def test_the_list(self):
+        cases = {
+            "no name": lambda: [self.say("The check mark, please."), self.say("And the border.")],
+            "its own name": lambda: self.say("@claude-a the check mark, please.") and [],
+            "the name of another member": lambda: [self.say("@planner-b the check mark, please.")],
+            "everyone": lambda: self.say("@everyone the check mark, please.") and [],
+            "acknowledged": self.acknowledged, "hidden by a mute": self.hidden, "pruned": self.pruned,
+            "21 messages": lambda: [self.say(f"Point {number}.") for number in range(21)][:20],
+            "a message of an agent": self.answered_by_an_agent,
+            "a note": lambda: self.note("Blue it is.", None, sender="planner-b") and [],
+            "messages that joined an ask": self.joined}
+        for name, act in cases.items():
+            with self.subTest(name):
+                expected = act()
+                before = self.rows("SELECT * FROM reply_triggers"), list(self.signals), list(self.asked)
+                self.assertEqual(self.answers(), [expected] * 2)
+                self.assertEqual((self.rows("SELECT * FROM reply_triggers"), self.signals, self.asked), before)
+            self.visit()
+
+    def test_it_asks_and_wakes_nobody(self):
+        seq = self.say("The check mark, please.")
+        self.assertEqual(self.answers(), [[seq]] * 2)
+        self.tick()
+        self.tick(HOUR)
+        self.assertEqual((self.rows("SELECT * FROM reply_triggers"), self.asked), ([], []))
 
 
 class PageTests(NotesCase):

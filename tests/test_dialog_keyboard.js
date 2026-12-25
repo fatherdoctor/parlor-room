@@ -11,9 +11,12 @@ const { serveApp } = require("./web_source.js");
 
 const origin = "http://localhost";
 const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
-const snapshot = { ...fixture, removed: [], members: fixture.members.map(member => ({ ...member, profile: { name: null, look: null, face: null } })) };
+const snapshot = { ...fixture, removed: [], members: fixture.members.map(member => ({ ...member, handles: [], profile: { name: null, look: null, face: null } })) };
 const sessions = [{ id: "demo", label: "Demo chat", provider: "claude", kind: "session", send: true },
   { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" }];
+
+const agents = Array.from({ length: 12 }, (_, index) => ({ id: `agent-${index}`, label: `Agent ${index}`, provider: "claude", handle: `agent-${index}`,
+  profile: null, state: "ready", line: "" }));
 
 async function open(browser, { width, height, id }) {
   const page = await browser.newPage({ viewport: { width, height }, isMobile: true, hasTouch: true });
@@ -30,6 +33,7 @@ async function open(browser, { width, height, id }) {
   await page.route(`${origin}/**`, route => {
     const { pathname } = new URL(route.request().url());
     if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions } });
+    if (pathname === "/api/rooms") return route.fulfill({ json: { rooms: [], state: "ready", takes_agents: true, files_pending: 0, sessions: agents } });
     if (pathname === "/api/usage") {
       return route.fulfill({ json: { families: { claude: { read_at: Math.floor(Date.now() / 1000), meters: Array.from({ length: 8 }, (_, index) =>
         ({ label: `Limit ${index}`, window: "week", used: 10 * index, resets_at: null })) } } } });
@@ -132,6 +136,44 @@ for (const [width, height] of [[412, 892], [360, 640]]) {
         assert.ok((await box(dialog)).bottom > free, "without the keyboard it has the page again");
         await dialog.getByRole("button", { name: "Cancel" }).tap();
         await dialog.waitFor({ state: "detached" });
+      } finally {
+        await browser.close();
+      }
+    });
+  }
+
+  for (const [name, enter, root, input, last] of [
+    ["New room", async page => {
+      await page.locator("#open-sessions").tap();
+      await page.locator("#session-drawer .new-room").tap();
+    }, ".rooms-dialog[open]", "#new-room-name", "Create"],
+    ["the name of a room", async page => {
+      await page.locator("#open-menu").tap();
+      await page.getByRole("menuitem", { name: "Rename" }).tap();
+    }, ".name-edit", "input", "Save"],
+    ["the @ name of an agent", async page => {
+      await page.locator(".face-row button").first().tap();
+      await page.getByRole("menuitem", { name: "Name and icon" }).tap();
+    }, "dialog.rename[open]", "#rename-handle", "Save"]]) {
+    test(`at ${width} x ${height}: ${name} keeps its field and its buttons above the keyboard`, async () => {
+      const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+      try {
+        const page = await open(browser, { width, height, id: "desk" });
+        await enter(page);
+        const field = page.locator(`${root} ${input}`), button = page.locator(root).getByRole("button", { name: last, exact: true });
+        await button.waitFor();
+        await field.tap();
+        const free = Math.round(height * .55);
+        await keyboard(page, free);
+        await page.keyboard.type("dock");
+        for (const [part, locator] of [["the field", field], ["the button", button]]) {
+          const { y, height: tall } = await locator.boundingBox();
+          assert.ok(y >= -.5 && y + tall <= free + .5, `${part} at ${y}, ${tall} high, above ${free}`);
+          assert.equal(await locator.evaluate(node => {
+            const { left, top, width: wide, height: high } = node.getBoundingClientRect();
+            return document.elementFromPoint(left + wide / 2, top + high / 2) === node;
+          }), true, `${part} is covered`);
+        }
       } finally {
         await browser.close();
       }

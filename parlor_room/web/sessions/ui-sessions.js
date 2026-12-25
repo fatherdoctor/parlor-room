@@ -2,20 +2,21 @@
 // chat-list.js holds the components of the list; this file draws them. This is the top feature module: it imports the
 // others, and none of them imports it. They read what it knows from the store, and reach its functions through the
 // table in core/legacy-dom.js.
+import { PHONE } from "../shell/phone.js";
 import { displayedRecovery, showDraftRecovery, syncComposer } from "../composer/ui-composer.js";
 import { request } from "../core/api.js";
 import {
-  activityStatus, answerUpcalls, approvals, drawer, element, events, lists, message, sendButton, setNotice,
-  stopButton, textElement,
+  activityStatus, answerUpcalls, approvals, drawer, element, events, lists, message, rail, sessionsButton, setNotice, textElement,
 } from "../core/legacy-dom.js";
 import { createSlice } from "../core/store.js";
 import { closeStream, connectSession, source } from "../core/stream.js";
 import { renderContextChips } from "../menu/session-details.js";
-import { renderEvents, setSessionStatus, stopPlayback } from "../messages/ui-messages.js";
+import { renderEvents, setSessionStatus } from "../messages/ui-messages.js";
 import { applySiteColor } from "../settings/colors.js";
 import { applySitePerson } from "../settings/person.js";
 import { applySiteDisplay } from "../settings/ui-settings.js";
 import { html, render } from "../vendor/preact-htm.js";
+import { afterDrag, orderNotice, orderRows, roomGroup } from "./arrange.js";
 import { ChatList, QuickLinks } from "./chat-list.js";
 
 let sessions = [];
@@ -25,6 +26,10 @@ const states = new Map();
 let refreshingSessions = false;
 let namedAt = -Infinity; // A list that was asked for before the last new name is old.
 let quickLinks = [];
+let moves = [];
+let savedOrder = [];
+let orderVersion = 0;
+let refreshAfterMove = false;
 
 // The slices of docs/architecture.md, section 5.3, that the v0.1 page has. This module creates them, so it holds
 // their only writers. `chats[id]` is the v0.1 state of one session: the modules still change its fields in place
@@ -45,17 +50,31 @@ function publishSessions() {
   slices.chats.update(chats => states.size === Object.keys(chats).length
     && [...states].every(([id, state]) => chats[id] === state) ? chats : Object.fromEntries(states));
   slices.activeId.update(() => active?.id ?? null);
+  markChoice(!active && sessions.length > 0);
 }
 
-answerUpcalls({ accessRequired, chatNamed, refreshSessionSummaries, renderSessions });
+// `data-fresh` says that the person has to choose a chat: the list is then the page on a phone (sessions.css).
+function markChoice(choosing) {
+  const workspace = document.querySelector(".workspace");
+  if (workspace.hasAttribute("data-fresh") === choosing) return;
+  workspace.toggleAttribute("data-fresh", choosing);
+  // On a phone the list goes with the choice, and the row that was pressed would take the focus with it.
+  if (!choosing && rail.contains(document.activeElement) && rail.offsetWidth === 0) sessionsButton.focus();
+}
 
-export function accessRequired(text = "Ask the console administrator for a new access link.", recoveredDrafts = displayedRecovery) {
-  stopPlayback();
+answerUpcalls({ accessRequired, chatNamed, moveChat, refreshSessionSummaries, renderSessions });
+
+export function accessRequired(text = "This browser is not signed in yet. Each browser signs in once. To get an access link, run parlor-room enroll-device on the computer where Parlor Room runs, then open the link in this browser. If someone else runs Parlor Room, ask them for a link.", recoveredDrafts = displayedRecovery) {
   closeStream();
   active = null;
   sessions = [];
+  moves = [];
+  savedOrder = [];
+  if (typeof orderVersion === "number") orderVersion += 1;
+  refreshAfterMove = false;
   quickLinks = [];
   states.clear();
+  if (typeof orderNotice === "object") orderNotice.update(() => ({ text: "", failed: false }));
   if (typeof publishSessions === "function") publishSessions();
   message.value = "";
   showDraftRecovery({ recoveredDrafts });
@@ -65,11 +84,8 @@ export function accessRequired(text = "Ask the console administrator for a new a
   events.replaceChildren(textElement("p", text, "empty"));
   drawer.close();
   setNotice("");
-  stopButton.hidden = true;
   activityStatus.hidden = true;
   renderContextChips(element("composer-context"), null, null);
-  sendButton.title = "Send";
-  sendButton.hidden = false;
   element("session-title").textContent = "Parlor Room";
   setSessionStatus("plain", "Access required");
   renderSessions();
@@ -86,8 +102,11 @@ function renderQuickLinks() {
 // Draws at once, so a caller that changed a state's fields in place sees them on the page when this returns.
 export function renderSessions() {
   for (const list of lists) {
+    const focused = document.activeElement;
+    const keepFocus = list.contains(focused);
     render(html`<${ChatList} entries=${sessions} states=${states} activeId=${active?.id ?? null}
-                             onSelect=${selectSession} />`, list);
+                             onSelect=${selectSession} onMove=${moveChat} />`, list);
+    if (keepFocus && focused.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
   }
   renderQuickLinks();
 }
@@ -96,15 +115,15 @@ export function selectSession(id) {
   drawer.close();
   if (active?.id === id) return;
   if (active) {
-    stopPlayback();
     const previous = states.get(active.id);
     previous.draft = message.value;
   }
   source?.close();
+  const choosing = !active && sessions.length > 1;
   active = sessions.find(session => session.id === id);
   if (typeof publishSessions === "function") publishSessions();
   if (!active) return;
-  rememberSession(id);
+  rememberSession(id, choosing);
   const state = states.get(id);
   message.value = state.draft;
   approvals.replaceChildren();
@@ -113,27 +132,61 @@ export function selectSession(id) {
   connectSession();
 }
 
+// No chat is open: the person chooses one. The draft of the chat that was open stays with it.
+function showChoice() {
+  if (active) states.get(active.id).draft = message.value;
+  closeStream();
+  active = null;
+  // The address of a chat that is gone becomes the plain one, so that Back from the next chat finds the choice.
+  if (hashSessionId() !== null) window.history.replaceState(null, "", `${location.pathname}${location.search}`);
+  publishSessions();
+  drawer.close();
+  // On a wide page the person can have put the list away. Without it there is nothing to choose from.
+  if (rail.hidden) {
+    rail.hidden = false;
+    sessionsButton.setAttribute("aria-expanded", String(!window.matchMedia(PHONE).matches));
+  }
+  message.value = "";
+  showDraftRecovery();
+  approvals.hidden = true;
+  approvals.replaceChildren();
+  setNotice("");
+  activityStatus.hidden = true;
+  renderContextChips(element("composer-context"), null, null);
+  element("session-title").textContent = "Parlor Room";
+  events.replaceChildren(textElement("p", "Choose a chat", "empty"));
+  setSessionStatus("plain", "No chat is open");
+  renderSessions();
+  syncComposer();
+}
+
 // The selected session lives in the address as #s=<id>, so a reload, a bookmark and the back button keep it.
 function hashSessionId() {
   return new URLSearchParams(location.hash.slice(1)).get("s");
 }
 
-// An address with no known session (the first visit, or a stale id) is replaced, so back never lands on it twice.
-function rememberSession(id) {
-  if (hashSessionId() === id) return;
-  const known = sessions.some(session => session.id === hashSessionId());
+// An address with no known session (the first visit, or a stale id) is replaced, so back never lands on it twice. Only the
+// plain address where the person was `choosing` stays behind the chat, because Back goes to the choice again. The choice
+// has always the plain address (showChoice).
+function rememberSession(id, choosing = false) {
+  const stored = hashSessionId();
+  if (stored === id) return;
+  const known = sessions.some(session => session.id === stored) || (choosing && stored === null);
   window.history[known ? "pushState" : "replaceState"](null, "", `#s=${encodeURIComponent(id)}`);
 }
 
-// Back or forward to an address with no known session shows the first session, as a fresh visit does.
+// Back or forward to an address with no known session does what a fresh visit does.
 function onHistoryChange() {
-  selectSession(startSessionId());
+  const id = startSessionId();
+  if (id !== null) selectSession(id);
+  else if (sessions.length) showChoice();
 }
 
-// The remembered session when the list still has it; otherwise the first one.
+// The remembered session when the list still has it, or the only one there is. Null: the person chooses.
 function startSessionId() {
   const stored = hashSessionId();
-  return sessions.some(session => session.id === stored) ? stored : sessions[0].id;
+  if (sessions.some(session => session.id === stored)) return stored;
+  return sessions.length === 1 ? sessions[0].id : null;
 }
 
 function newSessionState(id) {
@@ -171,8 +224,70 @@ function chatNamed(id, { look, face }, { given, agent }) {
   renderSessions();
 }
 
+function showOrder() {
+  const order = [...savedOrder];
+  for (const { chat, before } of moves) {
+    const index = order.indexOf(chat);
+    if (index !== -1) order.splice(index, 1);
+    const target = order.indexOf(before);
+    order.splice(target === -1 ? order.length : target, 0, chat);
+  }
+  sessions = orderRows(sessions, order);
+  publishSessions();
+  renderSessions();
+}
+
+function moveChat(chat, before) {
+  const move = { chat, before };
+  const start = !moves.length;
+  if (start) savedOrder = sessions.map(row => row.id);
+  moves.push(move);
+  orderVersion += 1;
+  showOrder();
+  const entry = sessions.find(row => row.id === chat);
+  const group = sessions.filter(row => roomGroup(row) === roomGroup(entry));
+  orderNotice.update(() => ({ text: `${entry.label}, ${group.indexOf(entry) + 1} of ${group.length}`, failed: false }));
+  if (start) void saveMoves();
+}
+
+function refreshMovedList() {
+  if (!refreshAfterMove || refreshingSessions || moves.length) return;
+  refreshAfterMove = false;
+  void refreshSessionSummaries();
+}
+
+async function saveMoves() {
+  while (moves.length) {
+    const move = moves[0];
+    let order;
+    try {
+      ({ order } = await request("/api/settings/order", move));
+      if (!Array.isArray(order)) throw new TypeError("Missing chat order");
+    } catch (error) {
+      if (error?.status === 401) {
+        await afterDrag();
+        if (moves[0] !== move) return;
+        const state = active && states.get(active.id);
+        return accessRequired(undefined, state && [...state.recoveredDrafts, state.draft].filter(Boolean));
+      }
+      order = null;
+    }
+    await afterDrag();
+    if (moves[0] !== move) return;
+    moves.shift();
+    if (order) {
+      const known = new Set(order);
+      savedOrder = [...order, ...savedOrder.filter(id => !known.has(id))];
+    }
+    showOrder();
+    if (!order) orderNotice.update(() => ({ text: "Could not save the chat order.", failed: true }));
+  }
+  refreshMovedList();
+}
+
 // An owner can link or remove an agent while the page is open: the list follows the server, keeping the state
-// (draft, events) of every session that stays.
+// (draft, events) of every session that stays. The first chat of an empty list opens by itself, and no other one does: when
+// the open one goes the person chooses, also when only one is left.
 function mergeSessionList(rows) {
   const known = new Map(sessions.map(session => [session.id, session]));
   sessions = validSessions(rows).map(row => {
@@ -182,23 +297,33 @@ function mergeSessionList(rows) {
     return row;
   });
   const listed = new Set(sessions.map(session => session.id));
+  const lost = !known.size || (active && !listed.has(active.id));
   if (active && !listed.has(active.id)) {
     closeStream();
     active = null;
   }
   for (const id of [...states.keys()]) if (!listed.has(id)) states.delete(id);
   if (typeof publishSessions === "function") publishSessions();
-  if (!active && sessions.length) selectSession(sessions[0].id);
-  else if (!sessions.length) showNoSessions();
+  if (!sessions.length) showNoSessions();
+  else if (!known.size && sessions.length === 1) selectSession(sessions[0].id);
+  // Whoever is choosing already keeps the page as it is.
+  else if (!active && lost) showChoice();
 }
 
 export async function refreshSessionSummaries() {
-  if (refreshingSessions || document.hidden) return;
+  if (refreshingSessions || moves.length || document.hidden) return;
   refreshingSessions = true;
   const current = sessions;
+  const askedOrder = orderVersion;
   try {
     const askedAt = performance.now();
     const response = await request("/api/sessions?summary=1");
+    await afterDrag();
+    if (askedOrder !== orderVersion) {
+      // A list held through a drop can have both an older order and new rows. Ask again after saving.
+      if (sessions.length) refreshAfterMove = true;
+      return;
+    }
     if (sessions !== current || !Array.isArray(response.sessions)) return;
     // Another device can have chosen a color or another face since.
     applySiteColor(response.site, askedAt);
@@ -209,24 +334,28 @@ export async function refreshSessionSummaries() {
     if (active) element("session-title").textContent = active.label;
     renderSessions();
   } catch (error) {
-    if (sessions !== current) return;
+    await afterDrag();
     if (error.status === 401) {
-      const state = active && states.get(active.id);
-      return accessRequired(undefined, state && [...state.recoveredDrafts, state.draft].filter(Boolean));
+      if (sessions === current || sessions.length) {
+        const state = active && states.get(active.id);
+        return accessRequired(undefined, state && [...state.recoveredDrafts, state.draft].filter(Boolean));
+      }
+      return;
     }
+    if (sessions !== current) return;
     for (const session of sessions) {
       session.summary = { status: "Provider unavailable", lastActivity: session.summary?.lastActivity };
     }
     renderSessions();
   } finally {
     refreshingSessions = false;
+    refreshMovedList();
   }
 }
 
 // The first-setup view shows whenever the list is empty: at start, or after the owner unlinks the last agent.
 // Selecting a session linked later draws its events over it.
 function showNoSessions() {
-  stopPlayback();
   import("../settings/first-setup.js").then(setup => setup.showFirstSetup(document, events, site, setSessionStatus));
 }
 
@@ -242,7 +371,7 @@ export function loadSessions(response) {
   for (const session of sessions) states.set(session.id, newSessionState(session.id));
   if (typeof publishSessions === "function") publishSessions();
   if (sessions.length) {
-    selectSession(startSessionId());
+    onHistoryChange();
     void refreshSessionSummaries();
   } else showNoSessions();
   window.removeEventListener("popstate", onHistoryChange);

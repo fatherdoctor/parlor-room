@@ -24,7 +24,6 @@ from importlib import import_module
 from .pipeline import Refusal
 
 
-BUILT = True
 SECTION = None
 
 SCHEMA = (

@@ -1,0 +1,44 @@
+/* The part "People" of Settings: the accounts of the site and their roles. */
+.people p { margin-block: .4rem; overflow-wrap: anywhere; }
+/* The line of a result is there before its words, for a screen reader. Empty, it takes no room. */
+.people [role="status"]:empty { margin: 0; }
+.account { border-block-end: 1px solid var(--line); }
+.account > summary { min-block-size: var(--tap); padding-block: .6rem; cursor: pointer; }
+.account-head { display: inline-grid; inline-size: calc(100% - 1.5rem); gap: .15rem; vertical-align: top; overflow-wrap: anywhere; }
+.account-name { font-weight: 650; }
+.account-own { padding-inline: .4rem; border: 1px solid var(--line); border-radius: .5rem; color: var(--muted); font-size: .8125rem; }
+.account-facts { color: var(--muted); font-size: .85rem; }
+.account fieldset { min-inline-size: 0; margin: 0 0 .5rem; padding: 0; border: 0; }
+.account legend { padding: 0; font-size: .9375rem; font-weight: 650; }
+.account-choice { display: flex; align-items: center; gap: .75rem; min-block-size: var(--tap); padding-block: .3rem; cursor: pointer; }
+.account-choice > span { min-inline-size: 0; overflow-wrap: anywhere; }
+.account-choice small { display: block; color: var(--muted); font-size: .8125rem; }
+.account-choice input { flex: none; inline-size: 1.35rem; block-size: 1.35rem; margin: 0 0 0 .25rem; accent-color: var(--accent); }
+.account-choice input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.account fieldset:disabled .account-choice { opacity: .55; cursor: default; }
+.account-question { margin-block-end: .75rem; padding: .5rem .75rem; border: 1px solid var(--line); border-radius: .6rem; background: var(--raised); }
+.account-link { padding-block-end: .5rem; }
+.account-link code {
+  display: block;
+  padding: .6rem .75rem;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--raised);
+  font-size: .8125rem;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.account-add { display: grid; gap: .4rem; margin-block-start: .75rem; }
+.account-add input {
+  inline-size: 100%;
+  min-block-size: var(--tap);
+  padding: .35rem .5rem;
+  border: 1px solid var(--muted);
+  border-radius: .5rem;
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+  font-size: max(1rem, 16px);
+}
+.account-add input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.account-add button { justify-self: start; }

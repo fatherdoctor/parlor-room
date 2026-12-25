@@ -1,5 +1,10 @@
 # Send during a turn
 
+> **Decision: this design is not built as written.** A send is not refused because of a question, a draft or an
+> unknown screen, and there is no queue to fall back to. The rule is in [Architecture](../architecture.md),
+> section 3.6. What stays of use here: the table of screens (section 1) and the tries (section 2). The rest of the
+> page records the proposal.
+
 Design for issue #22. No code changes with this document. The build is a later card (section 6).
 
 Each claim has its ground: **[code]** read in this repository, **[doc]** read in the provider's documents on 2026-12-21 (list at the end), **[3rd]** read on a page that is not the provider's, **[NOT KNOWN → Tn]** needs try `Tn` of section 2 in a real session. "Gemini" means both programs of the `gemini` provider: `gemini` (Gemini CLI) and `agy` (Antigravity CLI) [code: `terminal_owner.py` `PROVIDER_COMMANDS`].
@@ -54,6 +59,35 @@ Use a scratch session in a scratch directory, with invented text only (for examp
 | T7 | Gemini CLI and Antigravity CLI: as T1 and T2. Press Enter, and in a second run Tab. | Whether the line is taken, where it is shown, when the `USER_INPUT` row is written. | Row only at the end of the turn: the receipt is "next prompt", after a long wait. Line refused or lost: Gemini stays queue-only. |
 | T8 | Antigravity CLI: set `queuedMessages` to `send-immediately`, repeat T7. | Does the turn stop? | It stops: point 2 must not be set with this setting; say so in `docs/linking-agents.md`. |
 | T9 | Both: paste a line (no Enter) one second before a turn ends; and paste with Enter in that second. | Where the text is after the redraw; the transcript row. | Text kept in the idle composer and one row after Enter: section 3's "turn ends in between" holds. Text lost or doubled: an in-turn send needs a wider margin, or stays off. |
+
+### Result of T3, with parts of T1, T4, T5 and T6: Claude Code 2.1.355, 2026-12-22
+
+A scratch session (Haiku 5.5, 120 x 40, manual mode). The fixed wake line was pasted with `paste-buffer -p` and **no Enter**, unless the row says so. "Empty" means:
+the cursor on an exactly empty prompt row with a rule line under it.
+
+| Screen | Word before | Empty | What the paste did |
+|---|---|---|---|
+| Trust question of a new folder | `busy` | no | Nothing |
+| Permission for a command | `dialog` | no | The text went into the box below. The menu stayed and lost the keys: "Send or clear your message to answer" |
+| The same, **with Enter** | `dialog` | no | The line was queued; the menu stayed open; nothing ran |
+| Permission for a file | **`busy`** | no | As for a command. "Do you want to create" is no known word |
+| Approval of a plan | **`busy`** | no | The text went into the box, the plan's question hid until the text was gone |
+| A question of the agent | **`busy`** | no | **The mark moved to "Type something else" and the text filled that field.** Not sent. Enter would give it as the answer |
+| Rewind list | `busy` | no | The list closed, the text was in the box |
+| `/model` | `busy` | no | Nothing |
+| `/resume` | `unknown` | no | Nothing |
+| `/config` | `unknown` | no | The text filled the search field |
+| Transcript viewer in a turn | `busy` | no | Nothing |
+| Shell mode | `unknown` | no: the sign is `!` | The text stood behind the `!`. Enter would run it |
+| Vim, NORMAL, text in the box | `draft` | no | The text was added as text; no command ran |
+| Compacting | `busy` | **yes** | The text went into the box |
+| A turn, a command runs | `busy` | **yes** | The text went into the box. With Enter: "Queued", and a `queue-operation` / `enqueue` row with the text at once. Claude reads it after the running tool |
+
+**The verdict.** No paste chose an option or ran anything, and no menu passed the test "empty". So the fixed line may go into a busy Claude session, under that test, not
+while it compacts, and with Enter only after the box holds the line alone and neither "Send or clear your message to answer" nor "Claude has a question for you" is drawn. The word `busy` alone is not
+enough: seven of these screens have it.
+**What follows for the build:** the receipt in a turn is the `enqueue` row; the user row comes only after the tool. While a line waits, the box shows "Press up to edit queued messages", which reads as `draft`.
+A message in a turn does not break the running command: it waits for its end.
 
 ## 3. The new state: working and open for text
 

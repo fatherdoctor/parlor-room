@@ -1,0 +1,297 @@
+"""`parlor-room setup` with its three questions: a person at a pseudo terminal, an invented home folder, stand-ins for the
+agents and for `systemctl`, and the real server. Only processes with the home folder of the test are looked at."""
+
+import contextlib
+import json
+import os
+import re
+import socket
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import test_start_agent as base
+
+from parlor_room.access import Access
+from parlor_room.first_setup import new_config
+from parlor_room.onboard import browser_place, wizard
+from parlor_room.onboard.words import say
+
+
+QUESTION = re.compile(r"(\[[^\]\n]*\]:? |Enter here\. )$")
+LINK = re.compile(r"http://127\.0\.0\.1:(\d+)/#key=(\S+)")
+DESKTOP = {"DISPLAY": ":0"}
+# A documentation address.
+THROUGH_SSH = {"SSH_CONNECTION": "192.0.2.9 50000 192.0.2.7 2222"}
+# It does what the unit file says, or fails when it is told to.
+SYSTEMCTL = r'''
+import os, shlex, subprocess, sys
+from pathlib import Path
+
+home, words = Path.home(), sys.argv[2:]
+with open(home / "systemctl.log", "a") as log:
+    log.write(" ".join(words) + "\n")
+if words[0] == "enable" and (home / "fails").exists():
+    sys.exit(1)
+if words[0] == "restart":
+    unit = (home / ".config/systemd/user/parlor-room.service").read_text().splitlines()
+    values = dict(line.split("=", 1) for line in unit if "=" in line)
+    environ = {**os.environ, **dict([shlex.split(values["Environment"])[0].split("=", 1)])}
+    subprocess.Popen(shlex.split(values["ExecStart"]), cwd="/", env=environ, start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+'''
+
+
+@unittest.skipUnless(os.path.exists("/proc/self/stat") and hasattr(socket, "SO_PEERCRED") and os.geteuid(),
+                     "requires a normal account, /proc and SO_PEERCRED")
+class SetupTests(unittest.TestCase):
+    def setUp(self):
+        self.new_home()
+
+    def new_home(self):
+        """An account with nothing in it. A second call in one test gives another one."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="wizard-"))).resolve()
+        self.home, self.bin = root / "home", root / "bin"
+        self.names = self.home / "bin"  # in the home folder and on the PATH
+        for folder in (self.home, self.bin, self.names):
+            folder.mkdir(mode=0o700)
+        base.put_program(self.bin / "claude", base.CLAUDE)
+        shell = self.bin / "shell"
+        shell.write_text(f"#!/bin/sh\necho {self.names}/parlor-room\n")
+        shell.chmod(0o700)
+        # Nothing of this computer is on the PATH, so there is no tmux and no systemctl.
+        environ = {key: value for key, value in os.environ.items() if key not in base.OWN_VARIABLES}
+        environ.update(HOME=str(self.home), PATH=f"{self.bin}:{self.names}", SHELL=str(shell), TMUX_TMPDIR=str(root),
+                       PYTHONPATH=str(base.FILE.parents[1]), PYTHONDONTWRITEBYTECODE="1")
+        self.enterContext(patch.dict(os.environ, environ, clear=True))
+        self.addCleanup(base.end_all)
+        self.folder = self.home / ".config" / "parlor-room"
+        self.site, self.links = self.folder / "site.json", self.folder / "links"
+        self.unit = self.home / ".config" / "systemd" / "user" / "parlor-room.service"
+
+    def agent(self, name):
+        """A stand-in agent with no terminal of its own, in a folder with this name."""
+        work = self.home / name
+        work.mkdir()
+        process = subprocess.Popen([self.bin / "claude"], cwd=work, start_new_session=True, stdin=subprocess.DEVNULL)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        record = self.home / ".claude" / "sessions" / f"{process.pid}.json"
+        deadline = time.monotonic() + base.WAIT
+        while not record.exists():
+            self.assertLess(time.monotonic(), deadline, "the agent did not start")
+            time.sleep(0.02)
+
+    def person(self, *answers, words=(), **variables):
+        """Answer the questions one by one, and end the input at the first one that has no answer."""
+        terminal = base.Terminal(base.command("setup", *words), self.home, **variables)
+        self.addCleanup(terminal.process.kill)
+        answers, seen, deadline = list(answers), 0, time.monotonic() + 90
+        while terminal.process.poll() is None:
+            self.assertLess(time.monotonic(), deadline, terminal.text)
+            if QUESTION.search(terminal.text[seen:]):
+                seen = len(terminal.text)
+                terminal.send(f"{answers.pop(0)}\n" if answers else "\x04")
+            time.sleep(0.02)
+        code = terminal.end()
+        self.assertEqual(answers, [], f"not every question came: {terminal.text}")
+        return code, terminal.text.replace("\r\n", "\n")
+
+    def script(self, *words, **variables):
+        done = subprocess.run(base.command("setup", *words), cwd=self.home, stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=90, env={**os.environ, **variables})
+        return done.returncode, done.stdout + done.stderr
+
+    def config(self):
+        return json.loads(self.site.read_text())
+
+    def linked(self):
+        return sorted(json.loads(path.read_text())["label"] for path in self.links.glob("*.json"))
+
+    def assert_link_works(self, text):
+        port, value = LINK.search(text).groups()
+        self.assertEqual(int(port), self.config()["port"])
+        self.assertIsNotNone(Access(self.folder / "access" / "access.json").redeem(value))
+
+    # The tests.
+
+    def test_all_enter_at_this_computer_and_a_second_run(self):
+        self.agent("rivet")
+        code, text = self.person("", "", "", **DESKTOP)
+        self.assertEqual(code, 0, text)
+        config = self.config()
+        self.assertEqual((config["site"]["name"], config["binds"], config["clients"]),
+                         ("Parlor Room", ["127.0.0.1"], ["127.0.0.1/32"]))
+        grant, = config["registrations"]
+        self.assertEqual((grant["uid"], grant["dir"]), (os.geteuid(), str(self.links)))
+        self.assertEqual((config["room_data"], config["agent_socket"]),
+                         (str(self.folder / "access" / "rooms"), str(self.folder / "access" / "agents.sock")))
+        self.assertIn(wizard.WORDS["one_waits"], text)
+        self.assertIn(browser_place.WORDS["here"], text)
+        self.assertNotIn("ssh -N", text)
+        self.assertEqual(self.linked(), ["Rivet"])
+        self.assert_link_works(text)
+        # The name works, though the script of a clone cannot be linked to.
+        self.assertEqual(subprocess.run([self.names / "parlor-room", "--version"], capture_output=True).returncode, 0)
+
+        # The server runs and Rivet is linked, so only the name is asked for, and only the name changes.
+        before = self.site.read_bytes()
+        self.assertEqual(self.person("", **DESKTOP)[0], 0)
+        self.assertEqual(self.site.read_bytes(), before)
+        self.assertEqual(self.person("Pebble", **DESKTOP)[0], 0)
+        self.assertEqual(self.config(), {**config, "site": {**config["site"], "name": "Pebble"}})
+
+    def test_through_ssh_the_line_comes_before_the_link(self):
+        self.agent("rivet")
+        code, text = self.person("Juniper", "y", "Moss", "", **DESKTOP, **THROUGH_SSH)
+        self.assertEqual(code, 0, text)
+        self.assertEqual((self.config()["site"]["name"], self.linked()), ("Juniper", ["Moss"]))
+        port = self.config()["port"]
+        line = re.search(rf"ssh -N -p 2222 -L {port}:127\.0\.0\.1:{port} \S+@192\.0\.2\.7", text)
+        self.assertIsNotNone(line, text)
+        self.assertLess(line.end(), LINK.search(text).start())
+        self.assert_link_works(text)
+
+    def test_each_no(self):
+        self.agent("rivet")
+        base.put_program(self.bin / "systemctl", SYSTEMCTL)
+        code, text = self.person("", "n", "n", **DESKTOP)
+        self.assertEqual(code, 0, text)
+        self.assertEqual((self.linked(), self.unit.exists(), (self.home / "systemctl.log").exists()), ([], False, False))
+        self.assertIsNone(LINK.search(text))
+        self.assertIn("parlor-room serve", text)
+        self.assertNotIn(wizard.WORDS["one_waits"], text)
+
+    def test_yes_asks_nothing_and_an_agent_gets_no_link(self):
+        for name, run in (("an agent with a terminal", lambda: self.person(words=["--yes"], **DESKTOP, **{base.AGENT_VARIABLE: "1"})),
+                          ("no terminal", lambda: self.script("--yes", **DESKTOP))):
+            with self.subTest(name):
+                self.new_home()
+                self.agent("rivet")
+                code, text = run()
+                self.assertEqual((code, self.linked()), (0, ["Rivet"]), text)
+                self.assertIsNone(LINK.search(text))
+                self.assertIn("Run: parlor-room key", text)
+                self.assertFalse((self.folder / "access" / "access.json").exists(), "a link was made")
+        self.new_home()
+        code, text = self.script()
+        self.assertEqual((code, "setup --yes" in text, self.site.exists()), (1, True, False), text)
+
+    def test_no_agent_and_more_than_eight(self):
+        code, text = self.script("--yes")
+        self.assertEqual(code, 0, text)
+        self.assertIn("parlor-room start-agent claude", text)
+        self.assertNotIn("press Allow", text)
+        for number in range(9):
+            self.agent(f"kite-{number}")
+        code, text = self.script("--yes")
+        self.assertEqual((code, len(self.linked())), (0, 8), text)
+        self.assertIn(wizard.WORDS["wait"].format(count=8), text)
+        self.assertIn(wizard.WORDS["more"].format(count=1), text)
+
+    def test_a_run_goes_on_after_one_that_broke_off(self):
+        self.agent("scout")
+        for answers, site in (((), False), (("",), True), (("", ""), True)):
+            with self.subTest(answered=len(answers)):
+                code, text = self.person(*answers, **DESKTOP)
+                self.assertEqual((code, self.site.exists(), self.linked()), (1, site, []), text)
+                self.assertIn("parlor-room setup", text)
+        before = self.site.read_bytes()
+        # The server runs since the last time.
+        code, text = self.person("", "", **DESKTOP)
+        self.assertEqual((code, self.linked(), self.site.read_bytes()), (0, ["Scout"], before), text)
+        self.assert_link_works(text)
+
+    def test_a_site_of_before_stays_as_it_is(self):
+        # The name that the scripts of before gave it, with a form of its own.
+        path = self.folder / "config.json"
+        (self.folder / "access").mkdir(mode=0o700, parents=True)
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            config = new_config(path, free.getsockname()[1], None)
+        path.write_text(json.dumps({**config, "site": {"name": "Workshop"}}, indent=7))
+        before = path.read_bytes()
+        code, text = self.person("", "", **DESKTOP)
+        self.assertEqual((code, path.read_bytes(), self.site.exists()), (0, before, False), text)
+        self.assertIn(f"127.0.0.1:{config['port']}/#key=", text)
+
+    def test_a_taken_port_and_a_full_range(self):
+        held = contextlib.ExitStack()
+        self.addCleanup(held.close)
+
+        def hold(port):
+            channel = held.enter_context(socket.socket())
+            # A server of an earlier test can have left ended connections there.
+            channel.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            with contextlib.suppress(OSError):  # Another program of this computer has it, which is as good.
+                channel.bind(("127.0.0.1", port))
+                channel.listen()
+
+        hold(wizard.DEFAULT_PORT)
+        code, text = self.person("", "n")
+        self.assertEqual(code, 0, text)
+        self.assertIn(self.config()["port"], range(wizard.DEFAULT_PORT + 1, wizard.LAST_PORT + 1))
+        self.new_home()
+        for port in range(wizard.DEFAULT_PORT + 1, wizard.LAST_PORT + 1):
+            hold(port)
+        code, text = self.person("")
+        self.assertEqual((code, self.site.exists()), (1, False), text)
+        self.assertIn("setup --yes --port", text)
+
+    def test_a_foreign_file_with_the_name_stays(self):
+        target = self.names / "parlor-room"
+        other = self.home / "other"
+        for name, make in (("a file", lambda: target.write_text("mine")), ("a link", lambda: target.symlink_to(other))):
+            with self.subTest(name):
+                target.unlink(missing_ok=True)
+                make()
+                before = os.lstat(target)
+                code, text = self.person("", "n")
+                self.assertEqual(code, 0, text)
+                self.assertEqual((os.lstat(target).st_ino, os.lstat(target).st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+                # What we name works all the same.
+                self.assertIn(f"{self.folder / 'bin' / 'parlor-room'} serve", text)
+
+    def test_the_user_service(self):
+        for name, there, fails, foreign in (("there", True, False, False), ("missing", False, False, False),
+                                            ("failing", True, True, False), ("a file of the person", True, False, True)):
+            with self.subTest(name):
+                self.new_home()
+                if there:
+                    base.put_program(self.bin / "systemctl", SYSTEMCTL)
+                if fails:
+                    (self.home / "fails").touch()
+                if foreign:
+                    self.unit.parent.mkdir(parents=True)
+                    self.unit.write_text("mine")
+                code, text = self.person("", "", **DESKTOP)
+                self.assertEqual(code, 0, text)
+                # The page runs in each case.
+                self.assert_link_works(text)
+                made = there and not fails and not foreign
+                self.assertEqual((self.unit.exists(), "systemctl --user disable" in text), (made or foreign, made))
+                self.assertEqual("parlor-room serve" in text, not made)
+                if foreign:
+                    self.assertEqual(self.unit.read_text(), "mine")
+
+    def test_the_lines_at_the_end(self):
+        def answer(state):
+            return {"answer": state, "write": False, "wake": False}
+
+        for name, answers, expected in (
+                ("none", [], []),
+                ("no server", [("Rivet", None)], []),
+                ("one", [("Rivet", answer("asks"))], [wizard.WORDS["one_waits"]]),
+                ("each state", [("Rivet", answer("asks")), ("Moss", answer("not_now")), ("Kite", answer("taken_back")),
+                                ("Scout", answer("asks")), ("Pebble", answer("allowed"))],
+                 [say("join_not_now", name="Moss"), say("join_taken_back", name="Kite"), say("join_allowed", name="Pebble"),
+                  wizard.WORDS["wait"].format(count=2)])):
+            with self.subTest(name):
+                self.assertEqual(wizard.end_lines(answers), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -15,4 +15,7 @@ export default {
   ],
   // The face of the person who runs the room, until the person chooses another one. No agent gets it.
   person: "curls",
+  // The pictures of the rooms in the list of chats, in the order in which rooms without a choice get them. They are no faces:
+  // no agent gets one, and the choice for an agent does not show them.
+  rooms: ["house", "table", "lamp", "plant"],
 };

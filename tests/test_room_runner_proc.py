@@ -129,7 +129,8 @@ class RunnerTest(unittest.TestCase):
 
     def tree(self, reason):
         running = proc.start(self.call("tree"), self.root, 1 if reason == "timeout" else 15)
-        self.until(lambda: (self.root / "leaf").exists())
+        # A file exists for a moment before its number is in it.
+        self.until(lambda: all((self.root / name).exists() and (self.root / name).read_text() for name in ("child", "leaf")))
         ids = [int((self.root / name).read_text()) for name in ("child", "leaf")]
         if reason == "stopped":
             self.assertTrue(proc.stop(running))

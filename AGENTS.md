@@ -50,7 +50,8 @@ Run every command from the repository root.
 | `probes/` | test-only gates for scratch sessions; never wired into the server |
 | `tests/` | `test_*.py` (unittest) and `test_*.js` (plain Node scripts); `tests/web_source.js` is how tests find page files |
 | `scripts/release_check.sh` | the release check |
-| `scripts/parlor-agent` | the commands of `docs/first-install.md` for one Linux account; it goes away when the program has its own |
+| `parlor_room/onboard/` | setup, agent discovery, joining, the agent helper, and the page's Allow decisions |
+| `scripts/parlor-agent` | the older setup, phone HTTPS, and removal commands in `docs/first-install.md` |
 | `guard/`, `hooks/pre-push` | the push guard: `push_guard.py` and `selftest.py` copied unchanged (`ORIGINS.md`), `repo_guard.py` with this repository's rules (word list, id and address shapes, session links, license and list files, pushes to `main`), the example lists; the hook runs `repo_guard.py` |
 | `ORIGINS.md` | where each copied file came from, with its commit |
 | `docs/` | reference for people: setup, configuration, linking agents, the page, the security model |
@@ -107,6 +108,7 @@ Run every command from the repository root.
 ## Read more
 
 - `README.md` - what it is and how a person starts it.
+- `docs/two-copies.md` - a second copy to build on, beside the one that a person uses every day.
 - `CONTRIBUTING.md` - issues, claims, plan changes and pull requests.
 - `docs/security-model.md` - what the room checks before it reads or sends; read it before you change access or input.
 - `docs/configuration.md`, `docs/linking-agents.md` - every configuration field and both ways to add a session.

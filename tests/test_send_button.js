@@ -59,7 +59,7 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
     // would show on the plain objects above.
     drawBox({ disabled, placeholder, reason }) {
       Object.assign(message, { disabled, placeholder });
-      Object.assign(sendButton, { hidden: disabled, disabled: false, title: reason || "Send" });
+      Object.assign(sendButton, { disabled: false, title: reason || "Send" });
       sendButton.setAttribute("aria-label", "Send");
       if (reason) {
         sendButton.setAttribute("aria-disabled", "true");
@@ -230,6 +230,20 @@ async function test() {
     assert.equal(h.env.activityStatus.hidden, true);
   }
 
+  // 4d. Pictures that wait are a draft of their own, also with no text.
+  const ready = { file: {} };
+  for (const [name, overrides, blocked, visible] of [
+    ["a picture alone", { pictures: true, draftPictures: [ready] }, false, false],
+    ["a picture that is not ready", { pictures: true, draftPictures: [ready, { file: null }] }, true, false],
+    ["a session that takes none now", { pictures: false, draftPictures: [ready] }, true, true],
+    ["a new conversation", { pictures: true, draftPictures: [ready], generation: "gen-2" }, true, true],
+  ]) {
+    const h = makeHarness({}, overrides, "");
+    h.env.renderFooter();
+    assert.equal(h.sendButton.getAttribute("aria-disabled"), blocked ? "true" : null, name);
+    assert.equal(h.env.activityStatus.hidden, !visible, `${name}: the reason as text`);
+  }
+
   // 5. Permission-prompt banner shows ONLY when a permission prompt is actually open.
   for (const status of [
     "Connected",
@@ -267,6 +281,37 @@ async function test() {
   question.env.renderFooter();
   assert.equal(question.notice.textContent, "");
 
+  // The line names Stop only for a question in the terminal that has a Stop to offer. Approvals that wait for a
+  // decision keep their line, also beside a Stop. A draft puts Send in the place of Stop, so the line does not name it.
+  const stopLine = /press Stop/;
+  const open = "A question is open in the terminal.";
+  for (const [name, overrides, offersStop, draft = ""] of [
+    ["a question with a Stop", { status: open, controls: { active: true, stop: "one" } }, true],
+    ["a question with a Stop, and blanks in the box", { status: open, controls: { active: true, stop: "one" } }, true,
+      " \n"],
+    ["a question with a Stop, and a draft in the box", { status: open, controls: { active: true, stop: "one" } }, false,
+      "Hi"],
+    ["a question, and its Stop was pressed", { status: open, controls: { active: true, stop: "one" },
+      stopPress: { token: "one" } }, false],
+    ["a question with a new Stop after a press", { status: open, controls: { active: true, stop: "two" },
+      stopPress: { token: "one" } }, true],
+    ["a question without a Stop", { status: open }, false],
+    ["a question, and the turn got its Stop", { status: open, controls: { active: true, stop: null } }, false],
+    ["another dialog", { canSend: false, status: "Respond to the dialog in the terminal.",
+      controls: { active: true, stop: "one" } }, false],
+    ["an approval that waits, beside a Stop", { status: "Working", pending: [{ id: "1", summary: "Run command" }],
+      controls: { active: true, stop: "one" } }, false],
+  ]) {
+    const h = makeHarness({}, overrides, draft);
+    h.env.renderFooter();
+    assert.equal(h.notice.hidden, false, `${name}: a line is shown`);
+    assert.equal(stopLine.test(h.notice.textContent), offersStop, `${name}: ${h.notice.textContent}`);
+    assert.match(h.notice.textContent, /terminal/, name);
+  }
+  const working = makeHarness({}, { status: "Working", controls: { active: true, stop: "one" } }, "");
+  working.env.renderFooter();
+  assert.equal(working.notice.textContent, "", "a turn at work with a Stop and no question has no line");
+
   // A send to an agent that has ended: the text stands in its row with the reason, and nothing else says it too.
   const ended = makeHarness({}, {}, "Keep me");
   ended.env.request = async () => { throw Object.assign(new Error("The agent has ended."), { status: 422 }); };
@@ -303,7 +348,6 @@ function testEdits() {
   const { env, state, message, sendButton, requests } = makeHarness({}, {}, "");
   vm.runInContext(declarations(["editDraft"]), env);
   env.syncComposer();
-  assert.equal(sendButton.hidden, false, "an empty box keeps its Send");
   assert.equal(sendButton.getAttribute("aria-disabled"), "true");
   message.value = "Pasted text";
   env.editDraft();

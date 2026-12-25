@@ -4,8 +4,8 @@ import { writeDraft } from "../composer/box.js";
 import { useStore } from "../core/store.js";
 import { currentLook, groupFace } from "../looks.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { isDirect } from "./direct.js";
 import { Face, memberName, providerWords, roster, stateWords, useMembers } from "./members.js";
+import { needsMention } from "./row.js";
 
 const WHOLE_ROOM = ["everyone", "all"];
 const HANDLE = /^[a-z0-9-]{2,24}$/i;
@@ -27,10 +27,23 @@ export function mentionAt(text, caret) {
 const starts = (value, query) => typeof value === "string"
   && [value, ...value.split(/[^\p{L}\p{N}]+/u)].some(part => part.toLowerCase().startsWith(query));
 
-// The rows for a mention. Everyone comes first after a bare "@", and else after the members whose name
-// starts with the letters. A row is { handle, member }, and Everyone has no member.
-export function choicesFor(mention, snapshot) {
-  if (!mention || isDirect(null, snapshot)) return [];
+function memberOrder(snapshot, sessions) {
+  const members = roster(snapshot);
+  const bySession = new Map(members.filter(member => member.session).map(member => [member.session, member.id]));
+  const order = new Set(Array.isArray(snapshot?.called) ? snapshot.called : []);
+  for (const entry of sessions) {
+    const id = entry.kind === "room"
+      ? (entry.form === "direct" ? entry.members?.[0]?.id : undefined)
+      : bySession.get(entry.id);
+    if (id !== undefined) order.add(id);
+  }
+  for (const { id } of members) order.add(id);
+  return new Map([...order].map((id, rank) => [id, rank]));
+}
+
+// A row is { handle, member }, and Everyone has no member.
+export function choicesFor(mention, snapshot, sessions = [], order = null) {
+  if (!mention || !needsMention(null, snapshot)) return [];
   const members = roster(snapshot).filter(member => member.state !== "offline" && HANDLE.test(member.handle ?? "")
     && !WHOLE_ROOM.includes(member.handle.toLowerCase()));
   if (!members.length) return [];
@@ -38,9 +51,11 @@ export function choicesFor(mention, snapshot) {
   const everyone = WHOLE_ROOM.some(word => word.startsWith(query)) ? [{ handle: "everyone", member: null }] : [];
   const found = members.filter(member => [member.handle, member.label, member.profile?.name]
     .some(value => starts(value, query))).map(member => ({ handle: member.handle, member }));
+  const ranks = order ?? memberOrder(snapshot, sessions);
   // A handle that starts with the letters is meant more often than one with such a word inside.
-  found.sort((a, b) => b.handle.toLowerCase().startsWith(query) - a.handle.toLowerCase().startsWith(query));
-  const rows = query ? [...found, ...everyone] : [...everyone, ...found];
+  found.sort((a, b) => b.handle.toLowerCase().startsWith(query) - a.handle.toLowerCase().startsWith(query)
+    || (ranks.get(a.member.id) ?? ranks.size) - (ranks.get(b.member.id) ?? ranks.size));
+  const rows = [...found, ...everyone];
   // Nothing is left to choose in a complete handle, so Enter sends the message.
   const complete = rows.some(row => isRow(row, token));
   return complete && (rows.length === 1 || query !== token) ? [] : rows;
@@ -69,6 +84,7 @@ function Choice({ row, selected, onChoose }) {
 // room, the draft, and a ref to the text field. It draws `ul.picker`. The focus stays in the text field.
 export function MentionPicker({ viewId, text, field }) {
   const room = useStore(state => state.rooms?.[viewId]);
+  const sessions = useStore(state => state.sessions);
   // The members with the face and the color that the rest of the room shows.
   const snapshot = { ...room, members: useMembers(room) };
   const [mention, setMention] = useState(null);
@@ -77,8 +93,11 @@ export function MentionPicker({ viewId, text, field }) {
   // Where the mention starts that Escape or a choice closed. It stays closed until the caret leaves it.
   const closed = useRef(null);
   const keys = useRef(null);
+  const order = useRef(null);
 
-  const rows = choicesFor(mention, snapshot);
+  const rows = choicesFor(mention, snapshot, sessions, order.current);
+  // Keep the order while the person chooses, even if the room receives a message.
+  order.current = rows.length ? order.current ?? memberOrder(snapshot, sessions ?? []) : null;
   const place = mention && `${mention.start} ${mention.query}`;
   const active = rows.find(row => marked?.place === place && marked.handle === row.handle)
     ?? rows.find(row => isRow(row, mention.query)) ?? rows[0] ?? null;

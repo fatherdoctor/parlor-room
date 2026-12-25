@@ -76,6 +76,15 @@ export function restorePosts(roomId) {
   if (posts.length) setPosts(roomId, posts);
 }
 
+// A room that was deleted: its text that was not sent goes with it. The answer is true when there was some.
+export function forgetPosts(roomId) {
+  const unsent = Boolean((getState().drafts[roomId] ?? "").trim()) || postsOf(roomId).some(post => post.state !== "stored");
+  const image = takeDraftImage(roomId);
+  setPosts(roomId, []);
+  writeDraft(roomId, "");
+  return unsent || image !== null;
+}
+
 // --- On the way ---
 
 // What a failed try means: { state, line, until }. Only `unconfirmed` is tried again by itself.
@@ -93,6 +102,7 @@ function outcomeOf(error) {
     policy_unavailable: "the room cannot check its rules now",
     invalid_message: "the room cannot store this text",
     unknown_room: "this room is not open any more",
+    room_deleted: "this room was deleted",
   }[error.error] ?? (error.status === 401 ? "this device has no access now" : "");
   return { state: "refused", line: `Not sent${reason && `: ${reason}`}. ${RETRY}` };
 }

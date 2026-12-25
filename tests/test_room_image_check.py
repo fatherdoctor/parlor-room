@@ -124,9 +124,6 @@ class ImageCase(unittest.TestCase):
 
 
 class TypeTests(ImageCase):
-    def test_the_module_is_built(self):
-        self.assertIs(image_check.BUILT, True)
-
     def test_each_type_passes_with_its_size(self):
         for name, data in GOOD.items():
             with self.subTest(name):

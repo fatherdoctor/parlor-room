@@ -1,0 +1,280 @@
+"""The routes of the people and their devices, over the fake access file: who is shown what, who may change what,
+and what a refused change leaves as it was. All people and devices are invented."""
+
+import contextlib
+import copy
+import io
+import json
+import secrets
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import parlor_room.audit as records
+from parlor_room import access_api, routes
+from parlor_room.access import digest
+from v03_fakes import ISSUED, FakeAccess
+
+ME = "/api/me"
+ACCOUNTS = "/api/accounts"
+UPDATE = "/api/accounts/update"
+REVOKE = "/api/devices/revoke"
+SIGNED_OUT = (401, {"error": "Open a one-time Parlor Room link"})
+GARDEN = {"id": "box-1", "label": "Garden"}
+
+
+def person(name, role):
+    return {"id": name.lower(), "label": name, "role": role, "enabled": True, "mail": [], "revision": 1}
+
+
+class AccessApiTests(unittest.TestCase):
+    def setUp(self):
+        self.start()
+
+    def start(self, *accounts):
+        """A site with one device for each person. Without accounts: one owner, one operator and one viewer."""
+        accounts = accounts or (person("Kite", "owner"), person("Moss", "operator"), person("Pebble", "viewer"))
+        self.access = FakeAccess(accounts)
+        self.values = {account["id"]: self.access.sign_in(account["id"]) for account in accounts}
+        self.answers = []
+
+    def request(self, who, body=None):
+        """What the server hands to a handler. `who` is a person, or the cookie value of a device."""
+        return routes.Request(settings=SimpleNamespace(access=self.access), query={}, body=body,
+                              device=routes.Device(self.access, self.values.get(who, who)))
+
+    def send(self, path, request):
+        response = access_api.ROUTES["GET" if request.body is None else "POST", path].handler(request)
+        self.answers.append(response)
+        return response
+
+    def call(self, path, who, body=None):
+        response = self.send(path, self.request(who, body))
+        return response.code, response.data
+
+    def device_id(self, who):
+        return self.access.principal(self.values.get(who, who)).device_id
+
+    def account(self, account_id):
+        return next(row for row in self.access.accounts()["accounts"] if row["id"] == account_id)
+
+    def written(self, path, response):
+        """The line that the action history gets for an answer, with the check that refuses an unknown field."""
+        log = io.StringIO()
+        with patch.object(records, "_STRICT_FIELDS", True), contextlib.redirect_stderr(log):
+            records.audit(access_api.ROUTES["POST", path].action, "accepted", **response.audit)
+        return log.getvalue()
+
+    def test_each_person_is_told_who_they_are_and_which_devices_are_theirs(self):
+        for who, label, role in (("kite", "Kite", "owner"), ("moss", "Moss", "operator"), ("pebble", "Pebble", "viewer")):
+            with self.subTest(role=role):
+                second = self.access.sign_in(who)
+                code, answer = self.call(ME, who)
+                self.assertEqual(code, 200)
+                self.assertEqual({key: answer[key] for key in ("account", "label", "role", "capabilities", "mail")},
+                                 {"account": who, "label": label, "role": role,
+                                  "capabilities": list(routes.capabilities(role)), "mail": []})
+                self.assertEqual({device["id"]: device["this"] for device in answer["devices"]},
+                                 {self.device_id(who): True, self.device_id(second): False})
+                for device in answer["devices"]:
+                    self.assertEqual((device["issued"], device["last_used_day"]), (ISSUED, "2026-12-20"))
+        self.assertEqual(self.call(ME, "x" * 43), SIGNED_OUT)
+
+    def test_an_owner_is_shown_everybody_and_nobody_else_is(self):
+        code, answer = self.call(ACCOUNTS, "kite")
+        self.assertEqual(code, 200)
+        self.assertEqual([{key: value for key, value in account.items() if key != "devices"}
+                          for account in answer["accounts"]], self.access.accounts()["accounts"])
+        own = {who: self.device_id(who) for who in self.values}
+        self.assertEqual({account["id"]: [device["id"] for device in account["devices"]]
+                          for account in answer["accounts"]}, {who: [device] for who, device in own.items()})
+        self.assertEqual({device["account"]: device["id"] for device in answer["devices"]}, own)
+        self.assertEqual((answer["mail"], answer["can_add"]), ([], False))
+        for who in ("moss", "pebble"):
+            with self.subTest(who=who):
+                self.assertEqual(self.call(ACCOUNTS, who)[0], 403)
+        self.assertEqual(self.call(ACCOUNTS, "x" * 43), SIGNED_OUT)
+
+    def test_a_change_is_kept_and_all_but_a_label_ends_the_devices_of_that_person(self):
+        cases = (
+            ("a label", {"label": "Scout"}, 0),
+            ("a label of the full length", {"label": "a" * 60}, 0),
+            ("a role", {"role": "viewer"}, 1),
+            ("the role that is there", {"role": "operator"}, 0),
+            ("access off", {"enabled": False}, 1),
+            ("a grant", {"mail": ["box-1"]}, 1),
+            ("a label and a role", {"label": "Scout", "role": "owner"}, 1),
+        )
+        for name, change, step in cases:
+            with self.subTest(name), patch.object(access_api, "mail_pairs", return_value=[GARDEN]):
+                self.start()
+                moss_device = self.device_id("moss")
+                code, answer = self.call(UPDATE, "kite", {"account": "moss", "revision": 1, **change})
+                self.assertEqual((code, answer["revision"]), (200, 1 + step))
+                self.assertEqual(self.account("moss"), {**person("Moss", "operator"), **change, "revision": 1 + step})
+                self.assertEqual(self.call(ME, "moss")[0], 401 if step else 200)
+                self.assertEqual(self.call(ME, "pebble")[0], 200)
+                listed = self.call(ACCOUNTS, "kite")[1]
+                moss_devices = next(row["devices"] for row in listed["accounts"] if row["id"] == "moss")
+                self.assertEqual([device["id"] for device in moss_devices], [] if step else [moss_device])
+                self.assertEqual(any(device["id"] == moss_device for device in listed["devices"]), not step)
+
+    def test_a_grant_shows_only_while_the_host_names_the_pair(self):
+        with patch.object(access_api, "mail_pairs", return_value=[GARDEN]):
+            self.assertEqual(self.call(UPDATE, "kite", {"account": "moss", "revision": 1, "mail": ["box-1"]})[0], 200)
+            self.values["moss"] = self.access.sign_in("moss")
+            me_answer = self.call(ME, "moss")[1]
+            self.assertEqual(me_answer["mail"], [GARDEN])
+            self.assertEqual([device["id"] for device in me_answer["devices"]], [self.device_id("moss")])
+            self.assertEqual(self.call(ACCOUNTS, "kite")[1]["mail"], [GARDEN])
+        # The site of today names no pair.
+        self.assertEqual(self.call(ME, "moss")[1]["mail"], [])
+        self.assertEqual(self.call(ACCOUNTS, "kite")[1]["mail"], [])
+        # The grant can be taken away, and not given again.
+        self.assertEqual(self.call(UPDATE, "kite", {"account": "moss", "revision": 2, "mail": []})[0], 200)
+        self.assertEqual(self.call(UPDATE, "kite", {"account": "moss", "revision": 3, "mail": ["box-1"]})[0], 422)
+
+    def test_a_refused_change_changes_nothing(self):
+        moss = {"account": "moss", "revision": 1}
+        kite = {"account": "kite", "revision": 1}
+        # The error word is given where the page tells the cases apart.
+        cases = (
+            ("an old revision", "kite", {**moss, "revision": 0, "role": "viewer"}, 409, "stale"),
+            ("a revision that is ahead", "kite", {**moss, "revision": 2, "label": "Scout"}, 409, "stale"),
+            ("an operator who promotes himself", "moss", {**moss, "role": "owner"}, 403, None),
+            ("a viewer who names another person", "pebble", {**moss, "label": "Scout"}, 403, None),
+            ("the last owner turned off", "kite", {**kite, "enabled": False}, 409, "last_owner"),
+            ("the last owner demoted", "kite", {**kite, "role": "operator"}, 409, "last_owner"),
+            ("an unknown role", "kite", {**moss, "role": "admin"}, 422, None),
+            ("a role in other letters", "kite", {**moss, "role": "Owner"}, 422, None),
+            ("a pair that the host does not name", "kite", {**moss, "mail": ["box-1"]}, 422, None),
+            ("a pair that is no text", "kite", {**moss, "mail": [1]}, 422, None),
+            ("an unknown key", "kite", {**moss, "role": "viewer", "color": "red"}, 422, None),
+            ("nothing to change", "kite", moss, 422, None),
+            ("an empty label", "kite", {**moss, "label": ""}, 422, None),
+            ("a label of spaces", "kite", {**moss, "label": "   "}, 422, None),
+            ("a label that is too long", "kite", {**moss, "label": "a" * 61}, 422, None),
+            ("a label with a line break", "kite", {**moss, "label": "Scout\nRivet"}, 422, None),
+            ("a label that is no text", "kite", {**moss, "label": 7}, 422, None),
+            ("a flag that is no flag", "kite", {**moss, "enabled": 0}, 422, None),
+            ("a revision that is no number", "kite", {**moss, "revision": "1", "role": "viewer"}, 422, None),
+            ("no revision", "kite", {"account": "moss", "role": "viewer"}, 422, None),
+            ("an unknown account", "kite", {"account": "scout", "revision": 1, "role": "viewer"}, 404, None),
+            ("a body that is no object", "kite", ["moss"], 422, None),
+            ("a signed-out caller with a bad body", "x" * 43, ["moss"], 401, None),
+            ("an operator with a bad body", "moss", ["moss"], 403, None),
+        )
+        before = copy.deepcopy(self.access.record)
+        for name, who, body, code, error in cases:
+            with self.subTest(name):
+                answer = self.call(UPDATE, who, body)
+                self.assertEqual(answer[0], code)
+                if error:
+                    self.assertEqual(answer[1], {"error": error})
+                self.assertEqual(self.access.record, before)
+
+    def test_a_person_who_was_demoted_in_between_changes_and_reads_nothing(self):
+        bodies = {UPDATE: {"account": "moss", "revision": 1, "role": "owner"}, REVOKE: None, ACCOUNTS: None, ME: None}
+        # With a new revision the device is gone. With the old one only the role of the record is lower.
+        for revision, codes in ((2, {UPDATE: 401, REVOKE: 401, ACCOUNTS: 401, ME: 401}),
+                                (1, {UPDATE: 403, REVOKE: 404, ACCOUNTS: 403, ME: 200})):
+            self.start(person("Kite", "owner"), person("Rivet", "owner"), person("Moss", "operator"))
+            bodies[REVOKE] = {"device": self.device_id("moss")}
+            # Each request passed the checks of the server while Kite was an owner.
+            requests = {path: self.request("kite", body) for path, body in bodies.items()}
+            self.assertEqual({request.device.role for request in requests.values()}, {"owner"})
+            self.access.change(lambda record: record["accounts"][0].update(role="operator", revision=revision))
+            before = copy.deepcopy(self.access.record)
+            for path, request in requests.items():
+                with self.subTest(path=path, revision=revision):
+                    self.assertEqual(self.send(path, request).code, codes[path])
+                    self.assertEqual(self.access.record, before)
+
+    def test_a_device_is_revoked_by_its_person_or_by_an_owner(self):
+        cases = (
+            ("one's own as viewer", "pebble", "spare", 200),
+            ("the one that asks", "pebble", "pebble", 200),
+            ("of another person as owner", "kite", "moss", 200),
+            ("of another person as operator", "moss", "pebble", 404),
+            ("of another person as viewer", "pebble", "moss", 404),
+            ("of the owner as operator", "moss", "kite", 404),
+            ("no device", "moss", "none", 404),
+            ("no text", "moss", "number", 404),
+            ("no object", "moss", "list", 404),
+        )
+        for name, who, target, code in cases:
+            with self.subTest(name):
+                self.start()
+                ids = {key: self.device_id(key) for key in self.values}
+                ids.update(spare=self.device_id(self.access.sign_in("pebble")), none=secrets.token_hex(6), number=7)
+                unknown = self.call(REVOKE, who, {"device": secrets.token_hex(6)})
+                before = {device["id"] for device in self.access.accounts()["devices"]}
+                answer = self.call(REVOKE, who, ["moss"] if target == "list" else {"device": ids[target]})
+                after = {device["id"] for device in self.access.accounts()["devices"]}
+                self.assertEqual(answer[0], code)
+                if code == 200:
+                    # Only that one: every other device stays signed in.
+                    self.assertEqual(before - after, {ids[target]})
+                else:
+                    self.assertEqual((answer, after), (unknown, before))
+
+    def test_each_change_names_its_subject_in_the_action_history(self):
+        moss = {"account": "moss", "revision": 1}
+        cases = (
+            ("a role", UPDATE, {**moss, "role": "viewer"},
+             {"subject_id": "moss", "old_role": "operator", "new_role": "viewer"}),
+            ("a label", UPDATE, {**moss, "label": "Scout"}, {"subject_id": "moss"}),
+            ("access off", UPDATE, {**moss, "enabled": False}, {"subject_id": "moss"}),
+            ("a refused change", UPDATE, {"account": "kite", "revision": 1, "enabled": False}, {"subject_id": "kite"}),
+            ("a device", REVOKE, None, {"subject_id": "moss"}),
+        )
+        for name, path, body, expected in cases:
+            with self.subTest(name):
+                self.start()
+                device = self.device_id("moss")
+                response = self.send(path, self.request("kite", body or {"device": device}))
+                line = self.written(path, response)
+                record = json.loads(line)
+                self.assertEqual({key: record.get(key) for key in ("subject_id", "old_role", "new_role")},
+                                 {"subject_id": None, "old_role": None, "new_role": None, **expected})
+                if path == REVOKE:
+                    self.assertEqual(record["device_id"], device)
+                self.assertNotIn("Scout", line)
+                self.assertNotIn("Moss", line)
+                for row in self.access.record["devices"]:
+                    self.assertNotIn(row["digest"], line)
+
+    def test_no_answer_holds_a_digest_a_link_or_a_cookie(self):
+        link = secrets.token_urlsafe(32)
+        self.access.record["invitations"].append(
+            {"account": "moss", "revision": 1, "digest": digest(link), "expires": ISSUED + 600})
+        hidden = [link, digest(link), *self.values.values(), *(digest(value) for value in self.values.values())]
+        moss = {"account": "moss", "revision": 1}
+        for who in self.values:
+            self.call(ME, who)
+            self.call(ACCOUNTS, who)
+            self.call(UPDATE, who, {**moss, "revision": 0, "role": "viewer"})
+            self.call(UPDATE, who, {**moss, "label": "Scout"})
+            self.call(REVOKE, who, {"device": secrets.token_hex(6)})
+            self.call(ACCOUNTS, who, {"label": "Juniper"})
+        self.call(REVOKE, "kite", {"device": self.device_id("pebble")})
+        self.call(UPDATE, "kite", {**moss, "role": "viewer"})
+        self.call(ME, "moss")
+        self.assertEqual({response.code for response in self.answers}, {200, 401, 403, 404, 409, 503})
+        text = json.dumps([[response.code, response.data, response.audit] for response in self.answers])
+        for value in hidden:
+            self.assertNotIn(value, text)
+        for word in ("digest", "expires", "invitation"):
+            self.assertNotIn(word, text)
+
+    def test_making_an_account_still_refuses(self):
+        before = copy.deepcopy(self.access.record)
+        for who in self.values:
+            with self.subTest(who=who):
+                self.assertEqual(self.call(ACCOUNTS, who, {"label": "Juniper"}), (503, {"error": "not_built"}))
+        self.assertEqual(self.access.record, before)
+        self.assertIs(self.call(ACCOUNTS, "kite")[1]["can_add"], False)
+
+
+if __name__ == "__main__":
+    unittest.main()

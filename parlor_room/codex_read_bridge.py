@@ -6,6 +6,18 @@ the one fixed line and adds it to the thread's native queue. A wake has its own 
 and its own adapter flag (`allow_wake`); neither turns on `allow_send` or a queue control, and the send switch
 does not turn on a wake. The owner's limits by cause are those of `room/wake_stamp.py`, in the same stamp file
 form as the wake endpoint of a terminal session.
+
+**A turn that runs** (room design "rooms from the page", section 6). The form is that of the terminal endpoint: a
+plain wake of the operator that finds a running turn is answered `busy` with `"turn": true`, and nothing is written.
+The room may then ask a second time, in the same attempt, with the key `"turn": true`; the bridge steers the running
+turn with the fixed line (`turn/steer` with that turn's ID). A refusal of Codex falls back to one `thread/queue/add`
+as before; no answer is `unconfirmed`, and no second line follows. The cause `auto`, and `operator` without a member
+file that pins a local room, go to the queue as before, with or without the key.
+
+A room from before sends no key and does not read the answer's key: it would see `busy` for as long as the turn
+runs. So the bridge offers the turn once. A plain wake of the operator that comes within `OFFER_SECONDS` after an
+offer that nobody took goes to the queue as before: such a room loses one look (5 seconds) and nothing else. A
+bridge from before never gets the key, because it never offers.
 """
 
 import argparse
@@ -21,11 +33,12 @@ import uuid
 from bisect import bisect_right
 from pathlib import Path
 
+from . import pictures
 from .audit import audit
 from .codex_adapter import CodexAdapter, CodexRejected
 from .local_socket import clear_socket, peer_uid, unix_server
 from .messages import MAX_JSON, validate_message
-from .snapshot import SHORTENED, Snapshot
+from .snapshot import SHORTENED, Snapshot, session_context
 
 try:
     # The only room file an adapter uses; it imports the standard library only.
@@ -49,6 +62,11 @@ CLOCK = time.time
 # written again here because an adapter imports no room file but `wake_stamp`; a test holds the two equal.
 WAKE_LINE = 'Run "parlor-room member read" now and answer in the room.'
 WAKE_KEYS = {"type", "id", "cause"}
+# The one key more that a wake request can hold, and only with the value true: the line may go into a running turn.
+TURN_FIELD = "turn"
+# For this long after an offer of the turn that nobody took, the next plain wake of the operator goes to the queue.
+# A room from before looks again 5 to 30 seconds after `busy`.
+OFFER_SECONDS = 60
 WAKE_CAUSES = ("operator", "auto")
 # Every word of a wake answer. `unconfirmed` alone means that the line may be in the queue.
 WAKE_REASONS = ("off", "busy", "unavailable", "floor", "unconfirmed")
@@ -170,16 +188,23 @@ class HealthCodexAdapter(CodexAdapter):
                 self._disconnect()
                 return False
 
-    def wake(self, fixed_line, take_stamp, give_back_stamp):
+    def wake(self, fixed_line, take_stamp, give_back_stamp, turn=None):
         """Add the one wake line to the thread's native queue; `(word, retry_after)`.
 
         The word is `accepted` or a reason of the wake contract. `take_stamp()` gives a `wake_stamp.Taken` and
-        is called once, after the thread state is known and before `thread/queue/add`; `give_back_stamp(line)`
+        is called once, after the thread state is known and before the line is written; `give_back_stamp(line)`
         is called only when the app-server itself refused the line. This method takes no other text and does
         not look at `allow_send`.
+
+        `turn` says what to do when a turn runs. None: the queue, as always. "offer": write nothing and answer
+        the word `offer`. "steer": give the running turn the line with its ID; when Codex refuses that, the
+        queue gets the line once; when no answer comes, the word is `unconfirmed` and nothing more is written.
+        Without a running turn all three add the line to the queue.
         """
         if fixed_line != WAKE_LINE:
             raise ValueError("A wake adds the fixed line only")
+        if turn not in (None, "offer", "steer"):
+            raise ValueError("A wake knows the turn words offer and steer")
         if self.allow_wake is not True:
             return "off", None
         with self._lock:
@@ -193,6 +218,19 @@ class HealthCodexAdapter(CodexAdapter):
                 return "unavailable", None
             if status not in ("active", "idle"):
                 return "unavailable", None
+            turn_id = None
+            if turn is not None and status == "active":
+                try:
+                    turn_id = self._current_turn()
+                except CodexRejected:
+                    turn_id = None  # Only the read was refused: the queue takes the line as before.
+                except RuntimeError:
+                    return "unavailable", None  # The connection was lost at a read: nothing was written.
+                except Exception:
+                    self._disconnect()
+                    return "unavailable", None
+            if turn == "offer" and turn_id:
+                return "offer", None
             try:
                 taken = take_stamp()
             except Exception:  # The stamp could not be taken, so no line goes out.
@@ -200,8 +238,19 @@ class HealthCodexAdapter(CodexAdapter):
             if getattr(taken, "allowed", None) is not True or not isinstance(getattr(taken, "line", None), str):
                 if getattr(taken, "reason", None) == "floor":
                     return "floor", getattr(taken, "retry_after", None)
+                if getattr(taken, "reason", None) == "off":
+                    # A switch that is a function said no at its second question: nothing was written.
+                    return "off", None
                 return "unavailable", None
             # From here the stamp line is written and synced: a crash or a restart gives no free wake.
+            if turn == "steer" and turn_id:
+                word = self._steer(turn_id, WAKE_LINE)
+                if word == "taken":
+                    return "accepted", None
+                if word != "refused":
+                    # The turn may have the line: never a second one.
+                    return "unconfirmed", None
+                # Codex certainly has nothing: the turn ended, or it is a review or a compaction.
             try:
                 self._call("thread/queue/add", {
                     "threadId": self.thread_id,
@@ -227,7 +276,12 @@ class CodexWake:
     KEYS = ("wake_enable_file", "stamp_file", "member_file", "operator_wakes_per_hour")
 
     def __init__(self, enable_file, stamp_file, member_file=None, operator_wakes_per_hour=120,
-                 send_enable_file=None):
+                 send_enable_file=None, switch=None):
+        if switch is not None and not callable(switch):
+            raise ValueError("The wake switch is a function or the enable file")
+        # The wake switch as a function with no argument, or None for the enable file. Only the helper of an agent
+        # (`onboard/attend.py`) gives one; the function is then asked and the file is never read.
+        self.switch = switch
         paths = [enable_file, stamp_file] + ([] if member_file is None else [member_file])
         if any(not isinstance(path, str) or not Path(path).is_absolute() for path in paths):
             raise ValueError("Each path of the wake settings must be absolute")
@@ -246,10 +300,12 @@ class CodexWake:
         self.stamp_file = stamp_file
         self.member_file = member_file
         self.limits = wake_stamp.Limits(operator_per_hour=operator_wakes_per_hour)
+        self.offered = None  # the time of an offer of the turn that nobody took yet; in memory only
 
     @classmethod
-    def from_config(cls, config, send_enable_file=None):
-        """The settings of a bridge file, or None for a bridge whose owner named no wake switch."""
+    def from_config(cls, config, send_enable_file=None, switch=None):
+        """The settings of a bridge file, or None for a bridge whose owner named no wake switch. `switch` is a
+        function in the place of that switch."""
         if config.get("wake_enable_file") is None:
             if any(config.get(key) is not None for key in cls.KEYS):
                 raise ValueError("The wake keys need wake_enable_file")
@@ -257,7 +313,13 @@ class CodexWake:
         if config.get("stamp_file") is None:
             raise ValueError("A wake switch needs stamp_file")
         return cls(config["wake_enable_file"], config["stamp_file"], config.get("member_file"),
-                   config.get("operator_wakes_per_hour", 120), send_enable_file)
+                   config.get("operator_wakes_per_hour", 120), send_enable_file, switch)
+
+    def on(self):
+        """The wake switch now: the enable file, or the answer of the function, where only True means yes."""
+        if self.switch is None:
+            return input_enabled(self.enable_file)
+        return self.switch() is True
 
     @staticmethod
     def same(first, second):
@@ -285,26 +347,51 @@ class CodexWake:
             return False
         return isinstance(member, dict) and member.get("kind") == "local"
 
-    def attempt(self, adapter, cause):
-        """One wake attempt; `(word, retry_after)`. The switch comes first, so a wake that is off reads nothing."""
-        if not input_enabled(self.enable_file) or getattr(adapter, "allow_wake", None) is not True:
+    def attempt(self, adapter, cause, turn=False):
+        """One wake attempt; `(word, retry_after)`. The switch comes first, so a wake that is off reads nothing.
+
+        `turn` is the key of the request. The word `offer` means: a turn runs, nothing was written, and a second
+        request with the key would steer it. Only a cause `operator` that the owner honors offers or steers.
+        """
+        if not self.on() or getattr(adapter, "allow_wake", None) is not True:
             return "off", None
-        if wake_stamp is None or wake_stamp.BUILT is not True:
+        if wake_stamp is None:
             return "unavailable", None
         cause = "operator" if cause == "operator" and self.honors_operator() else "auto"
 
         def take_stamp():
+            # The adapter calls this right before it writes the line. A function is asked again here: its first
+            # answer is not kept. An enable file is read once, as before.
+            if self.switch is not None and not self.on():
+                return wake_stamp.Taken(False, "off")
             return wake_stamp.take(self.stamp_file, cause, "live", self.limits, CLOCK())
 
         def give_back_stamp(line):
             wake_stamp.give_back(self.stamp_file, line)
 
-        return adapter.wake(WAKE_LINE, take_stamp, give_back_stamp)
+        if cause != "operator":
+            # An agent's message, a handoff and a repeat never reach a running turn.
+            return adapter.wake(WAKE_LINE, take_stamp, give_back_stamp)
+        offered, self.offered = self.offered, None
+        if turn is True:
+            way = "steer"
+        elif offered is not None and 0 <= CLOCK() - offered < OFFER_SECONDS:
+            # The last offer got no second request: the room is one from before, or it did not want the turn.
+            way = None
+        else:
+            way = "offer"
+        word, retry_after = adapter.wake(WAKE_LINE, take_stamp, give_back_stamp, way)
+        if word == "offer":
+            self.offered = CLOCK()
+        return word, retry_after
 
 
 def wake_request(request):
-    """True for exactly `{"type": "wake", "id": "<32 hex>", "cause": "operator" or "auto"}`."""
-    if not isinstance(request, dict) or set(request) != WAKE_KEYS:
+    """True for exactly `{"type": "wake", "id": "<32 hex>", "cause": "operator" or "auto"}`, and for the same
+    request with the one key more `"turn": true`."""
+    if not isinstance(request, dict) or set(request) - {TURN_FIELD} != WAKE_KEYS:
+        return False
+    if TURN_FIELD in request and request[TURN_FIELD] is not True:
         return False
     kind, request_id, cause = request["type"], request["id"], request["cause"]
     return (isinstance(kind, str) and kind == "wake"
@@ -321,6 +408,9 @@ class CodexBridgeAdapter:
         check_endpoint(path, owner_uid)
         self.path = str(path)
         self.owner_uid = owner_uid
+        self.pictures = False
+        self.picture_evidence = {}
+        self.generated = {}
 
     def round_trip(self, request, limit):
         """Send one request and return at most `limit` bytes of the reply line."""
@@ -346,6 +436,7 @@ class CodexBridgeAdapter:
         return data
 
     def snapshot(self) -> Snapshot:
+        self.pictures = False
         data = self.exchange(REQUEST, MAX_SNAPSHOT)
         if (not isinstance(data.get("events"), list)
                 or not isinstance(data.get("status"), str)
@@ -353,12 +444,19 @@ class CodexBridgeAdapter:
             raise ValueError("The Codex snapshot is invalid")
         result = Snapshot(events=data["events"], pending=[], status=data["status"], send=data.get("send") is True,
                           generation=data.get("generation"), delivery=None)
+        self.pictures = data.get("pictures") is True and result["send"] and hasattr(self, "owner_uid")
+        if self.pictures:
+            result["pictures"] = True
+        self.read_pictures(data)
         if isinstance(data.get("earlier"), str):
             result["earlier"] = data["earlier"]
         if type(data.get("turn_started_at")) is int and data["turn_started_at"] > 0:
             result["turn_started_at"] = data["turn_started_at"]
         if isinstance(data.get("controls"), dict):
             result["controls"] = data["controls"]
+        # A bridge from before sends none.
+        if context := session_context(data.get("context")):
+            result["context"] = context
         return result
 
     def earlier_page(self, generation, before):
@@ -366,12 +464,52 @@ class CodexBridgeAdapter:
         page = self.exchange(wire_json(request) + b"\n", MAX_SNAPSHOT)
         if not isinstance(page.get("events"), list):
             raise ValueError("History unavailable")
+        self.read_pictures(page)
         return page
 
+    def read_pictures(self, data):
+        self.picture_evidence = data.pop("picture_evidence", {})
+        self.generated = data.pop("generated", {})
+        if not isinstance(self.picture_evidence, dict) or not isinstance(self.generated, dict):
+            raise ValueError
+        self.generated = {k: v for k, v in self.generated.items() if pictures.is_id(v)}
+
+    def picture(self, receipt, call):
+        value = uuid.uuid4().hex
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            channel.settimeout(3)
+            channel.connect(self.path)
+            if peer_uid(channel) != self.owner_uid:
+                raise ValueError
+            channel.sendall(wire_json({"type": "picture", "id": value, "picture": receipt, "call": call}) + b"\n")
+            reply = pictures.read_reply(channel, value)
+            return reply["data"], reply["caption"]
+
+    def send_pictures(self, message, generation, submission, records):
+        if not self.pictures:
+            return {"state": "unsent"}
+        headers, body = pictures.packet(records)
+        request = {"type": "send_pictures", "generation": generation, "text": message,
+                   "submission": submission, "pictures": headers}
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            channel.settimeout(10)
+            try:
+                channel.connect(self.path)
+                if peer_uid(channel) != self.owner_uid:
+                    return {"state": "unsent"}
+            except OSError:
+                return {"state": "unsent"}
+            channel.sendall(wire_json(request) + b"\n" + body)
+            channel.shutdown(socket.SHUT_WR)
+            with channel.makefile("rb") as stream:
+                reply = json.loads(stream.readline(1024))
+            return reply if isinstance(reply, dict) else {"state": "unsure"}
+
     def send(self, message, generation, message_id=None):
+        """The word of `CodexAdapter.send`. An older bridge does not say that a message waits, so its word is "turn"."""
         validate_message(message, multiline=self.multiline)
-        self.submit({"type": "send", "text": message, "generation": generation})
-        return "confirmed"
+        data = self.submit({"type": "send", "text": message, "generation": generation})
+        return "queue" if data.get("queued") is True else "turn"
 
     def control(self, action, token, generation, message=None):
         request = {"type": action, "token": token, "generation": generation}
@@ -386,6 +524,7 @@ class CodexBridgeAdapter:
             raise RuntimeError("Codex delivery is unconfirmed")
         if data.get("accepted") is not True:
             raise ValueError("Codex did not accept this message")
+        return data
 
     def decide(self, approval_id, decision):
         raise ValueError("Answer in the terminal")
@@ -406,14 +545,17 @@ def input_enabled(path):
 
 class SnapshotRequest(socketserver.BaseRequestHandler):
     def handle(self):
+        with self.request.makefile("rb") as stream:
+            self.respond(stream)
+
+    def respond(self, stream):
         self.request.settimeout(1)
         page = False
         try:
             caller = peer_uid(self.request)
             if caller not in {0, self.server.caller_uid}:
                 return
-            with self.request.makefile("rb") as stream:
-                request = stream.readline(MAX_JSON + 1 if caller == self.server.caller_uid else len(HEALTH_REQUEST) + 1)
+            request = stream.readline(MAX_JSON + 1 if caller == self.server.caller_uid else len(HEALTH_REQUEST) + 1)
             if request == HEALTH_REQUEST:
                 data = self.health_state()
             elif caller != self.server.caller_uid:
@@ -425,7 +567,11 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                     data["earlier"] = state["earlier"]
                 if "turn_started_at" in state:
                     data["turn_started_at"] = state["turn_started_at"]
-                data["send"] = state["send"] is True and input_enabled(self.server.enable_file)
+                if "context" in state:
+                    data["context"] = state["context"]
+                data["send"] = state["send"] is True and self.send_on()
+                if data["send"] and state.get("pictures") is True:
+                    data["pictures"] = True
                 if data["send"] and "controls" in state:
                     data["controls"] = state["controls"]
             elif len(request) <= MAX_JSON and request.endswith(b"\n"):
@@ -433,6 +579,21 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                 if isinstance(payload, dict) and payload.get("type") == "history" and set(payload) == {"type", "generation", "before"}:
                     data = self.server.adapter.earlier_page(payload["generation"], payload["before"])
                     page = True
+                elif isinstance(payload, dict) and payload.get("type") == "send_pictures":
+                    records = pictures.receive(stream, payload.get("pictures"))
+                    data = {"state": "unsent"}
+                    if self.send_on() and pictures.is_id(payload.get("generation")):
+                        data = self.server.adapter.send_pictures(payload.get("text"), payload["generation"],
+                                                                 payload.get("submission"), records, self.send_on)
+                elif isinstance(payload, dict) and payload.get("type") == "picture":
+                    adapter = self.server.adapter
+                    value, call = payload.get("picture"), payload.get("call")
+                    if not pictures.is_id(value) or not pictures.is_name(call) or adapter.generated.get(call) != value:
+                        return
+                    body, caption = pictures.redeem(value, adapter.thread_id, call)
+                    head = {"id": payload.get("id"), "accepted": True, "caption": caption, "size": len(body)}
+                    self.request.sendall(wire_json(head) + b"\n" + body)
+                    return
                 elif isinstance(payload, dict) and payload.get("type") == "wake":
                     # Never `submit`: that path takes a text, and it follows the send switch.
                     data = self.wake(payload)
@@ -441,11 +602,15 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
             else:
                 return
             if page or request == REQUEST:
+                for field in ("picture_evidence", "generated"):
+                    known = getattr(self.server.adapter, field, None)
+                    if isinstance(known, dict) and known:
+                        data[field] = {row["id"]: known[row["id"]] for row in data["events"] if row.get("id") in known}
                 raw = snapshot_bytes(data, MAX_SNAPSHOT, page)
             else:
                 raw = wire_json(data) + b"\n"
             self.request.sendall(raw)
-        except (OSError, RuntimeError, ValueError, RecursionError):
+        except (OSError, RuntimeError, ValueError, RecursionError, pictures.Refusal):
             return
 
     def health_state(self):
@@ -479,27 +644,47 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
             audit("gate_request", "invalid")
             return {"id": None, "accepted": False}
         settings = getattr(self.server, "wake", None)
+        offer = False
         try:
             if isinstance(settings, CodexWake):
-                reason, retry_after = settings.attempt(self.server.adapter, request["cause"])
+                reason, retry_after = settings.attempt(self.server.adapter, request["cause"],
+                                                       request.get(TURN_FIELD) is True)
             else:
                 reason, retry_after = "off", None
         except Exception:  # Whatever failed, the queue may hold the line: never a clean "no".
             reason, retry_after = "unconfirmed", None
+        if reason == "offer":
+            # A turn runs and nothing was written. A room from before reads the plain `busy`.
+            reason, offer = "busy", True
         if reason != "accepted" and reason not in WAKE_REASONS:
             reason = "unconfirmed"
         audit("gate_wake", reason)
         if reason == "accepted":
             return {"id": request["id"], "accepted": True}
         reply = {"id": request["id"], "accepted": False, "reason": reason}
+        if offer:
+            reply[TURN_FIELD] = True
         if reason == "floor":
             if type(retry_after) not in (int, float) or not math.isfinite(retry_after) or retry_after < 0:
                 retry_after = FLOOR_SECONDS
             reply["retry_after"] = retry_after
         return reply
 
+    def send_on(self):
+        """The send switch now: the enable file, or the answer of the server's function, where only True means yes.
+        It also stands before every queue control and before Stop."""
+        switch = getattr(self.server, "send_switch", None)
+        if switch is None:
+            return input_enabled(self.server.enable_file)
+        return switch() is True
+
+    def still_on(self):
+        """Right before the adapter is told to write: a function is asked again, and its first answer is not kept. An
+        enable file was read at the start of the request, as before."""
+        return getattr(self.server, "send_switch", None) is None or self.send_on()
+
     def submit(self, request):
-        if not isinstance(request, dict) or not input_enabled(self.server.enable_file):
+        if not isinstance(request, dict) or not self.send_on():
             return {"accepted": False}
         action, generation = request.get("type"), request.get("generation")
         if not isinstance(generation, str) or not re.fullmatch(r"[a-f0-9]{32}", generation):
@@ -507,7 +692,10 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
         try:
             if action == "send" and set(request) == {"type", "text", "generation"}:
                 validate_message(request["text"], multiline=True)
-                self.server.adapter.send(request["text"], generation)
+                if not self.still_on():
+                    return {"accepted": False}
+                if self.server.adapter.send(request["text"], generation) == "queue":
+                    return {"accepted": True, "queued": True}
             elif action in ("stop", "run", "delete", "edit", "steer"):
                 keys = {"type", "token", "generation"}
                 token = request.get("token")
@@ -517,6 +705,9 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                     return {"accepted": False}
                 if action in ("edit", "steer"):
                     validate_message(request["text"], multiline=True)
+                if not self.still_on():
+                    return {"accepted": False}
+                if action in ("edit", "steer"):
                     self.server.adapter.control(action, token, generation, request["text"])
                 else:
                     self.server.adapter.control(action, token, generation)
@@ -529,10 +720,44 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
         return {"accepted": True}
 
 
-def bridge_adapter(config, enable_file, wake):
-    """The owner's adapter. Sends and queue controls follow the send switch only, and wakes the wake switch only."""
-    return HealthCodexAdapter(config["app_socket"], config["thread"], allow_send=enable_file is not None,
-                              allow_controls=enable_file is not None, allow_wake=wake is not None)
+def bridge_adapter(config, enable_file, wake, send_switch=None):
+    """The owner's adapter. Sends and queue controls follow the send switch only, and wakes the wake switch only. A
+    send switch is the enable file or a function."""
+    sends = enable_file is not None or send_switch is not None
+    return HealthCodexAdapter(config["app_socket"], config["thread"], allow_send=sends,
+                              allow_controls=sends, allow_wake=wake is not None)
+
+
+def open_bridge(config, send_switch=None, wake_switch=None):
+    """The bound server of one bridge file, which does not serve yet. A ValueError says why the file is refused.
+
+    `send_switch` and `wake_switch` are functions with no argument in the place of the two enable files: the helper
+    of an agent gives them. Without them the bridge reads the files, as before. The caller serves, and at the end
+    closes `server.adapter` and removes the socket.
+    """
+    endpoint = Path(config["read_socket"])
+    caller = config["caller_uid"]
+    check_endpoint(endpoint, caller)
+    if os.geteuid() == 0:
+        raise ValueError("Run the bridge under the registered Codex owner")
+    if any(switch is not None and not callable(switch) for switch in (send_switch, wake_switch)):
+        raise ValueError("A switch is a function or the enable file")
+    enable_file = config.get("send_enable_file")
+    if enable_file is not None and not Path(enable_file).is_absolute():
+        raise ValueError("Configure an absolute owner switch path")
+    try:
+        wake = CodexWake.from_config(config, enable_file, wake_switch)
+    except (OSError, ValueError) as error:
+        raise ValueError(f"The wake settings are refused: {error}") from error
+    adapter = bridge_adapter(config, enable_file, wake, send_switch)
+    clear_socket(endpoint)
+    server = unix_server(endpoint, SnapshotRequest)
+    server.caller_uid = caller
+    server.enable_file = enable_file
+    server.send_switch = send_switch
+    server.wake = wake
+    server.adapter = adapter
+    return server
 
 
 def main():
@@ -540,30 +765,16 @@ def main():
     parser.add_argument("config", type=Path)
     args = parser.parse_args()
     config = json.loads(args.config.read_text(encoding="utf-8"))
-    endpoint = Path(config["read_socket"])
-    caller = config["caller_uid"]
-    check_endpoint(endpoint, caller)
-    if os.geteuid() == 0:
-        parser.error("Run the bridge under the registered Codex owner")
-    enable_file = config.get("send_enable_file")
-    if enable_file is not None and not Path(enable_file).is_absolute():
-        parser.error("Configure an absolute owner switch path")
     try:
-        wake = CodexWake.from_config(config, enable_file)
-    except (OSError, ValueError) as error:
-        parser.error(f"The wake settings are refused: {error}")
-    adapter = bridge_adapter(config, enable_file, wake)
-    clear_socket(endpoint)
-    with unix_server(endpoint, SnapshotRequest) as server:
-        server.caller_uid = caller
-        server.enable_file = enable_file
-        server.wake = wake
-        server.adapter = adapter
+        server = open_bridge(config)
+    except ValueError as error:
+        parser.error(str(error))
+    with server:
         try:
             server.serve_forever()
         finally:
-            adapter.close()
-            endpoint.unlink(missing_ok=True)
+            server.adapter.close()
+            Path(config["read_socket"]).unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

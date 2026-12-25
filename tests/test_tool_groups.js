@@ -49,7 +49,7 @@ function textOf(node) {
 
 const web = path.join(__dirname, "../parlor_room/web");
 const file = process.env.BASELINE_APP ? fs.readFileSync(process.env.BASELINE_APP, "utf8")
-  : ["transcript-view.js", "receipt.js", "bubble.js", "row.js", "rows.js"].map(name => fs.readFileSync(path.join(web, "messages", name), "utf8")).join("\n");
+  : ["transcript-view.js", "activity.js", "receipt.js", "bubble.js", "row.js", "rows.js"].map(name => fs.readFileSync(path.join(web, "messages", name), "utf8")).join("\n");
 const source = process.env.BASELINE_APP ? file.slice(file.indexOf("function isToolStep("), file.indexOf("function renderEvents(")) : file;
 const part = source.replace(/^import .*;$/gm, "").replaceAll("export ", "");
 assert.match(fs.readFileSync(path.join(web, "settings/settings.js"), "utf8"), /export const showToolSteps = false;/);
@@ -175,7 +175,5 @@ console.log("Consecutive tool rows share one disclosure. Every tool and peer bod
 const turns = sandbox.eventRows([message, { role: "user", text: "Next" }, message, peer, ...tools]);
 assert.equal(turns[0].dataset.currentTurn, "false");
 assert.equal(turns[2].dataset.currentTurn, "true");
-const actions = turns[2].children.find(child => child.className === "message-actions");
-assert.equal(textOf(actions), "CopyPlay");
-assert.equal(turns[3].children.some(child => child.className === "message-actions"), false);
-console.log("A peer row does not start a user turn. Replies offer Copy and Play.");
+assert.equal(turns[2].children.some(child => child.className === "message-actions"), false);
+console.log("A peer row does not start a user turn. A reply has no buttons.");

@@ -36,6 +36,7 @@ test("an htm template renders under the real page header with no CSP violation",
         window.cspViolations.push(`${event.violatedDirective} ${event.blockedURI}`));
     });
     await page.goto(link, { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Sign in" }).click();
     await page.locator("#events").getByText("Fixture message").waitFor({ timeout: 10000 });
 
     const text = await page.evaluate(async () => {

@@ -30,8 +30,9 @@ On desktop, show the time, Copy and Play beside the first line without an extra 
 text. On phones, release the drag to hide times. Tap a bubble for Copy, Play and Copy code when available. Keep long
 press for text selection.
 
-Show Voice when the idle composer is empty. Replace it with Send as the user types. During a turn, keep Stop separate
-from Send now and Queue.
+A one-on-one chat has one round button and no Voice. While the agent works and the box is empty, it is Stop, for an agent
+that can be stopped. With text in the box it is Send, also during a turn. See
+[Using the page](docs/using-the-page.md#stop-a-turn).
 
 ### Configure once, adjust as you go
 
@@ -45,13 +46,9 @@ from Send now and Queue.
 On desktop, use a collapsible session list and a centered conversation with a pinned composer. On phones, keep the
 compact drawer and touch controls. The same controls work across providers. Keep typing while the agent works.
 
-| During a turn | Desktop | Phone |
-|---|---|---|
-| Send now | Enter | Tap Send now |
-| Queue for the next turn | Ctrl+Enter or Cmd+Enter on Mac | Tap Queue |
-
-If a session only supports the queue, Parlor explains the fallback and queues the message once. If neither action is
-available, the text stays in the composer. In this release, answer the CLI's own permission menu in the terminal.
+Send goes to the agent at once, also during a turn, and Parlor Room keeps no queue of its own
+([how a message reaches an agent](docs/architecture.md#36-how-a-message-reaches-an-agent)). When a send is refused,
+the text stays in the composer. In this release, answer the CLI's own permission menu in the terminal.
 
 ## v0.2: Shared room
 
@@ -165,7 +162,7 @@ an agent** is optional: a local agent's proposal opens in the same editor, and t
 
 | Release | Useful details and actions |
 |---|---|
-| v0.1 | Connection, model, effort, pending sends, queue depth, shared usage and reset time. Reconnect or manage agents. |
+| v0.1 | Connection, model, effort, pending sends, shared usage and reset time. Reconnect or manage agents. |
 | v0.2 | Members, their state and permission requests. |
 | v0.3 | Mailbox counts and last refresh. Filter new or completed mail without changing it. |
 | v0.4 | The selected host, trust status, last contact and affected chats. |

@@ -36,6 +36,23 @@ export function fitVisibleViewport() {
   viewport.addEventListener("scroll", update);
 }
 
+// The place that the browser keeps for a scrollbar (scrollbar-gutter), and 0 where a scrollbar lies over the page. The
+// conversation scrolls and the message box below it does not, so only with this width can both have the same edges.
+export function fitScrollbars() {
+  // As below: nothing to fit without a layout.
+  if (!window.visualViewport) return;
+  const probe = document.createElement("div");
+  probe.className = "scrollbar-probe";
+  const measure = () => {
+    document.body.append(probe);
+    document.documentElement.style.setProperty("--scrollbar", `${probe.offsetWidth - probe.clientWidth}px`);
+    probe.remove();
+  };
+  measure();
+  // The zoom of the browser changes it.
+  window.addEventListener("resize", measure);
+}
+
 // For each display setting its `value` and its `source`: "device", "site" or "default".
 const displaySlice = createSlice("ui.settings", { textSize: {}, theme: {} });
 let deviceIsDark;
