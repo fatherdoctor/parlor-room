@@ -85,3 +85,8 @@
 .room-power > p { color: var(--amber); font-size: .8125rem; overflow-wrap: anywhere; }
 .first-line { text-align: center; overflow-wrap: anywhere; }
 .feed:has(> .first-line) > .empty-room:not(.first-page) > p:not(.room-line) { display: none; }
+
+/* Agent controls in Settings */
+.agents-setting-row { border-block-end: 1px solid var(--line); overflow-wrap: anywhere; }
+.agents-setting-row > summary { min-block-size: var(--tap); padding-block: .6rem; cursor: pointer; }
+.agents-setting-actions { display: flex; flex-wrap: wrap; gap: .5rem; padding-block-end: .5rem; }

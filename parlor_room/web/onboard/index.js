@@ -2,12 +2,14 @@
 // and puts the parts in their places: the cards at the top of the chat list, "Add another agent" under it, the lines at the
 // box, and the switches in "Connection details".
 import { composer, conversationHistory, element, lists, upcalls } from "../core/legacy-dom.js";
+import { provide } from "../core/slots.js";
 import { createSlice, getState, subscribe, useStore } from "../core/store.js";
 import { followFirstLine } from "../rooms/first-line.js";
 import { RoomsDialog, connectPowers, refreshUntil } from "../rooms/new-room.js";
 import { html, render, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Command, FirstAgent, startCommand } from "./first-agent.js";
 import { JoinCards, PowerSwitch, agentsState, changeAgent, isAsking, loadAgents, openAgent } from "./join-card.js";
+import { AgentsSetting } from "./agents-setting.js";
 import { AfterHello, SayHello } from "./say-hello.js";
 
 // A call into the module above this one (see core/legacy-dom.js).
@@ -64,7 +66,10 @@ function ChatLines() {
 
 // --- Connection details ---
 
+let takeBackId = 0;
+
 function TakeBack({ agent, onDone }) {
+  const [wordsId] = useState(() => `take-back-words-${++takeBackId}`);
   const [asking, setAsking] = useState(false);
   const [note, setNote] = useState("");
   const first = useRef(null);
@@ -91,10 +96,10 @@ function TakeBack({ agent, onDone }) {
   if (!asking) return html`<button type="button" class="secondary" ref=${first} key="ask" onClick=${() => turn(true)}>Take back</button>`;
   // "Take back" stands second here, so the second press of a double click does not reach it.
   return html`
-    <p id="take-back-words">${agent.label} leaves the page. Its session goes on.</p>
+    <p id=${wordsId}>${agent.label} leaves the page. Its session goes on.</p>
     <div class="join-actions" key="answer">
-      <button type="button" class="secondary" ref=${first} aria-describedby="take-back-words" onClick=${() => turn(false)}>Cancel</button>
-      <button type="button" class="secondary" aria-describedby="take-back-words" onClick=${event => {
+      <button type="button" class="secondary" ref=${first} aria-describedby=${wordsId} onClick=${() => turn(false)}>Cancel</button>
+      <button type="button" class="secondary" aria-describedby=${wordsId} onClick=${event => {
         if (event.detail <= 1) void takeBack();
       }}>Take back</button>
     </div>
@@ -204,6 +209,8 @@ function start() {
 
 export function init() {
   connectPowers(PowerSwitch);
+  provide("settings", { id: "agents", order: 22, needs: "administer",
+    component: () => html`<${AgentsSetting} TakeBack=${TakeBack} />` });
   // Before the first list nobody is signed in.
   const stop = subscribe(({ site }) => {
     if (!site) return;
