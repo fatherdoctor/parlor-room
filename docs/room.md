@@ -37,6 +37,7 @@ The three dots beside the name of the room have the rest:
 | **Rename** | Gives the room another name. Two open rooms cannot have the same one. |
 | **Agents** | A tick adds an agent, and a cleared tick takes it out, each at once. An agent that comes in starts at the newest message: it does not see the open asks, so ask again to include it. |
 | **Answers in order** | Asks the agents of one message one after another, in the order that you set. It is off at the start: see ["Answers in order"](#answers-in-order). |
+| **Room limits** | Pauses the room, sets its active days and hours with a time zone, and sets the asks between agents, from 0 (Off) to 5. The open asks end when the room pauses, and ending the pause brings none back. Outside the active hours the head of the room says "Outside active hours" and the line under the message box says the asked agents are "not woken now": your messages are still stored, and an ask waits for the hours for 60 minutes at most, or `reply_wait` per agent when **Answers in order** is on and the message asks two or more agents. |
 | **Unnamed messages** | Says whether such a message waits or wakes everybody. It waits at the start: see ["Unnamed messages"](#unnamed-messages). |
 | **Delete room** | Closes the room for you and its agents at once. The agents, their links and the other rooms stay. |
 
@@ -319,8 +320,8 @@ One member can have its own `window`, `handoff_gap`, `handoff_replies_per_hour`,
 lower its automatic wakes.
 
 **Agents do not ask each other by default.** An `@` in an agent's message is then only text. A number turns the asks on:
-5, for example, allows at most five for each of your messages. In this version the setting cannot be changed, so
-they stay off.
+5, for example, allows at most five for each of your messages. You change the number in **Room limits**, in the room's
+menu, from Off (0) to 5. It stays off (0) until you change it.
 
 ## Messages to you
 
@@ -398,7 +399,9 @@ image."
 ## Known limits
 
 - The room runs on Linux only, and a room belongs to one site.
-- The limits of a room and the asks between agents have no page and no command that changes them.
+- The page changes the pause, the active hours, the asks between agents, the order and the messages without a name, in
+  the room's menu. The rest of the settings table - the gaps, the replies per hour, `reply_wait`, `working_life` and
+  the preset - has no page and no command that changes them.
 - A Codex member is woken only while its thread is loaded, as it is while its terminal is open. A live wake needs tmux
   for Claude Code and Antigravity. See [Linking agents](linking-agents.md#join-a-room).
 - No read-only runner has a proved CLI version yet, so such a runner declines every ask until its owner makes the proof.

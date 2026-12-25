@@ -776,6 +776,11 @@ test("the active hours words follow the order policy", async () => {
     await withPage(async ({ emit, dialog, choose }) => {
       await emit(withPolicy(policy));
       await choose("Room limits");
+      // Wait for the dialog: count() does not auto-wait, and an empty dialog would pass the guard below for the wrong reason.
+      await dialog.waitFor();
+      // The fixture policy has no window, so the words stay away until the Active hours switch is on.
+      assert.equal(await dialog.locator(".room-limits p").filter({ hasText: "Outside these hours" }).count(), 0);
+      await dialog.getByRole("switch", { name: "Active hours" }).click();
       const line = await dialog.locator(".room-limits p").filter({ hasText: "Outside these hours" }).textContent();
       assert.match(line, words);
       if (policy.in_order !== true) assert.doesNotMatch(line, /passed over after/);

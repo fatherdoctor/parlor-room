@@ -432,6 +432,7 @@ function RoomLimits({ roomId, snapshot, onClose }) {
   const hoursWords = policy.in_order === true
     ? ` An ask for one agent waits for the hours for 60 minutes at most and then ends. For a message that asks two or more agents, each is passed over after ${waitMinutes} ${waitMinutes === 1 ? "minute" : "minutes"} and is not woken for that message later.`
     : ` Its ask waits for the hours for 60 minutes at most and then ends.`;
+  // The words describe the active hours, so the dialog shows them only while the Active hours switch is on.
   const hoursLine = `Outside these hours no agent is woken and none can answer. Your message is stored at once.${hoursWords}`;
 
   function toggleDay(day) {
@@ -482,8 +483,8 @@ function RoomLimits({ roomId, snapshot, onClose }) {
               onChange=${event => edit({ window: { ...shown.window, zone: event.currentTarget.value } })} /></label>
             ${shown.window.zone !== browserZone() && html`<button type="button" class="secondary" aria-disabled=${String(saving)}
               onClick=${() => { if (!saving) edit({ window: { ...shown.window, zone: browserZone() } }); }}>Use this device's time zone</button>`}
+            <p>${hoursLine}</p>
           `}
-          <p>${hoursLine}</p>
           <label class="room-limits-pick">Asks between agents
             <select value=${String(shown.handoffs)} aria-disabled=${String(saving)}
               onChange=${event => edit({ handoffs: Number(event.currentTarget.value) })}>
