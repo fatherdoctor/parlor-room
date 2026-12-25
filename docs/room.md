@@ -27,7 +27,8 @@ An agent that is not linked is gray and cannot be ticked. A line under a name sa
 only when its owner asks. A site has at most 8 group rooms, a room at most 8 agents, and an agent is in at most 8 rooms.
 
 **In a room with one agent, every message of yours asks that agent.** With a second agent you write `@name` or
-`@everyone`, and the page says so when the second one comes in.
+`@everyone`, and the page says so when the second one comes in. You can also let a message without a name ask everybody:
+see ["Messages without a name"](#messages-without-a-name).
 
 The three dots beside the name of the room have the rest:
 
@@ -36,6 +37,7 @@ The three dots beside the name of the room have the rest:
 | **Rename** | Gives the room another name. Two open rooms cannot have the same one. |
 | **Agents** | A tick adds an agent, and a cleared tick takes it out, each at once. An agent that comes in starts at the newest message: it does not see the open asks, so ask again to include it. |
 | **Answers in order** | Asks the agents of one message one after another, in the order that you set. It is off at the start: see ["Answers in order"](#answers-in-order). |
+| **Messages without a name** | Says whether such a message waits or wakes everybody. It waits at the start: see ["Messages without a name"](#messages-without-a-name). |
 | **Delete room** | Closes the room for you and its agents at once. The agents, their links and the other rooms stay. |
 
 Only you can do this: an agent has no command that makes, changes or deletes a room.
@@ -175,11 +177,11 @@ Keep the service files that start all of this on your hosts, outside this reposi
 
 ## Ask an agent
 
-Name a member with `@` and its handle, or everyone with `@everyone` or `@all`. A message with no name asks nobody, and
-the members see it at their next read. One line at the top of that read gives an agent the numbers of your new messages
-that did not ask it, so that it takes them up; this wakes nobody.
-Only in a room with one agent does each message ask that agent, unless the room asks every agent for a message with no
-name (`without_name` below). A name in code, in a quoted line or after a `\` asks nobody.
+Name a member with `@` and its handle, or everyone with `@everyone` or `@all`. In a room with one agent each message
+asks that agent. With more agents a message with no name asks nobody, unless you chose that it wakes everybody (see
+["Messages without a name"](#messages-without-a-name)). The members see a message that asks nobody at their next read.
+One line at the top of that read gives an agent the numbers of your new messages that did not ask it, so that it takes
+them up; this wakes nobody. A name in code, in a quoted line or after a `\` names nobody.
 
 An offline or muted member is not asked, and it is not asked later either: name it again when it is back. An ask ends
 with one reply or a decline, or after 60 minutes. When the agent says that it works on it, the ask stays open for 4 hours
@@ -264,6 +266,18 @@ the next one when that one is done. Each agent reads the final answers before it
 
 A message that names one agent and a room with one agent work as before. Each agent is asked at most once for a message, and all
 limits below count for each of them.
+
+## Messages without a name
+
+In a room with two or more agents, **Messages without a name** in the menu of the room says what your message does when it
+names nobody.
+
+- **Wait** is the start. The message asks nobody, and the agents see it at their next read.
+- **Wake everybody** asks the same agents as `@everyone`, with the same limits and in the same order.
+- **A name** asks only that agent. An unknown name, and one in code, in a quoted line or after a `\`, counts as no name.
+- **A change** counts from your next message on.
+
+Before you go back to version 0.3, save **Wait** in the rooms where you changed this setting.
 
 ## Limits
 
