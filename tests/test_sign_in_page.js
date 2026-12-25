@@ -69,13 +69,16 @@ async function withPage(run, { start = `${HOME}/`, canonical = HOME, sheets = []
     const answer = (path, body) => {
       if (left[path]?.length) return left[path].shift();
       if (path === OPTIONS) {
-        const options = body.key
+        const publicKey = body.key
           ? { rp: { id: "parlor.localhost", name: "Example site" }, user: { id: TEXT, name: "Kite", displayName: "Kite" },
             challenge: TEXT, pubKeyCredParams: [{ type: "public-key", alg: -7 }], excludeCredentials: [{ type: "public-key", id: TEXT }] }
           : { rpId: "parlor.localhost", challenge: TEXT, allowCredentials: [] };
-        return { json: { purpose: body.key ? "register" : "sign-in", canonical_origin: canonical, options } };
+        return { json: { purpose: body.key ? "register" : "sign-in", canonical_origin: canonical, publicKey } };
       }
-      if (path === REGISTER) return { json: { prove: { challenge: TEXT, allowCredentials: [{ type: "public-key", id: TEXT }] } } };
+      if (path === REGISTER) {
+        const publicKey = { rpId: "parlor.localhost", challenge: TEXT, allowCredentials: [{ type: "public-key", id: TEXT }] };
+        return { json: { purpose: "prove", canonical_origin: canonical, publicKey } };
+      }
       if (path === SIGN_IN) {
         server.signedIn = true;
         return { json: { ok: true } };

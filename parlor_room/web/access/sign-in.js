@@ -1,8 +1,8 @@
 // The sign-in with a passkey, and the page behind a link that makes the first one (docs/designs/sign-in.md, sections 2
 // and 11). Nothing here asks the authenticator before a press, or at another address than the site's own.
 //
-//   POST /api/passkey/options   {key} or {}          -> {purpose, canonical_origin, options}
-//   POST /api/passkey/register  {key, credential}    -> {prove}, the options of the proof
+//   POST /api/passkey/options   {key} or {}          -> {purpose, canonical_origin, publicKey}
+//   POST /api/passkey/register  {key, credential}    -> the same, with the publicKey of the proof
 //   POST /api/passkey/sign-in   {key?, credential}   -> the cookie
 //
 // The options and the credentials are the JSON forms of the W3C's Web Authentication: each buffer is base64url.
@@ -156,15 +156,15 @@ export function firstPasskey(key, fragment) {
     if (!proof || isOld(proof)) {
       setProof(null);
       const answer = await askOptions({ key });
-      view.name.textContent = answer.options.rp.name;
+      view.name.textContent = answer.publicKey.rp.name;
       if (!isReady(view, answer, fragment)) return undefined;
-      const made = await navigator.credentials.create({ publicKey: publicKeyOf(answer.options) });
+      const made = await navigator.credentials.create({ publicKey: publicKeyOf(answer.publicKey) });
       const asked = Date.now();
-      const { prove } = await request("/api/passkey/register", { key, credential: credentialJson(made) });
-      setProof({ options: prove, asked });
+      const { publicKey } = await request("/api/passkey/register", { key, credential: credentialJson(made) });
+      setProof({ publicKey, asked });
     }
     say(view, "Made. Now sign in with it once, so that we know it works.");
-    const credential = await navigator.credentials.get({ publicKey: publicKeyOf(proof.options) });
+    const credential = await navigator.credentials.get({ publicKey: publicKeyOf(proof.publicKey) });
     // The server takes a challenge out before it judges the answer, so each one is good for one try.
     setProof(null);
     view.unauthorized = UNKNOWN;
@@ -206,7 +206,7 @@ export async function offerSignIn() {
       if (!await look()) return false;
     }
     if (!isReady(view, offer, fragment)) return undefined;
-    const credential = await navigator.credentials.get({ publicKey: publicKeyOf(offer.options) });
+    const credential = await navigator.credentials.get({ publicKey: publicKeyOf(offer.publicKey) });
     offer = null;
     await request("/api/passkey/sign-in", { credential: credentialJson(credential) });
     return true;
