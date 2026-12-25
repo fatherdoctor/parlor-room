@@ -130,6 +130,8 @@ export function followSettings(session, state) {
     if (sameFields && previous.working === working) return previous;
     let next = { ...previous, fields: sameFields ? previous.fields : fields, working };
     const { question, open, above, waiting } = next;
+    // The answer in the open list was on the screen until now, when the busy line covers it: it does not come again.
+    if (open && !waiting && working && !previous.working) next = withNotice(next, open, "");
     const offer = fields[open]?.offer;
     const kept = offer?.id === question?.offer && offer?.choices.some(choice => sameChoice(choice, question?.choice));
     if (question && !kept) {

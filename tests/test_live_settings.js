@@ -274,6 +274,20 @@ test("live settings from snapshots", async t => {
     assert.equal(note(), "", "seen once");
     live.closeSettingList("model");
 
+    // Read first, and busy after that.
+    live.openSettingList("model");
+    live.choose("chat", "model", "models", live.offerOf(state, "model").choices[1], false, { detail: 1 });
+    answer("refused");
+    await settle();
+    assert.equal(note(), "The session refused the change.");
+    await snapshot({ controls: { active: true } });
+    assert.equal(note(), "Wait until the agent finishes.");
+    live.closeSettingList("model");
+    await snapshot({ controls: null });
+    live.openSettingList("model");
+    assert.equal(note(), "", "not a second time");
+    live.closeSettingList("model");
+
     // The same in Connection details, where a press on the value closes the choices.
     await draw("model", true);
     await press("<b> New </b>");
