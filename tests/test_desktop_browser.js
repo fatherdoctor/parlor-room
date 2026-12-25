@@ -195,7 +195,7 @@ const CHAT_FACTS = [["start", "Kestrel"], ["start", "feature/tide"], ["end", "cl
 // A name that no width has room for: the row stays one row, and the words at the right keep their place.
 const LONG_BRANCH = `feature/${"long-name-".repeat(9)}`;
 const LONG_FACTS = CHAT_FACTS.map(([side, word]) => [side, word === "feature/tide" ? LONG_BRANCH : word]);
-const ROOM_FACTS =[["start", "2 agents"], ["start", "wakes on a mention"], ["end", "Open Mon–Fri 09:00–17:00"]];
+const ROOM_FACTS =[["start", "2 agents"], ["start", "wakes on a mention"], ["end", "Open Mon–Fri 09:00–17:00 UTC"]];
 const OPEN_WINDOW = { days: [0, 1, 2, 3, 4], start: "09:00", end: "17:00", zone: "UTC" };
 
 // What the row draws: its facts, its place and its size, the icon of each fact, how many lines the facts stand on, and

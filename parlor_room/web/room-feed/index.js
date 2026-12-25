@@ -127,8 +127,9 @@ const WAKES_ONE = Object.freeze({ ...WAKES, mentions: "wakes on every message",
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const CLOCK = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
 
-// The open hours of a room in one line, such as "Open Mon–Fri 09:00–17:00", or null when the room holds no window, or a
-// window it cannot read. Every day of the week needs no word for the days; a run of days in a row is one span, and a
+// The open hours of a room in one line, such as "Open Mon–Fri 09:00–17:00 Chicago time", or null when the room holds no
+// window, or a window it cannot read. The hours are of the room's own zone, so the line names it: the last part of
+// "America/Chicago", and UTC as it is. Every day of the week needs no word for the days; a run of days in a row is one span, and a
 // single day stands as one day, never as a span from the day to itself.
 export function openHours(setting) {
   if (!setting || !Array.isArray(setting.days)) return null;
@@ -137,12 +138,13 @@ export function openHours(setting) {
   const to = clock(setting.end);
   const days = [...new Set(setting.days)].filter(day => Number.isInteger(day) && day >= 0 && day <= 6)
     .sort((first, next) => first - next);
-  if (!from || !to || !days.length) return null;
+  const place = typeof setting.zone === "string" ? setting.zone.split("/").pop().replaceAll("_", " ") : "";
+  if (!from || !to || !days.length || !place) return null;
   const words = days.map(day => DAYS[day]);
   const inARow = days.every((day, at) => at === 0 || day === days[at - 1] + 1);
   const run = words.length === DAYS.length ? "" : words.length === 1 ? ` ${words[0]}`
     : inARow ? ` ${words[0]}–${words[words.length - 1]}` : ` ${words.join(", ")}`;
-  return `Open${run} ${from}–${to}`;
+  return `Open${run} ${from}–${to} ${place === "UTC" ? place : `${place} time`}`;
 }
 
 // The facts under the message box: how many agents are here and what wakes them at the left, the open hours at the

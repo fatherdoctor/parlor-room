@@ -157,7 +157,7 @@ test("no script and no style file of the room holds a color, a face or the name 
 // the left, the open hours at the right. A fact the room does not give is left out, and the order of the row is part of
 // the promise. Every name here is invented.
 const roster = count => Array.from({ length: count }, (_, index) => ({ id: `agent-${index}` }));
-const openWindow = (days, start, end) => ({ days, start, end, zone: "UTC" });
+const openWindow = (days, start, end, zone = "UTC") => ({ days, start, end, zone });
 
 test("the quiet row of facts takes only what the room says, and keeps the agents and the wake at the left", async () => {
   const { roomFacts } = await load("index.js");
@@ -169,23 +169,30 @@ test("the quiet row of facts takes only what the room says, and keeps the agents
       { members: roster(1), policy: { preset: "scheduled", window: openWindow([0, 1, 2, 3, 4], "09:00", "17:00") } },
       roster(1),
       [{ side: "start", word: "1 agent" }, { side: "start", word: "a later mention joins the open ask" },
-        { side: "end", word: "Open Mon–Fri 09:00–17:00" }]],
+        { side: "end", word: "Open Mon–Fri 09:00–17:00 UTC" }]],
     ["open every day of the week, and paused",
       { members: roster(2), policy: { preset: "paused", window: openWindow([6, 5, 4, 3, 2, 1, 0], "00:00", "23:59") } },
       roster(2),
       [{ side: "start", word: "2 agents" }, { side: "start", word: "wakes nobody" },
-        { side: "end", word: "Open 00:00–23:59" }]],
+        { side: "end", word: "Open 00:00–23:59 UTC" }]],
     // The days come in any order and once each; a run in a row is one span, and the other days are listed.
     ["the days of the window out of order",
       { members: roster(1), policy: { window: openWindow([4, 1, 4, 2, 3], "08:30", "18:00") } }, roster(1),
-      [{ side: "start", word: "1 agent" }, { side: "end", word: "Open Tue–Fri 08:30–18:00" }]],
+      [{ side: "start", word: "1 agent" }, { side: "end", word: "Open Tue–Fri 08:30–18:00 UTC" }]],
     // A window of a single day is that day on its own, never a span from the day to itself.
     ["a window of one day",
       { members: roster(1), policy: { window: openWindow([1], "09:00", "17:00") } }, roster(1),
-      [{ side: "start", word: "1 agent" }, { side: "end", word: "Open Tue 09:00–17:00" }]],
+      [{ side: "start", word: "1 agent" }, { side: "end", word: "Open Tue 09:00–17:00 UTC" }]],
     ["a day outside the week, and a day that is not a number",
       { members: roster(1), policy: { window: openWindow([0, 3, 9, "4"], "08:30", "18:00") } }, roster(1),
-      [{ side: "start", word: "1 agent" }, { side: "end", word: "Open Mon, Thu 08:30–18:00" }]],
+      [{ side: "start", word: "1 agent" }, { side: "end", word: "Open Mon, Thu 08:30–18:00 UTC" }]],
+    // The hours are of the room's own zone, so the line names it; without a zone there is no line.
+    ["a room in another zone",
+      { members: roster(1), policy: { window: openWindow([1], "09:00", "17:00", "America/New_York") } }, roster(1),
+      [{ side: "start", word: "1 agent" }, { side: "end", word: "Open Tue 09:00–17:00 New York time" }]],
+    ["a window with no zone",
+      { members: roster(1), policy: { window: openWindow([1], "09:00", "17:00", null) } }, roster(1),
+      [{ side: "start", word: "1 agent" }]],
     // An older server says nothing of the roster, and a preset the page does not know has no words.
     ["an older server that names no roster and no wake", { members: undefined, policy: {} }, [], []],
     ["a wake and a window the page cannot read",
@@ -266,10 +273,10 @@ test("the quiet row under the message box shows only what the room says, and sta
     ["one agent on a schedule, open Monday to Friday",
       { members: agents(1), policy: { preset: "scheduled", window: openWindow([0, 1, 2, 3, 4], "09:00", "17:00") } },
       [["start", "1 agent"], ["start", "a later mention joins the open ask"],
-        ["end", "Open Mon–Fri 09:00–17:00"]]],
+        ["end", "Open Mon–Fri 09:00–17:00 UTC"]]],
     ["open every day of the week, and paused",
       { policy: { preset: "paused", paused: true, window: openWindow([6, 5, 4, 3, 2, 1, 0], "00:00", "23:59") } },
-      [["start", "2 agents"], ["start", "wakes nobody"], ["end", "Open 00:00–23:59"]]],
+      [["start", "2 agents"], ["start", "wakes nobody"], ["end", "Open 00:00–23:59 UTC"]]],
     ["one agent that every message is for", { members: agents(1), room: { ...fixture.room, needs_mention: false } },
       [["start", "1 agent"], ["start", "wakes on every message"]]],
     ["an older server that names no roster and no window", { members: undefined, policy: {} }, []],
