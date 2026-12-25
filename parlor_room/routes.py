@@ -14,7 +14,8 @@ from .access import digest
 
 
 # Names, not modules: an API module imports the types below, so it is loaded only when the table is built.
-MODULES = ("sessions_api", "approvals_api", "settings_api", "usage_api", "room.api", "room.settings_api", "room.api_images")
+MODULES = ("sessions_api", "approvals_api", "settings_api", "usage_api", "room.api", "room.settings_api",
+           "room.api_images", "room.rooms_api", "onboard.allow_api", "pictures_api", "access_api", "mail_api")
 # The one route without a cookie. It stays in server.py, and no module may name it.
 ENROLL = "/api/enroll"
 
@@ -38,13 +39,118 @@ class Route:
             raise ValueError("A bytes route needs max_bytes and a tuple of types")
 
 
+ROLES = ("viewer", "operator", "owner")  # each one may do what the one before it may
+CAPABILITIES = ("read", "write", "administer")  # the columns of the roles, in the order of ROLES
+
+# The minimum role of every route, or None for the one route without a cookie. This is the whole policy: a route
+# without a row here is an error (`check_permissions`), so no route is added without a decision about its role.
+PERMISSIONS = {
+    ("POST", ENROLL): None,
+
+    ("GET", "/api/me"): "viewer",
+    ("POST", "/api/logout"): "viewer",
+    ("POST", "/api/devices/revoke"): "viewer",  # the handler: the caller's own device, or the caller is an owner
+    ("GET", "/api/sessions"): "viewer",
+    ("GET", "/api/events"): "viewer",
+    ("GET", "/api/history"): "viewer",
+    ("GET", "/api/room/events"): "viewer",
+    ("GET", "/api/room/history"): "viewer",
+    ("GET", "/api/room/summary"): "viewer",
+    ("GET", "/api/room/image"): "viewer",
+    ("GET", "/api/picture"): "viewer",  # a picture is a part of a transcript
+    ("GET", "/api/mail"): "viewer",  # the handlers of mail: the pair is in the caller's grants
+    ("GET", "/api/mail/list"): "viewer",
+    ("GET", "/api/mail/item"): "viewer",
+
+    ("POST", "/api/send"): "operator",
+    ("POST", "/api/control"): "operator",
+    ("POST", "/api/decision"): "operator",
+    ("POST", "/api/picture"): "operator",  # a picture waits for a send
+    ("GET", "/api/usage"): "operator",
+    ("POST", "/api/room/send"): "operator",
+    ("POST", "/api/room/image"): "operator",
+    ("POST", "/api/room/nudge"): "operator",
+
+    ("GET", "/api/accounts"): "owner",
+    ("POST", "/api/accounts"): "owner",
+    ("POST", "/api/accounts/update"): "owner",
+    ("POST", "/api/room/mute"): "owner",
+    ("POST", "/api/room/remove"): "owner",
+    ("POST", "/api/room/add"): "owner",
+    ("POST", "/api/room/profile"): "owner",
+    ("POST", "/api/room/order"): "owner",
+    # Settings of the site and of its rooms, and what an agent may do.
+    ("POST", "/api/room/person"): "owner",
+    ("POST", "/api/settings/color"): "owner",
+    ("POST", "/api/settings/chat"): "owner",
+    ("GET", "/api/rooms"): "owner",
+    ("POST", "/api/rooms"): "owner",
+    ("POST", "/api/rooms/rename"): "owner",
+    ("POST", "/api/rooms/delete"): "owner",
+    ("GET", "/api/agents"): "owner",
+    ("POST", "/api/agents/allow"): "owner",
+    ("POST", "/api/agents/not-now"): "owner",
+    ("POST", "/api/agents/powers"): "owner",
+    ("POST", "/api/agents/take-back"): "owner",
+}
+
+
+def _rank(role):
+    """The place of a role in ROLES, or None for every other value."""
+    return ROLES.index(role) if isinstance(role, str) and role in ROLES else None
+
+
+def capabilities(role):
+    """The words of what a role may do. Every value that is no role gets none, so an unknown role may do nothing."""
+    rank = _rank(role)
+    return () if rank is None else CAPABILITIES[:rank + 1]
+
+
+def permitted(role, minimum):
+    """Whether `role` is at least `minimum`. A value that is no role is never enough, and nothing is enough for one:
+    the route without a cookie (minimum None) is not asked here."""
+    have, need = _rank(role), _rank(minimum)
+    return have is not None and need is not None and have >= need
+
+
+def check_permissions(table):
+    """Raise ValueError that names the route when `table` and PERMISSIONS do not hold the same routes, or a row has
+    a role that is none of the three words. Only ENROLL has a row and no route, and only its row is None."""
+    def no(key, problem):
+        return ValueError(f"The route {key[0]} {key[1]} {problem}")
+
+    enroll = ("POST", ENROLL)
+    for key in table:
+        if key not in PERMISSIONS:
+            raise no(key, "has no row in PERMISSIONS")
+    if enroll not in PERMISSIONS:
+        raise no(enroll, "has no row in PERMISSIONS")
+    for key, role in PERMISSIONS.items():
+        if key == enroll:
+            if role is not None or key in table:
+                raise no(key, "is the one without a cookie: its row is None and it is in no table")
+        elif key not in table:
+            raise no(key, "has a row in PERMISSIONS and is in no module")
+        elif _rank(role) is None:
+            raise no(key, "has a role in PERMISSIONS that is not viewer, operator or owner")
+
+
 class Device:
-    """The enrolled device that sent a request. It never shows its cookie to a handler."""
+    """The enrolled device that sent a request. It never shows its cookie to a handler.
+
+    The five fields are those of `access.principal` when the request came, read once. They are all None for a cookie
+    that is gone: a sign-out may arrive with one. `allowed()` asks again, so it is the check before a write."""
 
     def __init__(self, access, token):
         self.id = digest(token)
         self._access = access
         self._token = token
+        principal = access.principal(token)
+        self.device_id = principal and principal.device_id
+        self.account_id = principal and principal.account_id
+        self.role = principal and principal.role
+        self.revision = principal and principal.revision
+        self.mail = principal and principal.mail
 
     def allowed(self):
         """Whether the device is still enrolled now: it can be revoked while a request waits for a lock."""
@@ -77,6 +183,8 @@ class Blob:
     data: bytes
     content_type: str
     headers: tuple = ()  # (name, value) pairs
+    # Asked last, just before the bytes go: the Response to send in their place, or None.
+    instead: Callable = lambda: None
 
 
 @dataclass(frozen=True)

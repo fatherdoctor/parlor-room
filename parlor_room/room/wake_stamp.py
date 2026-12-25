@@ -4,20 +4,19 @@ The file holds one line for each wake of the last hour that reached the paste: t
 cause as one letter (`o` operator, `a` auto), the oldest first. It outlasts a restart, so a restart gives no free
 wake. Whatever cannot be read, trusted or written refuses the wake with `unavailable`.
 
-The wake endpoint, the runner and the Codex bridge all use this file, so it imports the standard library only.
+The wake endpoint, the runner and the Codex bridge all use this file, so its only local dependency is private.
 """
 
 import fcntl
 import math
 import os
 import re
-import stat
 import tempfile
 import time
 from dataclasses import dataclass
 
+from .. import private
 
-BUILT = True
 
 MONOTONIC = time.monotonic
 
@@ -178,9 +177,7 @@ class _StampFile:
         except FileNotFoundError:
             return []
         try:
-            info = os.fstat(descriptor)
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                    or stat.S_IMODE(info.st_mode) != 0o600):
+            if not private.file(os.fstat(descriptor)):
                 raise ValueError("The stamp file must be an owner-only file")
             with os.fdopen(descriptor, "rb", closefd=False) as source:
                 data = source.read(MAX_BYTES + 1)

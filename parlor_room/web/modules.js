@@ -9,10 +9,12 @@ import * as shell from "./shell/index.js";
 import * as composer from "./composer/index.js";
 import * as sessions from "./sessions/index.js";
 import * as roomFeed from "./room-feed/index.js";
-import * as roomControls from "./room-controls/index.js";
-import * as roomMute from "./room-mute/index.js";
+import * as rooms from "./rooms/index.js";
+import * as access from "./access/index.js";
+import * as mail from "./mail/index.js";
 import * as usage from "./usage/index.js";
+import * as onboard from "./onboard/index.js";
 
 export const modules = Object.freeze([
-  settings, menu, messages, approvals, shell, composer, sessions, roomFeed, roomControls, roomMute, usage,
+  settings, menu, messages, approvals, shell, composer, sessions, roomFeed, rooms, access, mail, usage, onboard,
 ]);

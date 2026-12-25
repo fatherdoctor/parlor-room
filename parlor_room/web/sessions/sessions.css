@@ -1,12 +1,17 @@
 /* The session list, the header bar and its icons, and the status dot. */
+/* Every row of the list has one form: the picture, then the name with the time of the last message, then the state with
+   the dot. Agents and rooms alike, so they have one height and one left edge. */
 .session-button {
+  --face: 2.5rem;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  column-gap: .45rem;
-  row-gap: .25rem;
-  min-height: 3.25rem;
-  padding: .45rem .65rem;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  align-content: center;
+  align-items: center;
+  column-gap: .65rem;
+  row-gap: .15rem;
+  min-height: 4rem;
+  padding: .5rem .65rem;
   border-width: 1px;
   border-radius: .5rem;
   text-align: left;
@@ -20,14 +25,16 @@
   background: var(--current);
 }
 
-.session-button strong, .session-button small { display: block; overflow-wrap: anywhere; }
-.session-button small { color: var(--muted); font-size: .77rem; font-weight: 480; }
+.session-button > .face { grid-row: 1 / span 2; grid-column: 1; align-self: center; }
+/* A long name ends with "…" and leaves the time its place. The title has the whole of it. */
+.session-name { grid-column: 2; grid-row: 1; min-width: 0; }
+.session-button strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-list-time {
+  grid-column: 3;
+  grid-row: 1;
   color: var(--muted);
   font-size: .75rem;
   font-variant-numeric: tabular-nums;
-  grid-column: 2;
-  grid-row: 1;
   white-space: nowrap;
 }
 
@@ -35,17 +42,25 @@
   display: flex;
   align-items: center;
   gap: .4rem;
-  grid-column: 1 / -1;
+  grid-column: 2 / -1;
+  grid-row: 2;
+  min-width: 0;
   color: var(--muted);
   font-size: .77rem;
   font-weight: 480;
 }
+.session-list-status > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The count of a room stands at the end of the second line. */
+.session-button:has(> :is(.unread, .new-notes)) .session-list-status { padding-inline-end: 2rem; }
+.session-button > .unread { border-radius: 999px; }
 
-/* The icon of an agent stands before its name and its state. A long press belongs to the page, not to a text selection. */
-.session-button:has(> .face) { --face: 2.25rem; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: .65rem; }
-.session-button > .face { grid-row: 1 / span 2; align-self: center; }
-.session-button:has(> .face) :is(.session-list-time, .unread, .new-notes) { grid-column: 3; }
-.session-button:has(> .face) .session-list-status { grid-column: 2 / -1; }
+/* No chat is chosen: the pane beside the list asks for one. ui-sessions.js sets the mark. */
+.workspace[data-fresh] :is(.conversation-footer, .status-row, #status-dot, #usage) { display: none; }
+.workspace[data-fresh] .history { display: grid; place-items: center; }
+.workspace[data-fresh] .events { width: auto; padding: 0; text-align: center; }
+.workspace[data-fresh] .events .empty { color: var(--muted); font-size: 1.05rem; }
+
+/* A long press belongs to the page, not to a text selection. */
 .session-button { -webkit-touch-callout: none; user-select: none; }
 
 /* The owner's quick links, below the sessions in the rail and the drawer. */
@@ -178,3 +193,22 @@ h2 { font-size: 1.02rem; }
 .status-dot[data-state="ready"] { background: var(--ok); }
 .status-dot:is([data-state="working"], [data-state="approval"]) { background: var(--amber); }
 .status-dot[data-state="offline"] { background: var(--error); }
+
+[data-arranging] .session-button { transition: transform 140ms ease-out; }
+.session-button[data-lifted] {
+  position: relative;
+  z-index: 1;
+  background: var(--raised);
+  outline: 1px solid var(--current-line);
+  transition: none;
+  cursor: grabbing;
+}
+.order-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+.order-actions [aria-disabled="true"] { opacity: .55; }
+.order-note { color: var(--muted); font-size: .8rem; margin: .25rem .65rem; }
+
+@media (prefers-reduced-motion: reduce) {
+  [data-arranging] .session-button { transform: none !important; transition: none; }
+  .session-button[data-drop-at="before"] { box-shadow: inset 0 2px var(--current-line); }
+  .session-button[data-drop-at="after"] { box-shadow: inset 0 -2px var(--current-line); }
+}

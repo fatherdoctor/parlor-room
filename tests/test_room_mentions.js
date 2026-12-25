@@ -7,7 +7,6 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 const { pathToFileURL } = require("node:url");
-const { chromium } = require("playwright");
 const { serveApp, web } = require("./web_source.js");
 
 const origin = "http://localhost";
@@ -28,6 +27,7 @@ const turn = { turn_id: "0d4e6f8a1b2c4d3e9f7a5b6c8d0e1f2a", seq: 412, state: "ru
   { member: "agy-c", state: "next" }] };
 
 async function withRoom(run, { snapshot = three, context = { viewport: { width: 1280, height: 720 } } } = {}) {
+  const { chromium } = require("playwright");
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await (await browser.newContext(context)).newPage();
@@ -81,13 +81,13 @@ async function withRoom(run, { snapshot = three, context = { viewport: { width: 
 test("the picker finds a handle with a hyphen, a label and a chat name, and leaves out who is offline", async () => {
   const { choicesFor, mentionAt } = await picker();
   const found = (text, snapshot = three, caret = text.length) => choicesFor(mentionAt(text, caret), snapshot).map(row => row.handle);
-  assert.deepEqual(found("@"), ["everyone", "claude-a", "planner-b", "agy-c"]);
+  assert.deepEqual(found("@"), ["claude-a", "planner-b", "agy-c", "everyone"]);
   assert.deepEqual(found("Ask @planner-"), ["planner-b"]);
   assert.deepEqual(found("@rev"), ["claude-a"], "the chat name");
   assert.deepEqual(found("@desk"), ["claude-a", "agy-c"], "a word of the label");
   assert.deepEqual(found("@al"), ["everyone"], "the other word for the same row");
   assert.deepEqual(found("@a"), ["agy-c", "claude-a", "everyone"], "a member that starts with the letters comes before Everyone");
-  assert.deepEqual(found("@", withMember("agy-c", { state: "offline" })), ["everyone", "claude-a", "planner-b"]);
+  assert.deepEqual(found("@", withMember("agy-c", { state: "offline" })), ["claude-a", "planner-b", "everyone"]);
   assert.deepEqual(found("@", { ...three, room: { ...three.room, form: "direct" } }), [], "a direct room has no picker");
   for (const text of ["mail@", "\\@", "@@", "@ ", "@claude-a", "@everyone", "@all", "@nobody", ""]) {
     assert.deepEqual(found(text), [], JSON.stringify(text));
@@ -95,6 +95,28 @@ test("the picker finds a handle with a hyphen, a label and a chat name, and leav
   assert.deepEqual(found("@claude-a", three, 4), [], "a caret inside a complete handle asks for nothing");
   const near = { ...three, members: [{ ...agy, id: "agy-c1", handle: "agy-c1" }, agy] };
   assert.deepEqual(found("@agy-c", near), ["agy-c1", "agy-c"], "a longer handle can still follow");
+});
+
+test("recent calls and side menu order rank the matching members", async () => {
+  const { choicesFor, mentionAt } = await picker();
+  const members = ["rivet", "moss", "kite", "scout", "pebble", "juniper"].map(handle => ({
+    id: handle, handle, label: ["moss", "kite"].includes(handle) ? `${handle} Scout` : handle,
+    session: handle === "kite" ? "kite-chat" : null, state: handle === "juniper" ? "offline" : "ready",
+  }));
+  const sessions = [
+    { id: "kite-chat", kind: "session" },
+    { id: "scout-room", kind: "room", form: "direct", members: [{ id: "scout" }] },
+    { id: "rivet-room", kind: "room", form: "direct", members: [{ id: "rivet" }] },
+  ];
+  const called = ["juniper", "missing", "moss", "pebble", "rivet"];
+  for (const [query, recent, expected] of [
+    ["@", undefined, ["kite", "scout", "rivet", "moss", "pebble", "everyone"]],
+    ["@", called, ["moss", "pebble", "rivet", "kite", "scout", "everyone"]],
+    ["@sc", called, ["scout", "moss", "kite"]],
+  ]) {
+    const snapshot = { ...three, members, ...(recent && { called: recent }) };
+    assert.deepEqual(choicesFor(mentionAt(query, query.length), snapshot, sessions).map(row => row.handle), expected);
+  }
 });
 
 // --- In the page ---
@@ -105,19 +127,17 @@ test("the keyboard chooses a member, and only the next Enter sends", async () =>
     await page.keyboard.type("Hello @");
     await open();
     assert.equal(await page.locator(".picker").getAttribute("role"), "listbox");
-    assert.deepEqual(await rows.locator(".name").allTextContents(), ["Everyone", "Reviewer", "Planner", "Agy desk"]);
-    assert.deepEqual(await rows.locator(".handle").allTextContents(), ["@everyone", "@claude-a", "@planner-b", "@agy-c"]);
-    assert.deepEqual(await marked(), ["@everyone"]);
+    assert.deepEqual(await rows.locator(".name").allTextContents(), ["Reviewer", "Planner", "Agy desk", "Everyone"]);
+    assert.deepEqual(await rows.locator(".handle").allTextContents(), ["@claude-a", "@planner-b", "@agy-c", "@everyone"]);
+    assert.deepEqual(await marked(), ["@claude-a"]);
     await page.keyboard.press("ArrowUp");
-    assert.deepEqual(await marked(), ["@agy-c"], "the list goes round");
+    assert.deepEqual(await marked(), ["@everyone"], "the list goes round");
     await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("ArrowDown");
-    assert.deepEqual(await marked(), ["@planner-b"]);
+    assert.deepEqual(await marked(), ["@claude-a"]);
     assert.equal(await field.evaluate(node => document.getElementById(node.getAttribute("aria-activedescendant"))
-      .querySelector(".handle").textContent), "@planner-b", "a screen reader hears the marked row");
+      .querySelector(".handle").textContent), "@claude-a", "a screen reader hears the marked row");
     await page.keyboard.press("Enter");
-    await draft("Hello @planner-b ");
+    await draft("Hello @claude-a ");
     await closed();
     assert.equal(sends.length, 0, "the first Enter chose");
     assert.equal(await field.getAttribute("aria-activedescendant"), null);
@@ -125,19 +145,35 @@ test("the keyboard chooses a member, and only the next Enter sends", async () =>
     await page.keyboard.press("Enter");
     await draft("");
     assert.equal(sends.length, 1);
-    assert.equal(sends[0].text, "Hello @planner-b go");
+    assert.equal(sends[0].text, "Hello @claude-a go");
   });
 });
 
-test("Everyone puts @everyone into the draft", async () => {
-  await withRoom(async ({ page, field, open, line, draft }) => {
+test("the open picker keeps its order while a message arrives", async () => {
+  await withRoom(async ({ page, sends, field, rows, open, draft, marked }) => {
     await field.focus();
     await page.keyboard.type("@");
     await open();
+    const handles = () => rows.locator(".handle").allTextContents();
+    const before = await handles();
+    await page.evaluate(snapshot => window.testStream.dispatchEvent(
+      new MessageEvent("snapshot", { data: JSON.stringify(snapshot) })), {
+      ...three, called: ["planner-b", "agy-c"], messages: [...three.messages,
+        { seq: 416, id: "new-message", kind: "message", role: "user", text: "@planner-b", mentions: ["planner-b"] }],
+    });
+    await page.locator('.feed [data-seq="416"]').waitFor({ state: "attached" });
+    assert.deepEqual(await handles(), before);
     await page.keyboard.press("Tab");
-    await draft("@everyone ");
+    await draft("@agy-c ");
+    assert.equal(sends.length, 0);
     assert.equal(await field.evaluate(node => node === document.activeElement), true, "Tab stays in the text");
-  });
+    await page.keyboard.type("@");
+    await open();
+    assert.deepEqual(await marked(), ["@planner-b"]);
+    await rows.last().click();
+    await draft("@agy-c @everyone ");
+    assert.equal(sends.length, 0);
+  }, { snapshot: { ...three, called: ["agy-c"] } });
 });
 
 test("a whole handle typed by hand needs no choice", async () => {
@@ -203,22 +239,22 @@ test("a row says busy and muted with a word and an attribute, and shows the face
     await field.focus();
     await page.keyboard.type("@");
     await open();
-    const row = rows.nth(2);
+    const row = rows.nth(1);
     assert.equal(await row.locator(".face").getAttribute("data-busy"), "true");
     assert.equal(await row.locator(".face").getAttribute("data-away"), "true");
     assert.equal(await row.locator(".name").textContent(), "Planner, muted, busy");
-    assert.equal(await rows.nth(1).locator(".name").textContent(), "Reviewer", "no word for a member that is just there");
-    assert.equal(await rows.nth(1).getAttribute("data-color"), "teal");
+    assert.equal(await rows.first().locator(".name").textContent(), "Reviewer", "no word for a member that is just there");
+    assert.equal(await rows.first().getAttribute("data-color"), "teal");
     const faces = page.locator(".room-side .member[data-color] .face");
     assert.equal(await row.locator(".face").getAttribute("data-face"), await faces.nth(1).getAttribute("data-face"));
     // Everyone has no member, so its face is the group sign of the look.
-    assert.equal(await rows.nth(0).locator(".name").textContent(), "Everyone", "the sign adds no spoken word");
-    assert.equal(await rows.nth(0).locator(".face").getAttribute("aria-hidden"), "true");
-    assert.equal(await rows.nth(0).locator(".face").getAttribute("data-face"), "group");
-    assert.match(await rows.nth(0).locator(".face").evaluate(node => getComputedStyle(node).backgroundImage),
+    assert.equal(await rows.last().locator(".name").textContent(), "Everyone", "the sign adds no spoken word");
+    assert.equal(await rows.last().locator(".face").getAttribute("aria-hidden"), "true");
+    assert.equal(await rows.last().locator(".face").getAttribute("data-face"), "group");
+    assert.match(await rows.last().locator(".face").evaluate(node => getComputedStyle(node).backgroundImage),
       /^linear-gradient/, "the look draws the sign");
-    assert.equal(await rows.nth(0).locator(".face").getAttribute("data-color"), null);
-    assert.equal(await rows.nth(0).locator(".face").getAttribute("data-busy"), null);
+    assert.equal(await rows.last().locator(".face").getAttribute("data-color"), null);
+    assert.equal(await rows.last().locator(".face").getAttribute("data-busy"), null);
   }, { snapshot: { ...fixture, mute: { members: ["planner-b"] }, members: [claude, { ...planner, muted: false, running: true }] } });
 });
 
@@ -250,7 +286,7 @@ test("on a phone a tap chooses, the text keeps its place and width, and each row
       assert.ok(height >= 44, `a row has ${height} px`);
     }
 
-    await rows.nth(1).tap();
+    await rows.first().tap();
     await draft("x @claude-a ");
     await closed();
     assert.equal(await field.evaluate(node => node === document.activeElement), true, "the keyboard stays open");

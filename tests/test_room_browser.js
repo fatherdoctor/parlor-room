@@ -68,9 +68,8 @@ test("a person asks everyone in the page of the real server, and both agents ans
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(origin);
-    // The chat list names the room, as on the first visit of a person.
-    await page.locator("#open-sessions").click();
-    await page.locator(".drawer-panel button.session-button[data-session=desk]").click();
+    // The chat list names the room, and is the whole page on the first visit of a person.
+    await page.locator("#session-list button.session-button[data-session=desk]").click();
     await send(page, "@everyone who is here?");
     for (const words of ["Read and done.", "Planned."]) await page.locator(".feed .message", { hasText: words }).waitFor();
     assert.equal(await page.locator(".feed .message").count(), 3);
@@ -84,7 +83,8 @@ test("a person asks everyone in the page of the real server, and both agents ans
 
 const message = (page, seq) => page.locator(`.feed [data-seq="${seq}"]`);
 const field = page => page.locator(".room .composer textarea");
-const face = (page, words) => page.locator(`.face-row button[aria-label="${words}"]`);
+const face = (page, words) => page.locator(".room-side").getByRole("button", { name: new RegExp(`^${words.replace(", ", " ?, ")}$`) });
+const portrait = (page, words) => page.locator(".room-side .member", { has: page.getByRole("button", { name: new RegExp(`^${words.replace(", ", " ?, ")}$`) }) }).locator(".face");
 
 async function send(page, text) {
   await field(page).fill(text);
@@ -94,7 +94,7 @@ async function send(page, text) {
 
 const view = page => page.evaluate(() => ({
   messages: [...document.querySelectorAll(".feed .message")].map(row => [row.dataset.seq, row.querySelector(".copy").textContent]),
-  faces: [...document.querySelectorAll(".face-row button")].map(button => button.getAttribute("aria-label")),
+  faces: [...document.querySelectorAll('.room-side .member[data-color]:not([data-role]) button.name')].map(button => button.textContent),
 }));
 
 // Each window has a stream of its own, so one can be a second behind the other.
@@ -110,7 +110,7 @@ async function same(first, second) {
 test("two windows show the same state, and the busy sign comes and goes", async () => {
   await withRoom(async ({ first, second }) => {
     await send(first, "@planner please plan the day");
-    await Promise.all([first, second].map(page => face(page, "Planner, busy").locator('.face[data-busy="true"]').waitFor()));
+    await Promise.all([first, second].map(page => portrait(page, "Planner, busy").and(page.locator('[data-busy="true"]')).waitFor()));
     await Promise.all([first, second].map(page => page.locator(".feed .message", { hasText: "Planned for" }).waitFor()));
     await Promise.all([first, second].map(page => face(page, "Planner").waitFor()));
     const { messages, faces } = await same(first, second);
@@ -153,7 +153,7 @@ test("the menu of a face does each of its five things", async () => {
     await later(61);
     await face(first, "Reviewer").click();
     await choose("Nudge");
-    await says("Nudged.");
+    await says("Asked to look.");
     assert.equal((await later(0)).reviewer, 2);
 
     // Mute, and back. The other window shows it.
@@ -168,12 +168,14 @@ test("the menu of a face does each of its five things", async () => {
     await menu.waitFor({ state: "detached" });
     await face(second, "Reviewer").waitFor({ state: "detached" });
 
-    // Add stands in the menu of the page, because the agent has no face now.
+    // Agents, in the menu of the head, brings it back on both pages, because the agent has no face now.
     await face(first, "Reviewer").waitFor({ state: "detached" });
-    await first.locator("#open-menu").click();
-    await first.getByRole("menuitem", { name: "Add an agent" }).click();
-    await first.locator("dialog.room-dialog[open]").getByRole("button", { name: "Add Reviewer" }).click();
-    await face(second, "Reviewer").waitFor();
+    await first.getByRole("button", { name: "More", exact: true }).click();
+    await first.getByRole("menuitem", { name: "Agents", exact: true }).click();
+    const agents = first.locator("dialog.room-dialog[open]");
+    await agents.getByRole("checkbox", { name: /^Reviewer/ }).click();
+    await agents.getByText(/^Reviewer joined\./).waitFor();
+    await Promise.all([first, second].map(page => face(page, "Reviewer").waitFor()));
     await first.keyboard.press("Escape");
 
     // Open session goes to the agent's own chat.

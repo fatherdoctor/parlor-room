@@ -1,6 +1,7 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
 // The message box on a 360 px phone (docs/architecture.md, section 5.8): the text keeps at least 75 % of the box in
-// every state, and the controls share one row below it. Also what ComposerBox does with its props.
+// every state, and the controls share one row below it. Also what ComposerBox does with its props, and the one round
+// button of a session on a phone and on a desktop (docs/designs/stop-a-turn.md, section 1).
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { chromium } = require("playwright");
@@ -11,10 +12,11 @@ const origin = "http://localhost";
 const session = { id: "demo-session", label: "Demo session", send: true };
 const ready = { status: "Ready", send: true, generation: "demo-generation", events: [] };
 
-async function withPage(sessions, run) {
+async function withPage(sessions, run, width = 360) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
-    const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
+    const phone = width < 700;
+    const page = await browser.newPage({ viewport: { width, height: 740 }, isMobile: phone, hasTouch: phone });
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.addInitScript(() => {
@@ -33,7 +35,7 @@ async function withPage(sessions, run) {
     await page.route(`${origin}/**`, route => {
       const file = new URL(route.request().url()).pathname;
       if (file === "/api/sessions") return route.fulfill({ json: { sessions } });
-      if (file === "/api/send") return sends.push(route);
+      if (["/api/send", "/api/control"].includes(file)) return sends.push(route);
       return serveApp(route, file);
     });
     await page.goto(origin);
@@ -104,13 +106,14 @@ const stop = { disabled: false };
 const states = [
   ["session, idle, empty", { kind: "session", }, ["Send"]],
   ["session, idle, draft", { kind: "session", draft: "A draft" }, ["Send"]],
-  ["session, busy, empty", { kind: "session", controls: { stop, working: true } }, ["Stop", "Send"]],
-  ["session, busy, draft", { kind: "session", draft: "A draft", controls: { stop, working: true } },
-    ["Stop", "Send"]],
-  ["session, blocked", { kind: "session", controls: { stop, working: true, reason: "Connecting…" } }, ["Stop", "Send"]],
-  ["session, read only", { kind: "session", controls: { disabled: true } }, []],
-  ["session, long draft", { kind: "session", draft: "Line\n".repeat(20), controls: { stop, working: true } },
-    ["Stop", "Send"]],
+  ["session, busy, empty", { kind: "session", controls: { stop } }, ["Stop"]],
+  ["session, busy, draft", { kind: "session", draft: "A draft", controls: { stop } }, ["Send"]],
+  ["session, blocked", { kind: "session", controls: { stop, reason: "Connecting…" } }, ["Stop"]],
+  ["session, read only", { kind: "session", controls: { disabled: true } }, ["Send"]],
+  ["session, long draft", { kind: "session", draft: "Line\n".repeat(20), controls: { stop } }, ["Send"]],
+  ["session, takes pictures", { kind: "session", controls: { pictures: { offered: true, items: [] } } }, ["Add a picture", "Send"]],
+  ["session, busy, takes pictures", { kind: "session", controls: { stop, pictures: { offered: true, items: [] } } },
+    ["Add a picture", "Stop"]],
   ["room, idle, empty", { kind: "room" }, ["Send"]],
   ["room, idle, draft", { kind: "room", draft: "A draft" }, ["Send"]],
   ["room, busy", { kind: "room", draft: "A draft", controls: { stop } }, ["Send"]],
@@ -142,13 +145,14 @@ test("the page's own session box keeps the phone layout while idle, busy and aft
     assert.ok((await form.boundingBox()).width >= 360 * 0.85, "the box of a one-on-one chat, as in a room (test_room_feed.js)");
     const row = (await input.boundingBox()).y;
     await emit({ status: "Working", controls: { active: true, stop: "demo-stop" } });
-    assert.deepEqual(await checkLayout(page, form, "busy"), ["Stop", "Send"]);
+    assert.deepEqual(await checkLayout(page, form, "busy"), ["Stop"]);
     assert.equal((await input.boundingBox()).y, row, "the text does not move when a turn starts");
     await input.fill("A message");
-    assert.deepEqual(await checkLayout(page, form, "busy with a draft"), ["Stop", "Send"]);
-    await input.press("Enter");
+    assert.deepEqual(await checkLayout(page, form, "busy with a draft"), ["Send"]);
+    // Enter makes a line on a phone (#307). Ctrl+Enter sends on every device.
+    await input.press("Control+Enter");
     await page.locator('.message.user .receipt[data-word="Sent"]').waitFor({ state: "attached" });
-    assert.deepEqual(await checkLayout(page, form, "after the press"), ["Stop", "Send"]);
+    assert.deepEqual(await checkLayout(page, form, "after the press"), ["Stop"]);
     assert.equal(await input.inputValue(), "");
     assert.equal((await input.boundingBox()).y, row, "nothing moves");
     assert.equal(await page.getByText("Sending", { exact: false }).count(), 0);
@@ -159,11 +163,117 @@ test("the page's own session box keeps the phone layout while idle, busy and aft
   });
 });
 
+const working = token => ({ status: "Working", controls: { active: true, ...(token ? { stop: token } : {}) } });
+const second = 1100; // A little more than the guard of Stop.
+
+for (const width of [360, 1280]) {
+  test(`one round button in one place at ${width} px: Stop while a turn can be stopped and the text is blank`, async () => {
+    await withPage([session], async page => {
+      await page.waitForFunction(() => window.testStream);
+      const input = page.locator("#message");
+      let place;
+      for (const [name, snapshot, text, label, gray] of [
+        ["idle, empty", {}, "", "Send", true],
+        ["idle, text", {}, "Hello", "Send", false],
+        ["works with a token, empty", working("one"), "", "Stop", false],
+        ["works with a token, blank", working("one"), "   ", "Stop", false],
+        ["works with a token, text", working("one"), "Hello", "Send", false],
+        ["works with no token, empty", working(), "", "Send", true],
+        ["works with no token, text", working(), "Hello", "Send", false],
+      ]) {
+        await page.evaluate(data => window.testEmit(data), { ...ready, ...snapshot });
+        await input.fill(text);
+        const seen = page.locator("#composer button:visible");
+        assert.equal(await seen.count(), 1, name);
+        assert.equal(await seen.getAttribute("aria-label"), label, name);
+        assert.equal(await seen.getAttribute("aria-disabled"), gray ? "true" : null, name);
+        const now = [await input.boundingBox(), await seen.boundingBox()];
+        place ??= now;
+        assert.deepEqual(now, place, `${name}: neither the text nor the button moves`);
+        assert.ok(now[1].width >= 44 && now[1].height >= 44, name);
+      }
+    }, width);
+  });
+
+  test(`Stop takes only a press that began a second after it came, at ${width} px`, async () => {
+    await withPage([session], async (page, sends) => {
+      await page.waitForFunction(() => window.testStream);
+      const emit = extra => page.evaluate(data => window.testEmit(data), { ...ready, ...extra });
+      const focused = () => page.evaluate(() => document.activeElement.id);
+      const notice = page.locator("#notice");
+      const asked = async (count, why) => {
+        for (let round = 0; sends.length < count && round < 200; round += 1) await page.waitForTimeout(10);
+        await page.waitForTimeout(100); // For one request too many.
+        assert.equal(sends.length, count, why);
+        return new URL(sends.at(-1).request().url()).pathname;
+      };
+      await emit(working("one"));
+      await page.locator("#message").fill("Hello");
+      const { x, y, width: wide, height } = await page.locator("#send").boundingBox();
+      const spot = [x + wide / 2, y + height / 2];
+      const press = () => width < 700 ? page.touchscreen.tap(...spot) : page.mouse.click(...spot);
+
+      await press();
+      await press();
+      assert.equal(await asked(1, "a double tap on Send sends once and stops nothing"), "/api/send");
+      await sends[0].fulfill({ json: { ok: true } });
+      await page.waitForFunction(() => document.querySelector("#message").placeholder !== "Sending…");
+
+      // The arrow is back for longer than the guard, and Stop comes late: its second counts from its own drawing.
+      await emit({});
+      await page.locator("#message").focus();
+      await page.waitForTimeout(second);
+      await emit(working("two"));
+      await press();
+      await page.mouse.move(...spot);
+      await page.mouse.down();
+      await page.waitForTimeout(second);
+      await page.mouse.up();
+      await asked(1, "a press in the first second does nothing, also when it is held");
+      // The key that sends: on a phone Enter makes a line (#307).
+      await page.locator("#message").press(width < 700 ? "Control+Enter" : "Enter");
+      await asked(1, "the sending key in the empty box stops nothing");
+      assert.equal(await notice.isVisible(), true, "the sending key in the empty box says why");
+      await emit({});
+      await emit(working("two"));
+      await press();
+      await asked(1, "a Stop that comes back has a new first second");
+      await page.waitForTimeout(second);
+      await emit(working("two"));
+      await press();
+      assert.equal(await asked(2, "a new press after it stops, also after a redraw"), "/api/control");
+      assert.equal(await focused(), "message", "a press leaves the focus in the text");
+      assert.match(await notice.textContent(), /^Stopping/);
+      await press();
+      await sends[1].fulfill({ json: { ok: true } });
+      await emit({});
+      await page.waitForFunction(() => document.querySelector("#notice").textContent.startsWith("Stopped"));
+      await asked(2, "one press for one turn");
+
+      // The keyboard: the focus goes from one button to the other, and a key has the same guard.
+      await page.locator("#send").focus();
+      await emit(working("three"));
+      assert.equal(await focused(), "stop-turn");
+      await page.keyboard.press("Enter");
+      await asked(2, "a key in the first second does nothing");
+      await page.waitForTimeout(second);
+      await page.keyboard.press("Space");
+      assert.equal(await asked(3, "a key after it stops"), "/api/control");
+      const sentence = "The turn ended.";
+      await sends[2].fulfill({ status: 422, json: { error: sentence } });
+      await page.waitForFunction(text => document.querySelector("#notice").textContent === text, sentence);
+      assert.equal(await focused(), "stop-turn", "a gray Stop keeps the focus");
+      await emit({});
+      assert.equal(await focused(), "send");
+    }, width);
+  });
+}
+
 test("ComposerBox passes on what the person does, and a blocked Send still answers", async () => {
   await withPage([], async page => {
     const calls = () => page.evaluate(() => window.calls.splice(0));
     const field = page.locator("#box-host textarea");
-    const send = page.locator("#box-host .send-button");
+    const send = page.locator("#box-host button[type=submit]");
 
     await mount(page, { kind: "session", draft: "Hello", controls: { stop, multiline: false } });
     assert.equal(await send.getAttribute("title"), "Send");
@@ -174,8 +284,6 @@ test("ComposerBox passes on what the person does, and a blocked Send still answe
     await field.press("Shift+Enter");
     assert.deepEqual(await calls(), [["refused"]]);
     assert.equal(await field.inputValue(), "Hello");
-    await page.locator("#box-host .stop-turn").tap();
-    assert.deepEqual(await calls(), [["stop"]]);
 
     // An empty box keeps its Send, in gray.
     await mount(page, { kind: "session" });
@@ -194,6 +302,122 @@ test("ComposerBox passes on what the person does, and a blocked Send still answe
     await send.tap({ force: true });
     assert.deepEqual(await calls(), [["submit", "Hello"]]);
     assert.equal(await field.evaluate(node => node === document.activeElement), true, "a press on Send keeps the focus");
+  });
+});
+
+// The main pointer is what the test says: `window.setFinger(true)` is a phone, `false` a mouse. The page asks with the
+// media query `(pointer: coarse)`, and a change reaches those that listen, as when a tablet gets a mouse.
+async function choosePointer(page) {
+  await page.evaluate(() => {
+    const real = window.matchMedia.bind(window);
+    const lists = new Set();
+    let finger = false;
+    window.matchMedia = query => {
+      if (query !== "(pointer: coarse)") return real(query);
+      const list = new EventTarget();
+      Object.defineProperties(list, { matches: { get: () => finger }, media: { value: query } });
+      lists.add(list);
+      return list;
+    };
+    window.setFinger = value => {
+      finger = value;
+      for (const list of lists) list.dispatchEvent(new Event("change"));
+    };
+  });
+}
+
+test("Enter makes a line under a finger and sends with a mouse; Ctrl+Enter and Cmd+Enter send everywhere", async () => {
+  await withPage([], async page => {
+    await choosePointer(page);
+    const field = page.locator("#box-host textarea");
+    const calls = () => page.evaluate(() => window.calls.splice(0).filter(([name]) => name !== "input"));
+    const setFinger = value => page.evaluate(finger => window.setFinger(finger), value);
+    const hint = () => field.getAttribute("enterkeyhint");
+    const sent = [["submit", "Hello"]];
+
+    for (const finger of [true, false]) {
+      await setFinger(finger);
+      for (const kind of ["session", "room"]) {
+        for (const [key, sends] of [["Enter", !finger], ["Shift+Enter", false], ["Control+Enter", true], ["Meta+Enter", true]]) {
+          const name = `${finger ? "a finger" : "a mouse"}, ${kind}, ${key}`;
+          await mount(page, { kind, viewId: name, draft: "Hello" });
+          assert.equal(await hint(), finger ? "enter" : "send", name);
+          await field.evaluate(node => { node.focus(); node.setSelectionRange(node.value.length, node.value.length); });
+          await field.press(key);
+          assert.deepEqual(await calls(), sends ? sent : [], name);
+          assert.equal(await field.inputValue(), sends ? "Hello" : "Hello\n", name);
+        }
+        await mount(page, { kind, viewId: `arrow ${finger} ${kind}`, draft: "Hello\nRivet" });
+        await page.locator("#box-host button[type=submit]").click();
+        assert.deepEqual(await calls(), [["submit", "Hello\nRivet"]]);
+      }
+    }
+
+    // The pointer is asked at the press, not at the start: the same box, and a mouse that came since.
+    await setFinger(true);
+    await mount(page, { kind: "session", draft: "Hello" });
+    await setFinger(false);
+    await field.press("Enter");
+    assert.deepEqual(await calls(), sent);
+    await page.waitForFunction(() => document.querySelector("#box-host textarea").getAttribute("enterkeyhint") === "send");
+
+    // A view that takes one line: no key makes a line, so Enter sends under a finger too.
+    await setFinger(true);
+    await mount(page, { kind: "session", draft: "Hello", controls: { multiline: false } });
+    assert.equal(await hint(), "send");
+    await field.press("Enter");
+    assert.deepEqual(await calls(), sent);
+    await field.press("Shift+Enter");
+    assert.deepEqual(await calls(), [["refused"]]);
+
+    for (const finger of [true, false]) {
+      await setFinger(finger);
+      // An input method in the middle of a word: its Enter takes the word, and the box does nothing.
+      await mount(page, { kind: "room", viewId: `word ${finger}`, draft: "Hello" });
+      await field.evaluate(node => { node.focus(); node.setSelectionRange(2, 2); });
+      for (const extra of [{ isComposing: true }, { keyCode: 229 }, { isComposing: true, ctrlKey: true }]) {
+        const stopped = await field.evaluate((node, init) => {
+          const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init });
+          node.dispatchEvent(event);
+          return event.defaultPrevented;
+        }, extra);
+        assert.deepEqual([stopped, await calls()], [false, []], JSON.stringify(extra));
+      }
+      // An open mention list takes Enter on the way down and marks it (room-feed/mention-picker.js): the box
+      // neither sends nor makes a line.
+      await page.evaluate(() => document.querySelector("#box-host form").addEventListener("keydown", event => {
+        if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey) event.preventDefault();
+      }, true));
+      await field.press("Enter");
+      assert.deepEqual([await calls(), await field.inputValue()], [[], "Hello"], `an open list, finger ${finger}`);
+    }
+  });
+});
+
+test("a text of several lines that the server refuses comes back into the box, with the server's sentence", async () => {
+  await withPage([session], async (page, sends) => {
+    await page.waitForFunction(() => window.testStream);
+    await page.evaluate(data => window.testEmit(data), ready);
+    const input = page.locator("#message");
+    const sentence = "An invented sentence of the server.";
+    const refuse = async (index, text) => {
+      await input.fill(text);
+      await input.press("Control+Enter");
+      for (let round = 0; sends.length <= index && round < 500; round += 1) await page.waitForTimeout(10);
+      assert.equal(sends[index].request().postDataJSON().text, text);
+      await sends[index].fulfill({ status: 422, json: { error: sentence } });
+    };
+
+    await refuse(0, "One\n\nTwo");
+    await page.waitForFunction(text => document.querySelector("#message").value === text, "One\n\nTwo");
+    assert.equal(await page.locator("#notice").textContent(), sentence);
+    assert.equal(await page.locator(".message.user").count(), 0, "no row for a text that is back in the box");
+
+    // One line that the server refuses stays a row that was not sent, as before.
+    await refuse(1, "One line");
+    await page.getByText("Not sent.", { exact: false }).first().waitFor();
+    assert.equal(await input.inputValue(), "");
+    assert.equal(await page.locator(".message.user").count(), 1);
   });
 });
 

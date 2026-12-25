@@ -1,4 +1,5 @@
-// Browser-free: the session details model behind the desktop chips and the Connection details dialog, and the menu.
+// The session details model behind the chips and the details dialog, and the menu.
+// One test measures the page and runs only with Playwright and Chromium (CHROMIUM_PATH names a system browser).
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -19,37 +20,20 @@ test("every provider gets the same chips in the same order when it gives the sam
   const layouts = providers.map(provider => contextChips(
     { id: provider, label: provider, provider, send: true }, { connection: "connected", context: full }));
   for (const chips of layouts) {
-    assert.deepEqual(chipKeys(chips), ["project", "connection", "branch", "model", "effort", "permission_mode"]);
-    assert.deepEqual(chips.map(chip => chip.label), ["Project", "Connection", "Branch", "Model", "Effort", "Permissions"]);
+    assert.deepEqual(chipKeys(chips), ["project", "branch", "model", "effort", "permission_mode"]);
+    assert.deepEqual(chips.map(chip => chip.label), ["Project", "Branch", "Model", "Effort", "Permissions"]);
   }
   assert.deepEqual(layouts[1], layouts[0]);
   assert.deepEqual(layouts[2], layouts[0]);
 });
 
-test("a detail appears only when the provider gives it; the connection always appears", async () => {
+test("a detail appears only when the provider gives it, and none says the connection: the dot does", async () => {
   const { contextChips } = await load();
   const session = { id: "s", label: "S", provider: "gemini", send: true };
-  assert.deepEqual(contextChips(session, { connection: "connected" }),
-    [{ key: "connection", label: "Connection", value: "Connected" }]);
+  assert.deepEqual(contextChips(session, { connection: "connected", context: { connection: "Connected" } }), []);
   assert.deepEqual(chipKeys(contextChips(session, { connection: "connected", context: { model: "m", branch: "b" } })),
-    ["connection", "branch", "model"]);
+    ["branch", "model"]);
   assert.deepEqual(contextChips(null, null), []);
-});
-
-test("the connection chip follows the page's own state and says when a session is read only", async () => {
-  const { contextChips } = await load();
-  const value = (send, connection) =>
-    contextChips({ id: "s", label: "S", send }, { connection }).find(chip => chip.key === "connection").value;
-  assert.equal(value(true, "connected"), "Connected");
-  assert.equal(value(true, "connecting"), "Connecting");
-  assert.equal(value(true, "stalled"), "Waiting for updates");
-  assert.equal(value(true, "disconnected"), "Offline");
-  assert.equal(value(false, "connected"), "Connected, read only");
-  assert.equal(value(true, "toString"), "Connecting");
-  // A provider cannot claim a connection the page has not seen.
-  const chips = contextChips({ id: "s", label: "S", send: true },
-    { connection: "disconnected", context: { connection: "Connected" } });
-  assert.equal(chips.find(chip => chip.key === "connection").value, "Offline");
 });
 
 test("the latest snapshot wins over the session's configured details", async () => {
@@ -57,7 +41,7 @@ test("the latest snapshot wins over the session's configured details", async () 
   const session = { id: "s", label: "S", send: true, context: { project: "configured", model: "old-model" } };
   const chips = contextChips(session, { connection: "connected", context: { model: "new-model" } });
   assert.deepEqual(chips.map(chip => [chip.key, chip.value]),
-    [["project", "configured"], ["connection", "Connected"], ["model", "new-model"]]);
+    [["project", "configured"], ["model", "new-model"]]);
 });
 
 test("odd provider values are left out, never cut or rendered as markup", async () => {
@@ -66,7 +50,7 @@ test("odd provider values are left out, never cut or rendered as markup", async 
   const session = { id: "s", label: "S", send: true };
   for (const context of [null, "text", ["model"], 42, { model: 42 }, { model: { name: "x" } }, { model: "  " },
     { model: "x".repeat(121) }]) {
-    assert.deepEqual(Object.keys(values(contextChips(session, { connection: "connected", context }))), ["connection"],
+    assert.deepEqual(Object.keys(values(contextChips(session, { connection: "connected", context }))), [],
       JSON.stringify(context));
   }
   const kept = values(contextChips(session, { connection: "connected",
@@ -75,6 +59,106 @@ test("odd provider values are left out, never cut or rendered as markup", async 
   assert.equal(kept.branch, "<b>main</b>");
   assert.equal(kept.effort.length, 120);
 });
+
+test("the permission modes have words, and an unknown one stays as it is", async () => {
+  const { contextChips } = await load();
+  for (const [mode, word] of [["default", "Asks first"], ["acceptEdits", "Accepts edits"], ["plan", "Plan"],
+    ["auto", "Auto"], ["bypassPermissions", "Bypasses permissions"], ["newMode", "newMode"], ["toString", "toString"]]) {
+    const chips = contextChips({ id: "s", label: "S", send: true }, { context: { permission_mode: mode } });
+    assert.equal(chips.find(chip => chip.key === "permission_mode").value, word);
+  }
+});
+
+// The rest of this file needs no browser, so a computer without Playwright skips only this test.
+function chromiumOrNull() {
+  try {
+    return require("playwright").chromium;
+  } catch (error) {
+    if (error.code !== "MODULE_NOT_FOUND") throw error;
+    return null;
+  }
+}
+const chromium = chromiumOrNull();
+
+// Each visible button of the message box, with every visible element of the footer whose box lies on it. The label for a
+// screen reader is one clipped pixel that nobody sees.
+const coveredButtons = footer => {
+  const visible = node => node.checkVisibility() && node.getClientRects().length > 0 && !node.matches(".visually-hidden");
+  const all = [...footer.querySelectorAll("*")].filter(visible);
+  return all.filter(node => node.matches("#composer button")).map(button => {
+    const own = button.getBoundingClientRect();
+    const over = all.filter(node => {
+      if (node.contains(button) || button.contains(node)) return false;
+      const box = node.getBoundingClientRect();
+      return Math.min(own.right, box.right) - Math.max(own.left, box.left) > 0.5
+        && Math.min(own.bottom, box.bottom) - Math.max(own.top, box.top) > 0.5;
+    });
+    return { name: button.getAttribute("aria-label"), over: over.map(node => node.outerHTML.slice(0, 80)) };
+  });
+};
+
+test("a phone has the details behind the three dots and nothing over the buttons, a wide page has the chips",
+  { skip: chromium ? false : "Playwright is not installed" }, async () => {
+    const { serveApp } = require("./web_source.js");
+    const origin = "http://localhost";
+    const branch = `feature/${"long-name-".repeat(9)}`;
+    const context = { model: "claude-opus-5-6", effort: "high", permission_mode: "default", branch };
+    const working = { status: "Working", controls: { active: true, stop: "demo-stop" } };
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+    try {
+      for (const width of [360, 412, 1280]) {
+        const page = await browser.newPage({ viewport: { width, height: 740 } });
+        await page.addInitScript(() => {
+          window.EventSource = class extends EventTarget {
+            constructor() {
+              super();
+              window.testStream = this;
+            }
+
+            close() {}
+          };
+        });
+        await page.route(`${origin}/**`, route => {
+          const file = new URL(route.request().url()).pathname;
+          if (file !== "/api/sessions") return serveApp(route, file);
+          return route.fulfill({ json: { sessions: [{ id: "demo", label: "Demo", provider: "claude", send: true }] } });
+        });
+        await page.goto(origin);
+        await page.waitForFunction(() => window.testStream);
+        const emit = extra => page.evaluate(data => window.testStream.dispatchEvent(
+          new MessageEvent("snapshot", { data: JSON.stringify(data) })),
+        { status: "Connected", send: true, generation: "demo-generation", events: [], pending: [], ...extra });
+        const wide = width === 1280;
+        const footer = page.locator("#conversation-footer");
+        for (const [name, extra, text, buttons] of [
+          ["pictures", { pictures: true }, "", ["Add a picture", "Send"]],
+          ["pictures, a long text", { pictures: true }, "Line\n".repeat(8), ["Add a picture", "Send"]],
+          ["pictures, a running turn", { pictures: true, ...working }, "", ["Add a picture", "Stop"]],
+          ["no pictures", {}, "", ["Send"]],
+          ["no pictures, a running turn", working, "", ["Stop"]],
+        ]) {
+          await emit({ context, ...extra });
+          await page.locator("#message").fill(text);
+          assert.deepEqual(await footer.evaluate(coveredButtons), buttons.map(button => ({ name: button, over: [] })),
+            `${width} px, ${name}`);
+          assert.equal(/opus/i.test(await footer.innerText()), wide, `${width} px, ${name}: the model in the footer`);
+        }
+        assert.equal(await page.locator("#composer-context").isVisible(), wide);
+
+        const entry = page.locator("#open-details");
+        const title = wide ? "Connection details" : "Chat details";
+        await page.locator("#open-menu").click();
+        assert.equal(await entry.innerText(), title);
+        await entry.click();
+        assert.equal(await page.locator("#details-title").innerText(), title);
+        const details = await page.locator("#connection-details").innerText();
+        for (const value of ["claude-opus-5-6", "high", "Asks first", branch]) assert.ok(details.includes(value), value);
+        await page.close();
+      }
+    } finally {
+      await browser.close();
+    }
+  });
 
 test("the details dialog lists the same provider details as the chips", async () => {
   const { detailRows } = await load();
@@ -106,10 +190,10 @@ test("a slot shows its components by order, and refuses a wrong name, a repeat a
   assert.equal(useSlot("menu:session").length, 3);
 });
 
-test("the room modules fill their slots, and what is not built or has no room draws nothing", async () => {
+test("the room module fills its slots, and what has no room draws nothing", async () => {
   const { useSlot } = await page("core/slots.js");
-  for (const name of ["room-feed", "room-controls", "room-mute"]) (await page(`${name}/index.js`)).init();
-  const filled = { "view:room": 1, "list-row:room": 1, "composer-extra:room": 1, "menu:room": 5, settings: 3, banner: 1 };
+  (await page("room-feed/index.js")).init();
+  const filled = { "view:room": 1, "list-row:room": 1, "composer-extra:room": 1, "menu:room": 2, settings: 1, banner: 0 };
   for (const [slot, count] of Object.entries(filled)) {
     assert.equal(useSlot(slot).length, count, slot);
     // The picker is built and needs a page to draw in: tests/test_room_mentions.js.
@@ -154,8 +238,7 @@ test("the chip list is rebuilt only when a chip changes, and hides with no sessi
   renderContextChips(list, session, state);
   assert.equal(list.hidden, false);
   assert.equal(list.builds, 1);
-  const [connection, model] = list.children;
-  assert.equal(connection.dataset.key, "connection");
+  const [model] = list.children;
   assert.equal(model.title, "Model: m1");
   assert.deepEqual(model.children.map(part => [part.className, part.textContent]),
     [["chip-label", "Model"], ["chip-value", "m1"]]);
@@ -262,6 +345,9 @@ async function until(check) {
 let startedMenu;
 const startMenu = () => startedMenu ??= (async () => {
   const doc = globalThis.document = pageDocument();
+  // A wide page. The entries of a room ask for matchMedia without "window".
+  globalThis.matchMedia = () => ({ matches: false });
+  globalThis.window = { matchMedia: globalThis.matchMedia };
   const { createSlice } = await page("core/store.js");
   createSlice("sessions", [
     { id: "demo", label: "Demo session", provider: "codex", kind: "session", send: true, approvals: true },
@@ -334,7 +420,6 @@ test("Connection details lists the selected session, or only the status with non
   await until(() => panel.hidden);
 });
 
-globalThis.matchMedia ??= () => ({ matches: false }); // A wide page.
 test("a slot entry renders in the menu: menu:all always, menu:session and menu:room by the selected kind", async () => {
   const { panel, open, activeId } = await startMenu();
   const { provide } = await page("core/slots.js");

@@ -101,15 +101,11 @@ for (const scheme of ["dark", "light"]) {
   });
 }
 
-test("on a wide page the buttons of a message stand beside its bubble, and a wider page finds the time a place", async () => {
+test("on a wide page a message has no buttons, and a wider page finds the time a place", async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await open(browser, "demo", "dark", 1280);
-    const boxes = await page.locator(".message").nth(1).evaluate(row => [".body", ".message-actions"].map(name =>
-      row.querySelector(name).getBoundingClientRect().toJSON()));
-    assert.ok(boxes[1].left >= boxes[0].right);
-    const heights = await page.locator(".message").evaluateAll(rows => rows.slice(0, 2).map(row => row.offsetHeight - row.querySelector(".body").offsetHeight));
-    assert.ok(heights.every(more => more <= 2), `the buttons push nothing away: ${heights}`);
+    assert.equal(await page.locator(".message-actions").count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   } finally {
     await browser.close();

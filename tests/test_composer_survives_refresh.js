@@ -44,7 +44,7 @@ async function openPage(browser, width = 390) {
     }
     return serveApp(route, file);
   });
-  await page.goto(origin);
+  await page.goto(`${origin}/#s=${session.id}`); // Of two chats none opens by itself.
   await page.waitForFunction(() => window.testStream);
   return { page, sends, input: page.locator("#message") };
 }
@@ -60,7 +60,11 @@ async function field(page) {
 }
 
 async function waitForSends(sends, count) {
-  while (sends.length < count) await new Promise(resolve => setTimeout(resolve, 10));
+  const end = Date.now() + 10000;
+  while (sends.length < count) {
+    assert.ok(Date.now() < end, `${sends.length} of ${count} messages went out`);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
 }
 
 test("a tap types while connecting, and connection changes and refreshes keep text, focus and selection", async () => {
@@ -98,17 +102,20 @@ test("a tap types while connecting, and connection changes and refreshes keep te
   }
 });
 
-test("a draft stranded by a new generation shows why on a 360 px phone and sends after one press, with no reload", async () => {
+const earlierReply = { id: "a1", role: "assistant", text: "Earlier reply", timestamp: 1 };
+const otherReply = { id: "b1", role: "assistant", text: "Different reply", timestamp: 2 };
+
+test("a draft stranded by a new generation warns on a 360 px phone and sends after two presses", async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const { page, sends, input } = await openPage(browser, 360);
-    await page.evaluate(snapshot => window.testEmit("snapshot", snapshot), ready);
+    await page.evaluate(snapshot => window.testEmit("snapshot", snapshot), { ...ready, events: [earlierReply] });
     await input.tap();
     await page.keyboard.type("Typed before the blip");
-    // The terminal drops out for a moment and comes back: the live view gets a new generation.
     await page.evaluate(snapshot => window.testEmit("snapshot", snapshot),
-      { status: "Terminal unavailable.", send: false, generation: "other-generation", events: [] });
-    await page.evaluate(snapshot => window.testEmit("snapshot", snapshot), { ...ready, generation: "new-generation" });
+      { ...ready, send: false, generation: null, events: [] });
+    await page.evaluate(snapshot => window.testEmit("snapshot", snapshot),
+      { ...ready, generation: "new-generation", events: [otherReply] });
     // The notice or the activity line carries it, whichever does not already show the same text.
     const reason = page.locator("#notice:visible, #activity-status:visible");
     assert.equal(await reason.count(), 1);
@@ -130,6 +137,52 @@ test("a draft stranded by a new generation shows why on a 360 px phone and sends
   }
 });
 
+test("a draft follows a new generation when the snapshots share an entry", async t => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const cases = [
+      { name: "same entries", events: [earlierReply] },
+      { name: "same entries after a snapshot without a generation", events: [earlierReply], gap: true },
+      { name: "empty conversation", events: [], warns: true },
+      { name: "other entries after matching entries", events: [earlierReply], changes: true, warns: true },
+    ];
+    for (const { name, events, gap, changes, warns } of cases) {
+      await t.test(name, async () => {
+        const { page, sends, input } = await openPage(browser);
+        try {
+          const emit = snapshot => page.evaluate(value => window.testEmit("snapshot", value), snapshot);
+          const send = page.locator("#send");
+          const reason = page.locator("#notice:visible, #activity-status:visible");
+          const staleDraft = /The session changed after you typed this/;
+          const generation = changes ? "other-generation" : "new-generation";
+          await emit({ ...ready, events });
+          await input.fill("Draft before restart");
+          if (gap) await emit({ ...ready, generation: null, events: [], send: false });
+          await emit({ ...ready, generation: "new-generation", events });
+          if (changes) await emit({ ...ready, generation, events: [otherReply] });
+
+          if (warns) {
+            assert.match((await reason.allTextContents()).join("\n"), staleDraft);
+            await send.tap({ force: true });
+            assert.equal(sends.length, 0);
+            assert.match(await page.locator("#notice").textContent(), /Press Send again/);
+          } else {
+            assert.doesNotMatch((await reason.allTextContents()).join("\n"), staleDraft);
+          }
+          await send.tap();
+          await waitForSends(sends, 1);
+          assert.deepEqual(sends[0].body, { session: session.id, text: "Draft before restart", generation });
+          await sends[0].route.fulfill({ status: 204 });
+        } finally {
+          await page.close();
+        }
+      });
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test("text typed during a delayed send survives the reply and a failed delivery, and each message keeps its row", async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
@@ -137,7 +190,7 @@ test("text typed during a delayed send survives the reply and a failed delivery,
     await page.evaluate(snapshot => window.testEmit("snapshot", snapshot), ready);
     await input.tap();
     await page.keyboard.type("First message");
-    await input.press("Enter");
+    await page.locator("#send").tap(); // Enter makes a line under a finger.
     await waitForSends(sends, 1);
     assert.deepEqual(sends[0].body, { session: session.id, text: "First message", generation: ready.generation });
 
@@ -163,7 +216,7 @@ test("text typed during a delayed send survives the reply and a failed delivery,
     await page.waitForSelector("text=A delayed reply");
     assert.deepEqual(await field(page), next);
 
-    await input.press("Enter");
+    await page.locator("#send").tap();
     await waitForSends(sends, 2);
     await page.keyboard.type("Third");
     await sends[1].route.fulfill({ status: 503 });
@@ -171,7 +224,7 @@ test("text typed during a delayed send survives the reply and a failed delivery,
     assert.equal((await field(page)).value, "Third");
     assert.equal(await page.locator("#draft-recovery").isVisible(), false);
 
-    await input.press("Enter");
+    await page.locator("#send").tap();
     await waitForSends(sends, 3);
     await page.keyboard.type("Fourth");
     await sends[2].route.fulfill({ status: 409 });
@@ -199,8 +252,8 @@ for (const width of [390, 1280]) {
       };
       const submit = async (selector, file, status, text) => {
         const index = sends.length;
-        if (selector === "Enter") await input.press("Enter");
-        else await press(selector);
+        if (selector === "Enter" && width !== 390) await input.press("Enter");
+        else await press(selector === "Enter" ? "#send" : selector); // Enter makes a line under a finger.
         await waitForSends(sends, index + 1);
         assert.equal(sends[index].file, file);
         assert.deepEqual(sends[index].body, { session: session.id, text, generation: ready.generation });
@@ -229,9 +282,10 @@ for (const width of [390, 1280]) {
       assert.equal(await input.inputValue(), "Keyboard");
       await submit("Enter", "/api/send", 204, "Keyboard");
       await emit({ status: "Working", controls: { active: true, stop: "fixture-stop" } });
+      assert.equal(await page.locator("#stop-turn").isVisible(), true);
       await input.fill("Second draft");
       assert.equal(await page.locator("#send").getAttribute("aria-label"), "Send");
-      assert.equal(await page.locator("#stop-turn").isVisible(), true);
+      assert.equal(await page.locator("#stop-turn").isVisible(), false);
       assert.equal(await page.locator("#queue").count(), 0);
       await submit("#send", "/api/send", 503, "Second draft");
       // Nobody knows whether it arrived, so the first press only asks.
@@ -250,6 +304,7 @@ for (const width of [390, 1280]) {
       await input.press("Control+V");
       assert.equal(await input.inputValue(), "Pasted");
       await submit("#send", "/api/send", 204, "Pasted");
+      await page.waitForTimeout(1100); // Stop takes no press in its first second.
       await press("#stop-turn");
       await waitForSends(sends, 5);
       assert.equal(sends[4].file, "/api/control");

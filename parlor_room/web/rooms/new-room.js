@@ -1,0 +1,300 @@
+// "New room": its button in the heading of the chat list, its dialog, and the list of agents that the room's own menu shows
+// too (docs/designs/rooms-from-the-page.md, section 11). This file knows no page element, so the room's view can import it
+// in a test without a page; index.js connects it.
+import { can } from "../core/me.js";
+import { createSlice, getState, useStore } from "../core/store.js";
+import { Face, memberName, text, useMembers } from "../room-feed/members.js";
+import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { beginRoom } from "./first-line.js";
+
+const DOCS = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/linking-agents.md";
+const MAX_LABEL = 60;
+// The limit of the server for one room.
+const MAX_AGENTS = 8;
+export const FAILED = "This did not work. Try again.";
+
+// --- What the server says about its rooms ---
+
+// `state` is "loading", "ready", "off" (503: `line` says why) or "none" (404: an older server). `read` is true once
+// `sessions`, the agents that can be ticked, came from the server. `takes` is true when an agent can read in a room that is
+// made here: until the server says so (`takes_agents`), nothing offers a new room. `open` is true while the dialog is open.
+// `deleted` is { name, unsent } of the open room that another device deleted, and `pending` a line about the files of a deleted one.
+const slice = createSlice("ui.rooms", { state: "loading", line: "", read: false, takes: false, sessions: [], open: false,
+  deleted: null, pending: "" });
+export const roomsState = state => state["ui.rooms"];
+const offered = ({ state, takes }) => state === "off" || (state === "ready" && takes);
+// Making a room is for an owner. The server does not check the role yet (core/me.js).
+export const canMakeRooms = (state = getState()) => can("administer", state) && offered(roomsState(state));
+export const change = part => slice.update(rooms => ({ ...rooms, ...part }));
+
+// A refusal of these routes names more than `request` of core/api.js keeps: the line, the limit, the agent. So this module
+// asks by itself. The error has `status` and the whole `answer`.
+export async function ask(path, body) {
+  const options = { cache: "no-store", credentials: "same-origin" };
+  if (body !== undefined) {
+    options.method = "POST";
+    options.headers = { "Content-Type": "application/json" };
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, options);
+  let answer = null;
+  try {
+    answer = await response.json();
+  } catch {
+    // A 204 has no body, and a refusal can come from a proxy.
+  }
+  if (response.ok) return answer;
+  throw Object.assign(new Error("Parlor Room request failed"), { status: response.status, answer: answer ?? {} });
+}
+
+// A refusal in one sentence. `nameOf` gives the name of an agent by its ID.
+export function refusal(error, nameOf) {
+  const { status, answer = {} } = error;
+  const word = text(answer.error) ?? "";
+  if (text(answer.line)) return answer.line;
+  if (word === "limit") return "This is over a limit: 8 rooms on a site, 8 agents in a room, 8 rooms for one agent.";
+  if (status === 410 || word === "unknown_room") return "This room was deleted.";
+  if (word === "not_linked") return `${nameOf?.(answer.agent) ?? "An agent"} is not linked now.`;
+  if (word === "handle_taken") return `${nameOf?.(answer.agent) ?? "An agent"} has the same @ name as another agent here.`;
+  if (/taken/.test(word)) return "Another room has this name. Choose another one.";
+  if (/label|name/.test(word)) return `A name has 1 to ${MAX_LABEL} visible characters.`;
+  if (status === 401) return "This device has no access now.";
+  // An answer that already is a sentence and no word for a program.
+  return status === 503 && /\s/.test(word) ? word : FAILED;
+}
+
+let newest = 0;
+
+// Reads the rooms and the agents. The answer is also given back, or null when there was none.
+export async function loadRooms() {
+  const turn = ++newest;
+  try {
+    const answer = await ask("/api/rooms");
+    const sessions = (Array.isArray(answer?.sessions) ? answer.sessions : [])
+      .filter(session => typeof session?.id === "string" && session.kind !== "runner");
+    if (turn === newest) change({ state: "ready", line: "", read: true, takes: answer?.takes_agents === true, sessions });
+    return answer;
+  } catch (error) {
+    if (turn !== newest) return null;
+    if (error.status === 404 || error.status === 401) change({ state: "none", line: "", read: false, sessions: [] });
+    else if (error.status === 503) {
+      const line = refusal(error);
+      change({ state: "off", line: line === FAILED ? "Rooms cannot be made now." : line, read: false, sessions: [] });
+    }
+    // Without an answer the page says nothing about rooms. index.js asks again at the start, and each dialog does too.
+    return null;
+  }
+}
+
+// --- The chat list after a change ---
+
+let refreshList = async () => {};
+let showList = () => {};
+export function connectList(refresh, show) {
+  refreshList = refresh;
+  showList = show;
+}
+
+// The rooms that this device deletes: their end is no news here.
+export const deletedHere = new Set();
+
+// Asks for the list until `done(sessions)`. The page skips a refresh while another one runs, and that one can have an older
+// answer on its way.
+export async function refreshUntil(done) {
+  const check = () => done(getState().sessions ?? []);
+  for (let turn = 0; turn < 20 && !check(); turn++) {
+    if (turn) await new Promise(resolve => { setTimeout(resolve, 250); });
+    await refreshList();
+  }
+  return check();
+}
+
+// --- The heading ---
+
+// What stands in the heading "Rooms" of the chat list. room-feed/row.js makes the heading and puts it in its place.
+export function RoomsHeading() {
+  const { state, line, pending } = useStore(roomsState);
+  const makes = useStore(canMakeRooms);
+  const off = state === "off";
+  return html`
+    <span>Rooms</span>
+    ${makes && html`<button type="button" class="new-room" title="New room" aria-label="New room"
+      aria-haspopup="dialog" disabled=${off} onClick=${event => {
+        // Not every browser gives a pressed button the focus, and the dialog gives it back at the end.
+        event.currentTarget.focus();
+        change({ open: true });
+      }}><span class="words">New room</span><span class="plus" aria-hidden="true">+</span></button>`}
+    ${makes && (off ? line : pending) && html`<span class="rooms-line">${off ? line : pending}</span>`}
+  `;
+}
+
+// --- The parts that both dialogs use ---
+
+// `dialog` is a ref of the caller, who closes it. The browser gives the focus back to the button that opened it.
+export function RoomsDialog({ dialog, title, onClose, children }) {
+  useLayoutEffect(() => { dialog.current.showModal(); }, []);
+  return html`
+    <dialog class="room-dialog rooms-dialog" ref=${dialog} aria-labelledby="rooms-dialog-title" onClose=${onClose}>
+      <h2 id="rooms-dialog-title">${title}</h2>
+      ${children}
+    </dialog>
+  `;
+}
+
+const isLinked = row => row.state !== "not_linked";
+
+// One row for each agent. `ticked` and `locked` are sets of IDs, and `notes` has for an ID { words, refused }. An agent that
+// is not linked has no box, but one that is in the room keeps it, so that it can be taken out. `extra(row)` draws more below
+// a row, outside its label.
+export function AgentList({ rows, ticked, locked, notes = {}, onTick, extra }) {
+  if (!rows.some(row => isLinked(row) || ticked.has(row.id))) {
+    return html`<p>No agent is linked yet. <a href=${DOCS} target="_blank" rel="noopener noreferrer">How to link an agent</a></p>`;
+  }
+  return html`<div role="list">${rows.map(row => {
+    const on = ticked.has(row.id);
+    const box = isLinked(row) || on;
+    const words = html`
+      <${Face} member=${row} />
+      <span class="name">${memberName(row)}</span>
+      ${text(row.handle) && html`<small>@${row.handle}</small>`}
+      ${text(row.line) && html`<small class="agent-line">${row.line}</small>`}`;
+    const note = notes[row.id];
+    return html`
+      <div role="listitem" key=${row.id} data-agent=${row.id}>
+        ${box ? html`<label class="member agent-row" data-state=${row.state}>${words}
+            <input type="checkbox" checked=${on} disabled=${Boolean(locked?.has(row.id))}
+              onChange=${event => onTick(row, event.currentTarget.checked)} /></label>`
+          : html`<div class="member agent-row" data-state="not_linked">${words}</div>`}
+        ${extra?.(row)}
+        <p class="agent-note" role="status" data-refused=${note?.refused ? "true" : undefined}>${note?.words}</p>
+      </div>`;
+  })}</div>`;
+}
+
+// --- The dialog ---
+
+// onboard/ imports this file, and imports run one way. So what the server says about the agents comes from the store, and
+// onboard/index.js brings the switch.
+const NO_AGENTS = { state: "loading", agents: [] };
+const agentsState = state => state["ui.agents"] ?? NO_AGENTS;
+let PowerSwitch = () => null;
+export function connectPowers(component) {
+  PowerSwitch = component;
+}
+
+function NewRoomDialog() {
+  const { sessions, read, state, line } = useStore(roomsState);
+  const rows = useMembers({ members: sessions });
+  const dialog = useRef(null);
+  const sent = useRef(false);
+  const [name, setName] = useState("");
+  // What the person ticked or cleared, by ID. The others have the tick that the page gives them.
+  const [choices, setChoices] = useState({});
+  const [note, setNote] = useState("");
+  useLayoutEffect(() => { void loadRooms(); }, []);
+
+  const { state: tapState, agents } = useStore(agentsState);
+  const entries = useStore(({ sessions: list }) => list) ?? [];
+  const taps = new Map(agents.filter(agent => agent.state === "allowed").map(agent => [agent.id, agent]));
+
+  // Ticked already: an agent that can be written to and woken. A server without the switches ticks nobody.
+  const answers = ({ id, state: word }) => {
+    if (tapState !== "ready" || word !== "ready") return false;
+    const tap = taps.get(id);
+    return tap ? tap.write && tap.wake : entries.some(entry => entry.id === id && entry.send === true);
+  };
+  const given = new Set(rows.filter(answers).slice(0, MAX_AGENTS).map(({ id }) => id));
+  // An agent can lose its link while its tick stands.
+  const chosen = rows.filter(row => (choices[row.id] ?? given.has(row.id)) && isLinked(row)).map(({ id }) => id);
+  const label = name.trim();
+
+  const tick = ({ id }, on) => setChoices(current => ({ ...current, [id]: on }));
+
+  const shown = rows.map(row => {
+    const tap = taps.get(row.id);
+    if (!tap || (tap.write && tap.wake)) return row;
+    return { ...row, line: tap.write ? null : "Reads only: the page cannot write to it." };
+  });
+  // An agent that can only read has its line. A second one about waking, with a switch that cannot move, would say nothing.
+  const wakeSwitch = row => {
+    const tap = taps.get(row.id);
+    if (!tap || tap.wake || (!tap.write && !tap.can_wake)) return null;
+    return html`<div class="room-power">
+      <p>${memberName(row)} is not woken in team chats</p>
+      <${PowerSwitch} agent=${tap} power="wake" onDone=${() => {
+        // The switch goes now, and the focus must not go with it.
+        dialog.current?.querySelector(`[data-agent="${CSS.escape(row.id)}"] .agent-row input`)?.focus();
+        void loadRooms();
+      }} />
+    </div>`;
+  };
+
+  async function create(event) {
+    event.preventDefault();
+    if (sent.current || !label || !chosen.length) return;
+    sent.current = true;
+    setNote("");
+    let room;
+    try {
+      room = await ask("/api/rooms", { label, agents: chosen });
+    } catch (error) {
+      sent.current = false;
+      setNote(refusal(error, id => {
+        const row = rows.find(item => item.id === id);
+        return row && memberName(row);
+      }));
+      if (error.status === 409) void loadRooms();
+      return;
+    }
+    if (tapState === "ready" && room?.id) beginRoom(room.id, chosen.length);
+    const listed = await refreshUntil(list => list.some(({ id }) => id === room?.id));
+    dialog.current?.close();
+    if (listed) location.hash = `s=${encodeURIComponent(room.id)}`;
+  }
+
+  return html`
+    <${RoomsDialog} dialog=${dialog} title="New room" onClose=${() => change({ open: false })}>
+      <form class="name-form" noValidate onSubmit=${create}>
+        <label for="new-room-name">Name</label>
+        <input id="new-room-name" type="text" autocomplete="off" maxlength=${MAX_LABEL} value=${name}
+          onInput=${event => setName(event.currentTarget.value)} />
+        <div role="group" aria-labelledby="new-room-agents">
+          <h3 id="new-room-agents">Agents</h3>
+          ${read ? html`<${AgentList} rows=${shown} ticked=${new Set(chosen)} onTick=${tick} extra=${wakeSwitch} />`
+            : state === "ready" && html`<p>The agents could not be read. Close this and try again.</p>`}
+        </div>
+        <p class="refusal" role="alert">${note || (state === "off" ? line : "")}</p>
+        <div class="actions">
+          <button type="button" class="secondary" onClick=${() => dialog.current.close()}>Cancel</button>
+          <button type="submit" class="primary" disabled=${!label || !chosen.length} onClick=${event => {
+            // The second press of a double click sends nothing, also when the first one was refused at once.
+            if (event.detail > 1) event.preventDefault();
+          }}>Create</button>
+        </div>
+      </form>
+    </${RoomsDialog}>
+  `;
+}
+
+// Another device deleted the room that was open here. The page shows another entry already.
+function DeletedDialog({ name, unsent }) {
+  const dialog = useRef(null);
+  return html`
+    <${RoomsDialog} dialog=${dialog} title="This room was deleted" onClose=${() => {
+      change({ deleted: null });
+      showList();
+    }}>
+      <p>Another device deleted "${name}".${unsent && " Your text that was not sent went with it."}</p>
+      <div class="actions"><button type="button" class="primary" onClick=${() => dialog.current.close()}>Go to the list</button></div>
+    </${RoomsDialog}>
+  `;
+}
+
+export function NewRoom() {
+  const { open, deleted } = useStore(roomsState);
+  const makes = useStore(state => can("administer", state));
+  // It does not come back by itself with the right.
+  useLayoutEffect(() => { if (open && !makes) change({ open: false }); }, [open, makes]);
+  if (deleted !== null) return html`<${DeletedDialog} ...${deleted} />`;
+  return open && makes ? html`<${NewRoomDialog} />` : null;
+}

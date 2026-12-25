@@ -15,7 +15,6 @@ import math
 import os
 import re
 import socketserver
-import stat
 import sys
 import tempfile
 import threading
@@ -23,14 +22,13 @@ import time
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
+from .. import private
 from ..audit import audit
 from ..local_socket import clear_socket, peer_uid, unix_server
 from ..messages import MAX_JSON, MAX_MESSAGE
 from ..terminal_owner import read_registration
 from . import cli, runner_cli, runner_proc, wake_stamp
 
-
-BUILT = True
 
 CLOCK = time.time
 MONOTONIC = time.monotonic
@@ -67,16 +65,12 @@ CLAIMED = ("started", "answered", "done", "abandoned")
 STATES = ("received", "nothing", "not_started", *CLAIMED)
 
 
-def _private(info):
-    return stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o600
-
-
 def _read_private(path, limit=None):
     """The bytes of an owner-only regular file, or OSError or ValueError."""
     # O_NONBLOCK: opening a pipe that somebody put there must not hang.
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
-        if not _private(os.fstat(descriptor)):
+        if not private.file(os.fstat(descriptor)):
             raise ValueError("The file must be a regular file of this account with mode 0600")
         with os.fdopen(descriptor, "rb", closefd=False) as source:
             data = source.read() if limit is None else source.read(limit + 1)
@@ -108,8 +102,7 @@ def _replace_file(path, data):
 
 
 def _own_folder(path):
-    info = os.lstat(path)
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+    if not private.folder(os.lstat(path)):
         raise ValueError(f"{path} must be a folder of this account with mode 0700")
 
 
@@ -245,7 +238,7 @@ class Journal:
             try:
                 info = os.fstat(descriptor)
                 # Another size: somebody else wrote here, or a cut line could not be taken out below.
-                if not _private(info) or info.st_size != self.size:
+                if not private.file(info) or info.st_size != self.size:
                     raise OSError("The journal is not as this process left it")
                 try:
                     written = 0
@@ -391,7 +384,7 @@ class Runner:
         """The descriptor of the held call lock, or BlockingIOError when a call holds it."""
         descriptor = os.open(self.config.lock_file, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         try:
-            if not _private(os.fstat(descriptor)):
+            if not private.file(os.fstat(descriptor)):
                 raise ValueError("The lock file must be an owner-only file")
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BaseException:
@@ -1056,11 +1049,6 @@ def main(argv=None):
                                      description="The owner-side endpoint of one per-turn runner member.")
     parser.add_argument("runner_config", metavar="RUNNER_CONFIG", type=Path)
     args = parser.parse_args(argv)
-    unfinished = [part.__name__.rpartition(".")[2] for part in (cli, wake_stamp, runner_proc, runner_cli)
-                  if part.BUILT is not True]
-    if unfinished:
-        raise SystemExit("parlor-room: the runner is not built yet in this version (unfinished: "
-                         + ", ".join(unfinished) + ")")
     if os.geteuid() == 0:
         raise SystemExit("parlor-room: the runner does not start as root")
     try:

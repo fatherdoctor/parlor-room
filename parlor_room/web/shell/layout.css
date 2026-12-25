@@ -6,6 +6,8 @@
    shell/app.css keeps the safe areas of the top and the sides free, so --corner-side and --corner-top hold only what is
    missing beside them. The bottom belongs to each view, so --corner-bottom is the whole space. */
 :root {
+  /* The place that the browser keeps for a scrollbar: fitScrollbars in settings/ui-settings.js measures it. */
+  --scrollbar: 0px;
   --corner-x: 0px;
   /* An installed page starts below the status bar, so only full screen has corners above the bar of the page. */
   --corner-above: 0px;
@@ -35,6 +37,7 @@
   :root { --corner-typing: .3rem; }
 }
 
+.scrollbar-probe { position: fixed; visibility: hidden; inline-size: 100px; overflow: auto; scrollbar-gutter: stable; }
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -55,7 +58,8 @@
 }
 .active-view-body { min-height: 0; }
 
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
+  :root { --sheet-side: max(1rem, var(--corner-x), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)); }
   .workspace { grid-template-columns: minmax(0, 1fr); }
   .rail { display: none; }
   .history { --events-end: .4rem; }
@@ -66,7 +70,7 @@
     margin: 0;
     width: min(84vw, 22rem);
     max-width: none;
-    height: 100dvh;
+    height: var(--visible-height, 100dvh);
     max-height: none;
     padding: 0;
   }
@@ -78,6 +82,37 @@
       max(.75rem, var(--corner-bottom)) max(.75rem, var(--corner-x), env(safe-area-inset-left, 0px));
   }
   .drawer-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: .8rem; }
+
+  /* No chat is chosen: the list is the page, and of the header only the menu stays, at its place over the list. A view
+     that the menu opened, such as the mail, still has the whole page. */
+  .workspace[data-fresh]:not(:has(> .conversation > .active-view:not([hidden]))) > .rail {
+    display: block;
+    grid-area: 1 / 1;
+    padding: 0 max(.9rem, var(--corner-side)) max(.9rem, var(--corner-bottom));
+    border-right: 0;
+  }
+  .workspace[data-fresh]:not(:has(> .conversation > .active-view:not([hidden]))) > .rail > .wordmark {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+    min-height: calc(var(--bar-height) + var(--corner-top));
+    margin-block-end: .5rem;
+    padding-block: var(--corner-top) 0;
+    background: var(--panel);
+  }
+  .workspace[data-fresh]:not(:has(> .conversation > .active-view:not([hidden]))) > .conversation {
+    display: block;
+    z-index: 2;
+    grid-area: 1 / 1;
+    place-self: start end;
+  }
+  .workspace[data-fresh]:not(:has(> .conversation > .active-view:not([hidden]))) > .conversation > :not(.topbar),
+  .workspace[data-fresh]:not(:has(> .conversation > .active-view:not([hidden]))) > .conversation > .topbar > :not(.menu-anchor),
+  .workspace[data-fresh]:not(:has(> .conversation > .active-view:not([hidden]))) > .conversation > .topbar::after { display: none; }
+  .workspace[data-fresh]:not(:has(> .conversation > .active-view:not([hidden]))) > .conversation > .topbar {
+    border: 0;
+    background: none;
+  }
 }
 
 /* The read-only session details under the composer: desktop only, where there is room for them. */
@@ -104,17 +139,15 @@
 .chip-value { overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
 
 /* Desktop: the rail heading sits on the line of the chat title, the composer box grows with the text, and the
-   chips show under it. The transcript, the status row and the footer share one 50rem column; the history keeps
-   its scrollbar gutter on both edges, so a classic scrollbar no longer pushes the transcript off that column. */
-@media (min-width: 44.0625rem) {
+   chips show under it. The transcript, the status row and the footer share one 50rem column; a classic
+   scrollbar has its place on both sides of the history and of a room (--scrollbar), so it pushes nothing off that column. */
+@media not ((max-width: 44rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   .workspace:has(> .rail[hidden]) { grid-template-columns: minmax(0, 1fr); }
-  /* A phone on its side is this wide too. */
   .conversation-footer { padding-bottom: max(.85rem, var(--corner-bottom)); }
   .rail {
     padding-block: var(--corner-top) max(.9rem, var(--corner-bottom));
     padding-inline-start: max(.9rem, var(--corner-side));
   }
-  .history { scrollbar-gutter: stable both-edges; }
   .wordmark { min-height: var(--bar-height); padding-block: 0; margin-block-end: .5rem; }
   .composer textarea { field-sizing: content; max-height: min(40vh, 18rem); }
   .composer-context { display: flex; }
@@ -122,3 +155,16 @@
 
 .composer textarea:focus-visible { outline: none; }
 .composer:focus-within { border-color: var(--accent); }
+
+/* Keep the touch targets, but give the space around them to the transcript. */
+@media (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) and (min-width: 560px) and (orientation: landscape) {
+  :root { --bar-height: var(--tap); }
+  .conversation > .topbar { padding-block: var(--corner-top) 0; }
+  .topbar .app-menu {
+    max-height: calc(var(--visible-height, 100dvh) - var(--bar-height) - var(--corner-top) - env(safe-area-inset-top, 0px) - var(--corner-bottom) - 1rem);
+    overflow: auto;
+  }
+  .events { gap: .35rem; padding-block: .25rem; }
+  .events, .conversation-footer, .status-row:not(.visually-hidden) { width: 100%; }
+  .message .copy > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) { max-inline-size: none; }
+}

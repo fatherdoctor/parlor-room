@@ -65,7 +65,7 @@ table and the new folders.
 | Module | Files (under `parlor_room/`) | What it owns |
 |---|---|---|
 | **http** | `server.py`, `routes.py` (new), `assets.py` (new) | the HTTP server, headers, the Host, Origin and cookie checks, the static files, the dispatch to a route, the audit line of each write; frozen after A1, with one later change for binary bodies (section 10.3, point 5) |
-| **sessions** | `sessions.py` (new: `Session` and `Settings`, moved from `server.py`), `sessions_api.py` (new), `held_queue.py`, `snapshot.py` | the one-to-one session model, `/api/sessions`, `/api/events`, `/api/history`, `/api/send`, `/api/control` |
+| **sessions** | `sessions.py` (new: `Session` and `Settings`, moved from `server.py`), `sessions_api.py` (new), `snapshot.py` | the one-to-one session model, `/api/sessions`, `/api/events`, `/api/history`, `/api/send`, `/api/control` |
 | **adapters** | `claude_terminal.py`, `codex_adapter.py`, `codex_read_bridge.py`, `gemini_terminal.py`, `antigravity_adapter.py` (new), `windows_claude_gate.py` (new), `terminal_gate.py`, `terminal_owner.py`, `terminal_readiness.py`, `transcript.py` | one provider's input and transcript |
 | **approvals** | `approvals_api.py` (new), `claude_permission.py` (new), `gemini_prompts.py` (new), `messages.py` | `/api/decision`, the route of a permission request to its session, text checks |
 | **access** | `access.py`, `audit.py`, `local_socket.py`, `windows_pipe.py` (new) | devices, the cookie, the action log, local peer identity verification |
@@ -140,9 +140,9 @@ Adding Windows support keeps the Linux code paths unchanged and stays strictly o
 - **Windows Claude Code CLI input gate (`windows_claude_gate.py`):**
   - Reads Claude Code `.jsonl` transcripts through `transcript.py` (`claude_user_text`, `claude_queued_text`,
     `claude_receipt_text`), authenticates peers through `windows_pipe.py`, checks process identity (`PID`, creation
-    time, user SID) and prompt readiness through the Win32 console interface (`ReadConsoleOutputCharacterW` /
-    `WriteConsoleInputW` or equivalent host console gate, failing closed on attached modal prompts), and submits at
-    most one line under an exclusive lock. A message from the gate is the owner's own input, approvals
+    time, user SID) and the registered console through the Win32 console interface (`ReadConsoleOutputCharacterW` /
+    `WriteConsoleInputW` or equivalent host console gate), and submits at most one line under an exclusive lock. A
+    send does not wait for an idle prompt; only a wake does (section 3.6). A message from the gate is the owner's own input, approvals
     included (#17). The CLI's own permission menu stays as it is until the page can answer it.
 - **Windows Codex read link (`windows_codex.py`):**
   - Reads one registered conversation from a Codex app-server that already runs. The bridge opens the server's local
@@ -175,10 +175,33 @@ the request payload. On Windows, `windows_pipe.py` achieves the same kernel-enfo
 | Gate guarantee | How the Windows and Antigravity gates enforce it |
 |---|---|
 | Off by default | Grants default to `send: false`; every gate also requires an explicit owner-only regular enable file (`enabled\n`, owner ACL, no reparse point) and refuses when missing or changed. |
-| Idle / state check | Before every delivery, the gate checks owner process identity (`PID`, start time, user SID), generation token, bound transcript identity, and live idle/prompt readiness (`unavailable`, `unknown`, `busy` without verified queue, or `off` fail closed). |
+| Idle / state check | Section 3.6 holds here too. The idle check is for a wake. A send checks the pane or console, the process (`PID`, start time, user SID) and the conversation (generation token, bound transcript identity). `unavailable` and `off` fail closed. |
 | One message | Acquires an exclusive non-blocking file lock, validates one bounded JSON request (`MAX_JSON`, `validate_message`), consumes any one-shot ticket, and dispatches at most one submission. |
-| Receipt checked | Records transcript byte offset and UTC timestamp before dispatch, then tails only newly appended lines (`MAX_TRANSCRIPT_DELTA`) for exact text and timestamp match before answering `accepted: true`. |
+| Receipt checked | Records transcript byte offset and UTC timestamp before dispatch, then tails only newly appended lines (`MAX_TRANSCRIPT_DELTA`) for exact text and timestamp match before answering `accepted: true`. Only the form of a line break (CR or LF) does not count (`transcript.same_text`); a record with other blanks can be another message, so the send stays `unconfirmed`. A Claude record in paste marks proves only the text inside them, and a Gemini record ends at the last end mark of its frame, so a longer message never proves a shorter one. Gemini's screen queue can confirm a single line when no unresolved multiline send has the same folded text. |
 | No blind retry | Any timeout or unclear send outcome returns `{accepted: false, reason: "unconfirmed"}`, logs a payload-free audit record (`gate_send`), keeps the passive watch bounded (`LATE_RECEIPT_SECONDS`), and never replays automatically. |
+
+### 3.6 How a message reaches an agent
+
+The owner of the project decided this rule. A change of it needs the owner's decision first.
+
+1. **Send types the message into the agent's own session at once, and presses Enter.** It is the same as text that
+   the owner types in that terminal (`terminal_gate.py`, `Gate.send` and `Gate.paste`). The server converts CR LF to LF and expands tabs to four spaces.
+   A text with a line break uses raw paste (`paste-buffer -p -r`), which preserves LF with or without bracketed paste
+   marks; a text of one line uses `paste-buffer -p`. The gate checks the program again before sending Enter
+   as a separate key.
+2. **The state of the agent is no reason to wait or refuse.** The message is typed during a turn, over a draft and at
+   an open question. The agent's own program decides when it reads it. Parlor Room keeps no queue, and nothing is sent
+   later.
+3. **The gate checks where the text goes, not what the screen shows** (`Gate.inspect(for_send=True)` and `Gate.send`):
+   the owner's switch is on; the pane takes input and is the registered one; the process and the program are the
+   registered ones; the conversation is the one that the page showed; and one input runs at a time. The text itself
+   must pass `messages.validate_message`.
+4. **A refusal is a clear answer.** The text stays in the message box, and the page says why
+   (`web/composer/ui-composer.js`). An unconfirmed message is never typed again automatically.
+5. **A wake of a room is the one exception.** It is a fixed line that the owner did not write at that moment, so it
+   waits for an idle, empty prompt (`room/wake_paste.py`).
+6. **Codex** has no typed terminal. Its owner's endpoint adds the message to the native queue of the thread
+   (`codex_adapter.py`, `thread/queue/add`), and Codex runs it.
 
 ---
 
@@ -197,7 +220,9 @@ the request payload. On Windows, `windows_pipe.py` achieves the same kernel-enfo
 | `api.py` | `/api/room/events`, `/api/room/history`, `/api/room/send` and `/api/room/summary` for the operator (section 10, point 6) | none | R1 |
 | `fanout.py` | one delivery row per member per message, the member feed, `ack` | `deliveries` | R2 |
 | `triggers.py` | a reply trigger: open, attach, consume once, cancel, expire | `reply_triggers` | R2 |
+| `in_order.py` | the answers in order: which member of a message is asked next. Its state is the column `round` of `reply_triggers` and the order of the rows of `deliveries` | none | R2 |
 | `wake_owner.py` | the owner-side wake endpoint that runs as each member's own user | none | R2 |
+| `wake_first.py` | the note beside the stamp file of a registration that had no transcript yet: a restart pins no unproven file | none (a file of the owner) | R2 |
 | `wake_stamp.py`, `wake_watch.py`, `wake_paste.py` (2026-12-21, second round) | parts of the owner's side, each its own file: the stamp file with the wake limits by cause (also used by the Codex bridge and the runner), the watch that sends the `idle` note, and the idle check with the 5-step paste | none (files of the owner) | R2 |
 | `endpoint.py` (2026-12-21, second round) | one request to an owner's endpoint (`wake` or `stop`): connect, peer check, 4 second wait | none | R3 |
 | `api_images.py` (2026-12-21, second round) | the image routes, its own entry of `routes.MODULES` | none | R1 |
@@ -209,7 +234,7 @@ the request payload. On Windows, `windows_pipe.py` achieves the same kernel-enfo
 | `wake.py` | the wake controller (the room's `waker`): the wake limit of each member by its kind, the room wake cap, one repeat after 30 minutes, then warn and stop, the fixed banner | `wake_state` | R3 |
 | `wake_ledger.py` | the wake ledger, a file that other wake sources on the same host can share | none (a file) | R3 |
 | `policy.py` | the preset, the active window, the reply caps, the handoff number, the values and the pause of one member, the policy revision | `room_policy` | R5 |
-| `settings_api.py` | `POST /api/room/mute`, `/nudge`, `/remove` and `/add` for one member (section 10.6). Not built yet: `GET` and `POST /api/room/settings`: sections, preview, apply with a revision check | none | R5 |
+| `settings_api.py` | `POST /api/room/mute`, `/nudge`, `/remove` and `/add` for one member (section 10.6), and `/order` for the answers in order. Not built yet: `GET` and `POST /api/room/settings`: sections, preview, apply with a revision check | none | R5 |
 | `mutes.py` | mutes: scope, time, the suppressed count, the settings section for mutes | `mutes` | R7 |
 | `service.py` | the start and the end of every room in the server: its member socket and its wakes. `server.py` enters it before the first request; a room that cannot open stops the start | none | R9 |
 
@@ -371,7 +396,7 @@ Three facts shape the server side:
 | Module | Taken as is | Adapted | Learn only | Built new, and why |
 |---|---|---|---|---|
 | **http** (`server.py`, `routes.py`, `assets.py`) | Parlor Room · `server.py`: the Host, Origin, cookie, body-size and header checks, `/api/enroll`, and the stream writer `events` | none | none: no source pins an HTTP server file | `routes.py` and `assets.py`: the route table and the scanned file table are Parlor Room's own interfaces (sections 3.2 and 3.3). Each replaces a list in `server.py` and is about 60 lines over the standard library. |
-| **sessions** (`sessions.py`, `sessions_api.py`, `held_queue.py`, `snapshot.py`) | Parlor Room · `Session` and `Settings` (moved from `server.py` with no change), `held_queue.py`, `snapshot.py`, and the handler bodies of `/api/sessions`, `/api/events`, `/api/history`, `/api/send` and `/api/control` (moved) | none | assistant-ui · `message-queue.ts` (Dispatch ownership), for the claim of a held item when a message is sent while the agent is busy; OpenClaw · `chat-outbox-retry.ts` (Reconnect retry) and The Lounge · `MessageList.vue` (Older messages), when a change moves the cursor of `/api/events` or `/api/history` | the "send while busy" path only: it follows each provider's own input (the adapters), which no source has. |
+| **sessions** (`sessions.py`, `sessions_api.py`, `snapshot.py`) | Parlor Room · `Session` and `Settings` (moved from `server.py` with no change), `snapshot.py`, and the handler bodies of `/api/sessions`, `/api/events`, `/api/history`, `/api/send` and `/api/control` (moved) | none | OpenClaw · `chat-outbox-retry.ts` (Reconnect retry) and The Lounge · `MessageList.vue` (Older messages), when a change moves the cursor of `/api/events` or `/api/history` | nothing else. A send goes to the adapter at once (section 3.6). |
 | **adapters** (`antigravity_adapter.py`, `windows_claude_gate.py`, plus the eight existing files of section 3.1) | every existing file on Linux; `transcript.py` (`claude_*` and Antigravity JSONL parsers) and [`NOTICE`](../NOTICE) | `transcript.py` (extends JSONL parsing cleanly) | none in v0.2. AgentWebUI · `acp.py` (Explicit ACP start) and nanobot · `test_v1_stdio.py` (ACP session isolation) are for the ACP start, which is not in v0.2 (section 9) | the input and transcript changes of v0.1 Windows/v0.2: [docs/sources](sources/index.md) states that terminal gates and transcript readers stay host-local, and no listed project covers Windows console input gates or Antigravity transcripts. |
 | **approvals** (`approvals_api.py`, `claude_permission.py`, `gemini_prompts.py`, `messages.py`) | Parlor Room · `messages.py`, and the `/api/decision` handler with its checks (moved from `server.py`) | none | OpenClaw · `exec-approval.ts` (Resolve once): one stored decision per request ID, and a late or repeated decision gets the stored result | `claude_permission.py` and `gemini_prompts.py`: each reads its provider's own permission prompt. No source reads a prompt from a terminal session. |
 | **access** (`access.py`, `audit.py`, `local_socket.py`, `windows_pipe.py`) | Parlor Room · `access.py` and `local_socket.py` on POSIX | none | Zulip · `users.py` (Role changes): a record holds the actor, the subject, the time and the outcome, and no message text. OpenClaw · `approval-history-row.tsx` (Outcome labels): the result word is separate from the cause. Both are for the action history | `audit.py` allow-list (section 3.4) and `windows_pipe.py` (`ctypes` Win32 Named Pipe ACL + `GetNamedPipeClientProcessId` token SID verification; no project in `docs/sources` handles stdlib Windows kernel peer authentication). |
@@ -440,7 +465,7 @@ after the folder.
 | **shell** | `shell/` | `layout.css`, `app.css`, the drawer part of `ui-sessions.js` | the header, the menu button, the drawer, the scrim, the main area that shows the active view |
 | **sessions** | `sessions/` | the list part of `ui-sessions.js`, `sessions.css` | the chat list and its rows |
 | **messages** | `messages/` | `ui-messages.js` (rows, earlier, copy, play), `transcript-view.js`, `messages.css`, `markdown.css` | a message row, times, row actions, delivery ticks |
-| **composer** | `composer/` | `ui-composer.js`, `ui-queue.js`, `composer.css`, `queue.css` | the text box, Send, Send now, Queue, Stop, the held queue |
+| **composer** | `composer/` | `ui-composer.js`, `composer.css`, `queue.css` | the text box, and Send or Stop in one place |
 | **approvals** | `approvals/` | the approval part of `ui-messages.js` | permission cards and the decision |
 | **menu** | `menu/` | the menu part of `ui-sessions.js`, `session-details.js` | the three-dot menu and its sections |
 | **settings** | `settings/` | `ui-settings.js`, `settings.js`, `first-setup.js`, `settings.css` | Settings, This device, first setup |
@@ -491,7 +516,9 @@ Two components are imported directly, because the room must look and act like a 
 - `messages/bubble.js`: `Bubble`, the bubble of a message. The room feed and `MessageRow({ item })` of `messages/row.js`, which
   the one-on-one chats use, both draw with it, and `bubble.css` has its layout once.
 - `composer/box.js`: `ComposerBox({ viewId, kind, onSubmit, controls })`. The room view uses it with `kind: "room"`:
-  no Stop, no Queue, no slash hints.
+  no Stop, no Voice, no slash hints. The keys are the same in both: with a finger as the main pointer
+  (`(pointer: coarse)`, asked at each press) Enter makes a line and the arrow sends; else Enter sends and Shift+Enter
+  makes a line; Ctrl+Enter and Cmd+Enter send on every device.
 
 Their props are part of this design. A change that needs another prop changes this section first.
 
@@ -515,7 +542,7 @@ v0.2 feature needs that module:
 | C1 shell | the menu button and drawer |
 | C2 sessions | R4 (the room row), the session subtitle in the chat list |
 | C3 messages | R4 (`MessageRow`), delivery ticks |
-| C4 composer | R4 (`ComposerBox`), send while busy, delivery ticks |
+| C4 composer | R4 (`ComposerBox`), delivery ticks |
 | C5 menu | R6, R7w |
 | C6 approvals | only if the permission prompt work changes the card in the page |
 | C7 settings | settings editing, R6, R7w |
@@ -546,7 +573,7 @@ New code is written only when no source fits, and the change says why. The rules
 | **shell** | none | The Lounge · `style.css` (Drawer CSS); Hugging Face Chat UI · `MobileNav.svelte` (Phone drawer); the menu button and scrim of ha_codex (MIT, already in [`NOTICE`](../NOTICE); not in docs/sources) | none | the main area that shows a `view:*` slot: it is ten lines over `core/slots.js`. |
 | **sessions** | none | The Lounge · `Channel.vue` (Room badge), for a row with its dot and count; nanobot · `remote-instances.ts` (Host grouping), for the row subtitle | none | nothing else. C2 converts the v0.1 list and keeps its behavior. |
 | **messages** | none | Alibaba ChatUI · `MessageStatus/index.tsx` (Receipt states), for the delivery ticks; Alibaba ChatUI · `Time.tsx` (Inline time); Hugging Face Chat UI · `CodeBlock.svelte` (Copy code); The Lounge · `MessageList.vue` (Older messages); Deep Chat · `scrollButton.ts` (Hidden arrivals) | big-AGI · `ChatMessageMenu.tsx` (Message actions; the project is pattern only); assistant-ui · `MarkdownText.tsx` (Deferred transcript; it needs React) | the drag that shows the times on a phone: no source has it. |
-| **composer** | AgentWebUI · `composer.js` (Composer height) | AgentWebUI · `composer.js` (Voice or Send); nanobot · `composer-draft.ts` (Draft ownership); assistant-ui · `primitive-predicates.ts` (Independent controls), for Send now and Stop; assistant-ui · `message-queue.ts` (Queued edits), for the held queue; Deep Chat · `pasteUtils.ts` (Literal paste); Alibaba ChatUI · `Composer/index.tsx` (Return to text) | assistant-ui · `message-queue.ts` (Dispatch ownership) | the phone layout of the action row (section 5.8): no source shows Send now, Stop and Send together. The native mid-turn send: it follows Parlor Room's adapters. |
+| **composer** | AgentWebUI · `composer.js` (Composer height) | AgentWebUI · `composer.js` (Voice or Send); nanobot · `composer-draft.ts` (Draft ownership); assistant-ui · `primitive-predicates.ts` (Independent controls), for Send now and Stop; Deep Chat · `pasteUtils.ts` (Literal paste); Alibaba ChatUI · `Composer/index.tsx` (Return to text) | none | the phone layout of the action row (section 5.8): no source shows Send now, Stop and Send together. |
 | **approvals** | none | OpenClaw · `exec-approval.ts` (Resolve once); AgentWebUI · `choices.js` (Prompt review) | none | nothing else. The route of a request to its session is server work. |
 | **menu** | none | AgentWebUI · `composer.js` (Session toolbar); OpenClaw · `provider-usage-format.ts` (Reset display); nanobot · `useThreadUsage.ts` (Meter sample) and `usage-number.ts` (Accessible counters) | none | the `menu:*` slots: they are Parlor Room's own interface. |
 | **settings** | none | OpenClaw · `view-diff.ts` (Settings preview); AgentWebUI · `prefs.js` (Device preferences) | Hugging Face Chat UI · `settingsValidation.ts` (Settings validation; server code in TypeScript); Zulip · `users.py` (Role changes) | the revision check and rollback screens: they show the answers of Parlor Room's own `settings_api`. |
@@ -628,8 +655,8 @@ Each step works in the files of its module (sections 3, 4 and 5) and carries tha
   `W3` Windows Claude Code CLI input gate `windows_claude_gate.py`; `W4` Windows Codex read link `windows_codex.py`,
   after `W1`). Once these land cleanly in v0.1, coordinate
   module-by-module on the v0.2 Shared Room build steps below so work is never duplicated.
-- **Server:** A1, then the room chain R1, R2, then R3, R5 and R7 in parallel. The action history, the permission
-  prompts and the server part of "send while busy" run after A1, in parallel with the room.
+- **Server:** A1, then the room chain R1, R2, then R3, R5 and R7 in parallel. The action history and the permission
+  prompts run after A1, in parallel with the room.
 - **Browser:** A2 after the v0.1 leftovers (or the v0.1 cut), then A3, then the conversions in parallel, then the
   feature work.
 
@@ -638,7 +665,7 @@ Each step works in the files of its module (sections 3, 4 and 5) and carries tha
 | A1 | Server skeleton: route table, scanned page files, sessions out of `server.py`, audit fields, room stubs and pipeline, `notices/` folder | this design |
 | A2 | Browser core 1: the store and one-way imports, no change in behavior | A1, the v0.1 leftovers (or the cut) |
 | A3 | Browser core 2: vendored Preact and htm, module folders, slots, markup into modules, one stylesheet per module, stubs of the three room modules | A2 |
-| C1 to C7 | Convert shell, sessions, messages (export `MessageRow`), composer and queue (export `ComposerBox`, the phone layout of section 5.8), menu, approvals (only when needed), settings | A3 |
+| C1 to C7 | Convert shell, sessions, messages (export `MessageRow`), composer (export `ComposerBox`, the phone layout of section 5.8), menu, approvals (only when needed), settings | A3 |
 | R1 | Room store, member identity and operator routes | A1 |
 | R2 | Room delivery: member feed, receipts, triggers, owner wake endpoint, member command | R1 |
 | R3 | Room wakes: mention parser, the wake ceiling, shared ledger, one repeat, then warn and stop; an acknowledgment of one message keeps the reminder for the next | R2 |
@@ -749,6 +776,10 @@ Section 10.3 holds the changes of 2026-12-21. Where one changes a point below, i
     requires a `pane_width` wide enough for the prompt and the line on one row, and runs the full profile screen
     check; only `ready` (idle) passes. The endpoint pins its transcript's `(st_dev, st_ino)` as
     `transcript_identity` at start (updated only on `rediscover`) and refuses with `unavailable` if it changed. A
+    Claude session with no file yet can be woken while its registered process is in front of the pane: the wake
+    line, with a number of this attempt, makes the file, and the endpoint pins it when it finds that row.
+    `room/wake_first.py` keeps the proof on disk, so a restart pins no unproven file. Without the
+    file no other process is taken. A
     held `input_lock` (`BlockingIOError`) answers `busy`. The reasons that defer a wake are the policy window, the
     floor, the room cap, no `wake_socket`, and the answers `off`, `busy`, `unknown`, `unavailable` and `floor`.
     (Design sections 4.4 and 6.3.)
@@ -758,6 +789,8 @@ Section 10.3 holds the changes of 2026-12-21. Where one changes a point below, i
     `wake()` method under `self.lock()`. `wake()` pastes in five steps: the state with the full pane marker, a second
     look after `load-buffer`, the paste without Enter under an `if-shell -F` on all 11 `PANE_FORMAT` fields, a bounded
     poll of the composer for the TUI redraw with a stable `PANE_FORMAT`, then `Enter` under a second `if-shell -F`.
+    In both commands tmux also runs a shell check of the registered process, its start time and its place in front of
+    the pane, and compares the fields once more after it.
     The owner side holds the wake limit in one owner-only stamp file (mode `0600`, beside the wake enable
     file), written and synced after the idle checks and before the paste: one wake in 300 seconds at first, two
     from 2026-12-21 (section 10.3, point 8). So in section 4.6, `terminal_gate.serve`
@@ -790,14 +823,13 @@ Section 10.3 holds the changes of 2026-12-21. Where one changes a point below, i
 ### 10.2 Differences between this page and the code
 
 The design found three differences between this page and the code at its snapshot. They change no module and no
-file owner; the tables of sections 3 to 5 stay as they are until the work that settles each one.
+file owner.
 
-1. **`parlor_room/held_queue.py` is not in the code.** Sections 3.1 and 4.6 (and `AGENTS.md`) name it in the
-   **sessions** module. The code has `tests/test_held_queue.py` and no such module; the queue code is reached
-   through `server.py`.
-2. **`web/ui-queue.js`, `antigravity_adapter.py` and `windows_claude_gate.py` are not in the code.** Sections 3.1,
-   3.5, 4.6 and 5.2 name them. They are planned work (the composer row of section 5.2 and steps W2 and W3 of section
-   8), not files of the snapshot. A room task names only files that exist or that the task creates.
+1. **`parlor_room/held_queue.py` was dropped by decision.** Parlor Room keeps no queue (section 3.6), and sections
+   3.1 and 4.6 no longer name the file. `tests/test_held_queue.py` tests immediate delivery.
+2. **`antigravity_adapter.py` and `windows_claude_gate.py` are not in the code.** Sections 3.1, 3.5 and 4.6 name
+   them. They are planned work (steps W2 and W3 of section 8), not files of the snapshot. A room task names only
+   files that exist or that the task creates.
 3. **Preact with htm is the choice.** [docs/sources/index.md](sources/index.md) recommends plain browser modules for
    v0.2. This page, `AGENTS.md` and the issue choose Preact with htm, and the room design follows them (sections
    1 and 5.1).
@@ -916,7 +948,8 @@ member. The same call twice gives the same answer and changes nothing. A member 
 `404 unknown_member`.
 
 1. **Mute** takes `"muted": true` or `false` and answers `{"muted": ...}`.
-2. **Nudge** answers at once and asks no endpoint itself. `sent`: the wake controller was asked for a wake. `busy`: the
+2. **Nudge** answers at once and asks no endpoint itself. When the endpoint refuses later, the snapshot has its word in
+   `allowance.members.<ID>.refused` (`off`, `unavailable` or `unknown`), and the open menu shows it. `sent`: the wake controller was asked for a wake. `busy`: the
    member works, or its endpoint said so at the last look; the wake follows when it is free. `nothing`: no ask is
    unread. `later` with `retry_after`: the floor, a wake that is still open, or a closed window. A mute and a pause are
    409 with their word. A press works like a new mention: the row of a wake that ended goes, and the controller makes

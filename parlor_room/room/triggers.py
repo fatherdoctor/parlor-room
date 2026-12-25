@@ -15,7 +15,7 @@ What this module reads and writes outside its own table:
   mention that attaches takes the row away, so the controller looks again. Only the columns `trigger_id` and
   `state` are used, and a table that `wake.py` does not create yet counts as empty.
 - `store.find_duplicate`, `store.append` and `fanout.stage`, for the one notice of a chain that reached the
-  handoff limit.
+  handoff limit and the one of an ask whose call broke off. `members.roster` gives the handle in the second one.
 
 **Handoffs** (design, section 6.7). A reply may ask another member: that is one trigger with the source `handoff`.
 All the handoffs that follow from one operator message share its `root_seq`, and the rows with that `root_seq` are
@@ -34,8 +34,6 @@ from importlib import import_module
 from .pipeline import Message, PostContext, Principal, Refusal
 
 
-BUILT = True
-
 # The life of a trigger: 60 minutes from the mention that opened or refreshed it.
 CHAT_LIFE = 60 * 60
 # With an acknowledgement: 4 hours from the acknowledgement, 1 to 12 by the room's setting.
@@ -49,6 +47,8 @@ CHAIN_LIFE = 60 * 60
 SOURCES = ("mention", "handoff")
 # What a member may say in a `decline`, and why the room cancels.
 DECLINE_REASONS = ("declined", "failed", "timeout", "stopped")
+# The reasons of a call that broke off, with the end of the notice for each. Any other reason writes no notice.
+BROKE_OFF = {"failed": "the call failed.", "timeout": "it ran out of time.", "stopped": "it was stopped."}
 CANCEL_REASONS = ("paused", "member_paused", "muted", "removed", "stopped")
 
 SCHEMA = (
@@ -144,6 +144,26 @@ class Room:
             return 0
         return min(rounds, HANDOFFS_MAX) if type(rounds) is int and rounds > 0 else 0
 
+    @classmethod
+    def handle(cls, tx, member_id):
+        """The handle of a member, never its chat name. A member that left the roster has only its ID."""
+        return next((member.handle for member in cls.module("members").roster(tx) if member.member_id == member_id),
+                    member_id)
+
+    @classmethod
+    def notify(cls, tx, cause, text, for_seq=None):
+        """Write one notice of the room to every member. Its ID comes from `cause`, so a second one for the same cause
+        is a repeat and writes nothing, also when its text has another handle by now."""
+        store = cls.module("store")
+        notice_id = hashlib.sha256(cause.encode()).hexdigest()[:32]
+        try:
+            known = store.find_duplicate(tx, "room", notice_id, text) is not None
+        except Refusal:
+            known = True
+        if not known:
+            stored = store.append(tx, Message("room", "system", notice_id, text, kind="notice", for_seq=for_seq))
+            cls.module("fanout").stage(tx, stored, Principal("room", "system"))
+
 
 class Wake:
     """The wake rows of this module's triggers, in the table of `wake.py`."""
@@ -195,6 +215,7 @@ class Rows:
             tx.execute("UPDATE reply_triggers SET state = ?, reason = ?, closed_by = ?, outcome = ?,"
                        " outcome_key = ?, closed_at = ? WHERE trigger_id = ? AND state = 'open'",
                        (state, reason, closed_by, outcome, outcome_key, tx.now, trigger_id))
+            Steps.over(tx, trigger_id)
         Wake.cancel(tx, trigger_ids)
 
     @classmethod
@@ -293,6 +314,41 @@ class Rows:
         raise ValueError(f"triggers.cancel does not know {where!r}")
 
 
+class Steps:
+    """The steps of a turn (`in_order.py`): triggers of one message with 1, 2, 3 ... in `round`."""
+
+    @staticmethod
+    def begin(tx, trigger_id, round_):
+        """Make an open trigger a step. Its member can have read and acknowledged the ask long ago, so the ask is unread
+        again: only a `read` and an `ack` from now on count for the wake."""
+        tx.execute('UPDATE reply_triggers SET "round" = ? WHERE trigger_id = ?', (round_, trigger_id))
+        tx.execute("UPDATE deliveries SET state = 'staged' WHERE (member_id, seq) ="
+                   " (SELECT member_id, trigger_seq FROM reply_triggers WHERE trigger_id = ?)", (trigger_id,))
+
+    @staticmethod
+    def over(tx, trigger_id):
+        """The step ended. An ask that `begin` made unread below the mark of its member is acknowledged as before: no
+        `read` would bring it any more."""
+        tx.execute("UPDATE deliveries SET state = 'acked' WHERE state IN ('staged', 'fetched') AND (member_id, seq) ="
+                   ' (SELECT member_id, trigger_seq FROM reply_triggers WHERE trigger_id = ? AND "round" > 0) AND seq <='
+                   " (SELECT acked_through FROM delivery_marks AS mark WHERE mark.member_id = deliveries.member_id)",
+                   (trigger_id,))
+
+    @staticmethod
+    def late(tx, trigger_id):
+        """The turn goes on without this member: no wake for it any more. The trigger stays open for a late answer."""
+        tx.execute("UPDATE reply_triggers SET wake_due = 0 WHERE trigger_id = ?", (trigger_id,))
+
+    @staticmethod
+    def skip(tx, member_id, trigger_seq, source_sender_id, round_, reason):
+        """Write the step of a member that is not asked: a trigger that was never open, so nothing opens it later."""
+        tx.execute("INSERT INTO reply_triggers (trigger_id, member_id, trigger_seq, source_sender_id, source, root_seq,"
+                   ' "round", state, reason, closed_by, opened_at, expires_at, life, wake_due, closed_at)'
+                   " VALUES (?, ?, ?, ?, 'mention', ?, ?, 'cancelled', ?, 'room', ?, ?, 0, 0, ?)",
+                   (secrets.token_hex(16), member_id, trigger_seq, source_sender_id, trigger_seq, round_, reason, tx.now,
+                    tx.now, tx.now))
+
+
 class Handoff:
     """The rules of a handoff that `open` does not hold by itself (design, section 6.7)."""
 
@@ -333,17 +389,15 @@ class Handoff:
         return (member_id != used["member_id"]
                 and delivery is not None and delivery.mentioned is True and delivery.state == "staged"
                 and Room.active(tx, member_id) and not Room.paused(tx, member_id)
-                and not cls.closed_to(tx, member_id, used["root_seq"]))
+                and not cls.closed_to(tx, member_id, used["root_seq"])
+                # It is asked anyway, in its turn.
+                and not Room.module("in_order").Turn.awaits(tx, used["root_seq"], member_id))
 
     @classmethod
     def notify_limit(cls, tx, root_seq):
         """The one notice of a chain that reached its limit. Its ID comes from the operator message, so a second
         one for the same message is a repeat."""
-        store = Room.module("store")
-        notice_id = hashlib.sha256(f"handoff-limit:{root_seq}".encode()).hexdigest()[:32]
-        if store.find_duplicate(tx, "room", notice_id, cls.LIMIT_NOTICE) is None:
-            stored = store.append(tx, Message("room", "system", notice_id, cls.LIMIT_NOTICE, kind="notice"))
-            Room.module("fanout").stage(tx, stored, Principal("room", "system"))
+        Room.notify(tx, f"handoff-limit:{root_seq}", cls.LIMIT_NOTICE)
 
 
 def ensure_schema(tx):
@@ -435,7 +489,7 @@ def handoff(tx, consumed_trigger_id, stored, deliveries):
 
 
 def consume(tx, trigger_id, member_id, client_msg_id):
-    """Use a trigger once, for the final reply `client_msg_id`.
+    """Use a trigger once, for the final reply `client_msg_id`; return its `trigger_seq`.
 
     Refuses with `409 trigger_consumed` (used, unknown, or of another member), `409 trigger_cancelled` or
     `409 trigger_expired`. The use is part of the caller's transaction: a later refusal there gives it back.
@@ -446,6 +500,8 @@ def consume(tx, trigger_id, member_id, client_msg_id):
                       (client_msg_id, tx.now, row["trigger_id"]))
     if used.rowcount != 1:
         raise Refusal(409, "trigger_consumed")
+    Steps.over(tx, row["trigger_id"])
+    return row["trigger_seq"]
 
 
 def working(tx, trigger_id, member_id):
@@ -468,7 +524,8 @@ def decline(tx, trigger_id, member_id, reason, outcome=None, outcome_key=None):
     """End an open trigger of this member without a reply; return its state word, `cancelled`.
 
     A repeat for a trigger that the same member already declined returns the first answer and changes nothing.
-    Any other trigger that is not open and the caller's refuses with `409 trigger_consumed`.
+    Any other trigger that is not open and the caller's refuses with `409 trigger_consumed`. For a call that broke
+    off (`BROKE_OFF`) the room writes one notice that names the ask.
     """
     if (reason not in DECLINE_REASONS or outcome not in (None, "uncertain")
             or not (outcome_key is None
@@ -481,6 +538,9 @@ def decline(tx, trigger_id, member_id, reason, outcome=None, outcome_key=None):
     if row is None or row["state"] != "open":
         raise Refusal(409, "trigger_consumed")
     Rows.close(tx, [row["trigger_id"]], "cancelled", reason, "member", outcome, outcome_key)
+    if reason in BROKE_OFF:
+        Room.notify(tx, f"broke-off:{row['trigger_id']}",
+                    f"@{Room.handle(tx, member_id)} did not finish: {BROKE_OFF[reason]}", row["trigger_seq"])
     return "cancelled"
 
 
@@ -496,6 +556,9 @@ def cancel(tx, where, reason):
         f"SELECT trigger_id, member_id FROM reply_triggers WHERE state = 'open' AND {condition} ORDER BY rowid",
         (value,))]
     Rows.close(tx, [trigger_id for trigger_id, _ in found], "cancelled", reason)
+    if "all" in where:
+        # A turn between two steps has no open trigger, and it ends too.
+        Room.module("in_order").Turn.end_all(tx, reason)
     return found
 
 
@@ -518,8 +581,10 @@ def expire(tx):
 
 
 def prune(tx, below_seq):
-    """Delete the rows of the messages below `below_seq`; `store.prune` calls this."""
-    tx.execute("DELETE FROM reply_triggers WHERE trigger_seq < ?", (below_seq,))
+    """Delete the rows of the messages below `below_seq`; `store.prune` calls this. The row of an ask stays as long as its
+    answer: `Rows.asked_by_agents` says from it who asked."""
+    tx.execute("DELETE FROM reply_triggers WHERE trigger_seq < ? AND trigger_id NOT IN"
+               " (SELECT trigger_id FROM messages WHERE seq >= ? AND trigger_id IS NOT NULL)", (below_seq, below_seq))
 
 
 def summary(tx):

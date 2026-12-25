@@ -4,6 +4,30 @@ Parlor Room reads conversations that belong to other accounts and, when their ow
 them. Each section below is one boundary: what the room checks, and what stays with the owner. The sections on the
 shared room start at "Shared room: what this version runs".
 
+## The first install
+
+Whoever holds a signed-in owner page can allow every agent of the server's account that asked to join and can
+then write into its terminal, where typed text can be a command. A sign-in for each person is planned, so keep
+the page on this computer in the meantime and run `parlor-room key` when a device is lost.
+
+For agents in the site's account, `join` grants no powers. When run by an agent, it links only that agent.
+`key`, `enroll-device`, the sign-in link at the end of `setup`, `stop --off`, and
+`join --site` with `--write` or `--wake` refuse under an agent and without a terminal. A configured
+`enrollment_uid` can stand in for the terminal during enrollment. The check for an agent ancestor still applies.
+This stops a text that talks an agent into running those commands. A determined agent of the same account can
+start its own terminal outside that process ancestry.
+
+Before each write or wake, the helper checks the owner's `write.stopped` or `wake.stopped` file, then asks
+the server's member socket for `powers` when the page decides. It checks the server's account and treats a
+missing answer as a refusal. The first allowed Claude Code wake adds the narrow
+`Bash(parlor-room member:*)` rule to the project's `.claude/settings.local.json`. The owner can use
+`parlor-room stop NAME` to block writes and wakes even after an Allow.
+
+**Not now** and **Take back** hold until the person changes the answer for that agent. Repeating `join` or
+restarting the agent does not undo either choice. An answer belongs to one agent ID and one token. An agent
+with a new token asks again. If a refused link stays away for 30 days, its old answer can expire.
+
+
 ## Registration grants
 
 An owner links a session through a grant folder ([Linking agents](linking-agents.md)). The grant is the limit. The room refuses a registration, and writes one `register_agent` audit record, unless:
@@ -22,7 +46,37 @@ An owner links a session through a grant folder ([Linking agents](linking-agents
 
 ## Input gates
 
-Sends and approvals default to off. Claude and Gemini accept browser input only through a verified owner-side gate on a dedicated Unix socket. Configure its owner UID as `input_uid`. The gate must serialize all relevant native input, verify the session and prompt or draft state, and refuse stale sends. It accepts one bounded JSON line with `type`, `id`, `transcript`, and `text`. It replies with the same `id` and `accepted: true` only when that one submission reached the intended live session. No automatic retry follows a missing receipt. For Claude, a line typed during a turn counts as received when Claude Code records it as mid-turn input (a `queued_command` attachment). The page shows "Sent. Receipt pending." until a receipt or a timeout. After a timeout, the room keeps looking for the text for two minutes: a late match shows "Delivered.", and the warning ends after the two minutes in any case. Browser approvals stay in the terminal for these two adapters.
+Sends and approvals default to off. Claude and Gemini accept browser input only through a verified owner-side gate on a dedicated Unix socket. Configure its owner UID as `input_uid`. The gate takes one input at a time. It checks the registered pane, program and process before it pastes the text, and again before it presses Enter. If the second check fails, it sends no Enter and does not try again; the pasted text can stay in the terminal. The text on the screen is not a reason to refuse: a message is typed at once during a turn, over a draft and at an open question. A wake is stricter and waits for an idle, empty prompt (see "Wakes"). One short gap stays: tmux compares only the program's name at Enter, so an agent in a script that ends just after the second process check can leave that Enter to the script's shell. The gate accepts one bounded JSON line with `type`, `id`, `transcript`, and `text`. It replies with the same `id` and `accepted: true` only when that one submission reached the intended live session. No automatic retry follows a missing receipt. For Claude, a line typed during a turn counts as received when Claude Code records it as mid-turn input (a `queued_command` attachment). The page shows "Sent. Receipt pending." until a receipt or a timeout. After a timeout, the room keeps looking for the text for two minutes: a late match shows "Delivered.", and the warning ends after the two minutes in any case. Browser approvals stay in the terminal for these two adapters.
+
+**Stop for Claude.** The page can stop the turn of a Claude session that it shows. The gate presses Escape once, and Escape names no turn, so this is what the gate proves before the key:
+
+- the request came through `POST /api/control` (Host, Origin and cookie) for a session whose send switch is on, and from the server's account at the gate's socket. The page holds a token for one pair of turn and owner generation; the turn's ID stays on the server. A caller chooses neither the key nor the turn. No verb of the member socket, no room route, no wake and no message causes a stop;
+- the owner's switch is on, `"stop": false` is not in `automatic`, and the pane, the program and the process are the registered ones;
+- one look at the screen shows a turn at work with the cursor on a prompt row that is exactly an empty prompt, with a rule line under it, or one of the questions of Claude Code that the gate knows (a permission for a command, a file, a tool of a connector or a web page, and a question of the agent itself; the rule is in `docs/designs/stop-a-turn.md`, section 4). Every other question or menu, a pager, a draft, a vim badge and a compacting screen refuse, also when the screen's word is `busy`. The page offers Stop by this same test;
+- the transcript is the named file, and its latest turn is the named one;
+- one tmux command compares the four pane fields, the program in front and the owner tag, and presses the key. At a known question it compares the cursor on the chosen row too, so a question that was answered in the terminal since the look gets no key. No other code sends Escape.
+
+Stop can answer a known question with no, never with yes: its one key is Escape, which declines the question and ends the turn, so nothing of the asked action runs.
+
+One turn gets one Escape for the life of the gate. Any two Escapes, and the start of the gate and the first one, are 5 seconds apart, because Escape twice can open a list in Claude Code. The memory is taken before the key goes out, so a tmux error counts as pressed and nothing is pressed again. A gate that was started again has no memory: its new generation makes the old tokens invalid, and the same turn can get a second Escape only when it still works and the person presses again.
+
+Escape in the first seconds of a turn puts the person's message back into the terminal's box. The gate looks once more after half a second and presses Ctrl+U only when the box was empty before, now holds exactly the prompt of the stopped turn on one row, and shows no turn. The cursor of that look is part of the tmux command, so a key typed after the look leaves the box as it is. Any other text stays, and the page says so. Escape and this Ctrl+U are the only keys of a stop, and it types no text.
+
+The gate writes one `gate_stop` audit record for each request, with `pressed`, `refused` or `unconfirmed`, the turn's ID as `correlation_id` and the reason word as `code`, and nothing of the screen.
+
+Two rests stay, both in the milliseconds between the look and the key, because tmux cannot compare the turn or the screen:
+
+- a turn that ends there and a new one that starts: the new turn gets the Escape;
+- a menu that opens there: Escape says no to it. For a permission menu the turn ends without the action.
+
+A menu that leaves the empty prompt row and its rule line in place with the cursor there, and shows no word that the gate knows, is not seen either.
+
+**Stop for Antigravity CLI.** A session of the program `agy` takes a stop with the same proofs, the same memory and pause, the same audit record and the same two rests. Four things differ:
+
+- the program in front, or the registered process behind an interpreter or a script, must be `agy`. The program `gemini` was not tried, so it is offered no Stop and refuses one;
+- the last row of the screen must also start with `esc to cancel`, so a loading screen and a message that waits in the queue refuse;
+- no question is a known one: each permission menu refuses;
+- Escape is the only key. A text that stands in the box after it stays, and the page says so.
 
 Parlor Room connects to a Codex owner endpoint through the existing app-server protocol. It never resumes a thread to obtain a subscription. Enable Codex writes only after a controlled proof, with an owner-filtered endpoint that restricts methods and the thread ID. Enable browser approvals only after that connection proves that provider requests and resolutions reach the second client.
 
@@ -144,8 +198,18 @@ Each kind of member is woken on its owner's side, and only while the owner's own
 **The input gate of a wake.** The wake endpoint has its own socket, switch and handler. It accepts only the wake
 request, only from the console account's UID, and its gate refuses `send`. It shares the session's input lock. It
 types only into an idle, empty composer: no turn, dialog or draft. It checks the pane again before the paste, and
-presses Enter only after the composer shows the line. It reports success only when the transcript holds the line.
+presses Enter only after the composer shows the line. Inside tmux, right before the paste and again right before
+Enter, a short check proves that the registered process still runs, with its start time, and is in front of the pane.
+It reports success only when the transcript holds the line.
 An unclear outcome is recorded and that request is not sent again.
+
+**A session that has said nothing yet.** A Claude session has no transcript before its first message. The wake line can
+be that message, and then a random number follows it: `(wake 0123456789)`. The endpoint pins the new file only when a
+row in it holds the line with this number, a time after the paste and the session ID that names the file. A file that
+came in another way is not trusted, also after a restart: a note beside the stamp file (`<stamp_file>.first`) keeps that
+the registration had no file, and later the proof with the number, the session ID and the file. Without a note, the
+first row of the file must be older than the registration and name the session. An unproven file refuses every wake,
+until the session's helper names the file or the person saves the registration again.
 
 **The cause.** A wake is `operator` when the operator asked, else `auto`. The owner's side believes `operator` only
 when the member file pins `local`; otherwise it counts the wake as `auto`.
@@ -200,6 +264,41 @@ after it checked the size, hash and type.
 A device owner may upload 10 images in 600 seconds, and the server takes 2 uploads at once. A room holds 1 GiB of
 images. To fit a new one it removes the oldest images of messages, only those older than 24 hours.
 
+## Pictures of a one-to-one chat
+
+This version keeps and serves these pictures. The way to the agent, the gate's half of `parlor-room show` and the page
+follow. A picture is PNG, JPEG or WebP. It passes the check of the room's images, so place, camera and text parts are in
+no stored file; of a photo only the way it is turned stays.
+
+| Where | What | Who can read it | How long |
+|---|---|---|---|
+| `pictures.sqlite` beside the access file, and `images/pictures.sqlite/` for the files | The pictures of all chats, from the page (at most 1 MiB) and from agents (at most 5 MiB), and what became of each send with pictures | The account of the server; a signed-in page, through `GET /api/picture` | 30 days. All together 1 GiB: the oldest over a day go first. A row with the caption stays |
+| `~/.local/state/parlor-room/pictures/` of the agent's account (`PARLOR_ROOM_PICTURES` names another folder) | The pictures for and from its agents, their captions and receipts | That account | 30 days. An older one is never given out; a running gate of the account removes it at its start and then once an hour |
+
+Folders have the mode `0700` and files `0600`. No file is made before the first picture. A device has at most 8 pictures
+that wait for a send, each for 60 minutes, and may upload 20 in 10 minutes.
+
+**Each fetch is checked again.** An earlier one counts for nothing. The server looks at the sign-in and at the
+session, before and after the read: a session that was removed or replaced meanwhile gives nothing (the server sees an `unlink` within about a second). The picture must belong
+to this session and to a message in it. One without a message is only for the device that sent it. Everything else is `404`, and a removed picture is `410`. The answer has the type of the
+row and the headers of the room's images, so it never runs as a page or a script.
+
+**Whose picture it is.** For a picture of an agent, the agent's side writes a receipt before it answers: a random ID, the
+session, the ID of the tool call and the hash of the bytes. It gives the bytes only when session and call are those of the
+receipt. Asking changes nothing, so it does not matter who asks first. A picture belongs to one session and one message
+for good. This holds between two sessions of one Unix account on the way through Parlor Room. It does not keep a program of
+that account from the files in its own folder: the account is the border there.
+
+**No path from outside.** The server opens no path that an agent, a transcript or a request names. An ID is 32 hex
+digits, and the file name is made from it. Both sides open a file below an open folder, follow no link, and read only a plain
+file of their own account with one name that is closed to others. The server also compares the size and the hash of the row.
+The command `parlor-room show` itself opens the file that the agent names with the agent's own rights, and there it follows
+a symbolic link.
+
+**One send.** The ID of a send is on the disk before a byte leaves. The same ID again gives its state and starts nothing, also
+after a restart, which turns every open send into "not sure". Only the person can send such a one again; it is then a
+new send with copies of the pictures.
+
 ## Per-turn runner
 
 A runner is the owner's process, with no model of its own, that starts one CLI call for each wake, from the
@@ -236,6 +335,10 @@ catches a plain copy only.
 - The fixed line causes a turn in the session. The owner accepts this with the wake switch.
 - The screen check of a Claude, Gemini or Antigravity wake is a snapshot. A dialog that opens between the last
   check and Enter, without moving the cursor or history, can receive that Enter.
+- About a millisecond lies between the process check in tmux and the paste or Enter of a wake. If the agent ends in it
+  and another agent with the same program name takes the same pane, with the same screen position, that one gets the
+  line or the Enter. The gate for messages of the page has no such check inside tmux, so its gap is some milliseconds
+  longer.
 - A wake with an unclear outcome is not sent again, so a member can miss it. The message stays unread.
 - An image or a message can hold text that tries to instruct an agent. The agent's permission mode is the bound.
 - A runner's account holds its CLI sign-in and member token. With `access: "owner"`, a prompt can make a call read

@@ -104,6 +104,7 @@
 [data-look="clubhouse"] .session-button { border-inline-start-width: 4px; border-radius: 12px; }
 [data-look="clubhouse"] .session-button[aria-current="true"] { border-inline-start-color: var(--signal); }
 [data-look="clubhouse"] .session-button strong { font-weight: 700; }
+[data-look="clubhouse"] .list-heading { padding-inline-start: calc(.65rem + 4px); }
 [data-look="clubhouse"] .composer { border-color: var(--edge); border-radius: 14px; background: var(--panel); }
 [data-look="clubhouse"] .composer:focus-within { border-color: var(--main); }
 [data-look="clubhouse"] .composer .icon-button { color: var(--muted); font-size: 1.25rem; font-weight: 700; }
@@ -217,6 +218,74 @@
     calc(var(--unit) * 5) calc(var(--unit) * 11), calc(var(--unit) * 5) calc(var(--unit) * 11);
 }
 
+/* The pictures of the rooms in the list, from blocks on the same grid. Each line is one block: its color, its place and its
+   size in units. The first block is on top. */
+[data-look="clubhouse"] .face:is([data-face="house"], [data-face="table"], [data-face="lamp"], [data-face="plant"]) {
+  --ink: #211b34;
+  --cream: #ffe3cc;
+  --unit: calc(var(--face) / 20);
+}
+[data-look="clubhouse"] .face[data-face="house"] {
+  --roof: #8d5fd3;
+  background:
+    linear-gradient(#91e7ff 0 0) calc(var(--unit) * 6) calc(var(--unit) * 12) / calc(var(--unit) * 3) calc(var(--unit) * 3) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 11) calc(var(--unit) * 12) / calc(var(--unit) * 3) calc(var(--unit) * 6) no-repeat,
+    linear-gradient(var(--roof) 0 0) calc(var(--unit) * 9) calc(var(--unit) * 4) / calc(var(--unit) * 2) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--roof) 0 0) calc(var(--unit) * 7) calc(var(--unit) * 6) / calc(var(--unit) * 6) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--roof) 0 0) calc(var(--unit) * 5) calc(var(--unit) * 8) / calc(var(--unit) * 10) calc(var(--unit) * 1) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 9) calc(var(--unit) * 2) / calc(var(--unit) * 2) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 7) calc(var(--unit) * 4) / calc(var(--unit) * 6) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 5) calc(var(--unit) * 6) / calc(var(--unit) * 10) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 3) calc(var(--unit) * 8) / calc(var(--unit) * 14) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--cream) 0 0) calc(var(--unit) * 5) calc(var(--unit) * 10) / calc(var(--unit) * 10) calc(var(--unit) * 8) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 4) calc(var(--unit) * 10) / calc(var(--unit) * 12) calc(var(--unit) * 9) no-repeat,
+    var(--ground, #c3cbdc);
+}
+[data-look="clubhouse"] .face[data-face="table"] {
+  --wood: #b5653a;
+  background:
+    linear-gradient(var(--cream) 0 0) calc(var(--unit) * 8) calc(var(--unit) * 4) / calc(var(--unit) * 3) calc(var(--unit) * 4) no-repeat,
+    linear-gradient(var(--ground, #c3cbdc) 0 0) calc(var(--unit) * 12) calc(var(--unit) * 5) / calc(var(--unit) * 1) calc(var(--unit) * 1) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 7) calc(var(--unit) * 3) / calc(var(--unit) * 5) calc(var(--unit) * 6) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 12) calc(var(--unit) * 4) / calc(var(--unit) * 2) calc(var(--unit) * 3) no-repeat,
+    linear-gradient(var(--wood) 0 0) calc(var(--unit) * 3) calc(var(--unit) * 10) / calc(var(--unit) * 14) calc(var(--unit) * 1) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 2) calc(var(--unit) * 9) / calc(var(--unit) * 16) calc(var(--unit) * 3) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 4) calc(var(--unit) * 12) / calc(var(--unit) * 2) calc(var(--unit) * 7) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 14) calc(var(--unit) * 12) / calc(var(--unit) * 2) calc(var(--unit) * 7) no-repeat,
+    var(--ground, #c3cbdc);
+}
+[data-look="clubhouse"] .face[data-face="lamp"] {
+  --light: #fff6b0;
+  background:
+    linear-gradient(var(--light) 0 0) calc(var(--unit) * 8) calc(var(--unit) * 3) / calc(var(--unit) * 4) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--light) 0 0) calc(var(--unit) * 6) calc(var(--unit) * 5) / calc(var(--unit) * 8) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--light) 0 0) calc(var(--unit) * 5) calc(var(--unit) * 7) / calc(var(--unit) * 10) calc(var(--unit) * 1) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 7) calc(var(--unit) * 2) / calc(var(--unit) * 6) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 5) calc(var(--unit) * 4) / calc(var(--unit) * 10) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 4) calc(var(--unit) * 6) / calc(var(--unit) * 12) calc(var(--unit) * 3) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 13) calc(var(--unit) * 9) / calc(var(--unit) * 1) calc(var(--unit) * 3) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 9) calc(var(--unit) * 9) / calc(var(--unit) * 2) calc(var(--unit) * 8) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 5) calc(var(--unit) * 17) / calc(var(--unit) * 10) calc(var(--unit) * 2) no-repeat,
+    var(--ground, #c3cbdc);
+}
+[data-look="clubhouse"] .face[data-face="plant"] {
+  --leaf: #2f8a4c;
+  --pot: #c8553d;
+  background:
+    linear-gradient(var(--leaf) 0 0) calc(var(--unit) * 9) calc(var(--unit) * 2) / calc(var(--unit) * 2) calc(var(--unit) * 4) no-repeat,
+    linear-gradient(var(--leaf) 0 0) calc(var(--unit) * 4) calc(var(--unit) * 5) / calc(var(--unit) * 3) calc(var(--unit) * 3) no-repeat,
+    linear-gradient(var(--leaf) 0 0) calc(var(--unit) * 13) calc(var(--unit) * 5) / calc(var(--unit) * 3) calc(var(--unit) * 3) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 8) calc(var(--unit) * 1) / calc(var(--unit) * 4) calc(var(--unit) * 6) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 3) calc(var(--unit) * 4) / calc(var(--unit) * 5) calc(var(--unit) * 5) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 12) calc(var(--unit) * 4) / calc(var(--unit) * 5) calc(var(--unit) * 5) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 7) calc(var(--unit) * 8) / calc(var(--unit) * 6) calc(var(--unit) * 1) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 9) calc(var(--unit) * 7) / calc(var(--unit) * 2) calc(var(--unit) * 5) no-repeat,
+    linear-gradient(var(--pot) 0 0) calc(var(--unit) * 7) calc(var(--unit) * 14) / calc(var(--unit) * 6) calc(var(--unit) * 4) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 5) calc(var(--unit) * 12) / calc(var(--unit) * 10) calc(var(--unit) * 2) no-repeat,
+    linear-gradient(var(--ink) 0 0) calc(var(--unit) * 6) calc(var(--unit) * 14) / calc(var(--unit) * 8) calc(var(--unit) * 5) no-repeat,
+    var(--ground, #c3cbdc);
+}
+
 /* The frame of a room */
 [data-look="clubhouse"] .room,
 [data-look="clubhouse"] .room-side { background: var(--page); color: var(--text); }
@@ -240,12 +309,14 @@
 }
 [data-look="clubhouse"] .room-side h2 { font-size: 1rem; font-weight: 800; }
 
-/* The bubble, the same in a room and in a one-on-one chat. In a room it starts at a face, and its small corner points
-   there. */
-[data-look="clubhouse"] .room .message[data-kind] {
-  grid-template-columns: var(--face) minmax(0, 1fr);
-  column-gap: 8px;
-}
+/* The bubble, the same in a room and in a one-on-one chat. In a room the face stands in the line of the name, so that the
+   text has the width of the bubble and the bubble the width of the message box. */
+[data-look="clubhouse"] .room .message[data-kind="message"] { grid-template-columns: minmax(0, 1fr); }
+[data-look="clubhouse"] .room .message[data-kind="message"] > :is(.face, .body) { grid-area: 1 / 1; }
+[data-look="clubhouse"] .room .message[data-kind="message"] > .face { --face: 26px; z-index: 1; margin: 7px 0 0 9px; }
+[data-look="clubhouse"] .message[data-kind="message"] .by { min-block-size: 26px; margin-block-end: 3px; padding-inline-start: 34px; }
+[data-look="clubhouse"] .room .message[data-kind="message"][data-role="operator"] > .face { justify-self: end; margin: 7px 9px 0 0; }
+[data-look="clubhouse"] .message[data-kind="message"][data-role="operator"] .by { padding-inline: 0 34px; }
 [data-look="clubhouse"] .message[data-kind] .body {
   padding: 8px 10px 9px;
   border: 1px solid var(--line);
@@ -279,11 +350,6 @@
 [data-look="clubhouse"] .mention.at-person { background: var(--accent); color: var(--on-accent); }
 [data-look="clubhouse"] .message[data-to-person] .body { box-shadow: inset 3px 0 var(--accent); }
 /* The person's own messages stand out: filled, with the face at the right. In a one-on-one chat there is no face. */
-@media (min-width: 44.0625rem) {
-  [data-look="clubhouse"] .room .message[data-kind="message"][data-role="operator"] { grid-template-columns: minmax(0, 1fr) var(--face); }
-  [data-look="clubhouse"] .room .message[data-kind="message"][data-role="operator"] > .face { grid-column: 2; grid-row: 1; }
-  [data-look="clubhouse"] .room .message[data-kind="message"][data-role="operator"] > .body { grid-column: 1; grid-row: 1; }
-}
 [data-look="clubhouse"] .message[data-role="operator"] .body {
   border-color: var(--mine);
   border-radius: 14px 4px 14px 14px;
@@ -353,7 +419,7 @@
   color: var(--text);
   box-shadow: 0 8px 24px var(--shadow);
 }
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   [data-look="clubhouse"] .member-menu { border-width: 1px 0 0; border-radius: 18px 18px 0 0; }
 }
 [data-look="clubhouse"] .room .menu-items button {
@@ -433,19 +499,8 @@
 @media (prefers-reduced-motion: reduce) {
   [data-look="clubhouse"] .face[data-busy]::after { animation: none; }
 }
-@media (min-width: 50rem) {
+@media (min-width: 50rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   [data-look="clubhouse"] { --face: 48px; }
-  [data-look="clubhouse"] .room .message[data-kind] { column-gap: 12px; }
   [data-look="clubhouse"] .message[data-kind="message"] .copy { font-size: .9375rem; }
-  [data-look="clubhouse"] .room .message[data-kind="message"] { max-inline-size: 710px; }
   [data-look="clubhouse"] .room-title h1 { font-size: 1.625rem; }
-}
-/* On a phone the face stands in the line of the name, so that the text has the width of the page. */
-@media (max-width: 44rem) {
-  [data-look="clubhouse"] .room .message[data-kind="message"] { grid-template-columns: minmax(0, 1fr); }
-  [data-look="clubhouse"] .room .message[data-kind="message"] > * { grid-area: 1 / 1; }
-  [data-look="clubhouse"] .room .message[data-kind="message"] > .face { --face: 26px; z-index: 1; margin: 7px 0 0 9px; }
-  [data-look="clubhouse"] .message[data-kind="message"] .by { min-block-size: 26px; margin-block-end: 3px; padding-inline-start: 34px; }
-  [data-look="clubhouse"] .room .message[data-kind="message"][data-role="operator"] > .face { justify-self: end; margin: 7px 9px 0 0; }
-  [data-look="clubhouse"] .message[data-kind="message"][data-role="operator"] .by { padding-inline: 0 34px; }
 }

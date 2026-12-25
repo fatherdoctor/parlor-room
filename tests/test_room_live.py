@@ -5,16 +5,24 @@ live member is a small terminal program inside a wrapper script in a tmux server
 running. When the wake types its line, that program runs the real member command as its child. The provider's command of
 the runner is a stand-in too. Every file and socket lies in a temporary folder.
 
+When the test is killed, its programs end with it. Its tmux server and its folder stay until the next house starts.
+
 `python3 tests/test_room_live.py --serve` keeps this house open for tests/test_room_browser.js.
 """
 
+import contextlib
+import ctypes
 import hashlib
 import http.client
 import json
 import os
 import secrets
 import shlex
+import shutil
+import signal
 import socket
+import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -26,35 +34,53 @@ if not hasattr(socket, "SO_PEERCRED"):
     raise unittest.SkipTest("the room needs a system that names the owner of a socket")
 
 from parlor_room.access import COOKIE, Access
-from parlor_room.terminal_owner import process_identity
+from parlor_room.terminal_owner import pane_descendants, process_identity, read_registration
 
 ROOT = Path(__file__).resolve().parents[1]
 TMUX = "/usr/bin/tmux"
 WAIT = 20
+PREFIX = "room-live-"
+WAKE_LINE = 'Run "parlor-room member read" now and answer in the room.'
+PR_SET_PDEATHSIG = 1
+# Looked up here, because a process between fork and exec must do as little as possible.
+PRCTL = ctypes.CDLL(None).prctl if sys.platform == "linux" else None
+if PRCTL:
+    PRCTL.argtypes = (ctypes.c_int, ctypes.c_ulong)
 
 # The live agent: a composer that a real pane draws. Enter writes the operator's record and starts a turn. A wake line
-# makes it read the room and answer each ask, with the real command. It is at work while the file `work` exists.
+# makes it read the room and answer each ask, with the real command. It is at work while the file `work` exists, and the
+# text of that file stands on its screen.
 AGENT = r'''
-import json, os, re, select, subprocess, sys, tty
+import datetime, json, os, re, select, subprocess, sys, tty
 
 transcript, work, *member = sys.argv[1:]
 draft = ""
 
 
 def draw(busy):
-    rows = ["-" * 20, "> " + draft, "-" * 20, "Working (esc to interrupt)" if busy else "Ready"]
+    rows = ["-" * 20, "> " + draft, "-" * 20, "Ready" if busy is None else "Working (esc to interrupt)", busy or ""]
     out = "\x1b[2J" + "".join("\x1b[%d;1H%s" % (index + 1, row) for index, row in enumerate(rows))
     os.write(1, (out + "\x1b[2;%dH" % (3 + len(draft))).encode())
 
 
 def record(role, text):
+    row = {"sessionId": os.path.basename(transcript).removesuffix(".jsonl"),
+           "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()}
     with open(transcript, "a", encoding="utf-8") as out:
-        out.write(json.dumps({"type": role, "message": {"role": role, "content": text}}) + "\n")
+        out.write(json.dumps({**row, "type": role, "message": {"role": role, "content": text}}) + "\n")
+
+
+def working():
+    try:
+        with open(work, encoding="utf-8") as text:
+            return text.read()
+    except FileNotFoundError:
+        return None
 
 
 def turn(text):
     record("user", text)
-    draw(True)
+    draw(working() or "")
     if "member read" in text:
         feed = subprocess.run([*member, "read"], capture_output=True, text=True, timeout=20).stdout
         for trigger in re.findall(r"asks you: trigger ([0-9a-f]{32})", feed):
@@ -64,14 +90,17 @@ def turn(text):
 
 
 tty.setraw(0)
-busy = None
+busy = False
 while True:
-    if busy != os.path.exists(work):
-        busy = os.path.exists(work)
+    if busy != working():
+        busy = working()
         draw(busy)
     if not select.select([0], [], [], 0.05)[0]:
         continue
-    for char in os.read(0, 4096).decode("utf-8", "replace"):
+    typed = os.read(0, 4096)
+    if not typed:  # The terminal is gone.
+        break
+    for char in typed.decode("utf-8", "replace"):
         if char == "\r":
             turn(draft)
             draft = ""
@@ -81,19 +110,60 @@ while True:
 '''
 
 
+def tmux(folder, *arguments, check=True):
+    return subprocess.run([TMUX, "-S", str(folder / "tmux.sock"), "-f", "/dev/null", *arguments], check=check,
+                          capture_output=True, text=True, timeout=5).stdout.strip()
+
+
+def running(pid, start_ticks):
+    identity = process_identity(pid, os.getuid())
+    return identity is not None and identity[1] == start_ticks
+
+
+def recorded_process(folder):
+    """The process ID and start ticks of the test that made this folder, or None if that is not known."""
+    try:
+        info = folder.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            return None
+        record = read_registration(folder / "house.json")
+        return int(record["pid"]), int(record["start_ticks"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def remove_left_houses():
+    """End the tmux server and delete the folder of each house whose test was killed."""
+    for folder in Path(tempfile.gettempdir()).glob(f"{PREFIX}*"):
+        process = recorded_process(folder)
+        if process is None or running(*process):
+            continue
+        try:
+            tmux(folder, "kill-server", check=False)
+        except subprocess.TimeoutExpired:
+            continue  # The folder has the only way to this server, so it stays for the next house.
+        # Another test can delete the same folder at the same time.
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 class House:
     """The programs and files of one house. `close` ends them all."""
 
     def __init__(self, folder):
         self.folder, self.uid, self.processes = folder, os.getuid(), []
+        self.write("house.json", {"pid": os.getpid(), "start_ticks": process_identity(os.getpid(), self.uid)[1]})
+        remove_left_houses()
         self.work = folder / "work"
+        self.plan = folder / "plan"  # what the runner's agent answers
+        self.write("plan", "Planned.")
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             self.port = free.getsockname()[1]
         self.origin = f"http://127.0.0.1:{self.port}"
         self.write("wake.enabled", "enabled\n")
         self.write("agent.py", AGENT)
-        self.transcript = self.write("live.jsonl", "")
+        self.transcript = self.write(
+            "live.jsonl", '{"type": "system", "sessionId": "live", "timestamp": "2020-01-01T00:00:00Z"}\n')
 
     def write(self, name, text, mode=0o600):
         path = self.folder / name
@@ -112,13 +182,22 @@ class House:
         return found
 
     def program(self, name, *arguments):
+        """Start a program that ends with this test. Call it from the main thread: the signal comes when the thread
+        that started the program ends."""
+        parent = os.getpid()
+
+        def end_with_parent():
+            # The parent can have ended before the call; then no signal comes.
+            if PRCTL(PR_SET_PDEATHSIG, signal.SIGKILL) != 0 or os.getppid() != parent:
+                os._exit(1)
+
         with open(self.folder / f"{name}.log", "wb") as log:
             self.processes.append((name, subprocess.Popen(
-                [sys.executable, "-B", "-m", *arguments], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=log)))
+                [sys.executable, "-B", "-m", *arguments], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                preexec_fn=end_with_parent if PRCTL else None)))
 
     def tmux(self, *arguments, check=True):
-        return subprocess.run([TMUX, "-S", str(self.folder / "tmux.sock"), "-f", "/dev/null", *arguments], check=check,
-                              capture_output=True, text=True, timeout=5).stdout.strip()
+        return tmux(self.folder, *arguments, check=check)
 
     def member(self, name):
         """The member's token and file; returns its keys of the room's list."""
@@ -183,7 +262,8 @@ class House:
         (self.folder / "runner").mkdir(mode=0o700)
         answer = ("import json, re, subprocess, sys\n"
                   "asks = re.findall('^- ([0-9a-f]{32})$', sys.stdin.read(), re.MULTILINE)\n"
-                  "reply = {'replies': [{'trigger': ask, 'body': 'Planned.'} for ask in asks], 'state': None}\n"
+                  f"body = open({str(self.plan)!r}, encoding='utf-8').read()\n"
+                  "reply = {'replies': [{'trigger': ask, 'body': body} for ask in asks], 'state': None}\n"
                   f"sys.exit(subprocess.run([sys.executable, {str(ROOT / 'tests' / 'fake_cli.py')!r}, '--message',\n"
                   "    json.dumps(reply), '--sleep', '0', '--last',\n"
                   "    sys.argv[sys.argv.index('--output-last-message') + 1]], stdin=subprocess.DEVNULL).returncode)\n")
@@ -245,7 +325,7 @@ class House:
 @unittest.skipUnless(os.path.exists(TMUX) and os.geteuid(), "requires non-root tmux")
 class HouseTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(prefix="room-live-")
+        folder = tempfile.TemporaryDirectory(prefix=PREFIX)
         self.addCleanup(folder.cleanup)
         self.house = House(Path(folder.name))
         self.addCleanup(self.house.close)
@@ -255,7 +335,7 @@ class HouseTests(unittest.TestCase):
         self.house.say("@everyone who is here?")
         for name in ("reviewer", "planner"):
             self.house.until(lambda name=name: self.house.said(name), f"{name} did not answer")
-        self.assertEqual(self.house.typed(), ['Run "parlor-room member read" now and answer in the room.'])
+        self.assertEqual(self.house.typed(), [WAKE_LINE])
         self.assertEqual((self.house.said("reviewer"), self.house.said("planner")), (1, 1))
 
     def test_each_program_starts_again_after_it_was_killed(self):
@@ -267,24 +347,119 @@ class HouseTests(unittest.TestCase):
         for name in ("reviewer", "planner"):
             self.house.until(lambda name=name: self.house.said(name), f"{name} did not answer after the restart")
 
-    def test_an_agent_at_work_is_woken_when_it_is_done(self):
+    def start_work(self, screen=""):
+        """The agent is at work, and `screen` stands on its screen."""
+        self.house.write("work", screen)
+        self.house.until(lambda: "Working" in (seen := self.house.tmux("capture-pane", "-p", "-t", "agent"))
+                         and screen in seen, "the agent does not work")
+
+    def wake_log(self):
+        """What the wake endpoint did, in its order: the word of each answer, and "note" for each idle note it sent."""
+        rows = [json.loads(line) for line in (self.house.folder / "wake.log").read_text().splitlines()
+                if line.startswith("{")]
+        return ["note" if row["action"] == "wake_idle" else row["result"] for row in rows
+                if row["action"] == "gate_wake" or (row["action"], row["result"]) == ("wake_idle", "sent")]
+
+    def assert_waits_for_the_end_of_the_work(self, looks):
+        """The room looks so often in vain and nothing is typed. The end of the work brings the one wake, by the note of
+        the endpoint and not by the next look of the room."""
         house = self.house
-        house.work.touch()
-        house.until(lambda: "Working" in house.tmux("capture-pane", "-p", "-t", "agent"), "the agent does not work")
-        house.say("@reviewer when you are done")
-        # The room looks at once and after 5 and 15 seconds. Its next look is 20 seconds later, so before that only the
-        # note of the endpoint can bring the wake.
-        log = house.folder / "wake.log"
-        house.until(lambda: log.read_text().count('"busy"') >= 3, "the room did not look three times", 25)
-        self.assertEqual(house.typed(), [])
+        house.until(lambda: self.wake_log().count("busy") >= looks, f"the room did not look {looks} times", 40)
+        self.assertEqual((house.typed(), self.wake_log()), ([], ["busy"] * looks))
         house.work.unlink()
-        house.until(lambda: house.said("reviewer"), "the note that the agent is idle was lost", 12)
-        self.assertEqual(len(house.typed()), 1)
+        house.until(lambda: house.said("reviewer") and "accepted" in self.wake_log(),
+                    "the agent was not woken after its work", 60)
+        self.assertEqual((house.typed(), self.wake_log()), ([WAKE_LINE], [*["busy"] * looks, "note", "accepted"]))
+
+    def test_the_operators_message_reaches_an_agent_at_work_once(self):
+        house = self.house
+        self.start_work()
+        house.say("@reviewer now, please")
+        house.until(lambda: house.said("reviewer"), "the agent at work did not get the message")
+        self.assertTrue(house.work.exists(), "the agent answers while it works")
+        # The plain request was refused, and the one second request typed the line.
+        house.until(lambda: self.wake_log() == ["busy", "accepted"], "the endpoint did not type the line once")
+        # Neither the end of the work nor the time of the next look types it again.
+        house.work.unlink()
+        time.sleep(12)
+        self.assertEqual([word for word in self.wake_log() if word != "note"], ["busy", "accepted"])
+        self.assertEqual((house.typed(), house.said("reviewer")), ([WAKE_LINE], 1))
+
+    def test_an_agent_at_work_whose_composer_is_not_open_is_woken_when_it_is_done(self):
+        self.start_work("Compacting the conversation")
+        self.house.say("@reviewer when you are done")
+        # The room looks at once and after 5 and 15 seconds. Its next look is 20 seconds later.
+        self.assert_waits_for_the_end_of_the_work(3)
+
+    def test_an_agents_message_waits_until_the_other_agent_is_done(self):
+        house = self.house
+        house.write("plan", "@reviewer please check this.")
+        # One agent may ask another only when the room allows it.
+        with contextlib.closing(sqlite3.connect(house.folder / "desk.sqlite3", timeout=5)) as room, room:
+            room.execute("INSERT INTO room_policy (member_id, key, value) VALUES ('', 'handoffs', '1')")
+        self.start_work()
+        house.say("@planner make a plan")
+        house.until(lambda: house.said("planner"), "planner did not answer")
+        # For the message of an agent the room looks once, and then 5 minutes later.
+        self.assert_waits_for_the_end_of_the_work(1)
+
+
+@unittest.skipUnless(sys.platform == "linux" and os.path.exists(TMUX) and os.geteuid(),
+                     "requires Linux and non-root tmux")
+class KilledTests(unittest.TestCase):
+    def folder(self):
+        folder = tempfile.TemporaryDirectory(prefix=PREFIX, ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        return Path(folder.name)
+
+    def until_ended(self, processes, what):
+        deadline = time.monotonic() + WAIT
+        while left := [pid for pid, start_ticks in processes if running(pid, start_ticks)]:
+            self.assertLess(time.monotonic(), deadline, f"{what} still run: {left}")
+            time.sleep(0.05)
+
+    def test_a_killed_house_leaves_nothing_after_the_next_start(self):
+        uid = os.getuid()
+        # If this test fails before the kill, the end of standard input closes the house.
+        with subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()), "--serve"], cwd=ROOT,
+                              env={**os.environ, "PYTHONPATH": str(ROOT)}, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as served:
+            self.assertTrue(served.stdout.readline(), "the house did not open")
+            old = next(folder for folder in Path(tempfile.gettempdir()).glob(f"{PREFIX}*")
+                       if (recorded_process(folder) or (None,))[0] == served.pid)
+            programs = [entry[:2] for entry in pane_descendants(served.pid, uid)[1:]]
+            self.assertGreaterEqual(len(programs), 3)
+            # The server, the wrapper script and the agent.
+            terminal = [entry[:2] for entry in pane_descendants(int(tmux(old, "display-message", "-p", "#{pid}")), uid)]
+            self.assertGreaterEqual(len(terminal), 3)
+            served.kill()
+        self.until_ended(programs, "programs of the killed house")
+
+        own_ticks = process_identity(os.getpid(), uid)[1]
+        cases = []
+        for what, start_ticks, stays in (("of a living process", own_ticks, True),
+                                         ("of an earlier process with the same ID", own_ticks + 1, False),
+                                         ("without house.json", None, True)):
+            folder = self.folder()
+            if start_ticks is not None:
+                record = folder / "house.json"
+                record.touch(0o600)
+                record.write_text(json.dumps({"pid": os.getpid(), "start_ticks": start_ticks}), encoding="utf-8")
+            cases.append((what, folder, stays))
+
+        house = House(self.folder())
+        self.addCleanup(house.close)
+        house.open()
+        self.assertFalse(old.exists())
+        self.until_ended(terminal, "processes in the terminal of the killed house")
+        for what, folder, stays in cases:
+            with self.subTest(f"a folder {what}"):
+                self.assertEqual(folder.exists(), stays)
 
 
 def serve_for_the_browser():
     """Print the page's address and its cookie, and keep the house open until standard input ends."""
-    with tempfile.TemporaryDirectory(prefix="room-live-") as folder:
+    with tempfile.TemporaryDirectory(prefix=PREFIX) as folder:
         house = House(Path(folder))
         try:
             house.open()

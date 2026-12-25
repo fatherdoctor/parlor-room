@@ -119,6 +119,10 @@ test("the longest usual line is not cut on a phone", async () => {
     await show(page, [{ ...ask, timestamp: at - 700 }, ...many, { ...reply, timestamp: at + 41, duration_seconds: 741 }], false);
     const line = page.locator(".activity-done");
     assert.equal(await line.textContent(), "1 failed · ran 18 tools · sent 2 · got 3");
+    assert.equal(await line.getAttribute("aria-hidden"), "true");
+    assert.deepEqual(await page.locator(".activity > summary > .visually-hidden").evaluateAll(list =>
+      list.filter(node => getComputedStyle(node).display !== "none").map(node => node.textContent)),
+      ["1 failed · ran 18 tools · sent 2 messages · got 3 messages"], "a screen reader hears each noun");
     // The second time with a mark at the bubble above, which takes some of the width.
     for (const mark of [false, true]) {
       if (mark) await page.locator(".message.user").evaluate(node => node.append(Object.assign(document.createElement("span"), { className: "receipt" })));

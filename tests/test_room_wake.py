@@ -3,14 +3,12 @@
 The store, the rate counter, the fanout, the triggers, the wake ledger, the pipeline and the controller are the
 real modules. The policy, the members, the mutes, the handoff call and the endpoint are stand-ins that
 a test sets, so these tests hold while those modules are stubs and after they are built. A test makes each pass
-itself (`tick`), except the tests of the thread. No test opens a socket. All members, rooms and messages are
-invented.
+itself (`tick`). `test_room_wake_restart.py` has more tests with this setup.
+All members, rooms and messages are invented.
 """
 
 import json
 import tempfile
-import threading
-import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -44,6 +42,11 @@ BUSY = Answer("refused", "busy", written=True)
 OFF = Answer("refused", "off", written=True)
 UNCONFIRMED = Answer("refused", "unconfirmed", written=True)
 NO_ANSWER = Answer("no_answer", written=True)
+
+
+def automation(state="on", reason=None):
+    """The key of the snapshot while nobody sleeps. These tests serve no socket."""
+    return {"state": state, "reason": reason, "asleep": [], "reachable": False}
 
 
 class Crash(BaseException):
@@ -265,9 +268,6 @@ class WakeCase(unittest.TestCase):
 
 
 class AttemptTests(WakeCase):
-    def test_the_module_is_built(self):
-        self.assertIs(wake.BUILT, True)
-
     def test_an_operator_mention_of_an_idle_member_is_sent_at_once(self):
         trigger_id = self.ask()
         # The post only signalled the controller.
@@ -705,11 +705,11 @@ class ReminderTests(WakeCase):
         self.assertEqual((self.row(trigger_id)["state"], self.cap()), ("repeated", 1))
         self.tick(STOP - 1)
         self.assertEqual((self.row(trigger_id)["state"], self.notices()), ("repeated", []))
-        self.assertEqual(self.summary()["automation"], {"state": "on", "reason": None})
+        self.assertEqual(self.summary()["automation"], automation())
         self.tick(1)
         self.assertEqual(self.row(trigger_id)["state"], "stopped")
         self.assertEqual(self.notices(), ["Wakes stopped for @claude-a: no response."])
-        self.assertEqual(self.summary()["automation"], {"state": "stopped", "reason": "no_response"})
+        self.assertEqual(self.summary()["automation"], automation("stopped", "no_response"))
         self.tick(60)
         self.tick(nudged=("claude-a",))
         self.assertEqual((len(self.asked), len(self.notices())), (2, 1))
@@ -765,231 +765,12 @@ class ReminderTests(WakeCase):
         self.assertEqual((len(self.asked), self.causes()[-1]), (4, "operator"))
         self.assertEqual(self.states()[handed], "sent")
         self.assertEqual(self.states()[mention], "sent")
-        self.assertEqual(self.summary()["automation"], {"state": "on", "reason": None})
+        self.assertEqual(self.summary()["automation"], automation())
 
 
-class RestartTests(WakeCase):
-    def crash(self):
-        raise Crash()
-
-    def test_a_room_stopped_after_the_request_records_uncertain_and_asks_nobody(self):
-        self.answer = self.crash
-        trigger_id = self.ask()
-        with self.assertRaises(Crash):
-            self.tick()
-        self.assertEqual(self.states(), {trigger_id: "sending"})
-        # The room starts again.
-        wake.Controller.stop()
-        self.answer = ACCEPTED
-        self.tick()
-        self.assertEqual(self.states(), {trigger_id: "uncertain"})
-        for seconds in (5, 60, REPEAT):
-            self.tick(seconds)
-        self.assertEqual(len(self.asked), 1)
-
-    def test_a_sending_row_with_no_attempt_behind_it_becomes_uncertain_without_a_restart(self):
-        self.answer = self.crash
-        trigger_id = self.ask()
-        with self.assertRaises(Crash):
-            self.tick()
-        self.answer = ACCEPTED
-        self.tick(wake.OPEN_SECONDS - 1)
-        self.assertEqual(self.states(), {trigger_id: "sending"})
-        self.tick(1)
-        self.assertEqual((self.states(), len(self.asked)), ({trigger_id: "uncertain"}, 1))
-
-    def test_a_row_that_borrowed_an_attempt_goes_back_to_no_row_when_it_ends_uncertain(self):
-        self.answer = self.crash
-        first = self.ask()
-        with self.assertRaises(Crash):
-            self.tick()
-        self.answer = ACCEPTED
-        self.now += 2
-        second = self.ask()
-        self.tick()
-        row = self.row(second)
-        self.assertEqual((len(self.asked), row["state"], row["borrowed"], row["attempt_id"]),
-                         (1, "sent", 1, self.asked[0]["id"]))
-        # The room starts again: the attempt is unclear, and the second trigger waits for the floor.
-        wake.Controller.stop()
-        self.tick()
-        self.assertEqual(self.states(), {first: "uncertain", second: "deferred"})
-        self.assertEqual((self.row(second)["reason"], self.row(second)["earliest"]), ("floor", NOW + 10))
-        self.tick(7)
-        self.assertEqual(len(self.asked), 1)
-        self.tick(1)
-        self.assertEqual((self.times(), self.states()), ([0, 10], {first: "uncertain", second: "sent"}))
-        self.assertEqual(self.row(second)["borrowed"], 0)
-
-    def test_a_room_stopped_before_the_signal_still_wakes_on_the_next_timer_pass(self):
-        with patch.object(wake, "consider", side_effect=RuntimeError("the room stopped here")):
-            trigger_id = self.ask()
-        self.assertEqual(self.signals, [])
-        self.tick()
-        self.assertEqual((len(self.asked), self.row(trigger_id)["state"]), (1, "sent"))
-
-    def test_after_a_restart_the_repeat_still_comes_at_its_time(self):
-        trigger_id = self.ask()
-        self.tick()
-        wake.Controller.stop()
-        self.tick(REPEAT - 1)
-        self.assertEqual(len(self.asked), 1)
-        self.tick(1)
-        self.assertEqual((self.times(), self.row(trigger_id)["state"]), ([0, REPEAT], "repeated"))
-
-
-class StopTests(WakeCase):
-    def test_a_stop_that_cancels_a_deferred_trigger_leaves_nothing_to_send(self):
-        self.answer = BUSY
-        trigger_id = self.ask()
-        self.tick()
-        self.assertEqual(self.states(), {trigger_id: "deferred"})
-        with store.transaction("desk") as tx:
-            triggers.cancel(tx, {"member": "claude-a"}, "stopped")
-        self.assertEqual(self.states(), {trigger_id: "cancelled"})
-        self.answer = ACCEPTED
-        for seconds in (5, 30, 300):
-            self.tick(seconds)
-        self.tick(nudged=("claude-a",))
-        self.assertEqual(len(self.asked), 1)
-
-    def test_a_stop_is_never_sent_by_the_controller(self):
-        trigger_id = self.ask("@planner-b please plan", "runner-7")
-        self.tick()
-        with store.transaction("desk") as tx:
-            triggers.cancel(tx, {"member": "runner-7"}, "stopped")
-        self.tick()
-        self.tick(60)
-        self.assertEqual(self.states(), {trigger_id: "cancelled"})
-        self.assertEqual([(asked["word"], asked["wake"]) for asked in self.asked], [("wake", None)])
-
-
-class OutsideTests(WakeCase):
-    """A room whose waker is a mailbox outside Parlor Room."""
-
-    def test_a_handoff_gets_the_row_outside_and_no_request_no_repeat_and_no_charge(self):
-        handed = self.hand_to(room="mail")
-        self.tick(room="mail")
-        self.assertEqual((self.row(handed, "mail")["state"], len(self.asked)), ("outside", 1))
-        for seconds in (30, REPEAT):
-            self.tick(seconds, room="mail")
-        self.assertEqual((len(self.asked), self.cap("mail")), (1, 0))
-        self.assertEqual([line["member"] for line in self.ledger_lines()], ["claude-a"])
-
-    def test_an_operator_mention_in_the_same_room_is_sent_at_once(self):
-        handed = self.hand_to(room="mail")
-        self.tick(room="mail")
-        mention = self.ask("@codex-c please look", "codex-c", room="mail")
-        self.tick(room="mail")
-        self.assertEqual((self.times("codex-c"), self.causes()[-1]), ([0], "operator"))
-        self.assertEqual(self.states("mail")[handed], "outside")
-        self.assertEqual(self.states("mail")[mention], "sent")
-
-    def test_an_outside_row_whose_trigger_expires_shows_no_response_and_causes_no_request(self):
-        handed = self.hand_to(room="mail")
-        self.tick(room="mail")
-        self.tick(triggers.CHAT_LIFE, room="mail")
-        self.assertEqual((self.trigger(handed, "mail")["state"], self.row(handed, "mail")["state"]),
-                         ("expired", "cancelled"))
-        self.tick(60, room="mail")
-        self.assertEqual(len(self.asked), 1)
-
-
-class HousekeepingTests(WakeCase):
-    def test_the_summary_has_the_shape_of_the_keys_allowance_and_automation(self):
-        self.hand_to()
-        self.tick()
-        found = self.summary()
-        waits = {"operator_in": 10, "auto_in": 10}
-        nothing = {"operator_in": 0, "auto_in": 0}
-        self.assertEqual(found, {
-            "allowance": {"room_auto_left": CAP - 1, "members": {
-                "claude-a": waits, "runner-7": nothing, "codex-c": waits, "gemini-d": nothing}},
-            "automation": {"state": "on", "reason": None}})
-        # The shape is that of the fixture of the page.
-        self.assertEqual(sorted(found), ["allowance", "automation"])
-        for key in found:
-            self.assertEqual(sorted(found[key]), sorted(FIXTURE[key]))
-        for record in found["allowance"]["members"].values():
-            self.assertEqual(sorted(record), sorted(FIXTURE["allowance"]["members"]["claude-a"]))
-            self.assertEqual({type(value) for value in record.values()}, {int})
-        self.assertEqual(json.loads(json.dumps(found)), found)
-
-    def test_the_timer_prunes_the_store_once_an_hour(self):
-        pruned = []
-        prune = store.prune
-        with patch.object(store, "prune", lambda tx: pruned.append(tx.room.id) or prune(tx)):
-            self.tick()
-            self.tick(wake.PRUNE_SECONDS - 1)
-            self.assertEqual(pruned, [])
-            self.tick(1)
-            self.tick(5)
-            self.assertEqual(pruned, ["desk"])
-            self.tick(wake.PRUNE_SECONDS)
-            self.assertEqual(pruned, ["desk", "desk"])
-
-    def test_the_rows_of_pruned_messages_are_deleted(self):
-        trigger_id = self.ask()
-        kept = self.ask("@codex-c please look", "codex-c")
-        self.tick()
-        self.assertEqual(sorted(self.states()), sorted([trigger_id, kept]))
-        # Read first: `row` opens a transaction of its own, and the store admits one writer at a time.
-        below = self.row(kept)["trigger_seq"]
-        with store.transaction("desk") as tx:
-            wake.prune(tx, below)
-        self.assertEqual(self.states(), {kept: "sent"})
-
-    def test_the_table_has_the_columns_that_the_triggers_and_the_fanout_use(self):
-        columns = {row["name"] for row in self.rows("PRAGMA table_info(wake_state)")}
-        self.assertLessEqual({"trigger_id", "state", "reason", "earliest"}, columns)
-        # `triggers.py` writes a row by these two columns alone.
-        self.rows("INSERT INTO wake_state (trigger_id, state) VALUES (?, 'cancelled')", ("0f" * 16,))
-        self.tick()
-        self.assertEqual(self.states(), {"0f" * 16: "cancelled"})
-
-
-class ThreadTests(WakeCase):
-    """The real thread of the controller. The clock of the room stands still."""
-
-    threaded = True
-
-    @staticmethod
-    def wait_for(done, seconds=10):
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            if done():
-                return True
-            time.sleep(0.01)
-        return done()
-
-    def test_consider_signals_the_controller_and_never_waits_for_the_endpoint(self):
-        entered, release = threading.Event(), threading.Event()
-        self.addCleanup(release.set)
-
-        def held():
-            entered.set()
-            release.wait(10)
-            return ACCEPTED
-
-        self.answer = held
-        # The post returns while the endpoint has not answered.
-        trigger_id = self.ask()
-        self.assertTrue(entered.wait(10))
-        self.assertFalse(release.is_set())
-        self.assertEqual(self.states(), {trigger_id: "sending"})
-        release.set()
-        self.assertTrue(self.wait_for(lambda: self.states() == {trigger_id: "sent"}))
-        self.assertEqual(len(self.asked), 1)
-
-    def test_the_timer_finds_a_trigger_that_no_signal_announced(self):
-        with patch.object(wake, "TIMER_SECONDS", 0.05):
-            wake.Controller.start("desk")
-            with patch.object(wake, "consider", side_effect=RuntimeError("the room stopped here")):
-                trigger_id = self.ask()
-            self.assertTrue(self.wait_for(lambda: self.states() == {trigger_id: "sent"}))
-            wake.Controller.stop()
-        self.assertEqual(len(self.asked), 1)
-
+# The answers that the tests in `test_room_wake_restart.py` take from here.
+OFFER = endpoint.Offered("refused", "busy", None, True)
+UNKNOWN = Answer("refused", "unknown", written=True)
 
 if __name__ == "__main__":
     unittest.main()

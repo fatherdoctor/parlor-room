@@ -38,7 +38,7 @@ ZONE = "America/Chicago"
 
 ROOM_DEFAULTS = {"preset": "mentions", "window": None, "handoff_gap": 60, "handoff_replies_per_hour": 6,
                  "room_handoff_replies_per_hour": 20, "operator_gap": None, "operator_replies_per_hour": None,
-                 "handoffs": 0, "reply_wait": 180, "working_life": 14400}
+                 "handoffs": 0, "reply_wait": 180, "working_life": 14400, "in_order": False, "order": None}
 MEMBER_DEFAULTS = {"paused": False, "window": None, "handoff_gap": None, "handoff_replies_per_hour": None,
                    "operator_gap": None, "operator_replies_per_hour": None, "auto_wakes_per_hour": None}
 
@@ -191,8 +191,7 @@ class PolicyCase(unittest.TestCase):
 
 
 class ModuleTests(PolicyCase):
-    def test_the_module_is_built_and_has_its_settings_section(self):
-        self.assertIs(policy.BUILT, True)
+    def test_the_module_has_its_settings_section(self):
         for call in ("describe", "preview", "apply"):
             with self.subTest(call=call):
                 self.assertTrue(callable(getattr(policy.SECTION, call)))
@@ -227,7 +226,7 @@ class ModuleTests(PolicyCase):
         self.assertEqual(sorted(found), sorted(expected))
         self.assertEqual(found, {"revision": 1, "preset": "scheduled", "paused": False,
                                  "window": window("09:00", "17:00", WORK_DAYS), "handoffs": 2, "reply_wait": 240,
-                                 "working_life": 2 * HOUR, "may_send": True, "send_reason": None})
+                                 "working_life": 2 * HOUR, "in_order": False, "order": None, "may_send": True, "send_reason": None})
 
     def assert_nothing_is_allowed(self):
         self.assertIs(self.call(policy.healthy), False)
@@ -545,6 +544,25 @@ class HandoffTests(PolicyCase):
                 self.invalid({"room": {"reply_wait": seconds}})
         self.apply(room={"reply_wait": None})
         self.assertEqual(self.call(policy.summary)["reply_wait"], 180)
+
+    def test_the_answers_in_order(self):
+        def shown():
+            found = self.call(policy.summary)
+            return found["revision"], found["in_order"], found["order"]
+
+        # An ID that is not in the room is no error: the turn skips it.
+        for revision, (change, wanted) in enumerate((
+                ({"in_order": True}, (True, None)), ({"order": ["codex-c", "gone-z"]}, (True, ["codex-c", "gone-z"])),
+                ({"in_order": False}, (False, ["codex-c", "gone-z"])), ({"order": []}, (False, [])),
+                ({"in_order": None, "order": None}, (False, None))), 1):
+            with self.subTest(change=change):
+                self.apply(room=change)
+                self.assertEqual(shown(), (revision, *wanted))
+        for change in ({"in_order": 1}, {"in_order": "true"}, {"order": "codex-c"}, {"order": ["codex-c"] * 2},
+                       {"order": [None]}, {"order": [""]}, {"order": ["x" * 65]}, {"order": [str(n) for n in range(65)]}):
+            with self.subTest(change=change):
+                self.invalid({"room": change})
+        self.invalid({"members": {"claude-a": {"in_order": True}}})
 
     def test_the_life_of_an_acknowledged_trigger(self):
         self.assertEqual(self.call(policy.summary)["working_life"], 4 * HOUR)

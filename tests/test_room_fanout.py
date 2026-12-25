@@ -67,7 +67,8 @@ class FanoutCase(unittest.TestCase):
     @staticmethod
     def trigger_table(tx):
         tx.execute("CREATE TABLE IF NOT EXISTS reply_triggers (trigger_id TEXT PRIMARY KEY, member_id TEXT,"
-                   " trigger_seq INTEGER, source TEXT, state TEXT, reason TEXT, working_at REAL, outcome TEXT)")
+                   " trigger_seq INTEGER, source TEXT, state TEXT, reason TEXT, working_at REAL, outcome TEXT,"
+                   ' "round" INTEGER DEFAULT 0)')
 
     @staticmethod
     def wake_table(tx):
@@ -124,9 +125,6 @@ class FanoutCase(unittest.TestCase):
 
 
 class StageTests(FanoutCase):
-    def test_the_module_is_built(self):
-        self.assertIs(fanout.BUILT, True)
-
     def test_every_other_member_gets_one_row_an_offline_one_too(self):
         self.active.discard("codex-c")
         stored, deliveries = self.post("@claude-a and @codex-c please look")
@@ -237,6 +235,39 @@ class DirectRoomTests(FanoutCase):
     def test_a_notice_asks_nothing(self):
         _, deliveries = self.post("Wakes stopped.", sender="room", kind="notice")
         self.assertEqual(deliveries, [Delivery("runner-7", "staged")])
+        self.assertEqual(self.opened, [])
+
+
+class OneAgentTests(FanoutCase):
+    """A group room with exactly one agent asks it without a name."""
+
+    roster = ROSTER[:1]
+
+    def test_a_message_that_names_nobody_asks_the_one_agent_once(self):
+        for text in ("Please look at the plan.", "@claude-a please look", "@everyone please look"):
+            with self.subTest(text=text):
+                before = len(self.opened)
+                stored, deliveries = self.post(text)
+                self.assertEqual(deliveries, [Delivery("claude-a", "staged", mentioned=True)])
+                self.assertEqual(self.opened[before:], [("claude-a", stored.seq)])
+
+    def test_a_muted_or_offline_agent_is_the_one_and_is_not_asked(self):
+        self.hidden = {"claude-a"}
+        self.assertEqual(self.post()[1], [Delivery("claude-a", "suppressed", mentioned=True)])
+        self.hidden, self.active = set(), set()
+        self.assertEqual(self.post()[1], [Delivery("claude-a", "staged", offline=True, mentioned=True)])
+        self.assertEqual(self.opened, [])
+
+    def test_the_roster_of_the_transaction_decides(self):
+        with patch.object(members, "roster", lambda tx: ROSTER[:2]):
+            self.assertEqual([delivery.mentioned for delivery in self.post()[1]], [False, False])
+        with patch.object(members, "roster", lambda tx: ()):
+            self.assertEqual(self.post()[1], [])
+        self.assertEqual(self.opened, [])
+
+    def test_a_notice_and_a_post_of_an_agent_ask_nobody(self):
+        self.post("Moss left the room.", sender="room", kind="notice")
+        self.post("Dry.", sender="codex-c")
         self.assertEqual(self.opened, [])
 
 
@@ -387,6 +418,27 @@ class FeedTests(FanoutCase):
         item = self.read()["items"][1]
         self.assertEqual((item["kind"], item["for_seq"], item["mentions_you"]), ("working", 1, False))
         self.assertNotIn("trigger", item)
+
+    def test_a_final_message_names_its_ask_while_the_ask_is_stored(self):
+        ask = self.post("@codex-c please look")[0]
+        reply = self.seq("Reviewed.", sender="codex-c", for_seq=ask.seq)
+        old = self.seq("From before the link.", sender="codex-c")
+        links = lambda: {item["seq"]: item.get("in_reply_to") for item in self.read()["items"]}
+        self.assertEqual(links(), {ask.seq: None, reply: ask.msg_id, old: None})
+        with store.transaction("desk") as tx:
+            fanout.prune(tx, reply)
+            tx.execute("DELETE FROM messages WHERE seq < ?", (reply,))
+        self.assertEqual(links(), {reply: None, old: None})
+        self.assertFalse({"in_reply_to", "for_seq"} & set(self.read()["items"][0]))
+
+    def test_a_person_is_the_operator_whatever_the_stored_id_is(self):
+        person = Principal("account-7", "operator")
+        with store.transaction("desk") as tx:
+            stored = store.append(tx, Message(person.member_id, person.role, "c7" * 16, "Hello.", standing="local"))
+            fanout.stage(tx, stored, person)
+        answer = self.read()
+        self.assertEqual([(item["from"], item["role"]) for item in answer["items"]], [("operator", "operator")])
+        self.assertNotIn(person.member_id, json.dumps(answer))
 
     def test_a_notice_is_a_notice(self):
         self.post("Wakes stopped.", sender="room", kind="notice")

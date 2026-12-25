@@ -1,5 +1,5 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
-// The menu of a face, and adding an agent again. The test plays the four routes, and no request leaves it. At the end: the
+// The menu of a face, and adding an agent again on an older server (tests/test_rooms_page.js has the rest). The test plays the four routes, and no request leaves it. At the end: the
 // faces in the head after a touch, and the edges of a one-to-one chat and the drawer on a phone.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -69,7 +69,7 @@ async function withRoom(run, { snapshot = quiet, answer = () => ({ json: { ok: t
 test("a face in the head, in the list and at a message opens the same menu; the person's own opens the dialog for the name and icon", async () => {
   await withRoom(async ({ page, menu, items }) => {
     const all = ["Open session", "Nudge", "Mute", "Remove from room"];
-    for (const face of [".face-row button", ".room-side .member[data-color] button.name", '.message[data-seq="414"] .face',
+    for (const face of ['.room-side .member[data-color]:not([data-role]) button.name', '.message[data-seq="414"] .face',
       '.message[data-seq="414"] button.name']) {
       await page.locator(face).first().click();
       await menu.waitFor();
@@ -78,7 +78,7 @@ test("a face in the head, in the list and at a message opens the same menu; the 
       await page.keyboard.press("Escape");
       await menu.waitFor({ state: "detached" });
     }
-    await page.locator(".face-row button").nth(1).click();
+    await page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1).click();
     assert.deepEqual(await items(), all.slice(1), "no chat of its own in the list");
     await page.keyboard.press("Escape");
     for (const person of ['.room-side .member[data-role="operator"] button.name', '.message[data-role="operator"] .face']) {
@@ -97,26 +97,23 @@ test("an entry stands in the menu only when the server offers it; with none the 
     const cases = [[["mute"], ["Mute"]], [["nudge", "remove", "later"], ["Nudge", "Remove from room"]], [[], []], [undefined, []]];
     for (const [offers, expected] of cases) {
       await emit({ ...without, removed, ...offers && { offers } });
-      await page.locator(".face-row button").nth(1).click();
+      await page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1).click();
       await menu.waitFor();
       assert.deepEqual(await items(), expected);
       assert.match(await menu.innerText(), /^Planner\s+@planner-b · Codex agent\s*$/m);
       assert.equal(await menu.locator("[role=menu]").count(), expected.length ? 1 : 0);
       await page.keyboard.press("Escape");
       await menu.waitFor({ state: "detached" });
-      assert.equal(await page.locator(".face-row button").nth(1).evaluate(node => node === document.activeElement), true);
-      await page.locator("#open-menu").click();
-      assert.equal(await page.getByRole("menuitem", { name: "Add an agent" }).count(), 0);
-      await page.keyboard.press("Escape");
+      assert.equal(await page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1).evaluate(node => node === document.activeElement), true);
     }
-    await page.locator(".face-row button").first().click();
+    await page.locator('.room-side .member[data-color]:not([data-role]) button.name').first().click();
     assert.deepEqual(await items(), ["Open session"], "it needs only the chat");
   });
 });
 
 test("the menu works by keyboard, and Escape gives the focus back to the face", async () => {
   await withRoom(async ({ page, menu, focused }) => {
-    const face = page.getByRole("button", { name: "Reviewer, busy" }).first();
+    const face = page.locator(".room-side").getByRole("button", { name: /^Reviewer ?, busy$/ });
     await face.focus();
     await page.keyboard.press("Enter");
     await menu.waitFor();
@@ -137,7 +134,7 @@ test("the menu works by keyboard, and Escape gives the focus back to the face", 
 
 test("Open session shows the agent's own chat", async () => {
   await withRoom(async ({ page, choose }) => {
-    await page.locator(".face-row button").first().click();
+    await page.locator('.room-side .member[data-color]:not([data-role]) button.name').first().click();
     await choose("Open session");
     await page.waitForFunction(() => window.testStream.url.startsWith("/api/events"));
     assert.equal(new URL(page.url()).hash, "#s=demo");
@@ -149,11 +146,11 @@ test("a nudge has its answer as one line in the menu", async () => {
   const answers = [{ json: { state: "sent" } }, { json: { state: "busy" } }, { json: { state: "nothing" } },
     { json: { state: "later" } }, { status: 409, json: { error: "muted" } }, { status: 404, json: { error: "not_found" } },
     { status: 503, json: { error: "policy_unavailable" } }];
-  const words = ["Nudged.", "Busy. It gets the message when it is done.", "It has read everything.",
-    "Nudged a moment ago. Try again soon.", "Muted: it gets no nudge.", "Not available yet.", "This did not work. Try again."];
+  const words = ["Asked to look.", "Busy. It gets the message when it is done.", "It has read everything.",
+    "Asked a moment ago. Try again soon.", "Muted: it gets no nudge.", "Not available yet.", "This did not work. Try again."];
   let next = 0;
   await withRoom(async ({ page, menu, choose, acts }) => {
-    await page.locator(".face-row button").nth(1).click();
+    await page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1).click();
     for (const line of words) {
       await choose("Nudge");
       await page.waitForFunction(text => document.querySelector(".menu-note").textContent === text, line);
@@ -164,13 +161,29 @@ test("a nudge has its answer as one line in the menu", async () => {
   }, { answer: () => answers[next++] });
 });
 
+test("a refusal of the endpoint after the nudge shows in the open menu", async () => {
+  const refused = word => ({ ...quiet, allowance: { ...quiet.allowance, members: { "planner-b": { refused: word } } } });
+  await withRoom(async ({ page, emit, choose, says }) => {
+    await page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1).click();
+    await choose("Nudge");
+    await says("Asked to look.");
+    await emit(refused("unavailable"));
+    await says("It cannot be woken now. Look at its session.");
+    await emit(refused("off"));
+    await says("Its wakes are switched off.");
+    // The next look reached it.
+    await emit(quiet);
+    await says("Asked to look.");
+  }, { answer: () => ({ json: { state: "sent" } }) });
+});
+
 test("Mute makes the face gray, with the word, and Unmute takes it back", async () => {
   await withRoom(async ({ page, emit, acts, items, choose, says }) => {
-    await page.locator(".face-row button").nth(1).click();
+    await page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1).click();
     await choose("Mute");
     await says("Muted.");
     await emit({ ...quiet, mute: { members: ["planner-b"] } });
-    await page.locator('.face-row button[aria-label="Planner, muted"] .face[data-away="true"]').waitFor();
+    await page.locator(".room-side .member", { hasText: /Planner\s*, muted/ }).locator('.face[data-away="true"]').waitFor();
     assert.deepEqual(await items(), ["Nudge", "Unmute", "Remove from room"]);
     await choose("Unmute");
     await says("Unmuted.");
@@ -180,7 +193,7 @@ test("Mute makes the face gray, with the word, and Unmute takes it back", async 
 
 test("Remove asks once, and only the second press removes", async () => {
   await withRoom(async ({ page, menu, acts, choose, focused }) => {
-    await page.locator(".face-row button").nth(1).click();
+    await page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1).click();
     await choose("Remove from room");
     await menu.getByText("Remove Planner from this room? Its session goes on.").waitFor();
     assert.equal(await focused(), "Cancel");
@@ -197,7 +210,7 @@ for (const width of [360, 1280]) {
   test(`at ${width} px a double click on Remove from room asks, and removes nobody`, async () => {
     await withRoom(async ({ page, menu, acts }) => {
       const open = async () => {
-        await page.locator(".face-row button").last().click();
+        await page.locator(width < 800 ? ".face-row button" : '.room-side .member[data-color]:not([data-role]) button.name').last().click();
       };
       await open();
       const { x, y, width: wide, height } = await menu.getByRole("menuitem", { name: "Remove from room" }).boundingBox();
@@ -224,21 +237,21 @@ for (const width of [360, 1280]) {
 
 test("the menu of a member that leaves closes for good, and the focus goes to the faces in the head", async () => {
   await withRoom(async ({ page, emit, menu, choose, acts }) => {
-    const onFace = () => page.waitForFunction(() => document.activeElement.closest(".face-row")
-      && document.activeElement.getAttribute("aria-label").startsWith("Reviewer"));
+    const onFace = () => page.waitForFunction(() => document.activeElement.closest(".room-side")
+      && document.activeElement.textContent.startsWith("Reviewer"));
     const alone = { ...quiet, members: members.slice(0, 1) };
-    for (const face of [page.locator(".face-row button").nth(1), page.locator(".room-side .member[data-color] button.name").nth(1)]) {
+    for (const face of [page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1)]) {
       await face.click();
       await menu.waitFor();
       await emit(alone);
       await menu.waitFor({ state: "detached" });
       await onFace();
       await emit(quiet);
-      await page.locator(".face-row button").nth(1).waitFor();
+      await page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1).waitFor();
       assert.equal(await menu.count(), 0, "it does not open by itself");
     }
     // The same after its own Remove.
-    await page.locator(".face-row button").nth(1).click();
+    await page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1).click();
     await choose("Remove from room");
     await menu.getByRole("button", { name: "Remove" }).click();
     await menu.waitFor({ state: "detached" });
@@ -248,23 +261,21 @@ test("the menu of a member that leaves closes for good, and the focus goes to th
   });
 });
 
-test("Add an agent stands in the menu of the room only while somebody was removed", async () => {
+test("on a server without the routes of the rooms, Agents in the room's menu still brings a removed agent back", async () => {
   await withRoom(async ({ page, emit, acts }) => {
-    const entry = page.getByRole("menuitem", { name: "Add an agent" });
-    await page.locator("#open-menu").click();
-    assert.equal(await entry.count(), 0);
-    await page.keyboard.press("Escape");
     await emit({ ...quiet, removed: [{ id: "agy-c", handle: "agy-c", label: "Critic", provider: "gemini" }] });
-    await page.locator("#open-menu").click();
-    await entry.click();
+    const dots = page.locator("#open-menu");
+    await dots.click();
+    const entries = page.getByRole("group", { name: "Room" }).getByRole("menuitem");
+    assert.deepEqual(await entries.allTextContents(), ["Agents"]);
+    await entries.click();
     const dialog = page.locator("dialog.room-dialog[open]");
-    await dialog.getByText("@agy-c · Gemini agent").waitFor();
-    await dialog.getByRole("button", { name: "Add Critic" }).dblclick();
-    await dialog.getByText("Critic is in the room again.").waitFor();
+    await dialog.getByRole("checkbox", { name: /Critic/ }).click();
+    await dialog.getByText(/^Critic joined\./).waitFor();
     assert.deepEqual(acts, [["add", { room: "desk", member: "agy-c" }]]);
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
-    assert.equal(await page.evaluate(() => document.activeElement.id), "open-menu");
+    assert.equal(await dots.evaluate(node => node === document.activeElement), true);
   });
 });
 
@@ -281,7 +292,7 @@ test("on a phone the menu stays on the page, and each row is a full target", asy
 
 test("a press beside the question, after the double press, still closes the menu", async () => {
   await withRoom(async ({ page, menu, acts }) => {
-    await page.locator(".face-row button").last().click();
+    await page.locator('.room-side .member[data-color]:not([data-role]) button.name').last().click();
     await menu.getByRole("menuitem", { name: "Remove from room" }).dblclick();
     await menu.getByRole("button", { name: "Cancel" }).waitFor();
     await page.mouse.click(5, 700);
@@ -442,13 +453,10 @@ for (const [width, height] of [[844, 390], [667, 375]]) {
           "the browser gives the safe areas");
         await free(HEAD);
         await free(ROW);
-        // Up to 44rem the chats are in the drawer, else in the rail beside the chat.
-        if (width > 704) await free(".rail button");
-        else {
-          await page.locator("#open-sessions").click();
-          await free(DRAWER);
-          await page.locator(".drawer-header button").click();
-        }
+        assert.equal(await page.locator(".rail").isVisible(), false);
+        await page.locator("#open-sessions").click();
+        await free(DRAWER);
+        await page.locator(".drawer-header button").click();
       }
     }, { viewport: { width, height }, touch: true });
   });

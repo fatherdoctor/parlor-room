@@ -1,31 +1,43 @@
-"""The operator's routes for one member: `POST /api/room/mute`, `/nudge`, `/remove`, `/add` and `/profile`.
+"""The operator's routes for the members: `POST /api/room/mute`, `/nudge`, `/remove`, `/add` and `/profile`.
 
 Each takes `{"room": ID, "member": ID}`, and `mute` also `"muted": true or false`. The checks are those of
 `/api/room/send`: `server.py` checks the origin and the cookie, and the device is asked again under the access lock.
 Each request leaves one audit record with the room and the member. The rules are those of `mutes.py`, `wake.py` and
 `members.py`; the same call twice gives the same answer and changes nothing.
 
+`add` and `remove` write a notice into the room, once for each change, and answer `needs_mention`: whether a message must
+name an agent to ask it. `add` takes every linked agent of the site into a room of the catalog (`catalog.py`), and
+answers `open_asks`, and `handle` when the agent has another one here than its default. Its refusals are `409 not_linked` and
+`limit`.
+
 `profile` also takes `name`, `look` and `face`: how the member is shown. All three must be there, and null gives the
 value of the configuration back. A refusal names its field: `422 invalid_name`, `invalid_look` or `invalid_face`, and
 `409 name_taken`. It works in every room, so it is no word of `api.offers`.
 
+Two more keys of `profile` are optional. `handle` is the word after the `@` in this room: without the key it stays, and null
+gives the default back. `free` is one old handle of this member that others may take from now on. The refusals are
+`422 invalid_handle` (also for an unknown `free`), `409 handle_taken`, and `409 handle_reserved` with `agent`, `name` and
+`until`. All values are written or none. The answer to a request with one of the two keys has the `handle` that counts now;
+one without them is answered as before. A member cannot call this route, and its socket has no verb for it.
+
 `POST /api/room/person` takes the same three values for the person who runs the rooms, and no room and no member
 (`person.py`). Two chat names in the rooms never look like one: a member cannot get the person's name either.
 
-`GET` and `POST /api/room/settings` (sections, preview, apply with a revision check) are not built yet.
+`POST /api/room/order` takes `room`, `revision`, `in_order` (true or false) and `order` (a list of member IDs, or null
+for the order of the room), and answers with the `policy` of the snapshot. `409 stale_revision`: another device changed
+the policy since `revision`. A one-to-one chat has no order (`409 not_offered`). No agent can reach it.
 """
 
+import secrets
+from contextlib import suppress
 from dataclasses import replace
 
 from ..person import KEYS, read_person, write_person, wrong_field
 from ..routes import Response, Route
 from ..site_config import chat_name_key
-from . import members, pipeline
+from . import catalog, in_order, members, pipeline
 from .api import configured_room, offers, refusal_response, refusing
-from .pipeline import Refusal
-
-
-BUILT = True
+from .pipeline import Message, Principal, Refusal
 
 
 def mute(gates, room_id, member_id, body):
@@ -41,23 +53,98 @@ def nudge(gates, room_id, member_id, body):
     return gates.wake.nudge(room_id, member_id, by_operator=True)
 
 
+def notice(gates, tx, text):
+    """One line of the room itself. The agents that are in the room at this moment get it, and it asks nobody."""
+    stored = gates.store.append(tx, Message("room", "system", secrets.token_hex(16), text, kind="notice"))
+    gates.fanout.stage(tx, stored, Principal("room", "system"))
+
+
+def shown_name(gates, tx, member_id):
+    """The name that the page shows for a member of the room, also for one that is out."""
+    member = next(member for member in tx.room.members if member.member_id == member_id)
+    profile = gates.members.Profiles.shown(member, gates.members.Profiles.stored(tx))
+    return profile["name"] or gates.members.Roster.names(member)["label"]
+
+
+def is_out(gates, tx, member_id):
+    return any(row["id"] == member_id for row in gates.members.removed(tx))
+
+
 def remove(gates, room_id, member_id, body):
     with gates.store.transaction(room_id) as tx:
-        gates.members.set_in_room(tx, member_id, False)
-    return {"in_room": False}
+        # The agent is out first, so that the notice is for the others.
+        changed = gates.members.set_in_room(tx, member_id, False)
+        if changed:
+            notice(gates, tx, f"{shown_name(gates, tx, member_id)} left the room.")
+        return {"in_room": False, "needs_mention": not gates.fanout.Audience.one(tx)}, changed
 
 
 def add(gates, room_id, member_id, body):
+    """Let an agent in at the newest message. `open_asks` counts the messages that still wait for an answer: the agent
+    does not see them."""
     with gates.store.transaction(room_id) as tx:
-        gates.members.set_in_room(tx, member_id, True)
-    return {"in_room": True}
+        changed = is_out(gates, tx, member_id)
+        if changed:
+            alone = len(gates.members.roster(tx)) == 1
+            # Before the agent is in: it starts after these lines, so it has nothing to read.
+            notice(gates, tx, f"{shown_name(gates, tx, member_id)} joined. It sees the room from here on.")
+            if alone:
+                notice(gates, tx, "Two agents are here now. Write @name or @everyone to ask.")
+            gates.members.set_in_room(tx, member_id, True)
+        gates.triggers.expire(tx)
+        # No call of `triggers` counts them. One message that asks three agents is one ask here.
+        asks = tx.execute("SELECT COUNT(DISTINCT trigger_seq) FROM reply_triggers WHERE state = 'open'"
+                          " AND member_id <> ?", (member_id,)).fetchone()[0]
+        answer = {"in_room": True, "open_asks": asks, "needs_mention": not gates.fanout.Audience.one(tx)}
+        handle = gates.members.Handles(tx).present[member_id]
+        if handle != gates.members.Roster.find(tx.room, member_id).handle:
+            answer["handle"] = handle
+        return answer, changed
+
+
+def copy_icon(settings, gates, room_id, member_id):
+    """Before an agent comes in, the room gets the icon that was chosen for it. One that is in the room keeps its own."""
+    from .. import settings_api
+    with suppress(Refusal, *gates.store.DATABASE_ERRORS):
+        with gates.store.transaction(room_id) as tx:
+            if any(member.member_id == member_id for member in gates.members.roster(tx)):
+                return
+        # Also no choice: an icon that the room kept from before must not come back.
+        icon = settings_api.chosen_icons(settings).get(member_id, {"look": None, "face": None})
+        with gates.store.transaction(room_id) as tx:
+            gates.members.set_icon(tx, member_id, **icon)
+
+
+def change_roster(act, settings, gates, room_id, member_id, body):
+    """`add` or `remove`, one at a time on the site. `add` also takes a linked agent that was never in the room."""
+    owner = catalog.usable(settings)
+    in_catalog = owner is not None and any(row.id == room_id for row in owner.rows.values())
+    with catalog.changing(settings):
+        if in_catalog and act is add:
+            owner.let_in(room_id, member_id)
+        if act is add:
+            copy_icon(settings, gates, room_id, member_id)
+        answer, changed = act(gates, room_id, member_id, body)
+        if in_catalog and changed:
+            owner.changed(room_id)
+    return answer
 
 
 def profile(gates, room_id, member_id, body):
     if wrong := wrong_field(body):
         raise Refusal(422, f"invalid_{wrong}")
     with gates.store.transaction(room_id) as tx:
-        return {"profile": gates.members.set_profile(tx, member_id, *(body[key] for key in KEYS))}
+        if "handle" in body:
+            gates.members.set_handle(tx, member_id, body["handle"])
+        # After the change, so that one request can leave a handle and free it.
+        if "free" in body:
+            gates.members.free_handle(tx, member_id, body["free"])
+        shown = gates.members.set_profile(tx, member_id, *(body[key] for key in KEYS))
+        answer = {"profile": shown}
+        # A request of before these keys gets the answer of before.
+        if "handle" in body or "free" in body:
+            answer["handle"] = gates.members.Handles(tx).present[member_id]
+        return answer
 
 
 def same_name(first, second):
@@ -76,12 +163,40 @@ def person(request):
         if not request.device.allowed():
             return Response(401, {"error": "Open a one-time Parlor Room link"})
         if values["name"] is not None:
-            for room in request.settings.rooms:
+            for room in catalog.open_rooms(request.settings):
                 with gates.store.transaction(room.id) as tx:
                     if gates.members.has_name(tx, values["name"]):
                         raise Refusal(409, "name_taken")
         write_person(access, values)
     return Response(200, {"person": values})
+
+
+@refusing
+def order(request):
+    """Turn the answers in order on or off, and keep the order of the members."""
+    room = configured_room(request, request.body.get("room"))
+    audit = {"room_id": room.id}
+    try:
+        if room.form == "direct":
+            raise Refusal(409, "not_offered")
+        # Null and a key that is not there would both take the default, and no page means that.
+        if type(request.body.get("in_order")) is not bool or "order" not in request.body:
+            raise Refusal(422, "invalid_setting")
+        change = {"room": {key: request.body[key] for key in ("in_order", "order")}}
+        gates = pipeline.real_gates()
+        # As for a send: the device can be revoked while the request waits, and nothing changes then.
+        with request.settings.access.locked():
+            if not request.device.allowed():
+                return Response(401, {"error": "Open a one-time Parlor Room link"}, audit=audit)
+            with gates.store.transaction(room.id) as tx:
+                gates.policy.SECTION.apply(tx, change, request.body.get("revision"))
+                # A turn ends with the switch, also when the switch is on again before the next look.
+                in_order.advance(tx)
+                answer = {"policy": gates.policy.summary(tx)}
+    except Refusal as refusal:
+        response = refusal_response(refusal)
+        return replace(response, audit={**audit, **response.audit})
+    return Response(200, answer, audit=audit)
 
 
 def icons(room):
@@ -101,6 +216,14 @@ def set_icon(rooms, member_id, look, face):
             members.set_icon(tx, member_id, look, face)
 
 
+def may_be_new(settings, room, member_id):
+    """A session or an agent of the site that can come into a room of the catalog. What it needs for that is checked by
+    `Catalog.let_in`, which says what is missing."""
+    from . import agents
+    return room.form == "group" and catalog.usable(settings) is not None and (
+        member_id in settings.sessions or member_id in agents.linked())
+
+
 def member_route(word, act):
     """The route of `profile` or of one word of `api.offers`."""
     @refusing
@@ -111,7 +234,8 @@ def member_route(word, act):
             member_id = request.body.get("member")
             if not isinstance(member_id, str):
                 raise Refusal(422, "invalid_setting")
-            if all(member.member_id != member_id for member in room.members):
+            if (all(member.member_id != member_id for member in room.members)
+                    and not (word == "add" and may_be_new(request.settings, room, member_id))):
                 raise Refusal(404, "unknown_member")
             # Only now: the name of an unknown member is free text, and the audit record holds none.
             audit["member_id"] = member_id
@@ -123,7 +247,16 @@ def member_route(word, act):
                     return Response(401, {"error": "Open a one-time Parlor Room link"}, audit=audit)
                 if word == "profile" and same_name(request.body.get("name"), read_person(request.settings.access)["name"]):
                     raise Refusal(409, "name_taken")
-                answer = act(pipeline.real_gates(), room.id, member_id, request.body)
+                if act in (add, remove):
+                    answer = change_roster(act, request.settings, pipeline.real_gates(), room.id, member_id, request.body)
+                elif act is profile:
+                    from .. import settings_api
+                    # An add and a new default choose a handle in one transaction and use it in the next. Nobody takes it between.
+                    with catalog.changing(request.settings):
+                        answer = profile(pipeline.real_gates(), room.id, member_id, request.body)
+                        settings_api.keep_icon(request.settings, member_id, request.body["look"], request.body["face"])
+                else:
+                    answer = act(pipeline.real_gates(), room.id, member_id, request.body)
         except Refusal as refusal:
             response = refusal_response(refusal)
             return replace(response, audit={**audit, **response.audit})
@@ -135,3 +268,4 @@ def member_route(word, act):
 ROUTES = {("POST", f"/api/room/{act.__name__}"): member_route(act.__name__, act)
           for act in (mute, nudge, remove, add, profile)}
 ROUTES["POST", "/api/room/person"] = Route(handler=person, action="room_person")
+ROUTES["POST", "/api/room/order"] = Route(handler=order, action="room_order")

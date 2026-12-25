@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room import audit, room, server
+from parlor_room.access import digest
 from parlor_room.room import api, endpoint, members, pipeline, store, wake, wake_ledger
 from parlor_room.room.endpoint import Answer
 from parlor_room.room.pipeline import PostContext, Principal, Refusal
@@ -128,7 +129,7 @@ class MenuCase(unittest.TestCase):
     def state(self):
         """All that a press can change."""
         return (self.rows("SELECT * FROM mutes"), self.rows("SELECT * FROM room_removed"),
-                self.rows("SELECT * FROM room_profile"),
+                self.rows("SELECT * FROM room_profile"), self.rows("SELECT * FROM room_handles ORDER BY rowid"),
                 self.rows("SELECT trigger_id, state FROM reply_triggers"),
                 self.rows("SELECT trigger_id, state FROM wake_state"),
                 self.rows("SELECT * FROM delivery_marks"), list(self.signals))
@@ -181,7 +182,8 @@ class PressTests(MenuCase):
     def test_the_same_press_twice_gives_the_same_answer_and_one_record_each(self):
         for word, fields, answer in (("mute", {"muted": True}, {"muted": True}),
                                      ("mute", {"muted": False}, {"muted": False}),
-                                     ("remove", {}, {"in_room": False}), ("add", {}, {"in_room": True}),
+                                     ("remove", {}, {"in_room": False, "needs_mention": False}),
+                                     ("add", {}, {"in_room": True, "open_asks": 0, "needs_mention": True}),
                                      ("profile", {}, {"profile": CRITIC}),
                                      ("profile", NO_PROFILE, {"profile": NO_PROFILE})):
             with self.subTest(word=word, fields=fields):
@@ -195,7 +197,7 @@ class PressTests(MenuCase):
                 records = [json.loads(line) for line in self.log.getvalue().splitlines()]
                 self.assertEqual([{key: record[key] for key in record if key != "time"} for record in records],
                                  [{"action": f"room_{word}", "result": "accepted", "room_id": "desk",
-                                   "member_id": "claude-a"}] * 2)
+                                   "member_id": "claude-a", "actor_id": "operator", "device_id": digest(self.token)[:12]}] * 2)
 
     def test_a_nudge_wakes_once_more_for_what_is_not_read(self):
         self.assertEqual(self.call("nudge"), (200, {"state": "nothing"}))
@@ -310,7 +312,7 @@ class RemovalTests(MenuCase):
 
     def test_a_member_that_never_left_keeps_its_unread_messages(self):
         seq = self.say("@claude-a please review the plan")
-        self.assertEqual(self.call("add"), (200, {"in_room": True}))
+        self.assertEqual(self.call("add"), (200, {"in_room": True, "open_asks": 0, "needs_mention": True}))
         self.assertEqual([item["seq"] for item in self.read()["triggers"]], [seq])
 
 

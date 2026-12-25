@@ -24,9 +24,9 @@ from unittest.mock import patch
 from zlib import crc32
 
 from parlor_room import audit
+from parlor_room.main import main
 from parlor_room.room import cli, images, members, pipeline, store
 from parlor_room.room.pipeline import PostContext
-from parlor_room.server import main
 from parlor_room.site_config import RoomConfig, RoomMember
 
 from room_fakes import NOW, OPERATOR, FakeRoom
@@ -81,6 +81,7 @@ class ImageCase(unittest.TestCase):
         self.home.mkdir(mode=0o700)
         self.folder = self.root / "pictures"
         self.enterContext(patch.dict(os.environ, {"HOME": str(self.home)}))
+        os.environ.pop("PARLOR_ROOM_HOME", None)
         # The socket belongs to the account that runs the tests, whatever its UID is.
         self.enterContext(patch.object(cli, "peer_uid", lambda channel: CONSOLE_UID))
 

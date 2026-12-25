@@ -35,6 +35,36 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(record["count"], 1)
         self.assertNotIn("body", record)
 
+    def test_actor_fields(self):
+        for old_role, new_role in ((None, "viewer"), ("viewer", "operator"), ("operator", "owner"), ("owner", None)):
+            fields = dict(actor_id="actor-example", subject_id="subject-example", device_id="device-example",
+                          pair_id="pair-example", old_role=old_role, new_role=new_role)
+            output = io.StringIO()
+            with self.subTest(old_role=old_role, new_role=new_role), \
+                    patch("parlor_room.audit._STRICT_FIELDS", True), redirect_stderr(output):
+                audit("change_role", "ok", **fields)
+                record = json.loads(output.getvalue())
+                del record["time"]
+                self.assertEqual(record, dict(action="change_role", result="ok", **fields))
+
+    def test_refused_values(self):
+        for field, value in (("old_role", "secret-example"), ("new_role", "secret-example"), ("new_role", "Owner"),
+                             ("new_role", ""), ("new_role", ["owner"]), ("key", "secret-example")):
+            with self.subTest(field=field, value=value):
+                output = io.StringIO()
+                with patch("parlor_room.audit._STRICT_FIELDS", True), redirect_stderr(output):
+                    with self.assertRaises(ValueError) as raised:
+                        audit("change_role", "ok", actor_id="actor-example", **{field: value})
+                self.assertEqual(output.getvalue(), "")
+                self.assertIn(field, str(raised.exception))
+                self.assertNotIn("secret-example", str(raised.exception))
+
+                with redirect_stderr(output):
+                    audit("change_role", "ok", actor_id="actor-example", **{field: value})
+                record = json.loads(output.getvalue())
+                del record["time"]
+                self.assertEqual(record, {"action": "change_role", "result": "ok", "actor_id": "actor-example"})
+
     def test_legacy_call(self):
         output = io.StringIO()
         with redirect_stderr(output):

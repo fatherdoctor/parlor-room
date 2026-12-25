@@ -28,8 +28,6 @@ from . import MODULES
 from .pipeline import Refusal, Stored
 
 
-BUILT = True
-
 # The clock of this file. Tests replace it.
 CLOCK = time.time
 
@@ -126,16 +124,58 @@ class Transaction:
 
 
 class Database:
-    """The file of one configured room."""
+    """The file of one room."""
 
-    configured = {}  # room ID -> Database
+    # room ID -> Database. Other threads read it while a room comes, so a change puts a new dict here. A deleted room
+    # stays in it as closed.
+    configured = {}
+    guard = threading.Lock()
     files = threading.Lock()
 
     def __init__(self, room):
         self.room = room
         self.ready = False  # the tables were checked since the start of the server
+        self.closed = False
+        self.users = 0  # the transactions that are open
+        self.idle = threading.Condition()
         self.counts = {}  # the numbers of `Notes.count` that wait
         self.counted_at = None  # when they were written last
+
+    @classmethod
+    def enter(cls, room, closed=False):
+        """Let the store open the database of one more room. A file that an open room has already is a ValueError."""
+        database = cls(room)
+        database.closed = closed
+        with cls.guard:
+            path = os.path.realpath(room.database)
+            if not closed and any(os.path.realpath(other.room.database) == path
+                                  for other in cls.configured.values() if not other.closed):
+                raise ValueError(f"The room {room.id} has the database file of another room")
+            cls.configured = {**cls.configured, room.id: database}
+
+    @contextmanager
+    def used(self):
+        """Hold the room open for one transaction. A closed room is `410 room_deleted`."""
+        with self.idle:
+            if self.closed:
+                raise Refusal(410, "room_deleted")
+            self.users += 1
+        try:
+            yield
+        finally:
+            with self.idle:
+                self.users -= 1
+                self.idle.notify_all()
+
+    def close(self):
+        """Let no new transaction in."""
+        with self.idle:
+            self.closed = True
+
+    def wait(self, seconds):
+        """Wait until the open transactions ended; False when one is still open after this time."""
+        with self.idle:
+            return self.idle.wait_for(lambda: self.users == 0, seconds)
 
     @staticmethod
     def check_private(info, name):
@@ -167,6 +207,46 @@ class Database:
                                      timeout=BUSY_SECONDS, isolation_level=None)
         connection.row_factory = sqlite3.Row
         return connection
+
+    @contextmanager
+    def look(self):
+        """Read the file from another process while the server has it open: nothing is made, changed or tidied. A file that
+        is not there is a FileNotFoundError."""
+        info = os.lstat(self.room.database)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("The database is a link or not a regular file")
+        self.check_private(info, "database file")
+        with closing(sqlite3.connect(f"file:{quote(str(self.room.database))}?mode=ro", uri=True, timeout=BUSY_SECONDS,
+                                     isolation_level=None)) as connection:
+            connection.row_factory = sqlite3.Row
+            yield Transaction(self.room, connection, CLOCK())
+
+    @contextmanager
+    def transaction(self):
+        """The one open transaction of this file. `store.transaction` is the way in for every room call; the catalog uses
+        this one for a room that is not open yet, or not any more."""
+        try:
+            connection = self.connect()
+        except DATABASE_ERRORS as error:
+            raise Refusal(503, "policy_unavailable") from error
+        with closing(connection):
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                # The clock is read after the wait for the writer before, so the times follow the order of `seq`. So is the
+                # record of the room: it can change while this waits.
+                tx = Transaction(self.room, connection, CLOCK())
+                known = self.holds_room(tx)
+            except DATABASE_ERRORS as error:
+                raise Refusal(503, "policy_unavailable") from error
+            try:
+                if not (known and self.ready):
+                    ensure_schema(tx)
+                yield tx
+            except BaseException:
+                tx.rollback()
+                raise
+            tx.commit()
+            self.ready = True
 
     def holds_room(self, tx):
         """The file already holds this room; False for a new file. The file of another room is refused."""
@@ -222,10 +302,18 @@ class Check:
 class Row:
     """The two forms of a stored message."""
 
+    # Every column of a message, and for a final message the ID of the ask that it answers.
+    SELECT = ("SELECT *, (SELECT asked.msg_id FROM messages AS asked WHERE messages.kind = 'message'"
+              " AND asked.seq = messages.for_seq) AS in_reply_to FROM messages")
+
     @staticmethod
     def columns(row):
-        """A dict of the columns of section 3.1, with `mentions` as a list."""
-        return {**dict(row), "mentions": json.loads(row["mentions"])}
+        """A dict of the columns of section 3.1, with `mentions` as a list. `in_reply_to` is there only when the message
+        answers an ask that is still stored."""
+        columns = {**dict(row), "mentions": json.loads(row["mentions"])}
+        if columns.get("in_reply_to") is None:
+            columns.pop("in_reply_to", None)
+        return columns
 
     @staticmethod
     def event(columns):
@@ -237,7 +325,9 @@ class Row:
                  "mentions": columns["mentions"]}
         if operator:
             event.update(client_msg_id=columns["client_msg_id"], standing=columns["standing"])
-        if columns["for_seq"] is not None:
+        if "in_reply_to" in columns:
+            event["in_reply_to"] = columns["in_reply_to"]
+        if columns["kind"] != "message" and columns["for_seq"] is not None:
             event["for_seq"] = columns["for_seq"]
         if columns["ref_kind"] is not None:
             event["ref"] = {"kind": columns["ref_kind"], "id": columns["ref_id"]}
@@ -295,7 +385,7 @@ class Notes:
     @staticmethod
     def page(tx, before_seq, limit):
         """The newest `limit` messages below `before_seq` (None: of all) with the notes between them, oldest first."""
-        rows = tx.execute("SELECT * FROM messages WHERE kind <> 'note' AND (:before IS NULL OR seq < :before)"
+        rows = tx.execute(Row.SELECT + " WHERE kind <> 'note' AND (:before IS NULL OR seq < :before)"
                           " ORDER BY seq DESC LIMIT :limit", {"before": before_seq, "limit": max(0, limit)}).fetchall()
         # A page that is not full reaches the start of the room, so the notes before its oldest message belong to it.
         start = rows[-1]["seq"] if rows and len(rows) == limit else 0
@@ -309,12 +399,15 @@ class Notes:
 
     @staticmethod
     def news(tx, after_seq):
-        """What the row of the room in the chat list shows: the newest line that is no note, the newest note, and with
-        `after_seq` the number of messages after it."""
+        """What the row of the room in the chat list shows: the newest line that is no note, the newest note, the
+        time of the newest line of the kind `message` (None without one), and with `after_seq` the number of messages
+        after it."""
         last = {kind: tx.execute(f"SELECT COALESCE(MAX(seq), 0) FROM messages WHERE kind {rule} 'note'").fetchone()[0]
                 for kind, rule in (("last_seq", "<>"), ("last_note", "="))}
         if not Notes.on(tx):
             last["last_note"] = 0
+        last["last_at"] = tx.execute("SELECT (SELECT created_at FROM messages WHERE kind = 'message'"
+                                     " ORDER BY seq DESC LIMIT 1)").fetchone()[0]
         if after_seq is not None:
             last["new"] = tx.execute("SELECT COUNT(*) FROM messages WHERE kind = 'message' AND seq > ?",
                                      (after_seq,)).fetchone()[0]
@@ -384,31 +477,12 @@ def ensure_schema(tx):
 @contextmanager
 def transaction(room_id):
     """The one open transaction of a room, which every room call takes as `tx` (`BEGIN IMMEDIATE`). It commits at
-    the end of the block and rolls back when the block raises."""
+    the end of the block and rolls back when the block raises. A deleted room is `410 room_deleted`."""
     database = Database.configured.get(room_id) if isinstance(room_id, str) else None
     if database is None:
         raise Refusal(404, "unknown_room")
-    try:
-        connection = database.connect()
-    except DATABASE_ERRORS as error:
-        raise Refusal(503, "policy_unavailable") from error
-    with closing(connection):
-        try:
-            connection.execute("BEGIN IMMEDIATE")
-            # The clock is read after the wait for the writer before, so the times follow the order of `seq`.
-            tx = Transaction(database.room, connection, CLOCK())
-            known = database.holds_room(tx)
-        except DATABASE_ERRORS as error:
-            raise Refusal(503, "policy_unavailable") from error
-        try:
-            if not (known and database.ready):
-                ensure_schema(tx)
-            yield tx
-        except BaseException:
-            tx.rollback()
-            raise
-        tx.commit()
-        database.ready = True
+    with database.used(), database.transaction() as tx:
+        yield tx
 
 
 def find_duplicate(tx, sender_id, client_msg_id, body):
@@ -450,8 +524,9 @@ def append(tx, message):
 
 
 def get(tx, seq):
-    """The row of one message as a dict of its columns, with `mentions` as a list of member IDs, or None."""
-    row = tx.execute("SELECT * FROM messages WHERE seq = ?", (seq,)).fetchone()
+    """The row of one message as a dict of its columns, with `mentions` as a list of member IDs, or None. A final
+    message also has `in_reply_to`, the `msg_id` of the ask that it answers, while that ask is stored."""
+    row = tx.execute(Row.SELECT + " WHERE seq = ?", (seq,)).fetchone()
     return None if row is None else Row.columns(row)
 
 

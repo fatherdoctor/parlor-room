@@ -84,8 +84,8 @@ test("the controls sit inline at the right, centered on the last line", () => {
   }
 });
 
-test("on a phone the text has the only column, so the controls go below it", () => {
-  const phone = css.match(/@media \(max-width: 44rem\) \{\n  \.composer \{([^}]*)\}/);
+test("on an upright phone the text has the only column, so the controls go below it", () => {
+  const phone = css.match(/@media \(max-width: 44rem\), \(pointer: coarse\) and \(max-height: 30rem\) and \(max-width: 60rem\) \{\n  \.composer \{([^}]*)\}/);
   assert.ok(phone, "composer.css has a phone rule for the box");
   assert.equal(phone[1].trim(), "grid-template-columns: minmax(0, 1fr);");
 });

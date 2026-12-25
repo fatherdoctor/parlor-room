@@ -12,23 +12,26 @@ import tempfile
 import threading
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room import audit, room, server
-from parlor_room.room import api, members, pipeline, rate, store
+from parlor_room.access import digest
+from parlor_room.room import api, fanout, members, pipeline, rate, store
 from parlor_room.room.pipeline import Message, Refusal
 from parlor_room.routes import Device, Request, Stream
 from parlor_room.sessions import Settings
 
 from room_fakes import NOW, FakeRoom
+from v03_fakes import FakeAccess
 
 ORIGIN = "http://parlor-room.test"
 FIXTURE = json.loads((Path(__file__).resolve().parent / "fixtures" / "room_snapshot.json").read_text("utf-8"))
 # Every key of a snapshot, written out and not read from the fixture: a key too many or too few in the fixture
 # cannot loosen the check of what the server sends.
 KEYS = {"room_generation", "room", "messages", "earlier", "allowance", "automation", "policy", "mute", "members",
-        "images", "removed", "offers"}
+        "images", "removed", "offers", "called", "people"}
 IMAGE = "5f" * 16
 RECORD = {"image_id": IMAGE, "type": "image/png", "bytes": 48213, "width": 1280, "height": 720}
 UNKNOWN_ROOM = (404, {"error": "unknown_room", "retry_after": None})
@@ -71,7 +74,7 @@ class ApiCase(unittest.TestCase):
         self.gates.store, self.gates.rate = RealStore(), rate
         self.now = NOW
         for owner, name, value in (
-                (room, "WINDOWS", False), (room, "ALLOW_STUBS", True), (store, "CLOCK", lambda: self.now),
+                (room, "WINDOWS", False),(store, "CLOCK", lambda: self.now),
                 (members, "roster", lambda tx: tx.room.members), (audit, "_STRICT_FIELDS", True),
                 (pipeline, "real_gates", lambda: self.gates), (server, "STREAM_POLL_SECONDS", 0.01)):
             self.enterContext(patch.object(owner, name, value))
@@ -99,6 +102,14 @@ class ApiCase(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(self.server.shutdown)
+
+    def use_accounts(self):
+        self.access = self.settings.access = FakeAccess([
+            {"id": name.lower(), "label": name, "role": role, "enabled": True, "mail": [], "revision": 1}
+            for name, role in (("Kite", "owner"), ("Moss", "operator"), ("Pebble", "viewer"))])
+
+    def as_person(self, account):
+        return patch.object(self, "token", self.access.sign_in(account))
 
     def open(self, method, path, data=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
@@ -149,8 +160,7 @@ class ApiCase(unittest.TestCase):
 
 
 class RouteTests(ApiCase):
-    def test_the_module_is_built_and_has_four_routes(self):
-        self.assertIs(api.BUILT, True)
+    def test_the_module_has_four_routes(self):
         self.assertEqual({key: route.action for key, route in api.ROUTES.items()}, {
             ("GET", "/api/room/events"): None, ("GET", "/api/room/history"): None,
             ("POST", "/api/room/send"): "room_send", ("GET", "/api/room/summary"): None})
@@ -182,7 +192,105 @@ class RouteTests(ApiCase):
         self.assertEqual(self.send(), refused)
 
 
+class AccountTests(ApiCase):
+    def setUp(self):
+        super().setUp()
+        self.use_accounts()
+
+    def test_each_person_has_one_post_budget_and_their_own_message_ids(self):
+        for account, numbers, expected in (("moss", range(1, 6), 200), ("moss", [6], 429), ("kite", [1], 200)):
+            with self.subTest(account=account, expected=expected), self.as_person(account):
+                for number in numbers:
+                    self.assertEqual(self.send(number, sender_id="pebble")[0], expected)
+                record = json.loads(self.log.getvalue().splitlines()[-1])
+                self.assertEqual((record["actor_id"], record["member_id"]), (account, "operator"))
+        self.assertEqual([(row["sender_id"], row["sender_role"]) for row in self.stored()],
+                         [("moss", "operator")] * 5 + [("kite", "operator")])
+
+    def test_only_the_human_authors_of_each_page_are_named(self):
+        with self.as_person("moss"):
+            self.assertEqual(self.send()[0], 200)
+        with store.transaction("desk") as tx:
+            store.append(tx, Message("rivet", "operator", f"{2:032x}", "Hello."))
+            store.append(tx, Message("pebble", "agent", f"{3:032x}", "Hello."))
+        with self.as_person("kite"):
+            self.assertEqual(self.send()[0], 200)
+        with self.as_person("pebble"):
+            response = self.open("GET", "/api/room/events?room=desk")
+            self.assertEqual(self.next_snapshot(response)["people"], {"moss": "Moss", "kite": "Kite"})
+            page = self.call("GET", "/api/room/history?room=desk&before=4")[1]
+            self.assertEqual(page["people"], {"moss": "Moss"})
+
+    def test_stream_fields_and_offers_by_role(self):
+        self.give_summaries()
+        viewer = {"room_generation", "room", "messages", "earlier", "images", "members", "removed",
+                  "policy", "mute", "offers", "people"}
+        for account, keys, words in (("kite", KEYS, ["nudge", "mute", "remove", "add"]),
+                                     ("moss", KEYS, ["nudge"]), ("pebble", viewer, [])):
+            with self.subTest(account=account), self.as_person(account):
+                response = self.open("GET", "/api/room/events?room=desk")
+                snapshot = self.next_snapshot(response)
+                self.assertEqual(set(snapshot), keys)
+                self.assertEqual(snapshot["offers"], words)
+                response.close()
+
+    def test_losing_write_access_ends_the_stream_and_refuses_repeats_and_new_posts(self):
+        with self.as_person("moss"):
+            self.assertEqual(self.send()[0], 200)
+            response = self.open("GET", "/api/room/events?room=desk")
+            self.next_snapshot(response)
+            self.access.change(lambda record: record["accounts"][1].update(role="viewer"))
+            self.append()
+            self.assertNotIn(b"event: snapshot", response.read())
+            self.gates.fanout.mentioned = ["planner-b"]
+            for number, body in ((1, "Hello."), (2, "@planner-b Hello.")):
+                self.assertEqual(self.send(number, body)[0], 403)
+            self.assertEqual(self.gates.triggers.states, {})
+            self.assertEqual(self.gates.wake.considered, [("desk", 1)])
+
+    def test_a_member_reads_only_the_operator_identity(self):
+        self.gates.fanout = fanout
+        with self.as_person("moss"):
+            self.assertEqual(self.send()[0], 200)
+        with store.transaction("desk") as tx:
+            feed = fanout.feed(tx, "planner-b", None, 10)
+        self.assertEqual(feed["items"][0]["from"], "operator")
+        self.assertNotIn("moss", json.dumps(feed).lower())
+
+
 class SnapshotTests(ApiCase):
+    def test_recent_calls_follow_the_stored_operator_mentions(self):
+        records = [replace(self.settings.room.members[0], member_id=name, handle=name)
+                   for name in ("rivet", "moss", "kite", "scout", "pebble", "juniper")]
+        cases = [
+            ("operator", "message", "@pebble", ["pebble"]),
+            ("operator", "message", "@rivet", ["rivet", "pebble"]),
+            ("operator", "message", "@moss", ["moss", "rivet", "pebble"]),
+            ("operator", "message", "@rivet @scout", ["rivet", "scout", "moss", "pebble"]),
+            ("operator", "message", "@everyone", ["rivet", "scout", "moss", "pebble"]),
+            ("operator", "message", "`@kite`", ["rivet", "scout", "moss", "pebble"]),
+            ("juniper", "message", "@moss", ["rivet", "scout", "moss", "pebble"]),
+            ("operator", "note", "For Kite", ["rivet", "scout", "moss", "pebble"]),
+        ]
+        with patch.object(members, "roster", lambda tx: records):
+            for number, (sender, kind, body, expected) in enumerate(cases, 1):
+                with self.subTest(body=body):
+                    with store.transaction("desk") as tx:
+                        role = "operator" if sender == "operator" else "agent"
+                        store.append(tx, Message(sender, role, f"{number:032x}", body, kind=kind,
+                                                 to="kite" if kind == "note" else None))
+                    self.assertEqual(self.snapshot()["called"], expected)
+
+            records.remove(next(member for member in records if member.member_id == "scout"))
+            self.gates.members.out = [{"id": "scout"}]
+            with store.transaction("desk") as tx:
+                for number in range(9, 203):
+                    store.append(tx, Message("operator", "operator", f"{number:032x}", "Hello."))
+            self.assertEqual(self.snapshot()["called"], ["rivet", "scout", "moss", "pebble"])
+            with store.transaction("desk") as tx:
+                store.append(tx, Message("operator", "operator", f"{203:032x}", "Hello."))
+            self.assertEqual(self.snapshot()["called"], ["rivet", "scout", "moss"])
+
     def test_the_removed_members_and_the_offers_have_the_form_of_the_fixture(self):
         self.gates.members.out = FIXTURE["removed"]
         snapshot = self.snapshot()
@@ -349,7 +457,7 @@ class HistoryTests(ApiCase):
         pages = 0
         while earlier is not None:
             status, page = self.history(earlier)
-            self.assertEqual((status, set(page)), (200, {"messages", "earlier", "images"}))
+            self.assertEqual((status, set(page)), (200, {"messages", "earlier", "images", "people"}))
             seqs = [message["seq"] for message in page["messages"]] + seqs
             earlier = page["earlier"]
             pages += 1
@@ -368,7 +476,7 @@ class HistoryTests(ApiCase):
 
     def test_a_page_before_the_oldest_message_is_empty(self):
         self.append()
-        self.assertEqual(self.history(1), (200, {"messages": [], "earlier": None, "images": {}}))
+        self.assertEqual(self.history(1), (200, {"messages": [], "earlier": None, "images": {}, "people": {}}))
 
     def test_a_cursor_that_is_no_number_is_refused(self):
         for before in ("", "-1", "1e3", "1.5", "%D9%A3", "5%0A", "9" * 19):
@@ -394,7 +502,7 @@ class SendTests(ApiCase):
         record = self.record()
         self.assertEqual({key: record[key] for key in record if key != "time"}, {
             "action": "room_send", "result": "accepted", "room_id": "desk", "member_id": "operator",
-            "correlation_id": row["msg_id"]})
+            "correlation_id": row["msg_id"], "actor_id": "operator", "device_id": digest(self.token)[:12]})
 
     def test_no_field_of_the_request_sets_the_sender_or_the_standing(self):
         self.send(standing="shared", sender_id="claude-a", sender_role="agent", kind="notice", trigger_id="t" * 32)
@@ -475,7 +583,17 @@ class SummaryTests(ApiCase):
 
     def test_the_row_of_an_empty_room(self):
         self.assertEqual(self.summary(), {"room_generation": self.snapshot()["room_generation"], "last_seq": 0,
-                                          "last_note": 0, "member_count": 2, "paused": False, "muted": False})
+                                          "last_note": 0, "last_at": None, "member_count": 2, "paused": False,
+                                          "muted": False})
+
+    def test_the_time_is_the_one_of_the_newest_message_and_no_other_line_moves_it(self):
+        lines = (("note", None), ("message", NOW + 60), ("note", NOW + 60), ("notice", NOW + 60), ("message", NOW + 240))
+        for number, (kind, last_at) in enumerate(lines):
+            with self.subTest(number=number, kind=kind):
+                self.now = NOW + 60 * number
+                with store.transaction("desk") as tx:
+                    store.append(tx, Message("claude-a", "agent", f"{number + 1:032x}", f"Line {number}.", kind=kind))
+                self.assertEqual(self.summary()["last_at"], last_at)
 
     def test_a_removed_member_is_not_counted(self):
         self.gates.members.records = self.settings.room.members[:1]

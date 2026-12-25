@@ -1,0 +1,96 @@
+/* New room, and the menu of a room: the layout. The colors are the tokens of shell/app.css or of the look. */
+
+/* The heading of the rooms in the chat list, with its button at the right end. A phone has only the plus. */
+.list-heading:has(> .new-room) { display: flex; flex-wrap: wrap; align-items: center; column-gap: .5rem; padding-inline-end: 0; }
+.new-room {
+  margin-inline-start: auto;
+  padding-inline: .65rem;
+  background-color: transparent;
+  color: var(--accent);
+  font-size: inherit;
+}
+.new-room > .plus { display: none; font-size: 1.35rem; line-height: 1; }
+.rooms-line { flex: 1 0 100%; min-inline-size: 0; font-weight: 400; overflow-wrap: anywhere; }
+
+/* The name has the whole title when nothing stands beside it. A long one ends with "…" (h1 in sessions/sessions.css). */
+.room-name { display: flex; align-items: center; min-width: 0; }
+.room-name:is(:only-child, :has(> .name-edit)) { grid-column: 1 / -1; }
+.name-edit { flex: 1 1 auto; min-width: 0; }
+/* The pictures of the room below its name: one row, or more at a large text size. */
+.room-pictures { --face: 2rem; display: flex; flex-wrap: wrap; align-items: center; gap: .15rem; margin-block-start: .4rem; }
+.room-pictures > button { display: grid; place-items: center; min-inline-size: 44px; min-block-size: 44px; padding: 0; border: 2px solid transparent; }
+.room-pictures > .standard { padding-inline: .5rem; }
+.room-pictures > [aria-pressed="true"] { border-color: var(--accent); background-color: var(--current); }
+
+/* The entries of the room in the menu "More", and the line below them. */
+.room-entries, .room-entries > [role="group"] { display: grid; }
+.room-entries > [role="separator"] { block-size: 1px; margin: .3rem .5rem; background: var(--line); }
+/* The menu is longer with them, so it scrolls on a low page. */
+.app-menu:has(> .room-entries) {
+  max-block-size: calc(var(--visible-height, 100dvh) - var(--bar-height) - var(--room-top, 0px) - 1.5rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+/* The dialogs. New room stands outside the view of a room, so the gap is set here too. */
+.rooms-dialog { --room-gap: max(8px, var(--corner-x)); --foot: 1rem; }
+.rooms-dialog > h2 { margin-block-end: .75rem; overflow-wrap: anywhere; }
+.rooms-dialog h3 { margin: .75rem 0 .25rem; font-size: 1rem; }
+.rooms-dialog a { color: var(--accent); }
+:is(.rooms-dialog .name-form, .name-edit) > label { display: block; margin-block-end: .25rem; }
+:is(.rooms-dialog .name-form, .name-edit) > input {
+  inline-size: 100%;
+  min-block-size: max(2.75rem, 44px);
+  padding: .45rem .75rem;
+  border: 1px solid var(--muted);
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+}
+:is(.rooms-dialog .name-form, .name-edit) > input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.rooms-dialog .actions, .name-edit .actions { display: flex; justify-content: end; gap: .5rem; margin-block-start: .5rem; }
+/* On a small page, or above the keyboard of a phone, the form scrolls under its two buttons. */
+.rooms-dialog .name-form > .actions { position: sticky; inset-block-end: calc(-1 * var(--foot)); margin-block-end: calc(-1 * var(--foot)); padding-block: .5rem var(--foot); background: var(--panel); }
+.refusal { color: var(--error); font-size: .8125rem; overflow-wrap: anywhere; }
+/* The line is there before its text, so that a refusal does not move the button under a second press. */
+.rooms-dialog .refusal { min-block-size: 1lh; margin-block-start: .5rem; }
+.room-dialog.rooms-dialog .delete { background-color: var(--error); color: var(--panel); font-size: .9375rem; font-weight: 700; }
+
+.agent-row.member { grid-template-columns: auto minmax(0, 1fr) auto; align-content: center; min-block-size: max(2.75rem, 44px); }
+.agent-row.member > .face { grid-row: 1 / span 3; }
+.agent-row.member > input { grid-column: 3; grid-row: 1 / span 3; align-self: center; margin-inline: .5rem .25rem; }
+/* A row is a label too, but no label of a field. */
+.rooms-dialog .name-form .agent-row { color: var(--text); font-size: 1rem; font-weight: 400; }
+.agent-row > .name { min-width: 0; }
+label.agent-row, .erase { cursor: pointer; }
+.rooms-dialog input[type="checkbox"] { flex: none; inline-size: 1.35rem; block-size: 1.35rem; accent-color: var(--accent); }
+.rooms-dialog .agent-row > .agent-line { color: var(--amber); }
+.rooms-dialog .agent-row[data-state="not_linked"], .rooms-dialog .agent-row[data-state="not_linked"] > .agent-line { color: var(--muted); }
+.agent-row[data-state="not_linked"] > .face { filter: grayscale(1); }
+.agent-note { font-size: .8125rem; overflow-wrap: anywhere; }
+.agent-note:not(:empty) { padding-block-end: .5rem; }
+.agent-note[data-refused] { color: var(--error); }
+.erase { display: flex; align-items: center; gap: .5rem; min-block-size: max(2.75rem, 44px); }
+.agent-order { margin: .5rem 0 0; padding: 0; list-style: none; }
+.agent-order > li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: .5rem; padding-block: .25rem; }
+.agent-order .name { min-width: 0; overflow-wrap: anywhere; }
+.agent-order [aria-disabled="true"] { opacity: .5; cursor: default; }
+
+.room > .no-agents { padding-inline: var(--room-edge); }
+
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
+  /* The name is edited in the width of the head. */
+  .room-head:has(.name-edit) > .face-row { display: none; }
+  .new-room > .words { display: none; }
+  .new-room > .plus { display: inline; }
+  /* A sheet from below, above the keyboard when it is open. */
+  .room-dialog.rooms-dialog {
+    --foot: max(1rem, var(--corner-bottom));
+    inset-block: auto calc(100% - var(--visible-top, 0px) - var(--visible-height, 100%));
+    width: 100%;
+    max-width: none;
+    max-height: calc(var(--visible-height, 100%) - 2rem);
+    margin: 0;
+    padding: 1rem var(--sheet-side) var(--foot);
+  }
+}

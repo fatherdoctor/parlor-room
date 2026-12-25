@@ -64,7 +64,9 @@ def random_gemini_row(rng, number, hours):
                    "<ADDITIONAL_METADATA>hidden</ADDITIONAL_METADATA>")
         return {**row, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": content}, [body]
     if form == "reply":
-        return {**row, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": body}, [body]
+        status = rng.choice(("DONE", "CANCELED"))
+        stopped = ["[Request interrupted by user]"] if status == "CANCELED" else []
+        return {**row, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": status, "content": body}, [body, *stopped]
     if form == "tool":
         status = rng.choice(tuple(GEMINI_LABELS))
         return {**row, "source": "MODEL", "type": "GENERIC", "status": status}, [GEMINI_LABELS[status]]

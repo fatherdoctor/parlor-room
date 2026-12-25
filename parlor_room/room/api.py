@@ -7,19 +7,23 @@ image routes are in a file of their own.
 
 import json
 import re
+from copy import copy
 from dataclasses import replace
 from functools import wraps
 
+from .. import routes
 from ..routes import Response, Route, Stream
 from ..site_config import OPERATOR_ID
-from . import pipeline
+from . import catalog, pipeline
 from .pipeline import PostContext, Principal, Refusal
 
 
-BUILT = True
-
 # The number of messages in one page of `/history`, as in the snapshot.
 HISTORY_MESSAGES = 80
+CALL_HISTORY_MESSAGES = 200
+
+VIEWER_KEYS = ("room_generation", "room", "messages", "earlier", "images", "members", "removed", "policy",
+               "mute", "people", "offers")
 
 HEX_ID = re.compile(r"[0-9a-f]{32}")
 # A `seq`, short enough for an integer of the database.
@@ -35,7 +39,7 @@ IMAGE_KEYS = ("image_id", "type", "bytes", "width", "height", "removed")
 
 def refusal_response(refusal):
     """The HTTP answer of a refusal. The page reads `error` and `retry_after`; the audit record gets the word."""
-    return Response(refusal.code, {"error": refusal.error, "retry_after": refusal.retry_after},
+    return Response(refusal.code, {"error": refusal.error, "retry_after": refusal.retry_after, **getattr(refusal, "more", {})},
                     audit={"code": refusal.error})
 
 
@@ -51,9 +55,11 @@ def refusing(handler):
 
 
 def configured_room(request, room_id):
-    for room in request.settings.rooms:
+    for room in catalog.open_rooms(request.settings):
         if room.id == room_id:
             return room
+    if catalog.is_deleted(request.settings, room_id):
+        raise Refusal(410, "room_deleted")
     raise Refusal(404, "unknown_room")
 
 
@@ -66,30 +72,55 @@ def describe_room(room):
             "links": {link.kind: {"label": link.label, "url": link.url} for link in room.links}}
 
 
-def offers(room):
-    """What the operator can do with a member of this room. Each word is a route of `settings_api.py`, which refuses
+def offers(room, role="owner"):
+    """What this role can do with a member of this room. Each word is a route of `settings_api.py`, which refuses
     what is not here. A one-to-one chat is its one member, so nobody leaves it."""
-    return ["nudge", "mute"] if room.form == "direct" else ["nudge", "mute", "remove", "add"]
+    words = ["nudge", "mute"] if room.form == "direct" else ["nudge", "mute", "remove", "add"]
+
+    return [word for word in words if routes.permitted(role, routes.PERMISSIONS["POST", f"/api/room/{word}"])]
 
 
-def snapshot(gates, room_id):
+def people(access, messages):
+    """Look up just this page's human authors, outside the room transaction to preserve lock order."""
+    authors = {message["sender_id"] for message in messages if message["role"] == "user"}
+    accounts = getattr(access, "accounts", None)
+    if not authors or not callable(accounts):
+        return {}
+    return {row["id"]: row["label"] for row in accounts()["accounts"] if row["id"] in authors}
+
+
+def called_members(tx):
+    """Member IDs from the latest operator messages, in message and mention order."""
+    rows = tx.execute("SELECT mentions FROM messages WHERE sender_role = 'operator' AND kind = 'message'"
+                      " ORDER BY seq DESC LIMIT ?", (CALL_HISTORY_MESSAGES,))
+    return list(dict.fromkeys(member for row in rows for member in json.loads(row["mentions"])))
+
+
+def snapshot(gates, room_id, role="owner", access=None):
     """One stream snapshot in bytes."""
+    from . import fanout
     with gates.store.transaction(room_id) as tx:
-        wakes = gates.wake.summary(tx) or {}
-        data = {**gates.store.summary(tx), "room": describe_room(tx.room),
-                "allowance": wakes.get("allowance") or {}, "automation": wakes.get("automation") or {},
-                "removed": gates.members.removed(tx), "offers": offers(tx.room)}
+        writer = routes.permitted(role, "operator")
+        data = {**gates.store.summary(tx), "room": {**describe_room(tx.room), "needs_mention": not fanout.Audience.one(tx)},
+                "removed": gates.members.removed(tx), "offers": offers(tx.room, role)}
+        if writer:
+            wakes = gates.wake.summary(tx) or {}
+            data.update(allowance=wakes.get("allowance") or {}, automation=wakes.get("automation") or {},
+                        called=called_members(tx))
         for key, module, empty in SUMMARY_KEYS:
             value = getattr(gates, module).summary(tx)
             data[key] = empty() if value is None else value
+    data["people"] = people(access, data["messages"])
+    if not writer:
+        data = {key: data[key] for key in VIEWER_KEYS}
     return json.dumps(data, ensure_ascii=True, separators=(",", ":")).encode()
 
 
-def snapshots(gates, room_id, first):
+def snapshots(gates, room_id, role, access, first):
     yield first
     while True:
         try:
-            current = snapshot(gates, room_id)
+            current = snapshot(gates, room_id, role, access)
         except Refusal:
             # The headers are sent, so no refusal can follow. The page connects again and gets it as an answer.
             return
@@ -101,7 +132,9 @@ def events(request):
     room = queried_room(request)
     gates = pipeline.real_gates()
     # Built before the stream starts, so a room that cannot be read is a refusal and not an empty stream.
-    return Stream(snapshots(gates, room.id, snapshot(gates, room.id)))
+    role, access = request.device.role, request.settings.access
+    first = snapshot(gates, room.id, role, access)
+    return Stream(snapshots(gates, room.id, role, access, first))
 
 
 @refusing
@@ -124,6 +157,7 @@ def history(request):
                 data["earlier"] = oldest
             data["images"] = {names[seq]: {key: record[key] for key in IMAGE_KEYS if key in record}
                               for seq, record in gates.images.describe(tx, list(names)).items()}
+    data["people"] = people(request.settings.access, data["messages"])
     return Response(200, data)
 
 
@@ -135,8 +169,9 @@ def post_context(request, room):
         raise Refusal(422, "invalid_message")
     if image is not None and not (isinstance(image, str) and HEX_ID.fullmatch(image)):
         raise Refusal(422, "invalid_image")
-    return PostContext(room.id, Principal(OPERATOR_ID, "operator"), client_msg_id, text,
-                       device_owner=request.device.id, image=image)
+    account = request.device.account_id
+    return PostContext(room.id, Principal(account, "operator"), client_msg_id, text,
+                       device_owner=account, image=image)
 
 
 @refusing
@@ -151,7 +186,12 @@ def send(request):
         with request.settings.access.locked():
             if not request.device.allowed():
                 return Response(401, {"error": "Open a one-time Parlor Room link"}, audit=audit)
-            stored = pipeline.operator_post(pipeline.real_gates(), ctx)
+            gates = pipeline.real_gates()
+            if ctx.image is not None:
+                from .api_images import AccountImages
+                gates = copy(gates)
+                gates.images = AccountImages(gates.images)
+            stored = pipeline.operator_post(gates, ctx)
     except Refusal as refusal:
         response = refusal_response(refusal)
         return replace(response, audit={**audit, **response.audit})
@@ -163,7 +203,7 @@ def send(request):
 def summary(request):
     """What the room's row in the chat list shows while another chat is open. `last_seq` is the newest line that is no
     note, and `last_note` the newest note; each is 0 when there is none. With `after`, the newest line that the device
-    showed, `new` counts the messages after it."""
+    showed, `new` counts the messages after it. `last_at` is the time of the newest message, or None: notes do not count."""
     room = queried_room(request)
     after = request.query.get("after", [None])[0]
     if after is not None and not CURSOR.fullmatch(after):

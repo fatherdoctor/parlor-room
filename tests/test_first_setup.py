@@ -2,13 +2,17 @@ import contextlib
 import io
 import json
 import os
+import shlex
+import socket
 import stat
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from parlor_room import config_store
-from parlor_room.server import main
+from parlor_room.main import main
+from parlor_room.server import Server
 from parlor_room.sessions import Settings
 
 
@@ -22,6 +26,15 @@ def run(*argv):
         except SystemExit as exc:
             code = exc.code
     return code, out.getvalue(), err.getvalue()
+
+
+def name_of(uid):
+    """The name the check prints for an account, as it finds one on this host."""
+    try:
+        import pwd  # Not on Windows, where the warning line is never printed.
+        return pwd.getpwuid(uid).pw_name
+    except (ImportError, KeyError):  # An account of a container can have no name.
+        return str(uid)
 
 
 class FirstSetupTests(unittest.TestCase):
@@ -126,10 +139,112 @@ class FirstSetupTests(unittest.TestCase):
         self.assertIn("Session helper-one (claude):", out)
         self.assertIn("Session helper-two (gemini):", out)
 
+    @unittest.skipIf(os.name == "nt", "a Windows host runs no room")
+    def test_check_says_what_the_rooms_of_a_site_need(self):
+        site = {**self.existing(), "sessions": []}
+        example = str(Path(site["access_file"]).parent / "agents.sock")
+        grant = {"registrations": [{"uid": 4243, "dir": str(self.root / "links"), "providers": ["claude"],
+                                    "roots": [str(self.root)]}]}
+        room = {"rooms": [{"id": "desk", "label": "Desk", "database": str(self.root / "desk.sqlite3"),
+                           "member_socket": str(self.root / "desk.sock"), "members": []}]}
+        self.path.write_text(json.dumps(site))
+        before = run("check", self.path)[1].splitlines()
+        # What is added to the site, and the words of the one line more; None is no line.
+        for name, added, words in (("nothing", {}, None),
+                                   ("registrations only", grant, ('"agent_socket"', example)),
+                                   ("the key as the line shows it", {**grant, "agent_socket": example}, None),
+                                   ("a group room", {**grant, **room}, ('"Desk"', "page"))):
+            with self.subTest(name):
+                self.path.write_text(json.dumps({**site, **added}))
+                code, out, err = run("check", self.path)
+                self.assertEqual(code, 0, err)
+                more = [line for line in out.splitlines() if line not in before]
+                self.assertEqual(len(more), 0 if words is None else 1, out)
+                for word in words or ():
+                    self.assertIn(word, more[0])
+
     def test_check_names_an_unready_access_folder(self):
         config = self.existing()
         os.chmod(Path(config["access_file"]).parent, 0o755)
         self.assertIn("Owner access: not ready", run("check", self.path)[1])
+
+    @unittest.skipIf(os.name == "nt", "a Windows host has no file modes to open")
+    def test_check_warns_when_another_account_can_write_the_configuration(self):
+        """One table of cases: the check still says Valid and exits 0, and the one line gives the exact command."""
+        self.existing()
+        text = self.path.read_text()
+        shared = self.root / "shared"
+        shared.mkdir()
+        (shared / "config.json").write_text(text)
+        spaced = self.root / "my configs"
+        spaced.mkdir()
+        (spaced / "config.json").write_text(text)
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "config.json").write_text(text)
+        os.chmod(elsewhere, 0o777)
+        links = self.root / "links"
+        links.mkdir()
+        os.symlink(elsewhere / "config.json", links / "config.json")
+
+        def warning(folder):
+            return (f"Warning: {folder} can be written by another account. "
+                    f"Close it: chmod go-w {shlex.quote(str(folder))}")
+
+        before = os.getcwd()
+        os.chdir(shared)
+        try:
+            here = Path(os.getcwd())
+            # (what, the path, the mode of the file, the mode of its folder, the exit status, the one line)
+            table = (("a file of 0600", self.path, 0o600, 0o700, 0, None),
+                     ("a file of 0644", self.path, 0o644, 0o700, 0, None),
+                     ("a file of 0664", self.path, 0o664, 0o700, 0, warning(self.path)),
+                     ("a file of 0666", self.path, 0o666, 0o700, 1, None),
+                     ("a folder of 0775", shared / "config.json", 0o600, 0o775, 0, warning(shared)),
+                     ("an open folder", shared / "config.json", 0o600, 0o777, 0, warning(shared)),
+                     ("an open folder with the sticky bit", shared / "config.json", 0o600, 0o1777, 0, None),
+                     ("a path with a space", spaced / "config.json", 0o600, 0o777, 0, warning(spaced)),
+                     ("a link into an open folder", links / "config.json", 0o600, 0o700, 0,
+                      warning(Path(os.path.realpath(elsewhere)))),
+                     ("a relative path in an open folder", "config.json", 0o600, 0o777, 0, warning(here)))
+            for name, path, file_mode, folder_mode, status, line in table:
+                with self.subTest(name):
+                    os.chmod(path, file_mode)
+                    os.chmod(Path(path).parent, folder_mode)
+                    code, out, err = run("check", path)
+                    self.assertEqual(code, status, err)
+                    if status:
+                        # A file that every account can write is refused before any warning: `serve` refuses it too.
+                        self.assertIn("chmod o-w", err)
+                        self.assertEqual(out, "")
+                        continue
+                    self.assertIn("Valid", out.splitlines()[0])
+                    # The whole line, so a wrong command, a glued period or an unquoted path fails here.
+                    self.assertEqual([found for found in out.splitlines() if found.startswith("Warning")],
+                                     [] if line is None else [line], out)
+        finally:
+            os.chdir(before)
+            os.chmod(shared, 0o700)
+
+    @unittest.skipIf(os.name == "nt" or not os.geteuid(), "an unprivileged account must own the file")
+    def test_check_names_the_owner_of_a_file_of_another_account(self):
+        """As root the line names the owner and gives no chown; as another account it gives the chown and the chmod."""
+        self.existing()
+        os.chmod(self.path, 0o664)
+        owner, other = name_of(self.path.stat().st_uid), os.geteuid() + 1
+        file_command, folder_command = shlex.quote(str(self.path)), shlex.quote(str(self.root))
+        belongs = (f"{self.path} belongs to {owner}; {self.path} can be written by another account; "
+                   f"{self.root} belongs to {owner}")
+        table = ((0, f"chmod go-w {file_command}"),
+                 (other, f"chown {name_of(other)} {file_command}; chmod go-w {file_command}; "
+                         f"chown {name_of(other)} {folder_command}"))
+        for uid, closes in table:
+            with self.subTest(uid=uid):
+                with patch("os.geteuid", return_value=uid):
+                    code, out, err = run("check", self.path)
+                self.assertEqual(code, 0, err)
+                self.assertEqual([line for line in out.splitlines() if line.startswith("Warning")],
+                                 [f"Warning: {belongs}. Close it: {closes}"], out)
 
     def test_failed_edit_is_recovered_from_the_last_good_copy(self):
         self.existing()
@@ -164,6 +279,49 @@ class FirstSetupTests(unittest.TestCase):
         config_store.save_config(self.path, config, Settings)
         self.assertEqual(json.loads(self.backup.read_text())["site"]["name"], "Workshop")
         self.assertEqual(json.loads(self.path.read_text())["site"]["name"], "Repaired")
+
+
+class NoArgumentTests(unittest.TestCase):
+    """The commands with no path, in an invented home folder."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name)
+        self.enterContext(patch.dict(os.environ, {"HOME": str(self.home)}))
+        for name in ("XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "PARLOR_ROOM_HOME"):
+            os.environ.pop(name, None)
+        self.site = self.home / ".config" / "parlor-room" / "site.json"
+
+    def test_no_site_yet(self):
+        for command in ("serve", "key", "enroll-device", "check"):
+            with self.subTest(command):
+                self.assertEqual(run(command), (1, "", "No site yet. Run: parlor-room setup\n"))
+        self.assertEqual(run("setup", "--time-zone", "Mars/Olympus")[0], 1)
+        self.assertEqual(list(self.home.iterdir()), [], "a refusal makes no folder")
+
+    def test_setup_check_and_serve_use_the_default_place(self):
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        code, _, err = run("setup", "--name", "Juniper", "--port", port)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(stat.S_IMODE(self.site.parent.stat().st_mode), 0o700)
+        self.assertEqual(run("setup", "--name", "Pebble")[0], 0)
+        self.assertEqual(json.loads(self.site.read_text())["site"]["name"], "Pebble")
+        self.assertEqual(run("check"), run("check", self.site))
+        served = []
+        with patch.object(Server, "serve_forever", lambda server, *_: served.append(server.server_address[1])):
+            self.assertEqual([run("serve")[0], run("serve", self.site)[0]], [0, 0])
+        self.assertEqual(served, [port, port])
+
+    def test_check_brings_a_lost_site_back(self):
+        for name in ("Juniper", "Pebble"):
+            self.assertEqual(run("setup", "--name", name)[0], 0)
+        self.site.unlink()
+        self.assertIn("--restore", run("check")[2])
+        self.assertEqual(run("check", "--restore")[0], 0)
+        self.assertTrue(self.site.exists())
 
 
 if __name__ == "__main__":

@@ -9,11 +9,10 @@ has no call. This file only reads it, and it counts as empty while its module do
 
 import json
 
-from . import images, members, mentions, mutes, store, triggers
+from ..site_config import OPERATOR_ID
+from . import images, in_order, members, mentions, mutes, store, triggers
 from .pipeline import Delivery
 
-
-BUILT = True
 
 # One `read` answer: at most this many `items`, and this many bytes of JSON for `triggers` and `items` together.
 MAX_ITEMS = 50
@@ -87,14 +86,20 @@ class Page:
         message = store.get(self.tx, row["seq"])
         role = "notice" if message["kind"] == "notice" else message["sender_role"]
         sender = message["sender_id"]
-        item = {"seq": message["seq"], "msg_id": message["msg_id"],
-                # The handle, never the chat name. A member that left the roster has only its ID.
-                "from": self.handles.get(sender, sender) if role == "agent" else sender, "role": role}
+        if message["sender_role"] == "operator":
+            # A person is always "operator" to an agent, whatever ID is stored.
+            sender = OPERATOR_ID
+        elif role == "agent":
+            # The handle, never the chat name. A member that left the roster has only its ID.
+            sender = self.handles.get(sender, sender)
+        item = {"seq": message["seq"], "msg_id": message["msg_id"], "from": sender, "role": role}
         if role == "operator":
             item["standing"] = message["standing"]
         item.update(time=message["created_at"], body=message["body"], mentions_you=bool(row["mentioned"]))
         if message["kind"] == "working":
             item.update(kind="working", for_seq=message["for_seq"])
+        if "in_reply_to" in message:
+            item["in_reply_to"] = message["in_reply_to"]
         ask = self.asks.get(message["seq"])
         if ask is not None:
             item.update(trigger=ask["trigger_id"], ask=ask["source"])
@@ -123,6 +128,16 @@ class Page:
             self.sent.append(row["seq"])
             taken.append(item)
         return taken
+
+
+class Audience:
+    """For whom a message of the operator is that names nobody."""
+
+    @staticmethod
+    def one(tx):
+        """Every message is for the one agent: in a direct room, and in a group room while exactly one agent is in it. A
+        muted or offline agent is in it too. The transaction of the post decides."""
+        return tx.room.form == "direct" or len(members.roster(tx)) == 1
 
 
 class Notes:
@@ -155,27 +170,36 @@ def stage(tx, stored, sender):
 
     An offline member gets its row too. A mention by the operator opens a trigger for a member that is active and
     not muted. `@everyone` of the operator mentions every member, as a message that names each of them; from an
-    agent it is text. Whether the room or the member is paused is for `triggers.open` to check; this module has no
+    agent it is text. With the answers in order (`in_order.py`) a message that asks two or more members opens the
+    trigger of the first one only, the rows stand in the order of the turn, and a `working` line for it is for the page
+    alone: its row is suppressed. Whether the room or the member is paused is for `triggers.open` to check; this module has no
     call that tells it.
     """
     message = store.get(tx, stored.seq)
     asks = sender.role == "operator" and message["kind"] == "message"
-    # In a direct room every message of the operator is for the one member.
-    everyone = asks and (tx.room.form == "direct" or mentions.whole_room(message["body"]) is True)
+    everyone = asks and (Audience.one(tx) or mentions.whole_room(message["body"]) is True)
     deliveries = []
-    for member in members.roster(tx):
+    roster = [member for member in members.roster(tx) if member.member_id != sender.member_id]
+    settings = triggers.Room.settings(tx) if asks else {}
+    turn = asks and in_order.Order.on(settings) and len(roster if everyone else message["mentions"]) > 1
+    if turn:
+        roster = in_order.Order.arranged(roster, (settings["order"] or ()) if everyone else message["mentions"])
+    unseen = message["kind"] == "working" and in_order.Turn.known(tx, message["for_seq"])
+    for member in roster:
         member_id = member.member_id
-        if member_id == sender.member_id:
-            continue
         # An unclear answer hides the message and keeps the member asleep, as in the pipeline.
         state = "staged" if mutes.hides(tx, member_id, message) is False else "suppressed"
+        if unseen:
+            state = "suppressed"
         offline = members.active(tx, member_id) is not True
         mentioned = everyone or member_id in message["mentions"]
         tx.execute("INSERT INTO deliveries (seq, member_id, state, offline, mentioned) VALUES (?, ?, ?, ?, ?)",
                    (stored.seq, member_id, state, int(offline), int(mentioned)))
         deliveries.append(Delivery(member_id, state, offline, mentioned))
-        if asks and mentioned and state == "staged" and not offline:
+        if asks and mentioned and state == "staged" and not offline and not turn:
             triggers.open(tx, member_id, stored.seq, sender.member_id)
+    if turn:
+        in_order.Turn(tx, stored.seq, sender.member_id).ask_next(settings)
     return deliveries
 
 
@@ -214,16 +238,17 @@ def feed(tx, member_id, after_seq, limit):
 
 def ack(tx, member_id, through_seq):
     """Move the member's acknowledgement forward, at most to the end of the unbroken run of fetched rows; return
-    `acked_through` and `unread`. A row that was never fetched stops the run; a hidden or pruned one does not."""
+    `acked_through` and `unread`. A row that was never fetched stops the run; a hidden or pruned one does not.
+    An ask below the mark that its turn made unread again (`triggers.Steps.begin`) is acknowledged too."""
     mark = Cursor.acked_through(tx, member_id)
     reach = tx.execute(
         "SELECT MAX(seq) FROM deliveries WHERE member_id = :member AND state = 'fetched' AND seq > :mark"
         " AND seq <= :through AND NOT EXISTS (SELECT 1 FROM deliveries AS missed WHERE missed.member_id = :member"
         " AND missed.state = 'staged' AND missed.seq > :mark AND missed.seq < deliveries.seq)",
         {"member": member_id, "mark": mark, "through": through_seq}).fetchone()[0]
+    tx.execute("UPDATE deliveries SET state = 'acked' WHERE member_id = ? AND state = 'fetched' AND seq <= ?",
+               (member_id, min(mark, through_seq) if reach is None else reach))
     if reach is not None:
-        tx.execute("UPDATE deliveries SET state = 'acked' WHERE member_id = ? AND state = 'fetched' AND seq <= ?",
-                   (member_id, reach))
         tx.execute("INSERT OR REPLACE INTO delivery_marks (member_id, acked_through) VALUES (?, ?)",
                    (member_id, reach))
     return Cursor.state(tx, member_id)

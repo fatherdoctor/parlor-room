@@ -39,6 +39,8 @@ one is `409 stale_revision`.
 | `handoffs` | 0 (default) to 5 for each operator message | |
 | `reply_wait` | 60 to 900 seconds, default 180 | |
 | `working_life` | 3,600 to 43,200 seconds, default 14,400 | |
+| `in_order` | `true` asks the members of one message one after another; default `false` | |
+| `order` | `null` (the order of the room), or a list of member IDs for `@everyone` | |
 | `auto_wakes_per_hour` | | `null`, or 1 to 336 |
 
 An `end` that is not later than its `start` is on the next day, so `00:00` to `00:00` is the whole day.
@@ -63,11 +65,9 @@ from datetime import datetime, timedelta, timezone
 from importlib import import_module
 from zoneinfo import ZoneInfo
 
-from ..site_config import valid_time_zone
+from ..site_config import MAX_SESSION_ID, valid_time_zone
 from .pipeline import Decision, Refusal
 
-
-BUILT = True
 
 HOUR = 3600
 
@@ -94,6 +94,9 @@ ROOM_KEYS = {
     "handoffs": ("whole", (0, 5), 0),
     "reply_wait": ("whole", (60, 900), 180),
     "working_life": ("whole", (1 * HOUR, 12 * HOUR), 4 * HOUR),
+    "in_order": ("flag", None, False),
+    # An ID that is not in the room is skipped, so a member can leave and come back without a change here.
+    "order": ("members", 64, None),
 }
 MEMBER_KEYS = {
     "paused": ("flag", None, False),
@@ -206,6 +209,10 @@ class Check:
         if form == "word" and isinstance(value, str) and value in limits:
             return value
         if form == "flag" and type(value) is bool:
+            return value
+        if (form == "members" and isinstance(value, list) and len(value) <= limits
+                and all(isinstance(member_id, str) and 0 < len(member_id) <= MAX_SESSION_ID for member_id in value)
+                and len(set(value)) == len(value)):
             return value
         # Not `isinstance`: True is not a number of seconds.
         if form == "whole" and type(value) is int and limits[0] <= value <= limits[1]:
@@ -373,7 +380,8 @@ class Rules:
         room = self.room
         return {"revision": self.revision, "preset": room["preset"], "paused": room["preset"] == "paused",
                 "window": room["window"], "handoffs": room["handoffs"], "reply_wait": room["reply_wait"],
-                "working_life": room["working_life"], "may_send": True, "send_reason": None}
+                "working_life": room["working_life"], "in_order": room["in_order"], "order": room["order"],
+                "may_send": True, "send_reason": None}
 
 
 class Budget:

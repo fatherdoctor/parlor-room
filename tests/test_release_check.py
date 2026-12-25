@@ -242,6 +242,14 @@ class SnapshotTest(unittest.TestCase):
         self.assertIn(message, result.stdout + result.stderr)
         self.assertNotIn("Verified commit:", result.stdout)
 
+    def test_a_tag_names_the_version_of_the_package(self):
+        self.write("pyproject.toml", (self.repo / "pyproject.toml").read_text().replace('"1.0"', '"1.2.0-beta.1"'))
+        self.commit()
+        for tag in ("v1.2.0-beta.1", "v1.2.0"):
+            self.git("tag", tag)
+        self.assert_refused(self.run_check("v1.2.0"), "pyproject.toml has the version 1.2.0-beta.1")
+        self.assertIn("Installed page: HTTP 200", self.run_check("v1.2.0-beta.1").stdout)
+
     def test_unit_failure_is_not_a_verified_release(self):
         self.assert_failure("tests/test_snapshot.py", "raise AssertionError('unit failed')\n", "unit failed")
 

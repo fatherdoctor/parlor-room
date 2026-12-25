@@ -4,9 +4,9 @@
 .status-row:not(.visually-hidden) {
   display: flex;
   align-items: baseline;
-  width: min(100%, 50rem);
+  width: min(100%, 50rem - 2 * var(--scrollbar));
   margin: calc(4px - var(--events-end)) auto 0;
-  padding: 0 var(--room-side) var(--events-end);
+  padding: 0 max(0px, var(--room-side) - var(--scrollbar)) var(--events-end);
   color: var(--muted);
   font-size: .75rem;
   line-height: 1.4;
@@ -31,7 +31,7 @@
   }
 }
 /* A tap opens the bar of a code block below the finger. The browser must not move the text for it. */
-.history { --events-end: 2rem; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.history { --events-end: 2rem; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-gutter: stable both-edges; }
 
 /* The space for the round corners of a phone comes from shell/layout.css. The messages keep the line of the message box. */
 .events, .conversation-footer {
@@ -40,6 +40,8 @@
   /* The same edge as in a room (room-feed/room-feed.css). */
   padding-inline: var(--room-side);
 }
+/* The gutter of the scrollbar is a part of the space at the sides. */
+.events { width: min(100%, 50rem - 2 * var(--scrollbar)); padding-inline: max(0px, var(--room-side) - var(--scrollbar)); }
 
 .events {
   --transcript-gutter: 14px;
@@ -124,8 +126,39 @@
   line-height: 1.35;
   text-align: end;
 }
+.receipt .says { display: block; padding: 3px calc(.75rem + 26px) 0 0; color: var(--muted); font-size: .8125rem; line-height: 1.35; text-align: end; }
 .receipt .again::after { content: ""; position: absolute; inset: min(0px, (100% - 44px) / 2) 0; }
 .copy { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
+/* The pictures of a message, over its text: one in its own shape, two to four as squares in a grid. row.js sets the ratio and
+   the width from the stored size, so the place is there before the picture is and stays when it does not come. */
+/* A bubble is as wide as what is in it, and a picture lies in its place without a width of its own. So the place has a fixed
+   width, and only its limit is a part of the bubble. */
+.pictures { max-inline-size: 100%; }
+.pictures:not([data-count="1"]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; inline-size: 26rem; }
+.pictures:not(:has(+ .copy:empty)) { margin-block-end: .4rem; }
+.picture-open {
+  display: block;
+  position: relative;
+  min-width: 44px;
+  min-height: 44px;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: .5rem;
+  background-color: color-mix(in srgb, currentColor 10%, transparent);
+  color: inherit;
+  aspect-ratio: 1;
+}
+.pictures[data-count="1"] > .picture-open {
+  inline-size: min(26rem, var(--picture-width), 22rem * var(--picture-ratio));
+  aspect-ratio: var(--picture-ratio);
+}
+.picture-open > :is(img, canvas) { position: absolute; inset: 0; display: block; inline-size: 100%; block-size: 100%; object-fit: cover; }
+.picture-missing { display: grid; position: absolute; inset: 0; place-items: center; padding: .25rem; font-size: .75rem; font-weight: 500; line-height: 1.3; text-align: center; overflow-wrap: anywhere; }
+.picture-gone { margin: 0; align-self: center; font-size: .8125rem; }
+.image-scroll canvas { display: block; }
 /* One quiet line between two bubbles, 4px from each: the gap of the list is taken back. */
 .activity { min-width: 0; margin-block: calc(4px - .7rem); }
 .activity:first-child, .load-earlier + .activity { margin-block-start: 0; }
@@ -143,7 +176,7 @@
 .activity summary .row-meta { flex: none; margin: 0; white-space: nowrap; }
 .activity summary .row-meta:is(.activity-done, .activity-now) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .activity summary :is(.activity-time, .activity-clock) { margin-inline-start: .3em; }
-.activity:not([data-live]) :is(.activity-now, .activity-clock), .activity[data-live] :is(.activity-done, .activity-time) { display: none; }
+.activity:not([data-live]) :is(.activity-now, .activity-clock, .heard-now), .activity[data-live] :is(.activity-done, .activity-time, .heard-done) { display: none; }
 /* The mark of the message above lies on the right end of the line. */
 .message:has(> .receipt) + .activity summary { padding-inline-end: calc(.75rem + 26px); }
 /* The finger gets the line, the space around it and the empty edges of both bubbles, but not a press on "Tap again". */
@@ -163,44 +196,25 @@
 .activity-title { margin: 0 0 .25rem; color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
 .activity-failed .activity-title, .notice.error { color: var(--error); }
 
-.message-actions { display: flex; gap: .25rem; }
-.message-actions button {
-  padding: .2rem .35rem;
-  background-color: transparent;
-  color: var(--muted);
-  font-size: .8rem;
-}
-.message-actions button:is(:hover, :focus-visible), .message-actions button[data-done] { color: var(--accent); }
 .row-time { user-select: none; }
-@media (min-width: 44.0625rem) {
-  .message { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: .5rem; align-items: start; }
+/* The time of a line of steps is as quiet as the time of a bubble (.stamp). It stands behind the line, for the pointer, for
+   the keyboard and while the line is open. On a phone it waits for a swipe (below). */
+.activity summary .row-time { visibility: hidden; order: 1; margin-inline-start: .6rem; color: var(--muted); font-size: .6875rem; font-variant-numeric: tabular-nums; }
+.activity[open] > summary .row-time, .activity summary:is(:hover, :focus-visible) .row-time { visibility: visible; }
+@media not ((max-width: 44rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
+  .message { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
   .message > .body { grid-area: 1 / 1; }
   .message > .receipt { grid-area: 2 / 1; }
-  /* The two buttons are as high as a bubble of one line, so that they push no message away. */
-  .message-actions { grid-area: 1 / 2; margin-block: -3px; }
-  .activity .row-time { margin-right: .5rem; }
 }
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   .events { touch-action: pan-y pinch-zoom; overflow-x: clip; }
   .events pre { overflow: auto; }
-  .events .activity .row-time {
+  .events .activity > summary .row-time {
     position: absolute;
     left: calc(100% + .5rem);
     top: 0;
     visibility: hidden;
   }
   .events[data-times] .activity summary { transform: translateX(-4.5rem); }
-  .events[data-times] .activity .row-time { visibility: visible; }
-  .message-actions {
-    position: absolute;
-    right: 0;
-    top: 0;
-    z-index: 2;
-    background: var(--panel);
-    border-radius: .4rem;
-  }
-  .message-actions button, .message .code-copy { min-height: 44px; min-width: 44px; }
-  .events .message:not(.show-actions):not(:focus-within) .message-actions { visibility: hidden; }
-  /* The bar stands above the code, so while it is hidden it must take no space. */
-  .events .message:not(.show-actions):not(:focus-within) .code-bar { display: none; }
+  .events[data-times] .activity > summary .row-time { visibility: visible; }
 }

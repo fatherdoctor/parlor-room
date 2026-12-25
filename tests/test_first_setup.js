@@ -1,66 +1,74 @@
+// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
+// The page of a site without an agent: "Add your first agent". The fake server is the one of tests/test_onboard_page.js.
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const { pathToFileURL } = require("node:url");
-const { FakeNode, fakeDocument } = require("./test_device_prefs.js");
+const { test } = require("node:test");
+// The checks look for this name in a test file to know that it needs a browser.
+require("playwright");
+const { agentOf, until, withPage } = require("./test_onboard_page.js");
 
-const web = path.join(__dirname, "../parlor_room/web");
-const html = fs.readFileSync(path.join(web, "index.html"), "utf8");
-const app = require("./web_source.js").appSource();
-
-// The conversation area, with the hint the page starts with.
-function container() {
-  const node = new FakeNode("div");
-  node.append(new FakeNode("p"));
-  return node;
+for (const width of [1280, 360]) {
+  test(`at ${width} px the three steps: the command for each program, Copy, and the card in the third`, async () => {
+    await withPage(async ({ page, server, cardIn }) => {
+      const view = page.locator("#events .first-agent");
+      await view.getByRole("heading", { name: "Add your first agent" }).waitFor();
+      assert.equal(await view.locator(".steps > li").count(), 3);
+      for (const program of ["codex", "agy", "claude"]) {
+        await view.getByRole("button", { name: program, exact: true }).click();
+        await view.getByText(`parlor-room start-agent ${program}`).waitFor();
+        assert.doesNotMatch((await view.locator("code").allTextContents()).join("\n"), /\bjoin\b/);
+        await view.getByRole("button", { name: "Copy" }).click();
+        await page.waitForFunction(word => window.copied?.endsWith(` ${word}`), program);
+        await view.getByRole("button", { name: "Copy", exact: true }).waitFor();
+      }
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      server.agents.push(agentOf("Rivet"));
+      await cardIn(view, "Rivet").waitFor({ timeout: 4000 });
+      assert.equal(await view.locator(".pulse").count(), 0, "the card has the place of the pulse");
+    }, { width, chats: [] });
+  });
 }
 
-(async () => {
-  const { showFirstSetup } = await import(pathToFileURL(path.join(web, "settings/first-setup.js")).href);
+test("the pulse stops in a hidden page", async () => {
+  await withPage(async ({ page, hide }) => {
+    const pulse = page.locator("#events .pulse");
+    const moves = () => pulse.evaluate(node => getComputedStyle(node).animationName !== "none");
+    await pulse.waitFor();
+    assert.equal(await moves(), true);
+    await hide(true);
+    await until(async () => !await moves(), "it stands still");
+    await hide(false);
+    await until(moves, "it goes on");
+  }, { chats: [] });
+});
 
-  const doc = fakeDocument([["dialog", "add-agent-dialog"]]);
-  globalThis.document = doc;
-  const events = container();
-  const statuses = [];
-  const show = () => showFirstSetup(doc, events, { name: "Back office" }, (...status) => statuses.push(status));
-  const panel = show();
-  assert.deepEqual(events.childNodes, [panel], "the empty page replaces the select-a-session hint");
-  assert.equal(panel.localName, "section");
-  assert.equal(panel.getAttribute("class"), "first-setup");
-  assert.equal(panel.getAttribute("aria-labelledby"), "first-setup-title");
-  const [title, intro, add] = panel.childNodes;
-  assert.equal(title.id, "first-setup-title");
-  assert.equal(title.textContent, "Back office");
-  assert.match(intro.textContent, /^No agents yet\./);
-  assert.equal(add.textContent, "Add an agent");
-  assert.equal(add.getAttribute("aria-controls"), "add-agent-dialog");
-  assert.deepEqual(statuses, [["plain", "No agents yet"]]);
-  assert.equal(doc.getElementById("add-agent-dialog").open, false);
-  add.fire("click");
-  assert.equal(doc.getElementById("add-agent-dialog").open, true);
+test("a refresh of the empty list keeps the typed word and the focus", async () => {
+  await withPage(async ({ page, cardIn, refresh, hasFocus }) => {
+    const field = cardIn(page.locator("#events"), "Moss").getByLabel("@ name");
+    await field.fill("pebble");
+    await refresh();
+    await refresh();
+    await page.waitForTimeout(100);
+    assert.deepEqual([await field.inputValue(), await hasFocus(field)], ["pebble", true]);
+  }, { chats: [], agents: [agentOf("Moss")] });
+});
 
-  // The messages module draws over the panel with its own nodes; the panel must come back after that.
-  events.replaceChildren(new FakeNode("article"));
-  const again = show();
-  assert.deepEqual(events.childNodes, [again]);
-  assert.equal(again.firstChild.textContent, "Back office");
+test("with every agent put off the page still offers each one", async () => {
+  await withPage(async ({ page, cardIn }) => {
+    const view = page.locator("#events .first-agent");
+    await view.getByRole("button", { name: "Allow Moss" }).click();
+    await cardIn(view, "Moss").waitFor();
+  }, { chats: [], agents: [agentOf("Moss", { state: "not_now" })] });
+});
 
-  // A site with no usable name still gets a heading, and model or site text never becomes markup.
-  for (const site of [undefined, {}, { name: "" }, { name: 7 }]) {
-    const fallback = showFirstSetup(doc, container(), site, () => {});
-    assert.equal(fallback.firstChild.textContent, "Parlor Room");
+test("without the routes the page names the site and says how to link an agent, and 503 is a line", async () => {
+  const line = "The answers cannot be read.";
+  for (const [status, json] of [[404, { error: "not_found" }], [403, { error: "not_allowed" }], [503, { error: "agents_off", line }]]) {
+    await withPage(async ({ page }) => {
+      const view = page.locator("#events .first-agent");
+      if (status === 503) return view.getByText(line).waitFor();
+      await view.getByRole("heading", { name: "Example site" }).waitFor();
+      assert.match(await view.getByRole("link").getAttribute("href"), /\/docs\/linking-agents\.md$/);
+      return assert.equal(await view.locator(".steps").count(), 0);
+    }, { chats: [], refuse: word => word === "GET" ? { status, json } : null });
   }
-  const marked = showFirstSetup(doc, container(), { name: "<b>x</b>" }, () => {});
-  assert.deepEqual(marked.firstChild.childNodes.map(node => [node.nodeType, node.data]), [[3, "<b>x</b>"]]);
-
-  // The page names the dialog the button opens, and only an empty roster loads the module.
-  assert.match(html, /<dialog id="add-agent-dialog"[^>]*aria-labelledby="add-agent-title"/);
-  assert.match(html, /README section "Add an agent"/);
-  assert.match(app, /\} else showNoSessions\(\);/);
-  assert.match(app, /else if \(!sessions\.length\) showNoSessions\(\);/, "unlinking the last agent shows it too");
-  assert.match(app, /import\("\.\.\/settings\/first-setup\.js"\)\.then\(setup => setup\.showFirstSetup\(document, events, site, setSessionStatus\)\);/);
-  console.log("first setup: ok");
-})().catch(error => {
-  console.error(error);
-  process.exitCode = 1;
 });

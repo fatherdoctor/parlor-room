@@ -18,10 +18,12 @@ const RECEIPT_WORDS = { sent: "Sent", delivered: "Received", unsent: "Not sent",
 export const isMarked = delivery => delivery !== null && Object.hasOwn(RECEIPT_WORDS, delivery);
 
 // The mark on the lower edge of the bubble, in a room too. messages.css draws the sign, so the text holds only the word. A
-// message that did not arrive has a line below the bubble instead, and a press on it calls `again`.
+// message that did not arrive has a line below the bubble instead, and a press on it calls `again`. A line without `again` only
+// says something, such as that the message waits in a queue.
 export function Receipt({ delivery, line, again }) {
   const word = RECEIPT_WORDS[delivery];
-  return html`<span class="receipt" data-word=${word}><span class="sign" aria-hidden="true"></span>${line
+  return html`<span class="receipt" data-word=${word}><span class="sign" aria-hidden="true"></span>${line && !again
+    ? html`<span class="word visually-hidden">${word}. </span><span class="says" role="status">${line}</span>` : line
     ? html`<button type="button" class="again" onMouseDown=${keepFocus} onClick=${onPress(again)}>${line}</button>`
     : html`<span class="word visually-hidden">${word}</span>`}</span>`;
 }

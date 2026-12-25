@@ -132,7 +132,7 @@ test("the name before a note is the @ name of today, in every kind of text, and 
   await emit(snapshotOf(notes, { members: members.map(member => member.id === "moss" ? { ...member, handle: "fern" } : member) }));
   await page.locator(".mention", { hasText: "@fern" }).first().waitFor();
   assert.deepEqual(await mentions(), ["@fern", "@fern", "@fern", "@fern"]);
-  assert.equal(await page.locator(".feed .message button:not(.name)").count(), 0, "nothing to press but the sender");
+  assert.equal(await page.locator(".feed .message button:not(.name, .code-copy)").count(), 0, "nothing to press but the sender");
   assert.equal(await page.locator(".feed .receipt, .new-line button").count(), 0);
   assert.deepEqual(sends, []);
 }));
@@ -227,7 +227,7 @@ test("the row of the room counts messages, and a dot says that there are notes",
         await page.waitForTimeout(50);
       }
     };
-    await row.locator("small", { hasText: "3 agents" }).waitFor();
+    await row.locator(".session-list-status", { hasText: "3 agents" }).waitFor();
     assert.equal(await row.locator(".unread, .new-notes").count(), 0, "the first look starts the count");
     last = { last_seq: 4, last_note: 9, new: 0 };
     await refresh();

@@ -1,5 +1,6 @@
 """Bounded, read-only local transcripts and a narrow owner input client."""
 
+import contextlib
 import json
 import os
 import re
@@ -11,11 +12,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Literal, NamedTuple
+from urllib.parse import unquote
 from uuid import UUID
 
+from . import pictures as media
 from .local_socket import peer_uid
-from .snapshot import SHORTENED, Snapshot, shown_answer, transcript_detail
-from .messages import MessageError, display_text, validate_message
+from .snapshot import SHORTENED, Snapshot, session_context, shown_answer, transcript_detail
+from .messages import TERMINAL_MULTILINE, MessageError, display_text, typed_text, validate_message
 
 
 MAX_TAIL = 256 * 1024
@@ -24,6 +27,10 @@ MAX_HISTORY_SCAN = 4 * MAX_TAIL
 # bound the reading itself: one record with its pictures, and all picture text of one snapshot or page.
 MAX_RECORD = 12 * 1024 * 1024
 MAX_PICTURE_SCAN = 48 * 1024 * 1024
+# How far back a gate looks for the prompt of the latest turn: one turn with many tool results is long.
+MAX_TURN_SCAN = 64 * 1024 * 1024
+# `(id, text)` of no turn.
+NO_TURN = (None, None)
 # The text of finished blocks that an adapter keeps in memory between two snapshots.
 MAX_HELD = 2 * MAX_HISTORY_SCAN
 # The last bytes of a transcript, compared at the next read: did it only grow?
@@ -33,6 +40,9 @@ PICTURE_TEXT = re.compile(rb"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/=]{16384,}")
 # The signs that Claude puts before the text of a prompt with pictures.
 PICTURE_SIGNS = re.compile(r"\s*(?:\[Image #\d+\]\s*)+")
 PICTURE_NOTICE = "Image not shown"
+PICTURE_LEFT = "A picture is still in the box of the terminal. Remove it there."
+# How many uncertain sends the server asks the gate of Gemini about at once. The answer must fit in 1024 bytes.
+MAX_ASKED = 8
 TURN_DURATION = object()
 MAX_EVENTS = 80
 MAX_TEXT = 6000
@@ -44,6 +54,30 @@ RECEIPT_CLOCK_MARGIN = 2
 # the watch: a later send, or the terminal, is the place to check after that.
 LATE_RECEIPT_SECONDS = 120
 ENDED = "The agent has ended."
+# In the place of a transcript's device and inode: the conversation has no file yet. Claude Code makes the file with
+# the first message, and after `/clear` the same process starts another one.
+NEW = "new"
+
+
+def new_place(path, uid):
+    """True when a transcript that does not exist yet may come at this path: no part of the path is a link, and the
+    folder that will hold the file is a real folder of the account `uid` (None: of any account)."""
+    path = os.fspath(path)
+    try:
+        folder = os.lstat(os.path.dirname(path))
+    except OSError:
+        return False
+    return (os.path.realpath(path) == path and stat.S_ISDIR(folder.st_mode)
+            and (uid is None or folder.st_uid == uid))
+
+
+def is_written(path):
+    """True when the transcript is there as a regular file. Only then can a process that took the place of the pinned
+    one be the same conversation, started again: with no file, nothing connects the two."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def text(value):
@@ -86,13 +120,46 @@ def claude_queued(row):
     return who, prompt
 
 
+def claude_context(row):
+    """The session fields that this row holds. None stands for a value that the page cannot show: it still ends the
+    older value, so a session with no branch checked out does not show the branch from before."""
+    if row.get("isSidechain"):
+        return {}  # A helper has a model of its own.
+    kind, message = row.get("type"), row.get("message")
+    held = {"branch": row.get("gitBranch")}
+    if kind == "assistant" and isinstance(message, dict) and message.get("model") != "<synthetic>":
+        held.update(model=message.get("model"), effort=row.get("effort"))
+    elif kind == "permission-mode" or (kind == "user" and not claude_hidden(row) and not claude_peer(row)):
+        held["permission_mode"] = row.get("permissionMode")
+    shown = session_context(held)
+    if shown.get("branch") == "HEAD":
+        del shown["branch"]
+    return {key: shown.get(key) for key, value in held.items() if value is not None}
+
+
+# What Claude Code writes into the transcript when a person interrupts a turn.
+CLAUDE_INTERRUPTS = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")
+# The limit of one stop request at the gate, and what the page reads for each word of a refusal.
+STOP_SECONDS = 1.5
+STOP_ENDED = "The turn ended."
+STOP_TEXT_LEFT = "Stopped. There is text in the terminal's box."
+STOP_REFUSALS = {
+    "ended": STOP_ENDED,
+    "dialog": "Could not stop: a question or a menu is open in the terminal.",
+    "draft": "Could not stop: there is text in the terminal's box.",
+    "busy": "Could not stop: try again in a moment.",
+    "again": "Could not stop: Stop works once for a turn, and not within 5 seconds of another.",
+    "off": "Could not stop: browser input is off.",
+    "unknown": "Could not stop: the terminal could not be checked.",
+    "unconfirmed": "Could not stop: the terminal did not confirm the key.",
+}
+
+
 def claude_notice_text(value):
     if not isinstance(value, str):
         return False
     body = value.strip()
-    return body.startswith(("<bash-input>", "<bash-stdout>", "<bash-stderr>")) or body in (
-        "[Request interrupted by user]", "[Request interrupted by user for tool use]",
-    )
+    return body.startswith(("<bash-input>", "<bash-stdout>", "<bash-stderr>")) or body in CLAUDE_INTERRUPTS
 
 
 def claude_operator_text(value):
@@ -125,14 +192,101 @@ def claude_text_event(role, body):
         body = claude_typed(body)
     if role == "user" and claude_notice_text(body):
         return [DisplayRow("notice", "system", text(body))]
-    if role != "user":
+    if role != "user" or claude_operator_text(body):
         return [DisplayRow("message", role, shown_answer(body, MAX_TEXT))]
-    if claude_operator_text(body):
-        return [DisplayRow("message", role, text(body))]
     return []
 
 
+def picture_prompt(row):
+    queued = claude_queued(row)
+    if queued and queued[0] == "human" and row["attachment"].get("inlinedImagePaths"):
+        content = queued[1]
+        paths = row["attachment"]["inlinedImagePaths"]
+    elif (row.get("type") == "user" and not claude_peer(row) and isinstance(row.get("message"), dict)
+          and row["message"].get("role") == "user"):
+        content = row["message"].get("content")
+        paths = None
+    else:
+        return None
+    blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
+    if not all(isinstance(b, dict) and b.get("type") in ("text", "image") for b in blocks):
+        return None
+    count = sum(b["type"] == "image" for b in blocks)
+    if not count and not paths:
+        return None
+    body = "\n".join(b["text"] for b in blocks if b["type"] == "text" and isinstance(b.get("text"), str))
+    signs = PICTURE_SIGNS.match(body)
+    numbers = re.findall(r"\[Image #\d+\]", signs[0]) if signs else []
+    if signs:
+        body = body[signs.end():]
+        if body.endswith("\n") and CLAUDE_PASTE.fullmatch(body, 0, len(body) - 1):
+            body = body[:-1]
+    body = claude_typed(body)
+    if not count and isinstance(paths, list):
+        count = len(numbers) or len(paths)
+    if numbers and len(numbers) != count:
+        count = -1
+    return body, count, paths
+
+
+class HiddenPaths(NamedTuple):
+    prompt: str
+    names: list
+
+
+class PicturePrompt(NamedTuple):
+    prompt: str | None
+    names: list | None
+    message: str
+    hashed: str
+    count: int
+    recorded: float | None
+
+
+def picture_record(row):
+    """Keep only matching fields, even in the cache of parsed records."""
+    prompt = row.get("promptId")
+    prompt = prompt if media.is_name(prompt) else None
+    if row.get("isSidechain") or row.get("isCompactSummary"):
+        return None
+    if row.get("isMeta") and prompt:
+        message = row.get("message")
+        body = transcript_detail(message.get("content")) if isinstance(message, dict) else ""
+        paths = row.get("inlinedImagePaths")
+        if paths is None:
+            paths = re.findall(r"\[Image(?: #\d+)?: (?:source: )?([^\]\n]+)\]", body)
+        return HiddenPaths(prompt, media.names(paths))
+    data = picture_prompt(row)
+    if data is None or claude_hidden(row):
+        return None
+    body, count, paths = data
+    attachment = row.get("attachment")
+    value = attachment.get("source_uuid") if isinstance(attachment, dict) else None
+    value = value or row.get("uuid")
+    if media.is_name(value):
+        return PicturePrompt(prompt, None if paths is None else media.names(paths), value, media.digest(body), count,
+                             recorded_time(row.get("timestamp")))
+
+
+def proofs(records):
+    """The hidden path record can be on either side of its visible prompt."""
+    hidden = {}
+    for record in records:
+        if isinstance(record, HiddenPaths):
+            hidden.setdefault(record.prompt, []).extend(record.names)
+    result = {}
+    for record in records:
+        if isinstance(record, PicturePrompt):
+            paths = hidden.get(record.prompt, []) if record.names is None else record.names
+            if paths and len(paths) == record.count and record.recorded is not None:
+                result[record.message] = {"names": paths, "hash": record.hashed, "time": record.recorded}
+    return result
+
+
 def display(row):
+    if not claude_hidden(row) and claude_queued(row) and (data := picture_prompt(row)):
+        return [*claude_text_event("user", data[0]), DisplayRow("notice", "system", PICTURE_NOTICE)]
+
     message = row.get("message", row)
     if claude_peer(row) and not (row.get("isSidechain") or row.get("isCompactSummary")):
         content = message.get("content", message.get("text")) if isinstance(message, dict) else None
@@ -141,7 +295,7 @@ def display(row):
     taken_in = claude_queued_text(row)
     if taken_in is not None:
         # The person wrote it while a turn ran, and the turn took it in.
-        return [DisplayRow("message", "user", text(taken_in))]
+        return [DisplayRow("message", "user", shown_answer(taken_in, MAX_TEXT))]
     queued = claude_queued(row)
     if queued and queued[0] == "peer" and not (row.get("isSidechain") or row.get("isCompactSummary")):
         body = transcript_detail(queued[1])
@@ -223,7 +377,9 @@ def gemini_user_text(row):
     prefix = "<USER_REQUEST>\n"
     if not content.startswith(prefix):
         return content
-    request, boundary, envelope = content[len(prefix):].partition("\n</USER_REQUEST>\n")
+    # The last end mark is the program's own. An earlier one is a line of the message, and a text cut there would be the
+    # receipt of another, shorter message.
+    request, boundary, envelope = content[len(prefix):].rpartition("\n</USER_REQUEST>\n")
     if not boundary or not envelope.startswith("<ADDITIONAL_METADATA>"):
         return None
     _, end, rest = envelope.partition("</ADDITIONAL_METADATA>")
@@ -235,7 +391,7 @@ def gemini_user_text(row):
     return request
 
 
-def claude_user_text(row):
+def claude_user_text(row, *, raw=False):
     if claude_hidden(row) or claude_peer(row) or row.get("type") != "user":
         return None
     message = row.get("message")
@@ -245,25 +401,27 @@ def claude_user_text(row):
     if (isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict)
             and content[0].get("type") == "text" and not content[0].get("thought")):
         content = content[0].get("text")
-    content = claude_typed(content)
-    return content if claude_operator_text(content) else None
+    decoded = claude_typed(content)
+    return (content if raw else decoded) if claude_operator_text(decoded) else None
 
 
-def claude_queued_text(row):
+def claude_queued_text(row, *, raw=False):
     """Text typed while a Claude turn runs: Claude Code records it as a queued_command attachment."""
     queued = None if claude_hidden(row) else claude_queued(row)
     if not queued or queued[0] != "human":
         return None
-    prompt = claude_typed(queued[1])
-    return prompt if claude_operator_text(prompt) else None
+    prompt = queued[1]
+    decoded = claude_typed(prompt)
+    return (prompt if raw else decoded) if claude_operator_text(decoded) else None
 
 
-def claude_waiting_text(row):
+def claude_waiting_text(row, *, raw=False):
     """Text that waits in the queue of Claude Code: recorded at Enter, long before the turn that takes it."""
     if row.get("type") != "queue-operation" or row.get("operation") != "enqueue":
         return None
-    content = claude_typed(row.get("content"))
-    return content if claude_operator_text(content) else None
+    content = row.get("content")
+    decoded = claude_typed(content)
+    return (content if raw else decoded) if claude_operator_text(decoded) else None
 
 
 def claude_prompt_text(row):
@@ -274,8 +432,11 @@ def claude_prompt_text(row):
 
 def claude_receipt_text(row):
     """Operator text that proves a send arrived in the session, also while it only waits in the queue."""
-    prompt = claude_prompt_text(row)
-    return prompt if prompt is not None else claude_waiting_text(row)
+    for read in (claude_user_text, claude_queued_text, claude_waiting_text):
+        value = read(row, raw=True)
+        if value is not None:
+            return value
+    return None
 
 
 # The rows of Antigravity that hold the answer of a tool. Newer versions write GENERIC for all of them. Other kinds are its own
@@ -313,6 +474,32 @@ def gemini_pictures(row):
         isinstance(item, dict) and str(item.get("mime_type")).startswith("image/") for item in media)
 
 
+def gemini_media_names(row):
+    """The last part of each name in the `media` of a prompt, in order, or None when one of them has no plain name.
+    The folder that a record names is never used."""
+    names = []
+    items = row.get("media")
+    for item in items if isinstance(items, list) else ():
+        uri = item.get("uri") if isinstance(item, dict) else None
+        if not isinstance(uri, str):
+            return None
+        name = uri.rsplit("/", 1)[-1]
+        name = unquote(name) if uri.startswith("file:") else name
+        if name in ("", ".", "..") or "/" in name or "\0" in name:
+            return None
+        names.append(name)
+    return names or None
+
+
+def gemini_message_id(path, row, info):
+    """The ID of a prompt that pictures are bound to, or None. The steps count from the start in each conversation, so the
+    transcript is a part of it. The gate and the server both make it here."""
+    step = row.get("step_index") if isinstance(row, dict) and gemini_user_text(row) is not None else None
+    if type(step) is not int or step < 0:
+        return None
+    return f"{media.digest(str(path))[:16]}:{info.st_dev}:{info.st_ino}:step-{step}"
+
+
 def gemini_calls(row):
     """The tools that one answer of the model starts. Their answers are the next steps, in the same order: that number is what
     a call and its answer have in common."""
@@ -342,8 +529,12 @@ def gemini_argument(value):
 
 def gemini_result(row):
     status, code = row.get("status"), row.get("exit_code")
-    body = transcript_detail(row.get("content"))
-    body = body[found.end():] if (found := GEMINI_TIMES.match(body)) else body
+    # A failed step can have its text in "error" alone.
+    for field in ("content", "error"):
+        body = transcript_detail(row.get(field))
+        body = body[found.end():] if (found := GEMINI_TIMES.match(body)) else body
+        if body.strip():
+            break
     if gemini_pictures(row) and (not body.strip() or body.startswith("Showing binary file")):
         body = PICTURE_NOTICE
     if status == "RUNNING":
@@ -357,7 +548,7 @@ def gemini_result(row):
     failed = status == "ERROR" or status == "DONE" and type(code) is int and code != 0
     if failed:
         label = "Tool failed" if type(code) is not int or code == 0 else f"Tool failed, exit code {code}"
-    if body.strip() and gemini_shortened(row, "content"):
+    if body.strip() and gemini_shortened(row, field):
         body = f"{body.rstrip()}\n{SHORTENED}"
     return [DisplayRow("tool", "system", body if body.strip() else label, label if body.strip() else "",
                        call_id=f"step-{row['step_index']}", failed=failed, tool_result=True)]
@@ -368,7 +559,7 @@ def display_gemini(row):
         return []
     source, kind = row.get("source"), row.get("type")
     user = gemini_user_text(row)
-    user = text(user) if user is not None else gemini_cut_prompt(row)
+    user = shown_answer(user, MAX_TEXT) if user is not None else gemini_cut_prompt(row)
     if user is not None:
         pictures = [DisplayRow("notice", "system", PICTURE_NOTICE)] if gemini_pictures(row) else []
         return [DisplayRow("message", "user", user), *pictures]
@@ -376,7 +567,9 @@ def display_gemini(row):
         content = row["content"] if isinstance(row.get("content"), str) else ""
         body = shown_answer(content, MAX_TEXT, cut=gemini_shortened(row, "content"))
         # An empty message keeps its place in the list, so the number of a tool does not depend on it. It is not shown.
-        return [DisplayRow("message", "assistant", body), *gemini_calls(row)]
+        # The person stopped the reply: the same notice that Claude Code writes into its own transcript.
+        stopped = [DisplayRow("notice", "system", CLAUDE_INTERRUPTS[0])] if row.get("status") == "CANCELED" else []
+        return [DisplayRow("message", "assistant", body), *gemini_calls(row), *stopped]
     if source == "MODEL" and kind in GEMINI_TOOLS:
         return gemini_result(row)
     return []
@@ -433,9 +626,21 @@ def recorded_time(value):
         return None
 
 
+def line_feeds(found):
+    """Normalize line endings in a provider record."""
+    return found.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def same_text(found, message, provider):
-    """A row of Claude Code is read without the marks of a paste, so a message that holds such marks itself is too."""
-    return found is not None and (found == message or (provider == "claude" and found == claude_typed(message)))
+    """Compare a record without changing the submitted text.
+
+    A record of Claude that is one text in paste marks has one reading: the paste of the text inside. It never proves
+    a message that holds those marks itself, because the paste of the inner text looks the same."""
+    if not isinstance(found, str):
+        return False
+    found = line_feeds(found)
+    wrapped = CLAUDE_PASTE.fullmatch(found) if provider == "claude" else None
+    return (wrapped[2] if wrapped else found) == message
 
 
 def matches_receipt(row, provider, message, sent_at):
@@ -500,24 +705,28 @@ class SentMessage:
     taken_back: bool = False
     # The key of the entry that shows it (`history` builds the ID of an event on it).
     entry: str | None = None
+    # It went to another conversation of the same agent, before `/clear`: no row of the new file is about it.
+    over: bool = False
 
     def is_part_of(self, content, provider):
         """True when the message is the text, or whole lines of it."""
         texts = {self.message, claude_typed(self.message)} if provider == "claude" else {self.message}
-        return isinstance(content, str) and any(f"\n{text}\n" in f"\n{content}\n" for text in texts)
+        if not isinstance(content, str):
+            return False
+        return any(f"\n{text}\n" in f"\n{line_feeds(content)}\n" for text in texts)
 
-    def replaced_by(self, younger, provider):
+    def replaced_by(self, younger):
         """True when the person sent the text again after it was taken back. The new rows are about the younger message."""
-        return self.taken_back and any(same_text(sent.message, self.message, provider) for sent in younger)
+        return self.taken_back and any(sent.message == self.message for sent in younger)
 
     def see(self, row, provider, entry):
-        if self.entry is not None:
+        if self.entry is not None or self.over:
             return
         if provider == "claude" and row.get("type") == "queue-operation":
-            operation, content = row.get("operation"), claude_typed(row.get("content"))
+            operation, content = row.get("operation"), row.get("content")
             if operation == "popAll":
                 # The whole queue went back into the box: a row for each message, one row for all of them, or no text.
-                if self.queued and (content is None or self.is_part_of(content, provider)):
+                if self.queued and (content is None or self.is_part_of(claude_typed(content), provider)):
                     self.taken_back = True
             elif not same_text(content, self.message, provider):
                 return
@@ -631,6 +840,107 @@ def complete_lines_backwards(source, end, scan, blocks=None):
         yield 0, stop, suffix
 
 
+class ReadOnce:
+    """Read blocks without retaining or changing them. Stop needs the exact prompt for draft cleanup."""
+
+    def __init__(self, floor):
+        self.floor = floor
+
+    def read(self, source, start, end):
+        if end < self.floor:
+            return None
+        source.seek(start)
+        chunk = source.read(end - start)
+        if len(chunk) != end - start:
+            return None
+        return chunk, [start + found.start() for found in re.finditer(rb"\n", chunk)]
+
+
+class LatestTurn:
+    """`(id, text)` of the prompt that started the latest turn of a transcript, also when it stands far back.
+
+    The first look reads backwards from the end until a row decides, at most MAX_TURN_SCAN bytes. The answer is kept
+    with the identity of the file and the place read so far, so the next look reads only the rows that came since then.
+    `decide` takes one row as bytes and gives `(id, text)`, NO_TURN for a row that ends the turn, or None for a row that
+    says nothing about it."""
+
+    def __init__(self, decide):
+        self.decide = decide
+        self.forget()
+
+    def forget(self):
+        self.key, self.through, self.mark, self.turn = None, 0, b"", NO_TURN
+        self.size, self.changed = 0, None
+
+    def read(self, source):
+        info = os.fstat(source.fileno())
+        key = info.st_dev, info.st_ino
+        changed = info.st_mtime_ns, info.st_ctime_ns
+        if key == self.key and info.st_size == self.size and changed == self.changed:
+            return self.turn
+        if (key != self.key or info.st_size < self.size
+                or info.st_size == self.size
+                or ReadBefore.end_of(source, self.size) != self.mark):
+            self.forget()
+        end = self.complete_end(source, info.st_size)
+        floor = min(end, max(self.through, info.st_size - MAX_TURN_SCAN))
+        # Without a word in the new rows the turn from before goes on, but only when all of them were read.
+        whole = floor == self.through
+        turn = self.turn if whole else NO_TURN
+        for line in self.rows_back(source, floor, end):
+            found = self.decide(line)
+            if found is not None:
+                turn = found
+                break
+        mark = ReadBefore.end_of(source, info.st_size)
+        if os.fstat(source.fileno()).st_size < info.st_size:
+            # The file got shorter during the read.
+            self.forget()
+            return NO_TURN
+        self.key, self.through, self.mark, self.turn = key, end, mark, turn
+        self.size, self.changed = info.st_size, changed
+        return turn
+
+    def complete_end(self, source, size):
+        """The place after the last complete row. `through` when no row is complete since then."""
+        end, floor = size, max(self.size, size - MAX_TURN_SCAN)
+        while end > floor:
+            start = max(floor, end - MAX_TAIL)
+            source.seek(start)
+            at = source.read(end - start).rfind(b"\n")
+            if at >= 0:
+                return start + at + 1
+            end = start
+        return self.through
+
+    @staticmethod
+    def rows_back(source, floor, end):
+        """Every complete row that lies between `floor` and `end`, newest first.
+        `complete_lines_backwards` passes over a very long row; here it is read, because it can be a prompt."""
+        def long_rows(start, stop):
+            source.seek(start)
+            return reversed(source.read(stop - start).split(b"\n")[:-1])
+
+        # One byte more: the newline before the floor shows that a row starts there.
+        scan = HistoryScan(end - floor + bool(floor), MAX_TURN_SCAN + MAX_TAIL)
+        edge = end  # The start of the oldest row so far.
+        for offset, stop, line in complete_lines_backwards(source, end, scan, ReadOnce(floor)):
+            if floor <= stop + 1 < edge:
+                yield from long_rows(stop + 1, edge)
+                edge = stop + 1
+            if offset < floor:
+                break
+            yield line
+            edge = offset
+        if edge > floor:
+            start = max(0, floor - 1)
+            source.seek(start)
+            lines = source.read(edge - start).split(b"\n")
+            # Include the first row only if it starts at byte zero. Otherwise the preceding newline, when
+            # present, makes the first complete row the second element.
+            yield from reversed(lines[int(floor > 0):-1])
+
+
 def _process_start_owned(pid, uid):
     if uid is not None:
         try:
@@ -649,7 +959,6 @@ class GateUnreachable(OSError, RuntimeError):
 
 
 class TranscriptAdapter:
-    multiline = False
     queued_input = False
     supports_approvals = False
 
@@ -663,9 +972,18 @@ class TranscriptAdapter:
         self.owner_process = owner_process
         self.owner_uid = owner_uid
         self.path = Path(path)
+        # The path that `follow` named; `adopt` makes it the path of this adapter.
+        self.wanted = self.path
+        # This adapter has opened the file of its path. A file that was there and is gone has moved; one that was
+        # never there is a conversation with no message yet.
+        self.existed = False
+        self.pictures = False
+        self.picture_messages = {}
+        self.picture_evidence = {}
         self.input_socket = input_socket
         self.input_uid = input_uid
         self.provider = provider
+        self.multiline = TERMINAL_MULTILINE[provider]
         self.receipt = None
         self.delivery = None
         # After a receipt times out: the same receipt keeps looking (late), and the warning ends at warn_until.
@@ -674,20 +992,44 @@ class TranscriptAdapter:
         # The messages of the page (SentMessage), oldest first, and where the next look at the file starts.
         self.followed = []
         self.follow_from = 0
+        self.follow_file = None  # The file that `follow_from` is a place in.
         self.owner_generation = None
         self.registered_input = False
         self.format = TRANSCRIPT_FORMATS[provider]
         self.generation = None
         self.view = None
+        self.context = {}  # The newest session fields of this generation, for `Snapshot.context`.
         self.before = ReadBefore()
+        # Stop: `(turn, owner generation, token)` of the last offer, and whether the last snapshot showed it.
+        self.stop_offer = None
+        self.stop_shown = False
+
+    def stop_token(self, gate, phase):
+        """The token of the turn that the gate offers to stop, or None. One token for one pair of turn and owner
+        generation; the turn's ID itself stays here.
+
+        The turn is at work (phase `busy`), or the gate says `question`: a question that Stop answers with no is
+        open in it. The word of such a screen can be `dialog`, which has no phase; no other `dialog` passes."""
+        controls, turn = gate.get("controls"), gate.get("turn")
+        at_work = phase == "busy" or gate.get("question") is True
+        self.stop_shown = (at_work and isinstance(controls, dict) and controls.get("stop") is True
+                           and isinstance(turn, str) and bool(turn) and bool(self.owner_generation))
+        if not self.stop_shown:
+            return None
+        if self.stop_offer is None or self.stop_offer[:2] != (turn, self.owner_generation):
+            self.stop_offer = (turn, self.owner_generation, secrets.token_hex(16))
+        return self.stop_offer[2]
 
     def owner_current(self):
         owner = self.owner_process
         return owner is None or process_start(owner["pid"]) == owner["start_ticks"]
 
     def refresh_owner(self, gate):
-        """Adopt a live same-UID owner process reported by the authenticated owner gate."""
+        """Adopt a live same-UID owner process reported by the authenticated owner gate. Never for a conversation with
+        no file: the process that ended before its first message left nothing that another one could go on with."""
         if not self.input_socket or not isinstance(gate, dict) or not gate.get("available"):
+            return False
+        if not is_written(self.path):
             return False
         owner = gate.get("owner_process")
         if (not isinstance(owner, dict)
@@ -700,9 +1042,39 @@ class TranscriptAdapter:
         self.update_owner(gate.get("generation"))
         return True
 
+    def follow(self, path):
+        """The same agent and the same process have another conversation: Claude Code after `/clear`. The registry
+        calls this for a registration whose transcript alone changed. The next call of the adapter starts the new
+        conversation with a new view, so a draft, a receipt and a Stop of the old one are refused."""
+        self.wanted = Path(path)
+
+    def adopt(self):
+        """Go to the path that `follow` named. Every call that reads or sends starts with it, under the session's
+        lock."""
+        path = self.wanted
+        if path == self.path:
+            return
+        self.path = path
+        self.existed = False
+        self.generation = None
+        self.view = None
+        self.context = {}
+        self.before = ReadBefore()
+        self.stop_offer = None
+        self.stop_shown = False
+        if self.receipt:
+            self.finish_receipt("unconfirmed")
+        # A late look would read the new file for a text that went to the old conversation.
+        self.late = None
+        self.follow_file = None
+        self.end_queue()
+        for sent in self.followed:
+            sent.over = True
+
     def moved(self) -> Snapshot:
         self.generation = None
         self.view = None
+        self.stop_shown = False
         if self.receipt:
             self.finish_receipt("unconfirmed")
         self.end_queue()
@@ -715,9 +1087,9 @@ class TranscriptAdapter:
             if sent.queued and sent.entry is None:
                 sent.taken_back = True
 
-    def follow(self, source, info):
+    def follow_sent(self, source, info):
         """Look at the new rows of the transcript for the messages that the page sent."""
-        if not self.followed:
+        if all(sent.over for sent in self.followed):
             return
         if self.follow_from > info.st_size:
             self.end_queue()
@@ -745,7 +1117,7 @@ class TranscriptAdapter:
                 step = self.format.step(row, start)
                 # One entry shows one message: of two with the same text, the older one that is not taken back.
                 for index, sent in enumerate(self.followed):
-                    if sent.replaced_by(self.followed[index + 1:], self.provider):
+                    if sent.replaced_by(self.followed[index + 1:]):
                         continue
                     before = sent.entry, sent.queued, sent.taken_back
                     sent.see(row, self.provider, f"{info.st_ino}:{step}:0")
@@ -759,6 +1131,10 @@ class TranscriptAdapter:
         return {key: value for key, value in words.items() if value}
 
     def snapshot(self) -> Snapshot:
+        self.pictures = False
+        self.picture_evidence = {}
+        self.picture_messages = {}
+        self.adopt()
         self.expire_warning()
         prefetched_gate = None
         if not self.owner_current() and self.input_socket:
@@ -772,40 +1148,76 @@ class TranscriptAdapter:
         if not self.owner_current():
             return self.moved()
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-        with os.fdopen(os.open(self.path, flags), "rb") as source:
-            info = os.fstat(source.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                raise RuntimeError("Transcript is not a regular file")
-            if self.owner_uid is not None and info.st_uid != self.owner_uid:
-                raise RuntimeError("Transcript owner changed")
-            if not info.st_nlink and self.owner_process:
+        try:
+            source = os.fdopen(os.open(self.path, flags), "rb")
+        except FileNotFoundError:
+            # Without a pinned process the rule is the old one: a transcript exists.
+            if not self.owner_process:
+                raise
+            if self.existed:
                 return self.moved()
-            generation = f"{info.st_dev}:{info.st_ino}"
+            if not new_place(self.path, self.owner_uid):
+                raise
+            # The process lives and has written no message yet: an empty conversation.
+            source = None
+        events, earlier = [], None
+        with source or contextlib.nullcontext():
+            if source is None:
+                generation, size = NEW, 0
+            else:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    raise RuntimeError("Transcript is not a regular file")
+                if self.owner_uid is not None and info.st_uid != self.owner_uid:
+                    raise RuntimeError("Transcript owner changed")
+                if not info.st_nlink and self.owner_process:
+                    return self.moved()
+                generation, size = f"{info.st_dev}:{info.st_ino}", info.st_size
+                self.existed = True
             if generation != self.generation:
-                if self.generation is not None:
-                    # Another file is another conversation.
-                    self.end_queue()
-                    self.follow_from = info.st_size
+                # The first file of a conversation that was shown as empty goes on in the same view, so a draft
+                # of the page stays valid.
+                came = self.generation == NEW and self.view is not None
+                if source is not None:
+                    if self.follow_file not in (None, generation):
+                        # Another file is another conversation, also when the session had moved in between.
+                        self.end_queue()
+                        self.follow_from = size
+                    self.follow_file = generation
                 self.generation = generation
-                self.view = secrets.token_hex(16)
+                if not came:
+                    self.view = secrets.token_hex(16)
+                self.context = {}
+            for held in (self.receipt, self.late):
+                # A message that went out before the file was there waits for the file of this same path.
+                if held and held.generation == NEW:
+                    held.generation = generation
             if self.receipt:
-                if self.receipt.generation != generation or self.receipt.offset > info.st_size:
+                if self.receipt.generation != generation or self.receipt.offset > size:
                     self.finish_receipt("unconfirmed")
-                elif self.receipt.find(source, self.provider):
+                elif source is not None and self.receipt.find(source, self.provider):
                     self.finish_receipt("confirmed")
             if self.late:
-                if self.late.generation != generation or self.late.offset > info.st_size:
+                if self.late.generation != generation or self.late.offset > size:
                     self.late = None
-                elif self.late.find(source, self.provider):
+                elif source is not None and self.late.find(source, self.provider):
                     self.finish_receipt("confirmed")
-            self.follow(source, info)
-            events, earlier = self.history(source, info, info.st_size)
+            if source is not None:
+                self.follow_sent(source, info)
+                events, earlier = self.history(source, info, size)
         can_send = False
         phase = None
+        stop = None
+        self.stop_shown = False
         status = "View only. Send from the terminal."
         if self.input_socket:
             try:
                 gate = prefetched_gate if prefetched_gate is not None else self.exchange({"type": "status"}, timeout=0.7)
+                reported = gate.get("owner_process")
+                if source is None and isinstance(reported, dict) and any(
+                        reported.get(key) != self.owner_process[key] for key in ("pid", "start_ticks")):
+                    # The gate types into another process than the one whose empty conversation this is.
+                    return self.moved()
                 owner = gate.get("generation") if gate.get("available", True) else None
                 self.update_owner(owner)
                 if not self.owner_current():
@@ -813,13 +1225,21 @@ class TranscriptAdapter:
                 # Only a registered gate reports a live owner. Scratch probes
                 # still wait for a receipt before accepting another submission.
                 self.registered_input = bool(owner) and isinstance(gate.get("owner_process"), dict)
+                if self.provider == "gemini":
+                    # Its transcript does not hold these fields.
+                    self.context = session_context(gate.get("context"))
                 can_send = gate.get("ready") is True
+                self.pictures = gate.get("pictures") is True
                 phase = gate.get("phase") if gate.get("phase") in ("idle", "busy") else None
+                stop = self.stop_token(gate, phase) if self.registered_input else None
                 self.check_receipt_deadline(phase)
                 if can_send:
-                    if gate.get("reason") == "dialog":
-                        # It blocks nothing: a message still sends, and the question stays open.
+                    if gate.get("reason") == "dialog" or (stop and gate.get("question") is True):
+                        # It blocks nothing: a message still sends, and the question stays open. A question
+                        # with a Stop to offer is named also when the word of its screen is `busy`.
                         status = "A question is open in the terminal."
+                    elif gate.get("attached") is True and phase != "busy":
+                        status = PICTURE_LEFT
                     else:
                         status = "Working" if phase == "busy" else "Connected"
                 else:
@@ -846,13 +1266,22 @@ class TranscriptAdapter:
                 self.check_receipt_deadline(None)
         if not self.owner_current():
             return self.moved()
-        return {"events": events, "pending": [], "status": status,
-                "send": can_send and (self.receipt is None or self.registered_input), "generation": self.view,
-                "delivery": self.delivery, "earlier": earlier, "phase": phase, **self.followed_words()}
+        result = {"events": events, "pending": [], "status": status,
+                  "send": can_send and (self.receipt is None or self.registered_input), "generation": self.view,
+                  "delivery": self.delivery, "earlier": earlier, "phase": phase, **self.followed_words()}
+        if self.pictures:
+            result["pictures"] = True
+        if self.context:
+            result["context"] = dict(self.context)
+        if self.stop_shown and stop:
+            # Only with a stop to offer; the other keys of `TurnControls` stay empty for a terminal. A turn that
+            # can be stopped is not over, also while a question is open in it and the look gives no phase.
+            result["controls"] = {"active": True, "queued": [], "more": False, "stop": stop, "run": None}
+        return result
 
-    def parsed(self, line, offset):
-        """The time, the step and the display rows of one record; for the record of a turn's length the mark
-        TURN_DURATION and the seconds; None for a line that is no record."""
+    def parsed(self, line, offset, info=None):
+        """The time, step, display rows, session fields and picture receipt fields of one record; for the record of a turn's
+        length the mark TURN_DURATION and the seconds in place of step and rows; None for a line that is no record."""
         try:
             row = json.loads(line)
         except (ValueError, RecursionError):
@@ -860,18 +1289,26 @@ class TranscriptAdapter:
         if not isinstance(row, dict):
             return None
         recorded = recorded_time(row.get(self.format.timestamp_key))
+        context = claude_context(row) if self.provider == "claude" else {}
         if (self.provider == "claude" and row.get("type") == "system"
                 and row.get("subtype") == "turn_duration" and not claude_hidden(row)):
             milliseconds = row.get("durationMs")
             known = type(milliseconds) in (int, float) and 0 <= milliseconds <= 2**53 - 1
-            return recorded, TURN_DURATION, milliseconds / 1000 if known else None
-        return recorded, self.format.step(row, offset), self.format.display(row)
+            return recorded, TURN_DURATION, milliseconds / 1000 if known else None, context, None
+        proof = picture_record(row) if self.provider == "claude" else None
+        if self.provider == "gemini" and info is not None and row.get("media") and (message := gemini_message_id(self.path, row, info)):
+            # It names the message and proves nothing: only the gate can compare the copies.
+            proof = PicturePrompt(None, None, message, "", 0, None)
+        return recorded, self.format.step(row, offset), self.format.display(row), context, proof
 
     def history(self, source, info, end, *, paging=False, before=None):
         cutoff = time.time() - 2 * 60 * 60
         week = time.time() - 7 * 86400
         newest_first = []
+        self.picture_messages = {}
+        records = []
         seen = set()
+        met = set()  # The session fields that a newer row of this read has settled.
         earlier = None
         duration = None
         scan = HistoryScan(MAX_HISTORY_SCAN - 2 * MARK - int(paging))
@@ -882,12 +1319,23 @@ class TranscriptAdapter:
             known.records = {}
         for offset, stop, line in complete_lines_backwards(source, end, scan, known):
             place = offset, stop
-            record = parsed_before[place] if place in parsed_before else self.parsed(line, offset)
+            record = parsed_before[place] if place in parsed_before else self.parsed(line, offset, info)
             if not paging:
                 known.records[place] = record
             if record is None:
                 continue
-            recorded, step, entries = record
+            recorded, step, entries, context, proof = record
+            if proof:
+                records.append(proof)
+            if not paging:
+                for key, value in context.items():
+                    if key in met:
+                        continue
+                    met.add(key)
+                    if value is None:
+                        self.context.pop(key, None)
+                    else:
+                        self.context[key] = value
             if step is TURN_DURATION:
                 duration = entries
                 continue
@@ -914,11 +1362,14 @@ class TranscriptAdapter:
             for index, entry in reversed(display):
                 if len(newest_first) >= MAX_EVENTS and (paging or (recorded is not None and recorded < cutoff)):
                     cursor = f"row:{stop + 1}:{index + 1}"
+                    self.picture_evidence = proofs(records[::-1])
                     newest_first.reverse()
                     return newest_first, cursor if recorded is not None and recorded >= week else None
                 seen.add((step, index))
                 event = {"id": f"{info.st_ino}:{step}:{index}", "kind": entry.kind,
                          "role": entry.role, "text": entry.text}
+                if isinstance(proof, PicturePrompt) and (entry.role == "user" or entry.text == PICTURE_NOTICE):
+                    self.picture_messages[event["id"]] = proof.message
                 if entry.summary:
                     event["summary"] = entry.summary
                 if entry.direction:
@@ -936,6 +1387,7 @@ class TranscriptAdapter:
                 if recorded is not None and recorded >= 1:
                     event["timestamp"] = int(recorded)
                 newest_first.append(event)
+        self.picture_evidence = proofs(records[::-1])
         newest_first.reverse()
         return newest_first, earlier if earlier is not None else scan.earlier
 
@@ -948,6 +1400,7 @@ class TranscriptAdapter:
                 raise ValueError("Invalid history block position")
         raw_position = isinstance(end, str) and end.startswith("scan:")
         end = int(end[5:] if raw_position else end)
+        self.adopt()
         if not self.owner_current() or not self.view or generation != self.view:
             raise ValueError("The conversation changed")
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -1006,17 +1459,66 @@ class TranscriptAdapter:
         if now - self.receipt.idle_since >= RECEIPT_MARGIN:
             self.finish_receipt("unconfirmed", late=True)
 
-    def send(self, message, generation, message_id=None):
-        validate_message(message, multiline=self.multiline)
+    def picture(self, receipt, call):
+        if not self.input_socket or self.provider != "claude":
+            raise ValueError
+        reply = self.exchange({"type": "picture", "picture": receipt, "call": call}, timeout=2)
+        return reply["data"], reply["caption"]
+
+    def late_receipts(self, submissions):
+        """The message ID of each of these sends that the gate of Gemini has proven by now. It types nothing."""
+        if not self.input_socket or self.provider != "gemini" or not self.pictures:
+            return {}
+        try:
+            reply = self.exchange({"type": "picture_receipts", "transcript": self.generation,
+                                   "submissions": submissions}, timeout=0.7)
+        except (OSError, RuntimeError, ValueError):
+            return {}
+        found = reply.get("receipts")
+        if not isinstance(found, dict):
+            return {}
+        return {key: value for key, value in found.items() if key in submissions and media.is_name(value)}
+
+    def send_pictures(self, message, generation, submission, records):
+        if not self.pictures:
+            return {"state": "unsent"}
+        try:
+            return self.send(message, generation, batch=(submission, records))
+        except (GateUnreachable, ValueError):
+            return {"state": "unsent"}
+
+    def send(self, message, generation, message_id=None, *, batch=None):
+        # The page, this server and the gate agree on the text: the gate does the same before its own check.
+        message = typed_text(message)
+        validate_message(message, multiline=self.multiline, pictures=batch is not None)
         if not self.input_socket:
             raise ValueError("This session accepts input in the terminal")
+        self.adopt()
         if not self.owner_current():
             raise MessageError(ENDED)
         if self.receipt and not self.registered_input:
             raise ValueError("Wait for the receipt of the previous message.")
-        info = self.path.stat(follow_symlinks=False)
-        if not self.view or generation != self.view or self.generation != f"{info.st_dev}:{info.st_ino}" or not stat.S_ISREG(info.st_mode):
+        try:
+            info = self.path.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            # The first message of a conversation makes its file. Only a snapshot that showed the empty
+            # conversation sets NEW, so for every other state the comparison below refuses.
+            info = None
+        current = NEW if info is None else f"{info.st_dev}:{info.st_ino}"
+        if (not self.view or generation != self.view or self.generation != current
+                or (info is not None and not stat.S_ISREG(info.st_mode))):
             raise ValueError("The transcript changed. Wait for the live view to refresh.")
+        if batch:
+            submission, records = batch
+            headers, body = media.packet(records)
+            try:
+                return self.exchange({"type": "send_pictures", "transcript": self.generation, "text": message,
+                                      "owner_generation": self.owner_generation, "submission": submission,
+                                      "pictures": headers}, timeout=9, body=body)
+            except GateUnreachable:
+                return {"state": "unsent"}
+            except (OSError, RuntimeError, ValueError):
+                return {"state": "unsure"}
         sent_at = time.time()
         try:
             result = self.exchange({"type": "send", "transcript": self.generation, "text": message,
@@ -1029,7 +1531,7 @@ class TranscriptAdapter:
         if result.get("accepted") is True:
             self.finish_receipt("confirmed")
         elif result.get("reason") == "unconfirmed":
-            self.receipt = Receipt(message, self.generation, info.st_size, sent_at)
+            self.receipt = Receipt(message, self.generation, info.st_size if info is not None else 0, sent_at)
             self.delivery = "pending"
             self.late = None
             self.warn_until = None
@@ -1039,8 +1541,8 @@ class TranscriptAdapter:
         else:
             raise ValueError("The operator input gate did not accept the message")
         if message_id:
-            if not self.followed:
-                self.follow_from = info.st_size
+            if all(sent.over for sent in self.followed):
+                self.follow_from = info.st_size if info is not None else 0
             self.followed = [*self.followed[1 - MAX_FOLLOWED:], SentMessage(message_id, message, sent_at,
                                                                                queued=result.get("queued") is True)]
         return self.delivery
@@ -1049,9 +1551,42 @@ class TranscriptAdapter:
         raise ValueError("Answer in the terminal")
 
     def control(self, action, token, generation, message=None):
-        raise ValueError("Use the terminal controls")
+        """Stop the turn that the last snapshot offered: one request to the gate, never a second one.
 
-    def exchange(self, request, *, timeout):
+        It returns when the gate pressed the key. Every refusal is a `MessageError` whose sentence the page shows
+        as it is. An answer that did not come is a `RuntimeError`; the stream then shows what happened.
+        """
+        self.adopt()
+        offer = self.stop_offer
+        if (action != "stop" or message is not None or not self.input_socket or not self.stop_shown
+                or offer is None or not self.owner_current()):
+            raise ValueError("Use the terminal controls")
+        turn, owner, current = offer
+        if (not isinstance(token, str) or not secrets.compare_digest(token.encode(), current.encode())
+                or not self.view or generation != self.view or owner != self.owner_generation
+                or not self.generation):
+            raise ValueError("The turn changed. Wait for the live view to refresh.")
+        try:
+            result = self.exchange({"type": "stop", "transcript": self.generation, "turn": turn,
+                                    "owner_generation": owner}, timeout=STOP_SECONDS)
+        except GateUnreachable as exc:
+            raise RuntimeError("Terminal unavailable") from exc
+        except (OSError, RuntimeError, ValueError) as exc:
+            # The key may have left. The offer ends here, so this press cannot go out again.
+            self.stop_shown = False
+            raise RuntimeError("Could not stop: no answer") from exc
+        if result.get("accepted") is True and result.get("result") == "pressed":
+            self.stop_shown = False
+            if result.get("text_left") is True:
+                raise MessageError(STOP_TEXT_LEFT)
+            return
+        reason = result.get("reason")
+        if reason in ("unconfirmed", "again", "ended"):
+            self.stop_shown = False
+        raise MessageError(STOP_REFUSALS.get(reason if isinstance(reason, str) else None,
+                                             "Could not stop: the terminal did not accept it."))
+
+    def exchange(self, request, *, timeout, body=None):
         request_id = secrets.token_hex(16)
         request = {**request, "id": request_id}
         deadline = time.monotonic() + timeout
@@ -1070,6 +1605,11 @@ class TranscriptAdapter:
                 raise TimeoutError("The operator input gate did not reply")
             channel.settimeout(remaining)
             channel.sendall(json.dumps(request).encode() + b"\n")
+            if body is not None:
+                channel.sendall(body)
+                channel.shutdown(socket.SHUT_WR)
+            if request["type"] == "picture":
+                return media.read_reply(channel, request_id)
             receipt = bytearray()
             while b"\n" not in receipt and len(receipt) < 1024:
                 remaining = deadline - time.monotonic()

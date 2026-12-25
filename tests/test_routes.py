@@ -13,14 +13,22 @@ from importlib import import_module
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from parlor_room import routes, sessions
+from parlor_room import routes, sessions, site_config
+from parlor_room.__main__ import main
+from parlor_room.access import Principal, digest
 from parlor_room.routes import Response, Route
-from parlor_room.server import Server, main
+from parlor_room.server import Server, api_table
 from parlor_room.sessions import Settings
+from v03_fakes import FakeAccess, FakeReader
 
 ORIGIN = "http://parlor-room.test"
 GENERATION = "a" * 32
 PAGE = {"events": [], "earlier": None}
+# The routes of the people, with their action words. None of them is built yet.
+NOT_BUILT = {
+    ("GET", "/api/me"): None, ("POST", "/api/devices/revoke"): "device_revoke",
+    ("GET", "/api/accounts"): None, ("POST", "/api/accounts"): "account_create",
+    ("POST", "/api/accounts/update"): "account_change"}
 
 
 class FakeAdapter:
@@ -64,12 +72,21 @@ class TableTests(unittest.TestCase):
             ("GET", "/api/sessions"): None, ("GET", "/api/events"): None, ("GET", "/api/history"): None,
             ("POST", "/api/send"): "send", ("POST", "/api/control"): "turn_control",
             ("POST", "/api/decision"): "decision", ("POST", "/api/settings/color"): "set_color",
-        ("POST", "/api/settings/chat"): "set_chat", ("GET", "/api/usage"): None})
+            ("POST", "/api/settings/chat"): "set_chat", ("POST", "/api/settings/order"): "set_order",
+            ("GET", "/api/usage"): None,
+            ("GET", "/api/rooms"): None, ("POST", "/api/rooms"): "room_create",
+            ("POST", "/api/rooms/rename"): "room_rename", ("POST", "/api/rooms/delete"): "room_delete",
+            # The tap of the person at the page (design first-install.md, sections 4.1 and 4.2).
+            ("GET", "/api/agents"): None, ("POST", "/api/agents/allow"): "agent_allow",
+            ("POST", "/api/agents/not-now"): "agent_not_now", ("POST", "/api/agents/powers"): "agent_powers",
+            ("POST", "/api/agents/take-back"): "agent_take_back",
+            ("GET", "/api/picture"): None, ("POST", "/api/picture"): "picture",
+            # The mail of the people it was granted to: tests/test_mail_api.py has what they answer.
+            ("GET", "/api/mail"): None, ("GET", "/api/mail/list"): None, ("GET", "/api/mail/item"): None,
+            **NOT_BUILT})
 
     def test_the_table_is_built_from_the_room_modules_too(self):
-        self.assertEqual(routes.MODULES, ("sessions_api", "approvals_api", "settings_api", "usage_api", "room.api",
-                                          "room.settings_api", "room.api_images"))
-        for name in ("api", "settings_api", "api_images"):
+        for name in ("api", "settings_api", "api_images", "rooms_api"):
             key = ("GET", "/api/room/sample")
             route = Route(handler=Mock())
             with (self.subTest(module=name),
@@ -112,6 +129,120 @@ class TableTests(unittest.TestCase):
                   self.assertRaisesRegex(ValueError, "/api/send is named twice")):
                 main(["serve", str(config)])
             serve.assert_not_called()
+
+
+class PermissionTests(unittest.TestCase):
+    def test_every_route_of_the_real_table_has_its_row(self):
+        table = api_table()
+        routes.check_permissions(table)
+        self.assertEqual(set(routes.PERMISSIONS) - set(table), {("POST", "/api/enroll")})
+        self.assertIsNone(routes.PERMISSIONS["POST", "/api/enroll"])
+
+    def test_a_table_and_rows_that_differ_are_an_error_that_names_the_route(self):
+        table = api_table()
+        sample = {("GET", "/api/sample"): Route(handler=Mock())}
+        enroll = {("POST", "/api/enroll"): Route(handler=Mock())}
+        without_me = {key: route for key, route in table.items() if key != ("GET", "/api/me")}
+        cases = [
+            ("a route without a row", {**table, **sample}, {}, "GET /api/sample"),
+            ("a row without a route", without_me, {}, "GET /api/me"),
+            ("a row without a route, of a path that has another", table, {("GET", "/api/send"): "viewer"},
+             "GET /api/send"),
+            ("an unknown role word", table, {("GET", "/api/usage"): "admin"}, "GET /api/usage"),
+            ("a role in other letters", table, {("GET", "/api/usage"): "Owner"}, "GET /api/usage"),
+            ("no role for a route with a cookie", table, {("POST", "/api/send"): None}, "POST /api/send"),
+            ("the enrollment in a module", {**table, **enroll}, {}, "POST /api/enroll"),
+            ("a role for the enrollment", table, {("POST", "/api/enroll"): "viewer"}, "POST /api/enroll"),
+        ]
+        for name, routes_of_case, rows, named in cases:
+            with (self.subTest(name), patch.dict(routes.PERMISSIONS, rows),
+                  self.assertRaisesRegex(ValueError, f"{named} ")):
+                routes.check_permissions(routes_of_case)
+
+    def test_a_role_may_do_what_the_roles_below_it_may_and_an_unknown_one_nothing(self):
+        words = {"viewer": ("read",), "operator": ("read", "write"), "owner": ("read", "write", "administer")}
+        no_roles = (None, "", "admin", "Owner", "owner ", 2, True, ("owner",), ["owner"])
+        for role, expected in words.items():
+            with self.subTest(role=role):
+                self.assertEqual(routes.capabilities(role), expected)
+                # A role is enough for a minimum exactly when it has every word of that minimum.
+                self.assertEqual({minimum: routes.permitted(role, minimum) for minimum in words},
+                                 {minimum: set(words[minimum]) <= set(expected) for minimum in words})
+        for value in no_roles:
+            with self.subTest(value=value):
+                self.assertEqual(routes.capabilities(value), ())
+                for role in words:
+                    self.assertIs(routes.permitted(value, role), False)
+                    self.assertIs(routes.permitted(role, value), False)
+                self.assertIs(routes.permitted(value, value), False)
+
+
+class FakeTests(unittest.TestCase):
+    """The fakes of tests/v03_fakes.py, against which the later tests are written."""
+
+    def test_the_fake_access_knows_people_and_keeps_the_last_owner(self):
+        kite = {"id": "kite", "label": "Kite", "role": "owner", "enabled": True, "mail": [], "revision": 1}
+        moss = {"id": "moss", "label": "Moss", "role": "viewer", "enabled": True, "mail": ["box-1"], "revision": 1}
+        access = FakeAccess([kite, moss])
+        value = access.sign_in("moss")
+        principal = access.principal(value)
+        self.assertIsInstance(principal, Principal)
+        self.assertEqual((principal.account_id, principal.role, principal.revision, principal.mail),
+                         ("moss", "viewer", 1, ("box-1",)))
+        self.assertIsNone(access.principal("x" * 43))
+
+        listed = access.accounts()
+        self.assertEqual(listed["accounts"], [kite, moss])
+        self.assertEqual([(device["id"], device["account"], device["revision"]) for device in listed["devices"]],
+                         [(principal.device_id, "moss", 1)])
+        self.assertEqual(set(listed["devices"][0]), {"id", "account", "revision", "issued", "expires", "last_used_day"})
+        self.assertNotIn(digest(value), json.dumps(listed))
+
+        def promote(record):
+            record["accounts"][1].update(role="operator", revision=2)
+
+        def no_owner(change):
+            return lambda record: record["accounts"][0].update(change)
+
+        access.change(promote)
+        self.assertEqual(access.accounts()["accounts"][1]["role"], "operator")
+        # The cookie is of the revision before.
+        self.assertIsNone(access.principal(value))
+        for change in ({"enabled": False}, {"role": "operator"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                access.change(no_owner(change))
+        self.assertEqual(access.accounts()["accounts"][0], kite)
+
+    def test_the_fake_reader_answers_the_three_reads(self):
+        items = [{"id": f"m{number:02}", "title": f"Note {number}", "time": number,
+                  "body": "about the shelf" if number % 2 else "about the door",
+                  "status": "new" if number < 55 else "completed"} for number in range(60)]
+        reader = FakeReader({"box-1": items})
+        self.assertEqual(reader.counts("box-1"),
+                         {"new": 55, "completed": 5, "refreshed": reader.refreshed, "incomplete": False})
+        first = reader.page("box-1", "all", "", None)
+        rest = reader.page("box-1", "all", "", first["cursor"])
+        self.assertEqual([row["id"] for row in first["items"] + rest["items"]],
+                         [f"m{number:02}" for number in reversed(range(60))])
+        self.assertEqual((len(first["items"]), rest["cursor"], first["incomplete"]), (50, None, False))
+        self.assertEqual(first["items"][0], {"id": "m59", "title": "Note 59", "time": 59, "status": "completed"})
+        self.assertEqual([row["id"] for row in reader.page("box-1", "completed", "SHELF", None)["items"]],
+                         ["m59", "m57", "m55"])
+        self.assertEqual(reader.item("box-1", "m03"),
+                         {"title": "Note 3", "body": "about the shelf", "time": 3, "status": "new"})
+        with self.assertRaises(LookupError):
+            reader.item("box-1", "m99")
+
+        reads = (lambda: reader.counts("box-1"), lambda: reader.page("box-1", "new", "", None),
+                 lambda: reader.item("box-1", "m03"))
+        reader.trouble["box-1"] = "incomplete"
+        self.assertEqual(reader.counts("box-1"),
+                         {"new": None, "completed": None, "refreshed": reader.refreshed, "incomplete": True})
+        self.assertIs(reader.page("box-1", "new", "", None)["incomplete"], True)
+        reader.trouble["box-1"] = "failed"
+        for read in reads:
+            with self.assertRaises(OSError):
+                read()
 
 
 class RouteTests(unittest.TestCase):
@@ -194,6 +325,38 @@ class RouteTests(unittest.TestCase):
         self.assertTrue(read.device.allowed())
         self.access.rotate()
         self.assertFalse(read.device.allowed())
+
+    def test_a_device_names_who_asks_and_a_revoked_one_nobody(self):
+        token = self.cookie.split("=", 1)[1]
+        fields = ("device_id", "account_id", "role", "revision", "mail")
+        today = (digest(token)[:12], site_config.OPERATOR_ID, "owner", 0, ())
+        device = routes.Device(self.access, token)
+        self.assertEqual(tuple(getattr(device, name) for name in fields), today)
+        self.assertEqual(self.access.principal(token), Principal(*today))
+        self.assertTrue(device.allowed())
+        self.access.rotate()
+        # A sign-out may arrive with such a cookie, so this must not raise.
+        gone = routes.Device(self.access, token)
+        self.assertEqual(tuple(getattr(gone, name) for name in fields), (None,) * 5)
+        self.assertEqual((gone.id, gone.allowed(), device.allowed()), (digest(token), False, False))
+
+    def test_a_cookie_is_allowed_exactly_when_it_has_a_principal(self):
+        valid = self.cookie.split("=", 1)[1]
+        folder = Path(self.temp.name)
+        for value in (valid, "x" * 43, "", None, "é" * 43):
+            with self.subTest(value=value):
+                self.assertIs(self.access.allows(value), value is valid)
+                self.assertEqual(self.access.principal(value) is not None, value is valid)
+        # A folder that others can write admits nobody.
+        folder.chmod(0o777)
+        self.addCleanup(folder.chmod, 0o700)
+        self.assertEqual((self.access.allows(valid), self.access.principal(valid)), (False, None))
+
+    def test_the_routes_that_are_not_built_refuse_and_hold_no_data(self):
+        for method, path in NOT_BUILT:
+            with self.subTest(method=method, path=path):
+                self.assertEqual(self.call(method, path, cookie=self.cookie), (503, {"error": "not_built"}))
+                self.assertEqual(self.call(method, path), (401, {"error": "Open a one-time Parlor Room link"}))
 
     def test_every_write_leaves_its_action_when_it_is_refused(self):
         for path, action in (("/api/enroll", "enroll"), ("/api/send", "send"), ("/api/control", "turn_control"),

@@ -1,6 +1,7 @@
 """Owner-side terminal input probes for an isolated, tagged pane."""
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -15,12 +16,22 @@ from pathlib import Path
 
 from parlor_room.audit import audit
 from parlor_room.local_socket import clear_socket, peer_uid, unix_server
-from parlor_room.messages import MAX_JSON, MessageError, validate_message
-from .terminal_readiness import classify_terminal, plain_rows
-from parlor_room.transcript import TRANSCRIPT_FORMATS, matches_receipt
+from parlor_room.messages import MAX_JSON, MessageError, TERMINAL_MULTILINE, typed_text, validate_message
+from .pictures import owner_sweeps
+from .terminal_readiness import (
+    classify_terminal, is_rule_line, on_empty_prompt, on_question, plain_rows, screen_busy,
+)
+from parlor_room.transcript import NEW, TRANSCRIPT_FORMATS, is_written, matches_receipt, new_place
 
 
 READY_SECONDS = 30
+# Stop: a row with one of these under the prompt means that Escape changes only the editing mode.
+VIM_BADGES = ("-- INSERT --", "-- VISUAL")
+# Stop: the wait between Escape and the look for a message that came back into the box.
+CLEAR_WAIT = 0.5
+# The pane fields of a paste, and the cursor: a key typed after a look moves it.
+CURSOR_FORMAT = ":".join(f"#{{{name}}}" for name in ("pane_pid", "pane_dead", "pane_in_mode", "pane_input_off",
+                                                      "cursor_x", "cursor_y"))
 MAX_TRANSCRIPT_DELTA = 128 * 1024
 FIELDS = (
     "pane_pid", "pane_dead", "pane_in_mode", "pane_input_off", "session_attached",
@@ -32,25 +43,40 @@ PANE_FORMAT = ":".join(f"#{{{name}}}" for name in FIELDS)
 PROGRAM_FORMAT = "#{pane_current_command}"
 # The name goes back into a tmux condition, so it holds no character with a meaning there.
 PROGRAM_NAME = re.compile(r"[A-Za-z0-9_.+-]+")
-
-
 class DeliveryUnconfirmed(RuntimeError):
     """The terminal may have received input before receipt could be verified."""
 
 
 class AgentEnded(RuntimeError):
-    """Another program is in front of the registered pane. Nothing was typed."""
+    """The agent is no longer in front of the registered pane. Nothing was submitted: a text that was already
+    pasted got no Enter."""
 
 
 class Gate:
     tag_option = "@parlor_room_probe"
     default_modal_markers = ()
+    # One send, from the first look to the receipt in the transcript.
+    send_seconds = 2.7
+    # True for a gate whose helper looks for the session by the clock: `status` then only reads. It takes no other
+    # process, and it says `unavailable` when the registered process or pane cannot be verified.
+    status_read_only = False
 
     def owner_current(self):
         return True
 
     def rediscover(self):
         return False
+
+    def status_switch(self):
+        """The switch as `status` reads it. Whoever turns `status_read_only` on gives a function here that only
+        looks; without one it is the switch of an input."""
+        return self.enabled()
+
+    def before_paste(self):
+        """Called right before the tmux command that can paste."""
+
+    def nothing_pasted(self):
+        """Called when that command certainly typed nothing."""
 
     def __init__(self, config):
         self.tmux_socket = Path(config["tmux_socket"])
@@ -65,7 +91,13 @@ class Gate:
         self.probe_tag = config["probe_tag"]
         self.caller_uid = config["caller_uid"]
         self.phase = None
-        paths = (self.tmux_socket, self.endpoint, self.transcript, self.lock_path)
+        # The last look at a registered pane: `(reason, rows, cursor_x, cursor_y, steady)`, or None. `steady`
+        # says that all pane fields, the cursor too, were equal before and after the capture.
+        self.look = None
+        # After an Escape: what `clear_returned` compares, once.
+        self.pressed = None
+        self.clear_wait = CLEAR_WAIT
+        paths =(self.tmux_socket, self.endpoint, self.transcript, self.lock_path)
         if self.automatic is None:
             self.prompt_row = config["prompt_row"]
             self.prompt = config["prompt_line"]
@@ -197,18 +229,27 @@ class Gate:
             raise AgentEnded
         return False
 
-    def inspect(self, *, for_send=False):
+    def find_again(self):
+        """`rediscover`, but only for a conversation that has its file. Without one, the process that `rediscover`
+        finds in the same session is another agent, and a first message would be typed into it."""
+        return is_written(self.transcript) and self.rediscover()
+
+    def inspect(self, *, for_send=False, input_off=False, status=False):
+        """One look at the pane: `(word, state)`. `status` marks the look of `status`, which types nothing: with
+        `status_read_only` it searches for no other process, and it reads the switch through `status_switch`."""
         self.phase = None
+        self.look = None
         rediscovered = False
+        find_again = (lambda: False) if status and self.status_read_only else self.find_again
         if not self.owner_current():
-            if not self.rediscover():
+            if not find_again():
                 return "unavailable", None
             rediscovered = True
         while True:
             try:
                 error, marker, pane = self._read_pane()
             except (OSError, subprocess.SubprocessError):
-                if not rediscovered and self.rediscover():
+                if not rediscovered and find_again():
                     rediscovered = True
                     continue
                 return "unavailable", None
@@ -218,18 +259,18 @@ class Gate:
                 self.automatic is not None and pane["pane_pid"] != self.automatic["pane_pid"]
             )
             if stale_pane:
-                if not rediscovered and self.rediscover():
+                if not rediscovered and find_again():
                     rediscovered = True
                     continue
                 return "unavailable", None
             break
-        if pane["pane_in_mode"] or pane["pane_input_off"]:
+        if pane["pane_in_mode"] or pane["pane_input_off"] != int(input_off):
             return "unknown", None
         if self.automatic is None:
             if any(pane[key] != 1 for key in ("server_sessions", "session_windows", "window_panes")):
                 return "unknown", None
         else:
-            if not self.enabled():
+            if not (self.status_switch() if status else self.enabled()):
                 return "off", None
         if self.registered:
             # Only target identity and input flags belong in the atomic paste guard.
@@ -252,6 +293,7 @@ class Gate:
                 return "unknown", None
             reason = self.classify_screen(lines, pane["cursor_x"], pane["cursor_y"])
             self.phase = {"ready": "idle", "busy": "busy"}.get(reason)
+            self.look = (reason, lines, pane["cursor_x"], pane["cursor_y"], after == marker)
             return reason, state
         if marker != after or not self.owner_current():
             return "unknown", None
@@ -284,11 +326,12 @@ class Gate:
         if self.automatic is not None:
             state = None
             try:
-                reason, state = self.inspect()
+                reason, state = self.inspect(status=True)
             except (OSError, subprocess.SubprocessError):
                 reason = "unavailable"
-            return {"ready": state is not None, "reason": reason, "phase": self.phase,
-                    "generation": self.generation, "available": reason != "unavailable"}
+            result = {"ready": state is not None, "reason": reason, "phase": self.phase,
+                      "generation": self.generation, "available": reason != "unavailable"}
+            return result
         if self.attached():
             return {"ready": False, "reason": "terminal_attached"}
         try:
@@ -328,62 +371,147 @@ class Gate:
         return state
 
     def send(self, request, uid):
-        if (uid != self.caller_uid or request.get("type") != "send"
+        if ("pictures" in request or uid != self.caller_uid or request.get("type") != "send"
                 or (self.automatic is not None and request.get("owner_generation") != self.generation)):
             return False
-        message = request.get("text")
+        message = typed_text(request.get("text"))
         try:
-            validate_message(message, multiline=False)
+            validate_message(message, multiline=TERMINAL_MULTILINE[self.provider])
         except MessageError:
             return False
-        deadline = time.monotonic() + 2.7
+        deadline = time.monotonic() + self.send_seconds
         sent_at = time.time()
         with self.lock():
             state = self.verify_submission()
             if state is None or (self.automatic is not None and request.get("owner_generation") != self.generation):
                 return self.refused()
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-            with os.fdopen(os.open(self.transcript, flags), "rb") as source:
-                info = os.fstat(source.fileno())
-                if not stat.S_ISREG(info.st_mode) or request.get("transcript") != f"{info.st_dev}:{info.st_ino}":
+            try:
+                source = os.fdopen(os.open(self.transcript, flags), "rb")
+            except FileNotFoundError:
+                if not self.registered:
+                    raise
+                # The first message of a conversation makes its file. The page says that it showed no file, and
+                # there is none now: a file that came since then holds rows that the page has not shown.
+                if request.get("transcript") != NEW or not new_place(self.transcript, os.geteuid()):
                     return False
-                source.seek(info.st_size)
+                source = None
+            with source or contextlib.nullcontext():
+                if source is not None:
+                    info = os.fstat(source.fileno())
+                    if not stat.S_ISREG(info.st_mode) or request.get("transcript") != f"{info.st_dev}:{info.st_ino}":
+                        return False
+                    source.seek(info.st_size)
                 if not self.paste(message, state, deadline):
                     return False
                 # From here on the text is typed, so no failure may read as a refusal: the page would offer to send it again.
                 try:
-                    seen = self.received(source, message, sent_at, deadline)
+                    if source is None:
+                        made = self.first_file(message, deadline)
+                        if made is None:
+                            seen = True  # It waits in the queue on the screen, as `received` would say.
+                        else:
+                            with made:
+                                seen = self.received(made, message, sent_at, deadline)
+                    else:
+                        seen = self.received(source, message, sent_at, deadline)
                 except (OSError, RuntimeError, ValueError) as exc:
                     raise DeliveryUnconfirmed from exc
                 if not seen:
                     raise DeliveryUnconfirmed
                 return True
 
+    def first_file(self, message, deadline):
+        """Wait for the file that the pasted message makes, and give it open at its first byte. It is a regular
+        file of this account at the registered path, and no part of that path is a link. Anything else, and no file
+        inside the time limit, is an error: the text is typed, so the caller answers `unconfirmed`. None when the
+        provider shows the message in its queue: it makes the file later."""
+        look_at = 0
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        while True:
+            try:
+                source = os.fdopen(os.open(self.transcript, flags), "rb")
+                break
+            except FileNotFoundError:
+                if time.monotonic() >= deadline:
+                    raise
+                if time.monotonic() >= look_at:
+                    look_at = time.monotonic() + 0.25
+                    if self.waits_in_queue(message):
+                        return None
+                time.sleep(0.03)
+        info = os.fstat(source.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or not info.st_nlink
+                or not new_place(self.transcript, os.geteuid())):
+            source.close()
+            raise RuntimeError("The new transcript is not a regular file of the owner")
+        return source
+
+    def pane_condition(self, pane_format, marker, name):
+        return (f"#{{&&:#{{==:{pane_format}:{PROGRAM_FORMAT},{marker}:{name}}},"
+                f"#{{==:#{{{self.tag_option}}},{self.probe_tag}}}}}")
+
+    def unchanged(self, state, deadline):
+        """True when a new look finds the pane, the program and the living process of `state`."""
+        try:
+            self.remaining(deadline)
+            return self.inspect(for_send=True) == ("ready", state)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+
+    def not_submitted(self):
+        """The error for a pasted text that got no Enter."""
+        return AgentEnded() if self.agent_ended() else DeliveryUnconfirmed()
+
     def paste(self, message, state, deadline):
+        """Paste the text, look at the program and its process again, then press Enter. False or `AgentEnded`
+        before the paste means that nothing was typed. After it, a failure sends no key and tries nothing again.
+        The text on the screen of a registered pane is never a reason to stop.
+
+        Raw paste (`-r`) preserves LF even when tmux emits no bracketed paste marks. A text of one line has no LF
+        and keeps the plain command. Enter stays a separate key after the program check."""
+        flags = "-p -r" if "\n" in message else "-p"
         marker = state[0]
         pane_format = INPUT_FORMAT if self.registered else PANE_FORMAT
         # The state of a registered pane holds the accepted name. A scratch probe has no provider process: its
         # program is the one that stands behind the armed screen, which the look below compares again.
         name = state[2] if self.registered else self.program()
-        # One tmux command checks the program in front and pastes, with no wait between the two.
-        condition = (f"#{{&&:#{{==:{pane_format}:{PROGRAM_FORMAT},{marker}:{name}}},"
-                     f"#{{==:#{{{self.tag_option}}},{self.probe_tag}}}}}")
         buffer = f"parlor-room-probe-{os.getpid()}"
         self.call("load-buffer", "-b", buffer, "-", data=message.encode(), timeout=self.remaining(deadline))
         try:
             if self.inspect(for_send=True) != ("ready", state):
                 return self.refused()
-            submit = (f"paste-buffer -p -b {buffer} -t {self.pane} ; "
-                      f"send-keys -t {self.pane} Enter ; display-message -p sent")
             timeout = self.remaining(deadline)
+            self.before_paste()
             try:
-                result = self.call("if-shell", "-F", "-t", self.pane, condition, submit,
-                                   "display-message -p stale", timeout=timeout)
+                # One tmux command checks the program in front and pastes, with no wait between the two.
+                condition = self.pane_condition(pane_format, marker, name)
+                result = self.call("if-shell", "-F", "-t", self.pane, condition,
+                                   f"paste-buffer {flags} -b {buffer} -t {self.pane} ; display-message -p pasted",
+                                   "display-message -p stale", timeout=timeout).strip()
             except (OSError, subprocess.SubprocessError) as exc:
                 raise DeliveryUnconfirmed from exc
-            if result.strip() == b"stale":
+            if result == b"stale":
+                self.nothing_pasted()
                 return self.refused()
-            if result.strip() != b"sent":
+            if result != b"pasted":
+                raise DeliveryUnconfirmed
+            # tmux knows only the name in front, and a script that runs the agent has the name of its shell. So
+            # the living process is checked here, directly before Enter.
+            if self.registered and not self.unchanged(state, deadline):
+                raise self.not_submitted()
+            # The paste itself moves the cursor and the history, so only the first 4 fields still hold.
+            condition = self.pane_condition(INPUT_FORMAT, ":".join(marker.split(":")[:4]), name)
+            try:
+                result = self.call("if-shell", "-F", "-t", self.pane, condition,
+                                   f"send-keys -t {self.pane} Enter ; display-message -p sent",
+                                   "display-message -p stale", timeout=self.remaining(deadline)).strip()
+            except (OSError, subprocess.SubprocessError) as exc:
+                # Enter may have arrived, so this is never `AgentEnded`.
+                raise DeliveryUnconfirmed from exc
+            if result == b"stale":
+                raise self.not_submitted()
+            if result != b"sent":
                 raise DeliveryUnconfirmed
             return True
         finally:
@@ -391,6 +519,151 @@ class Gate:
                 self.call("delete-buffer", "-b", buffer, timeout=0.2)
             except (OSError, subprocess.SubprocessError):
                 audit("gate_buffer_cleanup", "failed")
+
+    # Stop
+
+    def at_question(self):
+        """True when the last look shows a question of Claude Code that Escape answers with no (`on_question`).
+
+        The word of the look is `dialog` or `busy` for these screens, by the words that the classifier knows. All
+        pane fields, the cursor too, were equal before and after the capture: `press_stop` names that cursor to
+        tmux.
+        """
+        if self.look is None:
+            return False
+        reason, lines, cursor_x, cursor_y, steady = self.look
+        return reason in ("dialog", "busy") and steady is True and on_question(lines, cursor_x, cursor_y)
+
+    def stop_word(self):
+        """None when the last look allows one Escape for the turn at work, else the word of the refusal.
+
+        Escape is allowed on two screens, and on no other one.
+
+        The first: the look says `busy`, with the cursor on an empty prompt row and a rule line under it. `busy`
+        is also the word of a pager, a question and an unknown menu, where Escape answers something else.
+
+        The second: a question of Claude Code that `at_question` knows, with the word `dialog` or `busy`. Such a
+        question is open only inside a turn, and the turn waits for its answer. Escape there says no: nothing of
+        the asked action runs, and the turn ends (the trial with Claude Code 2.1.356 in
+        docs/designs/stop-a-turn.md, section 6: 10 of 10). It never says yes. A screen that only looks like such
+        a question, and every other menu, refuses as before.
+
+        The page offers Stop by this same test.
+        """
+        if self.look is None:
+            return "unknown"
+        reason, lines, cursor_x, cursor_y, _ = self.look
+        if reason == "ready":
+            return "ended"
+        if self.at_question():
+            return None
+        if reason != "busy":
+            return reason if reason in ("dialog", "draft") else "unknown"
+        _, empty_rows, prompt_cursor_x = self.screen_hints()
+        if not on_empty_prompt(lines, cursor_x, cursor_y, empty_rows=empty_rows, prompt_cursor_x=prompt_cursor_x):
+            return "dialog"
+        # The rows where `classify_terminal` looks for a dialog. In vim INSERT, Escape changes only the mode.
+        band = lines[max(0, cursor_y - 3):]
+        if any(badge in row for row in band for badge in VIM_BADGES):
+            return "unknown"
+        if any("compacting" in row.casefold() for row in band):
+            return "unknown"
+        return None
+
+    def press_stop(self, state, deadline):
+        """Press Escape once: `pressed`, `stale` (tmux saw another pane state, program or tag, and no key left)
+        or `unclear` (the key may have left). `state` is `(pane fields, generation, program)` of the look that
+        `stop_word` allowed. It types no text and uses no buffer. No other place sends this key, and nothing here
+        sends it twice.
+
+        At a question the cursor of the look is part of the tmux condition: it stands on the chosen row, and it
+        moves when the question is answered in the terminal or the choice changes. Then the answer is `stale`.
+        A question has no prompt row, and no message comes back after it: `clear_returned` then does nothing."""
+        self.pressed = None
+        if self.stop_word() is not None:
+            return "stale"
+        marker, _, name = state
+        _, lines, cursor_x, cursor_y, _ = self.look
+        if self.at_question():
+            prefix = None
+            condition = self.pane_condition(CURSOR_FORMAT, f"{marker}:{cursor_x}:{cursor_y}", name)
+        else:
+            # The prefix of the prompt row, for the look at a message that came back.
+            prefix = lines[cursor_y][:cursor_x].ljust(cursor_x)
+            condition = self.pane_condition(INPUT_FORMAT, marker, name)
+        try:
+            timeout = self.remaining(deadline)
+        except TimeoutError:
+            return "stale"
+        try:
+            # One tmux command checks the pane, the program in front and the tag, and presses the key.
+            result = self.call("if-shell", "-F", "-t", self.pane, condition,
+                               f"send-keys -t {self.pane} Escape ; display-message -p pressed",
+                               "display-message -p stale", timeout=timeout).strip()
+        except (OSError, subprocess.SubprocessError):
+            return "unclear"
+        if result == b"stale":
+            return "stale"
+        if result != b"pressed":
+            return "unclear"
+        self.pressed = (state, deadline, prefix, time.monotonic())
+        return "pressed"
+
+    def clear_returned(self, text):
+        """After `press_stop` said `pressed`: look once more, and answer whether a text stands in the box.
+
+        Escape in the first seconds of a turn puts the person's message back into the box, where the next
+        message would be glued to it. Ctrl+U is pressed once, and only when the box was empty at the look before
+        Escape, now holds exactly `text` on one row with the cursor at its end, and shows no turn. The cursor of
+        this look is part of the tmux condition, so a key typed after the look leaves everything in place. Any
+        other text stays, and the answer is True; so is it for a screen that this look cannot read. There is no
+        second try.
+
+        After an Escape at a question there is no prompt row to compare (`press_stop` kept no prefix): no look, no
+        key, and the answer is False.
+        """
+        pressed, self.pressed = self.pressed, None
+        if pressed is None or pressed[2] is None:
+            return False
+        state, deadline, prefix, at = pressed
+        try:
+            wait = max(0, at + self.clear_wait - time.monotonic())
+            if deadline - time.monotonic() - wait < 0.2:
+                return False
+            time.sleep(wait)
+            reason, seen = self.inspect()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+        if self.look is None:
+            return False
+        _, lines, cursor_x, cursor_y, steady = self.look
+        wanted = prefix + text if isinstance(text, str) and text else None
+        # The words of a question can be those of the returned message itself: it is still a text in the box.
+        if (reason == "dialog" and wanted is not None and cursor_y < len(lines)
+                and lines[cursor_y].rstrip() != prefix.rstrip()
+                and any(len(row) > len(prefix) and wanted.startswith(row) for row in lines[:cursor_y + 1])):
+            reason = "draft"
+        if reason != "draft":
+            # `unknown` is also the word of a text over two rows, with the cursor under the prompt row: it
+            # stays, and the person is told to look. Every other word shows an empty box or no box.
+            return reason == "unknown"
+        if (wanted is None or seen != state[:2] or not steady
+                or lines[cursor_y] != wanted.rstrip(" ") or cursor_x != len(wanted)
+                or cursor_y + 1 >= len(lines) or not is_rule_line(lines[cursor_y + 1])
+                or screen_busy(lines, cursor_y=cursor_y)):
+            return True
+        try:
+            return self.guarded_key(state, cursor_x, cursor_y, "C-u", deadline) != b"cleared"
+        except (OSError, subprocess.SubprocessError):
+            return True
+
+    def guarded_key(self, state, x, y, key, deadline, *, enable=False):
+        condition = self.pane_condition(CURSOR_FORMAT, f"{state[0]}:{x}:{y}", state[2])
+        restore = f"select-pane -e -t {self.pane} ; " if enable else ""
+        word = {"C-u": "cleared", "Enter": "sent", "C-s": "swapped"}[key]
+        return self.call("if-shell", "-F", "-t", self.pane, condition,
+                         f"{restore}send-keys -t {self.pane} {key} ; display-message -p {word}",
+                         f"{restore}display-message -p stale", timeout=self.remaining(deadline)).strip()
 
     @staticmethod
     def remaining(deadline):
@@ -489,6 +762,7 @@ def serve(gate):
     clear_socket(gate.endpoint)
     with unix_server(gate.endpoint, Handler) as server:
         server.gate = gate
+        server.service_actions = owner_sweeps()
         try:
             server.serve_forever()
         finally:

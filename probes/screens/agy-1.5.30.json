@@ -1,0 +1,69 @@
+{
+ "cli": "agy",
+ "version": "1.5.30",
+ "columns": 120,
+ "steps": {
+  "trust": {
+   "rows": [
+    "Do you trust the contents of this project?",
+    "",
+    "> Yes, I trust this folder",
+    "  No, exit",
+    "",
+    "  ↑/↓ Navigate · enter Confirm",
+    "                                                                                               auto · Gemini Neon · high"
+   ],
+   "cursor": [119, 6],
+   "word": "unknown",
+   "empty": false
+  },
+  "ready": {
+   "rows": [
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "? for shortcuts                                                                                auto · Gemini Neon · high"
+   ],
+   "cursor": [2, 1],
+   "word": "ready",
+   "empty": true
+  },
+  "draft": {
+   "rows": [
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "> half a",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "esc to cancel                                                                                  auto · Gemini Neon · high"
+   ],
+   "cursor": [8, 1],
+   "word": "draft",
+   "empty": false
+  },
+  "menu": {
+   "rows": [
+    "Switch Model",
+    "  Search:",
+    "> Gemini Neon",
+    "  Gemini Carbon",
+    "Keyboard: ↑/↓ Navigate  enter Select  esc Go Back",
+    "                                                                                               auto · Gemini Neon · high"
+   ],
+   "cursor": [119, 5],
+   "word": "unknown",
+   "empty": false
+  },
+  "working": {
+   "rows": [
+    "⣷  Running command... 5s",
+    "└ Tip: Start your message with ! to run a shell command.",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "esc to cancel                                                                                  auto · Gemini Neon · high"
+   ],
+   "cursor": [2, 3],
+   "word": "busy",
+   "empty": true
+  }
+ }
+}

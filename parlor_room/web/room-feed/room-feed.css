@@ -6,7 +6,7 @@
 /* The space at the two sides of a room, for its head and for the buttons of the page on it. The part for the round corners
    of a phone comes from shell/layout.css, the same as for a one-to-one chat. */
 .conversation {
-  --room-side: max(.75rem, var(--corner-side));
+  --room-side: max(.75rem, var(--corner-side), var(--scrollbar));
   /* The icon, and not the space for the finger around it, stands on the line of the messages. */
   --head-side: calc(var(--room-side) - .7rem);
   --room-top: var(--corner-top);
@@ -75,7 +75,7 @@
 .room .room-kind { position: relative; min-width: 44px; min-height: 0; padding: 0; border: 0; text-align: start; }
 .room-kind::after { content: ""; position: absolute; inset: min(0px, (100% - 44px) / 2) 0; }
 .room-kind > .brief { display: none; }
-@media (max-width: 49.99rem) {
+@media (max-width: 49.99rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   .room-kind > .short { display: none; }
   .room-kind > .brief { display: inline; }
 }
@@ -96,7 +96,8 @@
   overflow: auto;
   overflow-anchor: none;
   overscroll-behavior: contain;
-  padding: .8rem var(--room-edge);
+  scrollbar-gutter: stable both-edges;
+  padding: .8rem max(0px, var(--room-edge) - var(--scrollbar));
 }
 .feed > * { flex: none; }
 .feed:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -148,14 +149,36 @@
 .room > .composer { margin: .3rem var(--room-edge) var(--room-bottom); }
 .room .send-line { flex: 1 1 0; min-width: 0; padding-inline: .25rem; color: var(--muted); font-size: .8125rem; line-height: 1.3; overflow-wrap: anywhere; }
 .room .send-button { margin-inline-start: auto; }
-@media (min-width: 44.0625rem) {
+/* Whom the text asks (asks.js). On a phone it has the space of the line about the send: only one of the two holds words. On a
+   wide page its place has one width, with and without words, so that the text beside it never changes its own. */
+.room .asks { flex: 1 1 0; min-inline-size: 0; }
+.room .asks:not(:empty) ~ .send-line { flex: none; padding-inline: 0; }
+.room .asks > button { display: block; max-inline-size: 100%; padding: 0 .25rem; color: var(--muted); font-size: .8125rem; font-weight: 400; line-height: 1.3; text-align: start; }
+.room .asks > button > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
+  .room .asks:empty { display: none; }
+}
+@media not ((max-width: 44rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   .room > .composer { grid-template-columns: minmax(0, 1fr) repeat(3, auto); }
+  .room .asks { inline-size: clamp(6rem, 12vw, 10rem); }
   .room > .composer > .composer-actions { display: contents; }
   .room > .composer > textarea { grid-column: 1; }
   .room .send-line { grid-row: 1; grid-column: 1 / -1; padding-inline: .7rem; }
   .room .send-button { grid-column: -2; }
+  /* In a group: the text, whom it asks, "@", "+" and Send. Each has a column only while it is there, so no gap is left.
+     `dense` keeps them in one row, because the order of the columns is not the order of the markup. */
+  .room[data-form="group"] > .composer { grid-template-columns: minmax(0, 1fr) repeat(2, auto); grid-auto-flow: row dense; }
+  .room[data-form="group"] > .composer:has(.at-button) { grid-template-columns: minmax(0, 1fr) repeat(3, auto); }
+  .room[data-form="group"] > .composer:has(.asks) { grid-template-columns: minmax(0, 1fr) repeat(4, auto); }
+  .room[data-form="group"] .asks { grid-column: 2; }
+  .room[data-form="group"] .at-button { grid-column: -4; }
+  .room[data-form="group"] .add-button { grid-column: -3; }
 }
-@media (max-width: 44rem) {
+/* From 640 px on, while the buttons still stand below the text, the words of the row stand before the three buttons. */
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
+  @media (min-width: 40rem) {
+    .room[data-form="group"] :is(.asks, .send-line) { order: -1; }
+  }
   .room > .composer:focus-within { margin-block-end: var(--room-typing); }
 }
 .member { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: .5rem; padding-block: .5rem; overflow-wrap: anywhere; }
@@ -171,7 +194,7 @@
   position: fixed;
   inset: auto;
   width: min(17rem, calc(100% - 2 * var(--room-gap)));
-  max-height: calc(100% - 2 * var(--room-gap));
+  max-height: calc(var(--visible-height, 100%) - 2 * var(--room-gap));
   margin: var(--room-gap);
   padding: 0;
   overflow: auto;
@@ -181,10 +204,10 @@
 .menu-items { display: grid; }
 .menu-items > button { padding-inline: 0; border: 0; text-align: start; }
 /* On a phone the menu is a sheet at the lower edge, near the thumb. A tap beside it closes it. */
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   .member-menu { inset: auto 0 calc(100% - var(--visible-top, 0px) - var(--visible-height, 100%)); width: 100%; max-width: none; margin: 0; }
   .member-menu::backdrop { background: var(--backdrop); }
-  .menu-body { padding: .75rem max(1rem, var(--corner-side)) max(.75rem, var(--corner-bottom)); }
+  .menu-body { padding: .75rem var(--sheet-side) max(.75rem, var(--corner-bottom)); }
   .menu-items > button { min-height: 3.25rem; }
 }
 /* Two halves: member-menu.js puts Remove on the one that was not pressed before. */
@@ -209,7 +232,7 @@
 .person-choice { display: flex; align-items: center; gap: .75rem; inline-size: 100%; min-block-size: 3.5rem; margin-block-start: .5rem; text-align: start; }
 .person-choice > :last-child { margin-inline-start: auto; color: var(--accent); }
 .room-side h2 { margin-block-end: .5rem; }
-@media (min-width: 50rem) {
+@media (min-width: 50rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   .conversation { --room-side: 1.5rem; }
   .active-view-body:has(> .room) { grid-template-columns: minmax(0, 1fr) clamp(12rem, 20vw, 17rem); }
   .room-side {
@@ -219,7 +242,8 @@
     padding: calc(var(--bar-height) + var(--room-top) + .5rem) 1rem max(1rem, var(--room-bottom));
     border-inline-start: 1px solid var(--line);
   }
-  .face-row button { min-width: 44px; }
+  /* The column has the members, so the row of faces at the top is not there. */
+  .face-row { display: none; }
   /* More lies on the member column here. */
   .room-head { padding-inline-end: 1rem; }
   /* The kind stands beside the title here. */
@@ -233,7 +257,35 @@
 }
 
 /* The room's row in the chat list, and the headings of the list. */
-.session-button .unread { grid-column: 2; grid-row: 1; color: var(--accent); white-space: nowrap; }
-.session-button .new-notes { grid-column: 2; grid-row: 1; align-self: center; inline-size: .45rem; block-size: .45rem; background: var(--muted); clip-path: circle(); }
-.list-heading { padding-inline: .65rem; color: var(--muted); font-size: .77rem; }
+.session-button .unread {
+  grid-column: 3;
+  grid-row: 2;
+  justify-self: end;
+  min-inline-size: 1.25rem;
+  /* It is higher than the words beside it, and must not make its row higher than the others. */
+  margin-block: -.15rem;
+  padding: 0 .4rem;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: .75rem;
+  font-weight: 700;
+  line-height: 1.25rem;
+  text-align: center;
+  white-space: nowrap;
+}
+.session-button .new-notes { grid-column: 3; grid-row: 2; justify-self: end; inline-size: .45rem; block-size: .45rem; background: var(--muted); clip-path: circle(); }
+/* The headings have the indent of the rows: the border of the row, and its padding. */
+.list-heading { padding-inline: calc(.65rem + 1px); color: var(--muted); font-size: .77rem; font-weight: 700; line-height: 1.4; }
 .session-button ~ .list-heading { margin-block-start: .6rem; }
+
+@media (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) and (min-width: 560px) and (orientation: landscape) {
+  .conversation:has(> .active-view > .active-view-body > .room) > .topbar,
+  .room-head { padding-block: var(--room-top) 0; }
+  .room { --room-edge: var(--room-side); }
+  .room > .feed { gap: .35rem; padding-block: .25rem; }
+  .room > .composer { margin-block-start: 0; }
+  .room .composer-actions { max-width: 48vw; }
+  .room .asks, .room .send-line { flex-basis: auto; }
+  .room .draft-image { padding-block: 0; }
+  .room .draft-image canvas { max-height: var(--tap); }
+}
