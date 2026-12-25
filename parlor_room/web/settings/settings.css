@@ -58,6 +58,13 @@ body:not(:has(.settings-section:not(:empty))) #open-settings { display: none; }
   }
   .rail-person { --face: 1.375rem; display: flex; flex: 1 1 0; align-items: center; gap: .5rem; min-inline-size: 0; }
   .rail-person > .name { overflow: hidden; font-size: .8125rem; text-overflow: ellipsis; white-space: nowrap; }
+  .rail-foot .usage-ring { inline-size: max(44px, 2.75rem); block-size: max(44px, 2.75rem); margin-inline: -.25rem; }
+  .rail-foot .usage-number { font-size: .6875rem; }
+  .rail-foot .usage-ring::before {
+    inline-size: 2rem;
+    block-size: 2rem;
+    mask: radial-gradient(circle closest-side, transparent calc(100% - .21875rem), var(--text) calc(100% - .1875rem));
+  }
   /* Its target lies over the line of the foot, and so not below the foot, where a phone on its side has its safe area. */
   .rail-foot > .icon-button { margin-block-start: -1px; color: var(--muted); }
   .gear { inline-size: 1.125rem; block-size: 1.125rem; fill: none; stroke: currentColor; }

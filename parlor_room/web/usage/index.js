@@ -8,19 +8,19 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 // There is one ring, and it changes its place with the width of the page. An open sheet closes with that.
 function placeRing() {
-  const phone = window.matchMedia("(max-width: 44rem)");
+  const wide = window.matchMedia("(min-width: 44.0625rem)");
   const bar = document.getElementById("usage");
   // A test of the modules alone has no side menu.
   const foot = document.getElementById("rail-usage") ?? bar;
   let host = null;
   const place = () => {
-    const next = phone.matches ? bar : foot;
+    const next = wide.matches ? foot : bar;
     if (next === host) return;
     if (host) render(null, host);
     host = next;
     render(html`<${UsageRing} />`, host);
   };
-  phone.addEventListener("change", place);
+  wide.addEventListener("change", place);
   place();
 }
 

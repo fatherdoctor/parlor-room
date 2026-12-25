@@ -119,9 +119,21 @@ test("the one ring stands in the head on a phone and in the foot of the side men
       await page.setViewportSize({ width, height: 740 });
       await page.locator(`${place} .usage-ring`).waitFor();
       assert.equal(await ring.count(), 1, `${width} px`);
-      if (place === ".topbar") continue;
-      const [box, gear] = await Promise.all([ring, page.locator("#rail-settings")].map(node => node.boundingBox()));
-      assert.ok(box.x + box.width <= gear.x + 4.5 &&box.y >= 690, `beside the gear: ${JSON.stringify([box, gear])}`);
+      if (place === ".rail-foot") {
+        const [box, gear] = await Promise.all([ring, page.locator("#rail-settings")].map(node => node.boundingBox()));
+        assert.ok(box.x + box.width <= gear.x + 4.5 && box.y >= 690, `beside the gear: ${JSON.stringify([box, gear])}`);
+      }
+      const dimensions = () => ring.evaluate(button => [
+        button.getBoundingClientRect().width,
+        parseFloat(getComputedStyle(button, "::before").width),
+        parseFloat(getComputedStyle(button.firstElementChild).fontSize),
+      ]);
+      const normal = await dimensions();
+      await page.locator("html").evaluate(root => { root.dataset.textSize = "extra-large"; });
+      const enlarged = await dimensions();
+      await page.locator("html").evaluate(root => { delete root.dataset.textSize; });
+      const scale = place === ".rail-foot" ? 1.5 : 1;
+      assert.deepEqual(enlarged, normal.map(size => size * scale), `${width} px at extra-large text`);
     }
   }, { claude: family([week(42)]) });
 });
