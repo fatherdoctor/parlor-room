@@ -60,6 +60,12 @@ With focus on a row, use **Alt+Up** or **Alt+Down** to move it one place. An age
 **Move up** and **Move down** buttons. Agents and direct rooms stay above the **Rooms** heading. New chats appear at the
 end of their group. The owner can change the order, and the server keeps it for all devices.
 
+## Search
+
+The field **Search messages** stands above the chat list, on a wide page and on a phone. Type at least two characters: the page searches after a short pause, or at once with Enter. While the field has a text, the results take the place of the chat list and the quick links. Under the field, choose **All chats** or, with a chat open, **This chat**. A line says how many messages were found, and which chats were not searched to the end.
+
+Each result shows the chat, who wrote the message, the time and the words around the match. Select it to open its chat. The page opens the chat as it usually does and does not go to the message itself. On a wide page the results stay, so the next one is one press away. Escape or an empty field brings the list back. The page keeps the text and the results in memory only.
+
 ## Name and icon
 
 Each agent in the chat list has an icon and a name. Hold an agent's row for half a second and release it, or right-click it, for **Name and icon**. The **⋮** menu of its chat has the same entry. Choose a face, a color and a name of 1 to 40 characters. The server keeps them, so all your devices show them. **Standard** brings the name of the configuration back; the configuration itself never changes.

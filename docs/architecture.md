@@ -473,7 +473,7 @@ web/
   core/               store.js  api.js  stream.js  slots.js  legacy-dom.js
   lib/                markdown.js  device-prefs.js  theme.js
   shell/  sessions/  messages/  composer/  approvals/  menu/  settings/
-  room-feed/  room-controls/  room-mute/
+  room-feed/  room-controls/  room-mute/  search/
 ```
 
 Each module folder holds `index.js` (its entry: it registers its slots), its components, and one stylesheet named
@@ -492,6 +492,7 @@ after the folder.
 | **room-feed** | `room-feed/` | new | the room view: feed, sender labels, the menu of a face, mention picker, the room row in the chat list |
 | **room-controls** | `room-controls/` | new | Reply controls, Participants, the room sections of the menu |
 | **room-mute** | `room-mute/` | new | the Mute dialog, the banner, Active mutes |
+| **search** | `search/` | new | the search field of the rail and the drawer, its requests and its results |
 
 ### 5.3 Interface: the store (`core/store.js`)
 
