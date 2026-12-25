@@ -324,10 +324,10 @@ class Profiles:
 
     @classmethod
     def icons(cls, tx):
-        """The members of the room with what the chat list needs to draw the same face as the room."""
+        """The members of the room with their names, colors and faces, so the chat list draws the same face as the
+        room does."""
         stored = cls.stored(tx)
-        return [{"id": member.member_id, "session": member.session,
-                 **{key: value for key, value in cls.shown(member, stored).items() if key != "name"}}
+        return [{"id": member.member_id, "session": member.session, **cls.shown(member, stored)}
                 for member in Roster.records(tx)]
 
 

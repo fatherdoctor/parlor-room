@@ -216,6 +216,63 @@ class LimitTests(RoomsCase):
             self.assertIs(members.Identity.holds(gone, digest or "e3b0c442" * 8), False)
 
 
+class ProfileTests(RoomsCase):
+    """An agent has one chat name and one face over all rooms; the start unifies what the rooms stored apart."""
+
+    blocks = (("desk", [row_of("rivet"), row_of("moss")],),)
+
+    def stored(self, room_id, member_id="rivet"):
+        return self.query(room_id, "SELECT name, look, face FROM room_profile WHERE member_id = ?", member_id)
+
+    def test_one_chat_name_and_face_for_the_agent_in_every_room(self):
+        self.open()
+        hall = self.rooms.create("Hall", ["rivet", "kite"]).id
+        # Each room stores its own name and face for the same agent, as an older server left them.
+        for room_id, name in (("desk", "Rivet here"), (hall, "Rivet there")):
+            with store.transaction(room_id) as tx:
+                members.set_profile(tx, "rivet", name, "teal", "owl")
+        with store.transaction("desk") as tx:
+            members.Handles.set(tx, "rivet", "rivet-x")
+        self.count += 1
+        pipeline.member_note(pipeline.real_gates(), PostContext(
+            "desk", Principal("rivet", "agent"), f"{self.count:032x}", "Blue it is."))
+        self.say("desk", "Water the beans.")
+        messages = self.query("desk", "SELECT seq, sender_id, body FROM messages")
+        handles = self.query("desk", 'SELECT handle, member_id, "current" FROM room_handles ORDER BY rowid')
+        self.open()
+        # The oldest room gives the one name and face; the messages and the reserved old handle stay.
+        self.assertEqual(self.rooms.profile_of("rivet"), {"name": "Rivet here", "look": "teal", "face": "owl"})
+        self.assertEqual((self.stored("desk"), self.stored(hall)), ([("Rivet here", "teal", "owl")],) * 2)
+        self.assertEqual(self.query("desk", "SELECT seq, sender_id, body FROM messages"), messages)
+        self.assertEqual(self.query("desk", 'SELECT handle, member_id, "current" FROM room_handles ORDER BY rowid'), handles)
+        # A new room and an add take the one profile with them.
+        garden = self.rooms.create("Garden", ["rivet"])
+        self.assertEqual(self.stored(garden.id), [("Rivet here", "teal", "owl")])
+        meadow = self.rooms.create("Meadow", ["moss"])
+        self.change("add", meadow.id, "rivet")
+        self.assertEqual(self.stored(meadow.id), [("Rivet here", "teal", "owl")])
+
+    def test_a_room_that_already_shows_the_one_name_is_not_rewritten(self):
+        self.blocks = (("desk", [row_of("rivet", profile={"name": "Rivet here"})],),)
+        self.open()
+        hall = self.rooms.create("Hall", ["rivet"]).id
+        for room_id, name in (("desk", None), (hall, "Rivet here")):
+            with store.transaction(room_id) as tx:
+                members.set_profile(tx, "rivet", name, "teal", "owl")
+        self.open()  # The one name is saved now; desk shows it through its configuration.
+        with patch.object(catalog.Catalog, "apply_profile") as applied:
+            self.open()
+        self.assertEqual(applied.call_count, 0)
+
+    def test_a_failed_profile_write_leaves_the_start_and_the_rooms_alone(self):
+        self.open()
+        with store.transaction("desk") as tx:
+            members.set_profile(tx, "rivet", "Rivet here", None, None)
+        with patch.object(catalog.Catalog, "set_profile", side_effect=sqlite3.OperationalError):
+            self.open()
+        self.assertEqual(self.stored("desk"), [("Rivet here", None, None)])
+
+
 class ImportTests(RoomsCase):
     blocks = (("desk", [row_of("rivet"), row_of("moss"), RUNNER]), ("solo", [row_of("kite")], ))
 

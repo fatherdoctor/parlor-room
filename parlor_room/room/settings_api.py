@@ -12,13 +12,18 @@ refusals are `409 not_linked` and `limit`.
 
 `profile` also takes `name`, `look` and `face`: how the member is shown. All three must be there, and null gives the
 value of the configuration back. A refusal names its field: `422 invalid_name`, `invalid_look` or `invalid_face`, and
-`409 name_taken`. It works in every room, so it is no word of `api.offers`.
+`409 name_taken`. An agent has one chat name over the site: the request writes every open room the member is in, and a
+name or a handle that another member takes in any of them refuses it before it writes any. It works in every room, so
+it is no word of `api.offers`.
 
-Two more keys of `profile` are optional. `handle` is the word after the `@` in this room: without the key it stays, and null
-gives the default back. `free` is one old handle of this member that others may take from now on. The refusals are
+Two more keys of `profile` are optional. `handle` is the word after the `@`: it is chosen in every room the member is
+in; without the key it stays, and null gives the default back. `free` is one old handle of this member that others may
+take from now on; a room that never had that handle keeps its own. The refusals are
 `422 invalid_handle` (also for an unknown `free`), `409 handle_taken`, and `409 handle_reserved` with `agent`, `name` and
-`until`. All values are written or none. The answer to a request with one of the two keys has the `handle` that counts now;
-one without them is answered as before. A member cannot call this route, and its socket has no verb for it.
+`until`. All values are written or none: every room is checked before the first write, and only a change of another
+writer between a check and its write could part the rooms. The answer to a request with one of the two keys has the
+`handle` that counts now; one without them is answered as before. A member cannot call this route, and its socket has
+no verb for it.
 
 `POST /api/room/person` takes the same three values for the person who runs the rooms, and no room and no member
 (`person.py`). Two chat names in the rooms never look like one: a member cannot get the person's name either.
@@ -46,7 +51,7 @@ from dataclasses import replace
 
 from ..person import KEYS, read_person, write_person, wrong_field
 from ..routes import Response, Route
-from ..site_config import chat_name_key
+from ..site_config import chat_name_key, chosen_handle
 from . import catalog, in_order, members, pipeline, policy
 from .api import configured_room, offers, refusal_response, refusing
 from .pipeline import Message, Principal, Refusal
@@ -128,9 +133,67 @@ def change_roster(act, settings, gates, room_id, member_id, body):
     return answer
 
 
-def profile(gates, room_id, member_id, body):
+def name_taken(tx, member_id, name):
+    """Whether a reader can take this name for another member of this room, also for a removed one."""
+    stored, present = members.Profiles.stored(tx), members.Handles(tx).present
+    member = members.Roster.find(tx.room, member_id)
+    return any(chat_name_key(name) in members.Profiles.names(other, stored, present[other.member_id])
+               for other in members.Roster.of(tx.room) if other is not member)
+
+
+def wanted_handle(tx, member_id, value):
+    """The handle `Handles.set` takes for this value in this room. A bad form is `422 invalid_handle`, as there."""
+    handles = members.Handles(tx)
+    member = members.Roster.find(tx.room, member_id)
+    if member is None:
+        raise Refusal(404, "unknown_member")
+    present = handles.present[member_id]
+    if value is None:
+        return member.handle
+    if isinstance(value, str) and value.isascii() and value.lower() == present:
+        return present
+    try:
+        return chosen_handle(value)
+    except ValueError:
+        raise Refusal(422, "invalid_handle") from None
+
+
+def refuse_early(gates, room_id, member_id, body):
+    """Every refusal this request can meet in one room it would change, before the first write anywhere: the chat
+    name and the wanted handle. One room refusing is enough to leave all of them unchanged."""
+    with gates.store.transaction(room_id) as tx:
+        if body["name"] is not None and name_taken(tx, member_id, body["name"]):
+            raise Refusal(409, "name_taken")
+        if "handle" in body:
+            refusal = members.Handles(tx).refusal(member_id, wanted_handle(tx, member_id, body["handle"]))
+            if refusal is not None:
+                raise refusal
+
+
+def set_agent_profile(rooms, member_id, name, look, face):
+    """Give an agent one chat name, look and face in every one of these rooms. The name is checked in all of them
+    first, so a name that another member takes in any room writes nothing anywhere."""
+    gates = pipeline.real_gates()
+    if name is not None:
+        for room in rooms:
+            with gates.store.transaction(room.id) as tx:
+                if name_taken(tx, member_id, name):
+                    raise Refusal(409, "name_taken")
+    for room in rooms:
+        with gates.store.transaction(room.id) as tx:
+            members.set_profile(tx, member_id, name, look, face)
+
+
+def profile(gates, room_id, member_id, body, settings=None):
     if wrong := wrong_field(body):
         raise Refusal(422, f"invalid_{wrong}")
+    # The chat name is one for the agent over the site: every open room it is in takes the values of this request.
+    others = [room for room in catalog.open_rooms(settings)
+              if room.id != room_id and any(member.member_id == member_id for member in room.members)] \
+        if settings is not None else []
+    # Before the first write: a name or a handle that another member takes in any of them refuses all of them.
+    for target in [room_id, *(room.id for room in others)]:
+        refuse_early(gates, target, member_id, body)
     with gates.store.transaction(room_id) as tx:
         if "handle" in body:
             gates.members.set_handle(tx, member_id, body["handle"])
@@ -142,7 +205,22 @@ def profile(gates, room_id, member_id, body):
         # A request of before these keys gets the answer of before.
         if "handle" in body or "free" in body:
             answer["handle"] = gates.members.Handles(tx).present[member_id]
-        return answer
+    for room in others:
+        with gates.store.transaction(room.id) as tx:
+            if "handle" in body:
+                members.set_handle(tx, member_id, body["handle"])
+            if "free" in body:
+                try:
+                    members.free_handle(tx, member_id, body["free"])
+                except Refusal as refusal:
+                    # A room that never had that old handle keeps its own handles; the request still stands.
+                    if (refusal.code, refusal.error) != (422, "invalid_handle"):
+                        raise
+            members.set_profile(tx, member_id, *(body[key] for key in KEYS))
+    if settings is not None and (owner := catalog.usable(settings)) is not None:
+        # The catalog keeps the one profile for the rooms that are not open yet.
+        owner.set_profile(member_id, *(body[key] for key in KEYS))
+    return answer
 
 
 def same_name(first, second):
@@ -267,8 +345,8 @@ def policy_route(word, take):
 
 
 def icons(room):
-    """The members of a room with their colors and faces for the chat list, or None when the room cannot be read: the
-    list then shows the rest."""
+    """The members of a room with their names, colors and faces for the chat list, or None when the room cannot be
+    read: the list then shows the rest."""
     try:
         with pipeline.real_gates().store.transaction(room.id) as tx:
             return members.icons(tx)
@@ -319,7 +397,7 @@ def member_route(word, act):
                 elif act is profile:
                     # An add and a new default choose a handle in one transaction and use it in the next. Nobody takes it between.
                     with catalog.changing(request.settings):
-                        answer = profile(pipeline.real_gates(), room.id, member_id, request.body)
+                        answer = profile(pipeline.real_gates(), room.id, member_id, request.body, request.settings)
                 else:
                     answer = act(pipeline.real_gates(), room.id, member_id, request.body)
         except Refusal as refusal:
