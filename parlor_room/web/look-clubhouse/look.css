@@ -148,10 +148,11 @@
 }
 
 /* What the look draws in every view: corners and marks. The colors above do the rest. */
-[data-look="clubhouse"] .session-button { border-inline-start-width: 4px; border-radius: 12px; }
-[data-look="clubhouse"] .session-button[aria-current="true"] { border-inline-start-color: var(--signal); }
-[data-look="clubhouse"] .session-button strong { font-weight: 700; }
-[data-look="clubhouse"] .list-heading { padding-inline-start: calc(.65rem + 4px); }
+[data-look="clubhouse"] .session-button { border-radius: 12px; }
+[data-look="clubhouse"] #mobile-session-list .session-button { border-inline-start-width: 4px; }
+[data-look="clubhouse"] #mobile-session-list .session-button[aria-current="true"] { border-inline-start-color: var(--signal); }
+[data-look="clubhouse"] #mobile-session-list .session-button strong { font-weight: 700; }
+[data-look="clubhouse"] #mobile-session-list .list-heading { padding-inline-start: calc(.65rem + 4px); }
 @media (max-width: 44rem) {
   [data-look="clubhouse"] .wordmark { font-weight: 800; letter-spacing: -.02em; }
   [data-look="clubhouse"] .topbar { border-block-end: 1px solid var(--line); }
@@ -160,12 +161,6 @@
 }
 @media (min-width: 44.0625rem) {
   [data-look="clubhouse"] :is(.wordmark, .topbar h1) { font-size: .8125rem; font-weight: 500; }
-  /* The rows of a wide page have no border and no bar, so the open one shows its quiet fill alone. */
-  [data-look="clubhouse"] .rail .session-button { border-width: 0; }
-  /* The name of a row is plain text there. */
-  [data-look="clubhouse"] .rail .session-button strong { font-weight: 400; }
-  /* The heading keeps the left edge of the rows, which have no bar to step over. */
-  [data-look="clubhouse"] .rail .list-heading { padding-inline-start: .65rem; }
   [data-look="clubhouse"] .quick-links { border-block-start: 0; }
   [data-look="clubhouse"] .composer-context li { border-color: transparent; }
   [data-look="clubhouse"] .composer { border-radius: .875rem; background: var(--page); box-shadow: 0 2px 8px rgb(0 0 0 / 5%); }

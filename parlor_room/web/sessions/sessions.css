@@ -50,7 +50,8 @@
   font-size: .77rem;
   font-weight: 480;
 }
-.session-list-status > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-list-status > :is(.state-word, .room-list-line) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-list-state { display: none; }
 /* The count of a room stands at the end of the second line. */
 .session-button:has(> :is(.unread, .new-notes)) .session-list-status { padding-inline-end: 2rem; }
 .session-button > .unread { border-radius: 999px; }
@@ -58,27 +59,20 @@
 /* A wide page: the menu is one line for each chat, and the state stands in the dot on the face. Every rule below is for
    the rail alone, so the drawer of a phone keeps the two lines above. */
 @media (min-width: 44.0625rem) {
-  /* The menu is 15.5rem wide, in place of the clamp that shell/app.css gives a narrow window. */
   .workspace { grid-template-columns: 15.5rem minmax(0, 1fr); }
   .rail .session-button {
     --face: 1.5rem;
-    /* The text that only a screen reader gets is placed in its own row, so that it scrolls with the list. */
     position: relative;
-    /* The face, the name, the word of the state, and the time. The name keeps a least width: a long word is cut with "…"
-       before it takes that, as a long name is. */
+    /* Leave room for a name even when the status and time are both present. */
     grid-template-columns: auto minmax(3rem, 1fr) minmax(0, auto) auto;
     column-gap: .4rem;
-    /* One line, exactly as high as the face, so that the dot can stand on its corner. The place above and below the line
-       is what makes the row 2.25rem high. */
     grid-template-rows: var(--face);
     row-gap: 0;
     min-height: 2.25rem;
     padding-block: .375rem;
+    border-width: 0;
   }
-  /* The face keeps its column and stays in the one row of the line. */
   .rail .session-button > .face { grid-row: 1; }
-  /* The dot and the word leave the box of the state and take a place of their own in the line. The word keeps the color
-     of the state, for a grid item inherits from the element whose box is gone. */
   .rail .session-list-status { display: contents; }
   /* The dot stands on the lower right corner of the face, with a ring of the panel's color. */
   .rail .status-dot {
@@ -91,8 +85,10 @@
     box-shadow: 0 0 0 2px var(--panel);
   }
   .rail .session-name { font-size: .8125rem; }
-  /* The word of the state takes a column of its own, and the time the last. */
-  .rail .session-list-status > span:last-child { grid-column: 3; grid-row: 1; font-size: .6875rem; }
+  .rail .session-name strong { font-weight: 400; }
+  .rail .session-list-status > .state-word { grid-column: 3; grid-row: 1; font-size: .6875rem; }
+  .rail .room-list-line { display: none; }
+  .rail .room-list-state { display: block; }
   .rail .session-list-time { grid-column: 4; grid-row: 1; justify-self: end; font-size: .6875rem; }
   /* Something new in a room: a dot in the main color in place of the time. The number stays for a screen reader. */
   .rail .session-button > :is(.unread, .new-notes) {
@@ -106,17 +102,14 @@
     margin: 0;
     padding: 0;
     border-radius: 50%;
+    background: var(--accent);
   }
-  .rail .session-button > .new-notes { background: var(--accent); }
   .rail .session-button > .unread > [aria-hidden] { display: none; }
-  /* A word that says all is well is not shown: the color of the dot says it. In the row of a session the text of the dot is
-     that word. */
+  /* The dot carries the accessible status for both sessions and rooms. */
   .rail .session-list-status > .status-dot:is([data-state="ready"], [data-state="working"]) ~ .state-word {
     display: none;
   }
-  /* The dot of a room has no text, so the word of a room that is well leaves the sight and stays for a screen reader. So
-     does the time that a dot stands for. */
-  .rail .session-list-status > .status-dot[data-state="ready"] ~ span:not(.state-word),
+  /* Keep the activity time available to screen readers when news takes its place. */
   .rail .session-button:has(> :is(.unread, .new-notes)) > .session-list-time {
     position: absolute;
     inline-size: 1px;
@@ -124,7 +117,7 @@
     overflow: hidden;
     clip-path: inset(50%);
   }
-  .rail .list-heading { font-size: .75rem; font-weight: 500; }
+  .rail .list-heading { padding-inline: .65rem; font-size: .75rem; font-weight: 500; }
 }
 
 /* No chat is chosen: the pane beside the list asks for one. ui-sessions.js sets the mark. */

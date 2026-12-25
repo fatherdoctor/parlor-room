@@ -111,34 +111,45 @@ async function main() {
     assert.equal(await font(row(desktop, "moss").locator(".session-name"), "fontSize"), "13px", "the name");
     assert.equal(await font(row(desktop, "moss").locator(".session-name strong"), "fontWeight"), "400", "the name");
     assert.equal(await font(row(desktop, "rivet").locator(".session-list-time"), "fontSize"), "11px", "the time");
-    assert.equal(await font(desktop.locator('.list-heading[data-group="agents"]'), "fontSize"), "12px", "the heading");
-    assert.equal(await font(desktop.locator('.list-heading[data-group="agents"]'), "fontWeight"), "500", "the heading");
+    for (const group of ["agents", "rooms"]) {
+      const heading = desktop.locator(`#session-list .list-heading[data-group="${group}"]`);
+      assert.equal(await font(heading, "fontSize"), "12px", group);
+      assert.equal(await font(heading, "fontWeight"), "500", group);
+    }
     // The open chat has a quiet fill, and no border and no bar.
     const open = desktop.locator('#session-list [aria-current="true"]');
     assert.deepEqual(await open.evaluate(node => ["borderTopWidth", "borderInlineStartWidth"].map(name => getComputedStyle(node)[name])),
       ["0px", "0px"], "the open row has no border");
     assert.notEqual(await open.evaluate(node => getComputedStyle(node).backgroundColor),
       await desktop.locator("#session-rail").evaluate(node => getComputedStyle(node).backgroundColor), "the fill of the open row");
-    // A state that is not well keeps its short word, and the dot carries the same word for a screen reader.
-    assert.equal(await row(desktop, "moss").locator(".status-dot").getAttribute("data-state"), "connecting");
-    assert.equal(await row(desktop, "moss").locator(".state-word").textContent(), "Connecting…");
-    assert.equal(await row(desktop, "moss").locator(".status-dot").getAttribute("aria-label"), "Connecting…");
-    assert.equal(await row(desktop, "moss").locator(".state-word").isVisible(), true);
-    // A state that is well shows no word: the color of the dot says it, and its text is the word.
-    assert.equal(await row(desktop, "rivet").locator(".status-dot").getAttribute("data-state"), "ready");
-    assert.equal(await row(desktop, "rivet").locator(".state-word").textContent(), "Connected");
-    assert.equal(await row(desktop, "rivet").locator(".status-dot").getAttribute("aria-label"), "Connected");
-    assert.equal(await row(desktop, "rivet").locator(".state-word").isVisible(), false, "a state that is well shows no word");
-    // A room that is well shows no word either. Its dot has no text, so the word stays on the page for a screen reader, in a
-    // box of one pixel.
-    const roomWord = row(desktop, "desk").locator(".session-list-status > span:last-child");
-    await becomes(() => roomWord.textContent(), "Connected · 2 agents", "the word of a room");
-    assert.deepEqual(await side(roomWord), [1, 1], "the word of a room that is well is out of sight");
+    // Visible status text and accessible status agree, including when the room has extra details in the drawer.
+    const refresh = () => desktop.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    for (const { id, visible, session, room, state } of [
+      { id: "moss", visible: true, state: "connecting" },
+      { id: "rivet", visible: false, state: "ready" },
+      { id: "desk", visible: false, state: "ready" },
+      { id: "rivet", visible: false, state: "working", session: { working: true } },
+      { id: "rivet", visible: true, state: "offline", session: { status: "Provider unavailable" } },
+      { id: "desk", visible: true, state: "paused", room: { paused: true } },
+      { id: "desk", visible: true, state: "muted", room: { muted: true } },
+      { id: "desk", visible: false, state: "ready", room: {} },
+    ]) {
+      if (session) rivetNow = { ...well, ...session };
+      if (room) deskNow = { last_seq: 0, last_note: 0, last_at: well.lastActivity, ...room };
+      if (session || room) await refresh();
+      const chat = row(desktop, id);
+      const dot = chat.getByRole("img", { name: /\S/ });
+      await becomes(() => dot.getAttribute("data-state"), state, id);
+      const word = chat.locator(".state-word");
+      assert.equal(await word.isVisible(), visible, id);
+      if (visible) assert.equal(await word.innerText(), await dot.getAttribute("aria-label"), id);
+      else assert.ok((await word.textContent()).startsWith(await dot.getAttribute("aria-label")), id);
+    }
+    rivetNow = well;
     const roomTime = row(desktop, "desk").locator(".session-list-time");
     assert.ok((await side(roomTime))[0] > 1, "nothing is new, so the room shows its time");
 
     // Something new in a room, a note or a message: a dot in place of the time, and its words for a screen reader.
-    const refresh = () => desktop.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     for (const [now, part, words] of [
       [{ last_note: 2 }, ".new-notes", "new notes"],
       [{ last_seq: 3 }, ".unread", "3 new"],
@@ -163,7 +174,7 @@ async function main() {
     // The longest word beside a time leaves the name a place.
     rivetNow = { ...well, pending: 1 };
     await refresh();
-    const asking = row(desktop, "rivet").locator(".state-word", { hasText: "Waiting for approval" });
+    const asking = row(desktop, "rivet").locator(".session-list-status:has([data-state=approval]) .state-word");
     await asking.waitFor();
     const [name, word, time] = await Promise.all([row(desktop, "rivet").locator("strong"), asking,
       row(desktop, "rivet").locator(".session-list-time")].map(part => part.boundingBox()));
