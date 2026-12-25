@@ -91,10 +91,12 @@ for (const width of [360, 1280]) {
         await emit(talk);
         await page.locator('.feed [data-seq="3"]').waitFor({ state: "attached" });
         const count = selector => page.locator(selector).count();
-        if (role === "owner") await page.locator("#session-list .new-room").waitFor({ state: "attached" });
+        if (role === "owner") {
+          for (const place of ["#session-list .new-room", "#rail-new-room button"]) await page.locator(place).waitFor({ state: "attached" });
+        }
         else await page.waitForTimeout(200);
         const found = {
-          newRoom: await count("#session-list .new-room"), arrange: await count("#session-list [aria-keyshortcuts]"),
+          newRoom: await count(width < 800 ? "#session-list .new-room" : "#rail-new-room button"), arrange: await count("#session-list [aria-keyshortcuts]"),
           holds: await namedFromList(page),
           viewOnly: await page.getByText("View only", { exact: true }).count(), box: await count(".room .composer"),
           roomMenu: await roomGroup(page), headFaces: await count(width < 800 ? ".face-row button" : '.room-side .member[data-color]:not([data-role]) button.name'),
@@ -160,7 +162,7 @@ const namedFromList = async page => {
   return opened;
 };
 const CONTROLS = [
-  ["New room", page => page.locator("#session-list .new-room").click(), ".rooms-dialog[open]"],
+  ["New room", page => page.locator("#rail-new-room button").click(),".rooms-dialog[open]"],
   ["the menu of the room", page => page.locator("#open-menu").click(), '[role=group][aria-label="Room"]'],
   ["Rename of the room", page => roomEntry(page, "Rename"), ".name-edit"],
   ["Agents of the room", page => roomEntry(page, "Agents"), "dialog[open]"],
@@ -191,7 +193,7 @@ for (const [name, open, gone, width = 1280] of CONTROLS) {
       await emit(talk);
       await page.locator('.feed [data-seq="3"]').waitFor({ state: "attached" });
       // A phone has the list behind a button.
-      const listed = () => page.locator("#session-list .new-room").waitFor({ state: width < 800 ? "attached" : "visible" });
+      const listed = () => page.locator("#rail-new-room button").waitFor({ state: width < 800 ? "attached" : "visible" });
       await listed();
       await open(page);
       await page.locator(gone).first().waitFor();
@@ -211,7 +213,8 @@ test("who is no owner any more has no New room and no Name and icon", async () =
   await withRoom("owner", async ({ page, emit }) => {
     await emit(talk);
     await page.evaluate(async value => (await import("/core/me.js")).setMe(value), personOf("operator"));
-    await page.locator("#session-list .new-room").waitFor({ state: "detached" });
+    // The row of a wide page, and the button of a phone in the heading.
+    await page.waitForFunction(() => !document.querySelector("#rail-new-room button, #session-list .new-room"));
     await page.evaluate(() => { location.hash = "#s=moss"; });
     await page.locator("#session-title", { hasText: "Moss" }).waitFor();
     await page.locator("#open-menu").click();

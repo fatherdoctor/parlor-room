@@ -1,11 +1,12 @@
-// "New room": its button in the heading of the chat list, its dialog, and the list of agents that the room's own menu shows
-// too (docs/designs/rooms-from-the-page.md, section 11). This file knows no page element, so the room's view can import it
-// in a test without a page; index.js connects it.
+// "New room": its button, its dialog, and the list of agents that the room's own menu shows too
+// (docs/designs/rooms-from-the-page.md, section 11). On a phone the button stands in the heading of the chat list, on a
+// wide page in a row above the list. This file looks for no page element when it is imported, so the room's view can import
+// it in a test without a page; index.js connects it.
 import { exchange } from "../core/api.js";
 import { can } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { Face, memberName, text, useMembers } from "../room-feed/members.js";
-import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { html, render, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { beginRoom } from "./first-line.js";
 
 const DOCS = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/linking-agents.md";
@@ -99,9 +100,25 @@ export async function refreshUntil(done) {
   return check();
 }
 
-// --- The heading ---
+// --- The button ---
+
+function openNewRoom(event) {
+  // Not every browser gives a pressed button the focus, and the dialog gives it back at the end.
+  event.currentTarget.focus();
+  change({ open: true });
+}
+
+// The row above the chat list. rooms.css shows it on a wide page only. Why it is dim stands in the heading "Rooms" too.
+function NewRoomRow() {
+  const { state, line } = useStore(roomsState);
+  const off = state === "off";
+  return useStore(canMakeRooms) && html`
+    <button type="button" class="new-room-row" title=${off ? line : undefined} aria-haspopup="dialog" disabled=${off}
+      onClick=${openNewRoom}><span class="plus" aria-hidden="true">+</span>New room</button>`;
+}
 
 // What stands in the heading "Rooms" of the chat list. room-feed/row.js makes the heading and puts it in its place.
+// Its button is there for a phone; on a wide page rooms.css hides it.
 export function RoomsHeading() {
   const { state, line, pending } = useStore(roomsState);
   const makes = useStore(canMakeRooms);
@@ -109,11 +126,7 @@ export function RoomsHeading() {
   return html`
     <span>Rooms</span>
     ${makes && html`<button type="button" class="new-room" title="New room" aria-label="New room"
-      aria-haspopup="dialog" disabled=${off} onClick=${event => {
-        // Not every browser gives a pressed button the focus, and the dialog gives it back at the end.
-        event.currentTarget.focus();
-        change({ open: true });
-      }}><span class="words">New room</span><span class="plus" aria-hidden="true">+</span></button>`}
+      aria-haspopup="dialog" disabled=${off} onClick=${openNewRoom}><span class="plus" aria-hidden="true">+</span></button>`}
     ${makes && (off ? line : pending) && html`<span class="rooms-line">${off ? line : pending}</span>`}
   `;
 }
@@ -283,6 +296,11 @@ function DeletedDialog({ name, unsent }) {
 export function NewRoom() {
   const { open, deleted } = useStore(roomsState);
   const makes = useStore(state => can("administer", state));
+  // index.js draws this once, when the page starts, and the row has its own place in the side menu.
+  useLayoutEffect(() => {
+    const place = document.getElementById("rail-new-room");
+    if (place) render(html`<${NewRoomRow} />`, place);
+  }, []);
   // It does not come back by itself with the right.
   useLayoutEffect(() => { if (open && !makes) change({ open: false }); }, [open, makes]);
   if (deleted !== null) return html`<${DeletedDialog} ...${deleted} />`;

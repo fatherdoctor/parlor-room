@@ -1,10 +1,12 @@
-// The dialogs of the settings module: Text size, Theme, and Settings, which shows the `settings` slot.
+// The dialogs of the settings module: Text size, Theme, and Settings, which shows the `settings` slot. Also the person and
+// the gear in the foot of the side menu.
 import { request } from "../core/api.js";
 import { element, upcalls } from "../core/legacy-dom.js";
 import { me } from "../core/me.js";
 import { useSlot } from "../core/slots.js";
 import { useStore } from "../core/store.js";
 import { html, render, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { usePerson } from "./person.js";
 import { chooseDisplay, displaySettings } from "./ui-settings.js";
 
 // A call into the module above this one (see core/legacy-dom.js).
@@ -132,8 +134,32 @@ export function SettingsMenuItem() {
   `;
 }
 
+// Who uses the page, in the foot of the side menu: the chosen name, else the one of the account, else "You". Before the
+// first list nobody is signed in, and nobody is shown. The face is the markup of room-feed/members.js, which stands above
+// this module.
+function RailPerson() {
+  const person = usePerson();
+  const { label } = useStore(me);
+  const known = useStore(({ site }) => Boolean(site));
+  if (!known) return null;
+  const name = person.profile.name ?? (label || person.name);
+  return html`
+    <span data-role="operator" data-color=${person.color}><span class="face" data-face=${person.face ?? "blank"}
+      aria-hidden="true"></span></span>
+    <span class="name" title=${name}>${name}</span>
+  `;
+}
+
 // The listener is on the document because the menu module draws the buttons and may draw them again.
 function openDialog(event) {
+  const gear = event.target.closest("#rail-settings");
+  if (gear) {
+    // Not every browser gives a pressed button the focus, and the dialog gives it back at the end.
+    gear.focus();
+    // The entry of the menu opens the dialog, because other modules read their lists again when it is pressed.
+    element("open-settings").click();
+    return;
+  }
   const opener = event.target.closest("#open-text-size, #open-theme, #open-settings");
   if (opener) element(opener.getAttribute("aria-controls")).showModal();
 }
@@ -156,4 +182,7 @@ export function mountSettings() {
   dialog.setAttribute("aria-labelledby", "settings-title");
   document.body.append(dialog);
   render(html`<${Settings} />`, dialog);
+  // A test of the settings alone has no side menu.
+  const place = element("rail-person");
+  if (place) render(html`<${RailPerson} />`, place);
 }

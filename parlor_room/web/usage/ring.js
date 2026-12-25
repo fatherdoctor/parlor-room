@@ -1,5 +1,5 @@
 // How much of its limits an agent's family has used (docs/configuration.md, "Usage"). The server gives the numbers of one
-// file. Without a file, or without the family of the open chat in it, nothing is drawn, and the header has no ring.
+// file. Without a file, or without the family of the open chat in it, nothing is drawn, and the page has no ring.
 import { request } from "../core/api.js";
 import { createSlice, useStore } from "../core/store.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";

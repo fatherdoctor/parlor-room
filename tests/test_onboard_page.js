@@ -439,8 +439,8 @@ function laterTests() {
   });
 
   test("New room: a switch in the row of an agent that is not woken, and no @ with one agent", async () => {
-    await withPage(async ({ page, server, list, streamOf }) => {
-      await list.getByRole("button", { name: "New room" }).click();
+    await withPage(async ({ page, server, streamOf }) => {
+      await page.locator("#session-rail").getByRole("button", { name: "New room" }).click();
       const row = page.locator('dialog.rooms-dialog[open] [data-agent="claude-kite"]');
       await row.getByRole("switch").click();
       await until(() => row.getByRole("checkbox").isChecked(), "it is ticked when it can be woken");

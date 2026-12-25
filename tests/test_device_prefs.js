@@ -115,7 +115,7 @@ async function settle() {
 async function openTab(storage, { dark = false, fill } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "parlor-room-tab-"));
   fs.writeFileSync(path.join(folder, "package.json"), '{"type": "module"}');
-  for (const name of ["core", "lib", "settings", "vendor", "theme.js"]) {
+  for (const name of ["core", "lib", "settings", "vendor", "theme.js", "looks.js"]) {
     fs.cpSync(path.join(web, name), path.join(folder, name), { recursive: true });
   }
   const load = name => import(pathToFileURL(path.join(folder, name)).href);

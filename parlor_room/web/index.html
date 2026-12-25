@@ -38,8 +38,17 @@
   <div class="workspace">
     <aside class="rail" id="session-rail">
       <div class="wordmark"><span class="mark" aria-hidden="true">PR</span>Parlor Room</div>
-      <nav aria-label="Sessions" id="session-list"></nav>
-      <nav aria-label="Quick links" id="quick-links" class="quick-links" hidden></nav>
+      <div id="rail-new-room"></div>
+      <div class="rail-chats">
+        <nav aria-label="Sessions" id="session-list"></nav>
+        <nav aria-label="Quick links" id="quick-links" class="quick-links" hidden></nav>
+      </div>
+      <div class="rail-foot">
+        <div id="rail-person" class="rail-person"></div>
+        <span id="rail-usage"></span>
+        <button type="button" id="rail-settings" class="icon-button" title="Settings" aria-label="Settings" aria-haspopup="dialog"
+                aria-controls="settings-dialog"><svg class="gear" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" stroke-width="2.5"></circle><circle cx="12" cy="12" r="8.6" stroke-width="3" pathLength="16" stroke-dasharray="1"></circle></svg></button>
+      </div>
     </aside>
     <main class="conversation">
       <header class="topbar">
