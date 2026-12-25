@@ -6,9 +6,11 @@ import { useStore } from "../core/store.js";
 import { rowClock, rowDate } from "../messages/transcript-view.js";
 import { sessionStatus } from "../messages/ui-messages.js";
 import { Face } from "../room-feed/members.js";
+import { News } from "../room-feed/news.js";
 import { html } from "../vendor/preact-htm.js";
 import { adjacentMove, roomGroup, useRowGesture } from "./arrange.js";
 import { canName, openNames, useAgents, useRoomPictures } from "./names.js";
+import { unseen } from "./seen.js";
 
 const chatStatusLabels = {
   ready: "Connected", working: "Working", approval: "Waiting for approval",
@@ -57,6 +59,7 @@ export function SessionRow({ entry, state, current, agent }) {
       <span class="status-dot" data-state=${status[0]} role="img" aria-label=${word}></span>
       <span class="state-word" aria-hidden="true">${word}</span>
     </span>
+    <${News} forYou=${unseen(entry)} />
   `;
 }
 
