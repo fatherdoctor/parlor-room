@@ -35,7 +35,7 @@ from .permission_relay import VERBS as PERMISSION_VERBS, permission_reply
 from .pictures import owner_sweeps
 from .terminal_gate import AgentEnded, CURSOR_FORMAT, DeliveryUnconfirmed, VIM_BADGES
 from .terminal_owner import RegisteredGate, read_registration
-from .terminal_readiness import is_rule_line, picture_box, shows
+from .terminal_readiness import PROMPT_PREFIXES, box_top, cells, is_rule_line, picture_box, shows
 from .transcript import (
     CLAUDE_INTERRUPTS, HistoryScan, MAX_HISTORY_SCAN, MAX_RECORD, MAX_TAIL, NEW, claude_hidden, claude_user_text,
     complete_lines_backwards, is_written, new_place, picture_record, proofs,
@@ -51,6 +51,25 @@ STOP_PAUSE = 5
 STOP_DEADLINE = 1.3
 # How many pressed turns the gate remembers. Only the latest turn of the transcript can be stopped at all.
 PRESSED_TURNS = 64
+# Separate waits let a picture sign and pasted text be verified independently.
+TEXT_WAIT = 1.5
+SIGN_WAIT = TEXT_WAIT
+# The sign of a picture at the end of the box, its row breaks taken out. Claude Code counts the pictures of its whole
+# life, also those that were never sent, so the number says nothing about this message.
+LAST_SIGN = re.compile(r"\[Image ?#([0-9]{1,6})\] ?\Z")
+# The sign of a folded text at the end of the box, its white space taken out. It shares the counter of the pictures.
+PASTED_SIGN = re.compile(r"\[Pastedtext#([0-9]+)(?:\+[0-9]+lines?)?\]\Z")
+
+
+def last_number(box):
+    """The number of the picture sign at the end of the box, or None."""
+    found = LAST_SIGN.search(box.replace("\n", ""))
+    return found[1] if found else None
+
+
+def bare(text):
+    """A text with no white space, to compare what a terminal wrapped or spaced."""
+    return "".join(text.split())
 
 
 def record_text(row):
@@ -499,12 +518,34 @@ class ClaudeGate(RegisteredGate):
                 return "pressed", False
 
 
+class PictureBoxRedrawing(ValueError):
+    """The composer is visible but its cursor does not agree with its text."""
+
+
+class PictureWaitExpired(ValueError):
+    """The expected composer did not become readable and ready in time."""
+
+
+def drawn_row(rows, y):
+    """The last text row of the drawn composer, or None. The cursor can still stand on a row of the box from before,
+    but a cursor on a prompt outside the composer belongs to something else."""
+    if box_top(rows, y) is not None:
+        return y
+    last = next((at for at in range(len(rows) - 2, 0, -1) if is_rule_line(rows[at + 1])), None)
+    top = None if last is None else box_top(rows, last)
+    if top is None or (not top < y <= last and y < len(rows) and rows[y].lstrip().startswith(PROMPT_PREFIXES)):
+        return None
+    return last
+
+
 class PictureSend:
     """One locked sequence. Every wait accepts only the previous box or the expected next box."""
 
     def __init__(self, gate, state, deadline, attempt):
         self.gate, self.state, self.deadline, self.attempt = gate, state, deadline, attempt
         self.ours = ""
+        self.pasted = False
+        self.wait_until = deadline
         self.pane = gate.pane
 
     def look(self, off=False):
@@ -514,16 +555,16 @@ class PictureSend:
             raise ValueError
         reason, seen = gate.inspect(input_off=off)
         marker = self.state[0].rsplit(":", 1)[0] + f":{int(off)}"
-        if (seen != (marker, self.state[1]) or not gate.look or not gate.look[-1]
+        if (seen != (marker, self.state[1]) or not gate.look
                 or gate.pane != self.pane or reason == "dialog" or not gate.program_accepted(self.state[2])
                 or gate.program() != self.state[2] or not gate.owner_current() or not gate.enabled()):
             raise ValueError
-        _, rows, x, y, _ = gate.look
-        # The rows of the box hold the person's draft or what this send typed: their words are no badge and no hint.
-        top = min(y, len(rows) - 1)
-        while top > 0 and not is_rule_line(rows[top]):
-            top -= 1
-        band = "\n".join(rows[max(0, top - 2):top + 1] + rows[y + 1:])
+        _, rows, x, y, steady = gate.look
+        # The session name and draft can contain status words. Scan outside the composer.
+        last = drawn_row(rows, y)
+        top = box_top(rows, last) if last is not None else None
+        above = rows[max(0, top - 2):top] if top is not None else rows[:1]
+        band = "\n".join(above + rows[(y if last is None else last) + 1:])
         if any(badge in band for badge in VIM_BADGES) or "compacting" in band.casefold():
             raise ValueError
         aside = r"stashed|saved prompt|prompt saved|ctrl\+s.*(?:restore|bring back|swap)|draft.*aside"
@@ -533,29 +574,65 @@ class PictureSend:
         _, empty, cursor = gate.screen_hints()
         box = picture_box(rows, x, y, empty_rows=empty, prompt_cursor_x=cursor)
         if box is None:
+            # A cursor at the drawn end can identify the composer for polling only.
+            if last is not None and picture_box(rows, cells(rows[last]) or 2, last,
+                                                empty_rows=empty, prompt_cursor_x=cursor) is not None:
+                raise PictureBoxRedrawing
+            raise ValueError
+        if not steady:
             raise ValueError
         return box, (marker, *self.state[1:]), x, y
 
-    def expect(self, wanted, previous):
-        until = min(self.deadline, time.monotonic() + 1.5)
+    def whole_box(self, until, *, off=False):
         while time.monotonic() < until:
-            box = self.look()[0]
-            if time.monotonic() >= until:
+            try:
+                look = self.look(off)
+            except PictureBoxRedrawing:
+                pause = until - time.monotonic()
+                if pause > 0:
+                    time.sleep(min(0.025, pause))
+            else:
+                if time.monotonic() < until:
+                    return look
                 break
-            if any(shows(box, value) for value in wanted):
+        raise PictureWaitExpired
+
+    def text_fits(self, box, before, message):
+        """True when the box holds `before` and the text, with at most one space between them: Claude Code 2.1.358 puts
+        one there. It folds a long text into a sign with the number of its line breaks."""
+        number = last_number(before)
+        if number is None:
+            return shows(box, before + message)
+        if any(shows(box, before + gap + message) for gap in ("", " ")):
+            return True
+        folded = PASTED_SIGN.search(bare(box))
+        if not folded or int(folded[1]) <= int(number):
+            return False
+        breaks = message.count("\n")
+        lines = f" +{breaks} line{'s' if breaks > 1 else ''}" if breaks else ""
+        sign = f"[Pasted text #{folded[1]}{lines}]"
+        return any(shows(box, before + gap + sign) for gap in ("", " "))
+
+    def expect(self, wanted, previous, wait=TEXT_WAIT):
+        """Wait for the next box. `wanted` holds the boxes that fit, or is a function that knows one."""
+        fits = wanted if callable(wanted) else lambda box: any(shows(box, value) for value in wanted)
+        until = min(self.wait_until, time.monotonic() + wait)
+        while time.monotonic() < until:
+            box = self.whole_box(until)[0]
+            if fits(box):
                 self.ours = box
                 return
             if not any(shows(box, value) for value in previous):
-                break
-            time.sleep(0.025)
-        raise ValueError
+                raise ValueError
+            time.sleep(min(0.025, max(0, until - time.monotonic())))
+        raise PictureWaitExpired
 
-    def paste(self, value, wanted):
+    def paste(self, value, wanted, wait=TEXT_WAIT):
         gate = self.gate
         name = "parlor-" + secrets.token_hex(8)
         gate.call("load-buffer", "-b", name, "-", data=value.encode(), timeout=gate.remaining(self.deadline))
         try:
-            box, state, x, y = self.look()
+            box, state, x, y = self.whole_box(min(self.wait_until, time.monotonic() + TEXT_WAIT))
             if box != self.ours:
                 raise ValueError
             condition = gate.pane_condition(CURSOR_FORMAT, f"{state[0]}:{x}:{y}", state[2])
@@ -565,22 +642,32 @@ class PictureSend:
                                "display-message -p stale", timeout=gate.remaining(self.deadline))
             if result.strip() != b"pasted":
                 raise ValueError
+            self.pasted = True
         finally:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 gate.call("delete-buffer", "-b", name, timeout=0.2)
         plain = self.ours + value
         try:
-            self.expect(wanted, (self.ours, plain))
-        except ValueError:
-            # A path may remain literal instead of becoming a sign. Clear it only on an exact match.
-            seen = self.look()[0]
-            if shows(seen, plain):
+            self.expect(wanted, (self.ours, plain, f"{self.ours} {value}"), wait)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            # What stands there now is ours when it is the box from before, with or without what was pasted. Claude Code
+            # can add white space, and a path can stay a path. Any other box is not ours, and `cleanup` leaves it alone.
+            seen = None
+            try:
+                if isinstance(error, PictureWaitExpired):
+                    box = self.whole_box(min(self.deadline, time.monotonic() + TEXT_WAIT))[0]
+                else:
+                    box = self.look()[0]
+                fits = wanted(box) if callable(wanted) else any(shows(box, value) for value in wanted)
+                if fits or bare(box) in (bare(self.ours), bare(plain)):
+                    seen = box
+            finally:
                 self.ours = seen
             raise
 
     def guarded(self, key):
         gate = self.gate
-        box, state, x, y = self.look()
+        box, state, x, y = self.whole_box(min(self.wait_until, time.monotonic() + TEXT_WAIT))
         if box != self.ours or not box:
             return False
         condition = gate.pane_condition(CURSOR_FORMAT, f"{state[0]}:{x}:{y}", state[2])
@@ -594,7 +681,8 @@ class PictureSend:
         restored = False
         try:
             time.sleep(0.1)
-            box, state, x, y = self.look(True)
+            # Keep the retry well inside the independent input restore timer.
+            box, state, x, y = self.whole_box(min(self.wait_until, time.monotonic() + 0.5), off=True)
             if box != self.ours:
                 return False
             gate.remaining(self.deadline)
@@ -611,15 +699,15 @@ class PictureSend:
 
     def type_message(self, message):
         attempt = self.attempt
-        box, state, x, y = self.look()
-        if box:
-            attempt.reason = "draft"
-            if "[Image #" in box or self.gate.guarded_key(state, x, y, "C-s", self.deadline) != b"swapped":
-                return False
-            attempt.aside = True
-            self.expect(("",), (box,))
-            attempt.reason = ""
+        box, state, x, y = self.whole_box(min(self.wait_until, time.monotonic() + TEXT_WAIT))
         try:
+            if box:
+                attempt.reason = "draft"
+                if "[Image #" in box or self.gate.guarded_key(state, x, y, "C-s", self.deadline) != b"swapped":
+                    return False
+                attempt.aside = True
+                self.expect(("",), (box,))
+                attempt.reason = ""
             for index, path in enumerate(pictures.checked_paths(attempt), 1):
                 if not path.isprintable():
                     return False
@@ -627,29 +715,52 @@ class PictureSend:
                 wanted = {self.ours + sign}
                 if self.ours and not self.ours.endswith(" "):
                     wanted.add(self.ours + " " + sign)
-                self.paste(path, wanted | {box + " " for box in wanted})
+                self.paste(path, wanted | {box + " " for box in wanted}, SIGN_WAIT)
             if message:
-                self.paste(message, {self.ours + message})
+                before = self.ours
+                self.paste(message, lambda box: self.text_fits(box, before, message))
             sent = self.guarded("Enter")
             if sent:
                 attempt.aside = False
             return sent
         finally:
             if attempt.state == "unsent":
-                self.cleanup()
+                try:
+                    self.cleanup()
+                finally:
+                    if self.pasted:
+                        with contextlib.suppress(Exception):
+                            if self.gate.program() == self.state[2]:
+                                attempt.reason = "attached"
 
     def cleanup(self):
-        if self.ours:
+        self.wait_until = self.deadline
+        if not self.pasted and not self.attempt.aside:
+            return
+        if self.ours is None:
+            # Without an identified paste, only an already empty box permits restoring a draft.
+            box = self.look()[0]
+        else:
+            box = self.whole_box(min(self.deadline, time.monotonic() + TEXT_WAIT))[0]
+        while box and box == self.ours and time.monotonic() < self.deadline:
             if not self.guarded("C-u"):
                 return
-            self.expect(("",), (self.ours,))
-        if self.attempt.aside:
-            box, state, x, y = self.look()
+            previous = box
+            self.expect(lambda seen: seen != previous, (previous,))
+            box = self.ours
+            if not bare(previous).startswith(bare(box)):
+                self.ours = None
+                return
+        if not box:
+            self.pasted = False
+        if not box and self.attempt.aside:
+            box, state, x, y = self.whole_box(min(self.deadline, time.monotonic() + TEXT_WAIT))
             if not box and self.gate.guarded_key(state, x, y, "C-s", self.deadline) == b"swapped":
                 self.attempt.aside = False
 
     def receipt(self, request, start, sent_at, message):
         expected = [Path(path).name for path, _ in self.attempt.files]
+        hashes = {pictures.digest(message), pictures.digest(message.strip())}
         last = start
         while time.monotonic() < self.deadline:
             try:
@@ -672,7 +783,7 @@ class PictureSend:
                             if isinstance(row, dict) and (record := picture_record(row)):
                                 records.append(record)
                         for value, proof in proofs(records[::-1]).items():
-                            if (proof["names"] == expected and proof["hash"] == pictures.digest(message)
+                            if (proof["names"] == expected and proof["hash"] in hashes
                                     and sent_at - 2 <= proof["time"] <= time.time() + 2):
                                 self.attempt.state, self.attempt.message = "delivered", value
                                 return
