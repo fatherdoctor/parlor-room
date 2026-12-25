@@ -228,8 +228,11 @@
 .member > :not(.face) { grid-column: 2; justify-self: start; }
 .member small { color: var(--muted); }
 .member .list-name { font-weight: 400; }
-/* The whole row presses its button. */
-.member > button.name::after { content: ""; position: absolute; inset: 0; }
+/* The whole row presses its button, also when the name stands in the head of the row. */
+.member button.name::after { content: ""; position: absolute; inset: 0; }
+/* The head of a row holds the chat name and the "@ handle" beside it; on a narrow column the handle wraps below. */
+.member-head { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .35rem; min-width: 0; }
+.member-head .handle { color: var(--muted); font-size: .8125rem; }
 
 /* The menu of a face. member-menu.js puts it beside the face. */
 .member-menu {

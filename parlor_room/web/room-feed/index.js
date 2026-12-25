@@ -2,7 +2,6 @@
 // look (a folder of its own): this module names no look, no color and no face, only the words a look can read.
 import { ComposerBox, writeDraft } from "../composer/box.js";
 import { request } from "../core/api.js";
-import { upcalls } from "../core/legacy-dom.js";
 import { can, me } from "../core/me.js";
 import { provide } from "../core/slots.js";
 import { getState, subscribe, useStore } from "../core/store.js";
@@ -14,7 +13,7 @@ import { isDirect, roomLabel } from "./direct.js";
 import { Feed, followSnapshots, isShown, roomUi, setRoomUi, shownFeed } from "./feed.js";
 import { DraftImage, openPicker } from "./image.js";
 import { MemberMenu } from "./member-menu.js";
-import { Face, agentsWords, memberName, peopleWords, pressName, providerWords, stateWords, useMembers, withSleepLine } from "./members.js";
+import { Face, agentsWords, formalName, memberName, peopleWords, pressName, providerWords, stateWords, useMembers, withSleepLine } from "./members.js";
 import { MentionPicker } from "./mention-picker.js";
 import { cleanText, followPosts, postsOf, restorePosts, sendPost } from "./outbox.js";
 import { loadPitchStyle, withRequest } from "./pitch.js";
@@ -22,10 +21,6 @@ import { RenameDialog, loadRenameStyle } from "./rename.js";
 import { RoomRow, followSummaries, needsMention, roomKind, takesMention } from "./row.js";
 
 // --- The message bar ---
-
-// A call into sessions/ui-sessions.js, which holds the list (see core/legacy-dom.js). A name that the room keeps also
-// stands in the side menu and in the title of a one-to-one chat, and those read the list.
-const { refreshSessionSummaries } = upcalls("refreshSessionSummaries");
 
 const MAX_MESSAGE = 8000;
 
@@ -243,13 +238,23 @@ function MemberList({ members, opens, onMember, onPerson }) {
     </div>
     ${members.map(member => {
       const open = opens(member);
-      const name = html`${memberName(member)}<span class="visually-hidden">${stateWords(member)}</span>`;
+      // The chat name stands alone in the button, so that a screen reader hears only it and its states.
+      const chat = memberName(member);
+      const name = html`${chat}<span class="visually-hidden">${stateWords(member)}</span>`;
+      const formal = formalName(member);
+      // The second line says the formal name when it differs from the chat name, and the provider words otherwise;
+      // a sleeping member keeps its line about the wake either way.
+      const sleeping = withSleepLine(member);
       return html`
         <div class="member" role="listitem" key=${member.id} data-color=${member.color}>
           <${Face} member=${member} state onClick=${open ? pressName : undefined} />
-          ${open ? html`<button type="button" class="name" aria-haspopup="menu"
-            onClick=${event => onMember(member, event.currentTarget)}>${name}</button>` : html`<span class="name">${name}</span>`}
-          <small><span class="handle">@${member.handle}</span> · <span class="provider">${providerWords(withSleepLine(member))}</span></small>
+          <div class="member-head">
+            ${open ? html`<button type="button" class="name" aria-haspopup="menu"
+              onClick=${event => onMember(member, event.currentTarget)}>${name}</button>` : html`<span class="name">${name}</span>`}
+            ${member.handle && html`<span class="handle">@${member.handle}</span>`}
+          </div>
+          <small>${formal !== chat ? `${formal}${member.asleep ? ` · ${sleeping.sleepLine}` : ""}`
+            : providerWords(sleeping)}</small>
         </div>
       `;
     })}
@@ -336,13 +341,19 @@ function HeadFaces({ members, opens, onMember, onList }) {
   const rest = members.length - shown.length;
   return html`
     <div class="face-row" role="group" aria-label="Members" ...${holds}>
-      ${shown.map(member => opens(member) ? html`
-        <button type="button" key=${member.id} title=${memberName(member)} aria-haspopup="menu"
-          aria-label=${`${memberName(member)}${stateWords(member)}`} onClick=${event => onMember(member, event.currentTarget)}>
+      ${shown.map(member => {
+        // The title holds both names when they differ, so a hover can read the formal name of the chat list.
+        const chat = memberName(member);
+        const formal = formalName(member);
+        const title = formal && formal !== chat ? `${chat} (${formal})` : chat;
+        return opens(member) ? html`
+        <button type="button" key=${member.id} title=${title} aria-haspopup="menu"
+          aria-label=${`${chat}${stateWords(member)}`} onClick=${event => onMember(member, event.currentTarget)}>
           <${Face} member=${member} state />
         </button>` : html`
-        <span role="img" key=${member.id} title=${memberName(member)} style=${FACE_PLACE}
-          aria-label=${`${memberName(member)}${stateWords(member)}`}><${Face} member=${member} state /></span>`)}
+        <span role="img" key=${member.id} title=${title} style=${FACE_PLACE}
+          aria-label=${`${chat}${stateWords(member)}`}><${Face} member=${member} state /></span>`;
+      })}
       ${cut && html`<button type="button" class="open-members" key="more" aria-haspopup="dialog" title="Members"
         aria-label=${`All members: ${peopleWords(members.length)}`} onClick=${onList}>+${rest}</button>`}
     </div>
@@ -551,8 +562,8 @@ function Room({ entry }) {
         save=${async values => {
           const answer = await request("/api/room/profile", { room: roomId, member: renamed.id, ...values });
           // The side menu and the title of a one-to-one chat read the list, so it is asked now and not at the next turn of
-          // its ten seconds.
-          void refreshSessionSummaries();
+          // its ten seconds. Imported on save so browser-free tests can import this module without a document.
+          void import("../core/legacy-dom.js").then(({ upcalls }) => upcalls("refreshSessionSummaries").refreshSessionSummaries());
           return answer;
         }}
         onClose=${() => setRenaming(null)} />`}

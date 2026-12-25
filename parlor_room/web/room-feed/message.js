@@ -14,7 +14,7 @@ import { usePerson } from "../settings/person.js";
 import { html, useLayoutEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
 import { MessageImage, Preview } from "./image.js";
 import { markOf, sendPostAgain } from "./outbox.js";
-import { Face, memberName, pressName, providerWords, text } from "./members.js";
+import { Face, formalName, memberName, pressName, providerWords, text } from "./members.js";
 import { PitchCard, parse } from "./pitch.js";
 
 export const record = value => value && typeof value === "object" && !Array.isArray(value) ? value : {};
@@ -152,7 +152,8 @@ function senderOf(item, { members, people, person, own, face }) {
   if (!member) return { role: "agent", name: String(item.sender_id ?? "Unknown"), provider: "agent, not in this room now" };
   // With a chat name of its own the member needs no more words here. Its menu has the handle and the provider.
   const more = text(member.profile?.name) ? {} : { handle: text(member.handle), provider: providerWords(member) };
-  return { role: "agent", member, face: member, name: memberName(member), ...more };
+  // The formal name goes with the sender for the title of its name; the row still shows the chat name.
+  return { role: "agent", member, face: member, name: memberName(member), formal: formalName(member), ...more };
 }
 
 // Long enough to push the talk around it off the screen.
@@ -194,12 +195,14 @@ export function Message({ item, post, feed, members, snapshot, roomId, direct, o
   const personOpens = Boolean(sender.person && onPerson);
   const face = kind !== "notice" && html`<${Face} member=${sender.person ?? sender.face}
     onClick=${memberOpens || personOpens ? pressName : undefined} />`;
+  // The formal name on hover when it differs from the chat name; a tap on the name already opens the menu.
+  const title = sender.formal && sender.formal !== sender.name ? sender.formal : undefined;
   const head = kind !== "notice" && html`<div class="by">
-      ${memberOpens ? html`<button type="button" class="name" aria-haspopup="menu"
+      ${memberOpens ? html`<button type="button" class="name" aria-haspopup="menu" title=${title}
         onClick=${event => onMember(sender.member, event.currentTarget)}>${sender.name}</button>`
         : personOpens ? html`<button type="button" class="name" aria-haspopup="dialog" title="Your name and icon"
           onClick=${onPerson}>${sender.name}</button>`
-        : html`<span class="name">${sender.name}</span>`}
+        : html`<span class="name" title=${title}>${sender.name}</span>`}
       ${" "}${sender.handle && html`<span class="handle">@${sender.handle}</span>`}
       ${" "}${sender.provider && html`<span class="provider">${sender.provider}</span>`}
       ${" "}<${Time} stamp=${item.timestamp} />
