@@ -30,8 +30,9 @@ the policy since `revision`. A one-to-one chat has no order (`409 not_offered`).
 `POST /api/room/limits` takes `room`, `revision` and at least one of `paused` (true or false), `window` (a window, or
 null for none) and `handoffs` (0 to 5), and answers with the `policy` of the snapshot, as `/api/room/order` does. A
 key that is not there changes nothing; `paused: false` ends only a pause that holds, and a body with no key left to
-change writes nothing and counts no revision. The refusals are `422 invalid_setting` for a wrong value or for no key
-of the three, `409 stale_revision` and `409 not_offered` for a one-to-one chat.
+change writes nothing and counts no revision. A change of `window` signals the wake controller for each agent of the
+room, so a wake that the closed hours deferred comes due at once. The refusals are `422 invalid_setting` for a wrong
+value or for no key of the three, `409 stale_revision` and `409 not_offered` for a one-to-one chat.
 
 `POST /api/room/without-name` takes `room`, `revision` and `without_name`, and answers with the `policy` of the
 snapshot, as `/api/room/order` does: `409 stale_revision` for another device, `422 invalid_setting` for a value that is
@@ -223,6 +224,9 @@ def policy_route(word, take):
     def handler(request):
         room = configured_room(request, request.body.get("room"))
         audit = {"room_id": room.id}
+        # The members of the room while its window changes, and no others: a wake that the closed hours deferred
+        # holds the old opening time, and only a named signal makes it due before then.
+        waking = ()
         try:
             if room.form == "direct":
                 raise Refusal(409, "not_offered")
@@ -245,10 +249,18 @@ def policy_route(word, take):
                         rules = policy.Rules.read(tx)
                         if type(revision) is not int or revision != rules.revision:
                             raise Refusal(409, "stale_revision")
+                    if "window" in room_change:
+                        # Every agent of the room now. The next pass of the controller checks every gate again, so
+                        # it wakes nobody that the new hours do not allow.
+                        waking = tuple(member.member_id for member in gates.members.roster(tx))
                     answer = {"policy": gates.policy.summary(tx)}
         except Refusal as refusal:
             response = refusal_response(refusal)
             return replace(response, audit={**audit, **response.audit})
+        # After the commit and outside the lock: the controller makes its own pass, so no request waits for an
+        # endpoint. A refusal returns above, and a change that was not stored names nobody.
+        for member_id in waking:
+            gates.wake.Controller.signal(room.id, member_id)
         return Response(200, answer, audit=audit)
 
     return Route(handler=handler, action=f"room_{word}")
