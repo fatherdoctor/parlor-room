@@ -63,6 +63,7 @@ _JWT_SUFFIX = re.compile(
 
 # Two shapes are found directly after a letter, a digit or "_" too.
 # glpat-, ghs_, sk-ant- and all other shapes keep the word edge: ordinary words can make them.
+# The other shapes still need a word edge, also in text from another site.
 # The tails have no upper limit: a tail that is too long would fail at each prefix inside it, and cost
 # quadratic time.
 _SHAPES_WITHOUT_EDGE = (
