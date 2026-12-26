@@ -1,8 +1,8 @@
 /* The composer, draft recovery, the activity line and notices. */
 /* One rounded box: the text on the left, the controls inline at the right (on a phone, below the text). The box starts at one line and
-   grows with the text to five lines, then scrolls. Both sit on the bottom edge, and one line of text is as
-   tall as a button, so the buttons stay centered on the last line. The 44 px floor keeps the tap area at the
-   small text size. */
+   grows with the text to five lines, then scrolls. Without `field-sizing: content` box.js sets the height, and the
+   same `max-height` holds. Both sit on the bottom edge, and one line of text is as tall as a button, so the buttons stay
+   centered on the last line. The 44 px floor keeps the tap area at the small text size. */
 .composer {
   --composer-control: var(--tap);
   --composer-line: 1.5rem;
