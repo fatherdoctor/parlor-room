@@ -24,7 +24,7 @@
   padding: 0 max(0px, var(--room-side) - var(--scrollbar)) 1rem;
 }
 .chat-name:empty { display: none; }
-.name-question { padding: .75rem; border: 1px solid var(--line); border-radius: .75rem; background: var(--panel); overflow-wrap: anywhere; }
+.name-question { padding: .75rem; border: 1px solid var(--line); background: var(--panel); overflow-wrap: anywhere; }
 .name-question h2 { margin: 0 0 .5rem; font-size: 1.02rem; }
 .name-question > div { display: flex; flex-wrap: wrap; gap: .5rem; }
 .name-question button { min-inline-size: 44px; max-inline-size: 100%; }
