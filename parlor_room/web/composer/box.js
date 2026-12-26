@@ -95,6 +95,34 @@ function useStopGuard(shown, viewId, onStop) {
   };
 }
 
+// A browser without `field-sizing: content` keeps the field at one line, so there the script gives it the height of its
+// text. The `max-height` of the stylesheet still holds. Each edit draws the box with the new text, which measures again.
+function useMeasuredHeight(field, text) {
+  const measures = globalThis.CSS?.supports?.("field-sizing", "content") === false;
+  function measure() {
+    const node = field.current;
+    if (!node) return;
+    // `auto` lets the field shrink too. The form keeps its height meanwhile: else the history above it grows for a
+    // moment, and one that stands at its end loses its place.
+    const form = node.parentNode;
+    form.style.minHeight = `${form.getBoundingClientRect().height}px`;
+    node.style.height = "auto";
+    node.style.height = `${node.scrollHeight}px`;
+    form.style.minHeight = "";
+  }
+  useLayoutEffect(() => {
+    if (measures) measure();
+  }, [measures, text]);
+  // Another width wraps the text anew, and a box that was hidden had no height to measure. In the next frame, because
+  // an observer must not change the size it watches.
+  useLayoutEffect(() => {
+    if (!measures) return undefined;
+    const observer = new ResizeObserver(() => requestAnimationFrame(measure));
+    observer.observe(field.current);
+    return () => observer.disconnect();
+  }, [measures]);
+}
+
 // Twice the size on the page, for a screen with small pixels.
 const WAITING_SIDE = 144;
 
@@ -140,6 +168,8 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
     event.preventDefault();
     onSubmit(field.current.value);
   }
+
+  useMeasuredHeight(field, text);
 
   function edit(event) {
     if (room) writeDraft(viewId, event.target.value);
