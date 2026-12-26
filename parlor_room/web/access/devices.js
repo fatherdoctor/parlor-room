@@ -12,9 +12,10 @@ import { answered, request } from "../core/api.js";
 import { can, me, refreshMe, setMe } from "../core/me.js";
 import { getState, useStore } from "../core/store.js";
 import { HISTORY_FULL, touchRefusal } from "../core/touch.js";
-import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
 import { ANSWER_MS, LinkOnce } from "./link-once.js";
 import { LostList, LostReport, dayWords, refusal } from "./lost-device.js";
+import { qrCells } from "./qr.js";
 
 const LIST_FAILED = "Could not load the devices of the other people. Open Settings again to try again.";
 const REFUSED = {
@@ -147,12 +148,40 @@ function linkRefusal({ status, error, message }) {
   return status === undefined ? "No answer came. Try again." : "Could not make a link. Try again.";
 }
 
-// DevicesSetting draws a new one, with a new `key`, when Settings closes and when the identity ends.
-const AddDevice = () => html`
-  <${LinkOnce} className="device-add" label="Add a device" path="/api/devices/link" body=${{}} words="add a device"
-               ready="The link is ready. Open it on the new device." hint="Works once, for ten minutes."
-               over="The time of the link is over. Add a device again for a new one." refused=${linkRefusal} />
-`;
+const QUIET = 4; // The light cells around the code, which a reader needs.
+
+// The link as a square code. It is dark on white in each look and theme: many readers cannot read the reverse. A link
+// that is too long for a code has none, and stands there as text alone.
+function ScanCode({ text }) {
+  const cells = useMemo(() => qrCells(text), [text]);
+  if (!cells) return null;
+  const size = cells.length + 2 * QUIET;
+  const dark = cells.flatMap((row, y) => row.map((cell, x) => (cell ? `M${x + QUIET} ${y + QUIET}h1v1h-1z` : ""))).join("");
+  return html`
+    <svg class="device-scan" viewBox=${`0 0 ${size} ${size}`} role="img" aria-label="Scan this with the new device"
+         shape-rendering="crispEdges">
+      <rect width=${size} height=${size} fill="white" />
+      <path d=${dark} fill="black" />
+    </svg>
+  `;
+}
+
+// Puts the code above the text of the link, wherever LinkOnce draws that. So it comes and goes with the text.
+function withCode(node) {
+  if (Array.isArray(node)) return node.map(withCode);
+  if (!node?.props) return node;
+  if (node.type === "code") return html`<${ScanCode} text=${node.props.children} />${node}`;
+  if (node.props.children) node.props.children = withCode(node.props.children);
+  return node;
+}
+
+// DevicesSetting draws a new one, with a new `key`, when Settings closes and when the identity ends. LinkOnce is called,
+// not placed, because only what it gives back holds the link: its state is the state of this component.
+const AddDevice = () => withCode(LinkOnce({
+  className: "device-add", label: "Add a device", path: "/api/devices/link", body: {}, words: "add a device",
+  ready: "The link is ready. Open it on the new device.", hint: "Works once, for ten minutes.",
+  over: "The time of the link is over. Add a device again for a new one.", refused: linkRefusal,
+}));
 
 function passkeyWords({ syncs, last_used_day, this: here }) {
   const used = lastUse({ last_used_day });
