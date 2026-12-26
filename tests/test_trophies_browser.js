@@ -89,10 +89,8 @@ async function main() {
   // The close event of a dialog comes a moment after the key.
   const focusIs = (page, label) => page.waitForFunction(wanted => document.activeElement.getAttribute("aria-label") === wanted, label);
   try {
-    const { TROPHIES } = await (async () => {
-      const source = fs.readFileSync(path.join(__dirname, "../parlor_room/web/trophies/art.js"), "utf8");
-      return { TROPHIES: [...source.matchAll(/^ {2}(\w+): \{\n {4}name: .*\n {4}about: .*\n( {4}weekly)?/gm)].map(([, kind, weekly]) => [kind, Boolean(weekly)]) };
-    })();
+    const art = fs.readFileSync(path.join(__dirname, "../parlor_room/web/trophies/art.js"), "utf8");
+    const TROPHIES = [...art.matchAll(/^ {2}(\w+): \{ name: .*? \},$/gm)].map(([line, kind]) => [kind, line.includes("weekly: true")]);
     const server = fs.readFileSync(path.join(__dirname, "../parlor_room/trophies_api.py"), "utf8");
     const words = name => [...server.match(new RegExp(`^${name} = \\((.*)\\)`, "m"))[1].matchAll(/"(\w+)"/g)].map(([, word]) => word);
     assert.deepEqual(TROPHIES.map(([kind]) => kind), words("KINDS"), "the page and the server have the same trophies");
@@ -103,6 +101,7 @@ async function main() {
     const all = ["Golden Turd, trophy of Basil", "Clean Sweep, trophy of Basil", "Bug Catcher, trophy of Basil", "All 4 trophies of Basil"];
     assert.deepEqual(await names(shelf(wide, "basil")), all, "three trophies, the newest first, and the rest as a number");
     assert.equal(await shelf(wide, "basil").last().textContent(), "+1");
+    await wide.waitForFunction(() => [...document.querySelectorAll(".shelf img")].every(node => node.complete && node.naturalWidth === 144));
     assert.deepEqual(await names(wide.locator("#title-trophies button")), all, "the head of the chat has them too");
     assert.equal((await names(shelf(wide, "porch"))).length, 4, "a direct room stands for its agent");
     assert.equal(await wide.locator("#session-list .session-row .list-heading").count(), 0, "no heading goes into the frame of a row");

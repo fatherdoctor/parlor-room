@@ -74,6 +74,7 @@ def list_sessions(request):
     whole = sees_all(request)
     color, given, members = described(request.settings)
     seen = seen_marks(request.query.get("seen", []))
+    trophies = trophies_of(request.settings)
     rows = []
     for item in request.settings.sessions.values():
         # `kind` tells the page which view an entry of the chat list opens.
@@ -81,6 +82,8 @@ def list_sessions(request):
         # What the person chose for the list. The label stays the one of the configuration.
         if item.id in given:
             row["given"] = given[item.id]
+        if item.id in trophies:
+            row["trophies"] = trophies[item.id]
         if include_summary:
             row["summary"] = item.summary(seen.get(item.id))
         rows.append(row if whole else viewer_row(row))
@@ -90,10 +93,9 @@ def list_sessions(request):
     # `members` has their colors and faces, so that the list draws each agent as its room does.
     rows.extend({"id": room.id, "label": room.label, "kind": "room", "form": room.form, "room_kind": room.kind,
                  **({"given": given[room.id]} if room.id in given else {}),
+                 **({"trophies": trophies[room.id]} if room.id in trophies else {}),
                  **({"members": members[room.id]} if room.id in members else {})}
                 for room in open_rooms(request.settings))
-    trophies = trophies_of(request.settings)
-    rows = [{**row, "trophies": trophies[row["id"]]} if row["id"] in trophies else row for row in rows]
     rows = ordered_rows(rows, kept_order(request.settings, rows))
     site = request.settings.site.description()
     hidden = read_hidden(request.settings.access)

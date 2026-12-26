@@ -10,6 +10,7 @@ from parlor_room import trophies_api
 from parlor_room.access import digest
 from parlor_room.settings_api import beside
 from test_logout import REFUSED_ORIGIN, UNAUTHORIZED, ServedCase
+from test_room_menu_api import MenuCase
 
 
 class TrophyTests(ServedCase):
@@ -145,3 +146,14 @@ class TrophyTests(ServedCase):
                "by": "x" * 64, "moved": False}
         trophies_api.write(self.access, [row] * trophies_api.MAX_ROWS, True)
         self.assertEqual(trophies_api.stored(self.access), ([row] * trophies_api.MAX_ROWS, True))
+
+
+class RoomTrophyTests(MenuCase):
+    def test_a_direct_room_stands_for_its_agent_and_a_group_has_no_trophy(self):
+        owner = SimpleNamespace(account_id=self.settings.access.accounts()["accounts"][0]["id"])
+        body = {"chat": "solo", "kind": "owl", "why": "Kept watch."}
+        found = trophies_api.give(SimpleNamespace(settings=self.settings, device=owner, body=body))["trophies"]
+        self.assertEqual({chat: [one["kind"] for one in row["now"]] for chat, row in found.items()},
+                         {"claude-a": ["owl"], "solo": ["owl"]})
+        self.refused(422, "invalid_agent", trophies_api.give,
+                     SimpleNamespace(settings=self.settings, device=owner, body={**body, "chat": "desk"}))
