@@ -467,8 +467,28 @@ class FetchTests(FakeRoomCase):
                 self.assertEqual(out, "")
         self.assertEqual(self.server.requests, [])
         # Without a folder there is nothing to delete, and none is made.
-        self.assertEqual(run("--member", file, "image", "--clean", "--dir", self.folder)[0], 0)
+        code, out, _ = run("--member", file, "image", "--clean", "--dir", self.folder)
+        self.assertEqual(code, 0)
+        self.assertNotIn("deleted", out)
         self.assertFalse(self.folder.exists())
+
+    def test_clean_never_says_deleted_while_the_image_is_there(self):
+        file = self.member_file("reader-a")
+        fields = json.loads(file.read_text())
+        # A file that several agents share names neither the agent nor the room.
+        file.write_text(json.dumps({name: fields[name] for name in fields if name not in ("id", "room")}))
+        path = Path(run("--member", file, "image", 1, "--room", "desk")[1].splitlines()[0])
+        for argv, refused, there in (((), True, True), (("--room", "garden"), False, True),
+                                     (("--room", "desk"), False, False)):
+            with self.subTest(argv=argv):
+                self.assertTrue(path.exists())
+                code, out, _ = run("--member", file, "image", "--clean", *argv)
+                self.assertEqual((code != 0, path.exists(), "deleted" in out), (refused, there, not there))
+        # A folder that is named needs no room.
+        path = Path(run("--member", file, "image", 1, "--dir", self.folder)[1].splitlines()[0])
+        self.assertTrue(path.exists())
+        self.assertEqual(run("--member", file, "image", "--clean", "--dir", self.folder)[0], 0)
+        self.assertFalse(path.exists())
 
 
 class CleanUpTests(FakeRoomCase):

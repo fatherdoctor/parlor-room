@@ -880,12 +880,18 @@ def _run_image(args):
     if args.clean is (args.seq is not None):
         raise ValueError("Give the number of one message, or --clean")
     member = load_member(args.member, shared=True)
-    folder = args.dir or member.image_dir or _image_folder(member, args.room)
+    chosen = args.dir or member.image_dir
+    if args.clean and not (chosen or args.room or member.room):
+        # Each room has a default folder of its own, and nothing here says which one is meant.
+        raise ValueError("Name the room with --room, or the folder with --dir")
+    folder = chosen or _image_folder(member, args.room)
     if args.clean:
-        if os.path.lexists(folder):
-            with _ImageFolder(folder, create=False) as images:
-                images.clean(everything=True)
-        print("The images that this command fetched are deleted.")
+        if not os.path.lexists(folder):
+            print(f"There is no image folder {folder}, so there was nothing to delete.")
+            return
+        with _ImageFolder(folder, create=False) as images:
+            images.clean(everything=True)
+        print(f"The images that this command fetched into {folder} are deleted.")
         return
     print(f"{fetch_image(member, args.seq, folder, args.room)}\n{IMAGE_LINE}")
 
@@ -957,7 +963,8 @@ def add_arguments(commands):
                        help="a folder of this account with mode 0700; else image_dir of the member file, else a "
                             f"folder of this member in {DEFAULT_IMAGE_FOLDERS}")
     image.add_argument("--clean", action="store_true",
-                       help="delete every image that this command fetched into the folder, and nothing else")
+                       help="delete every image that this command fetched into the folder, and nothing else; name the "
+                            "room or the folder when the member file has neither")
     add("decline", _run_decline, "end a trigger without a reply", trigger=True)
     key = add("key", _run_key, "print the action key of a trigger; asks nobody", trigger=True, asks=False)
     key.add_argument("label", nargs="?", default="", type=_label)
