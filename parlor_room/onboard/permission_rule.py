@@ -9,7 +9,7 @@ another one, and nothing else of the file changes. Every other key stays, in its
 - The new file takes the place of the old one in one rename, and only while the old one is still the file that was
   read: Claude Code writes this file too.
 - A file that is no JSON object, or whose `permissions` or `allow` have another form, stays as it is. `fault` gives the
-  sentence for it, and `doctor` can ask for that sentence without a change.
+  sentence for it without a change, and `doctor` prints it for an agent that may be woken.
 - A rule that this file added is noted in the agent's folder as `{"file", "rule"}` (`rule.json`), so that `leave` takes
   back that rule and no other. A rule that was there is the person's own, and gets no note.
 """
@@ -79,14 +79,14 @@ def is_link(name, folder):
         return False
 
 
-def read(folder):
+def read(folder, name=NAME):
     """`(settings, identity, mode)` of the file in the open folder; `({}, None, None)` when there is none."""
     try:
-        descriptor = os.open(NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
     except FileNotFoundError:
         return {}, None, None
     except OSError:
-        if is_link(NAME, folder):
+        if is_link(name, folder):
             raise Stays(LINK) from None
         raise
     with os.fdopen(descriptor, "rb") as source:
@@ -201,22 +201,31 @@ def restore(note, before):
             put(note, before)
 
 
+def is_behind_link(work):
+    """Whether the rule stands in the file behind a link: the person can add it there, as the sentence says."""
+    try:
+        place, name = os.path.split(os.path.realpath(settings_path(work)))
+        folder = os.open(place, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            return RULE in (allow_list(read(folder, name)[0]) or [])
+        finally:
+            os.close(folder)
+    except (OSError, Stays):
+        return False
+
+
 def fault(work):
     """For `doctor`: the sentence when the rule is missing and cannot be added, else None. It changes nothing."""
     try:
         folder = open_folder(work, make=False)
+        try:
+            allow_list(read(folder)[0])
+        finally:
+            os.close(folder)
     except FileNotFoundError:
         return None  # No folder yet: the helper makes it.
     except Stays as stays:
-        return sentence(str(stays), work)
+        return None if str(stays) == LINK and is_behind_link(work) else sentence(str(stays), work)
     except (OSError, TypeError, ValueError):
         return sentence(FAILED, work)
-    try:
-        allow_list(read(folder)[0])
-    except Stays as stays:
-        return sentence(str(stays), work)
-    except OSError:
-        return sentence(FAILED, work)
-    finally:
-        os.close(folder)
     return None

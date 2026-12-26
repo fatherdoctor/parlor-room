@@ -86,6 +86,7 @@ class SetupTests(unittest.TestCase):
         while not record.exists():
             self.assertLess(time.monotonic(), deadline, "the agent did not start")
             time.sleep(0.02)
+        return process
 
     def person(self, *answers, words=(), **variables):
         """Answer the questions one by one, and end the input at the first one that has no answer."""
@@ -157,6 +158,31 @@ class SetupTests(unittest.TestCase):
         self.assertIsNotNone(line, text)
         self.assertLess(line.end(), LINK.search(text).start())
         self.assert_link_works(text)
+
+    def test_two_agents_in_one_run_get_two_names(self):
+        for name, answers, expected in (
+                ("the name of the next one", ("Moss", ""), ["Moss", "Moss 2"]),
+                ("the same name typed twice", ("Kite", "kite"), ["Kite", "kite 2"]),
+                ("each has the name of the other", ("Moss", "Rivet"), ["Moss", "Rivet"])):
+            with self.subTest(name):
+                self.new_home()
+                self.agent("rivet")
+                self.agent("moss")
+                code, text = self.person("", "n", *answers)
+                self.assertEqual((code, self.linked()), (0, expected), text)
+                if answers[1] == "":
+                    self.assertIn(f'"{expected[1]}"', text)  # Enter takes the name that the question shows.
+
+    def test_yes_does_not_give_the_name_of_an_agent_that_ended(self):
+        ended = self.agent("rivet")
+        code, text = self.person("", "n", "Moss")
+        self.assertEqual((code, self.linked()), (0, ["Moss"]), text)
+        ended.kill()
+        ended.wait()
+        self.agent("moss")
+        code, text = self.script("--yes")
+        self.assertEqual(code, 0, text)
+        self.assertIn("Moss 2", self.linked())
 
     def test_each_no(self):
         self.agent("rivet")

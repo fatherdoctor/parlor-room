@@ -1125,6 +1125,25 @@ class RuleTests(unittest.TestCase):
         path.parent.symlink_to(folder)
         self.assertEqual(permission_rule.add(str(work), note), permission_rule.LINK)
         self.assertEqual((list(folder.iterdir()), note.exists()), ([], False))
+        self.assertIsNotNone(permission_rule.fault(str(work)))
+
+    def test_a_rule_that_the_person_added_behind_a_link_is_no_fault(self):
+        text = json.dumps({"permissions": {"allow": [permission_rule.RULE]}})
+        for name in ("the file", "the folder"):
+            with self.subTest(name):
+                work, path, _ = self.place()
+                target = self.root / f"target-{self.count}"
+                target.mkdir()
+                if name == "the file":
+                    real = target / "other.json"
+                    path.symlink_to(real)
+                else:
+                    real = target / path.name
+                    path.parent.rmdir()
+                    path.parent.symlink_to(target)
+                self.assertIsNotNone(permission_rule.fault(str(work)))
+                real.write_text(text)
+                self.assertIsNone(permission_rule.fault(str(work)))
 
 
 class CommandTests(unittest.TestCase):
