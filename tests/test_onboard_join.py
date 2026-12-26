@@ -105,11 +105,12 @@ def serve_as_helper(identifier):
         channels[-1].listen()
     while member_files.is_alive(session["owner_process"]):
         for channel in select.select(channels, [], [], 0.1)[0]:
-            with channel.accept()[0] as caller, contextlib.suppress(OSError):
+            with channel.accept()[0] as caller, contextlib.suppress(OSError, ValueError):
                 caller.settimeout(1)
-                if caller.recv(4096):
+                if asked := caller.recv(4096):
                     reason = "unknown" if record.path("strange").exists() else None
-                    caller.sendall(json.dumps({"reason": reason}).encode() + b"\n")
+                    # As the real gate does, it names the question that it answers.
+                    caller.sendall(json.dumps({"id": json.loads(asked).get("id"), "reason": reason}).encode() + b"\n")
 
 
 @unittest.skipUnless(shutil.which("tmux") and os.path.exists("/proc/self/stat") and hasattr(socket, "SO_PEERCRED")
