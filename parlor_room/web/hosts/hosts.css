@@ -14,3 +14,12 @@
   margin-block: .75rem;
 }
 .host-removal-counts dd { margin: 0; }
+.host-context {
+  max-inline-size: min(18rem, calc(100vw - 2rem));
+  padding: .5rem .75rem;
+  color: var(--muted);
+  font-size: .85rem;
+  overflow-wrap: anywhere;
+}
+.host-context p { margin: .2rem 0; }
+.host-context ul { margin: .2rem 0; padding-inline-start: 1.25rem; }
