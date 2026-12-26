@@ -15,9 +15,11 @@ from .messages import MAX_MESSAGE, MessageError
 
 # Some characters show as nothing but are printable to Python (Unicode "default ignorable"). One of them after a
 # visible ASCII character could split a token. After other characters they stay, as in many emoji, and so does a keycap.
+# Four of them are letters to Python: directly before a token they also take away the word edge that the mask needs.
 _SPLITTER = re.compile(
     "(?<=[!-~])(?!\ufe0f\u20e3)"
     "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]"
+    "|[\u115f\u1160\u3164\uffa0](?=[!-~])"
 )
 
 

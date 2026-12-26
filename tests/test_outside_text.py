@@ -85,6 +85,8 @@ class OutsideTextTests(unittest.TestCase):
             "a printable invisible mark in a token": value[:2] + "\u034f" + value[2:],
             "a printable invisible letter in a token": value[:2] + "\u3164" + value[2:],
             "a variation selector in a token": value[:2] + "\ufe0f" + value[2:],
+            **{f"the invisible letter U+{ord(char):04X} before a token": f"see {char}{value}"
+               for char in "\u115f\u1160\u3164\uffa0"},
             "a control character": f"one\x00{value}",
             "half of a character pair": f"\ud800 {value}",
         }
