@@ -11,7 +11,8 @@ const FAILED = "Could not save the links. Try again.";
 const CHANGED = "The links changed on another device. Check the latest list before trying again.";
 const UNSURE = "No answer came, so nobody knows whether this was saved. Check the list before trying again.";
 const GONE = "This link was changed or removed meanwhile. Nothing was saved.";
-const FULL = `The list is full: ${MAX_LINKS} links are the most. Nothing was saved. Remove a link to make room.`;
+const AT_END = "The links changed on another device, and this one is already at that end of the list. Nothing was saved.";
+const FULL =`The list is full: ${MAX_LINKS} links are the most. Nothing was saved. Remove a link to make room.`;
 const SIGNED_OUT = "This device is signed out. Sign in to change the links.";
 const ANSWER_MS = 20000;
 const SECOND_PRESS_MS = 1000; // So long after a removal, a press on the row that took the place is a press by habit.
@@ -297,7 +298,7 @@ export function LinksSetting() {
     const place = moved.findIndex(link => link.id === row.id) + 1;
     void enqueue({
       apply: items => moveRow(items, row.id, step),
-      blocked: rowGone(row.id),
+      blocked: items => rowGone(row.id)(items) || (moveRow(items, row.id, step) === items ? AT_END : ""),
       note: `${row.label}, ${place} of ${moved.length}`,
     });
   }

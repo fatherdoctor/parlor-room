@@ -258,7 +258,8 @@ async function checkLinks() {
     ["the list changed", [handbook, builds], [handbook, builds, news], 409, () => press("Remove Handbook"), note, true],
     ["the removed row is gone", [handbook, builds], [builds], 409, () => press("Remove Handbook"), note, false],
     ["the moved row is gone", [handbook, builds], [builds], 409, () => press("Move Handbook down"), note, false],
-    ["the changed row is gone", [handbook, builds], [builds], 409, changeHandbook, () => alert(forms()[0]), false, cancelChange],
+    ["the moved row is last by now", [handbook, builds], [builds, handbook], 409, () => press("Move Handbook down"), note, false],
+    ["the changed row is gone",[handbook, builds], [builds], 409, changeHandbook, () => alert(forms()[0]), false, cancelChange],
     ["the list is full", full.slice(1), full, 409, () => typeInto(forms()[0], ["Wiki", "https://wiki.example.com/"]),
       () => alert(forms()[0]), false],
   ]) {
@@ -312,7 +313,10 @@ async function checkLinks() {
 
   // Signed out: the page asks for the sign-in, and the general failure is not said.
   assert.equal(signIns, 0);
+  ahead += 5000; // The removal of News put the focus on this row: a press right after it would not count.
+  const answeredSaves = saves.length;
   await press("Remove Handbook");
+  assert.equal(saves.length, answeredSaves + 1);
   saves.at(-1).reply(401);
   await settle();
   assert.equal(signIns, 1);
