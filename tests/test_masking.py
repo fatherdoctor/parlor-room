@@ -89,8 +89,6 @@ class MaskingTests(unittest.TestCase):
             ("uuid", "123e4567-e89b-12d3-a456-426614174000"),
             ("word_risk", "risk-" + "x" * 40),
             ("bracketed_word", "[a" + ("s" + "k-") + "x" * 40),
-            ("word_prefixed", "my_" + ("gh" + "p_") + "x" * 40),
-            ("unicode_word_prefixed", "é" + ("gh" + "p_") + "x" * 40),
             ("plain_url_creds", "https://" + "alice" + ":" + "sample-" + "pass-12345" + "@" + "example.test/path"),
             ("path", "/home/user/project/file.py"),
             ("base64_blob", "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5+/=="),
@@ -100,6 +98,44 @@ class MaskingTests(unittest.TestCase):
         for name, sample in cases:
             with self.subTest(case=name):
                 self.assertEqual(mask_text(sample), sample)
+
+    def test_tokens_directly_after_a_word_character(self):
+        tail40 = "x" * 40
+        pat = "github" + "_pat_"
+        glued = [
+            *(("gh" + kind + "_", ("gh" + kind + "_") + "x" * 36) for kind in "pour"),
+            ("github_pat", pat + "x" * 22 + "_" + "x" * 59),
+            ("glpat", ("gl" + "pat-") + secrets.token_hex(10)),
+        ]
+        cases = [
+            (f"{name} after {before}", f"{before}{value} after", f"{before}{MASKED} after")
+            for name, value in glued
+            for before in ("a", "Z", "7", "_", "my_", "é")
+        ]
+        stays = [
+            # Ordinary words can make these two shapes, so they keep the word edge.
+            ("word and hash", "highs_" + "a1b2" * 10),
+            ("word and camelCase", "highs_" + "andLowsOfTheTemperatureOverTheLastSevenDays"),
+            ("slug", "ta" + "sk-" + "ant-colony-optimization-for-routing"),
+            ("snake_case highs", "daily_highs_and_lows_of_the_temperature_over_the_last_week"),
+            ("snake_case ghp", "my_" + ("gh" + "p_") + tail40 + "_name"),
+            ("snake_case pat", "rotate_" + pat + "expiration_reminder_days"),
+            ("test name pat", "load_" + pat + "returnsNothingWhenFileIsMissing"),
+            ("base64 ghp", "QUJD" + "ghp" + "A1b2" * 20 + "+/=="),
+            ("base64 glpat", "QUJD" + "glpat" + "+" + "A1b2" * 20 + "=="),
+            ("other shape", "a" + ("np" + "m_") + tail40),
+        ]
+        cases.extend((name, text, text) for name, text in stays)
+        # Long input: many prefixes in one run, as a token and as a near miss.
+        count = 1024 * 1024 // 7
+        cases.append(("long glpat run", "a" + ("gl" + "pat-") * count, "a" + MASKED))
+        long_text = ("_" + pat + "x" * 22 + "_" + "x" * 58) * (count // 13)
+        cases.append(("long pat near misses", long_text, long_text))
+        long_text = "a" + ("gh" + "p_" + "xxx") * count
+        cases.append(("long ghp near misses", long_text, long_text))
+        for name, text, expected in cases:
+            with self.subTest(case=name):
+                self.assertTrue(mask_text(text) == expected)
 
     def test_one_mib_near_misses_come_back_unchanged(self):
         chunk = (
