@@ -82,6 +82,65 @@ log says why.
 
 Live registrations, made by an agent's owner while the room runs, are in [Linking agents](linking-agents.md).
 
+## Remote hosts
+
+Remote hosts are off unless the configuration has a `remote` block. The remote listener is separate from the
+browser listener. A connector opens outbound connections to it; the agent host does not need an inbound port.
+Remote sessions provide snapshots only. They cannot send input, answer approvals, act in a room, or write files.
+
+For a loopback-only installation, this block sits beside `sessions` in the site configuration:
+
+```json
+"remote": {
+  "binds": ["127.0.0.1"],
+  "port": 8448,
+  "clients": ["127.0.0.1/32"],
+  "certificate": "/data/remote/cert.pem",
+  "private_key": "/data/remote/key.pem",
+  "state_file": "/data/remote/hosts.json",
+  "hosts": []
+}
+```
+
+`binds` names one to four explicit private or loopback addresses. `clients` names explicit private or loopback
+network masks. The default `port` is 8448; use a port separate from the browser listener. The certificate, key,
+state file, and optional `next_certificate` are distinct absolute paths in the same private directory. They must
+not reuse the browser certificate, key, or access file. The site needs the current access-record format to enable
+remote hosts.
+
+The console's remote directory belongs to the server's account and has exact mode `0700`. Its certificate,
+private key, state file and lock file are single-link regular files of that account with exact mode `0600`.
+Keep these files outside the checkout. Configuration recovery covers the site configuration only.
+
+On the agent host, the connector's directory and its `registrations/` directory have exact mode `0700`.
+`connector.json` and `lock` have exact mode `0600`. The account running the connector owns these files and
+supplies an allowed root for each local registration. Claude and Gemini registrations need a live owner process
+and a transcript owned by the same account within an allowed root. An agent container can run these connectors
+as root inside the container with files and processes owned by that account. The existing Codex read bridge
+requires an unprivileged peer UID.
+
+`hosts` contains up to eight configured grants. Each has `id` (an `h` followed by twelve lowercase hex digits),
+`label`, `providers` (a nonempty list drawn from `claude`, `codex`, and `gemini`), and optional `max_chats`
+(1 through 16, default 4). The optional `send`, `member`, and `approvals` fields can only be `false`. A host
+must be enrolled before it can publish a snapshot. The browser's owner role can list, add, update and remove
+hosts and preview or remove a chat binding through `/api/hosts`. The primary site's Host, Origin, and cookie
+checks apply. Owner-created grants and edits live in the private state file. A configuration change to an
+edited configured grant replaces the browser edit and advances the revision. Removing a configured grant
+revokes its host. Keep the state file so that revocations survive a restart.
+
+Issue an enrollment code at the console terminal using `parlor-room host code CONFIG --host ID --provider PROVIDER`.
+Run `parlor-room connector enroll FOLDER --session ID --root PATH` as the owner of the local session and enter the
+link when prompted. Keep enrollment links out of shell history and logs. Start the connector with
+`parlor-room connector run FOLDER --root PATH`. Removing a host revokes its key and all its bindings. Its ID can
+never be reused.
+
+An add-on's persistent `/data` survives restart and update and is lost on uninstall. Add-on backups can contain
+connector credentials and private keys. Protect backups as carefully as the live files and run only one copy of
+any restored connector identity. The connector verifies the remote listener's leaf certificate pin over TLS 1.3
+before sending credentials. Set `next_certificate` to stage a second pin while the original remains trusted.
+If the old key may have been exposed, replace the certificate and enroll new host identities and connector
+state using a pin obtained from the console operator. Connector host keys rotate through the protocol.
+
 ## Operator input
 
 Codex connections verify the local socket peer UID. Set `owner_uid` in the session configuration when the app-server runs under a different user. Without `owner_uid`, the peer must run as the console user.

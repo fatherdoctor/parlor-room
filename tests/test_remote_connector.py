@@ -1,0 +1,52 @@
+"""State cadence and recovery using synthetic connector replies."""
+
+import secrets
+import tempfile
+import unittest
+from types import SimpleNamespace
+
+from parlor_room.remote import connector, protocol
+from parlor_room.remote.connector_file import Store
+
+
+class ConnectorTests(unittest.TestCase):
+    def test_projection_fits_wire_budget(self):
+        events = [{"id": str(n), "kind": "message", "role": "assistant", "text": "🦉" * 16384}
+                  for n in range(80)]
+        body = connector.state_body("chat", "a" * 32, 1, True, {"events": events, "status": "ready"})
+        self.assertLessEqual(len(connector.encoded(body)), protocol.STATE_BYTES)
+        self.assertEqual(body["snapshot"]["events"][-1]["id"], "79")
+
+    def test_rotation_is_durable_before_new_key_and_auth_refusal_stops(self):
+        with tempfile.TemporaryDirectory() as tmp, Store(tmp) as store:
+            store.initialize("https://127.0.0.1:1", [secrets.token_hex(32)])
+            state = store.read()
+            state.update(host="h000000000001", revision=1, key=secrets.token_hex(32))
+            old = state["key"]
+            state["chats"]["chat"] = {"local_id": "chatter", "provider": "claude"}
+            store.write(state)
+            calls = []
+
+            def post(_state, route, body, *, key):
+                calls.append(route)
+                if route == protocol.HELLO:
+                    if key != old:
+                        self.assertTrue(store.read()["rekey"]["ack"])
+                    return {"protocol": 1, "revision": 1, "chats": [], "rekey": key == old}
+                if route == protocol.REKEY:
+                    self.assertTrue(key == old and store.read()["rekey"]["ack"] is False)
+                    return {"ok": True}
+                return {"ok": True, "n": body["n"]}
+
+            local = SimpleNamespace(read=lambda binding: (True, {"events": [], "status": "ready"}))
+            connector.Connector(store, local, request=post).step()
+            connector.Connector(store, local, request=post).step()
+            self.assertEqual(calls, [protocol.HELLO, protocol.STATE, protocol.REKEY, protocol.HELLO, protocol.STATE])
+            self.assertTrue(store.read()["key"] != old)
+            self.assertIsNone(store.read()["rekey"])
+
+            def no(*args, **kwargs):
+                raise connector.RemoteError("remote_auth_refused")
+
+            with self.assertRaisesRegex(connector.RemoteError, "remote_auth_refused"):
+                connector.Connector(store, local, request=no).run()

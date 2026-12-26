@@ -45,9 +45,34 @@ def add_new_commands(commands):
     return functions
 
 
+# Check the enabled site's modules before either listener opens.
+REMOTE_MODULES = ("config", "hosts", "pins", "hub", "listener", "adapter", "api")
+
+
+def remote_listeners(settings):
+    """The context manager that creates every remote listener of an enabled site, or refuses: the one of
+    `remote.listener.running(settings)`, once every module above is built. A module whose file is not
+    there yet is a generic startup refusal; a broken module is never hidden and travels on. The serve
+    path enters the manager in its ExitStack, so the listeners close with it on the way out."""
+    from . import remote
+    try:
+        for name in REMOTE_MODULES:
+            remote.module(name)
+    except remote.NotBuilt:
+        raise ValueError("The remote listeners are not built in this version") from None
+    return remote.module("listener").running(settings)
+
+
 def main(argv=None):
     # The docstring of this module is the first text of --help.
-    parser = argparse.ArgumentParser(prog="parlor-room", description=__doc__)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    class SafeParser(argparse.ArgumentParser):
+        def error(self, message):
+            if raw and raw[0] == "connector":
+                self.exit(2, "parlor-room: Invalid connector arguments\n")
+            super().error(message)
+
+    parser = SafeParser(prog="parlor-room", description=__doc__)
     parser.add_argument("--version", action="version", version=f"Parlor Room {version()}")
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve", help="serve the configured private room")
@@ -83,8 +108,49 @@ def main(argv=None):
     notes.add_argument("config", type=Path)
     add_setup_arguments(commands)
     member_cli.add_arguments(commands)
+    host = commands.add_parser("host", help="manage remote hosts")
+    host_actions = host.add_subparsers(dest="host_action", required=True)
+    code = host_actions.add_parser("code")
+    code.add_argument("config", type=Path)
+    code.add_argument("--host", required=True)
+    code.add_argument("--provider", required=True)
+    code.add_argument("--id")
+    code.add_argument("--label")
+    code.add_argument("--url")
+    for action in ("list", "remove", "cert"):
+        sub = host_actions.add_parser(action)
+        sub.add_argument("config", type=Path)
+        if action == "remove":
+            sub.add_argument("id")
+    connector = commands.add_parser("connector", help="manage an outbound connector")
+    connector_actions = connector.add_subparsers(dest="connector_action", required=True)
+    enroll = connector_actions.add_parser("enroll")
+    enroll.add_argument("folder", type=Path)
+    enroll.add_argument("code", nargs="?")
+    enroll.add_argument("--session", required=True)
+    enroll.add_argument("--root", action="append", required=True)
+    run = connector_actions.add_parser("run")
+    run.add_argument("folder", type=Path)
+    run.add_argument("--root", action="append", required=True)
+    for action in ("leave", "status"):
+        sub = connector_actions.add_parser(action)
+        sub.add_argument("folder", type=Path)
+        if action == "leave":
+            sub.add_argument("chat")
     new_commands = add_new_commands(commands)
-    args = parser.parse_args(argv)
+    # Argument errors must never repeat a private enrollment operand.
+    if raw and raw[0] == "connector":
+        args, unknown = parser.parse_known_args(raw)
+        if unknown:
+            parser.exit(2, "parlor-room: Invalid connector arguments\n")
+    else:
+        args = parser.parse_args(raw)
+    if args.command == "connector":
+        from .remote import connector_cli
+        status = connector_cli.run(args)
+        if status:
+            parser.exit(status)
+        return
     if args.command in new_commands:
         status = new_commands[args.command](args)
         if status:
@@ -140,6 +206,12 @@ def main(argv=None):
     except (OSError, ConfigError) as exc:
         # OSError too: an address typed alone lands in the place of the configuration.
         parser.exit(1, f"parlor-room: Refused: {exc}. Run: parlor-room check {args.config}\n")
+    if args.command == "host":
+        from .remote import cli
+        status = cli.run(args, settings)
+        if status:
+            parser.exit(status)
+        return
     if args.command == "notes":
         # The server can run beside this, so nothing here opens a room as the server does.
         from .room import catalog, store
@@ -212,6 +284,13 @@ def main(argv=None):
     history_limits = HistoryLimits()
     uploads = threading.BoundedSemaphore(UPLOADS_AT_ONCE)
     with ExitStack() as listeners:
+        if settings.remote_runtime is not None:
+            # The remote listeners come before the primary and the room: a site that cannot serve its
+            # remote family opens no other listener. This same ExitStack closes them on the way out.
+            try:
+                listeners.enter_context(remote_listeners(settings))
+            except (OSError, ValueError) as exc:
+                parser.exit(1, f"parlor-room: The remote does not start: {exc}\n")
         # A site without a room can make its first one on the page. A Windows host runs no room at all.
         from . import room
         if not room.WINDOWS:
