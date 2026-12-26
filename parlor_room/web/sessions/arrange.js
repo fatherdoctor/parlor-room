@@ -1,5 +1,6 @@
 // One gesture at a time across the two copies of the chat list.
 import { createSlice } from "../core/store.js";
+import { rowFrame } from "../lib/list-row.js";
 import { useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 
 export const orderNotice = createSlice("ui.orderNotice", { text: "", failed: false });
@@ -36,9 +37,9 @@ function scrollBox(row) {
 
 function lift(press) {
   const { row } = press;
-  const list = row.parentElement;
+  const list = rowFrame(row).parentElement;
   press.list = list;
-  press.rows = [...list.children].filter(node => node.dataset.orderGroup === row.dataset.orderGroup);
+  press.rows = [...list.querySelectorAll("[data-order-group]")].filter(node => node.dataset.orderGroup === row.dataset.orderGroup);
   press.boxes = press.rows.map(node => node.getBoundingClientRect());
   press.from = press.rows.indexOf(row);
   press.to = press.from;
@@ -66,9 +67,9 @@ function preview(press) {
     if (index === from) {
       const offset = Math.max(boxes[0].top - boxes[from].top,
         Math.min(shift, boxes.at(-1).bottom - boxes[from].bottom));
-      row.style.transform = `translateY(${offset}px)`;
+      rowFrame(row).style.transform = `translateY(${offset}px)`;
     } else {
-      rows[index].style.transform = `translateY(${top - boxes[index].top}px)`;
+      rowFrame(rows[index]).style.transform = `translateY(${top - boxes[index].top}px)`;
     }
     top += boxes[index].height + gap;
   }
@@ -115,7 +116,7 @@ function finish(press, accept) {
   delete press.list.dataset.arranging;
   delete press.row.dataset.lifted;
   for (const row of press.rows) {
-    row.style.transform = "";
+    rowFrame(row).style.transform = "";
     delete row.dataset.dropAt;
   }
   waitForDrop = undefined;

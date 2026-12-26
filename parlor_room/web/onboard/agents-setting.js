@@ -5,6 +5,7 @@ import { useStore } from "../core/store.js";
 import { refreshUntil } from "../rooms/new-room.js";
 import { adjacentMove, roomGroup } from "../sessions/arrange.js";
 import { openNames, useAgents } from "../sessions/names.js";
+import { openTrophies } from "../trophies/window.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { agentsState } from "./join-card.js";
 
@@ -131,6 +132,8 @@ export function AgentsSetting({ TakeBack }) {
               openNames(entry.id);
             }}>Name and icon</button>
             ${move(entry, -1, "Move up")} ${move(entry, 1, "Move down")}
+            <button type="button" class="secondary agent-action" data-icon="★" aria-label="Trophies" title="Trophies" aria-haspopup="dialog"
+              onClick=${event => openTrophies(entry.id, "give", event.currentTarget)}>Trophies</button>
             <button type="button" class="secondary agent-action" data-icon="−" aria-label="Hide from the list" title="Hide from the list" aria-disabled=${String(busy !== null)}
               onClick=${event => save(entry, true, event.currentTarget)}>Hide from the list</button>
           </div>

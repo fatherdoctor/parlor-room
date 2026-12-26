@@ -7,6 +7,8 @@ import { rowClock, rowDate } from "../messages/transcript-view.js";
 import { sessionStatus } from "../messages/ui-messages.js";
 import { Face } from "../room-feed/members.js";
 import { News } from "../room-feed/news.js";
+import { RowWithShelf } from "../trophies/shelf.js";
+import { known } from "../trophies/window.js";
 import { html } from "../vendor/preact-htm.js";
 import { adjacentMove, roomGroup, useRowGesture } from "./arrange.js";
 import { canName, openNames, useAgents, useRoomPictures } from "./names.js";
@@ -81,7 +83,7 @@ function ListRow({ entry, state, current, agent, picture, entries, onSelect, onM
     const before = adjacentMove(entries, entry.id, event.key === "ArrowUp" ? -1 : 1);
     if (before !== undefined) move(before);
   };
-  return html`
+  const button = html`
     <button type="button" class="session-button" data-session=${entry.id} aria-current=${String(current)}
             data-order-group=${String(roomGroup(entry))} aria-keyshortcuts=${move ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
             onKeyDown=${keyMove} onClick=${() => onSelect(entry.id)} ...${handlers}>
@@ -89,6 +91,7 @@ function ListRow({ entry, state, current, agent, picture, entries, onSelect, onM
         picture=${picture} />`)}
     </button>
   `;
+  return known(entry).length ? html`<${RowWithShelf} entry=${entry}>${button}<//>` : button;
 }
 
 // The key keeps the button of an entry, and so the focus on it, when the list changes around it. The heading of the rooms is

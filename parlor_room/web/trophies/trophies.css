@@ -1,0 +1,94 @@
+/* The trophies: beside a name, on their card, and in the window that lists and gives them. */
+.trophy { display: block; flex: none; inline-size: var(--trophy, 1.3rem); block-size: var(--trophy, 1.3rem); }
+
+.shelf { display: flex; flex: none; padding-inline-start: .25rem; }
+.shelf button {
+  display: grid;
+  place-items: center;
+  min-inline-size: 1.7rem;
+  min-block-size: 2rem;
+  padding: 0 .15rem;
+  border: 0;
+  border-radius: .5rem;
+  background: none;
+  color: var(--muted);
+  font-size: .8rem;
+  font-weight: 600;
+}
+.shelf button:hover { background: var(--line); }
+.shelf button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* A row of the chat list with trophies: shelf.js puts them at the end of the name, which leaves them their space. */
+.session-row { position: relative; display: grid; }
+.session-row .session-name { max-inline-size: calc(100% - var(--shelf, 0px)); }
+.session-row .session-name strong { inline-size: fit-content; max-inline-size: 100%; }
+.session-row > .shelf { position: absolute; transform: translateY(-50%); }
+.session-row ~ .list-heading { margin-block-start: .6rem; }
+[data-arranging] .session-row { transition: transform 140ms ease-out; }
+.session-row:has(> [data-lifted]) { z-index: 1; transition: none; }
+[data-arranging] .session-row > .shelf { z-index: 1; }
+@media (prefers-reduced-motion: reduce) {
+  [data-arranging] .session-row { transform: none !important; transition: none; }
+}
+@media (min-width: 44.0625rem) {
+  .trophy-card { width: min(20rem, calc(100% - 1rem)); }
+  .rail .shelf { --trophy: 1.1rem; }
+  .rail .shelf button { min-inline-size: 1.5rem; min-block-size: 1.5rem; font-size: .7rem; }
+}
+@media (any-pointer: coarse) {
+  .shelf button { min-inline-size: 1.95rem; min-block-size: 2.75rem; }
+}
+
+/* The head of a chat: the trophies follow the title and not the end of the bar. */
+.topbar > #title-trophies { margin-inline-end: auto; }
+.topbar > h1:has(+ #title-trophies > .shelf) { flex-grow: 0; }
+.conversation:has(> .active-view > .active-view-body > :is(.room, .mail)) > .topbar > #title-trophies { display: none; }
+
+.trophy-card p { margin-block: .25rem; overflow-wrap: anywhere; }
+:is(.trophy-card, .trophy-window) .hint { color: var(--muted); font-size: .875rem; }
+.trophy-card .quiet { margin-inline-start: calc(0px - var(--tap-edge)); padding-inline: 0; text-align: start; }
+.trophy-head { --trophy: 3rem; display: flex; align-items: center; gap: .75rem; padding-block: .25rem; }
+
+.trophy-window .dialog-head > h2 { flex: 1; }
+.trophy-window :is(h3, p) { margin: 0; }
+.trophy-window h3 { margin-block: .5rem; font-size: 1rem; }
+.trophy-window .name-form { display: grid; gap: .5rem; }
+.trophy-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.25rem, 1fr)); gap: .5rem; }
+.trophy-choices > button {
+  --trophy: 2rem;
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-block-size: 3.6rem;
+  padding: .4rem .5rem;
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  background: var(--raised);
+  color: var(--text);
+  line-height: 1.2;
+  text-align: start;
+}
+.trophy-choices > [aria-pressed="true"] { border-color: var(--accent); background: var(--current); box-shadow: 0 0 0 1px var(--accent); }
+.trophy-window input {
+  inline-size: 100%;
+  min-block-size: max(2.75rem, 44px);
+  padding: .45rem .75rem;
+  border: 1px solid var(--muted);
+  border-radius: .6rem;
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+  font-size: max(1rem, 16px);
+}
+.trophy-foot { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-block-start: .5rem; }
+.trophy-foot > span { flex-basis: 100%; }
+.trophy-foot [aria-disabled="true"] { opacity: .55; }
+.trophy-list { margin: 0; padding: 0; list-style: none; }
+.trophy-list > li { --trophy: 2.9rem; display: flex; gap: .85rem; padding-block: .75rem; border-block-end: 1px solid var(--line); }
+.trophy-list > li > div { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
+.trophy-list > [data-before] > .trophy { opacity: .5; }
+.trophy-list .secondary { margin-block-start: .4rem; border: 1px solid var(--line); }
+.trophy-list .danger { color: var(--error); }
+.trophy-note { min-block-size: 1lh; margin-block-start: .5rem; color: var(--ok); }
+.trophy-note[data-failed] { color: var(--error); }
+.trophy-note:focus { outline: none; }

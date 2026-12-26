@@ -51,9 +51,9 @@ async function main() {
   const buttons = row => row.all(node => node.localName === "button" && node.textContent !== "Hide from the list");
   const hideButton = row => row.all(node => node.localName === "button" && node.textContent === "Hide from the list")[0];
   assert.deepEqual(rows().map(row => row.firstChild.textContent), entries.slice(0, 4).map(row => row.label));
-  assert.deepEqual(rows().map(row => buttons(row).slice(3).map(button => button.textContent)),
+  assert.deepEqual(rows().map(row => buttons(row).slice(4).map(button => button.textContent)),
     [["Take back"], ["Take back"], [], []]);
-  buttons(rows()[0])[3].fire("click"); buttons(rows()[1])[3].fire("click");
+  buttons(rows()[0])[4].fire("click"); buttons(rows()[1])[4].fire("click");
   await settle();
   const descriptions = rows().slice(0, 2).map(row => buttons(row).at(-1).getAttribute("aria-describedby"));
   assert(descriptions[0] && descriptions[1] && descriptions[0] !== descriptions[1]);
