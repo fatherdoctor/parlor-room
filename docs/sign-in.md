@@ -44,7 +44,14 @@ It asks for your passkey again, for this one act, when something is given or a w
 - Signing out the device of another person.
 
 It never asks for: reading, a message, **Stop**, an answer to a prompt, rooms, a switch that you turn off, a mailbox
-taken away, access turned off, or signing out your own device. A sign-in lasts 30 days.
+taken away, access turned off, or signing out your own device.
+
+## How long a sign-in lasts
+
+A sign-in lasts 30 days, and each person can be signed in in four browsers at a time. A private window counts as one,
+also after it is closed. When you sign in with your passkey in a fifth, or make a new passkey there with a link, you are
+signed in, and your sign-in with the oldest day of last use ends. If two were last used on the same day, the one that
+was made first ends. The passkeys stay, and so do the sign-ins of other people.
 
 ## A lost phone
 

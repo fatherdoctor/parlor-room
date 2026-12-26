@@ -51,8 +51,13 @@ For `key`, only enabled owners qualify. It keeps accounts and grants in a valid 
 file with a single owner. For `enroll-device`, any enabled account qualifies. A new link replaces only that
 person's previous link and expires after ten minutes. Share it privately.
 
-Each account can have four signed-in browsers, and with passkeys eight passkeys. A fifth sign-in gets the same refusal as an expired link.
-Sign out on another device or revoke it, then retry the same link before it expires.
+Each account can have four signed-in browsers, and with passkeys eight passkeys. At four, the way of signing in decides:
+
+- **With passkeys**, a sign-in with a passkey, or a new passkey made with a link, is not refused for this limit. The
+  session of the same account with the oldest day of last use ends for it.
+- **With links**, a fifth sign-in gets the same refusal as an expired link. Sign out on another device or revoke it,
+  then retry the same link before it expires.
+
 Devices expire after 30 days. Changes to role, mailbox access or enabled status end that person's links
 and sign-ins immediately.
 
