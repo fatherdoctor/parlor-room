@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Usage: release_check.sh REPOSITORY COMMIT_OR_TAG [LOCAL_WHEELHOUSE]
 # Supply the declared build dependencies as local wheels; no index is contacted.
-# TMPDIR selects the private scratch parent. Python 3.11+, venv and Node are required.
+# TMPDIR selects the private scratch parent. Python 3.11+, venv, Node, tmux and an account that is not root
+# are required.
+# Exit status: 0 only for a verified commit; 3 when every check that ran is green but the browser tests did
+# not run (NOT VERIFIED); any other status is a refusal or a failed check. The last lines count the skipped
+# Python tests.
 # PARLOR_TERMS names the deployment vocabulary list; the default is guard/terms.txt in a local
 # REPOSITORY. The list is git-ignored, so a clone never carries it, and no release is verified
 # without the vocabulary scan.
@@ -23,9 +27,14 @@ if [[ ! -f "$terms" ]] || ! grep -q '[^[:space:]]' -- "$terms"; then
     exit 2
 fi
 terms=$(cd -- "$(dirname -- "$terms")" && pwd)/$(basename -- "$terms")
-for command in git python3 node; do
+# Without tmux, or as root, main tests skip instead of failing.
+for command in git python3 node tmux; do
     command -v "$command" >/dev/null || { echo "Required command: $command" >&2; exit 2; }
 done
+if [[ $(id -u) -eq 0 ]]; then
+    echo 'Run the release check from an account that is not root' >&2
+    exit 2
+fi
 work=$(mktemp -d "${TMPDIR:-/var/tmp}/parlor-release.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 130' INT
@@ -172,9 +181,14 @@ finally:
         process.kill()
         process.wait()
 PY
+# Some tests skip on every machine (Windows only, root only), so a skip is counted and is not a refusal.
+# unittest ends a green run with "OK" or, for example, "OK (skipped=2)".
+skipped=$(sed -n 's/^OK (.*skipped=\([0-9][0-9]*\).*)$/\1/p' "$work/unit.log" | tail -n 1)
+printf 'Skipped tests: %s\n' "${skipped:-0}"
 # A page that no browser opened is not verified. The subshell of the tests cannot set a variable here.
 if node -e "require.resolve('playwright')" >/dev/null 2>&1; then
     printf 'Verified commit: %.12s\nVerified tag: %s\n' "$commit" "$tag"
 else
     printf 'NOT VERIFIED: the browser tests did not run, because Node finds no playwright.\nChecked commit: %.12s\n' "$commit"
+    exit 3
 fi
