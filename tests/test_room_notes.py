@@ -422,19 +422,37 @@ class PageTests(NotesCase):
                 store.append(tx, Message("claude-a", "agent", f"{number + 1:032x}", f"Line {number}.",
                                          kind="note" if number // 5 % 2 else "message"))
 
-    def test_notes_push_no_message_out_of_the_first_view_and_each_page_reaches_the_start(self):
-        self.fill()
+    def pages(self):
+        """The kinds of the lines in the first view, and the `seq` of every line that the person can page to."""
         gates = pipeline.real_gates()
         with store.transaction("desk") as tx:
             first = store.summary(tx)
-            kinds = [message["kind"] for message in first["messages"]]
-            self.assertEqual((kinds.count("message"), kinds.count("note")), (80, 60))
-            seen, before = [item["seq"] for item in first["messages"] if item["kind"] == "message"], first["earlier"]
+            seen, before = [item["seq"] for item in first["messages"]], first["earlier"]
             while before is not None:
                 page = gates.store.page(tx, before, 80)
-                seen += [item["seq"] for item in page if item["kind"] == "message"]
+                seen += [item["seq"] for item in page]
                 before = page[0]["seq"] if store.Notes.older(tx, page[0]["seq"]) else None
-        self.assertEqual(sorted(seen), [seq for seq in range(1, 401) if (seq - 1) // 5 % 2 == 0])
+        return [item["kind"] for item in first["messages"]], sorted(seen)
+
+    def test_notes_push_no_message_out_of_the_first_view_and_each_page_reaches_the_start(self):
+        self.fill()
+        kinds, seen = self.pages()
+        self.assertEqual((kinds.count("message"), kinds.count("note")), (80, 80))
+        self.assertEqual(seen, list(range(1, 401)), "each message and each note is on one page")
+
+    def test_every_note_that_the_room_keeps_is_on_a_page(self):
+        cases = (("notes alone", ("note",) * 200), ("all between two messages", ("message", *("note",) * 200, "message")),
+                 ("before one full page of messages", ("note",) * 200 + ("message",) * 80))
+        for name, kinds in cases:
+            with self.subTest(name):
+                with store.transaction("desk") as tx:
+                    tx.execute("DELETE FROM messages")
+                    stored = [store.append(tx, Message("claude-a", "agent", f"{number + 1:032x}", f"Line {number}.",
+                                                       kind=kind)).seq for number, kind in enumerate(kinds)]
+                self.assertEqual(self.pages()[1], stored)
+        # The last case again: no page would bring the notes now, so none is offered.
+        self.turn_off()
+        self.assertEqual(self.pages()[1], stored[200:])
 
     def test_a_room_with_notes_alone(self):
         self.note("One.")
