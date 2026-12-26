@@ -76,8 +76,7 @@ function run({ behind = ["Later words"], stage = "queued", entry = "m-1", twice 
   // line, so that call is never reached.
   const rows = () => plain([...state.events.map(item => item.id), ...env.outboxRows(state, null).map(row => row.text)]);
   // The copy of the tab that a reload reads: the texts of the messages that are still rows.
-  const key = "parlor-room:outbox:example";
-  const saved = () => storage.has(key) ? plain(JSON.parse(storage.get(key))).map(copy => copy.text) : [];
+  const saved = () => [...storage.values()].flatMap(value => plain(JSON.parse(value)).map(copy => copy.text));
   return { env, state, later, changed, second, rows, saved };
 }
 
