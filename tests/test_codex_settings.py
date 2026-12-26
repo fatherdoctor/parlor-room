@@ -37,7 +37,7 @@ class Socket:
             result = self.pages[params.get("cursor")]
         elif method in ("thread/items/list", "thread/turns/list"):
             result = {"data": self.turns if method == "thread/turns/list" else []}
-        elif method in ("initialize", UPDATE):
+        elif method in ("initialize", "thread/queue/add", UPDATE):
             result = {}
         else:
             raise AssertionError(method)
@@ -50,8 +50,10 @@ class Socket:
             self.began = None
             self.status = "active"
             self.notices = [{"id": 9, "method": "item/commandExecution/requestApproval",
-                             "params": {"threadId": "t", "turnId": "new", "itemId": "i", "command": "ls", "cwd": "/"}}]
-            return {"method": "turn/started", "params": {"threadId": "t", "turn": {"id": "new"}}}
+                             "params": {"threadId": "t", "turnId": "new", "itemId": "i", "command": "ls", "cwd": "/"}},
+                            {"method": "turn/started", "params": {"threadId": "t", "turn": {"id": "new"}}}]
+            if self.calls[-1][0] == "model/list":  # Its own connection hears nothing of the conversation.
+                return self.reply
         if self.notices:
             return self.notices.pop()
         return self.reply
@@ -121,15 +123,27 @@ class SettingsTests(unittest.TestCase):
 
     def test_a_list_that_does_not_come(self):
         adapter = self.adapter()
-        self.ws.lost = "model/list"
+        self.ws.status = "active"
+        generation = adapter.snapshot()["generation"]
+        self.ws.status, self.ws.lost = "idle", "model/list"
         for _ in range(3):
             view = adapter.snapshot()
             self.assertNotIn("setting_offers", view)
-            self.assertEqual((view["status"], view["send"]), ("Connected", True))
+            self.assertEqual((view["status"], view["send"], view["generation"]), ("Connected", True, generation))
         self.assertEqual(len(self.ws.writes("model/list")), 1)
+        adapter.send("typed while the agent worked", generation)
+        self.assertEqual(len(self.ws.writes("thread/queue/add")), 1)
         self.ws.lost = None
         adapter._models_after = 0
         self.assertTrue(self.offer(adapter))
+
+    def test_a_press_whose_list_does_not_come(self):
+        adapter = self.adapter()
+        view = adapter.snapshot()
+        self.ws.lost = "model/list"
+        self.assertEqual(adapter.change_setting("model", view["setting_offers"]["model"]["id"], "b"), "refused")
+        self.assertEqual(adapter.snapshot()["generation"], view["generation"])
+        self.assertFalse(self.ws.writes(UPDATE))
 
     def test_an_approval_that_comes_during_the_list(self):
         adapter = self.adapter()

@@ -780,7 +780,13 @@ class CodexAdapter:
     def _model_choices(self):
         # One page: a server that answers slowly must not hold the session for page after page. Codex lists about ten
         # models, and one that is not in the page is not offered.
-        rows = self._call("model/list", {"limit": 100}).get("data")
+        # Over a short connection of its own: a list that does not come must not close the one of the conversation.
+        apart = CodexAdapter(self.socket_path, self.thread_id, owner_uid=self.owner_uid)
+        apart._open = self._open
+        try:
+            rows = apart._call("model/list", {"limit": 100}).get("data")
+        finally:
+            apart.close()
         choices = {}
         for row in rows[:100] if isinstance(rows, list) else []:
             if not isinstance(row, dict) or row.get("hidden", False) is not False:
@@ -793,17 +799,13 @@ class CodexAdapter:
         return list(choices.values())
 
     def _read_models(self, status):
-        """Ask for the list once for each connection, and only while the agent is idle: a list that does not come
-        costs the connection, and with it an approval that waits. Returns the status, read again: a turn can begin during
-        the list, and a list that is lost brings a new connection."""
+        """Ask for the list once for each connection, and only while the agent is idle: a list that does not come takes
+        seconds. Returns the status, read again: a turn can begin during the list."""
         if self._models is not None or time.monotonic() < self._models_after:
             return status
         try:
             self._models = self._model_choices()
-        except CodexRejected:
-            # An older server can still show the conversation.
-            self._models_after = time.monotonic() + MODELS_RETRY
-        except RuntimeError:
+        except (CodexRejected, RuntimeError):  # An older server can still show the conversation.
             self._models_after = time.monotonic() + MODELS_RETRY
         return self._status()
 
@@ -825,7 +827,7 @@ class CodexAdapter:
             if time.monotonic() > deadline:
                 return "refused"
             try:
-                # Before the list too: one that does not come costs the connection, and an approval that waits.
+                # Before the list too: a press while the agent works gets its answer at once.
                 if self._status() == "active" or self._turn_id or self._pending:
                     return "busy"
                 # Codex accepts even a model that it does not list. A turn can begin during the list, so the looks at the
