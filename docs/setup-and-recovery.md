@@ -44,7 +44,7 @@ Keep your configuration and credential state outside this checkout. Use the exam
 With [passkeys](sign-in.md) on, `key` and `enroll-device` print a link that makes a passkey, and `key` removes the
 owner's passkeys first, after a question. What follows about links and cookies holds in both cases unless said there.
 
-From an operator terminal, run `./parlor-room key /path/to/local-config.json http://127.0.0.1:8447` to reset access. This revokes old links and cookies. Use `enroll-device` to add a phone or desktop without revoking other devices. The command prints the new link once. Keep the link out of logs. For a remote operator, set `enrollment_uid` to the dedicated account UID. The command then requires that account, including when stdout is not a terminal. System permissions control who can run as that account.
+From an operator terminal, run `./parlor-room key /path/to/local-config.json http://127.0.0.1:8447` to reset access. This revokes old links and cookies. Use `enroll-device` to add a phone or desktop. The session limit below applies when you use the link. The command prints the new link once. Keep the link out of logs. For a remote operator, set `enrollment_uid` to the dedicated account UID. The command then requires that account, including when stdout is not a terminal. System permissions control who can run as that account.
 
 Use `--account ID` when more than one enabled account can receive the link.
 For `key`, only enabled owners qualify. It keeps accounts and grants in a valid file, but replaces a damaged
