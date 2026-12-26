@@ -110,14 +110,15 @@ function MoveButtons({ id }) {
 // The two names of one agent, as `/api/settings/chat` takes them: `list_name` is the formal name of the list and
 // `room_name` the name in a room. The route calls the formal one `name`, and refuses a wrong one with `invalid_name`; the
 // dialog reads that as the field of the list, so the word becomes `invalid_list_name` here.
-async function saveChat(id, values, changed = {}, currentListName = null) {
+async function saveChat(id, values) {
+  const body = { chat: id };
+  // Send only the keys that changed, so omitted fields keep what the server already stores.
+  if ("list_name" in values) body.name = values.list_name;
+  if ("name" in values) body.room_name = values.name;
+  if ("look" in values) body.look = values.look;
+  if ("face" in values) body.face = values.face;
   try {
-    // Only send `room_name` when the user actually changed "Name in rooms", so an icon or formal-name save leaves it alone.
-    return await request("/api/settings/chat", {
-      chat: id, name: changed.listName ? values.list_name : (currentListName ?? null),
-      ...(changed.name ? { room_name: values.name } : {}),
-      look: values.look, face: values.face,
-    });
+    return await request("/api/settings/chat", body);
   } catch (error) {
     if (error?.error === "invalid_name") throw { ...error, error: "invalid_list_name" };
     throw error;
@@ -147,10 +148,14 @@ function NameDialog() {
   if (!agent || !entry || !names) return null;
   return html`<div ref=${wrapper}><${RenameDialog} key=${id} subject=${agent} members=${all} onClose=${() => slice.update(() => null)}
     title=${`Name and icon of ${entry.label}`}
-    save=${async (values, changed = {}) => {
-      const answer = await saveChat(id, values, changed, agent.listName);
+    save=${async values => {
+      const answer = await saveChat(id, values);
       // The row of the list and the rooms that hold this agent show the answer at once.
-      chatNamed(id, { ...(changed.name ? { room_name: values.name } : {}), look: values.look, face: values.face }, answer);
+      chatNamed(id, {
+        ...("name" in values ? { room_name: values.name } : {}),
+        ...("look" in values ? { look: values.look } : {}),
+        ...("face" in values ? { face: values.face } : {}),
+      }, answer);
       return answer;
     }} /></div>`;
 }

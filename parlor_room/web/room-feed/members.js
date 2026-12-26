@@ -1,6 +1,6 @@
 // The members of a room and how every part of the view shows one: the name, the face, the color and the states.
 import { useStore } from "../core/store.js";
-import { colorWords, currentLook, faceWords } from "../looks.js";
+import { allFaces, colorWords, currentLook, faceWords } from "../looks.js";
 import { usePerson } from "../settings/person.js";
 import { html } from "../vendor/preact-htm.js";
 
@@ -28,30 +28,93 @@ const isDirect = entry => isRoom(entry) && entry.form === "direct";
 // The members of one room as the list draws them: the open room speaks from its stream, which is newer than the list.
 const listed = (entry, live) => (live?.id === entry.id ? live.members : entry.members) ?? [];
 
+// The same deterministic FNV-1a hash and color order as looks.js, so every device picks the same automatic look.
+const STRONG = ["teal", "amber", "blue", "rose", "green", "violet"];
+const QUIET = ["brown", "slate"];
+const ALL_COLORS = [...STRONG, ...QUIET];
+
+function hash(value) {
+  let code = 0x811c9dc5;
+  for (const char of String(value)) code = Math.imul(code ^ char.codePointAt(0), 0x01000193);
+  return code >>> 0;
+}
+
 // The face and the color of every agent of the chat list, by the ID of the agent: { id, label, profile: { name, look,
-// face }, face, color }. Every unique agent is collected once (group rooms first, then direct rooms, then other sessions)
-// and faces/colors are worked out in a single pass so menu and rooms always agree and no two members of one room get the
-// same standard face. `live` is { id, members } of the open room, and `person` the face that the person chose.
+// face }, face, color }. Every unique agent is collected once (group rooms first, then direct rooms, then other sessions),
+// and faces and colors are resolved in three steps — chosen values first, then site-wide free automatic values, then values
+// free among room neighbors when the site-wide pool runs out — so menu and rooms agree without letting an automatic pick
+// take a chosen one or repeating a face in one room while a room-free face exists.
 export function agentLooks(entries, look, live = null, person = null) {
   const seen = new Map();
+  const neighbors = new Map();
   const collect = (id, row) => {
-    if (typeof id === "string" && !seen.has(id)) seen.set(id, { id, role: "agent", ...row });
+    if (typeof id !== "string") return;
+    if (!neighbors.has(id)) neighbors.set(id, new Set());
+    if (!seen.has(id)) seen.set(id, { id, role: "agent", ...row });
   };
   for (const room of entries.filter(isRoom).sort((first, next) => isDirect(first) - isDirect(next))) {
-    for (const { id, name, look: color, face } of listed(room, live)) {
+    const roomMembers = listed(room, live).filter(member => typeof member?.id === "string");
+    for (const { id, name, look: color, face } of roomMembers) {
       collect(id, { name, color: word(color), face: word(face) });
+      const peers = neighbors.get(id);
+      for (const other of roomMembers) if (other.id !== id) peers.add(other.id);
     }
   }
   for (const entry of entries) {
     if (!isRoom(entry)) collect(entry.id, { name: null, color: word(entry.given?.look), face: word(entry.given?.face) });
   }
   const everybody = [...seen.values()];
-  const words = faceWords(everybody, look, person);
-  const colors = colorWords(everybody);
+
+  const chosenFaces = allFaces(look);
+  const autoFaces = (look?.faces ?? []).filter(face => face !== person);
+  const faceMap = new Map();
+  const takenFaces = new Set();
+  for (const { id, face } of everybody) {
+    if (chosenFaces.includes(face)) {
+      faceMap.set(id, face);
+      takenFaces.add(face);
+    }
+  }
+  for (const { id } of everybody) {
+    if (faceMap.has(id)) continue;
+    const start = autoFaces.length ? hash(id) % autoFaces.length : 0;
+    const search = [...autoFaces.slice(start), ...autoFaces.slice(0, start)];
+    let picked = search.find(face => !takenFaces.has(face));
+    if (!picked) {
+      const peerFaces = new Set();
+      for (const peer of neighbors.get(id)) if (faceMap.has(peer)) peerFaces.add(faceMap.get(peer));
+      picked = search.find(face => !peerFaces.has(face)) ?? search[0] ?? "blank";
+    }
+    faceMap.set(id, picked);
+    takenFaces.add(picked);
+  }
+
+  const colorMap = new Map();
+  const takenColors = new Set();
+  for (const { id, color } of everybody) {
+    if (ALL_COLORS.includes(color)) {
+      colorMap.set(id, color);
+      takenColors.add(color);
+    }
+  }
+  for (const { id } of everybody) {
+    if (colorMap.has(id)) continue;
+    const start = hash(id) % STRONG.length;
+    const search = [...STRONG.slice(start), ...STRONG.slice(0, start), ...QUIET];
+    let picked = search.find(color => !takenColors.has(color));
+    if (!picked) {
+      const peerColors = new Set();
+      for (const peer of neighbors.get(id)) if (colorMap.has(peer)) peerColors.add(colorMap.get(peer));
+      picked = search.find(color => !peerColors.has(color)) ?? search[0];
+    }
+    colorMap.set(id, picked);
+    takenColors.add(picked);
+  }
+
   const found = new Map();
   for (const { id, name, color, face } of everybody) {
     found.set(id, { id, label: id, profile: { name: text(name), look: color ?? null, face: face ?? null },
-      face: words.get(id), color: colors.get(id) });
+      face: faceMap.get(id), color: colorMap.get(id) });
   }
   return { found };
 }

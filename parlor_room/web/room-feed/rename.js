@@ -141,9 +141,9 @@ export function loadRenameStyle() {
 // `subject` is whom it is about: { id, role, profile: { name, look, face }, face, color, handle }, a member, the person from
 // usePerson() or an entry of the chat list. `listName` is the formal name of an agent that has a row of the chat list, and
 // its absence says that it has none, so the dialog then asks for the name in the rooms alone. `members` are those whose faces
-// are taken, and `removed` those who were taken out and keep their handles. `save` gets { name, look, face }, with null for
-// the standard, `list_name` when the subject has one, `handle` when it changed or `free` with an old handle, and fails with
-// the error of the server. `title` replaces the words of the heading, and `hint` those of the person's own name.
+// are taken, and `removed` those who were taken out and keep their handles. For the person `save` gets { name, look, face };
+// for an agent it gets only the fields that changed (or `free` with an old handle), with null for the standard, and fails
+// with the error of the server. `title` replaces the words of the heading, and `hint` those of the person's own name.
 export function RenameDialog({ subject, members = [], removed, title, hint, save, onClose }) {
   const look = useStore(currentLook);
   const dialog = useRef(null);
@@ -158,8 +158,10 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
   const [nameTyped, setNameTyped] = useState(false);
   const [firstHandle] = useState(text(subject.handle) ?? "");
   const [handle, setHandle] = useState(firstHandle);
-  const [color, setColor] = useState(subject.profile?.look ?? null);
-  const [face, setFace] = useState(subject.profile?.face ?? null);
+  const [firstColor] = useState(subject.profile?.look ?? null);
+  const [color, setColor] = useState(firstColor);
+  const [firstFace] = useState(subject.profile?.face ?? null);
+  const [face, setFace] = useState(firstFace);
   const [refused, setRefused] = useState({ field: "", note: "" });
 
   // The focus goes to the chosen face, so that no keyboard covers the faces of a phone. At the end the browser gives it
@@ -206,13 +208,23 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
   async function send(event) {
     event.preventDefault();
     if (sent.current) return;
-    const listChanged = hasListName && listName.trim() !== firstListName;
-    const nameChanged = name.trim() !== firstName;
-    const values = { name: name.trim() || null, look: color, face };
-    // Send the formal name only when the user actually changed it, so another device's rename is never overwritten.
-    if (listChanged) values.list_name = listName.trim() || null;
-    // The route needs the other three each time. The handle goes only when the person changed it.
-    if (hasHandles && handle.trim() !== firstHandle) values.handle = handle.trim() || null;
+    let values;
+    if (person) {
+      // `/api/room/person` takes all three fields on every save.
+      values = { name: name.trim() || null, look: color, face };
+    } else {
+      // Send only fields the user actually changed, so concurrent edits to other fields on another device stay intact.
+      values = {};
+      if (name.trim() !== firstName) values.name = name.trim() || null;
+      if (color !== firstColor) values.look = color;
+      if (face !== firstFace) values.face = face;
+      if (hasListName && listName.trim() !== firstListName) values.list_name = listName.trim() || null;
+      if (hasHandles && handle.trim() !== firstHandle) values.handle = handle.trim() || null;
+      if (Object.keys(values).length === 0) {
+        dialog.current?.close();
+        return;
+      }
+    }
     // The present one can be longer than a new one, or have a "-" at an end. It stays valid.
     if (values.handle && values.handle !== firstHandle.toLowerCase() && !isAllowed(values.handle)) {
       setRefused(refusal({ error: "invalid_handle" }));
@@ -221,7 +233,7 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
     sent.current = true;
     setRefused({ field: "", note: "" });
     try {
-      await save(values, { listName: listChanged, name: nameChanged });
+      await save(values);
     } catch (error) {
       sent.current = false;
       setRefused(refusal(error, values.handle, others));

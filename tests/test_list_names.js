@@ -29,13 +29,13 @@ async function main() {
     const entries = [row("rivet"), row("moss", { label: "Reviewer", given: { name: "Reviewer" } }), row("scout"),
       row("quill"), row("kite", { given: { face: "frog", look: "amber" } }), desk];
 
-    // The same face and color as useMembers in room-feed/members.js gives in the room.
+    // The same face and color as useMembers in room-feed/members.js gives in the room; moss's chosen rose keeps rivet off rose.
     const seen = members.map(({ id, look: color, face }) => ({ id, role: "agent", color, face }));
     const [faces, colors] = [faceWords(seen, look), colorWords(seen)];
     const { byEntry, all } = listAgents(entries, look);
-    for (const id of ["rivet", "moss", "scout"]) {
-      assert.deepEqual([byEntry.get(id).face, byEntry.get(id).color], [faces.get(id), colors.get(id)], id);
-    }
+    for (const id of ["rivet", "moss", "scout"]) assert.equal(byEntry.get(id).face, faces.get(id), id);
+    assert.deepEqual([byEntry.get("moss").color, byEntry.get("scout").color], ["rose", colors.get("scout")]);
+    assert.notEqual(byEntry.get("rivet").color, "rose");
     assert.equal(byEntry.get("moss").face, "owl");
     // An agent outside the rooms has its own choice, and nobody shares a face.
     assert.deepEqual([byEntry.get("kite").face, byEntry.get("kite").color], ["frog", "amber"]);
@@ -84,6 +84,30 @@ async function main() {
     assert.equal(new Set(["rivet", "fern", "rook"].map(id => sharedList.get(id).face)).size, 3);
     for (const id of ["rivet", "fern", "rook"]) {
       assert.deepEqual([sharedRoom.get(id).face, sharedRoom.get(id).color], [sharedList.get(id).face, sharedList.get(id).color], id);
+    }
+
+    // A chosen face or color in any room wins over an automatic hash in another room, regardless of room order.
+    const roomA = { id: "room-a", label: "Room A", kind: "room", form: "group", members: [plain("hazel")] };
+    const roomB = { id: "room-b", label: "Room B", kind: "room", form: "group",
+      members: [{ ...plain("wren"), face: "cap", look: "rose" }] };
+    assert.deepEqual([agentLooks([roomA], look).found.get("hazel").face, agentLooks([roomA], look).found.get("hazel").color],
+      ["cap", "rose"]);
+    for (const order of [[roomA, roomB], [roomB, roomA]]) {
+      const picked = agentLooks(order, look).found;
+      assert.deepEqual([picked.get("wren").face, picked.get("wren").color], ["cap", "rose"]);
+      assert.notEqual(picked.get("hazel").face, "cap");
+      assert.notEqual(picked.get("hazel").color, "rose");
+    }
+
+    // When more than 15 agents exhaust Clubhouse's automatic faces site-wide, no face appears twice in the same room.
+    const threeRooms = [
+      Array.from({ length: 6 }, (_, index) => plain(`agent-${index}`)),
+      Array.from({ length: 6 }, (_, index) => plain(`agent-${6 + index}`)),
+      ["agent-12", "agent-13", "agent-14", "rivet", "fern", "rook"].map(plain),
+    ].map((group, index) => ({ id: `wing-${index}`, label: `Wing ${index}`, kind: "room", form: "group", members: group }));
+    const crowded = agentLooks(threeRooms, look).found;
+    for (const wing of threeRooms) {
+      assert.equal(new Set(wing.members.map(({ id }) => crowded.get(id).face)).size, 6, wing.id);
     }
 
     // No look, and a room that the server could not read: a row without a drawing, and no failure.

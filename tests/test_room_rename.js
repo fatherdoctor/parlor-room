@@ -133,8 +133,7 @@ test("an agent with a chat of its own is asked for both names, and a runner memb
       await field.fill("Reviewer");
       await dialog.getByRole("button", { name: "Save" }).click();
       await dialog.waitFor({ state: "detached" });
-      assert.deepEqual(sends.at(-1)[1], { room: "desk", member: "claude-a", name: "Reviewer", list_name: null,
-        look: "teal", face: null });
+      assert.deepEqual(sends.at(-1)[1], { room: "desk", member: "claude-a", list_name: null });
 
       // A runner member of a group room has no row of the chat list, and so no formal name.
       await open(face(1));
@@ -142,7 +141,7 @@ test("an agent with a chat of its own is asked for both names, and a runner memb
       await field.fill("Critic");
       await dialog.getByRole("button", { name: "Save" }).click();
       await dialog.waitFor({ state: "detached" });
-      assert.deepEqual(sends.at(-1)[1], { room: "desk", member: "planner-b", name: "Critic", look: null, face: null });
+      assert.deepEqual(sends.at(-1)[1], { room: "desk", member: "planner-b", name: "Critic" });
     });
   });
 
@@ -155,14 +154,13 @@ test("the formal name prefers the room snapshot over a stale session list, and g
     await button("Blue").click();
     await button("Save").click();
     await dialog.waitFor({ state: "detached" });
-    assert.deepEqual(sends[0][1], { room: "desk", member: "claude-a", name: "Reviewer", look: "blue", face: null });
+    assert.deepEqual(sends[0][1], { room: "desk", member: "claude-a", look: "blue" });
 
     await open(face(0));
     await listField.fill("Updated");
     await button("Save").click();
     await dialog.waitFor({ state: "detached" });
-    assert.deepEqual(sends[1][1], { room: "desk", member: "claude-a", name: "Reviewer", list_name: "Updated",
-      look: "teal", face: null });
+    assert.deepEqual(sends[1][1], { room: "desk", member: "claude-a", list_name: "Updated" });
   }, { sessions: [stale, desk], list: [{ ...members[0], list_name: "Fresh" }, members[1]] });
 });
 
@@ -191,7 +189,7 @@ test("the @ name is there only with the key handles, and is sent only when it wa
       assert.equal(await at.inputValue(), shown, words);
       await button("Save").click();
       await dialog.waitFor({ state: "detached" });
-      assert.deepEqual(sends[index][1], { room: "desk", member: "planner-b", ...NONE, ...changed }, words);
+      assert.deepEqual(sends[index][1], { room: "desk", member: "planner-b", ...changed }, words);
     }
   }, { list: [members[0], withHandles[1]] });
 });
@@ -357,7 +355,7 @@ test("the dialog works by keyboard, and Escape and Cancel send nothing and give 
     await field.press("Enter");
     await dialog.waitFor({ state: "detached" });
     assert.deepEqual(sends.map(([, body]) => body),
-      [{ room: "desk", member: "claude-a", name: "Critic", look: "blue", face: null }]);
+      [{ room: "desk", member: "claude-a", name: "Critic", look: "blue" }]);
   });
 });
 
@@ -383,8 +381,31 @@ test("the offer and the @ name work by keyboard", async () => {
     await page.keyboard.press("Enter");
     await dialog.waitFor({ state: "detached" });
     assert.deepEqual(sends.map(([, body]) => body), [{ room: "desk", member: "claude-a", name: "Juniper the Gardener",
-      look: "teal", face: null, handle: "juniper-2" }]);
+      handle: "juniper-2" }]);
   }, { list: withHandles });
+});
+
+test("color-only, face-only and unchanged saves send only what changed", async () => {
+  await withRoom(async ({ page, sends, dialog, open, face, button }) => {
+    await open(face(0));
+    await button("Save").click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(sends, []);
+
+    await open(face(0));
+    await button("Blue").click();
+    await button("Save").click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(sends[0][1], { room: "desk", member: "claude-a", look: "blue" });
+
+    const other = await page.locator(".room-side .member[data-color]:not([data-role]) .face").nth(1).getAttribute("data-face");
+    const free = other === "owl" ? "frog" : "owl";
+    await open(face(0));
+    await button(other === "owl" ? "Frog" : "Owl").click();
+    await button("Save").click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(sends[1][1], { room: "desk", member: "claude-a", face: free });
+  });
 });
 
 test("with eight members on a phone every control is a full target on the page, and only their seven faces are taken", async () => {

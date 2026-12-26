@@ -58,10 +58,15 @@ async function main() {
         const wrong = value => value === "x".repeat(41);
         if (wrong(name)) return route.fulfill({ status: 422, json: { error: "invalid_name" } });
         if (wrong(room_name)) return route.fulfill({ status: 422, json: { error: "invalid_room_name" } });
-        if (name) given[chat] = name;
-        else delete given[chat];
-        icons[chat] = { look, face };
-        return route.fulfill({ json: { chat, agent: chat, given: name ? { name } : {} } });
+        if ("name" in body) {
+          if (name) given[chat] = name;
+          else delete given[chat];
+        }
+        icons[chat] = {
+          look: "look" in body ? look : icons[chat]?.look ?? null,
+          face: "face" in body ? face : icons[chat]?.face ?? null,
+        };
+        return route.fulfill({ json: { chat, agent: chat, given: given[chat] ? { name: given[chat] } : {} } });
       }
       if (pathname.startsWith("/api/")) return route.fulfill({ status: 404, json: { error: "none" } });
       return serveApp(route, pathname);
@@ -228,7 +233,7 @@ async function main() {
     await dialog(desktop).waitFor({ state: "detached" });
     assert.equal(await nameOf(desktop, "moss"), "Night desk", "at once");
     assert.equal(await desktop.locator("#session-title").textContent(), "Night desk", "the head of the chat too");
-    assert.deepEqual(saves.at(-1), { chat: "moss", name: "Night desk", room_name: "Night watch", look: "rose", face: "owl" });
+    assert.deepEqual(saves.at(-1), { chat: "moss", name: "Night desk", room_name: "Night watch" });
 
     await desktop.reload();
     await becomes(() => nameOf(desktop, "moss"), "Night desk", "a reload keeps it");
@@ -268,7 +273,7 @@ async function main() {
     await dialog(phone).getByRole("button", { name: "Save" }).click();
     await dialog(phone).waitFor({ state: "detached" });
     assert.deepEqual([await nameOf(phone, "rivet", drawer), await faceOf(phone, "rivet", drawer)], ["Day desk", "frog"]);
-    assert.equal(saves.at(-1).room_name, "Day watch");
+    assert.deepEqual(saves.at(-1), { chat: "rivet", name: "Day desk", room_name: "Day watch", face: "frog" });
     // A short press still selects.
     await row(phone, "rivet", drawer).tap();
     await becomes(async () => new URL(phone.url()).hash, "#s=rivet", "a short press selects");
@@ -304,7 +309,24 @@ async function main() {
     await dialog(desktop).getByRole("button", { name: "Save" }).click();
     await dialog(desktop).waitFor({ state: "detached" });
     assert.equal(await nameOf(desktop, "moss"), "Claude");
-    assert.deepEqual(saves.at(-1), { chat: "moss", name: null, look: "rose", face: "owl" });
+    assert.deepEqual(saves.at(-1), { chat: "moss", name: null });
+    assert.equal(await faceOf(desktop, "moss"), "owl");
+    // Changing only the formal name or only the icon sends that key alone and keeps the other fields.
+    await row(desktop, "moss").click();
+    await row(desktop, "moss").click({ button: "right" });
+    await dialog(desktop).waitFor();
+    await dialog(desktop).locator("#rename-list-name").fill("Night desk");
+    await dialog(desktop).getByRole("button", { name: "Save" }).click();
+    await dialog(desktop).waitFor({ state: "detached" });
+    assert.deepEqual(saves.at(-1), { chat: "moss", name: "Night desk" });
+    assert.equal(await faceOf(desktop, "moss"), "owl");
+    await row(desktop, "moss").click({ button: "right" });
+    await dialog(desktop).waitFor();
+    await dialog(desktop).locator('.face-choices button[title="Fox"]').click();
+    await dialog(desktop).getByRole("button", { name: "Save" }).click();
+    await dialog(desktop).waitFor({ state: "detached" });
+    assert.deepEqual(saves.at(-1), { chat: "moss", face: "fox" });
+    assert.deepEqual([await nameOf(desktop, "moss"), await faceOf(desktop, "moss")], ["Night desk", "fox"]);
     // A row of several agents has no dialog.
     await row(desktop, "desk").click({ button: "right" });
     assert.equal(await dialog(desktop).count(), 0);
