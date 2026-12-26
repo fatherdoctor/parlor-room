@@ -52,6 +52,30 @@ export function cardsCover(session, state) {
     !heldItems.has(item) && (!Object.hasOwn(item, "choices") || terminalQuestion(item) !== null));
 }
 
+// A card that comes, goes or changes can put another button under the finger. A press that began sooner than this after
+// that was meant for what stood there before.
+const CARD_GUARD_MS = 1000;
+let cardsChangedAt = -Infinity;
+
+// Calls `act` for each press of a card's button that counts. An event's `timeStamp` is on the clock of
+// `performance.now()`, and the start of the press decides, as for Stop (composer/box.js).
+function takePresses(button, act) {
+  let pressedAt = null;
+  button.addEventListener("pointerdown", event => { pressedAt = event.timeStamp; });
+  button.addEventListener("keydown", event => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    // A key that is held can have gone down on another element.
+    if (event.repeat) pressedAt ??= -Infinity;
+    else pressedAt = event.timeStamp;
+  });
+  button.addEventListener("click", event => {
+    // A screen reader can click with no pointer and no key before it. That click is the whole press.
+    const began = pressedAt ?? event.timeStamp;
+    pressedAt = null;
+    if (began >= cardsChangedAt + CARD_GUARD_MS) act();
+  });
+}
+
 function makeApprovalCard(sessionId, item) {
   const card = document.createElement("article");
   card.className = "approval";
@@ -62,7 +86,7 @@ function makeApprovalCard(sessionId, item) {
     const button = textElement("button", label, decision === "decline" ? "secondary" : "");
     button.type = "button";
     button.dataset.decision = decision;
-    button.addEventListener("click", () => decide(sessionId, card.dataset.id, decision));
+    takePresses(button, () => decide(sessionId, card.dataset.id, decision));
     actions.append(button);
   }
   card.append(textElement("strong", "Permission required"), textElement("p", item.summary, "copy"), actions);
@@ -135,7 +159,7 @@ function permissionNodes(sessionId, id, question) {
   for (const choice of question.choices) {
     const button = textElement("button", choice.label, choice.id === "allow" ? "" : "secondary");
     button.type = "button";
-    button.addEventListener("click", () => decide(sessionId, id, choice.id));
+    takePresses(button, () => decide(sessionId, id, choice.id));
     actions.append(button);
   }
   // In the row of the buttons, so that nothing hides it.
@@ -152,7 +176,7 @@ function choiceList(sessionId, id, question) {
     row.className = "approval-choice";
     const button = textElement("button", choice.label);
     button.type = "button";
-    button.addEventListener("click", () => decide(sessionId, id, choice.id));
+    takePresses(button, () => decide(sessionId, id, choice.id));
     row.append(button);
     if (choice.scope.trim()) {
       const scope = textElement("p", choice.scope, "approval-scope");
@@ -191,7 +215,9 @@ function renderTerminalCard(session, state, item, question, old) {
 export function renderApprovals(session, state) {
   const pending = session.approvals ? state.pending : [];
   const toEnd = holdEnd();
-  const current = new Map(Array.from(approvals.children, card => [card.dataset.id, card]));
+  const before = Array.from(approvals.children);
+  const current = new Map(before.map(card => [card.dataset.id, card]));
+  let changed = false;
   for (const item of pending) {
     const id = String(item.id);
     let card = current.get(id);
@@ -212,7 +238,10 @@ export function renderApprovals(session, state) {
       approvals.append(card);
     }
     const summary = card.querySelector(".copy");
-    if (summary.textContent !== item.summary) summary.textContent = item.summary;
+    if (summary.textContent !== item.summary) {
+      summary.textContent = item.summary;
+      changed = true;
+    }
     const choices = Array.isArray(item.decisions) ? item.decisions : ["accept", "decline"];
     for (const button of card.querySelectorAll("button")) {
       button.hidden = !choices.includes(button.dataset.decision);
@@ -221,6 +250,10 @@ export function renderApprovals(session, state) {
     current.delete(id);
   }
   for (const card of current.values()) card.remove();
+  const after = Array.from(approvals.children);
+  if (changed || after.length !== before.length || after.some((card, index) => card !== before[index])) {
+    cardsChangedAt = performance.now();
+  }
   approvals.hidden = approvals.children.length === 0;
   toEnd();
 }
