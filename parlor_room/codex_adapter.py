@@ -794,7 +794,8 @@ class CodexAdapter:
 
     def _read_models(self, status):
         """Ask for the list once for each connection, and only while the agent is idle: a list that does not come
-        costs the connection, and with it an approval that waits. Returns the status, read again after a new connection."""
+        costs the connection, and with it an approval that waits. Returns the status, read again: a turn can begin during
+        the list, and a list that is lost brings a new connection."""
         if self._models is not None or time.monotonic() < self._models_after:
             return status
         try:
@@ -804,8 +805,7 @@ class CodexAdapter:
             self._models_after = time.monotonic() + MODELS_RETRY
         except RuntimeError:
             self._models_after = time.monotonic() + MODELS_RETRY
-            return self._status()  # The conversation goes on over a new connection.
-        return status
+        return self._status()
 
     def _model_offer(self):
         # The model of now is a part: an offer from before a change in the terminal must not undo that change.
@@ -825,8 +825,11 @@ class CodexAdapter:
             if time.monotonic() > deadline:
                 return "refused"
             try:
-                # Codex accepts even a model that it does not list. The list comes first: the looks at the turn are the
-                # last thing before the change.
+                # Before the list too: one that does not come costs the connection, and an approval that waits.
+                if self._status() == "active" or self._turn_id or self._pending:
+                    return "busy"
+                # Codex accepts even a model that it does not list. A turn can begin during the list, so the looks at the
+                # turn are the last thing before the change.
                 try:
                     self._models = self._model_choices()
                 except RuntimeError:

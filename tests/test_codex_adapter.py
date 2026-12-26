@@ -112,6 +112,7 @@ class CodexAdapterTests(unittest.TestCase):
 
     def test_context_is_the_present_model_and_effort_of_the_thread(self):
         self.socket.status = "idle"
+        self.adapter.snapshot()  # The first read of a connection also asks for the models, and reads the thread again.
         for settings, expected in (
                 ({"model": "model-a", "reasoningEffort": "high", "gitInfo": {"branch": "old"}},
                  {"model": "model-a", "effort": "high"}),

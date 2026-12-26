@@ -19,6 +19,7 @@ class Socket:
         self.pages = {None: {"data": [{"id": "a"}, {"id": "b", "displayName": "Second"}]}}
         self.turns = []
         self.reject = self.lost = self.began = None
+        self.notices = []
 
     def send(self, message):
         method = message["method"]
@@ -47,7 +48,12 @@ class Socket:
             raise TimeoutError
         if self.calls[-1][0] == self.began:
             self.began = None
+            self.status = "active"
+            self.notices = [{"id": 9, "method": "item/commandExecution/requestApproval",
+                             "params": {"threadId": "t", "turnId": "new", "itemId": "i", "command": "ls", "cwd": "/"}}]
             return {"method": "turn/started", "params": {"threadId": "t", "turn": {"id": "new"}}}
+        if self.notices:
+            return self.notices.pop()
         return self.reply
 
     def close(self):
@@ -124,6 +130,21 @@ class SettingsTests(unittest.TestCase):
         self.ws.lost = None
         adapter._models_after = 0
         self.assertTrue(self.offer(adapter))
+
+    def test_an_approval_that_comes_during_the_list(self):
+        adapter = self.adapter()
+        adapter.allow_approvals = True
+        self.ws.began = "model/list"
+        self.assertEqual(len(adapter.snapshot()["pending"]), 1)
+
+    def test_a_press_while_the_agent_waits_costs_no_approval(self):
+        adapter = self.adapter()
+        adapter.allow_approvals = True
+        token = self.offer(adapter)["id"]
+        self.ws.began = "thread/read"
+        self.ws.lost = "model/list"
+        self.assertEqual(adapter.change_setting("model", token, "b"), "busy")
+        self.assertEqual(len(adapter.snapshot()["pending"]), 1)
 
     def test_a_thread_that_is_gone_after_the_list(self):
         adapter = self.adapter()
