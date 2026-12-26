@@ -132,8 +132,8 @@ export function AgentsSetting({ TakeBack }) {
               openNames(entry.id);
             }}>Name and icon</button>
             ${move(entry, -1, "Move up")} ${move(entry, 1, "Move down")}
-            <button type="button" class="secondary agent-action" data-icon="★" aria-label="Trophies" title="Trophies" aria-haspopup="dialog"
-              onClick=${event => openTrophies(entry.id, "give", event.currentTarget)}>Trophies</button>
+            ${!entry.host && html`<button type="button" class="secondary agent-action" data-icon="★" aria-label="Trophies" title="Trophies" aria-haspopup="dialog"
+              onClick=${event => openTrophies(entry.id, "give", event.currentTarget)}>Trophies</button>`}
             <button type="button" class="secondary agent-action" data-icon="−" aria-label="Hide from the list" title="Hide from the list" aria-disabled=${String(busy !== null)}
               onClick=${event => save(entry, true, event.currentTarget)}>Hide from the list</button>
           </div>

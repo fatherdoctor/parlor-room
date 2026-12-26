@@ -27,6 +27,18 @@ WORKING_SECONDS = 10
 # The longest wait of a caller for a slow provider: for a snapshot, and for the lock of a send, stop, decision or page.
 SNAPSHOT_WAIT_SECONDS = 2
 
+_remote_views_lock = threading.RLock()
+
+
+def remote_views(settings, blocked=()):
+    """Current browser-only views; never add these to the local session registry."""
+    service = getattr(settings, "remote_service", None)
+    if service is None:
+        return {}
+    from .remote.adapter import views
+    with _remote_views_lock:
+        return views(service, set(blocked))
+
 PRIVATE_NETS = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fd00::/8")))
 
 
@@ -543,6 +555,13 @@ class Settings:
         if self.enrollment_uid is not None and (type(self.enrollment_uid) is not int or self.enrollment_uid <= 0):
             raise ValueError("Configure an unprivileged enrollment UID")
         self.access = Access(config["access_file"])
+        # The remote seam of the serve path. An absent block is inert: nothing of the family is imported,
+        # read or started. An enabled block is parsed here. `serve` checks it against the access record of
+        # this site before any listener; `key` must run without that record, because it makes it.
+        self._remote = None
+        if "remote" in config:
+            from .remote.config import parse as parse_remote
+            self._remote = parse_remote(config)
         # Read for each question of the page and never here, so a file that is not there yet stops no start.
         self.usage_file = config.get("usage_file")
         if self.usage_file is not None and not (isinstance(self.usage_file, str) and os.path.isabs(self.usage_file)
@@ -575,6 +594,21 @@ class Settings:
             # Last, so a configuration that is refused never reaches the store or the ledger.
             room.configure(self.rooms, self.wake_ledger)
 
+    def check_remote_access(self):
+        """The access record an enabled remote site needs: present, private and verified, with roles.
+        `Access.read` upgrades a version-2 record to version 3 on the way, so an old file passes with its
+        record. A missing, unsupported or broken record refuses before any listener starts. Nothing is
+        written here: a refused start changes no credential."""
+        if not self.access.private():
+            raise ValueError("The remote site needs a private access folder")
+        record = self.access.read()
+        if record is None:
+            raise ValueError("The remote site needs a verified access record: run parlor-room key")
+        if not record:
+            raise ValueError("The remote site needs an access record: run parlor-room key")
+        if not any(row["role"] for row in record["accounts"]):
+            raise ValueError("The remote site needs an access record with roles: run parlor-room key")
+
     def check_rooms(self):
         """The start check of a configuration that names a room. Any refusal here stops the start."""
         room.start_check()
@@ -592,6 +626,13 @@ class Settings:
                 raise ValueError("A room member's Codex session must use the owner read socket")
             elif session.owner()[0] is None:
                 raise ValueError("A room member's session needs one unprivileged owner UID")
+
+    @property
+    def remote_runtime(self):
+        """The remote seam of the serve path: the checked `remote` block of this site, or None when it has
+        none. The absent case is inert: no remote import, file or listener comes from it. The remote
+        listener of a later piece starts from this record; the live hosts, hub and view belong to it."""
+        return self._remote
 
     @property
     def sessions(self):

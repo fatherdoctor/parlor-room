@@ -257,12 +257,17 @@ def ensure_schema(tx):
     for statement in SCHEMA:
         tx.execute(statement)
     folder = Folder(tx)
+    rows = tx.execute("SELECT image_id, type, seq FROM images WHERE removed_at IS NULL").fetchall()
+    if any(row["seq"] is not None for row in rows) and not os.path.lexists(folder.path):
+        # Messages have images, so there was a folder, and it can come back: a restore in steps, or a disk that is not
+        # mounted. Until then a read answers `410 image_gone`.
+        return
     try:
         names = folder.names()
     except (OSError, ValueError):
         # A folder that cannot be trusted says nothing about the images. The image calls refuse; the text goes on.
         return
-    for row in tx.execute("SELECT image_id, type, seq FROM images WHERE removed_at IS NULL").fetchall():
+    for row in rows:
         name = Row.file_name(row)
         if name in names:
             names.discard(name)

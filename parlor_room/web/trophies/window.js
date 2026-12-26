@@ -231,10 +231,11 @@ function TrophyWindows() {
 }
 
 // The entry of the three-dot menu. The menu draws it each time it opens, so it holds no hook.
+// Not in a group room, and not for an agent of another host: that one can only be read here.
 export function TrophyEntry() {
   const { sessions = [], activeId } = getState();
   const entry = sessions.find(({ id }) => id === activeId);
-  if (!entry || (entry.kind === "room" && entry.form !== "direct") || !(can("administer") || entry.trophies)) return null;
+  if (!entry || entry.host || (entry.kind === "room" && entry.form !== "direct") || !(can("administer") || entry.trophies)) return null;
   return html`<button type="button" role="menuitem" aria-haspopup="dialog" onClick=${() => {
     const menu = document.getElementById("open-menu");
     menu.focus();

@@ -42,6 +42,7 @@ async function main() {
     { id: "juniper", label: "Juniper", provider: "codex", kind: "session" },
     { id: "otter", label: "Pixel Otter with a very long name", provider: "gemini", kind: "session" },
     { id: "porch", label: "Porch", kind: "room", form: "direct", room_kind: "local", members: [{ id: "basil", look: null, face: null }] },
+    { id: "far", label: "Far", provider: "claude", kind: "session", send: false, host: { id: "h1", label: "Bench", state: "connected" } },
     { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local", members: [{ id: "basil", look: null, face: null }] },
   ].map(row => shown()[row.id] ? { ...row, trophies: shown()[row.id] } : row);
 
@@ -381,6 +382,13 @@ async function main() {
       await other.keyboard.press("Escape");
       await card(other).waitFor({ state: "detached" });
     }
+
+    // An agent of another host can only be read here: the server has no trophies for it, so the menu offers none.
+    await other.locator('#session-list [data-session="far"]').click();
+    await other.locator("#open-menu").click();
+    await other.getByRole("menuitem").first().waitFor();
+    assert.equal(await other.getByRole("menuitem", { name: "Trophies" }).count(), 0);
+    await other.keyboard.press("Escape");
 
     // --- A viewer sees all of it and changes nothing ---
     const viewer = await device({}, "viewer");

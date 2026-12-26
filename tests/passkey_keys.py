@@ -1,9 +1,12 @@
 """Generate disposable test keys. Keep their private parts in memory.
 
-`openssl_of_root` lets the system `openssl` pass as a program of root.
+`openssl_of_root` lets the system `openssl` pass as a program of root. `openssl_in_a_sandbox` does so where its files
+show another owner, as in some sandboxes.
 """
 
+import os
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -30,6 +33,27 @@ def openssl_of_root():
     Use it as a context manager or a decorator. Only the look of `passkey_verify` changes, and only while it is on.
     """
     return patch.object(passkey_verify, "Path", _RootOwned)
+
+
+def openssl_of_another_owner():
+    """Let the system `openssl` and its folders show the owner 65534 to every look of this process."""
+    def shown(look):
+        def changed(path, *args, **options):
+            info = look(path, *args, **options)
+            if str(path) not in _PROGRAM_AND_FOLDERS:
+                return info
+            return os.stat_result((*info[:4], 65534, *info[5:]))
+        return changed
+
+    return patch.multiple(os, stat=shown(os.stat), lstat=shown(os.lstat))
+
+
+@contextmanager
+def openssl_in_a_sandbox():
+    """The files of root show another owner, and `openssl_of_root` is on. A test, or a program that a test starts, runs in
+    it on every computer. So a process that misses the helper fails everywhere, and not only in such a sandbox."""
+    with openssl_of_another_owner(), openssl_of_root():
+        yield
 
 
 def _openssl(*args, data=b"", inherited=()):

@@ -42,8 +42,10 @@ PRUNED_MODULES = ("images", "fanout", "triggers", "wake")
 SNAPSHOT_MESSAGES = 80
 
 # A note is a line of an agent that asks nobody (design notes-between-members.md). It takes no place of a message: a
-# page holds its number of messages and at most so many notes between them. The oldest notes over the limit go.
-PAGE_NOTES, KEEP_NOTES = 60, 200
+# page holds its number of messages and all the notes between them. The oldest notes over the limit go. A page takes as
+# many notes as the room keeps: the next page starts below its oldest line, so a note that is left out is on no page.
+KEEP_NOTES = 200
+PAGE_NOTES = KEEP_NOTES
 # How long the hourly numbers of `Notes.count` stay.
 COUNT_HOURS = 24
 # They wait in memory for the next note, or for so many seconds, so that a read writes nothing for them.
@@ -392,8 +394,9 @@ class Notes:
 
     @staticmethod
     def older(tx, seq):
-        """Whether a message that is no note lies before `seq`: what "Earlier messages" can still bring."""
-        return tx.execute("SELECT 1 FROM messages WHERE kind <> 'note' AND seq < ? LIMIT 1", (seq,)).fetchone() is not None
+        """Whether a line lies before `seq` that "Earlier messages" can still bring. A note counts while notes are on."""
+        return tx.execute("SELECT 1 FROM messages WHERE seq < :seq AND (:notes OR kind <> 'note') LIMIT 1",
+                          {"seq": seq, "notes": Notes.on(tx)}).fetchone() is not None
 
     @staticmethod
     def page(tx, before_seq, limit):

@@ -122,6 +122,17 @@ PERMISSIONS = {
 }
 
 
+# Only a server with the opt-in service loads these routes or includes their permission rows.
+REMOTE_PERMISSIONS = {
+    ("GET", "/api/hosts"): "owner",
+    ("POST", "/api/hosts"): "owner",
+    ("POST", "/api/hosts/update"): "owner",
+    ("GET", "/api/hosts/preview"): "owner",
+    ("POST", "/api/hosts/remove"): "owner",
+    ("POST", "/api/hosts/chat/remove"): "owner",
+}
+
+
 def _rank(role):
     """The place of a role in ROLES, or None for every other value."""
     return ROLES.index(role) if isinstance(role, str) and role in ROLES else None
@@ -152,7 +163,7 @@ def permission_touch(row):
     return isinstance(row, tuple) and len(row) == 2 and row[1] == "touch"
 
 
-def check_permissions(table):
+def check_permissions(table, permissions=PERMISSIONS):
     """Raise ValueError that names the route when `table` and PERMISSIONS do not hold the same routes, or a row has
     a role that is none of the three words. Only ENROLL has a row and no route. Its row is None, and so are the
     rows of the three CEREMONIES, by name: no other route can be without a cookie."""
@@ -162,9 +173,9 @@ def check_permissions(table):
     enroll = ("POST", ENROLL)
     ceremonies = [("POST", path) for path in CEREMONIES]
     for key in (*table, enroll, *ceremonies):
-        if key not in PERMISSIONS:
+        if key not in permissions:
             raise no(key, "has no row in PERMISSIONS")
-    for key, row in PERMISSIONS.items():
+    for key, row in permissions.items():
         if key == enroll:
             if row is not None or key in table:
                 raise no(key, "is the enrollment without a cookie: its row is None and it is in no table")
@@ -202,6 +213,12 @@ class Device:
     def allowed(self):
         """Whether the device is still enrolled now: it can be revoked while a request waits for a lock."""
         return self._access.allows(self._token)
+
+    def still_owner(self):
+        """Recheck the owner and its revision under the access lock before a host mutation."""
+        principal = self._access.principal(self._token)
+        return (self.role == "owner" and principal is not None and principal.role == self.role
+                and principal.account_id == self.account_id and principal.revision == self.revision)
 
     def replaced_by(self, commit):
         """Run `commit(previous)` with the cookie that came, and return its answer: a sign-in ends the session that
