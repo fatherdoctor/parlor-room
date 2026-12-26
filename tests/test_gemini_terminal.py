@@ -897,7 +897,11 @@ class GeminiGateTests(unittest.TestCase):
                 except (ConnectionResetError, BrokenPipeError):
                     pass
             for action in ("edit", "delete", "run", "steer"):
-                self.assertEqual(json.loads(ask({"type": action, "text": "x"}))["reason"], "unsupported")
+                # The same answer as for any other word that the gate does not know.
+                reply = json.loads(ask({"type": action, "text": "x"}))
+                reply.pop("id")
+                self.assertEqual(reply, {"accepted": False})
+                self.assertNotIn(f'"action":"gate_{action}"', log.getvalue())
             status = json.loads(ask({"type": "status"}))
             # The first 5 seconds of the gate are over.
             self.gate.last_escape -= 5
@@ -908,7 +912,7 @@ class GeminiGateTests(unittest.TestCase):
         self.assertEqual((reply["accepted"], reply["result"], self.terminal.keys), (True, "pressed", ["Escape"]))
         self.assertFalse(any(status["controls"][key] for key in ("edit", "delete", "run", "steer")))
         self.assertIn('"action":"gate_request","result":"peer_refused"', log.getvalue())
-        self.assertIn('"action":"gate_edit","result":"unsupported"', log.getvalue())
+        self.assertEqual(log.getvalue().count('"action":"gate_request","result":"invalid"'), 4)
         self.assertEqual(log.getvalue().count('"action":"gate_stop"'), 1)
         self.assertIn('"action":"gate_stop","result":"pressed"', log.getvalue())
         self.assertEqual(self.terminal.pasted, [])
