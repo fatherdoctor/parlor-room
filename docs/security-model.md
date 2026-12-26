@@ -70,6 +70,107 @@ sends it, `Sec-Fetch-Site: same-origin`. The passkey's answer names the origin a
 **Link mode closes none of this.** A link from the terminal signs a browser in, and whoever holds a session's cookie
 does every act of its role with no touch. There is no way in when nobody can reach the terminal.
 
+## Every route and its role
+
+There are three roles. A **viewer** reads, an **operator** also writes, and an **owner** also administers; each role can
+do everything of the one before it. The role below is the lowest one that reaches the route. The server refuses a
+lower role before it reads the body. `PERMISSIONS` in `parlor_room/routes.py` holds this policy, and the server does not start
+with a route that has no row there.
+
+"A touch" says when the route asks for a passkey in `passkey` mode. In `link` mode no route asks for one.
+
+**Without a session.** These four are the way in. They check the Host and the Origin, and limit the tries.
+
+| Route | Role | A touch | What it does |
+|---|---|---|---|
+| `POST /api/enroll` | none | No | Signs a browser in with a one-time link |
+| `POST /api/passkey/options` | none | No | Gives the browser what it needs to make a passkey from a link, or to sign in with one |
+| `POST /api/passkey/register` | none | No | Checks a new passkey that a link allows and asks for its proof; does not store the passkey yet |
+| `POST /api/passkey/sign-in` | none | No | Checks a passkey and signs the browser in; with a link, it first stores the new passkey |
+
+**The person and their devices.**
+
+| Route | Role | A touch | What it does |
+|---|---|---|---|
+| `GET /api/me` | viewer | No | Shows the caller's own account, role, mail grants, devices and passkeys |
+| `POST /api/logout` | viewer | No | Ends the caller's own session |
+| `POST /api/devices/revoke` | viewer | For another person's device | Signs out one of the caller's own devices; an owner can sign out any device |
+| `POST /api/devices/link` | viewer | Yes | Makes a one-time link that adds a passkey to the caller's own account; `passkey` mode only |
+| `POST /api/passkeys/label` | viewer | No | Renames one of the caller's own passkeys |
+| `POST /api/passkeys/remove` | viewer | Yes | Removes one of the caller's own passkeys; an owner can remove any person's. The last one of an account stays |
+| `POST /api/passkeys/lost` | viewer | Yes | Reports one of the caller's own passkeys as lost, removes it and lists what it authorized |
+| `POST /api/passkeys/lost/clean` | viewer | Yes | Takes back chosen entries of the list of the caller's own report |
+
+**Reading.**
+
+| Route | Role | A touch | What it does |
+|---|---|---|---|
+| `GET /api/sessions` | viewer | No | Lists the sessions and the open rooms, with the site's display settings; only an owner gets the names of hidden rows |
+| `GET /api/events` | viewer | No | Streams one session; a viewer gets no open approvals and no controls |
+| `GET /api/history` | viewer | No | Gives an earlier page of one session |
+| `GET /api/search` | viewer | No | Searches the chats of the list ("Search" below) |
+| `GET /api/picture` | viewer | No | Gives one picture of a one-to-one chat |
+| `GET /api/room/events` | viewer | No | Streams one room; a viewer gets no wake details |
+| `GET /api/room/history` | viewer | No | Gives an earlier page of one room |
+| `GET /api/room/summary` | viewer | No | Gives the counts and the state of one room for its row in the list |
+| `GET /api/room/image` | viewer | No | Gives one image of a room |
+| `GET /api/mail` | viewer | No | Lists the mailboxes granted to the caller, with their counts; an owner needs a grant too |
+| `GET /api/mail/list` | viewer | No | Lists the mail of one granted mailbox; any other mailbox is `404` |
+| `GET /api/mail/item` | viewer | No | Gives one mail of a granted mailbox and leaves a `mail_open` audit record |
+| `GET /api/usage` | operator | No | Shows how much of its limits each agent family has used, from the site's usage file |
+
+**Writing.**
+
+| Route | Role | A touch | What it does |
+|---|---|---|---|
+| `POST /api/send` | operator | No | Sends a message to one session |
+| `POST /api/control` | operator | No | Stops the turn that the page shows |
+| `POST /api/decision` | operator | No | Accepts or declines one approval request of a session |
+| `POST /api/picture` | operator | No | Uploads one picture that waits for a send to a session |
+| `POST /api/room/send` | operator | No | Posts one message in a room as the operator |
+| `POST /api/room/image` | operator | No | Uploads one image for a message in a room |
+| `POST /api/room/nudge` | operator | No | Asks for one more wake of a member that has an unread ask |
+
+**The rooms.**
+
+| Route | Role | A touch | What it does |
+|---|---|---|---|
+| `GET /api/rooms` | owner | No | Lists the open rooms with their agents, and every session with whether a room can take it |
+| `POST /api/rooms` | owner | No | Makes a room with a name and its first agents |
+| `POST /api/rooms/rename` | owner | No | Renames a room |
+| `POST /api/rooms/delete` | owner | No | Deletes a room; its files are put aside, or erased when the owner asks for that |
+| `POST /api/room/add` | owner | No | Lets a linked agent into a room, from the newest message on |
+| `POST /api/room/remove` | owner | No | Takes an agent out of a room |
+| `POST /api/room/mute` | owner | No | Mutes one member of a room, or ends its mute |
+| `POST /api/room/profile` | owner | No | Changes a member's chat name, handle, color and face in all its rooms, and its name in the chat list |
+| `POST /api/room/order` | owner | No | Sets whether the agents of a room answer one after another, and in which order |
+| `POST /api/room/limits` | owner | No | Pauses a room or ends its pause, and sets its active hours and its number of handoffs |
+| `POST /api/room/without-name` | owner | No | Sets whether a person's message that names nobody wakes every agent of the room |
+| `POST /api/room/person` | owner | No | Changes the chat name, color and face of the person in the rooms |
+
+**The settings of the site.**
+
+| Route | Role | A touch | What it does |
+|---|---|---|---|
+| `POST /api/settings/color` | owner | No | Changes the color of the page |
+| `POST /api/settings/chat` | owner | No | Changes the names and the icon of an agent, or the picture of a room, in the chat list |
+| `POST /api/settings/order` | owner | No | Moves one row of the chat list |
+| `POST /api/settings/hidden` | owner | No | Hides an agent's row of the chat list, or shows it again |
+
+**The accounts and the agents.**
+
+| Route | Role | A touch | What it does |
+|---|---|---|---|
+| `GET /api/accounts` | owner | No | Lists the accounts with their roles, mail grants and devices |
+| `POST /api/accounts` | owner | Yes | Is kept for adding a person; this version adds nobody and answers `503 not_built` |
+| `POST /api/accounts/update` | owner | When it names a role, turns access on or adds a mail grant | Changes an account's name, role, access or mail grants |
+| `POST /api/accounts/link` | owner | Yes | Makes a one-time link that adds a passkey to the account it names; `passkey` mode only |
+| `GET /api/agents` | owner | No | Lists the agents that asked to join and their powers |
+| `POST /api/agents/allow` | owner | Yes | Allows one or more agents, each with its handle and its powers |
+| `POST /api/agents/not-now` | owner | No | Answers an agent's request with **Not now** |
+| `POST /api/agents/powers` | owner | When it turns a switch on | Turns an allowed agent's write and wake switches on or off |
+| `POST /api/agents/take-back` | owner | No | Takes back the **Allow** of an agent |
+
 ## Registration grants
 
 An owner links a session through a grant folder ([Linking agents](linking-agents.md)). The grant is the limit. The room refuses a registration, and writes one `register_agent` audit record, unless:
@@ -204,7 +305,8 @@ nobody, is never unread, and has limits of its own; its text stands apart in a r
 ## Whose word counts
 
 A message is the operator's only when it came through the send route, which passes the Host, Origin and cookie
-checks. Every signed-in browser is the operator. The room stores the room's kind on each operator message as its
+checks and needs the role operator or owner. Every account with one of these roles posts as the operator; a viewer
+cannot post. The room stores the room's kind on each operator message as its
 standing. An agent can post only as itself.
 
 | Message | How an agent is to read it |
@@ -268,25 +370,25 @@ causes have no room cap. In a room with `waker: "outside"`, the room sends no wa
 
 ## Handoffs
 
-A handoff is an agent's reply that asks another agent. It is off by default, and **this version opens none**: the
-setting exists (0 to 5 for each operator message), but the function that opens the ask does nothing yet, and no
-route changes the setting. An agent's mention of another agent is text.
+A handoff is an agent's reply that asks another agent. It is off by default. An owner sets how many each operator
+message allows, 0 to 5, with `POST /api/room/limits`. Without a handoff left, an agent's mention of another agent is
+text.
 
 ## Pause, mute and no stop
 
 The room has no stop of an agent and no whole-room turn. A pause of the room cancels every open ask in it. A pause
 or a mute of one member cancels only the open asks of that member. The late reply is refused. A muted member also gets no message and cannot post. Neither ends the work of a live
-session or of a runner call that has started. Nothing in the room sends the runner's `stop` request. This version
-has no route that pauses or mutes.
+session or of a runner call that has started. Nothing in the room sends the runner's `stop` request. An owner
+pauses the room with `POST /api/room/limits` and mutes one member with `POST /api/room/mute`. No route pauses one member.
 
 ## The menu at a face
 
 The menu can show **Open session**, **Nudge**, **Mute**, **Remove from room**, and the page menu **Add an agent**
-(for an agent that was removed). Nudge, Mute, Remove and Add are drawn only when the server says it offers them.
-**This version offers none, and has none of their routes**, so nobody can press them.
+(for a linked agent that is not in the room). The server offers each role only what it may do: Nudge needs the role
+operator, and Mute, Remove and Add need the role owner. A one-to-one chat offers only Nudge and Mute.
 
-The menu is for the operator, which is every signed-in browser: the server checks the Host, Origin and cookie
-before any write. An agent has no such request on the member socket.
+The server checks the Host, Origin, cookie and role before any write, whatever the page draws. An agent has no such
+request on the member socket.
 
 Each of the four sends only the room, the member and, for Mute, on or off. It sends no text and no stop, so it
 stops no work, and it reads no session. **Open
@@ -412,7 +514,7 @@ Browser access, enrollment and the conditions for serving beyond loopback are in
 
 A signed-in browser can end its own session with `POST /api/logout`, which passes the same Host, Origin and cookie checks as every write, can never name another device, leaves a `sign_out` audit record, and ends the open streams of that session.
 
-A signed-in browser can also change how the page looks: its color with `POST /api/settings/color`, and the name and the icon of an agent in the chat list with `POST /api/settings/chat`. Both pass the same checks, take only values of a fixed form, leave a `set_color` or `set_chat` audit record without the name, and write one small file beside the access file; the icon of an agent in a room goes into that room. A name here is for display only: it changes no ID, no handle and no configuration.
+An owner can also change how the page looks: its color with `POST /api/settings/color`, and the name and the icon of an agent in the chat list with `POST /api/settings/chat`. Both pass the same checks and the check of the owner role, take only values of a fixed form, leave a `set_color` or `set_chat` audit record without the name, and write one small file beside the access file; the icon of an agent in a room goes into that room. A name here is for display only: it changes no ID, no handle and no configuration.
 
 An owner can hide or restore an agent row with `POST /api/settings/hidden`. The route checks Host, Origin, sign-in
 and owner role, then checks revocation again under the access lock before it reads or writes the saved choices. It
@@ -420,4 +522,4 @@ leaves a `set_hidden` audit record without the chat ID. Hidden agent rows leave 
 gets the names of hidden rows that are linked now. Hiding is presentation only: it changes no access, stream, grant,
 room or conversation. An absent saved ID can still be restored.
 
-`POST /api/room/person` does the same for how the person is shown in the rooms: a chat name, one of eight color names and a face word. It refuses a name that a reader could take for a member, leaves a `room_person` audit record without the name, and no agent gets the values.
+With `POST /api/room/person` an owner changes how the person is shown in the rooms: a chat name, one of eight color names and a face word. It refuses a name that a reader could take for a member, leaves a `room_person` audit record without the name, and no agent gets the values.
