@@ -68,9 +68,15 @@ function List({ ui, field }) {
     node.showModal();
     // The browser gives the focus to the first row.
     node.querySelector('[aria-checked="true"]')?.focus();
+    // A keyboard that closes can change only the visual viewport, and the label moves with it.
+    const viewport = window.visualViewport;
     window.addEventListener("resize", follow);
+    viewport?.addEventListener("resize", follow);
+    viewport?.addEventListener("scroll", follow);
     return () => {
       window.removeEventListener("resize", follow);
+      viewport?.removeEventListener("resize", follow);
+      viewport?.removeEventListener("scroll", follow);
       // While one of them is open, nothing else takes the focus.
       for (const open of document.querySelectorAll(".setting-question[open]")) open.close();
       node.close();
@@ -115,7 +121,7 @@ function List({ ui, field }) {
                     aria-disabled=${String(disabled)} aria-describedby=${disabled ? "setting-list-note" : undefined}
                     onClick=${event => choice === now ? closeSettingList(field)
                       : choose(ui.session, field, offer.id, choice, false, event)}>
-              <span>${choice.label}</span> ${choice.about && html`<small title=${choice.about}>${choice.about}</small>`}
+              <span>${choice.label}</span> ${choice.about && html`<small>${choice.about}</small>`}
             </button>`)}
         </div>`}
       <p role="status" id="setting-list-note">${note}</p>

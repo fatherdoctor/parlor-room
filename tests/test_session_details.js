@@ -296,7 +296,8 @@ for (const [name, view, row] of [
 
         await open("permission_mode", 300);
         assert.deepEqual(await rows.locator("small").allTextContents(), [ABOUT], "all of the words for a screen reader");
-        assert.ok(await rows.locator("small").evaluate(node => node.scrollWidth > node.clientWidth && node.offsetHeight < 24), "one line");
+        assert.ok(await rows.locator("small").evaluate(node => node.offsetHeight > 24 && node.scrollHeight <= node.clientHeight
+          && node.scrollWidth <= node.clientWidth && getComputedStyle(node).textOverflow === "clip"), "it wraps, and nothing is cut");
         if (view.hasTouch) await page.touchscreen.tap(400, 300);
         else await page.mouse.click(400, 300);
         await list.waitFor({ state: "detached" });
@@ -355,6 +356,44 @@ for (const [name, view, row] of [
       }
     });
 }
+
+test("the list stays at its label when the keyboard closes or the page changes its height",
+  { skip: chromium ? false : "Playwright is not installed" }, async () => {
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+    try {
+      const [width, height] = [820, 1180];
+      const { page } = await openWithOffers(browser, { viewport: { width, height }, hasTouch: true, isMobile: true }, OFFERS);
+      const list = page.locator(".setting-list");
+      // Only the visual viewport changes and says so, as on a tablet whose keyboard lies over the page.
+      const visible = size => page.evaluate(size => {
+        Object.defineProperty(window.visualViewport, "height", { configurable: true, value: size });
+        window.visualViewport.dispatchEvent(new Event("resize"));
+      }, size);
+      for (const field of ["model", "permission_mode"]) {
+        const label = page.locator(`#composer-context [data-key="${field}"]`);
+        const at = async why => {
+          const [box, own] = [await list.boundingBox(), await label.boundingBox()];
+          assert.ok(Math.abs(own.y - box.y - box.height - 4) <= .5, `${field}, ${why}: ${own.y - box.y - box.height} px above the label`);
+          return own.y;
+        };
+        await visible(Math.round(height * .55));
+        await label.locator("button").tap();
+        const low = await at("the keyboard is open");
+        await visible(height);
+        assert.ok(await at("the keyboard closed") > low + 400, "the label moved down");
+        await page.evaluate(() => { delete window.visualViewport.height; });
+        await page.setViewportSize({ width, height: 900 });
+        await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--visible-height") === "900px");
+        assert.ok(await at("the page is lower") < 900);
+        await page.keyboard.press("Escape");
+        await list.waitFor({ state: "detached" });
+        await page.setViewportSize({ width, height });
+        await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--visible-height") === "1180px");
+      }
+    } finally {
+      await browser.close();
+    }
+  });
 
 test("the details dialog lists the same provider details as the chips", async () => {
   const { detailRows } = await load();
