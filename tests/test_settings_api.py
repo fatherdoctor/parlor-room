@@ -178,9 +178,51 @@ class LinkTests(ServedCase):
                 self.assertEqual((path.read_bytes(), path.stat().st_ino), before)
         self.assertEqual(self.site(self.other)["quickLinks"], [self.handbook])
 
+    def test_a_bad_request_or_a_bad_file_cannot_wipe_the_saved_links(self):
+        broken = {"label": "Broken", "url": "javascript:alert(1)"}
+        self.assertEqual(self.save({"base": [], "links": [self.handbook, self.builds]}, self.token)[0], 200)
+        path = beside(self.access, "links")
+        # One table for both: a save whose `links` or `base` is missing or not a list is refused with no write, and
+        # a stored file with one bad link keeps its good rows for the next save.
+        kept = path.read_bytes(), path.stat().st_ino
+        for body in ({"base": [self.handbook, self.builds]}, {"links": [self.handbook, self.builds]}, {},
+                     {"links": None, "base": [self.handbook, self.builds]},
+                     {"links": self.builds, "base": [self.handbook, self.builds]},
+                     {"links": "links", "base": [self.handbook, self.builds]},
+                     {"links": [self.handbook, self.builds], "base": None},
+                     {"links": [self.handbook, self.builds], "base": self.builds},
+                     {"links": [self.handbook, self.builds], "base": 7}):
+            with self.subTest(body=str(body)[:120]):
+                self.assertEqual(self.save(body, self.token), (422, {"error": "invalid_links"}))
+                self.assertEqual((path.read_bytes(), path.stat().st_ino), kept)
+        self.assertEqual(self.site(self.other)["quickLinks"], [self.handbook, self.builds])
+        # Each row: the stored file, what the page shows, the save, the answer and the file after.
+        for stored, shown, body, answer, after in (
+            # A bad row hides its own row alone, so a stale base cannot write over the good rows.
+            ([self.handbook, broken, self.builds], [self.handbook, self.builds],
+             {"base": [], "links": []}, (409, {"error": "links_changed"}), [self.handbook, broken, self.builds]),
+            # The page shows the good rows, so their list is the base the next save compares against, and the
+            # bad row leaves with the file it was written in.
+            ([self.handbook, broken, self.builds], [self.handbook, self.builds],
+             {"base": [self.handbook, self.builds], "links": [self.builds]}, (200, {"links": [self.builds]}),
+             [self.builds]),
+            # A file of bad rows alone shows none, and a save from an empty base repairs it.
+            ([broken, broken], [], {"base": [], "links": [self.handbook]}, (200, {"links": [self.handbook]}),
+             [self.handbook]),
+            # A stored list beyond the limit shows no row, and the save is refused rather than writing over the
+            # good rows it hides.
+            ([self.handbook] * 21, [], {"base": [], "links": []}, (409, {"error": "links_changed"}),
+             [self.handbook] * 21),
+        ):
+            with self.subTest(stored=str(stored)[:120]):
+                path.write_text(json.dumps({"links": stored}) + "\n")
+                self.assertEqual(self.site(self.token).get("quickLinks", []), shown)
+                self.assertEqual(self.save(body, self.token), answer)
+                self.assertEqual(json.loads(path.read_text()), {"links": after})
+
     def test_damaged_files_show_no_quick_links(self):
-        bad_lists = (None, {}, [self.handbook, {"label": "Broken", "url": "javascript:alert(1)"}],
-                     [self.handbook] * 21)
+        # One bad link among good ones shows the good rows, as the table above checks.
+        bad_lists = (None, {}, [self.handbook] * 21)
         files = [b"", b"{", b"[]", b"{}", b"\xff\xfe", b"[" * 10000]
         files.extend(json.dumps({"links": value}).encode() for value in bad_lists)
         path = beside(self.access, "links")
