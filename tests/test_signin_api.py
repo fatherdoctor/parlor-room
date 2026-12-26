@@ -30,6 +30,7 @@ ALIAS = "127.0.0.1:8447"  # An allowed address of the same site, where no passke
 ORIGIN = f"http://{HOST}"
 OPTIONS, REGISTER, SIGN_IN = CEREMONIES
 UNKNOWN = "k" * 43
+FIELD = "key"  # The member of a request that holds the value of a link.
 
 
 def raw(value):
@@ -170,6 +171,20 @@ class SignInApiTests(unittest.TestCase):
                          (public_id(ident), self.owner, session["id"]))
         for private in (link, self.old, first, second, ident, text(self.cose[-2])):
             self.assertNotIn(private, self.log.getvalue())
+
+    def test_on_again_does_not_exclude_the_kept_passkey(self):
+        first, second = self.device(), self.device(2)  # The new passkey of the same device has an ID of its own.
+        self.turn_on(first)
+        self.access.set_link_mode()
+        link = self.access.mode_change_link()
+        offer = self.call(OPTIONS, {FIELD: link})[1]
+        self.assertEqual(offer["publicKey"]["excludeCredentials"], [])
+        status, _, cookie = self.prove(link, second, self.make(link, second)[1])
+        self.assertEqual((status, self.access.principal(cookie).mode), (200, "passkey"))
+        # The kept passkey stays in the list, and a link that only adds a passkey still excludes both.
+        offer = self.call(OPTIONS, {FIELD: self.access.issue()})[1]
+        self.assertEqual({row["id"] for row in offer["publicKey"]["excludeCredentials"]},
+                         {text(first.ident), text(second.ident)})
 
     def test_registration_with_an_older_cookie_does_not_write_before_proof(self):
         link = self.access.mode_change_link()
