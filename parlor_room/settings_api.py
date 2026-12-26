@@ -15,8 +15,8 @@ room keeps it in its choice. A group room is no agent and takes only a `face`, i
 `hidden` takes `{"chat": ID, "hidden": true}` or false. An owner can hide an agent row or restore it, even while
 it is absent. Hiding changes the list only; it does not change access to the agent or its conversation.
 
-`links` takes `{"links": [{"label": NAME, "url": ADDRESS}]}`: the whole list of the quick links that were added on the
-page, in its order. The links of the configuration are not in it and stay as they are.
+`links` takes `{"base": OLD_LIST, "links": NEW_LIST}`. Each list holds `{"label": NAME, "url": ADDRESS}` in order,
+without the configured links. A base that no longer matches the stored list gives `409 links_changed`.
 
 Each choice belongs to the person and not to a device, so it is in a small file beside the access file, and
 `GET /api/sessions` applies them to every signed-in device. Only an owner gets hidden-row metadata. All other
@@ -97,8 +97,12 @@ def read_links(access):
 def set_links(request):
     try:
         answer = {"links": checked_links(request.body.get("links"))}
+        base = checked_links(request.body.get("base"))
     except ValueError:
         raise Refusal(422, "invalid_links") from None
+    # saving holds the access lock through the comparison and write.
+    if base != read_links(request.settings.access):
+        raise Refusal(409, "links_changed")
     write_atomic(beside(request.settings.access, "links"), json.dumps(answer) + "\n")
     return answer
 

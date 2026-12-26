@@ -12,6 +12,7 @@ const builds = { label: "Builds", url: "https://builds.example.com/" };
 async function checkLinks() {
   const doc = fakeDocument([]);
   const saves = [];
+  let latest = []; // What another device left on the server.
   FakeNode.prototype.focus = function focus() { doc.activeElement = this; };
   FakeNode.prototype.contains = function contains(node) {
     return node === this || this.all(child => child === node).length > 0;
@@ -32,6 +33,7 @@ async function checkLinks() {
     requestAnimationFrame: callback => setTimeout(callback, 0),
     cancelAnimationFrame: clearTimeout,
     fetch(url, options) {
+      if (url === "/api/sessions") return Promise.resolve({ status: 200, ok: true, json: async () => ({ site: { quickLinks: latest } }) });
       assert.equal(url, "/api/settings/links");
       assert.equal(options.method, "POST");
       const body = JSON.parse(options.body);
@@ -88,13 +90,13 @@ async function checkLinks() {
   fire(button("Move Builds up"), "click");
   await settle();
   assert.deepEqual(ownLinks().map(row => row.label), ["Builds", "Handbook"], "typed text waits for the server");
-  assert.deepEqual(saves.map(save => save.body), [{ links: [edited, builds] }]);
+  assert.deepEqual(saves.map(save => save.body), [{ base: [handbook, builds], links: [edited, builds] }]);
   applySiteLinks({ quickLinks: [] });
   assert.equal(ownLinks().length, 2);
 
   saves[0].reply(422);
   await settle();
-  assert.deepEqual(saves[1].body, { links: [builds, handbook] });
+  assert.deepEqual(saves[1].body, { base: [handbook, builds], links: [builds, handbook] });
   assert.match(edit.all(node => node.getAttribute("role") === "alert")[0].textContent, /^A link needs a name/);
   assert.equal(name.value, " <b>Guide</b> ");
   saves[1].reply();
@@ -113,10 +115,10 @@ async function checkLinks() {
   await settle();
   assert.equal(doc.activeElement, down);
   assert.equal(forms().length, 2, "Cancel cannot take back a change that is on its way");
-  assert.deepEqual(saves[2].body, { links: [builds, edited] });
+  assert.deepEqual(saves[2].body, { base: [builds, handbook], links: [builds, edited] });
   saves[2].reply();
   await settle();
-  assert.deepEqual(saves[3].body, { links: [edited, builds] });
+  assert.deepEqual(saves[3].body, { base: [builds, edited], links: [edited, builds] });
   saves[3].reply();
   await settle();
   assert.equal(doc.activeElement, down);
@@ -125,7 +127,7 @@ async function checkLinks() {
   assert.equal(host.all(node => node.localName === "strong")[0].textContent, edited.label);
 
   fire(button("Remove Builds"), "click");
-  assert.deepEqual(saves[4].body, { links: [edited] });
+  assert.deepEqual(saves[4].body, { base: [edited, builds], links: [edited] });
   const [typed] = inputs(forms()[0]);
   typed.value = "Private";
   fire(typed, "input");
@@ -139,6 +141,56 @@ async function checkLinks() {
   assert.equal(inputs(forms()[0])[0].value, "", "the next person finds an empty form");
   assert.deepEqual(ownLinks(), []);
   assert.equal(redraws, drawn);
+
+  // Another device changed the list first: the server refuses, the newest list comes, and the typed text stays.
+  const news = { label: "News", url: "https://news.example.com/" };
+  const typeInto = async (form, values) => {
+    inputs(form).forEach((input, index) => { input.value = values[index]; fire(input, "input"); });
+    await settle();
+    fire(form, "submit");
+    await settle();
+  };
+  const alert = form => form.all(node => node.getAttribute("role") === "alert")[0].textContent;
+  applySiteLinks({ quickLinks: [handbook, builds] });
+  await settle();
+  latest = [handbook, builds, news];
+  await typeInto(forms()[0], ["Wiki", "https://wiki.example.com/"]);
+  fire(button("Remove Builds"), "click");
+  assert.deepEqual(saves[5].body.base, [handbook, builds]);
+  saves[5].reply(409);
+  await settle();
+  assert.equal(saves.length, 6, "a change made on the old list is not sent again");
+  assert.deepEqual(ownLinks().map(row => row.label), ["Handbook", "Builds", "News"]);
+  assert.match(alert(forms()[0]), /changed on another device/);
+  assert.deepEqual(inputs(forms()[0]).map(input => input.value), ["Wiki", "https://wiki.example.com/"]);
+  fire(forms()[0], "submit");
+  await settle();
+  assert.deepEqual(saves[6].body.links.map(row => row.label), ["Handbook", "Builds", "News", "Wiki"]);
+  saves[6].reply();
+  await settle();
+
+  // The row that is being changed is gone on the server.
+  fire(button("Change Handbook"), "click");
+  await settle();
+  latest = [builds];
+  await typeInto(forms()[0], ["My handbook", handbook.url]);
+  saves[7].reply(409);
+  await settle();
+  assert.deepEqual(ownLinks().map(row => row.label), ["Builds"]);
+  const draft = forms().find(form => inputs(form)[0].value === "My handbook");
+  assert.ok(draft, "the typed text stays");
+  const leave = draft.all(node => node.localName === "button" && node.textContent === "Cancel")[0];
+  leave.focus();
+  fire(leave, "click");
+  await settle();
+  assert.equal(doc.activeElement, inputs(forms()[0])[0], "the focus goes to the new link");
+
+  // Two answers that come in the wrong order: the one that was asked for last stays.
+  const early = performance.now();
+  await settle();
+  applySiteLinks({ quickLinks: [builds, news] }, performance.now());
+  applySiteLinks({ quickLinks: [builds] }, early);
+  assert.deepEqual(ownLinks().map(row => row.label), ["Builds", "News"]);
 }
 
 checkLinks().catch(error => {
