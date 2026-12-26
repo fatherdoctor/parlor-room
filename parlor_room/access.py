@@ -229,6 +229,13 @@ class Principal:
     mode: str  # how the site signs in now: "link" or "passkey"
 
 
+def _principal(record, device):
+    """The person of this live device row, from the same record."""
+    person = next(row for row in record["accounts"] if row["id"] == device["account"])
+    return Principal(device["id"], person["id"], person["role"], person["revision"], tuple(person["mail"]),
+                     record["sign_in"]["mode"])
+
+
 class Access:
     def __init__(self, path):
         self.path = Path(path)
@@ -297,6 +304,17 @@ class Access:
                 return record if _valid(record) else None
             except (ValueError, RecursionError):  # Not UTF-8, not JSON, or nested too deeply.
                 return None
+
+    def read_locked(self):
+        """The whole record, read from the file under the lock and never from the cache. None for a file that is
+        missing, damaged, not private or not readable: a caller that asks for more than reading refuses on all of them."""
+        try:
+            if not self.private():
+                return None
+            with self.locked():
+                return self.read() or None
+        except OSError:
+            return None
 
     def write(self, record):
         if not _valid(record):
@@ -754,9 +772,7 @@ class Access:
                 device = _find(self.valid_sessions(record), value)
                 if not device:
                     return None
-        person = next(row for row in record["accounts"] if row["id"] == device["account"])
-        return Principal(device["id"], person["id"], person["role"], person["revision"], tuple(person["mail"]),
-                         record["sign_in"]["mode"])
+        return _principal(record, device)
 
     def allows(self, token):
         return self.principal(token) is not None
