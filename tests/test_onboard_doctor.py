@@ -19,7 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room import link_health, sessions
+from parlor_room import link_health, passkeys_command, sessions
 from parlor_room.access import Access, digest
 from parlor_room.challenges import Pending
 from parlor_room.first_setup import new_config
@@ -28,7 +28,8 @@ from parlor_room.onboard.find import Agent
 from parlor_room.onboard.words import say
 from parlor_room.server import Server
 from parlor_room.sessions import Settings
-from parlor_room.site_config import NO_OPENSSL
+from parlor_room.site_config import DEFAULT_OPENSSL, NO_OPENSSL, openssl_is_fit
+from passkey_keys import openssl_in_a_sandbox, openssl_of_another_owner
 from test_access_passkeys import judged
 
 try:
@@ -86,11 +87,24 @@ class OtherProgram(BaseHTTPRequestHandler):
         pass
 
 
+class SandboxTests(unittest.TestCase):
+    @unittest.skipUnless(openssl_is_fit(DEFAULT_OPENSSL) and os.path.isdir("/dev/fd"), "requires openssl and /dev/fd")
+    def test_the_real_openssl_with_another_owner_passes_only_with_the_helper(self):
+        """Without this refusal the tests that run in `openssl_in_a_sandbox` would prove nothing about the owner."""
+        for name, shown, passes in (("another owner", openssl_of_another_owner, False),
+                                    ("with the helper", openssl_in_a_sandbox, True)):
+            with self.subTest(name), shown(), contextlib.redirect_stderr(io.StringIO()):  # A refusal leaves its record.
+                self.assertEqual(os.stat(DEFAULT_OPENSSL).st_uid, 65534)
+                self.assertIs(passkeys_command.openssl_proves(DEFAULT_OPENSSL), passes)
+
+
 class DoctorTests(unittest.TestCase):
     def setUp(self):
         # Neither the site nor the linked agents of the account that runs the tests count here.
         home = self.enterContext(tempfile.TemporaryDirectory(prefix="doctor-home-"))
         self.enterContext(patch.dict(os.environ, {"HOME": home, "XDG_CONFIG_HOME": "", "PARLOR_ROOM_HOME": ""}))
+        # `doctor` lets the real `openssl` prove a signature in this process.
+        self.enterContext(openssl_in_a_sandbox())
 
     def site(self, server="ours"):
         """A site with one signed-in browser, and what holds its port: "ours", "other" or None."""
