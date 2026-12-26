@@ -18,7 +18,7 @@ class Socket:
         self.model = "a"
         self.pages = {None: {"data": [{"id": "a"}, {"id": "b", "displayName": "Second"}]}}
         self.turns = []
-        self.reject = self.lost = None
+        self.reject = self.lost = self.began = None
 
     def send(self, message):
         method = message["method"]
@@ -45,6 +45,9 @@ class Socket:
     def receive(self, deadline):
         if self.calls[-1][0] == self.lost:
             raise TimeoutError
+        if self.calls[-1][0] == self.began:
+            self.began = None
+            return {"method": "turn/started", "params": {"threadId": "t", "turn": {"id": "new"}}}
         return self.reply
 
     def close(self):
@@ -122,11 +125,18 @@ class SettingsTests(unittest.TestCase):
         adapter._models_after = 0
         self.assertTrue(self.offer(adapter))
 
+    def test_a_thread_that_is_gone_after_the_list(self):
+        adapter = self.adapter()
+        self.ws.lost = "model/list"
+        self.ws.close = lambda: setattr(self.ws, "status", "notLoaded")
+        view = adapter.snapshot()
+        self.assertEqual((view["status"], view["send"]), ("Codex unavailable", False))
+
     def test_no_update(self):
         for case, expected in (
                 ("field", "refused"), ("old", "gone"), ("removed", "gone"), ("invented", "refused"),
                 ("active", "busy"), ("turn", "busy"), ("unreadable", "refused"),
-                ("odd turns", "refused"), ("late", "refused"), ("pending", "busy"), ("disabled", "refused"),
+                ("odd turns", "refused"), ("odd turn", "refused"), ("began", "busy"), ("late", "refused"), ("pending", "busy"), ("disabled", "refused"),
                 (HealthCodexAdapter, "refused"), (WindowsCodexAdapter, "refused")):
             with self.subTest(case=case):
                 adapter = self.adapter(case if isinstance(case, type) else CodexAdapter, case != "disabled")
@@ -145,6 +155,10 @@ class SettingsTests(unittest.TestCase):
                     self.ws.turns = [{"id": "running", "status": "inProgress"}]
                 if case == "odd turns":
                     self.ws.turns = None
+                if case == "odd turn":
+                    self.ws.turns = [{}]
+                if case == "began":
+                    self.ws.began = "thread/turns/list"
                 if case == "unreadable":
                     self.ws.lost = "thread/turns/list"
                 if case == "pending":

@@ -778,7 +778,8 @@ class CodexAdapter:
                             run=self._token("run", queue[0]["id"] if queue and status == "idle" else None))
 
     def _model_choices(self):
-        # One page: a server that answers slowly must not hold the session for page after page.
+        # One page: a server that answers slowly must not hold the session for page after page. Codex lists about ten
+        # models, and one that is not in the page is not offered.
         rows = self._call("model/list", {"limit": 100}).get("data")
         choices = {}
         for row in rows[:100] if isinstance(rows, list) else []:
@@ -791,11 +792,11 @@ class CodexAdapter:
                 choices.setdefault(model, {"id": model, "label": label, "full_access": False})
         return list(choices.values())
 
-    def _read_models(self):
+    def _read_models(self, status):
         """Ask for the list once for each connection, and only while the agent is idle: a list that does not come
-        costs the connection, and with it an approval that waits."""
+        costs the connection, and with it an approval that waits. Returns the status, read again after a new connection."""
         if self._models is not None or time.monotonic() < self._models_after:
-            return
+            return status
         try:
             self._models = self._model_choices()
         except CodexRejected:
@@ -803,7 +804,8 @@ class CodexAdapter:
             self._models_after = time.monotonic() + MODELS_RETRY
         except RuntimeError:
             self._models_after = time.monotonic() + MODELS_RETRY
-            self._status()  # The conversation goes on over a new connection.
+            return self._status()  # The conversation goes on over a new connection.
+        return status
 
     def _model_offer(self):
         # The model of now is a part: an offer from before a change in the terminal must not undo that change.
@@ -820,17 +822,24 @@ class CodexAdapter:
             saved = self._targets.get("model")
             if not saved or saved[1] != offer:
                 return "gone"
+            if time.monotonic() > deadline:
+                return "refused"
             try:
-                status = self._status()
-                if status == "active" or self._turn_id or self._pending:
-                    return "busy"
-                turns = self._turn_rows(1)
-                if status != "idle" or not isinstance(turns, list) or not all(isinstance(row, dict) for row in turns):
+                # Codex accepts even a model that it does not list. The list comes first: the looks at the turn are the
+                # last thing before the change.
+                try:
+                    self._models = self._model_choices()
+                except RuntimeError:
+                    self._models_after = time.monotonic() + MODELS_RETRY
+                    raise
+                status, turns = self._status(), self._turn_rows(1)
+                if (status not in ("active", "idle") or not isinstance(turns, list)
+                        or not all(isinstance(row, dict) and isinstance(row.get("status"), str) for row in turns)):
                     return "refused"
-                if any(row.get("status") == "inProgress" for row in turns):
+                # A turn that began during these calls is in `_turn_id`.
+                if (status == "active" or self._turn_id or self._pending
+                        or any(row["status"] == "inProgress" for row in turns)):
                     return "busy"
-                # Codex accepts even a model that it does not list.
-                self._models = self._model_choices()
                 current = self._model_offer()
                 if not current or current["id"] != offer:
                     return "gone"
@@ -949,6 +958,8 @@ class CodexAdapter:
                     if not connected or not isinstance(exc.__cause__, ConnectionError):
                         raise
                     status = self._status()
+                if self.supports_settings and self.allow_send and status == "idle":
+                    status = self._read_models(status)
                 if status != "active":
                     self._pending.clear()
                     self._changes.clear()
@@ -956,8 +967,6 @@ class CodexAdapter:
                 if status not in {"active", "idle"}:
                     self._disconnect()
                     raise RuntimeError("The registered Codex thread is not loaded")
-                if self.supports_settings and self.allow_send and status == "idle":
-                    self._read_models()
                 self._events, earlier, times, _ = self._history()
                 for item_id in self._live.keys() & self._events.keys():
                     stored, live = self._events[item_id], self._live[item_id]
