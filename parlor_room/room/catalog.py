@@ -400,13 +400,11 @@ class Catalog:
         return self.profiles.get(agent_id)
 
     def set_profile(self, agent_id, name, look, face):
-        """Keep the one profile of an agent; all three None gives it back."""
+        """Keep the one profile of an agent; a cleared row stays with three nulls so the next start clears a room that
+        missed the write."""
         with self.change() as connection:
-            if any(value is not None for value in (name, look, face)):
-                connection.execute("INSERT OR REPLACE INTO agent_profiles (agent_id, name, look, face) VALUES (?, ?, ?, ?)",
-                                   (agent_id, name, look, face))
-            else:
-                connection.execute("DELETE FROM agent_profiles WHERE agent_id = ?", (agent_id,))
+            connection.execute("INSERT OR REPLACE INTO agent_profiles (agent_id, name, look, face) VALUES (?, ?, ?, ?)",
+                               (agent_id, name, look, face))
 
     def apply_profile(self, room_id, agent_id):
         """Write the one profile of an agent into one room, or clear what the room stored when there is none. A name

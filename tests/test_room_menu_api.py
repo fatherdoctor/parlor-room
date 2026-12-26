@@ -239,13 +239,19 @@ class ProfileTests(MenuCase):
                 with self.subTest(fields=fields):
                     self.assertEqual(self.call("profile", **fields), (code, {"error": error, "retry_after": None}))
                     self.assertEqual(self.state(), before)
-        # A field that is not there is no null: a request without it would drop what the person chose.
-        for field, error in (("name", "invalid_name"), ("look", "invalid_look"), ("face", "invalid_face")):
+
+    def test_a_missing_field_leaves_what_was_chosen_while_null_clears_it(self):
+        seeded = {"name": "Beacon", "look": "teal", "face": "owl"}
+        for field in ("name", "look", "face"):
             with self.subTest(missing=field):
-                body = {"room": "desk", "member": "claude-a", **CRITIC}
-                del body[field]
-                self.assertEqual(self.request("profile", body)[1]["error"], error)
-                self.assertEqual(self.state(), before)
+                self.assertEqual(self.call("profile", **seeded), (200, {"profile": seeded}))
+                body = {"room": "desk", "member": "claude-a", **{key: None for key in seeded if key != field}}
+                expected = {key: seeded[key] if key == field else None for key in seeded}
+                self.assertEqual(self.request("profile", body), (200, {"profile": expected}))
+        self.assertEqual(self.call("profile", **seeded), (200, {"profile": seeded}))
+        self.assertEqual(self.request("profile", {"room": "desk", "member": "claude-a", "look": "rose"}),
+                         (200, {"profile": {"name": "Beacon", "look": "rose", "face": "owl"}}))
+        self.assertEqual(self.profiles("solo"), [{"name": "Beacon", "look": "rose", "face": "owl"}])
 
     def test_two_members_that_ask_for_one_name_at_once(self):
         with ThreadPoolExecutor(2) as pool:

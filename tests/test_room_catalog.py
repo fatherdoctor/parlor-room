@@ -349,6 +349,16 @@ class ProfileTests(RoomsCase):
         self.open()
         self.assertEqual((self.stored("desk"), self.stored(hall)), ([("Harbor", "teal", "owl")],) * 2)
 
+        clear_request = SimpleNamespace(
+            settings=self.settings,
+            body={"room": "desk", "member": "rivet", "name": None, "look": None, "face": None},
+            device=SimpleNamespace(allowed=lambda: True))
+        with patch.object(members, "set_profile", flaky):
+            response = settings_api.ROUTES["POST", "/api/room/profile"].handler(clear_request)
+        self.assertEqual((response.code, response.data["error"]), (503, "room_unavailable"))
+        self.open()
+        self.assertEqual((self.stored("desk"), self.stored(hall)), ([], []))
+
 
 class ImportTests(RoomsCase):
     blocks = (("desk", [row_of("rivet"), row_of("moss"), RUNNER]), ("solo", [row_of("kite")], ))

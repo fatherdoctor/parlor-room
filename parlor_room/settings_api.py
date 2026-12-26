@@ -3,14 +3,14 @@
 `color` takes `{"color": VALUE}`: the name of a ready set, a color of the person's own as `#rrggbb`, or null for the
 standard.
 
-`chat` takes `{"chat": ID, "name": NAME, "look": WORD, "face": WORD}`: the name and the icon of one agent in the chat
-list. All of them must be there, and null is the standard. The name is the one of the list alone: a room has a chat name
-of its own for the same agent. The icon is one: for an agent that is in a room it is the one of the room. The label of
-the configuration does not change, and an answer always holds it. An optional `room_name` key is the site-wide chat
-name of the agent: it writes every open room the agent is in before it writes anything, and a name the person or
-another member takes refuses it (`409 name_taken`). An agent in no room keeps it in its choice. A group room is no
-agent and takes only a `face`, its picture in the list: a name (`/api/rooms/rename` changes it), a color and a
-`room_name` are refused. Its picture goes with the room.
+`chat` takes `{"chat": ID}` with any of `name`, `room_name`, `look` and `face`: the names and the icon of one agent in
+the chat list. A key that is not there leaves what is stored, and null is the standard. The `name` is the one of the
+list alone: a room has a chat name of its own for the same agent. The icon is one: for an agent that is active in a
+room it is the one of the room. The label of the configuration does not change, and an answer always holds it.
+`room_name` is the site-wide chat name of the agent: it writes every open room the agent is in before it writes
+anything, and a name the person or another member takes refuses it (`409 name_taken`). An agent that is active in no
+room keeps it in its choice. A group room is no agent and takes only a `face`, its picture in the list: a name
+(`/api/rooms/rename` changes it), a color and a `room_name` are refused. Its picture goes with the room.
 
 `hidden` takes `{"chat": ID, "hidden": true}` or false. An owner can hide an agent row or restore it, even while
 it is absent. Hiding changes the list only; it does not change access to the agent or its conversation.
@@ -29,7 +29,7 @@ from .config_store import write_atomic
 from .person import KEYS, read_person, wrong_field
 from .room.catalog import is_deleted, open_rooms, usable
 from .room.pipeline import Refusal
-from .room.settings_api import icons, same_name, set_agent_profile, set_icon
+from .room.settings_api import icons, same_name, set_agent_profile, stored_profile, wrong_present
 from .room.store import DATABASE_ERRORS
 from .routes import PERMISSIONS, Response, Route
 from .site_config import MAX_SESSION_ID
@@ -326,23 +326,24 @@ def set_chat(request):
     settings, body = request.settings, request.body
     chat = body.get("chat")
     agent = agent_of(settings, chat)
-    if wrong := wrong_field(body):
+    if wrong := wrong_present(body):
         raise Refusal(422, f"invalid_{wrong}")
-    name, look, face = (body[key] for key in KEYS)
     if "room_name" in body:
         # The site-wide chat name is checked as any chat name, for a reader takes it as one.
         if wrong_field({**dict.fromkeys(KEYS), "name": body["room_name"]}) is not None:
             raise Refusal(422, "invalid_room_name")
+    existing_chat = read_chats(settings.access).get(chat, {})
     if agent is None:
         for key in ("name", "look"):
-            if body[key] is not None:
+            if body.get(key) is not None:
                 raise Refusal(422, f"invalid_{key}")
         if body.get("room_name") is not None:
             # A group room is no agent: `/api/rooms/rename` gives its label, not this route.
             raise Refusal(422, "invalid_room_name")
+        face = body["face"] if "face" in body else existing_chat.get("face")
         return {"chat": chat, "agent": None, "given": keep_choice(settings, chat, {"face": face})}
     # Every open room of the agent takes the profile, also one it was removed from (`rooms`); while it is active in
-    # none (`active_rooms`), the chat list still keeps its icon beside the access file.
+    # none (`active_rooms`), the chat list keeps its chat name and icon beside the access file.
     rooms, active_rooms = [], []
     for room in open_rooms(settings):
         if all(member.member_id != agent for member in room.members):
@@ -352,24 +353,27 @@ def set_chat(request):
         rooms.append(room)
         if any(member["id"] == agent for member in listed):
             active_rooms.append(room)
-    # First, because it can be refused: then nothing changed.
-    if "room_name" in body:
-        room_name = body["room_name"]
-        if room_name is not None and same_name(room_name, read_person(settings.access)["name"]):
-            raise Refusal(409, "name_taken")
-        set_agent_profile(rooms, agent, room_name, look, face, settings)
-        given = keep_choice(settings, chat, {
-            "name": name,
-            **({} if rooms else {"room_name": room_name}),
-            **({} if active_rooms else {"look": look, "face": face}),
-        })
+    owner = usable(settings)
+    if owner is not None and (kept := owner.profile_of(agent)) is not None:
+        cur = kept
+    elif rooms:
+        cur = stored_profile(rooms[0], agent)
     else:
-        if (owner := usable(settings)) is not None:
-            # This request changes the icon alone, so the name of the catalog stays as it is.
-            previous = owner.profile_of(agent)
-            owner.set_profile(agent, previous["name"] if previous is not None else None, look, face)
-        set_icon(rooms, agent, look, face)
-        given = keep_choice(settings, chat, {"name": name, **({} if active_rooms else {"look": look, "face": face})})
+        cur = {"name": existing_chat.get("room_name"), "look": existing_chat.get("look"),
+               "face": existing_chat.get("face")}
+    formal = body["name"] if "name" in body else existing_chat.get("name")
+    room_name = body["room_name"] if "room_name" in body else cur["name"]
+    look = body["look"] if "look" in body else cur["look"]
+    face = body["face"] if "face" in body else cur["face"]
+    # First, because it can be refused: then nothing changed.
+    if any(key in body for key in ("room_name", "look", "face")):
+        if "room_name" in body and room_name is not None and same_name(room_name, read_person(settings.access)["name"]):
+            raise Refusal(409, "name_taken")
+        set_agent_profile(rooms, agent, room_name, look, face, settings, check_name=("room_name" in body))
+    given = keep_choice(settings, chat, {
+        "name": formal,
+        **({} if active_rooms else {"room_name": room_name, "look": look, "face": face}),
+    })
     return {"chat": chat, "agent": agent, "given": given}
 
 

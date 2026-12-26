@@ -185,11 +185,16 @@ class ChatTests(ServedCase):
         for chat in ("nobody", "", None, 7, ["demo"]):
             with self.subTest(chat=chat):
                 self.assertEqual(self.give(self.token, chat=chat), (404, {"error": "unknown_chat"}))
+        self.assertEqual(self.row(self.token)["given"], {"name": "Night desk"})
+
+    def test_a_missing_field_leaves_what_was_chosen_while_null_clears_it(self):
+        seeded = {"name": "Night desk", "look": "teal", "face": "owl"}
         for missing in STANDARD:
+            self.assertEqual(self.give(self.token, **seeded)[0], 200)
             body = {"chat": "demo", **{key: None for key in STANDARD if key != missing}}
             with self.subTest(missing=missing):
-                self.assertEqual(self.call("POST", "/api/settings/chat", self.token, data=body)[0], 422)
-        self.assertEqual(self.row(self.token)["given"], {"name": "Night desk"})
+                self.assertEqual(self.call("POST", "/api/settings/chat", self.token, data=body),
+                                 (200, {"chat": "demo", "agent": "demo", "given": {missing: seeded[missing]}}))
 
     def test_a_bad_stored_value_falls_back(self):
         before = self.row(self.token)
@@ -210,16 +215,19 @@ class ChatTests(ServedCase):
 class RoomChatTests(RoomCase):
     """An agent that is in rooms has one icon there and in the list, and two names."""
 
-    def give(self, chat, **values):
+    def post_chat(self, body):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
         try:
-            connection.request("POST", "/api/settings/chat", json.dumps({"chat": chat, **STANDARD, **values}), {
+            connection.request("POST", "/api/settings/chat", json.dumps(body), {
                 "Host": "parlor-room.test", "Origin": ORIGIN, "Content-Type": "application/json",
                 "Cookie": f"parlor_room_operator={self.token}"})
             response = connection.getresponse()
             return response.status, json.loads(response.read())
         finally:
             connection.close()
+
+    def give(self, chat, **values):
+        return self.post_chat({"chat": chat, **STANDARD, **values})
 
     def rows(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
@@ -327,6 +335,20 @@ class RoomChatTests(RoomCase):
         self.assertEqual(self.call("remove")[0], 200)
         self.assertEqual(self.give("claude-a", face="owl")[1]["given"], {"face": "owl"})
         self.assertEqual([member["id"] for member in self.rows()["desk"]["members"]], ["planner-b"])
+        self.assertEqual(self.give("claude-a", room_name="Harbor"),
+                         (200, {"chat": "claude-a", "agent": "claude-a", "given": {"room_name": "Harbor"}}))
+        self.assertEqual(self.rows()["claude-a"]["given"], {"room_name": "Harbor"})
+        self.assertEqual(self.post_chat({"chat": "claude-a", "room_name": None}),
+                         (200, {"chat": "claude-a", "agent": "claude-a", "given": {}}))
+        self.assertNotIn("given", self.rows()["claude-a"])
+
+    def test_a_partial_chat_save_keeps_the_other_names_and_face(self):
+        self.assertEqual(self.give("claude-a", name="Formal Z", room_name="Beacon", look="teal", face="owl")[0], 200)
+        status, answer = self.post_chat({"chat": "claude-a", "look": "rose"})
+        self.assertEqual((status, answer), (200, {"chat": "claude-a", "agent": "claude-a", "given": {"name": "Formal Z"}}))
+        self.assertEqual(self.rows()["claude-a"]["given"], {"name": "Formal Z"})
+        for room_id in ("desk", "solo"):
+            self.assertEqual(self.shown(room_id)["claude-a"], {"name": "Beacon", "look": "rose", "face": "owl"})
 
     def test_set_chat_updates_a_room_where_the_member_was_removed(self):
         self.assertEqual(self.give("claude-a", room_name="Old")[0], 200)
