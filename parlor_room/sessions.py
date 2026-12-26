@@ -556,13 +556,12 @@ class Settings:
             raise ValueError("Configure an unprivileged enrollment UID")
         self.access = Access(config["access_file"])
         # The remote seam of the serve path. An absent block is inert: nothing of the family is imported,
-        # read or started. An enabled block is parsed here and checked against the access record of this
-        # site, so a refusal comes before any listener starts.
+        # read or started. An enabled block is parsed here. `serve` checks it against the access record of
+        # this site before any listener; `key` must run without that record, because it makes it.
         self._remote = None
         if "remote" in config:
             from .remote.config import parse as parse_remote
             self._remote = parse_remote(config)
-            self.check_remote_access()
         # Read for each question of the page and never here, so a file that is not there yet stops no start.
         self.usage_file = config.get("usage_file")
         if self.usage_file is not None and not (isinstance(self.usage_file, str) and os.path.isabs(self.usage_file)

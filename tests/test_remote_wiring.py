@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 from parlor_room.access import Access
 from parlor_room.audit import audit
-from parlor_room.main import main
+from parlor_room.main import main, remote_listeners
 from parlor_room.remote.config import RemoteConfig, parse
 from parlor_room.sessions import Settings
 
@@ -233,7 +233,7 @@ class SettingsTests(unittest.TestCase):
         block = self.remote_block()
         with self.subTest("missing"):
             with self.assertRaises(ValueError) as raised:
-                Settings(self.site(block))
+                Settings(self.site(block)).check_remote_access()
             # A missing record is its own refusal, not the role-less one.
             self.assertIn("needs an access record", str(raised.exception))
             self.assertNotIn("roles", str(raised.exception))
@@ -241,7 +241,7 @@ class SettingsTests(unittest.TestCase):
         self.folder.joinpath("access.json").chmod(0o600)
         with self.subTest("broken"):
             with self.assertRaises(ValueError):
-                Settings(self.site(block))
+                Settings(self.site(block)).check_remote_access()
         loose = self.folder / "loose"
         loose.mkdir()
         os.chmod(loose, 0o777)  # `mkdir` alone would take the umask, and 0755 is still private.
@@ -255,7 +255,18 @@ class SettingsTests(unittest.TestCase):
         loose_config["access_file"] = str(loose.joinpath("access.json"))
         with self.subTest("not private"):
             with self.assertRaises(ValueError):
-                Settings(loose_config)
+                Settings(loose_config).check_remote_access()
+
+    def test_the_record_is_asked_for_by_serve_and_not_by_the_settings(self):
+        # `key` makes the record, so the settings load without one and with a damaged one.
+        self.assertIsNotNone(Settings(self.site(self.remote_block())).remote_runtime)
+        self.folder.joinpath("access.json").write_text("not json at all", encoding="utf-8")
+        settings = Settings(self.site(self.remote_block()))
+        with self.assertRaises(ValueError):
+            remote_listeners(settings)
+        self.folder.joinpath("access.json").unlink()
+        with self.assertRaisesRegex(ValueError, "needs an access record"):
+            remote_listeners(Settings(self.site(self.remote_block())))
 
     def test_enabled_settings_take_a_version_2_record_and_a_live_one(self):
         # `Access.read` upgrades a version-2 record to version 3 on the way, so the old file passes.

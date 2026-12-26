@@ -50,3 +50,27 @@ class ConnectorTests(unittest.TestCase):
 
             with self.assertRaisesRegex(connector.RemoteError, "remote_auth_refused"):
                 connector.Connector(store, local, request=no).run()
+
+    def test_certificates_rotate_twice_and_an_unused_staged_one_is_replaced(self):
+        first, second, third, fourth = (secrets.token_hex(32) for _ in range(4))
+        with tempfile.TemporaryDirectory() as tmp, Store(tmp) as store:
+            store.initialize("https://127.0.0.1:1", [first])
+            state = store.read()
+            state.update(host="h000000000001", revision=1, key=secrets.token_hex(32))
+            store.write(state)
+
+            def hello(served, staged):
+                def post(_state, route, body, *, key):
+                    return dict(protocol=1, revision=1, chats=[], rekey=False, served_pin=served, next_pin=staged)
+                connector.Connector(store, None, request=post).step()
+                return store.read()["pins"]
+
+            self.assertEqual(hello(first, second), [first, second])
+            self.assertEqual(hello(second, None), [second])
+            self.assertEqual(hello(second, third), [second, third])
+            self.assertEqual(hello(second, fourth), [second, fourth])
+            self.assertEqual(hello(fourth, third), [fourth, third])
+            # With the served certificate unknown, a third pin is refused.
+            with self.assertRaisesRegex(connector.RemoteError, "unexpected_pin"):
+                hello(None, first)
+            self.assertEqual(store.read()["pins"], [fourth, third])
