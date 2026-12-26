@@ -163,6 +163,29 @@ for (const provider of ["claude", "gemini"]) {
   });
 }
 
+test("codex: an approval stays until its answer is known, and a refused decision keeps the text of the box", async () => {
+  const { page, decisions, emit, cards, buttons, notice } = await open("codex");
+  await emit([questions.codex]);
+  await page.locator("#message").fill("Half a message");
+  await buttons.first().click();
+  await arrived(decisions, 1);
+  await decisions[0].route.fulfill({ status: 503, json: {} });
+  await notice.filter({ hasText: "could not be confirmed" }).waitFor();
+  assert.equal(await cards.count(), 1);
+  await allDisabled(buttons, true);
+  // The server still waits for an answer.
+  await emit([questions.codex]);
+  assert.equal(await cards.count(), 1);
+  await allDisabled(buttons, false);
+
+  await buttons.first().click();
+  await arrived(decisions, 2);
+  await decisions[1].route.fulfill({ status: 401, json: {} });
+  await cards.waitFor({ state: "detached" });
+  assert.deepEqual(await page.locator("#recovered-drafts li").allTextContents(), ["Half a message"]);
+  await page.close();
+});
+
 for (const [name, answer] of [
   ["confirmed", { json: { ok: true } }],
   ["closed", { status: 409, json: {} }],
