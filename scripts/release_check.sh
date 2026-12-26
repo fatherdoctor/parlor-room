@@ -3,7 +3,7 @@
 # Supply the declared build dependencies as local wheels; no index is contacted.
 # TMPDIR selects the private scratch parent. Python 3.11+, venv, Node, tmux and an account that is not root
 # are required.
-# Exit status: 0 only for a verified commit; 3 when every check that ran is green but the browser tests did
+# Exit status: 0 only for a verified commit; 3 when every check that ran is green but required tests did
 # not run (NOT VERIFIED); any other status is a refusal or a failed check. The last lines count the skipped
 # Python tests.
 # PARLOR_TERMS names the deployment vocabulary list; the default is guard/terms.txt in a local
@@ -93,7 +93,10 @@ cp -- "$terms" "$source_dir/guard/terms.txt"
     shopt -s nullglob
     js_tests=()
     has_playwright=false
-    if node -e "require.resolve('playwright')" >/dev/null 2>&1; then has_playwright=true; fi
+    if node -e "require.resolve('playwright')" >/dev/null 2>&1; then
+        has_playwright=true
+        touch "$work/has-playwright"
+    fi
     for test_file in tests/test_*.js; do
         # Discover browser dependencies instead of maintaining a filename list.
         if [[ "$has_playwright" == false ]] && grep -q 'playwright' "$test_file"; then
@@ -181,12 +184,16 @@ finally:
         process.kill()
         process.wait()
 PY
-# Some tests skip on every machine (Windows only, root only), so a skip is counted and is not a refusal.
+# Count all Python skips, including tests that only run on another platform.
 # unittest ends a green run with "OK" or, for example, "OK (skipped=2)".
 skipped=$(sed -n 's/^OK (.*skipped=\([0-9][0-9]*\).*)$/\1/p' "$work/unit.log" | tail -n 1)
 printf 'Skipped tests: %s\n' "${skipped:-0}"
-# A page that no browser opened is not verified. The subshell of the tests cannot set a variable here.
-if node -e "require.resolve('playwright')" >/dev/null 2>&1; then
+if grep -Fq " ... skipped 'requires non-root tmux" "$work/unit.log"; then
+    printf 'NOT VERIFIED: tmux-dependent Python tests did not run.\nChecked commit: %.12s\n' "$commit"
+    exit 3
+fi
+# Use the Playwright result from the directory where the browser specs ran.
+if [[ -f "$work/has-playwright" ]]; then
     printf 'Verified commit: %.12s\nVerified tag: %s\n' "$commit" "$tag"
 else
     printf 'NOT VERIFIED: the browser tests did not run, because Node finds no playwright.\nChecked commit: %.12s\n' "$commit"

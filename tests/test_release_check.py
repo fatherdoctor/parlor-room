@@ -19,7 +19,7 @@ VOCABULARY_TEST = Path(__file__).resolve().with_name("test_generic_copy.py")
 FIXTURE_TERM = "brambleworth"
 WHEELHOUSE = Path(os.environ.get("RELEASE_CHECK_WHEELHOUSE", "/usr/share/python-wheels"))
 CALLER_ONLY = ("NODE_PATH", "PARLOR_TERMS", "PARLOR_NO_TERMS")
-# The status of a run whose checks are green but whose browser tests did not run.
+# The status of a run whose checks are green but whose required tests did not run.
 NOT_VERIFIED = 3
 # Stands in front of the real python3. Only the exact call "-m venv DIR" is answered from the prepared
 # environment; every other call, and any later change to that one, goes to the real Python.
@@ -259,6 +259,27 @@ exec {shlex.quote(shutil.which("node"))} "$@"''')
                 self.assertEqual("Verified commit:" in result.stdout, verified)
                 self.assertEqual("NOT VERIFIED" in result.stdout, not verified)
                 self.assertIn("Skipped tests: 2\n", result.stdout)
+
+    def test_playwright_found_only_outside_the_checkout_cannot_verify(self):
+        self.stand_in("node", f'''case "$*" in
+    *"require.resolve('playwright')"*) test "${{PWD##*/}}" != source; exit $?;;
+esac
+exec {shlex.quote(shutil.which("node"))} "$@"''')
+        result = self.run_check("v1-test")
+        self.assertEqual(result.returncode, NOT_VERIFIED, result.stdout + result.stderr)
+        self.assertIn("Not run (browser required):", result.stdout)
+        self.assertNotIn("Verified commit:", result.stdout)
+
+    def test_required_python_skip_cannot_verify(self):
+        self.write("tests/test_skipped.py", '''import unittest
+@unittest.skip("requires non-root tmux")
+class SkippedTests(unittest.TestCase):
+    def test_one(self): pass
+''')
+        result = self.run_check(self.commit()[:12], env=self.browser_env())
+        self.assertEqual(result.returncode, NOT_VERIFIED, result.stdout + result.stderr)
+        self.assertIn("Skipped tests: 1", result.stdout)
+        self.assertNotIn("Verified commit:", result.stdout)
 
     def test_a_place_where_main_tests_would_skip_is_refused(self):
         without_tmux = self.root / "without-tmux"
