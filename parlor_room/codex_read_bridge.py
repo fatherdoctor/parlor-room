@@ -3,7 +3,7 @@
 The bridge also answers the room's wake (room design, section 4.4, "The Codex wake in the bridge"): one request
 `{"type": "wake", "id": "<32 hex>", "cause": "operator" or "auto"}` that holds no text. The bridge itself supplies
 the one fixed line and adds it to the thread's native queue. A wake has its own owner switch (`wake_enable_file`)
-and its own adapter flag (`allow_wake`); neither turns on `allow_send` or a queue control, and the send switch
+and its own adapter flag (`allow_wake`); neither turns on `allow_send` or Stop, and the send switch
 does not turn on a wake. The owner's limits by cause are those of `room/wake_stamp.py`, in the same stamp file
 form as the wake endpoint of a terminal session.
 
@@ -552,11 +552,9 @@ class CodexBridgeAdapter:
         return "queue" if data.get("queued") is True else "turn"
 
     def control(self, action, token, generation, message=None):
-        request = {"type": action, "token": token, "generation": generation}
-        if action in ("edit", "steer"):
-            validate_message(message, multiline=self.multiline)
-            request["text"] = message
-        self.submit(request)
+        if action != "stop" or message is not None:
+            raise ValueError("Codex has no such control")
+        self.submit({"type": action, "token": token, "generation": generation})
 
     def submit(self, request):
         data = self.exchange(json.dumps(request).encode() + b"\n", 1024)
@@ -721,7 +719,7 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
 
     def send_on(self):
         """The send switch now: the enable file, or the answer of the server's function, where only True means yes.
-        It also stands before every queue control and before Stop."""
+        It also stands before Stop."""
         switch = getattr(self.server, "send_switch", None)
         if switch is None:
             return input_enabled(self.server.enable_file)
@@ -745,21 +743,13 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                     return {"accepted": False}
                 if self.server.adapter.send(request["text"], generation) == "queue":
                     return {"accepted": True, "queued": True}
-            elif action in ("stop", "run", "delete", "edit", "steer"):
-                keys = {"type", "token", "generation"}
-                token = request.get("token")
-                if action in ("edit", "steer"):
-                    keys.add("text")
-                if set(request) != keys or not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token):
+            elif action == "stop" and set(request) == {"type", "token", "generation"}:
+                token = request["token"]
+                if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token):
                     return {"accepted": False}
-                if action in ("edit", "steer"):
-                    validate_message(request["text"], multiline=True)
                 if not self.still_on():
                     return {"accepted": False}
-                if action in ("edit", "steer"):
-                    self.server.adapter.control(action, token, generation, request["text"])
-                else:
-                    self.server.adapter.control(action, token, generation)
+                self.server.adapter.control(action, token, generation)
             else:
                 return {"accepted": False}
         except (ValueError, CodexRejected):
@@ -770,7 +760,7 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
 
 
 def bridge_adapter(config, enable_file, wake, send_switch=None):
-    """The owner's adapter. Sends and queue controls follow the send switch only, and wakes the wake switch only. A
+    """The owner's adapter. Sends and Stop follow the send switch only, and wakes the wake switch only. A
     send switch is the enable file or a function."""
     sends = enable_file is not None or send_switch is not None
     return HealthCodexAdapter(config["app_socket"], config["thread"], allow_send=sends,

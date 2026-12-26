@@ -30,7 +30,7 @@ from test_onboard_attend import NO, YES, Tap, allowed
 
 NOW = 1797724800.0
 WAKE_ID = "a1" * 16
-READS = {"initialize", "initialized", "thread/read", "thread/items/list", "thread/turns/list", "thread/queue/list"}
+READS = {"initialize", "initialized", "thread/read", "thread/items/list", "thread/turns/list"}
 
 
 class SnapshotSizeTests(unittest.TestCase):
@@ -277,7 +277,7 @@ class CodexBridgeTests(unittest.TestCase):
     def test_turn_control_uses_same_switch_and_opaque_token(self):
         token, generation = "b" * 32, "a" * 32
         self.server.adapter.snapshot.return_value["controls"] = {
-            "active": True, "queued": ["Fixture"], "more": False, "stop": token, "run": None,
+            "active": True, "stop": token,
         }
         self.assertNotIn("controls", self.client.snapshot())
         with self.assertRaises(ValueError):
@@ -293,32 +293,21 @@ class CodexBridgeTests(unittest.TestCase):
             self.client.control("stop", "raw-turn-id", generation)
         self.server.adapter.control.assert_called_once()
 
-    def test_queue_edit_rejects_unknown_fields_and_passes_text_only_to_owner(self):
+    def test_both_sides_refuse_every_control_but_a_plain_stop(self):
         self.server.enable_file.write_text("enabled\n")
         self.server.enable_file.chmod(0o600)
-        reply = self.client.exchange(
-            b'{"type":"edit","text":"Fixture","generation":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",'
-            b'"token":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","queuedSubmissionId":"other"}\n', 1024)
-        self.assertEqual(reply, {"accepted": False})
+        value, generation = "b" * 32, "a" * 32
+        for action, more in (("edit", {"text": "Sample"}), ("delete", {}), ("run", {}), ("steer", {"text": "Sample"}),
+                             ("stop", {"text": "Sample"}), ("stop", {"turnId": "other"})):
+            with self.subTest(action=action, more=more):
+                # The request goes to the owner's side directly, as another client could send it.
+                request = {"type": action, "token": value, "generation": generation, **more}
+                self.assertEqual(self.client.exchange(wire_json(request) + b"\n", 1024), {"accepted": False})
+                if "turnId" not in more:
+                    with patch.object(self.client, "exchange") as exchange, self.assertRaises(ValueError):
+                        self.client.control(action, value, generation, more.get("text"))
+                    exchange.assert_not_called()
         self.server.adapter.control.assert_not_called()
-        self.client.control("edit", "b" * 32, "a" * 32, "Fixture\nsecond line")
-        self.server.adapter.control.assert_called_once_with("edit", "b" * 32, "a" * 32, "Fixture\nsecond line")
-
-    def test_steer_bridge_checks_owner_switch_and_only_accepts_a_plain_text_draft(self):
-        token, generation = "b" * 32, "a" * 32
-        with self.assertRaises(ValueError):
-            self.client.control("steer", token, generation, "Draft")
-        self.server.adapter.control.assert_not_called()
-        path = self.server.enable_file
-        path.write_text("enabled\n")
-        path.chmod(0o600)
-        with self.assertRaises(ValueError):
-            self.client.submit({"type": "steer", "token": token, "generation": generation, "text": "/command"})
-        with self.assertRaises(ValueError):
-            self.client.submit({"type": "steer", "token": token, "generation": generation,
-                                "text": "Draft", "turnId": "override"})
-        self.client.control("steer", token, generation, "Draft")
-        self.server.adapter.control.assert_called_once_with("steer", token, generation, "Draft")
 
     def test_wrong_bridge_owner_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "different user"):
@@ -508,7 +497,7 @@ class CodexWakeTests(unittest.TestCase):
         self.assertEqual(self.provider.writes, [])
         self.assertFalse(self.stamp.exists())
 
-    def test_the_wake_switch_does_not_turn_sends_or_queue_controls_on(self):
+    def test_the_wake_switch_does_not_turn_sends_or_stop_on(self):
         self.switch_on(self.wake_switch)
         adapter = self.server.adapter
         self.assertTrue(adapter.allow_wake)
@@ -522,11 +511,11 @@ class CodexWakeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.client.send("Invented text", generation)
         with self.assertRaises(ValueError):
-            self.client.control("delete", "b" * 32, generation)
+            self.client.control("stop", "b" * 32, generation)
         with self.assertRaises(RuntimeError):
             adapter.send("Invented text", generation)
         with self.assertRaises(ValueError):
-            adapter.control("run", "b" * 32, generation)
+            adapter.control("stop", "b" * 32, generation)
         # The wake method takes the one line and no other text.
         take = Mock()
         with self.assertRaises(ValueError):

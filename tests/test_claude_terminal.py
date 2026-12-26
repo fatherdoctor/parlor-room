@@ -768,8 +768,11 @@ class ClaudeGateTests(unittest.TestCase):
                 for action in ("edit", "delete", "run", "steer"):
                     reply = ask({"type": action, "turn": turn, "transcript": self.identity(), "text": "x",
                                  "owner_generation": self.gate.generation})
-                    self.assertEqual((reply["accepted"], reply["reason"]), (False, "unsupported"))
-                    self.assertIn(f'"action":"gate_{action}","result":"unsupported"', log.getvalue())
+                    # The same answer as for any other word that the gate does not know.
+                    reply.pop("id")
+                    self.assertEqual(reply, {"accepted": False})
+                    self.assertNotIn(f'"action":"gate_{action}"', log.getvalue())
+                self.assertEqual(log.getvalue().count('"action":"gate_request","result":"invalid"'), 4)
                 terminal_call.assert_not_called()
         self.assertEqual(status["turn"], turn)
         self.assertFalse(any(status["controls"][key] for key in ("edit", "delete", "run", "steer")))
