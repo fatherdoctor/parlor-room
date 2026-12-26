@@ -1,14 +1,18 @@
 // The agents that ask to join (docs/designs/first-install.md, sections 4.1 to 4.3): what the server says about them, the four
-// changes, the card "… wants to join" and the two switches. index.js puts the parts in their places, brings the switch to the
-// dialog "New room", and says when to ask.
+// changes, the card "… wants to join", the two switches, and the question for the name of a new agent. index.js puts the
+// parts in their places, brings the switch to the dialog "New room", and says when to ask.
 import { answered } from "../core/api.js";
+import { conversationHistory, events, message } from "../core/legacy-dom.js";
 import { me } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { touchRefusal } from "../core/touch.js";
+import { isStep } from "../messages/transcript-view.js";
 import { text } from "../room-feed/members.js";
+import { NameQuestion, PitchCard, loadPitchStyle, parse, withRequest } from "../room-feed/pitch.js";
 import { isAllowed } from "../room-feed/rename.js";
 import { ask, refreshUntil, refusal } from "../rooms/new-room.js";
-import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { canName, openNames, saveNames, skipName, useAgents } from "../sessions/names.js";
+import { html, render, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 
 const ANSWER_MS = 8000;
 
@@ -339,8 +343,81 @@ function AllowAll({ agents, onDone }) {
   `;
 }
 
+// --- The name of a new agent ---
+
+// The newest reply of the open chat. The state of a chat is changed in place, so the store tells nobody: each new row does.
+function useReply() {
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    const observer = new MutationObserver(() => redraw(count => count + 1));
+    observer.observe(events, { childList: true });
+    return () => observer.disconnect();
+  }, []);
+  const talk = useStore(({ chats, activeId }) => chats?.[activeId]);
+  // A window of older messages does not show the newest reply.
+  if (!talk || talk.found) return null;
+  return (talk.events ?? []).findLast(item => item.role === "assistant" && !isStep(item)) ?? null;
+}
+
+function askForPitch() {
+  message.value = withRequest(message.value);
+  message.dispatchEvent(new Event("input", { bubbles: true }));
+  message.focus();
+}
+
+const focusTalk = () => conversationHistory.focus({ preventScroll: true });
+
+// The end of the chat with one agent: the pitch of its newest reply, and the question for a chat name, which the server puts
+// on a new agent until the person answers it on any device.
+function NameCards() {
+  const entries = useStore(state => state.sessions) ?? [];
+  const id = useStore(state => state.activeId);
+  const names = useStore(canName);
+  const allowed = useStore(openAgent);
+  const { byEntry } = useAgents(entries);
+  const reply = useReply();
+  const entry = names ? entries.find(one => one.id === id && one.kind !== "room") : undefined;
+  const agent = entry && byEntry.get(id);
+  const pitch = agent ? parse(reply?.text) : null;
+  const asks = Boolean(agent) && entry.given?.ask_name === true && !text(agent.profile.name);
+
+  // Who reads the end of the talk stays there when a card comes.
+  const { scrollHeight, scrollTop, clientHeight } = conversationHistory;
+  const atEnd = scrollHeight - scrollTop - clientHeight < 40;
+  useLayoutEffect(() => {
+    if (atEnd && (pitch || asks)) conversationHistory.scrollTop = conversationHistory.scrollHeight;
+  }, [id, asks, pitch && reply.id]);
+
+  return [
+    pitch && html`<${PitchCard} key=${`pitch ${id} ${reply.id}`} member=${{ ...agent, handle: allowed?.handle }} pitch=${pitch}
+      save=${values => saveNames(id, values)} />`,
+    asks && html`<${NameQuestion} key=${`question ${id}`} name=${entry.label} onGone=${focusTalk}
+      onAsk=${allowed?.write === true && entry.send === true ? askForPitch : null}
+      onName=${() => {
+        // A saved name takes the question away, so the dialog gives the focus back to the talk.
+        focusTalk();
+        openNames(id);
+      }} onSkip=${() => skipName(id)} />`,
+  ];
+}
+
+let placed = false;
+
+// The conversation belongs to the page and not to Preact, so the cards get a place of their own at its end.
+function placeNameCards() {
+  if (placed) return;
+  placed = true;
+  loadPitchStyle();
+  const host = document.createElement("div");
+  host.className = "name-cards";
+  conversationHistory.append(host);
+  render(html`<${NameCards} />`, host);
+}
+
 // The cards of all agents that ask, or the quiet line while the answers cannot be read.
 export function JoinCards({ onDone }) {
+  // The first draw of this list is the start of the page for a person who is signed in.
+  useLayoutEffect(placeNameCards, []);
   const { state, line, agents } = useStore(agentsState);
   const passkeys = useStore(state => me(state).mode === "passkey");
   if (state === "off") return html`<p class="agents-line">${line}</p>`;

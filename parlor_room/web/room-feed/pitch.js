@@ -1,8 +1,7 @@
-// An agent may propose its own name. A reply that ends with the form below gets a card with "Use NAME", and an empty room
-// with no names offers to ask for one. The pitch is plain text of an agent: only the person's press changes anything, and
-// only for the agent that sent the message.
+// An agent may propose its own name. A reply that ends with the form below gets a card with "Use NAME", and the chat of a new
+// agent asks once whether it gets a name (onboard/join-card.js). The pitch is plain text of an agent: only the person's press
+// changes anything, and only for the agent that sent the message.
 import { request } from "../core/api.js";
-import { createSlice, useStore } from "../core/store.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Face, text } from "./members.js";
 import { loadRenameStyle } from "./rename.js";
@@ -40,8 +39,8 @@ export function parse(source) {
   return { name, look, voice };
 }
 
-// What "Ask them to pitch" puts into the message box. The person can change it, and sends it.
-const REQUEST = `@everyone Please pitch a chat name for yourself. End your reply with lines in this form, and nothing after them:
+// What "Ask for a pitch" puts into the message box. The person can change it, and sends it.
+const REQUEST = `Please pitch a chat name for yourself. End your reply with lines in this form, and nothing after them:
 ${MARK}
 name: Gruff
 look: rose
@@ -57,7 +56,7 @@ export function withRequest(draft) {
 
 // --- The style ---
 
-// room-feed.css does not import it, so the view of a room asks for it when it opens: before a card or the first page.
+// room-feed.css does not import it, so the view of a room and onboard/join-card.js ask for it before there is a card.
 const STYLE = "/room-feed/pitch.css";
 export function loadPitchStyle() {
   if (document.querySelector(`link[href="${STYLE}"]`)) return;
@@ -71,6 +70,7 @@ export function loadPitchStyle() {
 
 const REFUSED = {
   invalid_name: "The room cannot use this name.",
+  invalid_room_name: "The rooms cannot use this name.",
   name_taken: "Another member has this name.",
 };
 
@@ -79,8 +79,9 @@ function refusal(error) {
 }
 
 // `member` is the sender of the message, from the roster. Its label and its handle stay on the card whatever the pitch
-// says, so that an agent cannot pass for another one.
-export function PitchCard({ roomId, member, pitch }) {
+// says, so that an agent cannot pass for another one. In the agent's own chat there is no room: `save({ name, look })` keeps
+// the choice there.
+export function PitchCard({ roomId, member, pitch, save }) {
   const [done, setDone] = useState(false);
   const [note, setNote] = useState("");
   const sending = useRef(false);
@@ -95,8 +96,9 @@ export function PitchCard({ roomId, member, pitch }) {
     sending.current = true;
     setNote("");
     try {
+      if (save) await save({ name: pitch.name, look: pitch.look });
       // The route takes all three values. A pitch has no face, so the agent keeps its own.
-      await request("/api/room/profile", {
+      else await request("/api/room/profile", {
         room: roomId, member: member.id, name: pitch.name, look: pitch.look, face: member.profile?.face ?? null,
       });
       setDone(true);
@@ -123,57 +125,44 @@ export function PitchCard({ roomId, member, pitch }) {
   `;
 }
 
-// --- The first page of an empty room ---
+// --- The question in the chat of a new agent ---
 
-// For each room ID true after Skip. Local storage keeps it for this browser.
-const slice = createSlice("ui.room-feed-pitch", {});
-const skipKey = roomId => `parlor-room:room-names-skipped:${roomId}`;
-
-function storedSkip(roomId) {
-  try {
-    return localStorage.getItem(skipKey(roomId)) !== null;
-  } catch {
-    return false; // Storage can be turned off. Skip then holds as long as the page.
-  }
-}
-
-function skip(roomId) {
-  try {
-    localStorage.setItem(skipKey(roomId), "1");
-  } catch {
-    // As above.
-  }
-  slice.update(skipped => ({ ...skipped, [roomId]: true }));
-}
-
-// True while no agent of the room has a chat name and the person did not skip the question. A server that keeps names says
-// so with the key `face` (index.js): without it nothing here would work. The caller knows whether the room is empty.
-export function useNameless(roomId, members) {
-  const skipped = useStore(state => state["ui.room-feed-pitch"][roomId]) ?? storedSkip(roomId);
-  return !skipped && members.length > 0
-    && members.every(({ profile }) => profile?.face !== undefined && !text(profile.name));
-}
-
-export function FirstPage({ roomId, members, about, onAsk, onName }) {
+// `onAsk` is null for an agent that the page may not write to. `onSkip` asks the server to keep the answer, and the card
+// stays when that fails. `onGone` runs when the card goes with the button that has the focus.
+export function NameQuestion({ name, onAsk, onName, onSkip, onGone }) {
   const root = useRef(null);
+  const sending = useRef(false);
+  const [note, setNote] = useState("");
   useLayoutEffect(() => {
     // The dialog "Name and icon" is one press away.
     loadRenameStyle();
     const node = root.current;
-    const feed = node.closest(".feed");
-    // The page can go with the button that has the focus.
-    return () => { if (node.contains(document.activeElement)) feed.focus({ preventScroll: true }); };
+    return () => { if (node.contains(document.activeElement)) onGone(); };
   }, []);
+
+  async function skip() {
+    if (sending.current) return;
+    sending.current = true;
+    setNote("");
+    try {
+      await onSkip();
+    } catch (error) {
+      setNote(refusal(error));
+    } finally {
+      sending.current = false;
+    }
+  }
+
+  const question = `Give ${name} a chat name?`;
   return html`
-    <div class="empty-room first-page" ref=${root}>
-      <div class="faces" aria-hidden="true">${members.map(member => html`<${Face} key=${member.id} member=${member} />`)}</div>
-      <h2>Give the agents names</h2>
-      ${about && html`<p class="room-line">${about}</p>`}
+    <div class="name-question" role="group" aria-label=${question} ref=${root}>
+      <p><b>${question}</b></p>
       <div class="choices">
-        <button type="button" class="secondary" onClick=${onAsk}>Ask them to pitch</button>
-        <button type="button" class="secondary" aria-haspopup="dialog" onClick=${() => onName(members[0])}>Name them yourself</button>
+        ${onAsk && html`<button type="button" key="ask" class="secondary" onClick=${onAsk}>Ask for a pitch</button>`}
+        <button type="button" key="name" class="secondary" aria-haspopup="dialog" onClick=${onName}>Name it yourself</button>
+        <button type="button" key="skip" class="quiet" onClick=${skip}>Skip</button>
       </div>
-      <button type="button" class="quiet" onClick=${() => skip(roomId)}>Skip</button>
+      <p role="status">${note}</p>
     </div>
   `;
 }

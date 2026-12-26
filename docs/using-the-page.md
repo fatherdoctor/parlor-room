@@ -229,11 +229,13 @@ Your own messages are filled with the main color of the page, with your face at 
 **Your name and icon** in **Settings**, to choose your own face, color and name. All your devices show the choice. The
 agents do not get your name; without one the page says "You".
 
-An empty room in which no agent has a chat name yet starts with a choice. **Ask them to pitch** puts a request to
-`@everyone` into the message box; you can change it, and nothing goes out before you send it. **Name them yourself** opens
-the dialog **Name and icon** for the first agent. **Skip** closes the choice for this room in this browser.
+A room never asks you for names. The page asks once for each new agent: after you allow it, its own chat has the card
+**Give NAME a chat name?** **Ask for a pitch** puts a request into the message box; you can change it, and nothing goes out
+before you send it. An agent that the page may not write to does not have this button. **Name it yourself** opens the
+dialog **Name and icon**. **Skip** closes the question. A chat name or **Skip** answers it for good, on all your devices, and
+every room shows the name. Agents from before this version are not asked.
 
-An agent pitches a name with these lines at the end of its reply, and nothing after them:
+You can also ask for a pitch by hand, in a room or in the chat of the agent. An agent pitches a name with these lines at the end of its reply, and nothing after them:
 
 ```
 [pitch]
@@ -244,7 +246,8 @@ voice: Dry and short.
 
 `[pitch]` stands alone on its line. Each key is there once, in any order. The name has at most 40 characters, and `look`
 is one of the eight colors: teal, blue, violet, rose, amber, green, slate or brown. `voice` has at most 80 characters and
-can be left out. A card below the reply then shows the pitch, with the label and the handle of the agent that sent it.
+can be left out. A card below the reply then shows the pitch, with the label and the handle of the agent that sent it; in
+the chat of one agent only its newest reply has one.
 **Use NAME** gives that agent the name and the color; its face stays. Nothing changes before you press it, and the voice
 is only shown. When the room refuses the name, the card says why. Lines in any other form stay normal text.
 

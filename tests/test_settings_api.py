@@ -1,19 +1,26 @@
-"""The settings of the page: who can change them, what is stored, and what every device gets."""
+"""The settings of the page: who can change them, what is stored, and what every device gets.
+
+`python3 tests/test_settings_api.py --serve` runs a site with no agent for tests/test_first_name.js."""
 
 import http.client
 import json
+import sqlite3
 import stat
+import sys
+import unittest
+from contextlib import closing
 from copy import copy
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room import sessions_api, settings_api
-from parlor_room.access import digest
+from parlor_room import link_health, sessions, sessions_api, settings_api, transcript
+from parlor_room.access import COOKIE, digest
 from parlor_room.routes import Device
 from parlor_room.room import api, members, pipeline, store
 from parlor_room.settings_api import beside
 from parlor_room.site_config import MAX_LINK_LABEL, MAX_LINK_URL, SiteLink
+from test_agent_tokens import TapCase
 from test_logout import REFUSED_ORIGIN, UNAUTHORIZED, ServedCase
 from test_room_catalog import row_of
 from test_room_menu_api import MenuCase as RoomCase
@@ -556,3 +563,134 @@ class RoomProfileTests(RoutesCase):
                 snapshot = json.loads(api.snapshot(pipeline.real_gates(), garden))
                 shown = next(member["profile"]["name"] for member in snapshot["members"] if member["id"] == "rivet")
                 self.assertEqual((shown, self.rooms.profile_of("rivet")["name"]), (name, name))
+
+
+class NameQuestionTests(TapCase):
+    """The question for a chat name: once for each agent that the person allows, and answered for good."""
+
+    SKIP = {"ask_name": False}
+
+    def join(self, *names):
+        for name in names:
+            self.link(name)
+            self.allow(name)
+
+    def another_device(self):
+        return self.settings.access.redeem(self.settings.access.issue())
+
+    def asks(self, name, device=None):
+        status, answer = self.call("/api/sessions", device=device)
+        self.assertEqual(status, 200)
+        row = next(row for row in answer["sessions"] if row["id"] == name)
+        return row.get("given", {}).get("ask_name", False)
+
+    def save(self, chat, **values):
+        return self.call("/api/settings/chat", {"chat": chat, **values})
+
+    def test_a_new_agent_is_asked_for_on_every_device_until_one_answer(self):
+        other = self.another_device()
+        self.join("rivet", "moss")
+        for name, answer in (("rivet", self.SKIP), ("moss", {"room_name": "Gruff"})):
+            with self.subTest(answer=answer):
+                self.assertEqual((self.asks(name), self.asks(name, other)), (True, True))
+                # A color is no name.
+                status, saved = self.save(name, look="rose")
+                self.assertEqual((status, saved["given"].get("ask_name"), self.asks(name)), (200, True, True))
+                status, saved = self.save(name, **answer)
+                self.assertEqual((status, "ask_name" in saved["given"]), (200, False))
+                self.assertEqual((self.asks(name), self.asks(name, other)), (False, False))
+        # For good: also without the name, and after a restart.
+        self.assertEqual(self.save("moss", room_name=None)[0], 200)
+        self.start()
+        for name in ("rivet", "moss"):
+            self.assertEqual((self.asks(name), self.asks(name, other)), (False, False), name)
+
+    def test_an_open_question_stays_over_a_restart(self):
+        self.join("rivet")
+        self.assertTrue(self.asks("rivet"))
+        self.start()
+        self.assertTrue(self.asks("rivet"))
+
+    def test_a_chosen_name_shows_in_each_room(self):
+        self.join("rivet")
+        self.assertTrue(self.asks("rivet"))
+        rooms = [self.rooms.create(label, ["rivet"]).id for label in ("Garden", "Orchard")]
+        self.assertEqual(self.save("rivet", room_name="Gruff", look="rose")[0], 200)
+        rooms.append(self.rooms.create("Harbor", ["rivet"]).id)
+        for room_id in rooms:
+            shown = json.loads(api.snapshot(pipeline.real_gates(), room_id))["members"]
+            self.assertEqual([(member["profile"]["name"], member["profile"]["look"]) for member in shown],
+                             [("Gruff", "rose")])
+        self.assertFalse(self.asks("rivet"))
+
+    def test_an_agent_from_before_the_update_is_not_asked_for(self):
+        self.join("rivet")
+        self.link("kite")
+        self.assertEqual(self.tap("not-now", "kite")[0], 200)
+        self.assertTrue(self.asks("rivet"))
+        # The files as the version before left them.
+        self.stop()
+        with closing(sqlite3.connect(self.folder / "catalog.sqlite")) as connection, connection:
+            connection.execute("DROP TABLE agent_name_questions")
+        self.start()
+        self.assertFalse(self.asks("rivet"))
+        # Nobody was let in before with "Not now", so that agent is new when it is allowed.
+        self.allow("kite")
+        self.join("moss")
+        self.start()
+        self.assertEqual([self.asks(name) for name in ("rivet", "kite", "moss")], [False, True, True])
+
+    def test_only_skip_is_taken_and_it_changes_nothing_else(self):
+        self.join("rivet")
+        self.assertTrue(self.asks("rivet"))
+        garden = self.rooms.create("Garden", ["rivet"]).id
+        refused = (422, {"error": "invalid_ask_name"})
+        for chat, values in (("rivet", {"ask_name": True}), ("rivet", {"ask_name": None}), ("rivet", {"ask_name": 0}),
+                             ("rivet", {**self.SKIP, "name": "Night desk"}), (garden, self.SKIP)):
+            with self.subTest(chat=chat, values=values):
+                self.assertEqual(self.save(chat, **values), refused)
+        self.assertTrue(self.asks("rivet"))
+        self.assertEqual(self.save("rivet", name="Night desk")[0], 200)
+        self.assertEqual(self.save("rivet", **self.SKIP),
+                         (200, {"chat": "rivet", "agent": "rivet", "given": {"name": "Night desk"}}))
+
+
+class NamingSite(TapCase):
+    """The site of tests/test_first_name.js: the real server and its files. Only the terminal of an agent is played: it
+    takes each message and answers with a pitch."""
+
+    def answer(self, session, message, generation, message_id=None):
+        reply = "Here is one.\n\n[pitch]\nname: Gruff\nlook: rose\nvoice: Dry and short."
+        with open(self.room.root / f"{session.id}.jsonl", "a", encoding="utf-8") as target:
+            for role, text in (("user", message), ("assistant", reply)):
+                target.write(json.dumps({"type": role, "message": {"role": role, "content": text}}) + "\n")
+        session.refreshed = 0
+        return "confirmed"
+
+    def serve(self):
+        """Print the address and the cookies of two devices. Each line of the input is an agent that asks to join."""
+        status = {"ready": True, "reason": "ready", "available": True, "generation": "a" * 32}
+        answer = self.answer
+        for owner, name, value in (
+            (sessions.Session, "send", lambda session, *words: answer(session, *words)),
+            (transcript.TranscriptAdapter, "exchange", lambda adapter, request, **limits: status),
+            (link_health.Health, "round", lambda health: None),
+        ):
+            self.enterContext(patch.object(owner, name, value))
+        host = f"127.0.0.1:{self.server.server_port}"
+        self.settings.hosts = frozenset([host])
+        devices = [self.device, self.settings.access.redeem(self.settings.access.issue())]
+        print(json.dumps({"origin": f"http://{host}", "cookie": COOKIE, "devices": devices}), flush=True)
+        for line in sys.stdin:
+            name = line.strip()
+            self.link(name, transcript=str(self.room.make_transcript(f"{name}.jsonl")))
+            print(name, flush=True)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--serve"]:
+        result = NamingSite("serve").run()
+        for _, trace in (*result.errors, *result.failures):
+            print(trace, file=sys.stderr)
+        sys.exit(not result.wasSuccessful())
+    unittest.main()

@@ -125,6 +125,22 @@ async function saveChat(id, values) {
   }
 }
 
+// Saves what changed of an agent. The row of the list and the rooms that hold the agent show the answer at once.
+export async function saveNames(id, values) {
+  const answer = await saveChat(id, values);
+  chatNamed(id, {
+    ...("name" in values ? { room_name: values.name } : {}),
+    ...("look" in values ? { look: values.look } : {}),
+    ...("face" in values ? { face: values.face } : {}),
+  }, answer);
+  return answer;
+}
+
+// "Skip": no device asks for a chat name of this agent again.
+export async function skipName(id) {
+  chatNamed(id, {}, await request("/api/settings/chat", { chat: id, ask_name: false }));
+}
+
 function NameDialog() {
   const id = useStore(state => state["ui.naming"]);
   const wrapper = useRef(null);
@@ -148,16 +164,7 @@ function NameDialog() {
   if (!agent || !entry || !names) return null;
   return html`<div ref=${wrapper}><${RenameDialog} key=${id} subject=${agent} members=${all} onClose=${() => slice.update(() => null)}
     title=${`Name and icon of ${entry.label}`}
-    save=${async values => {
-      const answer = await saveChat(id, values);
-      // The row of the list and the rooms that hold this agent show the answer at once.
-      chatNamed(id, {
-        ...("name" in values ? { room_name: values.name } : {}),
-        ...("look" in values ? { look: values.look } : {}),
-        ...("face" in values ? { face: values.face } : {}),
-      }, answer);
-      return answer;
-    }} /></div>`;
+    save=${values => saveNames(id, values)} /></div>`;
 }
 
 let host = null;

@@ -12,6 +12,10 @@ anything, and a name the person or another member takes refuses it (`409 name_ta
 room keeps it in its choice. A group room is no agent and takes only a `face`, its picture in the list: a name
 (`/api/rooms/rename` changes it), a color and a `room_name` are refused. Its picture goes with the room.
 
+`ask_name` is true in the `given` of an agent that the person allowed and that the page still asks a chat name for. A
+`room_name` answers that question for good, and so does `{"chat": ID, "ask_name": false}`, which changes nothing else.
+The catalog of the rooms keeps the answer (`room/catalog.py`), so without a catalog nothing is asked.
+
 `hidden` takes `{"chat": ID, "hidden": true}` or false. An owner can hide an agent row or restore it, even while
 it is absent. Hiding changes the list only; it does not change access to the agent or its conversation.
 
@@ -177,9 +181,28 @@ def kept_chats(settings):
     return kept
 
 
+def with_question(owner, agent, given):
+    """`given`, with `ask_name` while the page asks for a chat name of this agent."""
+    return {**given, "ask_name": True} if owner is not None and owner.asks_name(agent) else given
+
+
+def with_questions(settings, chats):
+    """The choices with the open questions for a chat name. An agent that the person allowed since the last look gets
+    its question here."""
+    owner, held = usable(settings), getattr(settings, "powers", None)
+    if owner is None or held is None:
+        return chats
+    allowed = [tap.agent_id for tap in held.look().taps.values() if tap.state == "allowed"]
+    # A catalog that cannot be written now keeps nobody from the list: the next look tries again.
+    with suppress(*DATABASE_ERRORS):
+        owner.meet(allowed)
+    return {**chats, **{agent: with_question(owner, agent, chats.get(agent, {}))
+                        for agent in allowed if owner.asks_name(agent)}}
+
+
 def described(settings):
     """What `GET /api/sessions` says of the choices: `(color or None, {chat ID: given}, {room ID: members})`."""
-    return (read_color(settings.access), kept_chats(settings),
+    return (read_color(settings.access), with_questions(settings, kept_chats(settings)),
             {room.id: found for room in open_rooms(settings) if (found := icons(room)) is not None})
 
 
@@ -394,6 +417,14 @@ def set_chat(request):
         if wrong_field({**dict.fromkeys(KEYS), "name": body["room_name"]}) is not None:
             raise Refusal(422, "invalid_room_name")
     existing_chat = read_chats(settings.access).get(chat, {})
+    owner = usable(settings)
+    if "ask_name" in body:
+        # Only "Skip", and alone: nothing opens the question again.
+        if body["ask_name"] is not False or agent is None or set(body) != {"chat", "ask_name"}:
+            raise Refusal(422, "invalid_ask_name")
+        if owner is not None:
+            owner.answer_name(agent)
+        return {"chat": chat, "agent": agent, "given": existing_chat}
     if agent is None:
         for key in ("name", "look"):
             if body.get(key) is not None:
@@ -414,7 +445,6 @@ def set_chat(request):
         rooms.append(room)
         if any(member["id"] == agent for member in listed):
             active_rooms.append(room)
-    owner = usable(settings)
     if owner is not None and (kept := owner.profile_of(agent)) is not None:
         cur = kept
     elif rooms:
@@ -435,7 +465,7 @@ def set_chat(request):
         "name": formal,
         **({} if active_rooms else {"room_name": room_name, "look": look, "face": face}),
     })
-    return {"chat": chat, "agent": agent, "given": given}
+    return {"chat": chat, "agent": agent, "given": with_question(owner, agent, given) if chat == agent else given}
 
 
 ORDER_ROUTE = ("POST", "/api/settings/order")

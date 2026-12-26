@@ -92,7 +92,13 @@ SCHEMA = (
         name TEXT,
         look TEXT,
         face TEXT)""",
+    # Whether the page still asks for a chat name of an agent: 0 while it asks, 1 for good after a name or "Skip". An
+    # agent has its row from the first look after the person allowed it.
+    """CREATE TABLE IF NOT EXISTS agent_name_questions (
+        agent_id TEXT PRIMARY KEY,
+        answered INTEGER NOT NULL)""",
 )
+ANSWER = "INSERT OR REPLACE INTO agent_name_questions (agent_id, answered) VALUES (?, 1)"
 
 
 class No(Refusal):
@@ -223,6 +229,9 @@ class Catalog:
         self.finishing = threading.Lock()
         self.rows = {}  # room ID -> Row. A change puts a new dict here, so a reader needs no lock
         self.profiles = {}  # agent ID -> {"name", "look", "face"}: the one chat name and icon of each agent
+        self.questions = {}  # agent ID -> whether the question for its name is answered
+        # The agents from before the first start with that table. They go into it, as answered, when it is made.
+        self.before = frozenset()
         self.following = False  # `follow` runs, and asks for the linked agents itself
         self.unkept = False  # the last `follow` could not write the catalog
         self.trouble = None  # the line for the page while the catalog cannot be used
@@ -240,20 +249,28 @@ class Catalog:
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
                 if version not in (0, VERSION):
                     raise ValueError("The catalog is from another version of Parlor Room")
+                asks = connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table'"
+                                          " AND name = 'agent_name_questions'").fetchone() is not None
                 for statement in SCHEMA:
                     connection.execute(statement)
+                if not asks:
+                    connection.executemany(ANSWER, [(agent_id,) for agent_id in sorted(self.before)])
                 connection.execute(f"PRAGMA user_version = {VERSION}")
                 yield connection
                 rows = self.read(connection)
                 kept = {row["agent_id"]: row["handle"] for row in connection.execute("SELECT agent_id, handle FROM agent_handles")}
                 profiles = {row["agent_id"]: {key: row[key] for key in ("name", "look", "face")}
                             for row in connection.execute("SELECT agent_id, name, look, face FROM agent_profiles")}
+                questions = {row["agent_id"]: row["answered"] != 0
+                             for row in connection.execute("SELECT agent_id, answered FROM agent_name_questions")}
                 connection.commit()
             except BaseException:
                 connection.rollback()
                 raise
             self.rows = rows
             self.profiles = profiles
+            # From here on the table says who was there before.
+            self.questions, self.before = questions, frozenset()
             registry = self.settings.registry
             if registry.kept != kept:
                 # The registrations are read again with these: one without a handle gets the one that it had.
@@ -401,10 +418,36 @@ class Catalog:
 
     def set_profile(self, agent_id, name, look, face):
         """Keep the one profile of an agent; a cleared row stays with three nulls so the next start clears a room that
-        missed the write."""
+        missed the write. A name answers the question for one, also when it is cleared later."""
         with self.change() as connection:
             connection.execute("INSERT OR REPLACE INTO agent_profiles (agent_id, name, look, face) VALUES (?, ?, ?, ?)",
                                (agent_id, name, look, face))
+            if name is not None:
+                connection.execute(ANSWER, (agent_id,))
+
+    # The question for a chat name, once for each agent.
+
+    def meet(self, agent_ids):
+        """Open the question for each of these allowed agents that the catalog does not know yet. With nobody new it
+        opens no file."""
+        if all(agent_id in self.questions or agent_id in self.before for agent_id in agent_ids):
+            return
+        with self.change() as connection:
+            # An agent that comes back after a long time can still have its name here.
+            connection.executemany(
+                "INSERT OR IGNORE INTO agent_name_questions (agent_id, answered) VALUES (?, EXISTS"
+                " (SELECT 1 FROM agent_profiles WHERE agent_id = ? AND name IS NOT NULL))",
+                [(agent_id, agent_id) for agent_id in agent_ids])
+
+    def asks_name(self, agent_id):
+        """Whether the page asks for a chat name of this agent."""
+        return self.questions.get(agent_id) is False
+
+    def answer_name(self, agent_id):
+        """The person wants no question for this agent any more."""
+        if self.questions.get(agent_id) is not True:
+            with self.change() as connection:
+                connection.execute(ANSWER, (agent_id,))
 
     def apply_profile(self, room_id, agent_id):
         """Write the one profile of an agent into one room, or clear what the room stored when there is none. A name
@@ -504,6 +547,10 @@ class Catalog:
     def start(self):
         """Read the catalog, take in the configured group rooms that it does not know, and finish the deletions. With
         nothing to read and nothing to take in, no file is made."""
+        if (held := getattr(self.settings, "powers", None)) is not None:
+            # Only the stored answers. A look at the registrations comes after the kept handles are known.
+            held.fresh()
+            self.before = frozenset(agent_id for agent_id, row in held.rows.items() if row.state != "not_now")
         blocks = [room for room in self.settings.rooms if room.form == "group"]
         new = set()
         if blocks or os.path.lexists(self.folder / CATALOG_NAME):
