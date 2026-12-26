@@ -10,11 +10,13 @@ from unittest.mock import patch
 
 from parlor_room import sessions_api, settings_api
 from parlor_room.access import digest
-from parlor_room.room import api, pipeline
+from parlor_room.room import api, members, pipeline, store
 from parlor_room.settings_api import beside
 from test_logout import REFUSED_ORIGIN, UNAUTHORIZED, ServedCase
+from test_room_catalog import row_of
 from test_room_menu_api import MenuCase as RoomCase
 from test_room_menu_api import ORIGIN
+from test_rooms_api import RoutesCase
 
 
 class ColorTests(ServedCase):
@@ -376,3 +378,24 @@ class RoomChatTests(RoomCase):
         # Where its icon belongs is not known now, so nothing is stored in the wrong place.
         self.assertEqual(self.give("claude-a", name="Day desk", face="owl")[0], 503)
         self.assertNotIn("given", self.rows()["claude-a"])
+
+
+class RoomProfileTests(RoutesCase):
+    blocks = (("orchard", [row_of("moss"), row_of("rivet", profile={"name": "Rivet"})]),)
+
+    def test_partial_room_edits_keep_the_catalog_name(self):
+        garden = self.made()["id"]
+        for name, change in (("Moss", {"look": "rose"}), ("Moss", {"handle": "rivet-alt"}),
+                             ("Rivet", {"look": "rose"})):
+            with self.subTest(name=name, change=change):
+                self.rooms.set_profile("rivet", name, "teal", None)
+                for room_id in (garden, "orchard"):
+                    self.rooms.apply_profile(room_id, "rivet")
+                with store.transaction("orchard") as tx:
+                    self.assertIsNone(members.Profiles.stored(tx)["rivet"]["name"])
+
+                status, answer = self.call("/api/room/profile", {"room": "orchard", "member": "rivet", **change})
+                self.assertEqual(status, 200, answer)
+                snapshot = json.loads(api.snapshot(pipeline.real_gates(), garden))
+                shown = next(member["profile"]["name"] for member in snapshot["members"] if member["id"] == "rivet")
+                self.assertEqual((shown, self.rooms.profile_of("rivet")["name"]), (name, name))

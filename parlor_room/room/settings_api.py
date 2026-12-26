@@ -217,7 +217,10 @@ def profile(gates, room_id, member_id, body, settings=None):
         if gates.members.Roster.find(tx.room, member_id) is None:
             raise Refusal(404, "unknown_member")
         stored = gates.members.Profiles.stored(tx).get(member_id, {})
-    cur = {key: stored.get(key) for key in KEYS}
+    owner = catalog.usable(settings) if settings is not None else None
+    cur = owner.profile_of(member_id) if owner is not None else None
+    if cur is None:
+        cur = {key: stored.get(key) for key in KEYS}
     merged = {key: body[key] if key in body else cur[key] for key in KEYS}
     check_name = "name" in body
     # The chat name is one for the agent over the site: every open room it is in takes the values of this request.
@@ -228,7 +231,7 @@ def profile(gates, room_id, member_id, body, settings=None):
     for target in [room_id, *(room.id for room in others)]:
         refuse_early(gates, target, member_id, body)
     refuse_bad_free(gates, room_id, member_id, body)
-    if settings is not None and (owner := catalog.usable(settings)) is not None:
+    if owner is not None:
         # The catalog gets the one profile first, so a room that fails mid-way takes the new one at the next start.
         owner.set_profile(member_id, *(merged[key] for key in KEYS))
     with gates.store.transaction(room_id) as tx:
