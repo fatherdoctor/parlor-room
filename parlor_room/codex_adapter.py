@@ -23,9 +23,9 @@ from pathlib import Path
 from . import client_version, pictures
 from .local_socket import peer_uid
 from .masking import mask_text
-from .snapshot import (QueuedEntry, Snapshot, TurnControls, diff_counts, file_changes, line_count, session_context,
-                       shown_answer, transcript_detail)
-from .messages import MAX_MESSAGE, MAX_TEXT, approval_field, display_text, validate_message
+from .snapshot import (Snapshot, diff_counts, file_changes, line_count, session_context, shown_answer,
+                       transcript_detail)
+from .messages import MAX_TEXT, approval_field, display_text, validate_message
 
 
 MAX_FRAME = 4 * 1024 * 1024
@@ -285,7 +285,6 @@ class CodexAdapter:
         self.allow_approvals = allow_approvals
         self.allow_controls = allow_controls and allow_send
         self._targets = {}
-        self._queue_targets = {}
         self._lock = threading.Lock()
         self._ws = None
         self._next_request = 0
@@ -318,7 +317,6 @@ class CodexAdapter:
         self._context = {}
         self._resolved.clear()
         self._targets.clear()
-        self._queue_targets.clear()
 
     def close(self):
         with self._lock:
@@ -715,13 +713,6 @@ class CodexAdapter:
         turn = self._active_turn()
         return turn["id"] if turn else None
 
-    def _queue(self, limit):
-        page = self._call("thread/queue/list", {"threadId": self.thread_id, "limit": limit})
-        rows = page.get("data")
-        if not isinstance(rows, list):
-            raise RuntimeError("Codex did not return a queue")
-        return [row for row in rows[:limit] if isinstance(row, dict) and isinstance(row.get("id"), str)], bool(page.get("nextCursor"))
-
     def _token(self, action, target):
         if not target:
             self._targets.pop(action, None)
@@ -731,107 +722,28 @@ class CodexAdapter:
             saved = self._targets[action] = (target, secrets.token_hex(16))
         return saved[1]
 
-    @staticmethod
-    def _revision(item):
-        return hashlib.sha256(json.dumps(item.get("input"), sort_keys=True).encode()).digest()
-
-    @staticmethod
-    def _editable_text(parts):
-        if isinstance(parts, list) and len(parts) == 1 and isinstance(parts[0], dict):
-            part = parts[0]
-            text = part.get("text")
-            if (part.get("type") == "text" and not part.get("text_elements")
-                    and isinstance(text, str) and len(text) <= MAX_MESSAGE):
-                return text
-        return None
-
-    def _controls(self, status, current_turn) -> TurnControls:
-        queue, more = self._queue(8)
-        entries = []
-        targets = {}
-        previews = []
-        for item in queue:
-            parts = item.get("input")
-            preview = "\n".join(part["text"] for part in parts
-                                if isinstance(part, dict) and part.get("type") == "text"
-                                and isinstance(part.get("text"), str)) if isinstance(parts, list) else ""
-            shortened = display_text(preview, 180) + ("…" if len(preview) > 180 else "") or "Queued input"
-            previews.append(shortened)
-            revision = self._revision(item)
-            saved = self._queue_targets.get(item["id"])
-            token = saved[1] if saved and saved[0] == revision else secrets.token_hex(16)
-            targets[item["id"]] = (revision, token)
-            entries.append(QueuedEntry(token=token, preview=shortened, text=self._editable_text(parts)))
-        self._queue_targets = targets
-        return TurnControls(active=status == "active", queued=previews, entries=entries, more=more,
-                            stop=self._token("stop", current_turn),
-                            steer=self._token("steer", current_turn),
-                            run=self._token("run", queue[0]["id"] if queue and status == "idle" else None))
-
-    def _change_queued(self, action, token, generation, message):
-        target = next((key for key, value in self._queue_targets.items() if value[1] == token), None)
-        if target is None or self._status() not in {"active", "idle"} or generation != self._generation:
-            raise ValueError("The queued message is no longer current")
-        rows, _ = self._queue(8)
-        current = next((row for row in rows if row["id"] == target), None)
-        saved = self._queue_targets.get(target)
-        if (current is None or not saved or self._revision(current) != saved[0]
-                or generation != self._generation):
-            raise ValueError("The queued message is no longer current")
-        params = {"threadId": self.thread_id, "queuedSubmissionId": target}
-        if action == "edit":
-            if self._editable_text(current.get("input")) is None:
-                raise ValueError("Only a plain text queued message can be edited")
-            validate_message(message, multiline=self.multiline)
-            params["input"] = [{"type": "text", "text": message, "text_elements": []}]
-        self._queue_targets.pop(target, None)
-        try:
-            result = self._call("thread/queue/update" if action == "edit" else "thread/queue/delete", params)
-        except CodexRejected as exc:
-            raise ValueError("The queued message could not be changed") from exc
-        if action == "delete" and result.get("deleted") is not True:
-            raise ValueError("The queued message has already left the queue")
-        if action == "edit":
-            edited = result.get("queuedSubmission")
-            if not isinstance(edited, dict) or edited.get("id") != target:
-                raise RuntimeError("Codex did not confirm the edit")
+    def _controls(self, status, current_turn):
+        """Stop is the only control. `active` is the state of the thread, which the chat list and the page show."""
+        return {"active": status == "active", "stop": self._token("stop", current_turn)}
 
     def control(self, action, token, generation, message=None):
-        if action == "steer":
-            validate_message(message, multiline=self.multiline)
+        """Stop the turn that the last snapshot offered. Every other action, and a text, is refused."""
+        if action != "stop" or message is not None:
+            raise ValueError("Codex has no such control")
         with self._lock:
             if not self.allow_controls or generation != self._generation:
                 raise ValueError("The Codex control is no longer current")
-            if action in ("edit", "delete"):
-                return self._change_queued(action, token, generation, message)
             expected = self._targets.get(action)
             if not expected or token != expected[1]:
                 raise ValueError("The Codex control is no longer current")
-            status = self._status()
-            params = {"threadId": self.thread_id}
-            if action in ("stop", "steer") and status == "active":
-                target = self._current_turn()
-                method = "turn/interrupt"
-                params["turnId"] = target
-            elif action == "run" and status == "idle":
-                queue, _ = self._queue(1)
-                target = queue[0]["id"] if queue else None
-                method = "thread/queue/start"
-                params["queuedSubmissionId"] = target
-            else:
+            if self._status() != "active":
                 raise ValueError("The Codex control is no longer current")
+            target = self._current_turn()
             if target != expected[0] or generation != self._generation:
                 raise ValueError("The Codex control is no longer current")
             self._targets.pop(action, None)
-            if action == "steer":
-                word = self._steer(target, message)
-                if word == "refused":
-                    raise ValueError("Codex declined this control")
-                if word != "taken":
-                    raise RuntimeError("Could not confirm delivery to the current turn")
-                return
             try:
-                self._call(method, params)
+                self._call("turn/interrupt", {"threadId": self.thread_id, "turnId": target})
             except CodexRejected as exc:
                 raise ValueError("Codex declined this control") from exc
 
@@ -917,11 +829,7 @@ class CodexAdapter:
             if turn and type(turn.get("startedAt")) is int and turn["startedAt"] > 0:
                 result["turn_started_at"] = turn["startedAt"]
             if self.allow_controls and status in {"active", "idle"}:
-                try:
-                    result["controls"] = self._controls(status, turn["id"] if turn else None)
-                except (ValueError, RuntimeError):
-                    self._targets.clear()
-                    self._queue_targets.clear()
+                result["controls"] = self._controls(status, turn["id"] if turn else None)
             return result
 
     def send_pictures(self, text, generation, submission, records, enabled=lambda: True):

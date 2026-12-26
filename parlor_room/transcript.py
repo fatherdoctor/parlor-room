@@ -197,7 +197,8 @@ def claude_text_event(role, body):
     if role == "user":
         body = claude_typed(body)
     if role == "user" and claude_notice_text(body):
-        return [DisplayRow("notice", "system", text(body))]
+        # Masked before the cut: a token shape that the cut divides is no longer a whole one.
+        return [DisplayRow("notice", "system", text(mask_text(body)))]
     if role != "user" or claude_operator_text(body):
         return [DisplayRow("message", role, shown_answer(body, MAX_TEXT))]
     return []
@@ -1256,7 +1257,7 @@ class TranscriptAdapter:
         if self.provider == "gemini" and info is not None and row.get("media") and (message := gemini_message_id(self.path, row, info)):
             # It names the message and proves nothing: only the gate can compare the copies.
             proof = PicturePrompt(None, None, message, "", 0, None)
-        rows = [item._replace(text=mask_text(item.text)) if item.kind == "tool" else item
+        rows = [item._replace(text=mask_text(item.text)) if item.kind in ("tool", "notice") else item
                 for item in self.format.display(row)]
         return recorded, self.format.step(row, offset), rows, context, proof
 

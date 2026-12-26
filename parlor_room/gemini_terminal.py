@@ -722,10 +722,6 @@ class GeminiHandler(socketserver.BaseRequestHandler):
                     # The relay writes its own records.
                     action = None
                     reply = permission_reply(gate, request, uid)
-                elif kind in UNSUPPORTED:
-                    action = f"gate_{kind}"
-                    reply = {"accepted": False, "reason": "unsupported"}
-                    outcome = "unsupported"
         except DeliveryUnconfirmed:
             reply = {"accepted": False, "reason": "unconfirmed"}
             outcome = "unconfirmed"
