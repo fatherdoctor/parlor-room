@@ -8,14 +8,15 @@ import shlex
 import unicodedata
 
 
-# `{site}` is empty for the default configuration, else a blank and the path that the person gave.
+# `{site}` is empty when a command finds the configuration by default, else a blank and its quoted path.
 SENTENCES = {
     "no_site": "No site yet. Run: parlor-room setup{site}",
     # Not in the table: "No site yet" would be wrong for a file that is there, and setup refuses such a file.
     "bad_site": "The site's configuration is not valid. Run: parlor-room check{site}",
     "server_down": "Parlor Room does not run. Run: parlor-room serve{site}",
     "service_down": "Parlor Room does not run. Run: systemctl --user start parlor-room",
-    "port_taken": "Port {port} belongs to another program. Run: parlor-room setup{site} --port {free}",
+    "port_taken": "Port {port} belongs to another program. Stop that program, or edit {path} to change "
+                  "the port field and the port in each hosts entry.",
     "no_browser": "No browser is signed in. Run: parlor-room key{site}",
     # Sign-in with passkeys (docs/sign-in.md). What a site lacks for them, `site_config` says.
     "passkeys_off": "Passkeys are off. Turn them on: parlor-room passkeys on{site}",

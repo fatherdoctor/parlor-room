@@ -173,7 +173,7 @@ def default_site():
     # `setup` and `serve` take `site.json`. A site from before has the other name.
     before = own / "config.json" if own else Path(DEFAULT_CONFIG).expanduser()
     if before.exists() and not path.exists():
-        path = before
+        return before, f" {shlex.quote(str(before))}"
     return path, f" {shlex.quote(str(path))}" if own else ""
 
 
@@ -213,24 +213,17 @@ def ask_port(settings, address):
         channel.close()
 
 
-def free_port(port):
-    for candidate in range(port + 1, min(port + 11, 65536)):
-        try:
-            socket.create_connection(("127.0.0.1", candidate), timeout=ANSWER_SECONDS).close()
-        except OSError:
-            return candidate
-    return port + 1 if port < 65535 else 8447
+def server_down(site, *, implicit):
+    if implicit and own_folder() is None and Path(SERVICE_FILE).expanduser().exists():
+        return say("service_down")
+    return say("server_down", site=site)
 
 
-def port_lines(settings, site):
+def port_lines(settings, path, site, *, implicit):
     answers = {ask_port(settings, address) for address in settings.binds}
     if OTHER in answers:
-        # One line for both checks: "Run: parlor-room serve" would fail on this port.
-        return [Line("port", say("port_taken", site=site, port=settings.port, free=free_port(settings.port)))]
-    down = None
-    if FREE in answers:
-        service = not site and Path(SERVICE_FILE).expanduser().exists()
-        down = say("service_down") if service else say("server_down", site=site)
+        return [Line("port", say("port_taken", path=shlex.quote(str(path)), port=settings.port))]
+    down = server_down(site, implicit=implicit) if FREE in answers else None
     return [Line("server", down), Line("port")]
 
 
@@ -287,15 +280,15 @@ def folder_lines(settings):
     return lines or [Line("folders")]
 
 
-def site_lines(path, site):
+def site_lines(path, site, *, implicit):
     try:
         settings = validated(read_served_config(path), sessions.Settings)
     except (FileNotFoundError, NotADirectoryError):
         return [Line("site", say("no_site", site=site))]
     except (OSError, ConfigError):
         return [Line("site", say("bad_site", site=site or f" {shlex.quote(str(path))}"))]
-    lines = [Line("site"), *port_lines(settings, site), *sign_in_lines(settings, site), browser_line(settings, site),
-             *folder_lines(settings)]
+    lines = [Line("site"), *port_lines(settings, path, site, implicit=implicit), *sign_in_lines(settings, site),
+             browser_line(settings, site), *folder_lines(settings)]
     if not settings.certificate:
         lines += [Line("address", say("open_site", address=address))
                   for address in settings.binds if not address.is_loopback]
@@ -475,7 +468,7 @@ def run(args, *, links=None, agents=find.agents):
         return 1
     if args.screen is not None:
         return write_screen(args.screen, found)
-    lines = site_lines(config, site)
+    lines = site_lines(config, site, implicit=args.config is None)
     lines.append(command_line(found))
     links = links or Links(found)
     for agent in found:
