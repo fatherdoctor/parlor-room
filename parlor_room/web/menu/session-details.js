@@ -99,6 +99,11 @@ const PHONE_LINE_CSS = `
     white-space: nowrap;
     pointer-events: auto;
   }
+  /* The "+" for a picture stands in the same corner. */
+  .conversation-footer:has(.add-picture) .phone-context button {
+    max-inline-size: calc(100% - 2 * var(--tap) - 1.5rem);
+    margin-inline-start: calc(var(--tap) + .3rem + 1px);
+  }
 }`;
 const phoneLayers = new WeakMap();
 

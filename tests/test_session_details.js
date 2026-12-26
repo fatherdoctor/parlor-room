@@ -148,6 +148,13 @@ test("a phone has the line in the message box beside the arrow, a wide page has 
           assert.ok(own.height >= 44, `${width} px: a finger can tap it`);
         }
         assert.ok(await line.evaluate(node => node.scrollWidth > node.clientWidth), "the long name is cut");
+        await emit({ context, pictures: true });
+        const plus = page.locator(".add-picture");
+        await plus.waitFor();
+        const [add, own, arrow] = await Promise.all([plus, line, page.locator("#send")].map(item => item.boundingBox()));
+        assert.ok(own.x >= add.x + add.width && own.x + own.width <= arrow.x, `${width} px: the line stands between the two buttons`);
+        await plus.click({ trial: true });
+        await emit({ context });
         await line.click();
         const details = await page.locator("#connection-details").innerText();
         for (const value of ["claude-opus-5-6", "high", "Asks first", branch]) assert.ok(details.includes(value), value);
