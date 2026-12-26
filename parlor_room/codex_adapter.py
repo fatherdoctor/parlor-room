@@ -1090,29 +1090,33 @@ class CodexAdapter:
     def send(self, text, generation, message_id=None):
         """Send one message: "turn" when a turn reads it now, "queue" when it waits for the next turn.
 
-        The queue gets the text only when Codex certainly did not take it for the running turn. A RuntimeError that is
-        not CodexRejected can mean that the message arrived.
+        The queue gets the text only when Codex certainly did not take it for the running turn. A ValueError means that
+        nothing was sent: every read and check before the first input ends in one. A RuntimeError that is not
+        CodexRejected can mean that the message arrived.
         """
         validate_message(text, multiline=self.multiline)
         with self._lock:
             if not self.allow_send or not generation or generation != self._generation:
-                raise RuntimeError("Codex input is unavailable")
-            status = self._status()
+                raise ValueError("Codex input is unavailable")
+            turn_id = None
+            try:
+                status = self._status()
+                if status == "active":
+                    try:
+                        turn_id = self._current_turn()
+                    except CodexRejected:
+                        pass  # Only the read was refused: the queue takes the message.
+            except RuntimeError as exc:
+                raise ValueError("Codex input is unavailable") from exc
             if status not in {"active", "idle"} or generation != self._generation:
-                raise RuntimeError("Codex input is unavailable")
-            if status == "active":
-                try:
-                    turn_id = self._current_turn()
-                except CodexRejected:
-                    turn_id = None  # Only the read was refused; no message has left yet.
-                if generation != self._generation:
-                    raise RuntimeError("Codex input is unavailable")
-                if turn_id:
-                    word = self._steer(turn_id, text)
-                    if word == "taken":
-                        return "turn"
-                    if word != "refused":
-                        raise RuntimeError("Could not confirm delivery to the current turn")
+                raise ValueError("Codex input is unavailable")
+            # From here an input goes out, so a lost answer is a RuntimeError.
+            if turn_id:
+                word = self._steer(turn_id, text)
+                if word == "taken":
+                    return "turn"
+                if word != "refused":
+                    raise RuntimeError("Could not confirm delivery to the current turn")
             self._call("thread/queue/add", {
                 "threadId": self.thread_id,
                 "clientUserMessageId": str(uuid.uuid4()),
