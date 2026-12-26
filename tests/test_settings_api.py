@@ -2,7 +2,9 @@
 
 import http.client
 import json
+import sqlite3
 import stat
+from contextlib import closing
 from copy import copy
 from dataclasses import replace
 from types import SimpleNamespace
@@ -13,7 +15,8 @@ from parlor_room.access import digest
 from parlor_room.routes import Device
 from parlor_room.room import api, members, pipeline, store
 from parlor_room.settings_api import beside
-from parlor_room.site_config import MAX_LINK_LABEL, MAX_LINK_URL, SiteLink
+from parlor_room.site_config import CATALOG_NAME, MAX_LINK_LABEL, MAX_LINK_URL, SiteLink
+from test_agent_tokens import TapCase
 from test_logout import REFUSED_ORIGIN, UNAUTHORIZED, ServedCase
 from test_room_catalog import row_of
 from test_room_menu_api import MenuCase as RoomCase
@@ -493,6 +496,105 @@ class RoomChatTests(RoomCase):
         # Where its icon belongs is not known now, so nothing is stored in the wrong place.
         self.assertEqual(self.give("claude-a", name="Day desk", face="owl")[0], 503)
         self.assertNotIn("given", self.rows()["claude-a"])
+
+
+class NameQuestionTests(TapCase):
+    """The question for a chat name: once for each agent that the person allows, on every device, until it is answered."""
+
+    def join(self, *names):
+        for name in names:
+            self.link(name)
+            self.allow(name)
+
+    def save(self, **body):
+        return self.call("/api/settings/chat", body)
+
+    def rows(self, device=None):
+        return {row["id"]: row for row in self.call("/api/sessions", device=device)[1]["sessions"]}
+
+    def asked(self, device=None):
+        """The rows whose question is open."""
+        return {name for name, row in self.rows(device).items() if row.get("given", {}).get("ask_name") is True}
+
+    def test_the_question_is_open_on_every_device_until_skip_and_then_closed_for_good(self):
+        self.link("rivet")
+        self.assertEqual(self.asked(), set(), "nobody allowed it yet")
+        self.join("rivet", "moss")
+        self.start()
+        other = self.settings.access.redeem(self.settings.access.issue())
+        for device in (self.device, other):
+            self.assertEqual(self.asked(device), {"rivet", "moss"}, "after a restart too")
+        # Another choice leaves it open, and the word is in no file of the choices.
+        self.assertEqual(self.save(chat="rivet", name="Day desk")[1]["given"], {"name": "Day desk", "ask_name": True})
+        self.assertNotIn("ask_name", beside(self.settings.access, "chats").read_text())
+
+        garden = self.rooms.create("Garden", ["rivet", "moss"]).id
+        refused = (422, {"error": "invalid_ask_name"})
+        for body, answer in (({"chat": "rivet", "ask_name": True}, refused), ({"chat": "rivet", "ask_name": None}, refused),
+                             ({"chat": "rivet", "ask_name": 0}, refused), ({"chat": garden, "ask_name": False}, refused),
+                             ({"chat": "rivet", "ask_name": False, "room_name": "Pebble"}, refused),
+                             ({"chat": "nobody", "ask_name": False}, (404, {"error": "unknown_chat"}))):
+            with self.subTest(body=body):
+                self.assertEqual(self.save(**body), answer)
+        principal = self.settings.access.principal
+        for role in ("viewer", "operator"):
+            with patch.object(self.settings.access, "principal", lambda value: replace(principal(value), role=role)):
+                self.assertEqual(self.save(chat="rivet", ask_name=False)[0], 403)
+        with patch.object(self.rooms, "trouble", "The rooms are off."):
+            self.assertEqual((self.save(chat="rivet", ask_name=False)[0], self.asked()), (503, set()))
+        self.assertEqual(self.asked(), {"rivet", "moss"}, "nothing of this was an answer")
+
+        self.assertEqual(self.save(chat="rivet", ask_name=False),
+                         (200, {"chat": "rivet", "agent": "rivet", "given": {"name": "Day desk"}}))
+        for device in (self.device, other):
+            self.assertEqual(self.asked(device), {"moss"})
+        self.start()
+        self.assertEqual(self.asked(), {"moss"})
+        self.assertEqual(self.tap("take-back", "rivet")[0], 200)
+        self.allow("rivet")
+        self.assertEqual(self.asked(), {"moss"}, "a new Allow of the same agent")
+
+    def test_a_name_counts_in_every_room_and_closes_the_question_also_when_it_goes_again(self):
+        self.join("rivet", "moss")
+        rooms = [self.rooms.create(label, ["rivet", "moss"]).id for label in ("Garden", "Orchard")]
+        self.assertEqual(self.save(chat="rivet", room_name="Pebble", look="teal")[0], 200)
+        rooms.append(self.rooms.create("Harbor", ["rivet", "moss"]).id)
+        rows = self.rows()
+        for room_id in rooms:
+            self.assertEqual({member["id"]: member["name"] for member in rows[room_id]["members"]},
+                             {"rivet": "Pebble", "moss": None})
+        self.assertEqual(self.asked(), {"moss"})
+        self.assertEqual(self.save(chat="rivet", room_name=None)[0], 200)
+        self.assertEqual(self.asked(), {"moss"})
+        # A name that was given in a room is the same answer.
+        self.assertEqual(self.call("/api/room/profile", {"room": rooms[0], "member": "moss", "name": "Juniper"})[0], 200)
+        self.start()
+        self.assertEqual(self.asked(), set())
+
+    def test_an_agent_from_before_the_update_is_not_asked(self):
+        def no_file(path):
+            path.unlink(missing_ok=True)
+
+        def no_table(path):
+            with closing(sqlite3.connect(path)) as connection:
+                connection.execute("DROP TABLE name_answers")
+                connection.commit()
+
+        for what, before, old, new in (("no catalog", no_file, "rivet", "moss"),
+                                       ("a catalog of before", no_table, "kite", "scout")):
+            with self.subTest(what):
+                self.join(old)
+                self.link(new)
+                self.assertEqual(self.tap("not-now", new)[0], 200)
+                self.stop()
+                before(self.folder / CATALOG_NAME)
+                self.start()
+                self.assertEqual(self.asked(), set())
+                self.allow(new)
+                self.assertEqual(self.asked(), {new})
+                self.start()
+                self.assertEqual(self.asked(), {new}, "and the restart does not take the new one for an old one")
+                self.assertEqual(self.save(chat=new, ask_name=False)[0], 200)
 
 
 class RoomProfileTests(RoutesCase):

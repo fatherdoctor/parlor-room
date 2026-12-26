@@ -12,6 +12,12 @@ anything, and a name the person or another member takes refuses it (`409 name_ta
 room keeps it in its choice. A group room is no agent and takes only a `face`, its picture in the list: a name
 (`/api/rooms/rename` changes it), a color and a `room_name` are refused. Its picture goes with the room.
 
+An agent that the person allowed is asked for a chat name once. While the question is open, `given` of its row has
+`"ask_name": true`, here and in `GET /api/sessions`; no file of the choices holds that word. A chat name closes the
+question for good, and so does `{"chat": ID, "ask_name": false}`, which is "Skip" and takes no other key
+(`422 invalid_ask_name`). The catalog of the rooms keeps it (`catalog.py`), so without a catalog nobody is asked and a
+"Skip" is `503 room_unavailable`.
+
 `hidden` takes `{"chat": ID, "hidden": true}` or false. An owner can hide an agent row or restore it, even while
 it is absent. Hiding changes the list only; it does not change access to the agent or its conversation.
 
@@ -153,9 +159,20 @@ def kept_chats(settings):
     return kept
 
 
+def unasked(settings):
+    """The IDs of the allowed agents whose question for a chat name is still open."""
+    powers, catalog = getattr(settings, "powers", None), usable(settings)
+    if powers is None or catalog is None:
+        return set()
+    # The look is over before the catalog takes its lock.
+    return catalog.unasked([agent_id for agent_id, tap in powers.look().taps.items() if tap.state == "allowed"])
+
+
 def described(settings):
     """What `GET /api/sessions` says of the choices: `(color or None, {chat ID: given}, {room ID: members})`."""
-    return (read_color(settings.access), kept_chats(settings),
+    chats = kept_chats(settings)
+    chats.update({agent: {**chats.get(agent, {}), "ask_name": True} for agent in unasked(settings)})
+    return (read_color(settings.access), chats,
             {room.id: found for room in open_rooms(settings) if (found := icons(room)) is not None})
 
 
@@ -359,10 +376,23 @@ def set_formal_name(settings, chat, name):
     write_chats(settings.access, chats)
 
 
+def skip_name(settings, chat, agent, body):
+    """"Skip" of the question for a chat name: nobody is asked for this agent again, on no device."""
+    if agent is None or body["ask_name"] is not False or body.keys() != {"chat", "ask_name"}:
+        raise Refusal(422, "invalid_ask_name")
+    catalog = usable(settings)
+    if catalog is None:
+        raise Refusal(503, "room_unavailable")
+    catalog.skip_name(agent)
+    return {"chat": chat, "agent": agent, "given": read_chats(settings.access).get(chat, {})}
+
+
 def set_chat(request):
     settings, body = request.settings, request.body
     chat = body.get("chat")
     agent = agent_of(settings, chat)
+    if "ask_name" in body:
+        return skip_name(settings, chat, agent, body)
     if wrong := wrong_present(body):
         raise Refusal(422, f"invalid_{wrong}")
     if "room_name" in body:
@@ -411,7 +441,9 @@ def set_chat(request):
         "name": formal,
         **({} if active_rooms else {"room_name": room_name, "look": look, "face": face}),
     })
-    return {"chat": chat, "agent": agent, "given": given}
+    # The page takes this for the row, so a question that is still open stays in it.
+    asks = {"ask_name": True} if chat in unasked(settings) else {}
+    return {"chat": chat, "agent": agent, "given": {**given, **asks}}
 
 
 ORDER_ROUTE = ("POST", "/api/settings/order")

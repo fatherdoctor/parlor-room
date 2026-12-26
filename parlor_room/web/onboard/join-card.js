@@ -1,14 +1,19 @@
 // The agents that ask to join (docs/designs/first-install.md, sections 4.1 to 4.3): what the server says about them, the four
 // changes, the card "… wants to join" and the two switches. index.js puts the parts in their places, brings the switch to the
-// dialog "New room", and says when to ask.
+// dialog "New room", and says when to ask. In the own chat of an agent that was let in, the question for a chat name stands
+// here too, once for each agent.
 import { answered } from "../core/api.js";
+import { conversationHistory, events, message } from "../core/legacy-dom.js";
 import { me } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { touchRefusal } from "../core/touch.js";
+import { isStep } from "../messages/transcript-view.js";
 import { text } from "../room-feed/members.js";
+import { NameQuestion, PitchCard, loadPitchStyle, parse, withRequest } from "../room-feed/pitch.js";
 import { isAllowed } from "../room-feed/rename.js";
 import { ask, refreshUntil, refusal } from "../rooms/new-room.js";
-import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { canName, openNames, saveNames, skipName, useAgents } from "../sessions/names.js";
+import { html, render, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 
 const ANSWER_MS = 8000;
 
@@ -339,10 +344,89 @@ function AllowAll({ agents, onDone }) {
   `;
 }
 
+// --- The first name ---
+
+// The newest reply that pitches a name: { id, pitch }, or null. An older one counts only while the question is open.
+function pitchIn(talk, asks) {
+  const replies = (talk?.events ?? []).filter(item => item.role === "assistant" && !isStep(item));
+  for (const { id, text: words } of (asks ? replies : replies.slice(-1)).reverse()) {
+    const pitch = parse(words);
+    if (pitch) return { id, pitch };
+  }
+  return null;
+}
+
+// The request goes into the message box, below what the person began. The person sends it.
+function askForPitch() {
+  message.value = withRequest(message.value);
+  message.dispatchEvent(new Event("input", { bubbles: true }));
+  message.focus();
+}
+
+const toHistory = () => conversationHistory.focus({ preventScroll: true });
+
+// This close to the end of the chat counts as the end.
+const NEAR_END = 40;
+
+function FirstName() {
+  const agent = useStore(openAgent);
+  const names = useStore(canName);
+  const entries = useStore(state => state.sessions) ?? [];
+  const { byEntry } = useAgents(entries);
+  // A chat is changed in place, so the store tells nobody. Each draw of its messages writes to #events.
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    const observer = new MutationObserver(() => redraw(count => count + 1));
+    observer.observe(events, { childList: true, attributes: true, attributeFilter: ["data-working"] });
+    return () => observer.disconnect();
+  }, []);
+  const talk = useStore(({ chats, activeId }) => chats?.[activeId]);
+
+  const entry = agent && names ? entries.find(({ id }) => id === agent.id) : undefined;
+  const member = entry && byEntry.get(entry.id);
+  // The server says so until the agent has a chat name or somebody pressed Skip (settings_api.py).
+  const asks = entry?.given?.ask_name === true;
+  const found = member ? pitchIn(talk, asks) : null;
+
+  // A reader who was at the end sees the card that comes there. This runs before the card is drawn.
+  const { scrollHeight, scrollTop, clientHeight } = conversationHistory;
+  const wasAtEnd = scrollHeight - scrollTop - clientHeight <= NEAR_END;
+  useLayoutEffect(() => {
+    if ((asks || found) && wasAtEnd) conversationHistory.scrollTop = conversationHistory.scrollHeight;
+  }, [entry?.id, asks, found?.id]);
+
+  if (!entry) return null;
+  return [
+    found && html`<${PitchCard} key=${`pitch ${entry.id} ${found.id}`} member=${{ ...member, handle: agent.handle }}
+      pitch=${found.pitch} save=${({ name, look }) => saveNames(entry.id, { name, look })} />`,
+    asks && html`<${NameQuestion} key=${`question ${entry.id}`} name=${entry.label}
+      onAsk=${agent.write === true && entry.send === true ? askForPitch : null}
+      onName=${() => {
+        // The card can go while the dialog is open, so the dialog gives the focus back to the chat.
+        toHistory();
+        openNames(entry.id);
+      }}
+      onSkip=${() => skipName(entry.id)} leave=${toHistory} />`,
+  ];
+}
+
+let firstName = null;
+
+// index.js draws the cards of the list once the page has its first list. The place of the first name comes with them.
+function placeFirstName() {
+  if (firstName || !conversationHistory) return;
+  loadPitchStyle();
+  firstName = document.createElement("div");
+  firstName.className = "first-name";
+  conversationHistory.append(firstName);
+  render(html`<${FirstName} />`, firstName);
+}
+
 // The cards of all agents that ask, or the quiet line while the answers cannot be read.
 export function JoinCards({ onDone }) {
   const { state, line, agents } = useStore(agentsState);
   const passkeys = useStore(state => me(state).mode === "passkey");
+  useLayoutEffect(placeFirstName, []);
   if (state === "off") return html`<p class="agents-line">${line}</p>`;
   const asking = agents.filter(isAsking);
   return [

@@ -93,6 +93,10 @@ SCHEMA = (
         look TEXT,
         face TEXT)""",
 )
+# The agents that nobody is asked a chat name for any more: one that ever had a name, one with Skip, and each one that was
+# on the page before this table was. It is not in SCHEMA, because the first one that makes it must know those agents.
+NAME_ANSWERS = "CREATE TABLE name_answers (agent_id TEXT PRIMARY KEY)"
+HAS_NAME_ANSWERS = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'name_answers'"
 
 
 class No(Refusal):
@@ -223,6 +227,8 @@ class Catalog:
         self.finishing = threading.Lock()
         self.rows = {}  # room ID -> Row. A change puts a new dict here, so a reader needs no lock
         self.profiles = {}  # agent ID -> {"name", "look", "face"}: the one chat name and icon of each agent
+        self.before = None  # the agents on the page at this start, or None while they are not known (`open_catalog`)
+        self.answered = None  # the IDs of `name_answers`, or None while the file has no such table
         self.following = False  # `follow` runs, and asks for the linked agents itself
         self.unkept = False  # the last `follow` could not write the catalog
         self.trouble = None  # the line for the page while the catalog cannot be used
@@ -243,7 +249,19 @@ class Catalog:
                 for statement in SCHEMA:
                     connection.execute(statement)
                 connection.execute(f"PRAGMA user_version = {VERSION}")
+                asks = connection.execute(HAS_NAME_ANSWERS).fetchone() is not None
+                if not asks and self.before is not None:
+                    connection.execute(NAME_ANSWERS)
+                    connection.executemany("INSERT INTO name_answers (agent_id) VALUES (?)",
+                                           [(agent_id,) for agent_id in self.before])
+                    asks = True
                 yield connection
+                answered = None
+                if asks:
+                    # A name is an answer, and it stays one when the name goes again.
+                    connection.execute("INSERT OR IGNORE INTO name_answers (agent_id)"
+                                       " SELECT agent_id FROM agent_profiles WHERE name IS NOT NULL")
+                    answered = {row["agent_id"] for row in connection.execute("SELECT agent_id FROM name_answers")}
                 rows = self.read(connection)
                 kept = {row["agent_id"]: row["handle"] for row in connection.execute("SELECT agent_id, handle FROM agent_handles")}
                 profiles = {row["agent_id"]: {key: row[key] for key in ("name", "look", "face")}
@@ -254,6 +272,7 @@ class Catalog:
                 raise
             self.rows = rows
             self.profiles = profiles
+            self.answered = answered
             registry = self.settings.registry
             if registry.kept != kept:
                 # The registrations are read again with these: one without a handle gets the one that it had.
@@ -405,6 +424,32 @@ class Catalog:
         with self.change() as connection:
             connection.execute("INSERT OR REPLACE INTO agent_profiles (agent_id, name, look, face) VALUES (?, ?, ?, ?)",
                                (agent_id, name, look, face))
+
+    # The question for a chat name: once for each agent that is new on the page.
+
+    def unasked(self, agent_ids):
+        """Those of these allowed agents whose question for a chat name is still open. The first one makes the table: else
+        the next start would take it for an agent from before the update."""
+        known = self.before if self.answered is None else self.answered
+        if known is None:
+            return set()
+        waiting = {agent_id for agent_id in agent_ids if agent_id not in known}
+        if waiting and self.answered is None:
+            try:
+                with self.change():
+                    pass
+            except store.DATABASE_ERRORS:
+                # An answer could not be kept either, so nobody is asked. The next look tries again.
+                return set()
+            waiting -= self.answered
+        return waiting
+
+    def skip_name(self, agent_id):
+        """Close the question for good without a name. A ValueError when the catalog cannot keep the answer now."""
+        with self.change() as connection:
+            if connection.execute(HAS_NAME_ANSWERS).fetchone() is None:
+                raise ValueError("The agents from before the update are not known")
+            connection.execute("INSERT OR IGNORE INTO name_answers (agent_id) VALUES (?)", (agent_id,))
 
     def apply_profile(self, room_id, agent_id):
         """Write the one profile of an agent into one room, or clear what the room stored when there is none. A name
@@ -750,11 +795,25 @@ class Catalog:
 # What the start and the end of `serve` call.
 
 
+def agents_before(settings):
+    """The IDs of the agents that the person let on the page before this start, or None while the answers cannot be read.
+    One with "Not now" was never there, so it is new when it comes."""
+    powers = getattr(settings, "powers", None)
+    if powers is None:
+        return set()
+    with powers.lock:
+        powers.fresh()
+        if powers.trouble is not None:
+            return None
+        return {agent_id for agent_id, row in powers.rows.items() if row.state in ("allowed", "taken_back")}
+
+
 def open_catalog(settings):
     """Open the catalog of the server. When it cannot be used, the rooms of the configuration open as they stand, and
     the page gets a line that says why. Two rooms with one database file are a ValueError and stop the start."""
     from . import agents
     catalog = Catalog(settings)
+    catalog.before = agents_before(settings)
     try:
         catalog.start()
     except (*store.DATABASE_ERRORS, Refusal) as error:

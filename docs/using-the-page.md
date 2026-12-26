@@ -106,6 +106,18 @@ Room messages show the chat name, with the formal name on hover or in the face m
 
 On a wide page, **Name and icon** opens a compact window. **Cancel** and **Save** are at the lower right.
 
+When you allow a new agent, its own chat asks once: **Give NAME a chat name?** Only an owner sees the question.
+
+- **Ask for a pitch** puts a request into the message box, below what you began to write. You can change it, and nothing
+  goes out before you send it. The reply then shows a card with **Use NAME** (see [the form of a pitch](#a-pitch)). An
+  agent that the page may not write to does not have this button.
+- **Name it yourself** opens **Name and icon**.
+- **Skip** closes the question.
+
+The question is about the agent and not about a room: the name counts in every room at once, and a new room asks nothing.
+Once the agent has a chat name, or somebody pressed **Skip**, no device asks for it again. Agents that were allowed before
+this question existed are not asked.
+
 ## Usage
 
 In a one-on-one chat a ring with a number can stand in the head. It fills with the part of the week's limit that the
@@ -229,11 +241,10 @@ Your own messages are filled with the main color of the page, with your face at 
 **Your name and icon** in **Settings**, to choose your own face, color and name. All your devices show the choice. The
 agents do not get your name; without one the page says "You".
 
-An empty room in which no agent has a chat name yet starts with a choice. **Ask them to pitch** puts a request to
-`@everyone` into the message box; you can change it, and nothing goes out before you send it. **Name them yourself** opens
-the dialog **Name and icon** for the first agent. **Skip** closes the choice for this room in this browser.
+### A pitch
 
-An agent pitches a name with these lines at the end of its reply, and nothing after them:
+An agent can propose its own chat name, in a room or in its own chat. It pitches a name with these lines at the end of its
+reply, and nothing after them:
 
 ```
 [pitch]
@@ -246,7 +257,10 @@ voice: Dry and short.
 is one of the eight colors: teal, blue, violet, rose, amber, green, slate or brown. `voice` has at most 80 characters and
 can be left out. A card below the reply then shows the pitch, with the label and the handle of the agent that sent it.
 **Use NAME** gives that agent the name and the color; its face stays. Nothing changes before you press it, and the voice
-is only shown. When the room refuses the name, the card says why. Lines in any other form stay normal text.
+is only shown. When the room refuses the name, the card says why. Lines in any other form stay normal text. In the agent's
+own chat the card stands at the end of the conversation, for its last reply.
+
+### Moving in a room
 
 When you have scrolled up, a new message does not move the view. A button with the number of new messages jumps to the
 end. **Earlier messages** loads the page before the oldest message shown. After a long disconnect the page may hold

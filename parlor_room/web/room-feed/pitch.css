@@ -1,5 +1,5 @@
-/* The card of a pitch and the first page of an empty room (pitch.js): their layout. The look brings the colors, the face
-   and the corners. pitch.js links this file when a room opens. */
+/* The card of a pitch and the question for a name (pitch.js): their layout. The look brings the colors, the face and the
+   corners. pitch.js links this file when a room opens, and onboard/join-card.js does for the chat of an agent. */
 .pitch {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -17,12 +17,25 @@
 /* The line is there before its text, so that an answer moves nothing under a second press. */
 .pitch > .pitch-note { min-block-size: 1lh; }
 
-.first-page h2 { margin-block: 0 .5rem; }
-/* Two equal halves, or two rows where the words need them. */
-.empty-room.first-page .choices {
+/* Both at the end of the agent's own chat, as wide as its messages. */
+.first-name:empty { display: none; }
+.first-name {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
-  max-inline-size: 28rem;
+  gap: .5rem;
+  inline-size: min(100%, 50rem - 2 * var(--scrollbar));
   margin-inline: auto;
+  padding: 0 max(.5rem, var(--room-side) - var(--scrollbar)) 1rem;
 }
-.first-page > .quiet { min-inline-size: 44px; }
+.first-name > :is(.pitch, .name-question) {
+  min-inline-size: 0;
+  margin: 0;
+  padding: .75rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  background: var(--panel);
+  overflow-wrap: anywhere;
+}
+.name-question p { margin: 0; }
+.name-question .choices { display: flex; flex-wrap: wrap; margin-inline-start: calc(-.8rem - var(--tap-edge)); }
+.name-question button { min-inline-size: 44px; max-inline-size: 100%; }
+.name-question .pitch-note:empty { display: none; }
