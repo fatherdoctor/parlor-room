@@ -312,6 +312,7 @@ class FirstWakeTests(unittest.TestCase):
         return answer, "save it again" in said.getvalue()
 
     def register_again(self):
+        time.sleep(0.01)  # the mtime comes from a clock that moves in steps of some ms
         saved = self.root / "saved.json"
         saved.write_text("{}")
         os.replace(saved, self.root / "registration.json")

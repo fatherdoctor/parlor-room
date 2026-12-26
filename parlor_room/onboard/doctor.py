@@ -9,7 +9,6 @@ import ipaddress
 import json
 import os
 import re
-import secrets
 import shlex
 import shutil
 import socket
@@ -21,10 +20,10 @@ import unicodedata
 from pathlib import Path
 from typing import NamedTuple
 
-from .. import passkeys_command, sessions
+from .. import link_health, passkeys_command, registry, sessions
 from ..config_store import ConfigError, read_served_config, validated
 from ..site_config import NO_PASSKEY_NAME, openssl_is_fit, passkeys_missing
-from . import find, member_files
+from . import find, member_files, units
 from .paths import own_folder, site_file
 from .words import say, short
 
@@ -33,13 +32,12 @@ DEFAULT_CONFIG = "~/.config/parlor-room/config.json"
 SERVICE_FILE = "~/.config/systemd/user/parlor-room.service"
 ANSWER_SECONDS = 2
 FREE, OURS, OTHER = "free", "ours", "other"
-# The answers of `Links.helper`.
-RUNS, RESTARTED, STRANGE_SCREEN = "runs", "restarted", "strange_screen"
+# The answers of `Links.helper`, beside the words of `link_health.SENTENCES`. UNSEEN: it runs, and no gate answers us.
+RUNS, UNSEEN, RESTARTED, FAILED, STRANGE_SCREEN = "runs", "unseen", "restarted", "failed", "strange_screen"
 # Beside the powers in the answers of `Links.powers`: the owner's stop file for messages, and the states of an agent that
 # the person at the page did not allow, each with its sentence.
 STOPPED = "stopped"
 WAITING = {"asks": "waits", "not_now": "join_not_now", "taken_back": "join_taken_back"}
-MAX_STATUS = 64 * 1024
 
 
 class Line(NamedTuple):
@@ -60,18 +58,56 @@ class Links:
         self.answers = {}
 
     def helper(self, agent):
-        """RUNS, RESTARTED (the helper belongs to an earlier process, or it ended) or STRANGE_SCREEN."""
+        """RESTARTED (no helper runs), FAILED (its unit gave up), or what the gate of the helper that runs says: RUNS,
+        UNSEEN, STRANGE_SCREEN or a word of `link_health.SENTENCES`. A helper finds an agent that was started again by
+        itself, so another process is no fault while a helper runs."""
         record = self.records.get(agent.pid)
         if record is None:
             return None
-        if record.process != member_files.process_of(agent):
-            return RESTARTED
         if record.read("helper.json").get("registration") is None:
-            return None  # It is only read, and that needs no helper.
+            # It is only read, and that needs no helper. So nothing links its new process either.
+            return None if record.process == member_files.process_of(agent) else RESTARTED
         if not self.join.helpers(record.id):
-            return RESTARTED
+            return FAILED if unit_failed(record.id) else RESTARTED
         gate = record.read("session.json").get("gate_socket")
-        return STRANGE_SCREEN if isinstance(gate, str) and is_strange(gate) else RUNS
+        if not isinstance(gate, str):
+            return UNSEEN
+        word = link_health.look("gate", gate, os.geteuid())
+        if word == link_health.UNKNOWN:
+            return STRANGE_SCREEN if is_strange(gate, os.geteuid()) else RUNS
+        return word or (RUNS if self.is_answered(record) else UNSEEN)
+
+    @staticmethod
+    def is_answered(record):
+        """Whether the page runs as this account. A helper answers the account of its page and no other."""
+        return record.read("member.json").get("console_uid") == os.geteuid()
+
+    def ask_socket(self, record, kind, path):
+        """An empty text when nothing is wrong, a word of `link_health.SENTENCES`, or None: nothing to say."""
+        if not isinstance(path, str):
+            return None
+        return link_health.look(kind, path, os.geteuid()) or ("" if self.is_answered(record) else None)
+
+    def wake(self, agent):
+        """What the wake socket of the helper says, as `ask_socket`."""
+        record = self.records.get(agent.pid)
+        wake = None if record is None else record.read("helper.json").get("wake")
+        return self.ask_socket(record, "wake", wake.get("wake_socket")) if isinstance(wake, dict) else None
+
+    def bridge(self, agent):
+        """What the bridge of a Codex agent says, as `ask_socket`."""
+        record = self.records.get(agent.pid)
+        return None if record is None else self.ask_socket(record, "bridge", record.read("session.json").get("read_socket"))
+
+    def kept(self, agent):
+        """What `join` said about the place that keeps the helper, as sentences."""
+        record = self.records.get(agent.pid)
+        told = {} if record is None else record.read("helper.json")
+        if told.get("registration") is None:
+            return []
+        if told.get(units.MARK) == units.NOTHING:
+            return [say("nothing_keeps")]
+        return units.advice(units.USER, record) if units.is_enabled(record.id) else []
 
     def answer(self, record):
         """The answer of the page, asked once: a second question could get another one."""
@@ -112,23 +148,22 @@ class Links:
         return "the page does not take its link" if answer["answer"] == self.join.UNKNOWN else ""
 
 
-def is_strange(path):
-    """Whether the gate of a terminal says two times that it does not know the screen: once can be a moment between two
-    screens. A gate that does not answer us says nothing."""
-    for wait in (0.5, 0):
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
-                channel.settimeout(ANSWER_SECONDS)
-                channel.connect(path)
-                channel.sendall(json.dumps({"type": "status", "id": secrets.token_hex(16)}).encode() + b"\n")
-                with channel.makefile("rb") as source:
-                    answer = json.loads(source.readline(MAX_STATUS))
-        except (OSError, ValueError, RecursionError):
-            return False
-        if not isinstance(answer, dict) or answer.get("reason") != "unknown":
-            return False
-        time.sleep(wait)
-    return True
+def is_strange(path, uid):
+    """Whether a gate that just did not know its screen says so a second time: once can be a moment between two
+    screens."""
+    time.sleep(0.5)
+    return link_health.look("gate", path, uid) == link_health.UNKNOWN
+
+
+def unit_failed(identifier):
+    """Whether the unit of the helper gave up. It only asks."""
+    return units.is_enabled(identifier) and units.succeeds("systemctl", "--user", "is-failed", units.instance(identifier))
+
+
+def away_line(name, check, word):
+    """The line of one look: the sentence that the row of the page has for this word, or ok without a word."""
+    sentence = say("away", name=name, sentence=link_health.SENTENCES[word]) if word else None
+    return Line(f"{name}, {check}", sentence)
 
 
 def default_site():
@@ -264,7 +299,55 @@ def site_lines(path, site):
     if not settings.certificate:
         lines += [Line("address", say("open_site", address=address))
                   for address in settings.binds if not address.is_loopback]
+    return lines + hand_lines(settings)
+
+
+def hand_lines(settings):
+    """The agents that were linked with `link`. Only the site knows where their links lie. The files are read here and not
+    by the registry of the site, which would write records."""
+    lines = []
+    if not hasattr(socket, "SO_PEERCRED"):
+        return lines  # No helper can be asked on this system.
+    for grant in settings.registry.grants:
+        if not registry.safe_folder(grant):
+            continue
+        try:
+            files = sorted(filter(registry.FILE_NAME.fullmatch, os.listdir(grant.dir)))
+        except OSError:
+            continue
+        for file in files[:registry.MAX_FILES]:
+            lines += hand_link_lines(grant, file)
     return lines
+
+
+def hand_link_lines(grant, file):
+    """The lines of one link, or none for a link of `join`, which has `asks`."""
+    name = file.removesuffix(".json")
+    try:
+        raw = json.loads(registry.read_file(grant, os.path.join(grant.dir, file)) or b"")
+        if isinstance(raw, dict) and "asks" in raw:
+            return []
+        # Its process and its sockets can be gone: the looks say that better.
+        row = registry.verify(grant, raw, away=True)
+    except (ValueError, TypeError, KeyError, OSError, RecursionError):
+        return [Line(f"{name}, link", say("bad_link", name=name))]
+    name = row["label"] or name
+    lines = []
+    for kind, path, _ in link_health.helpers(row):
+        word = link_health.look(kind, path, grant.uid)
+        if word == link_health.UNKNOWN:
+            strange = is_strange(path, grant.uid)
+            lines.append(Line(f"{name}, {kind}", say("strange_by_hand", name=name) if strange else None))
+        else:
+            lines.append(away_line(name, kind, word))
+    gone = None
+    if not any(line.sentence for line in lines):
+        # No helper writes a new process into such a link, so the page takes it only while the one that it names lives.
+        try:
+            registry.verify(grant, raw)
+        except ValueError:
+            gone = link_health.NONE
+    return [away_line(name, "link", gone), *lines]
 
 
 def full_path():
@@ -280,14 +363,24 @@ def command_line(found):
 def agent_lines(agent, links):
     name = agent.name
     helper = links.helper(agent)
+    notes = [Line(f"{name}, kept", sentence, fault=False) for sentence in links.kept(agent)]
+    # `join` renews the rest too, so the other checks would only repeat these two.
     if helper == RESTARTED:
-        # `join` renews the rest too, so the other checks would only repeat this one.
-        return [Line(f"{name}, helper", say("restarted", name=name))]
+        return [Line(f"{name}, helper", say("restarted", name=name)), *notes]
+    if helper == FAILED:
+        return [away_line(name, "helper", link_health.NO_HELPER), *notes]
     lines = []
     if helper is not None:
-        lines.append(Line(f"{name}, helper"))
-        strange = say("strange_screen", name=name, short=short(name)) if helper == STRANGE_SCREEN else None
-        lines.append(Line(f"{name}, screen", strange))
+        lines += [Line(f"{name}, helper"), *notes]
+        if helper in link_health.SENTENCES:
+            lines.append(away_line(name, "session", helper))
+        elif helper != UNSEEN:
+            strange = say("strange_screen", name=name, short=short(name)) if helper == STRANGE_SCREEN else None
+            lines.append(Line(f"{name}, screen", strange))
+        for check, word in (("wake", links.wake(agent)), ("bridge", links.bridge(agent))):
+            # Both gates of a helper look at one session: the same word is said once.
+            if word is not None and word != helper:
+                lines.append(away_line(name, check, word))
     powers = links.powers(agent)
     if powers is not None:
         waits = next((sentence for state, sentence in WAITING.items() if state in powers), None)

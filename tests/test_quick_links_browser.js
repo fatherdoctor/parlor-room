@@ -1,5 +1,5 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
-// The size of the quick links in the menu: on a wide page that of the chats above them, and 44 px for a finger.
+// The size of the quick links in the menu: on a wide page the text of the chats above them on a row of one line, and 44 px for a finger.
 // All names and addresses are invented.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
@@ -35,7 +35,10 @@ for (const [view, width, height, touch] of [["a wide page", 2560, 1440, false], 
       const { chats, links } = await measure(page);
       assert.deepEqual([chats.count, links.count], [2, 2]);
       if (touch) assert.ok(links.height >= 44, `a finger has ${links.height} px`);
-      else assert.deepEqual(links, chats);
+      else {
+        assert.equal(links.height, 36);
+        assert.ok(links.step < chats.step, `a link takes ${links.step} px, a chat of two lines ${chats.step} px`);
+      }
       if (width > 704) assert.equal(links.text, chats.text);
     } finally {
       await browser.close();

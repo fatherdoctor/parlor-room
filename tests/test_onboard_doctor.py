@@ -15,19 +15,27 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room import sessions
+from parlor_room import link_health, sessions
 from parlor_room.access import Access, digest
 from parlor_room.challenges import Pending
 from parlor_room.first_setup import new_config
-from parlor_room.onboard import doctor
+from parlor_room.onboard import doctor, member_files, units
 from parlor_room.onboard.find import Agent
 from parlor_room.onboard.words import say
 from parlor_room.server import Server
 from parlor_room.sessions import Settings
 from parlor_room.site_config import NO_OPENSSL
 from test_access_passkeys import judged
+
+try:
+    import test_link_health as looks
+
+    from parlor_room.onboard import join
+except (ImportError, AttributeError):  # Windows has no gates. The tests that need these two are skipped there.
+    looks = join = None
 
 
 def agent(name="Rivet", **changes):
@@ -43,8 +51,8 @@ def faults(lines):
 
 
 class FakeLinks:
-    def __init__(self, helper=doctor.RUNS, powers=("write",), member=""):
-        self.answers = helper, powers, member
+    def __init__(self, helper=doctor.RUNS, powers=("write",), member="", wake="", bridge=None, kept=()):
+        self.answers = helper, powers, member, wake, bridge, kept
 
     def helper(self, _agent):
         return self.answers[0]
@@ -54,6 +62,19 @@ class FakeLinks:
 
     def member(self, _agent):
         return self.answers[2]
+
+    def wake(self, _agent):
+        return self.answers[3]
+
+    def bridge(self, _agent):
+        return self.answers[4]
+
+    def kept(self, _agent):
+        return self.answers[5]
+
+
+def away(word, name="Rivet"):
+    return say("away", name=name, sentence=link_health.SENTENCES[word])
 
 
 class OtherProgram(BaseHTTPRequestHandler):
@@ -221,7 +242,13 @@ class DoctorTests(unittest.TestCase):
             ("join_not_now", agent(program="codex", pane=None), FakeLinks(powers=("not_now",)), rivet, 1),
             ("join_taken_back", agent(), FakeLinks(powers=("taken_back",)), rivet, 1),
             ("no_member", agent(), FakeLinks(member="no answer"), {**rivet, "reason": "no answer"}, 1),
+            *[("away", agent(), links, {**rivet, "sentence": link_health.SENTENCES[word]}, 1) for word, links in (
+                ("no_helper", FakeLinks(helper=doctor.FAILED)), ("two", FakeLinks(helper="two", wake="two")),
+                ("no_receipt", FakeLinks(wake="no_receipt")),
+                ("not_open", FakeLinks(helper=doctor.UNSEEN, wake=None, bridge="not_open")))],
             # A note, and no fault.
+            ("nothing_keeps", agent(), FakeLinks(kept=[say("nothing_keeps")]), {}, 0),
+            ("no_linger", agent(), FakeLinks(kept=[say("no_linger", name="Rivet")]), rivet, 0),
             ("full_path", agent(has_command=False), FakeLinks(), {"path": doctor.full_path()}, 0),
             # Codex needs no pane, and nothing is said of an agent that no command has linked.
             (None, agent(program="codex", pane=None), FakeLinks(), {}, 0),
@@ -231,7 +258,148 @@ class DoctorTests(unittest.TestCase):
             with self.subTest(key):
                 status, lines = self.doctor(self.config, agents=[found], links=links)
                 self.assertEqual((status, faults(lines)),
-                                 (expected, [say(key, **values)] if key else []))
+                                 (expected, say(key, **values).splitlines() if key else []))
+
+    def stand_in(self, kind, answer):
+        """The path of a helper socket that gives this answer."""
+        self.count = getattr(self, "count", 0) + 1
+        path = self.root / f"{self.count}.sock"
+        if answer != looks.ABSENT:
+            self.addCleanup(looks.StandIn(path, kind, answer, []).end)
+        return str(path)
+
+    def linked(self, program="claude", noted=(20, 200), console=None, kept_by=None, **answers):
+        """The files of `join` for the agent Rivet, with stand-ins for the sockets of its helper."""
+        folder = member_files.agents_folder() / f"{program}-rivet"
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        link = self.root / f"{folder.name}.json"
+        link.write_text("{}")
+        answers = {**({"bridge": looks.WELL["bridge"]} if program == "codex"
+                      else {kind: looks.WELL[kind] for kind in ("gate", "wake")}), **answers}
+        paths = {kind: self.stand_in(kind, answer) for kind, answer in answers.items()}
+        session = {"read_socket": paths["bridge"]} if program == "codex" else {"gate_socket": paths["gate"]}
+        files = {
+            "agent.json": {"id": folder.name, "program": program, "name": "Rivet", "folder": "/work/rivet"},
+            "member.json": {"owner_process": dict(zip(("pid", "start_ticks"), noted, strict=True)),
+                            "console_uid": os.geteuid() if console is None else console, "token": "f" * 64},
+            "session.json": {**session, "owner_tag": "e" * 32},
+            "helper.json": {"link": str(link), "registration": str(folder / "session.json"),
+                            "wake": {"wake_socket": paths["wake"]} if "wake" in paths else None,
+                            **({"kept_by": kept_by} if kept_by else {})}}
+        for name, value in files.items():
+            member_files.put(folder / name, value)
+
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.path.exists("/proc/self/stat"),
+                         "requires /proc and SO_PEERCRED")
+    def test_what_the_files_and_the_sockets_of_a_linked_agent_say(self):
+        self.site()
+        rivet = {"name": "Rivet", "short": "rivet"}
+        gone = {"noted": (2 ** 30, 1)}  # The process of the files ended, and the agent runs in another one.
+        two = {"available": False, "reason": "unavailable", "away": "two"}
+        unknown = {"available": True, "ready": False, "reason": "unknown"}
+        failed = {"runs": False, "unit": True, "failed": True}
+        # What the files and the sockets are, what the computer says, the sentences and the exit status.
+        cases = [
+            ("all well", {}, {}, [], 0),
+            ("codex well", {"program": "codex"}, {}, [], 0),
+            ("wake socket absent", {"wake": looks.ABSENT}, {}, [away("no_helper")], 1),
+            ("wake socket with a word", {"wake": {"up": True, "available": False, "reason": "two"}}, {}, [away("two")], 1),
+            ("both with one word", {"gate": two, "wake": {"up": True, "available": False, "reason": "two"}}, {},
+             [away("two")], 1),
+            ("unknown two times", {"gate": unknown}, {}, [say("strange_screen", **rivet)], 1),
+            ("bridge with a reason", {"program": "codex", "bridge": {"up": True, "codex_available": True,
+                                                                     "reason": "old_server"}}, {}, [away("old_server")], 1),
+            ("bridge absent", {"program": "codex", "bridge": looks.ABSENT}, {}, [away("no_helper")], 1),
+            ("started again and linked by itself", gone, {}, [], 0),
+            ("started again with no helper", gone, {"runs": False}, [say("restarted", **rivet)], 1),
+            ("failed unit", {}, failed, [away("no_helper")], 1),
+            ("failed unit of codex", {"program": "codex"}, failed, [away("no_helper")], 1),
+            ("ended unit that did not fail", {}, {"runs": False, "unit": True}, [say("restarted", **rivet)], 1),
+            ("nothing keeps it", {"kept_by": "nothing"}, {}, [say("nothing_keeps")], 0),
+            ("nothing kept it, and it ended", {"kept_by": "nothing"}, {"runs": False},
+             [say("restarted", **rivet), say("nothing_keeps")], 1),
+            ("unit with no linger", {}, {"unit": True, "linger": "no"}, [say("no_linger", **rivet)], 0),
+            ("unit with linger", {}, {"unit": True}, [], 0),
+        ]
+        for name, files, computer, expected, code in cases:
+            with self.subTest(name):
+                status, lines = self.look_at(files, **computer)
+                self.assertEqual((status, faults(lines)), (code, "\n".join(expected).splitlines()))
+                for value in ("f" * 64, "e" * 32, "/work/rivet"):
+                    self.assertNotIn(value, "\n".join(lines))
+
+        # The page of another account: its helper gives us no answer, and nothing is said of its gates.
+        status, lines = self.look_at({"console": os.geteuid() + 1, "gate": looks.CLOSES, "wake": looks.CLOSES})
+        self.assertEqual((status, [line for line in lines if "Rivet, screen" in line or "Rivet, wake" in line]), (0, []))
+        self.assertIn("ok: Rivet, helper", lines)
+
+    def look_at(self, files, runs=True, unit=False, failed=False, linger="yes"):
+        """`doctor` over the files of `linked`, on a computer that says this of the helper and what keeps it."""
+        def call(program, *_):
+            return SimpleNamespace(returncode=0 if program == "loginctl" or failed else 1, stdout=f"Linger={linger}\n")
+
+        self.linked(**files)
+        with (patch.object(join, "helpers", return_value=[1] if runs else []), patch.object(units, "call", call),
+              patch.object(units, "is_enabled", return_value=unit),
+              patch.object(join, "ask", return_value={"answer": "allowed", "write": True, "wake": True})):
+            result = self.doctor(self.config, agents=[agent(program=files.get("program", "claude"))])
+        shutil.rmtree(member_files.agents_folder())
+        return result
+
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.path.exists("/proc/self/stat") and os.geteuid(),
+                         "requires /proc, SO_PEERCRED and an account that is not root")
+    def test_an_agent_that_was_linked_by_hand(self):
+        self.site()
+        root = self.root.resolve()
+        links = root / "links"
+        links.mkdir(mode=0o700)
+        transcript = root / "one.jsonl"
+        transcript.write_text("")
+        config = json.loads(self.config.read_text())
+        config["registrations"] = [{"uid": os.geteuid(), "dir": str(links), "providers": ["claude", "codex"],
+                                    "roots": [str(root)], "send": True}]
+        self.config.write_text(json.dumps(config))
+        claude = {"id": "kite", "label": "Kite", "provider": "claude", "transcript": str(transcript)}
+        codex = {"id": "kite", "label": "Kite", "provider": "codex"}
+        ended = {"owner_process": {"pid": 2 ** 30, "start_ticks": 1}}
+        value = "d" * 64
+        unknown = {"available": True, "ready": False, "reason": "unknown"}
+
+        def gate(answer):
+            return {**claude, "send": True, "input_socket": self.stand_in("gate", answer)}
+
+        def wake(answer):
+            return {**claude, "token_sha256": value, "wake_socket": self.stand_in("wake", answer)}
+
+        def bridge(answer):
+            return {**codex, "read_socket": self.stand_in("bridge", answer)}
+
+        # The link, the sentences (None: nothing is said of it), and whether the link itself is ok.
+        cases = [
+            ("gate well", gate(looks.WELL["gate"]), [], True),
+            ("gate absent", gate(looks.ABSENT), [away("no_helper", "Kite")], True),
+            ("gate unknown two times", gate(unknown), [say("strange_by_hand", name="Kite")], True),
+            ("gate well, and the process ended", {**gate(looks.WELL["gate"]), **ended}, [away("none", "Kite")], False),
+            ("wake well", wake(looks.WELL["wake"]), [], True),
+            ("wake absent", wake(looks.ABSENT), [away("no_helper", "Kite")], True),
+            ("bridge well", bridge(looks.WELL["bridge"]), [], True),
+            ("bridge with a reason", bridge({"up": True, "codex_available": False, "reason": "not_open"}),
+             [away("not_open", "Kite")], True),
+            ("only read", claude, [], True),
+            ("only read, and ended", {**claude, **ended}, [away("none", "Kite")], False),
+            ("not valid", {**claude, "other": value}, [say("bad_link", name="kite")], False),
+            # `join` made it: its own checks speak for it.
+            ("asks", {**claude, "asks": {}}, [], False),
+        ]
+        path = links / "kite.json"
+        for name, row, expected, link_ok in cases:
+            with self.subTest(name):
+                path.write_text(json.dumps(row))
+                path.chmod(0o600)
+                status, lines = self.doctor(self.config)
+                self.assertEqual((status, faults(lines)), (int(bool(expected)), expected))
+                self.assertEqual("ok: Kite, link" in lines, link_ok)
+                self.assertNotIn(value, "\n".join(lines))
 
     def test_the_frame_keeps_signs_and_no_word(self):
         self.assertEqual(doctor.frame("● Été 42?\n────\n❯ plover\n"), "● xxx 00?\n────\n❯ xxxxxx\n")

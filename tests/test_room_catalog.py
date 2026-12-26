@@ -15,8 +15,10 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from parlor_room import settings_api as page_settings
 from parlor_room.main import main
 from parlor_room.room import agents, catalog, images, members, pipeline, settings_api, store, wake
 from parlor_room.room.pipeline import Message, PostContext, Principal, Refusal
@@ -214,6 +216,148 @@ class LimitTests(RoomsCase):
         self.assertEqual((gone.member_id, gone.handle, gone.wake_socket), ("moss", "moss", None))
         for digest in ("", "0" * 64):
             self.assertIs(members.Identity.holds(gone, digest or "e3b0c442" * 8), False)
+
+
+class ProfileTests(RoomsCase):
+    """An agent has one chat name and one face over all rooms; the start unifies what the rooms stored apart."""
+
+    blocks = (("desk", [row_of("rivet"), row_of("moss")],),)
+
+    def stored(self, room_id, member_id="rivet"):
+        return self.query(room_id, "SELECT name, look, face FROM room_profile WHERE member_id = ?", member_id)
+
+    def test_one_chat_name_and_face_for_the_agent_in_every_room(self):
+        self.open()
+        hall = self.rooms.create("Hall", ["rivet", "kite"]).id
+        # Each room stores its own name and face for the same agent, as an older server left them.
+        for room_id, name in (("desk", "Rivet here"), (hall, "Rivet there")):
+            with store.transaction(room_id) as tx:
+                members.set_profile(tx, "rivet", name, "teal", "owl")
+        with store.transaction("desk") as tx:
+            members.Handles.set(tx, "rivet", "rivet-x")
+        self.count += 1
+        pipeline.member_note(pipeline.real_gates(), PostContext(
+            "desk", Principal("rivet", "agent"), f"{self.count:032x}", "Blue it is."))
+        self.say("desk", "Water the beans.")
+        messages = self.query("desk", "SELECT seq, sender_id, body FROM messages")
+        handles = self.query("desk", 'SELECT handle, member_id, "current" FROM room_handles ORDER BY rowid')
+        self.open()
+        # The oldest room gives the one name and face; the messages and the reserved old handle stay.
+        self.assertEqual(self.rooms.profile_of("rivet"), {"name": "Rivet here", "look": "teal", "face": "owl"})
+        self.assertEqual((self.stored("desk"), self.stored(hall)), ([("Rivet here", "teal", "owl")],) * 2)
+        self.assertEqual(self.query("desk", "SELECT seq, sender_id, body FROM messages"), messages)
+        self.assertEqual(self.query("desk", 'SELECT handle, member_id, "current" FROM room_handles ORDER BY rowid'), handles)
+        # A new room and an add take the one profile with them.
+        garden = self.rooms.create("Garden", ["rivet"])
+        self.assertEqual(self.stored(garden.id), [("Rivet here", "teal", "owl")])
+        meadow = self.rooms.create("Meadow", ["moss"])
+        self.change("add", meadow.id, "rivet")
+        self.assertEqual(self.stored(meadow.id), [("Rivet here", "teal", "owl")])
+
+    def test_a_room_that_already_shows_the_one_name_is_not_rewritten(self):
+        self.blocks = (("desk", [row_of("rivet", profile={"name": "Rivet here"})],),)
+        self.open()
+        hall = self.rooms.create("Hall", ["rivet"]).id
+        for room_id, name in (("desk", None), (hall, "Rivet here")):
+            with store.transaction(room_id) as tx:
+                members.set_profile(tx, "rivet", name, "teal", "owl")
+        self.open()  # The one name is saved now; desk shows it through its configuration.
+        with patch.object(catalog.Catalog, "apply_profile") as applied:
+            self.open()
+        self.assertEqual(applied.call_count, 0)
+
+    def test_a_failed_profile_write_leaves_the_start_and_the_rooms_alone(self):
+        self.open()
+        with store.transaction("desk") as tx:
+            members.set_profile(tx, "rivet", "Rivet here", None, None)
+        with patch.object(catalog.Catalog, "set_profile", side_effect=sqlite3.OperationalError):
+            self.open()
+        self.assertEqual(self.stored("desk"), [("Rivet here", None, None)])
+
+    def test_one_start_fills_a_room_without_a_row_and_checks_its_clashes(self):
+        self.open()
+        hall = self.rooms.create("Hall", ["rivet", "kite"]).id
+        with store.transaction(hall) as tx:
+            members.set_profile(tx, "rivet", "Harbor", "teal", "owl")
+        self.open()
+        self.assertEqual((self.stored("desk"), self.stored(hall)), ([("Harbor", "teal", "owl")],) * 2)
+
+        garden = self.rooms.create("Garden", ["kite", "moss"]).id
+        meadow = self.rooms.create("Meadow", ["kite"]).id
+        orchard = self.rooms.create("Orchard", ["kite"]).id
+        with store.transaction(meadow) as tx:
+            members.set_profile(tx, "kite", "Moss", None, None)
+        with store.transaction(orchard) as tx:
+            members.set_profile(tx, "kite", "Beacon", None, None)
+        self.open()
+        self.assertEqual(self.rooms.profile_of("kite")["name"], "Beacon")
+        self.assertEqual((self.stored(garden, "kite"), self.stored(meadow, "kite"), self.stored(orchard, "kite")),
+                         ([("Beacon", None, None)],) * 3)
+
+    def test_a_removed_member_that_comes_back_takes_the_new_or_cleared_name(self):
+        self.open()
+        hall = self.rooms.create("Hall", ["rivet", "kite"]).id
+        settings_api.profile(pipeline.real_gates(), "desk", "rivet",
+                             {"name": "Old", "look": "teal", "face": "owl"}, self.settings)
+        self.change("remove", hall, "rivet")
+        self.rooms.set_profile("rivet", "Harbor", "rose", "frog")
+        with store.transaction("desk") as tx:
+            members.set_profile(tx, "rivet", "Harbor", "rose", "frog")
+        self.change("add", hall, "rivet")
+        self.assertEqual(self.stored(hall), [("Harbor", "rose", "frog")])
+        self.open()
+        self.assertEqual((self.stored("desk"), self.stored(hall)), ([("Harbor", "rose", "frog")],) * 2)
+
+        self.change("remove", hall, "rivet")
+        self.rooms.set_profile("rivet", None, None, None)
+        with store.transaction("desk") as tx:
+            members.set_profile(tx, "rivet", None, None, None)
+        self.change("add", hall, "rivet")
+        self.assertEqual(self.stored(hall), [])
+        self.open()
+        self.assertEqual((self.stored("desk"), self.stored(hall)), ([], []))
+
+    def test_a_second_room_that_fails_answers_503_and_the_next_start_keeps_the_new_name(self):
+        self.open()
+        hall = self.rooms.create("Hall", ["rivet", "kite"]).id
+        settings_api.profile(pipeline.real_gates(), "desk", "rivet",
+                             {"name": "Old", "look": "teal", "face": "owl"}, self.settings)
+        real = members.set_profile
+
+        def flaky(tx, member_id, name, look, face):
+            if tx.room.id == hall:
+                raise sqlite3.OperationalError("locked")
+            return real(tx, member_id, name, look, face)
+
+        request = SimpleNamespace(
+            settings=self.settings,
+            body={"room": "desk", "member": "rivet", "name": "Beacon", "look": "rose", "face": "frog"},
+            device=SimpleNamespace(allowed=lambda: True))
+        with patch.object(members, "set_profile", flaky):
+            response = settings_api.ROUTES["POST", "/api/room/profile"].handler(request)
+        self.assertEqual((response.code, response.data["error"]), (503, "room_unavailable"))
+        self.open()
+        self.assertEqual((self.stored("desk"), self.stored(hall)), ([("Beacon", "rose", "frog")],) * 2)
+
+        chat_request = SimpleNamespace(
+            settings=self.settings,
+            body={"chat": "rivet", "name": None, "room_name": "Harbor", "look": "teal", "face": "owl"},
+            device=SimpleNamespace(allowed=lambda: True))
+        with patch.object(members, "set_profile", flaky):
+            response = page_settings.ROUTES["POST", "/api/settings/chat"].handler(chat_request)
+        self.assertEqual((response.code, response.data["error"]), (503, "room_unavailable"))
+        self.open()
+        self.assertEqual((self.stored("desk"), self.stored(hall)), ([("Harbor", "teal", "owl")],) * 2)
+
+        clear_request = SimpleNamespace(
+            settings=self.settings,
+            body={"room": "desk", "member": "rivet", "name": None, "look": None, "face": None},
+            device=SimpleNamespace(allowed=lambda: True))
+        with patch.object(members, "set_profile", flaky):
+            response = settings_api.ROUTES["POST", "/api/room/profile"].handler(clear_request)
+        self.assertEqual((response.code, response.data["error"]), (503, "room_unavailable"))
+        self.open()
+        self.assertEqual((self.stored("desk"), self.stored(hall)), ([], []))
 
 
 class ImportTests(RoomsCase):

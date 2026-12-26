@@ -314,6 +314,17 @@ test("with no linked agent the list is one line with a link to the docs", async 
   }
 });
 
+test("the agent list shows the formal name, and the chat name beside the @ name when they differ", async () => {
+  await withPage(async ({ dialog, button }) => {
+    await button.click();
+    const row = id => dialog.locator(`[data-agent="${id}"]`);
+    assert.equal(await row("rivet").locator(".name").textContent(), "Review desk", "the formal name");
+    assert.equal(await row("rivet").locator("small").first().textContent(), "Rivet · @rivet", "the chat name and the @ name");
+    assert.equal(await row("moss").locator(".name").textContent(), "Moss", "the one name when they agree");
+    assert.equal(await row("moss").locator("small").first().textContent(), "@moss");
+  }, { agents: [{ ...rivet, list_name: "Review desk", profile: { name: "Rivet", look: null, face: null } }, moss] });
+});
+
 test("a refusal is one sentence, and the dialog keeps the name and the ticks", async () => {
   const answers = [[{ error: "limit" }, /limit/], [{ error: "not_linked", agent: "rivet" }, /^Rivet is not linked/]];
   for (const [json, words] of answers) {
@@ -515,6 +526,16 @@ for (const width of WIDTHS) {
     }, { width, rooms: [trio] });
   });
 }
+
+test("the order list holds the formal name beside the chat name when they differ", async () => {
+  await withPage(async ({ emit, dialog, choose }) => {
+    const members = snapshotOf(trio).members.map(member => member.id === "rivet" ? { ...member, list_name: "Review desk" } : member);
+    await emit(snapshotOf(trio, { members }));
+    await choose("Answers in order");
+    assert.equal(await dialog.locator('.agent-order [data-agent="rivet"] .name').textContent(), "Rivet Review desk");
+    assert.equal(await dialog.locator(".agent-order .list-name").count(), 1, "the others keep the one name");
+  }, { rooms: [trio] });
+});
 
 test("a refused save of the order keeps it, and a change of a second device shows how it is now", async () => {
   const answers = [{ status: 503, json: { error: "policy_unavailable" } }, { status: 409, json: { error: "stale_revision" } }];
