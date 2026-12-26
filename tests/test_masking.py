@@ -89,8 +89,6 @@ class MaskingTests(unittest.TestCase):
             ("uuid", "123e4567-e89b-12d3-a456-426614174000"),
             ("word_risk", "risk-" + "x" * 40),
             ("bracketed_word", "[a" + ("s" + "k-") + "x" * 40),
-            ("word_prefixed", "my_" + ("gh" + "p_") + "x" * 40),
-            ("unicode_word_prefixed", "é" + ("gh" + "p_") + "x" * 40),
             ("plain_url_creds", "https://" + "alice" + ":" + "sample-" + "pass-12345" + "@" + "example.test/path"),
             ("path", "/home/user/project/file.py"),
             ("base64_blob", "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5+/=="),
@@ -100,6 +98,55 @@ class MaskingTests(unittest.TestCase):
         for name, sample in cases:
             with self.subTest(case=name):
                 self.assertEqual(mask_text(sample), sample)
+
+    def test_tokens_directly_after_a_word_character(self):
+        tail40 = "x" * 40
+        pat = "github" + "_pat_"
+        glued = [
+            *(("gh" + kind + "_", ("gh" + kind + "_") + "x1" * 18) for kind in "pour"),
+            ("github_pat", pat + "x" * 22 + "_" + "x" * 59),
+            ("ghp without a digit", ("gh" + "p_") + tail40),
+        ]
+        cases = [
+            (f"{name} after {before}", f"{before}{value} after", f"{before}{MASKED} after")
+            for name, value in glued
+            for before in ("a", "7", "_", "my_", "é")
+        ]
+        cases.append(("ghp before -", "QUJD" + ("gh" + "p_") + "x1" * 18 + "-rest", f"QUJD{MASKED}-rest"))
+        full_pat = pat + "x" * 22 + "_" + "x" * 59
+        cases.append(("pat with a longer tail", "a" + full_pat + "x1" * 9, "a" + MASKED))
+        cases.append(("pat before _", "a" + full_pat + "_rest", f"a{MASKED}_rest"))
+        stays = [
+            # These shapes keep the word edge.
+            *((f"{name} after {before}", before + value)
+              for name, value in (("glpat", ("gl" + "pat-") + secrets.token_hex(16)),
+                                  ("ghs", ("gh" + "s_") + "x1" * 20),
+                                  ("sk-ant", ("sk-" + "ant-") + tail40))
+              for before in ("a", "7", "_", "é")),
+            ("word and hash", "highs_" + "a1b2" * 10),
+            ("word and camelCase", "highs_" + "andLowsOfTheTemperatureOverTheLastSevenDays"),
+            ("slug", "ta" + "sk-" + "ant-colony-optimization-for-routing"),
+            ("snake_case highs", "daily_highs_and_lows_of_the_temperature_over_the_last_week"),
+            ("snake_case ghp", "my_" + ("gh" + "p_") + "x1" * 20 + "_name"),
+            ("slug glpat", "rotate_" + ("gl" + "pat-") + "expiration-reminder-for-2026"),
+            ("snake_case pat", "rotate_" + pat + "expiration_reminder_days"),
+            ("test name pat", "load_" + pat + "returnsNothingWhenFileIsMissing"),
+            ("base64 ghp", "QUJD" + "ghp" + "A1b2" * 20 + "+/=="),
+            ("base64 glpat", "QUJD" + "glpat" + "+" + "A1b2" * 20 + "=="),
+            ("other shape", "a" + ("np" + "m_") + tail40),
+        ]
+        cases.extend((name, text, text) for name, text in stays)
+        # Long input: many prefixes in one run, as near misses.
+        count = 1024 * 1024 // 7
+        long_text = "a" + ("gl" + "pat_" + "gl" + "pat-" + "x_") * (count // 2)
+        cases.append(("long glpat near misses", long_text, long_text))
+        long_text = ("_" + pat + "x" * 22 + "_" + "x" * 58) * (count // 13)
+        cases.append(("long pat near misses", long_text, long_text))
+        long_text = "a" + ("gh" + "p_" + "xxx") * count
+        cases.append(("long ghp near misses", long_text, long_text))
+        for name, text, expected in cases:
+            with self.subTest(case=name):
+                self.assertTrue(mask_text(text) == expected)
 
     def test_one_mib_near_misses_come_back_unchanged(self):
         chunk = (
