@@ -399,9 +399,15 @@ for (const viewport of VIEWS) {
 
         await page.locator("#open-menu").click();
         await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
-        await page.locator("#settings-dialog[open]").waitFor();
+        const settings = page.locator("#settings-dialog[open]");
+        await settings.waitFor();
+        await settings.evaluate(dialog => {
+          // The close handler restores focus after the dialog loses its open attribute.
+          window.settingsClosed = new Promise(resolve => dialog.addEventListener("close", () => resolve(), { once: true }));
+        });
         await page.keyboard.press("Escape");
-        await page.locator("#settings-dialog[open]").waitFor({ state: "detached" });
+        await page.evaluate(() => window.settingsClosed);
+        await settings.waitFor({ state: "detached" });
 
         await rowOf(page, "demo").focus();
         await page.keyboard.press("Enter");

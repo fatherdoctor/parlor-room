@@ -247,9 +247,8 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
   async function free(old) {
     if (sent.current) return false;
     sent.current = true;
-    const { name: shown, look: chosen, face: drawnFace } = subject.profile ?? {};
     try {
-      await save({ name: text(shown), look: chosen ?? null, face: drawnFace ?? null, free: old });
+      await save({ free: old });
     } finally {
       sent.current = false;
     }
@@ -270,7 +269,7 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
   // The row that holds the label of the name in the rooms is `name-line` too, so that the row above a name field keeps the
   // height of the person's one, and stands above the faces as it does there.
   return html`
-    <dialog class="room-dialog rename" ref=${dialog} aria-labelledby="rename-title" onClose=${onClose}>
+    <dialog class="room-dialog rename desktop-window desktop-compact" ref=${dialog} aria-labelledby="rename-title" onClose=${onClose}>
       <form class="name-form" noValidate onSubmit=${send}>
         <div class="dialog-head" data-role=${person ? "operator" : "agent"}>
           <${Face} member=${drawn} />
@@ -351,7 +350,7 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
           ${note("look")}
         </div>
         ${note("")}
-        <div class="actions">
+        <div class="actions desktop-actions">
           <button type="button" class="secondary" onClick=${() => dialog.current.close()}>Cancel</button>
           <button type="submit" class="primary" onClick=${event => {
             // The second press of a double click sends nothing, also when the first one was refused at once.

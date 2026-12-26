@@ -245,6 +245,16 @@
   overflow: auto;
 }
 .member-menu::backdrop { background: none; }
+@media (min-width: 44.0625rem) {
+  .member-menu.member-question { inset: 0; margin: auto; }
+  .member-question::backdrop { background: var(--backdrop); }
+  .member-question .menu-body { padding: 0; }
+  .menu-body > .actions.desktop-actions { display: flex; }
+  .member-menu .menu-items > button { min-height: 2rem; font-size: .875rem; }
+}
+@media (min-width: 44.0625rem) and (any-pointer: coarse) {
+  .member-menu .menu-items > button, .member-question button { min-width: 44px; min-height: 44px; }
+}
 .menu-body { padding: .5rem .75rem; }
 .menu-items { display: grid; }
 .menu-items > button { padding-inline: 0; border: 0; text-align: start; }

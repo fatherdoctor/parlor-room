@@ -182,6 +182,8 @@ const CONTROLS = [
   ["the own name, from the list of the members", page => page.locator('.room-side .member[data-role="operator"] button.name').click(), NAMING],
   ["the own name in Settings", async page => {
     await menuEntry(page, "Settings");
+    await page.getByRole("navigation", { name: "Settings sections" })
+      .getByRole("button", { name: "Your name and icon" }).click();
     await page.locator(".person-choice").click();
   }, `${NAMING}, .person-choice`],
 ];

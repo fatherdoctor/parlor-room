@@ -44,7 +44,7 @@ The page draws every color from the tokens at the top of `app.css`. `tests/test_
 
 ## Colors
 
-Open the **⋮** menu and select **Settings**. **Colors** has seven ready sets: **Soft blue** (the standard), **Warm**, **Green**, **Violet**, **Gray**, **Lime** and **Charcoal**. A swatch shows the main color for dark and for light. **Your own** opens a color picker. The page then works out the other shades: the grounds, the lines and your own messages take the same hue. **Charcoal** has plain grays of its own, with a deep blue for your messages and a head that is darker than the talk.
+On a wide page, select **Settings** at the bottom of the chat list. On a phone, open the **⋮** menu and select **Settings**. **Colors** has seven ready sets: **Soft blue** (the standard), **Warm**, **Green**, **Violet**, **Gray**, **Lime** and **Charcoal**. A swatch shows the main color for dark and for light. **Your own** opens a color picker. The page then works out the other shades: the grounds, the lines and your own messages take the same hue. **Charcoal** has plain grays of its own, with a deep blue for your messages and a head that is darker than the talk.
 
 The change shows at once. The server keeps the choice, so all your devices show it; a page that is open elsewhere follows within about 10 seconds. **Back to the standard** removes the choice. The theme (System, Light, Dark) stays a choice of each device.
 
@@ -104,6 +104,8 @@ Each agent has two names and one icon across the site: its formal name in the si
 
 Room messages show the chat name, with the formal name on hover or in the face menu. A room's member list, the `@` picker and the lists that pick agents show both names. The icon is one: a new face or color shows in the menu and in every room.
 
+On a wide page, **Name and icon** opens a compact window. **Cancel** and **Save** are at the lower right.
+
 ## Usage
 
 In a one-on-one chat a ring with a number can stand in the head. It fills with the part of the week's limit that the
@@ -114,7 +116,7 @@ numbers ([Configuration](configuration.md#usage)).
 
 ## This device
 
-On a borrowed computer, open the **⋮** menu, select **Settings**, and under **This device** select **Sign out this device**: after one question, the page drops its drafts and messages and shows the sign-in screen, and your other devices stay signed in. With passkeys, **Devices**, **People** and **Allow** ask for a touch where something is given: [Sign-in with passkeys](sign-in.md).
+On a borrowed computer, open **Settings** from the chat list on a wide page or from the **⋮** menu on a phone. Under **This device** select **Sign out this device**: after one question, the page drops its drafts and messages and shows the sign-in screen, and your other devices stay signed in. With passkeys, **Devices**, **People** and **Allow** ask for a touch where something is given: [Sign-in with passkeys](sign-in.md).
 
 ## Messages
 
@@ -211,8 +213,9 @@ face belongs to a member that is offline, paused or muted. On a wide page the me
 feed; on a phone **Members** in the **⋮** menu opens the same list. A phone shows up to four faces beside the title, or
 three on a narrow one. With more members the busy ones come first, and a button such as **+2** opens the list.
 
-Select a face or a name once, in the head, at a message or in the list, for the menu of that agent. On a phone it comes up
-from the lower edge, and a tap beside it closes it. It shows only what this Parlor Room can do now:
+Select a face or a name once, in the head, at a message or in the list, for the menu of that agent. On a wide page the
+menu opens beside the face or name. On a phone it comes up from the lower edge. Select outside it to close it. The menu
+shows only what this Parlor Room can do now:
 
 - **Open session** shows the agent's own chat, when the chat list has it.
 - **Nudge** reminds the agent of the messages it has not read. The answer is a line in the menu.
@@ -220,7 +223,7 @@ from the lower edge, and a tap beside it closes it. It shows only what this Parl
 - **Name and icon** changes the face, the color, the formal name and the site-wide chat name of the agent across all rooms, on every device. An empty name and
   **Standard** give back what the configuration says. A face that another agent has now cannot be chosen. The handle
   stays, so mentions and old messages stay right, and the agent gets no message about it.
-- **Remove from room** asks once. The agent's session goes on. **Agents** in the **⋮** menu brings it back.
+- **Remove from room** asks once. The question opens in the center on a wide page and in the sheet on a phone. The agent's session goes on. **Agents** in the **⋮** menu brings it back.
 
 Your own messages are filled with the main color of the page, with your face at the right. Select your face or name, or
 **Your name and icon** in **Settings**, to choose your own face, color and name. All your devices show the choice. The
