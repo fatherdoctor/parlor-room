@@ -4,6 +4,7 @@ import json
 import re
 
 from . import pictures
+from .sessions import remote_views
 from .room.api import refusing
 from .onboard.powers import under_tap
 from .person import read_person
@@ -16,7 +17,7 @@ from .settings_api import chat_group, described, kept_order, ordered_rows, read_
 # not reach a viewer: one that a session or an adapter adds later is shown only when it is added here too.
 # Left out of a snapshot: `controls`, and what is about a message of the page (`delivery`, `delivery_id`, `taken_back`,
 # `sent_as`, `hold`). Left out of a summary: `pending`.
-VIEWER_ROW = ("id", "label", "provider", "send", "approvals", "multiline", "kind", "given", "summary")
+VIEWER_ROW = ("id", "label", "provider", "send", "approvals", "multiline", "kind", "given", "summary", "host")
 VIEWER_SUMMARY = ("status", "working", "lastActivity", "lastReply", "newReplies")
 VIEWER_SNAPSHOT = ("events", "pending", "status", "send", "generation", "earlier", "last_activity", "turn_started_at",
                    "phase", "context", "last_reply")
@@ -43,6 +44,8 @@ def chosen(data, keys, fixed=None):
 
 def viewer_row(row):
     shown = chosen(row, VIEWER_ROW, VIEWER_ROW_FIXED)
+    if "host" in shown:
+        shown["host"] = chosen(shown["host"], ("label", "state"))
     if "summary" in shown:
         shown["summary"] = chosen(shown["summary"], VIEWER_SUMMARY)
     return shown
@@ -74,14 +77,21 @@ def list_sessions(request):
     color, given, members = described(request.settings)
     seen = seen_marks(request.query.get("seen", []))
     rows = []
-    for item in request.settings.sessions.values():
+    local = request.settings.sessions
+    rooms = tuple(open_rooms(request.settings))
+    remote = browser_remote(request.settings, local, rooms)
+    for item in (*local.values(), *remote.values()):
         # `kind` tells the page which view an entry of the chat list opens.
-        row = {**item.description(), "kind": "session"}
-        # What the person chose for the list. The label stays the one of the configuration.
-        if item.id in given:
-            row["given"] = given[item.id]
-        if include_summary:
-            row["summary"] = item.summary(seen.get(item.id))
+        try:
+            row = {**item.description(), "kind": "session"}
+            if item.id in given:
+                row["given"] = given[item.id]
+            if include_summary:
+                row["summary"] = item.summary(seen.get(item.id))
+        except (OSError, ValueError, RuntimeError):
+            if item.id in remote:
+                continue
+            raise
         rows.append(row if whole else viewer_row(row))
     # `kind` is the kind of the entry here, so the kind of the room has a name of its own. The page reads the newest
     # message of a room from `/api/room/summary`.
@@ -90,7 +100,7 @@ def list_sessions(request):
     rows.extend({"id": room.id, "label": room.label, "kind": "room", "form": room.form, "room_kind": room.kind,
                  **({"given": given[room.id]} if room.id in given else {}),
                  **({"members": members[room.id]} if room.id in members else {})}
-                for room in open_rooms(request.settings))
+                for room in rooms)
     rows = ordered_rows(rows, kept_order(request.settings, rows))
     site = request.settings.site.description()
     hidden = read_hidden(request.settings.access)
@@ -116,6 +126,23 @@ def named_session(request):
     return request.settings.sessions.get(request.query.get("session", [""])[0])
 
 
+def browser_remote(settings, local=None, rooms=None):
+    if getattr(settings, "remote_service", None) is None:
+        return {}
+    local = settings.sessions if local is None else local
+    rooms = tuple(open_rooms(settings)) if rooms is None else rooms
+    blocked = (set(getattr(settings, "all_sessions", local)) | set(local) | {room.id for room in rooms}
+               | {room.id for room in getattr(settings, "rooms", ())})
+    return remote_views(settings, blocked)
+
+
+def browser_sessions(settings):
+    local = settings.sessions
+    if getattr(settings, "remote_service", None) is None:
+        return local
+    return {**browser_remote(settings, local), **local}
+
+
 def snapshots(session, listed=None, whole=True):
     """The snapshots of a session. With `listed`, which gives the sessions of now, the stream ends when the session is
     not among them any more: an agent that the person took back is in no stream.
@@ -123,21 +150,27 @@ def snapshots(session, listed=None, whole=True):
     With `whole` they are the bytes of the session, not encoded again. Without it each one is the viewer's form."""
     raw = shown = None
     while listed is None or listed().get(session.id) is session:
+        try:
+            now = session.snapshot()
+        except (OSError, ValueError, RuntimeError):
+            if getattr(session, "binding", None) is not None:
+                return
+            raise
         if whole:
-            yield session.snapshot()
+            yield now
             continue
         # The session gives the same bytes for a second, and the same content for much longer.
-        if (now := session.snapshot()) != raw:
+        if now != raw:
             raw, shown = now, viewer_snapshot(now)
         yield shown
 
 
 def events(request):
-    session = named_session(request)
+    session = browser_sessions(request.settings).get(request.query.get("session", [""])[0])
     if not session:
         return Response(404, {"error": "Unknown session"})
     # The role of the start holds for the whole stream: server.py ends a stream whose role changed.
-    return Stream(snapshots(session, lambda: request.settings.sessions, sees_all(request)))
+    return Stream(snapshots(session, lambda: browser_sessions(request.settings), sees_all(request)))
 
 
 class WriteOff(Exception):
