@@ -209,9 +209,11 @@ export function connectSession() {
     if (state.older === undefined) state.earlier = snapshot.earlier ?? null;
     if (state.serialized !== serialized || previousCursor !== state.earlier || previousGeneration !== state.generation) {
       if (state.older && previousGeneration === state.generation) {
+        // A row with no timestamp stays: Codex sends such rows when it does not know the turn's start, and the
+        // comparison `timestamp >= cutoff` is false for them. Only a row older than a week goes.
         const live = new Set(nextEvents.map(item => item.id));
         state.older = [...state.older, ...state.events].filter(item => !live.has(item.id)
-          && item.timestamp >= Date.now() / 1000 - 7 * 86400);
+          && !(item.timestamp < Date.now() / 1000 - 7 * 86400));
       }
       state.events = nextEvents;
       state.serialized = serialized;
