@@ -122,6 +122,21 @@ To turn them on again, run `parlor-room passkeys on`, open the link and make a n
 also when it has a passkey for this site already. The device may then replace its old passkey with the new one. The old
 one stays in the list under **Settings**, **Devices** until you remove it there.
 
+## Sharing with another site
+
+Sharing is not on the page yet, so a user sees no change today. The rule for it stands: only a user who signed in with a
+passkey can share, and only while passkeys are on.
+
+| What a user has | What it means for sharing |
+|---|---|
+| A sign-in from a link, from before passkeys were on | Sign in again with a passkey first. Until then everything else on this site works as described above |
+| A site that signs in with links, or where the first passkey is not finished | Nobody can share. An owner runs `parlor-room passkeys on` and finishes the first passkey |
+| A passkey that was removed or reported as lost | Its sign-ins have ended. Sign in with another passkey, or ask an owner for a new link |
+| Passkeys turned off with `parlor-room passkeys off` | Sharing stops for everybody until passkeys are on again. Signing in with links works |
+| An owner who ran `parlor-room key` | That owner makes the new passkey with the printed link. When no other owner has a passkey, sharing stops for the whole site until then |
+
+The way back at the terminal needs no sharing and stays as it is: `parlor-room key` and `parlor-room passkeys off`.
+
 ## A site without a name or a certificate
 
 A browser gives a passkey only for a name on a secure page. These can have one:
