@@ -214,8 +214,6 @@ function Row({ entry, current, agent, picture }) {
   return html`
     <${Face} member=${agent ?? picture} />
     <span class="session-name" title=${label} ref=${root}><strong>${label}</strong></span>
-    <time class="session-list-time" hidden=${!date} dateTime=${date?.toISOString()}
-      title=${date ? rowDate.format(date) : undefined}>${date && rowClock.format(date)}</time>
     <span class="session-list-status" data-paused=${kind === "paused" ? "true" : undefined}
       data-muted=${kind === "muted" ? "true" : undefined}>
       <span class="status-dot" data-state=${kind} role="img" aria-label=${words}></span>
@@ -224,6 +222,9 @@ function Row({ entry, current, agent, picture }) {
           class="visually-hidden">${detail}</span></span>
         <span class="state-word room-list-state" aria-hidden="true">${words}</span>
       ` : html`<span class="state-word" aria-hidden="true">${words}</span>`}
+      <span class="time-sep" hidden=${!date} aria-hidden="true">·</span>
+      <time class="session-list-time" hidden=${!date} dateTime=${date?.toISOString()}
+        title=${date ? rowDate.format(date) : undefined}>${date && rowClock.format(date)}</time>
     </span>
     <${News} ...${news} />
   `;

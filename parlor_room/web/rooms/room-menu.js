@@ -7,7 +7,7 @@ import { createSlice, getState, useStore } from "../core/store.js";
 import { currentView } from "../core/view.js";
 import { currentLook } from "../looks.js";
 import { isDirect } from "../room-feed/direct.js";
-import { Face, memberName, text, useMembers } from "../room-feed/members.js";
+import { Face, formalName, memberName, text, useMembers } from "../room-feed/members.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { AgentList, FAILED, RoomsDialog, ask, change, deletedHere, loadRooms, refreshUntil, refusal, roomsState } from "./new-room.js";
 
@@ -376,13 +376,17 @@ function AnswersInOrder({ roomId, members, snapshot, onClose }) {
           onChange=${event => edit({ in_order: event.currentTarget.checked })} /> One agent after another</label>
         <p>Each agent is asked when the one before it is done, and reads its answer first. @everyone takes this order. Names in a
           message have their own.</p>
-        <ol class="agent-order">${rows.map((row, place) => html`
+        <ol class="agent-order">${rows.map((row, place) => {
+          // The chat name stands on the line, and the formal name beside it when the two differ.
+          const chat = memberName(row);
+          const formal = formalName(row);
+          return html`
           <li key=${row.id} data-agent=${row.id}>
             <${Face} member=${row} />
-            <span class="name">${memberName(row)}</span>
+            <span class="name">${chat}${formal && formal !== chat ? html` <small class="list-name">${formal}</small>` : ""}</span>
             ${button(row, place, -1, "Up")}
             ${button(row, place, 1, "Down")}
-          </li>`)}</ol>
+          </li>`;})}</ol>
         <p class="refusal" role="alert">${note}</p>
         <div class="actions">
           <button type="button" class="secondary" onClick=${() => dialog.current.close()}>Cancel</button>

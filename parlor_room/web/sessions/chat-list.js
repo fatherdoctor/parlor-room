@@ -44,8 +44,9 @@ function rowTime(entry, state, current) {
 }
 
 // What a session's row shows. index.js puts it in the slot `list-row:session`.
-// The dot carries the state as its text for a screen reader, the word that the row shows beside it. A wide page shows
-// that word no more while all is well (sessions.css), and then the dot's text is the only word of the state.
+// The name holds the first line alone; the second line holds the dot with the word that it carries as its text for a
+// screen reader, then the time of the last activity (sessions.css). A long word ends with "…" before the time, so the
+// time keeps its place beside an unread number.
 export function SessionRow({ entry, state, current, agent }) {
   const status = rowStatus(entry, state, current);
   const word = statusWord(status);
@@ -53,11 +54,12 @@ export function SessionRow({ entry, state, current, agent }) {
   return html`
     ${agent && html`<${Face} member=${agent} />`}
     <span class="session-name" title=${entry.label}><strong>${entry.label}</strong></span>
-    <time class="session-list-time" hidden=${!date} dateTime=${date?.toISOString()}
-          title=${date ? rowDate.format(date) : undefined}>${date && rowClock.format(date)}</time>
     <span class="session-list-status">
       <span class="status-dot" data-state=${status[0]} role="img" aria-label=${word}></span>
       <span class="state-word" aria-hidden="true">${word}</span>
+      <span class="time-sep" hidden=${!date} aria-hidden="true">·</span>
+      <time class="session-list-time" hidden=${!date} dateTime=${date?.toISOString()}
+            title=${date ? rowDate.format(date) : undefined}>${date && rowClock.format(date)}</time>
     </span>
     <${News} forYou=${unseen(entry)} />
   `;

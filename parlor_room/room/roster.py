@@ -295,6 +295,16 @@ class Profiles:
         return any(chat_name_key(name) in cls.names(member, stored, present[member.member_id]) for member in Roster.of(tx.room))
 
     @classmethod
+    def clash(cls, tx, member_id, name):
+        """Whether a reader can take `name` for another member of this room, also for a removed one."""
+        if name is None:
+            return False
+        stored, present = cls.stored(tx), Handles(tx).present
+        key = chat_name_key(name)
+        return any(key in cls.names(other, stored, present[other.member_id])
+                   for other in Roster.of(tx.room) if other.member_id != member_id)
+
+    @classmethod
     def set(cls, tx, member_id, name, look, face):
         """Keep the three values, each checked by the caller, and return the profile as it is shown now. None gives
         the value of the configuration back. A name that a reader can take for another member, also for a removed
@@ -302,9 +312,7 @@ class Profiles:
         member = Roster.find(tx.room, member_id)
         if member is None:
             raise Refusal(404, "unknown_member")
-        stored, present = cls.stored(tx), Handles(tx).present
-        if name is not None and any(chat_name_key(name) in cls.names(other, stored, present[other.member_id])
-                                    for other in Roster.of(tx.room) if other is not member):
+        if cls.clash(tx, member_id, name):
             raise Refusal(409, "name_taken")
         # A value equal to the configured one is not kept, so a later change of the configuration still shows.
         configured = cls.configured(member)
@@ -324,10 +332,10 @@ class Profiles:
 
     @classmethod
     def icons(cls, tx):
-        """The members of the room with what the chat list needs to draw the same face as the room."""
+        """The members of the room with their names, colors and faces, so the chat list draws the same face as the
+        room does."""
         stored = cls.stored(tx)
-        return [{"id": member.member_id, "session": member.session,
-                 **{key: value for key, value in cls.shown(member, stored).items() if key != "name"}}
+        return [{"id": member.member_id, "session": member.session, **cls.shown(member, stored)}
                 for member in Roster.records(tx)]
 
 

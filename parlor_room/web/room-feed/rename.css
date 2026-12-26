@@ -17,7 +17,12 @@
   background: var(--page);
   color: var(--text);
   font: inherit;
+  /* A field of its own part stands alone in its block, so it takes the whole width and its border stays inside it. */
+  width: 100%;
+  box-sizing: border-box;
 }
+/* The helper text under a field: quiet, and smaller than the words of the field. */
+.rename .hint { color: var(--muted); font-size: .8125rem; }
 /* The fixed "@" lies over the start of its field, so the field keeps its whole line and focus. */
 .rename .at-name { position: relative; }
 .rename .at-name span {
@@ -42,9 +47,13 @@
 .rename .old-name button { font-size: .8125rem; }
 .rename .old-name > .field-note { flex: 1 0 100%; }
 .rename [data-part="name"] .field-note { min-block-size: 0; }
+.rename [data-part="list-name"] .field-note { min-block-size: 0; }
 
 .rename .dialog-head { justify-content: start; margin-block-end: .25rem; }
 .rename .part-head { display: flex; align-items: center; justify-content: space-between; min-block-size: 2.75rem; font-weight: 700; }
+/* A label of a part takes what its "Standard" button leaves. A flex item cannot shrink below its content, so `min-width`
+   has to be given: else a long label pushes the button out of the dialog on a phone. */
+.rename .part-head label { flex: 1 1 auto; min-width: 0; }
 .rename .part-head button { color: var(--accent); }
 .rename .part-head [aria-pressed="true"] { color: var(--muted); }
 .rename .face-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(48px, 1fr)); gap: 2px; }

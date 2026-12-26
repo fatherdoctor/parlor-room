@@ -1,8 +1,35 @@
-"""Generate disposable test keys. Keep their private parts in memory."""
+"""Generate disposable test keys. Keep their private parts in memory.
+
+`openssl_of_root` lets the system `openssl` pass as a program of root.
+"""
 
 import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
+from parlor_room import passkey_verify
 from parlor_room.passkey_verify import DEFAULT_OPENSSL, ES256
+
+_PROGRAM_AND_FOLDERS = frozenset(map(str, (Path(DEFAULT_OPENSSL), *Path(DEFAULT_OPENSSL).parents)))
+
+
+class _RootOwned(type(Path())):
+    """A path that names root as the owner of the system `openssl` and its folders. The rest of the look is real."""
+
+    def lstat(self):
+        status = super().lstat()
+        if str(self) not in _PROGRAM_AND_FOLDERS:
+            return status
+        return SimpleNamespace(st_mode=status.st_mode, st_uid=0)
+
+
+def openssl_of_root():
+    """For a test that needs a working `openssl`: in some sandboxes the files of root show another owner.
+
+    Use it as a context manager or a decorator. Only the look of `passkey_verify` changes, and only while it is on.
+    """
+    return patch.object(passkey_verify, "Path", _RootOwned)
 
 
 def _openssl(*args, data=b"", inherited=()):
