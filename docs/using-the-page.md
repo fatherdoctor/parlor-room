@@ -124,7 +124,7 @@ before. Nothing gives a trophy by itself.
 The trophies of an agent stay with its ID, also while it is hidden or not linked. They are in one file beside the access
 file, with `.trophies` after its name. When any part of that file is damaged, no trophies show; the next one you
 give starts a new file, and the damaged one stays beside it as `.trophies.failed-` with a number. The file can hold
-16 MB, which is thousands of trophies; when it is full, no new one is given until you take one away.
+16 MB, which is tens of thousands of trophies. When it is full, no new one is given; taking trophies away still works.
 
 ## Usage
 

@@ -160,11 +160,11 @@ async function main() {
     await window_(wide).locator("#trophy-why").fill(" Sang to the plants. ");
     refuse = [409, "too_many"];
     await giving.click();
-    assert.match(await note(wide), /no space/);
+    assert.match(await note(wide), /is full/);
     assert.equal(await window_(wide).locator("#trophy-why").inputValue(), " Sang to the plants. ", "a refusal keeps the text");
     refuse = null;
     await giving.dblclick();
-    await wide.waitForFunction(() => document.querySelector(".trophy-note").textContent.startsWith("Basil now has"));
+    await wide.waitForFunction(() => document.querySelector(".trophy-note").textContent.startsWith("The Star of the Week was given"));
     const sent = posts.splice(0).map(([, { id, ...body }]) => { assert.match(id, /^[0-9a-f]{32}$/); return body; });
     assert.deepEqual(sent, Array(2).fill({ chat: "basil", kind: "star", why: "Sang to the plants." }), "one refused, and one for a double click");
     // The list is read again at once, and a weekly trophy leaves the holder before.
@@ -222,7 +222,7 @@ async function main() {
     assert.deepEqual(wider, [0, 390], "nothing is wider than the phone");
     await window_(phone).locator("#trophy-why").fill("Kept watch.");
     await window_(phone).getByRole("button", { name: "Give trophy" }).tap();
-    assert.equal(await note(phone), "Basil now has the Gold Cup. Everyone can see it.");
+    assert.equal(await note(phone), "The Gold Cup was given to Basil.");
 
     // --- A lost answer, answers in the other order, the first and the last trophy, and the head of a direct room ---
     const other = await device();
@@ -254,13 +254,89 @@ async function main() {
     assert.match(await note(other), /did not work/);
     losing = false;
     await window_(other).getByRole("button", { name: "Give trophy" }).click();
-    await other.waitForFunction(() => document.querySelector(".trophy-note").textContent.startsWith("Pixel Otter"));
+    await other.waitForFunction(() => document.querySelector(".trophy-note").textContent.startsWith("The Clean Sweep was given"));
     assert.equal(posts[0][1].id, posts[1][1].id, "the same intended trophy has the same ID");
     await otterHas(["Clean Sweep"]);
     await giveOtter("Clean Sweep", "Swept.");
     await otterHas(["Clean Sweep", "Clean Sweep"]);
     assert.notEqual(posts[2][1].id, posts[0][1].id, "a second one on purpose is another trophy");
+    // The window closes after the lost answer, and the same is sent again, from the row of the agent or from its direct room.
+    // A refusal in between that says nothing about the first try does not make it a new trophy.
+    const send = async (chat, kind, why) => {
+      await other.evaluate(async id => (await import("/trophies/window.js")).openTrophies(id, "give", null), chat);
+      await giveOtter(kind, why);
+      const text = await note(other);
+      await other.keyboard.press("Escape");
+      await window_(other).waitFor({ state: "detached" });
+      return text;
+    };
+    const kept = rows.map(row => ({ ...row }));
+    for (const [again, between] of [["basil", null], ["porch", null], ["basil", [404, "unknown_chat"]], ["basil", [503, "busy"]]]) {
+      const ids = posts.length;
+      losing = true;
+      assert.match(await send("basil", "Star of the Week", "Best soup again."), /did not work/);
+      losing = false;
+      if (between) {
+        refuse = between;
+        await send("basil", "Star of the Week", "Best soup again.");
+        refuse = null;
+      }
+      // It moved on meanwhile, on another device, so the words must not say that Basil has it now.
+      rows.at(-1).moved = true;
+      rows.push({ id: "later", agent: "juniper", kind: "star", why: "Later.", at: start, by: "Robin" });
+      const words = await send(again, "Star of the Week", "Best soup again.");
+      assert.match(words, /^The Star of the Week was given to \w+\.$/);
+      const [first, ...more] = posts.slice(ids).map(([, body]) => body.id);
+      assert.deepEqual(more, Array(more.length).fill(first), `one trophy with one ID: ${again} ${between}`);
+      // After the answer the same one is another trophy. One that was taken away meanwhile is settled too.
+      refuse = [404, "unknown_trophy"];
+      await send("basil", "Star of the Week", "Best soup again.");
+      refuse = null;
+      await send("basil", "Star of the Week", "Best soup again.");
+      assert.equal(new Set(posts.slice(ids).map(([, body]) => body.id)).size, 3, "a new ID after each clear end");
+      rows.splice(0, rows.length, ...kept.map(row => ({ ...row })));
+    }
+    // The same is sent twice at the same time. The late second answer does not settle the new trophy that came after the first.
+    const at = posts.length;
+    holding = [];
+    for (let turn = 0; turn < 2; turn += 1) {
+      await openOtter();
+      await giveOtter("Bug Catcher", "Three.");
+      await other.keyboard.press("Escape");
+      await window_(other).waitFor({ state: "detached" });
+    }
+    const late = holding;
+    holding = null;
+    late[0]();
+    await other.waitForTimeout(200);
+    losing = true;
+    await send("otter", "Bug Catcher", "Three.");
+    losing = false;
+    late[1]();
+    await other.waitForTimeout(200);
+    await send("otter", "Bug Catcher", "Three.");
+    const ids = posts.slice(at).map(([, body]) => body.id);
+    assert.deepEqual([ids[0] === ids[1], ids[1] === ids[2], ids[2] === ids[3]], [true, false, true], "two trophies and four requests");
+    rows.splice(0, rows.length, ...kept.map(row => ({ ...row })));
+    // An open card goes with its trophy, and stays when only another one goes.
+    await refresh();
+    await otterHas(["Clean Sweep", "Clean Sweep"]);
+    await shelf(other, "otter").first().click();
+    await card(other).waitFor();
+    const [older, newest] = rows.splice(-2);
+    rows.push(newest);
+    await refresh();
+    await otterHas(["Clean Sweep"]);
+    assert.equal(await card(other).count(), 1);
+    rows.pop();
+    await refresh();
+    await card(other).waitFor({ state: "detached", timeout: 3000 });
+    rows.push(older, newest);
+    await refresh();
+    await otterHas(["Clean Sweep", "Clean Sweep"]);
+    assert.equal(await card(other).count(), 0, "it does not come back by itself");
     // Two changes on their way at the same time: the answer of the first one comes last.
+    await openOtter();
     holding = [];
     await giveOtter("Gold Cup", "One.");
     await other.keyboard.press("Escape");

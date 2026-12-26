@@ -29,8 +29,6 @@ WEEKLY = ("star", "bolt")
 MAX_WHY = 80
 # Far above what people give. It bounds the read of a damaged file, and no write goes over it.
 MAX_FILE = 16 * 1024 * 1024
-# The last trophies that were taken away: a repeat of the give that made one must not bring it back.
-MAX_TAKEN = 100
 KEYS = {"id", "agent", "kind", "why", "at", "by", "moved"}
 IDENT = re.compile(r"[0-9a-f]{32}")
 ACCOUNT = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -56,9 +54,18 @@ def good_row(row):
             and type(row["moved"]) is bool and not (row["moved"] and row["kind"] not in WEEKLY))
 
 
+def once(pairs):
+    """An object whose keys come once each. The parser alone would drop the earlier ones, and hide the damage."""
+    if len(data := dict(pairs)) < len(pairs):
+        raise ValueError("The file of the trophies is damaged")
+    return data
+
+
 def checked(text):
-    """`(rows, taken)` of a file that is good as a whole: every row, each ID once, one holder of a weekly trophy."""
-    data = json.loads(text)
+    """`(rows, taken)` of a file that is good as a whole: every row, each ID once, one holder of a weekly trophy.
+
+    `taken` has the ID of every trophy that was taken away: a late repeat of its give must not bring it back."""
+    data = json.loads(text, object_pairs_hook=once)
     if not isinstance(data, dict) or set(data) != {"trophies", "taken"} or len(text) > MAX_FILE:
         raise ValueError("The file of the trophies is damaged")
     rows, taken = data["trophies"], data["taken"]
@@ -86,7 +93,7 @@ def stored(access):
 
 def write(access, rows, taken, whole):
     """Replace the file. The caller holds the lock of the access file. One that is damaged is kept under a new name."""
-    text = json.dumps({"trophies": rows, "taken": taken[-MAX_TAKEN:]}) + "\n"
+    text = json.dumps({"trophies": rows, "taken": taken}) + "\n"
     if len(text) > MAX_FILE:
         raise Refusal(409, "too_many")
     path = beside(access, "trophies")

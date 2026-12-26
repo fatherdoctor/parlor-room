@@ -17,7 +17,7 @@ const NOTES = {
   invalid_agent: "Only an agent can have a trophy.",
   invalid_id: "Reload the page and try again.",
   invalid_kind: "Reload the page and try again.",
-  too_many: "There is no space for more trophies. Take one away first.",
+  too_many: "The file of the trophies is full, so no new one can be given.",
   already_given: "The trophy before this one was given after all. Press again to give this one too.",
   trophy_moved: "This trophy has moved on, so it stays a win on record.",
   unknown_chat: "This agent is not in the list any more.",
@@ -28,7 +28,7 @@ const dayOf = at => day.format(new Date(at * 1000));
 
 // Calls into ui-sessions.js, which holds the list (see core/legacy-dom.js).
 const { trophiesChanged } = upcalls("trophiesChanged");
-// Null, or { chat, view: "one" | "list" | "give", one, opener }.
+// Null, or { chat, view: "one" | "list" | "give", id, opener }, with the ID of the one trophy.
 const slice = createSlice("ui.trophies", null);
 
 // A newer server can have a trophy that this page has no picture of.
@@ -38,6 +38,12 @@ const winWords = count => count === 1 ? "1 win" : `${count} wins`;
 const holderOf = (entries, kind) => entries.find(entry => known(entry).some(one => one.kind === kind));
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
 const from = one => `${dayOf(one.at)}${one.by ? `, from ${one.by}` : ""}`;
+
+// The ID of each give that the server has not settled, by its agent, kind and reason. It is here and not in the form, so the
+// same trophy sent again after a lost answer is no second one, also when the window was closed in between.
+const unsettled = new Map();
+// The answers that settle an ID. Any other refusal says nothing about an earlier try, and an ID that was not used is still good.
+const SETTLED = ["done", "unknown_trophy", "already_given"];
 
 let host = null;
 
@@ -50,7 +56,7 @@ function open(view) {
   slice.update(() => view);
 }
 
-export const openTrophy = (chat, one, opener) => open({ chat, view: "one", one, opener });
+export const openTrophy = (chat, one, opener) => open({ chat, view: "one", id: one.id, opener });
 export const openTrophies = (chat, view, opener) => open({ chat, view, opener });
 
 // The dialog goes with the view that it shows, so the browser cannot give the focus back by itself.
@@ -93,16 +99,17 @@ function aboutWords(entries, entry, kind) {
 function Give({ entry, entries, act, setNote }) {
   const [kind, setKind] = useState("cup");
   const [why, setWhy] = useState("");
-  // One ID for each trophy that the person means to give. It stays until the server settled that one, so the same press
-  // after a lost answer gives no second trophy.
-  const ident = useRef(newId());
   const line = why.trim();
   async function send(event) {
     event.preventDefault();
     if (!line) return;
-    const answer = await act("give", { chat: entry.id, kind, why: line, id: ident.current },
-      `${entry.label} now has the ${TROPHIES[kind].name}. Everyone can see it.`);
-    if (answer !== "unsure") ident.current = newId();
+    // The row of an agent and its direct room stand for the same agent.
+    const key = JSON.stringify([entry.members?.[0]?.id ?? entry.id, kind, line]);
+    const id = unsettled.get(key) ?? newId();
+    unsettled.set(key, id);
+    // Not "now has": when this is a repeat, a weekly trophy can have moved on since the first try.
+    const answer = await act("give", { chat: entry.id, kind, why: line, id }, `The ${TROPHIES[kind].name} was given to ${entry.label}.`);
+    if (SETTLED.includes(answer) && unsettled.get(key) === id) unsettled.delete(key);
     if (answer === "done") setWhy("");
   }
   return html`<form class="name-form" onSubmit=${send}>
@@ -173,7 +180,7 @@ function Trophies({ entry, entries, agent, view, gives }) {
   const sending = useRef(false);
   const [note, setNote] = useState({});
   useLayoutEffect(() => { setNote({}); dialog.current.querySelector(".trophy-close").focus(); }, [view]);
-  // Sends one change: "done", "refused" by the server, or "unsure", when it can have worked with the answer lost.
+  // Sends one change: "done", the word of a refusal, or "unsure", when it can have worked with the answer lost.
   async function act(action, body, done) {
     if (sending.current) return "unsure";
     sending.current = true;
@@ -187,7 +194,7 @@ function Trophies({ entry, entries, agent, view, gives }) {
     } catch (error) {
       const words = NOTES[error?.error];
       setNote({ text: words ?? FAILED, failed: true });
-      return words ? "refused" : "unsure";
+      return words ? error.error : "unsure";
     } finally {
       sending.current = false;
       trophiesChanged();
@@ -213,11 +220,12 @@ function TrophyWindows() {
   const gives = useStore(state => can("administer", state));
   const { byEntry } = useAgents(entries);
   const entry = entries.find(({ id }) => id === shown?.chat);
-  const gone = shown !== null && !entry;
-  // It goes with the agent, and does not come back by itself.
+  const one = shown?.view === "one" ? known(entry).find(({ id }) => id === shown.id) : null;
+  const gone = shown !== null && (!entry || one === undefined);
+  // It goes with the agent, a card with its trophy, and neither comes back by itself.
   useLayoutEffect(() => { if (gone) slice.update(() => null); }, [gone]);
-  if (!shown || !entry) return null;
-  if (shown.view === "one") return html`<${OneTrophy} key=${shown.one.id} entry=${entry} one=${shown.one} opener=${shown.opener} />`;
+  if (!shown || gone) return null;
+  if (one) return html`<${OneTrophy} key=${one.id} entry=${entry} one=${one} opener=${shown.opener} />`;
   return html`<${Trophies} key=${entry.id} entry=${entry} entries=${entries} agent=${byEntry.get(entry.id)} gives=${gives}
     view=${gives ? shown.view : "list"} />`;
 }

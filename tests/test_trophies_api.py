@@ -137,6 +137,10 @@ class TrophyTests(ServedCase):
         gone = self.rows()["juniper"]["now"][0]["id"]
         self.take(gone, self.token)
         self.assertEqual(self.give("juniper", "star", token=self.token, ident=gone), (404, {"error": "unknown_trophy"}))
+        # However many were taken away since.
+        rows, taken, whole = trophies_api.stored(self.access)
+        trophies_api.write(self.access, rows, taken + [f"{index:032x}" for index in range(500)], whole)
+        self.assertEqual(self.give("juniper", "star", token=self.token, ident=gone), (404, {"error": "unknown_trophy"}))
         # The same trophy for the same reason, given twice on purpose.
         for _ in range(2):
             self.give("juniper", token=self.token)
@@ -170,12 +174,16 @@ class TrophyTests(ServedCase):
                      *([other | {"moved": True}, row] for row in bad_rows), [good, None],
                      [good, {**good, "moved": True}], [good, other], [{**good, "kind": "cup", "moved": True}])),
                  *(json.dumps({**whole, "taken": taken}) for taken in (7, [7], [good["id"]]))]
+        # A key that comes twice, which the parser would hide: at the top, in a row, and written in another way.
+        text = json.dumps(whole)
+        texts += [text.replace("{", '{"trophies": "damaged", ', 1), text.replace("{", '{"taken": [], ', 1),
+                  *(text.replace('{"id"', f'{{{key}: "cup", "id"') for key in ('"kind"', '"\\u006bind"', '"id"'))]
         for data in (b"\xff", *(text.encode() for text in texts)):
             with self.subTest(data=data[:300]):
                 self.path.write_bytes(data)
                 self.assertEqual(self.rows(), {"demo": None, "basil": None, "juniper": None})
         # Two damaged files after each other: both are kept.
-        damaged = [b"first", b"second"]
+        damaged = [b"first", b"second", texts[-5].encode(), texts[-3].encode()]
         for data in damaged:
             self.path.write_bytes(data)
             self.assertEqual(self.give(token=self.token), GIVEN)
@@ -203,6 +211,9 @@ class TrophyTests(ServedCase):
             self.assertEqual(self.give(token=self.token), (409, {"error": "too_many"}))
             self.assertEqual(self.path.read_bytes(), before)
             self.assertEqual(self.rows()["basil"]["wins"]["star"]["count"], 2501)
+            # The ID that stays is shorter than the row that goes, so taking away always fits.
+            self.assertEqual(self.take(self.rows()["basil"]["now"][0]["id"], self.token), GIVEN)
+            self.assertEqual(self.rows()["basil"]["wins"]["star"]["count"], 2500)
 
     def test_the_record_names_no_agent_trophy_or_reason(self):
         self.give(token=self.token)
