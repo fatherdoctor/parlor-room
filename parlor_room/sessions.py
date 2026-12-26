@@ -27,6 +27,18 @@ WORKING_SECONDS = 10
 # The longest wait of a caller for a slow provider: for a snapshot, and for the lock of a send, stop, decision or page.
 SNAPSHOT_WAIT_SECONDS = 2
 
+_remote_views_lock = threading.RLock()
+
+
+def remote_views(settings, blocked=()):
+    """Current browser-only views; never add these to the local session registry."""
+    service = getattr(settings, "remote_service", None)
+    if service is None:
+        return {}
+    from .remote.adapter import views
+    with _remote_views_lock:
+        return views(service, set(blocked))
+
 PRIVATE_NETS = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fd00::/8")))
 
 
