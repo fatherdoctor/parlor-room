@@ -136,6 +136,24 @@ class FileLimitTests(unittest.TestCase):
         self.assertEqual(sessions, {})
         self.assertEqual(results.count("removed"), 1)
 
+    def test_a_listed_session_keeps_its_place_when_an_earlier_file_arrives(self):
+        for name, most, new, listed in (("the session count", 1, "a", ["b"]), ("the same ID", 4, "b", ["b"]),
+                                        ("room for both, in name order", 4, "a", ["a", "b"])):
+            with self.subTest(name):
+                rooms = self.make_registry(self.folder)
+                rooms.grants[0].max_sessions = most
+                shown = self.write_good("b.json", "b")
+                session = self.scan(rooms)[0]["b"]
+                added = self.write_good("a.json", new)
+                for _ in range(2):
+                    sessions, _ = self.scan(rooms)
+                    self.assertEqual(list(sessions), listed)
+                    self.assertIs(sessions["b"], session)
+                # The place and the ID are free when the file goes.
+                shown.unlink()
+                self.assertEqual(list(self.scan(rooms)[0]), [new])
+                added.unlink()
+
     def test_a_full_folder_does_not_change_another_grant(self):
         other = self.make_folder("links-b")
         rooms = self.make_registry(self.folder, other)

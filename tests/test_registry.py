@@ -182,6 +182,43 @@ class LiveRegistrationTests(unittest.TestCase):
         self.room.write("helper.json", self.room.row())
         self.assertEqual(current(settings)["helper"].label, "Configured")
 
+    def test_an_id_stays_with_the_folder_that_has_it(self):
+        folder, grant = self.room.second_folder()
+        settings = self.room.settings(grants=[self.room.grant, grant])
+        theirs = folder / "helper.json"
+        text = json.dumps(self.room.row(label="Theirs"))
+        theirs.write_text(text)
+        os.chmod(theirs, 0o640)
+        own(theirs)
+        session = current(settings)["helper"]
+        self.room.write("helper.json", self.room.row(label="Mine"))
+        self.assertIs(current(settings)["helper"], session)
+        # A file that cannot be used for some scans keeps its ID too.
+        theirs.write_text("{")
+        for _ in range(3):
+            self.assertEqual(current(settings), {})
+        theirs.write_text(text)
+        self.assertEqual(current(settings)["helper"].label, "Theirs")
+        folder.chmod(0o770)
+        try:
+            for _ in range(2):
+                self.assertEqual(current(settings), {})
+        finally:
+            folder.chmod(0o700)
+        self.assertEqual(current(settings)["helper"].label, "Theirs")
+        # When the file goes, the ID is free.
+        theirs.unlink()
+        self.assertEqual(current(settings)["helper"].label, "Mine")
+
+    def test_two_files_can_change_their_ids_with_each_other(self):
+        settings = self.room.settings()
+        for first, second in (("a", "b"), ("b", "a")):
+            self.room.write("a.json", self.room.row(id=first, label="First"))
+            self.room.write("b.json", self.room.row(id=second, label="Second"))
+            current(settings)  # The scan that sees the change frees the two IDs, and the next one gives them.
+            labels = {key: session.label for key, session in current(settings).items()}
+            self.assertEqual(labels, {first: "First", second: "Second"})
+
     def test_transcript_path_is_resolved_once_before_validation(self):
         grant = Grant(self.room.grant)
         original = os.path.realpath
@@ -568,6 +605,26 @@ class HostileRegistrationTests(unittest.TestCase):
         settings = self.room.settings()
         (self.room.folder / "helper.json").symlink_to(target)
         self.assertEqual(current(settings), {})
+
+    def test_a_folder_named_like_a_registration_is_refused(self):
+        settings = self.room.settings()
+        self.room.write("helper.json", self.room.row())
+        (self.room.folder / "a.json").mkdir()
+        own(self.room.folder / "a.json")
+        self.assertEqual(list(current(settings)), ["helper"])
+        before = len(os.listdir("/proc/self/fd"))
+        for _ in range(5):
+            self.assertEqual(list(current(settings)), ["helper"])
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before, "each scan closes what it opened")
+
+    def test_a_file_that_cannot_be_read_is_refused(self):
+        settings = self.room.settings()
+        self.room.write("helper.json", self.room.row())
+        before = len(os.listdir("/proc/self/fd"))
+        with patch.object(registry.os, "fdopen", side_effect=OSError("The disk does not answer")):
+            self.assertEqual(current(settings), {})
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+        self.assertEqual(list(current(settings)), ["helper"])
 
     def test_file_names_outside_the_pattern_are_ignored(self):
         for name in (".helper.json", "helper.json.tmp", "helper", "he lper.json"):

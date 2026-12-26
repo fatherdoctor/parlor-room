@@ -260,17 +260,22 @@ def safe_folder(grant):
 
 
 def read_file(grant, path):
-    """Read one registration without following a link; return its bytes, or None when it is not the owner's."""
+    """Read one registration without following a link; return its bytes, or None when it is not a file of the owner or
+    cannot be read. The descriptor is closed on every way out."""
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            # Checked before `fdopen`, which raises for a folder and then leaves the descriptor open.
+            info = os.fstat(descriptor)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != grant.uid
+                    or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or info.st_size > MAX_FILE):
+                return None
+            with os.fdopen(descriptor, "rb", closefd=False) as source:
+                return source.read(MAX_FILE + 1)
+        finally:
+            os.close(descriptor)
     except OSError:
         return None
-    with os.fdopen(descriptor, "rb") as source:
-        info = os.fstat(source.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != grant.uid
-                or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or info.st_size > MAX_FILE):
-            return None
-        return source.read(MAX_FILE + 1)
 
 
 class Registry:
@@ -285,6 +290,7 @@ class Registry:
         self.scanned = None
         self.sessions = {}
         self.fingerprints = {}
+        self.holders = {}  # session ID -> the key of the file that has it, also while that file is refused for a time
         self.reported = {}
         self.links = {}  # session ID -> the RoomMember of a registration for the rooms
         self.taken = {}  # the same for one whose handle another agent has: its session is shown, and it is not linked
@@ -339,17 +345,40 @@ class Registry:
     def scan(self):
         found, seen = [], set()
         self.refused = set()  # the session IDs of this scan with a handle of another agent
+        self.named = {}  # the key of each file of this scan that passed its checks -> the session ID in it
         for index, grant in enumerate(self.grants):
             found.extend(self.read_grant(index, grant, seen, [row[2] for row in found]))
         self.add_sessions(found)
+        # A file keeps its ID through a temporary refusal, including when its folder cannot be read.
+        self.holders = {**{identifier: key for identifier, key in self.holders.items()
+                           if self.named.get(key, identifier) == identifier
+                           and (key in seen or self.holder_exists(key))},
+                        **{identifier: key for key, (_, identifier, _) in self.fingerprints.items()}}
         folder_keys = {(kind, index) for kind in ("folder", "files") for index in range(len(self.grants))}
         for key in set(self.reported) - seen - folder_keys:
             if self.reported.pop(key)[0] in ("accepted", "handle_taken"):
                 audit("register_agent", "removed")
 
+    def is_held(self, identifier, key):
+        """Whether another file, of this folder or of another grant, has this session ID and is still there. The one that
+        has it keeps it, whatever the order of the grants and of the names is."""
+        holder = self.holders.get(identifier)
+        return holder not in (None, key) and self.holder_exists(holder)
+
+    def holder_exists(self, key):
+        """Keep the reservation when access fails and the file's absence cannot be confirmed."""
+        index, name = key
+        try:
+            os.lstat(os.path.join(self.grants[index].dir, name))
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError:
+            return True
+        return True
+
     def read_grant(self, index, grant, seen, before):
-        """The verified rows of one grant folder as (key, fingerprint, row, kept session or None). `before` are the rows of
-        the folders that were read first."""
+        """The verified rows of one grant folder as (key, fingerprint, row, kept session or None), in name order. `before`
+        are the rows of the folders that were read first."""
         ids = {row["id"] for row in before}
         if not safe_folder(grant):
             self.report(("folder", index), "refused")
@@ -365,7 +394,8 @@ class Registry:
         else:
             self.reported.pop(("files", index), None)
         rows = []
-        for name in names[:MAX_FILES]:
+        # The files whose sessions are listed come first, so a new file gets only a place that is left.
+        for name in sorted(names[:MAX_FILES], key=lambda name: (index, name) not in self.fingerprints):
             key = (index, name)
             seen.add(key)
             raw = read_file(grant, os.path.join(grant.dir, name))
@@ -390,7 +420,8 @@ class Registry:
                 except ValueError:
                     row = self.away_row(verify(grant, data, away=True), previous[2] if full else None)
                     known, stays = False, held is not None and previous[2] == row
-                if row["id"] in self.static_ids or row["id"] in ids:
+                self.named[key] = row["id"]
+                if row["id"] in self.static_ids or row["id"] in ids or self.is_held(row["id"], key):
                     raise ValueError("Repeated session ID")
             except (ValueError, TypeError, KeyError, OSError, RecursionError):
                 self.report(key, "refused", fingerprint)
@@ -401,7 +432,8 @@ class Registry:
             ids.add(row["id"])
             rows.append((key, fingerprint, row, held if known or stays else self.same_agent(previous, row)))
             self.report(key, "accepted" if free else "handle_taken", fingerprint)
-        return rows
+        # The page lists them in name order, whichever was read first.
+        return sorted(rows, key=lambda found: found[0])
 
     def away_row(self, row, before):
         """What a scan does with a registration that passed every check but those of its process and its sockets
