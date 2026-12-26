@@ -69,6 +69,7 @@ MAX_ROW = 16 * 1024 * 1024
 HISTORY = 256 * 1024  # how far before its start the hook looks for its own call
 TIMEOUT = 600  # of the hook, for Claude Code
 LIFETIME = 590  # below it, so that the hook ends by itself
+EARLY = 1  # the request ends first, so that its end is called `expired` and not a hook that went away
 AFTER_SECONDS = 20  # the look for what became of an answer
 TRANSCRIPT_WAIT = 15  # after `/clear` the helper names the new transcript some seconds late
 SOCKET_WAIT = 5
@@ -255,7 +256,8 @@ def opening(request, parts, cut, lifetime):
             return None
         keep[label] = keep[label] * 9 // 10
         lines = raw[label].removesuffix("\n").count("\n") + 1
-        shorter = f"{full[label][:keep[label]]}\n[shortened: {lines} lines, {len(raw[label])} characters in all]"
+        size = f"{lines} line{'s' * (lines > 1)}, {len(raw[label])} characters"
+        shorter = f"{full[label][:keep[label]]}\n[shortened: {size} in all]"
         if len(shorter) < len(full[label]):
             context[label] = shorter
     return message()
@@ -388,7 +390,7 @@ def decide(folder, source, out):
     if relay is None:
         return
     with relay.channel:
-        request, left = secrets.token_hex(16), deadline - time.monotonic()
+        request, left = secrets.token_hex(16), deadline - time.monotonic() - EARLY
         message = opening(request, *found, left) if left > 0 else None
         if message is None:
             return

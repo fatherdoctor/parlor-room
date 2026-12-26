@@ -220,11 +220,12 @@ class HookTests(unittest.TestCase):
             self.assertIsNone(second.poll())
 
     def test_the_hook_ends_silently_with_its_time_the_relay_the_switch_and_itself(self):
-        with self.world() as world, patch.object(permissions, "LIFETIME", 0.5):
+        with self.world() as world, patch.object(permissions, "LIFETIME", 1.8):
             out = io.StringIO()
             permissions.hook(str(world.agent), io.BytesIO(json.dumps(self.data(world)).encode()), out)
             self.assertEqual(out.getvalue(), "")
             self.assertIn("permission_entry", self.log.getvalue())
+            self.assertEqual(list(self.closed(world).values()), ["expired"])
 
         def switched_off(world, process):
             (world.agent / "permissions.on").unlink()

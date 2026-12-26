@@ -6,7 +6,7 @@
 // A permission request of Claude Code also has `parts`, what the tool will do as { name, text }, and `cut: true` when
 // not all of it is here.
 import { answered, request } from "../core/api.js";
-import { approvals, followSessions, textElement, upcalls } from "../core/legacy-dom.js";
+import { approvals, conversationHistory, followSessions, textElement, upcalls } from "../core/legacy-dom.js";
 
 // The selected entry and the per-session states, read from the store. sessions/ui-sessions.js owns and writes them.
 let active;
@@ -69,6 +69,13 @@ function makeApprovalCard(sessionId, item) {
   return card;
 }
 
+// A card takes its room from the chat. Who reads the end stays there, and sees what the question is about: call before a
+// change of the size, and call what it returns after that.
+function holdEnd() {
+  const atEnd = conversationHistory.scrollHeight - conversationHistory.scrollTop - conversationHistory.clientHeight < 4;
+  return () => { if (atEnd) conversationHistory.scrollTop = conversationHistory.scrollHeight; };
+}
+
 // A longer text of a part, or one with line breaks, gets a box of its own.
 const LINE_LENGTH = 80;
 
@@ -80,10 +87,15 @@ function textSize(text) {
   return lines === 1 ? "1 line" : `${lines.toLocaleString("en-US")} lines`;
 }
 
-function partBox({ name, text }) {
+// The last line of a shortened text, which says how much there was (claude_permissions.py).
+const SHORTENED = /\n\[shortened: (\d+ lines?), (\d+ characters) in all\]$/;
+
+function partBox({ name, text }, cut) {
   const part = document.createElement("div");
   part.className = "approval-part";
-  const more = textElement("p", `${textSize(text)}. Scroll to read all of it.`, "approval-more");
+  const whole = cut && text.match(SHORTENED);
+  const more = textElement("p", whole ? `${whole[whole[1] === "1 line" ? 2 : 1]}. Scroll to read the part that is here.`
+    : `${textSize(text)}. Scroll to read all of it.`, "approval-more");
   more.hidden = true;
   const box = textElement("pre", text, "approval-text");
   // Only the size on the screen says whether the text fits: it changes with the window, the keyboard and the text size.
@@ -91,7 +103,9 @@ function partBox({ name, text }) {
     // A card that is not shown has no size, and says nothing about its text.
     if (!box.clientHeight) return;
     const scrolls = box.scrollHeight > box.clientHeight + 1;
+    const toEnd = holdEnd();
     more.hidden = !scrolls;
+    toEnd();
     // The keyboard stops at a box only while there is something to scroll.
     for (const [attribute, value] of [["tabindex", "0"], ["role", "region"], ["aria-label", name]]) {
       if (scrolls) box.setAttribute(attribute, value);
@@ -102,11 +116,15 @@ function partBox({ name, text }) {
   return part;
 }
 
+// What the tool will do, for the card and for the line that stays when it is answered (answered.js).
+export function partNodes(parts, cut) {
+  return parts.map((part, index) => index === 0 || part.text.includes("\n") || part.text.length > LINE_LENGTH
+    ? partBox(part, cut) : textElement("p", `${part.name}: ${part.text}`, "approval-detail"));
+}
+
 // The buttons of a permission request stay in sight while its card scrolls, and the one that allows is the main one.
 function permissionNodes(sessionId, id, question) {
-  const nodes = question.parts.map((part, index) =>
-    index === 0 || part.text.includes("\n") || part.text.length > LINE_LENGTH
-      ? partBox(part) : textElement("p", `${part.name}: ${part.text}`, "approval-detail"));
+  const nodes = partNodes(question.parts, question.cut);
   if (question.cut) {
     // Before the parts, so that it is read first.
     nodes.unshift(textElement("p",
@@ -120,7 +138,9 @@ function permissionNodes(sessionId, id, question) {
     button.addEventListener("click", () => decide(sessionId, id, choice.id));
     actions.append(button);
   }
-  return [...nodes, textElement("p", "Other choices are in the terminal.", "approval-other"), actions];
+  // In the row of the buttons, so that nothing hides it.
+  actions.append(textElement("p", "Other choices are in the terminal.", "approval-other"));
+  return [...nodes, actions];
 }
 
 // All choices look the same: the page does not know which one allows and which one refuses.
@@ -170,6 +190,7 @@ function renderTerminalCard(session, state, item, question, old) {
 
 export function renderApprovals(session, state) {
   const pending = session.approvals ? state.pending : [];
+  const toEnd = holdEnd();
   const current = new Map(Array.from(approvals.children, card => [card.dataset.id, card]));
   for (const item of pending) {
     const id = String(item.id);
@@ -201,6 +222,7 @@ export function renderApprovals(session, state) {
   }
   for (const card of current.values()) card.remove();
   approvals.hidden = approvals.children.length === 0;
+  toEnd();
 }
 
 // Without an answer in this time nobody knows whether the decision arrived.
