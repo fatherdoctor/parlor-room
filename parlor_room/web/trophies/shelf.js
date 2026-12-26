@@ -20,16 +20,19 @@ export function Shelf({ entry }) {
   </span>`;
 }
 
-// `children` is the button of the row. The name keeps the space that the trophies leave, and they stand where it ends.
-export function RowWithShelf({ entry, children }) {
-  const frame = useRef(null);
+// The line right after the button of a row, without a height of its own. The name keeps the space that the trophies leave,
+// and they stand where it ends. The button stays as it is when the line comes or goes, and so does the focus on it.
+export function RowShelf({ entry }) {
+  const line = useRef(null);
+  const has = known(entry).length > 0;
   useLayoutEffect(() => {
-    const row = frame.current;
-    const shelf = row.querySelector(".shelf");
+    if (!has) return undefined;
+    const row = line.current.previousElementSibling;
+    const shelf = line.current.firstElementChild;
     const name = row.querySelector(".session-name strong");
     const place = () => {
       row.style.setProperty("--shelf", `${shelf.offsetWidth}px`);
-      const [outer, box] = [row.getBoundingClientRect(), name.getBoundingClientRect()];
+      const [outer, box] = [line.current.getBoundingClientRect(), name.getBoundingClientRect()];
       shelf.style.left = `${box.right - outer.left}px`;
       shelf.style.top = `${(box.top + box.bottom) / 2 - outer.top}px`;
     };
@@ -37,12 +40,15 @@ export function RowWithShelf({ entry, children }) {
     // Also when the drawer opens, and when the name, the text size or the number of trophies changes.
     const observer = new ResizeObserver(place);
     for (const node of [row, name, shelf]) observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
-  return html`<div class="session-row" ref=${frame}>${children}<${Shelf} entry=${entry} /></div>`;
+    return () => {
+      observer.disconnect();
+      row.style.removeProperty("--shelf");
+    };
+  }, [has]);
+  return has ? html`<div class="shelf-line" ref=${line}><${Shelf} entry=${entry} /></div>` : null;
 }
 
-// The head of the open chat.
+// The head of the open chat, and of a direct room in the slot `title:room`: a room of several agents has no trophies.
 export function TitleShelf() {
   const entries = useStore(state => state.sessions) ?? [];
   const active = useStore(state => state.activeId);

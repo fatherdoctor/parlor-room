@@ -534,6 +534,7 @@ useSlot(slot)                             // the components of a slot, by order
 | `settings` | settings | settings; room-controls (Reply controls, Participants); room-mute (Active mutes) |
 | `banner` | shell | room-mute |
 | `composer-extra:room` | composer | room-feed (the mention picker) |
+| `title:room` | rooms | trophies (beside the name of a direct room) |
 
 Two components are imported directly, because the room must look and act like a chat:
 - `messages/bubble.js`: `Bubble`, the bubble of a message. The room feed and `MessageRow({ item })` of `messages/row.js`, which

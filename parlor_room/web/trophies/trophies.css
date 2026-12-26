@@ -18,17 +18,18 @@
 .shelf button:hover { background: var(--line); }
 .shelf button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
-/* A row of the chat list with trophies: shelf.js puts them at the end of the name, which leaves them their space. */
-.session-row { position: relative; display: grid; }
-.session-row .session-name { max-inline-size: calc(100% - var(--shelf, 0px)); }
-.session-row .session-name strong { inline-size: fit-content; max-inline-size: 100%; }
-.session-row > .shelf { position: absolute; transform: translateY(-50%); }
-.session-row ~ .list-heading { margin-block-start: .6rem; }
-[data-arranging] .session-row { transition: transform 140ms ease-out; }
-.session-row:has(> [data-lifted]) { z-index: 1; transition: none; }
-[data-arranging] .session-row > .shelf { z-index: 1; }
+/* A row of the chat list with trophies: shelf.js puts them at the end of the name, which leaves them their space. Their line
+   has no height, and what comes after it takes back the gap that the list (nav in shell/app.css) adds for it. */
+.session-button:has(+ .shelf-line) .session-name { max-inline-size: calc(100% - var(--shelf, 0px)); }
+.session-button:has(+ .shelf-line) strong { inline-size: fit-content; max-inline-size: 100%; }
+.shelf-line { position: relative; block-size: 0; }
+.shelf-line + .session-button { margin-block-start: -.3rem; }
+.session-button ~ .shelf-line + .list-heading { margin-block-start: .3rem; }
+.shelf-line > .shelf { position: absolute; transform: translateY(-50%); }
+[data-arranging] .shelf-line { transition: transform 140ms ease-out; }
+[data-lifted] + .shelf-line { z-index: 2; transition: none; }
 @media (prefers-reduced-motion: reduce) {
-  [data-arranging] .session-row { transform: none !important; transition: none; }
+  [data-arranging] .shelf-line { transform: none !important; transition: none; }
 }
 @media (min-width: 44.0625rem) {
   .trophy-card { width: min(20rem, calc(100% - 1rem)); }
@@ -41,7 +42,8 @@
 
 /* The head of a chat: the trophies follow the title and not the end of the bar. */
 .topbar > #title-trophies { margin-inline-end: auto; }
-.topbar > h1:has(+ #title-trophies > .shelf) { flex-grow: 0; }
+.topbar > h1:has(+ #title-trophies > .shelf), .room-name > h1:has(+ .shelf) { flex-grow: 0; }
+/* The head of a direct room has its own (slot `title:room`). */
 .conversation:has(> .active-view > .active-view-body > :is(.room, .mail)) > .topbar > #title-trophies { display: none; }
 
 .trophy-card p { margin-block: .25rem; overflow-wrap: anywhere; }

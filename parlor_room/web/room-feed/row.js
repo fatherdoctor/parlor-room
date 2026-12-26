@@ -4,7 +4,6 @@
 import { request } from "../core/api.js";
 import { getState, useStore } from "../core/store.js";
 import { rowClock, rowDate } from "../messages/transcript-view.js";
-import { rowFrame } from "../lib/list-row.js";
 import { RoomsHeading, canMakeRooms } from "../rooms/new-room.js";
 import { html, render, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 import { isDirect, roomLabel } from "./direct.js";
@@ -205,10 +204,9 @@ function Row({ entry, current, agent, picture }) {
 
   const root = useRef(null);
   // After each draw, because the list draws every row again when an entry comes or goes.
-  const listOf = () => rowFrame(root.current.closest(".session-button")).parentElement;
-  useLayoutEffect(() => placeHeading(listOf()));
+  useLayoutEffect(() => placeHeading(root.current.closest(".session-button").parentElement));
   useLayoutEffect(() => {
-    const list = listOf();
+    const list = root.current.closest(".session-button").parentElement;
     // The last room can leave the list, and then no row is left to take the heading away.
     return () => queueMicrotask(() => placeHeading(list));
   }, []);

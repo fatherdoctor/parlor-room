@@ -1,19 +1,18 @@
 """Trophies: small pictures beside an agent's name, which a person gives and takes away.
 
-`give` takes `{"chat": ID, "kind": KIND, "why": LINE}` and `take` takes `{"id": TROPHY}`. Both are routes for a
-signed-in owner, and there is no other way in: no command, no request of a member socket and no job. So an agent
-cannot give a trophy, not to itself either.
+`give` takes `{"chat": ID, "kind": KIND, "why": LINE, "id": TROPHY}` and `take` takes `{"id": TROPHY}`. Both are
+routes for a signed-in owner, and there is no other way in: no command, no request of a member socket and no job. So
+an agent cannot give a trophy, not to itself either.
 
 A weekly trophy has one holder. When it is given again the earlier row stays, marked `moved`, and counts as a win.
 Taking a trophy away removes its row, and with it that one win.
 
 The rows are in one small file beside the access file, as the other choices of a person are, and `GET /api/sessions`
-gives the trophies of each row of the chat list to every signed-in device. A damaged row shows no trophy.
+gives the trophies of each row of the chat list to every signed-in device. A damaged file shows no trophies.
 """
 
 import json
 import re
-import secrets
 import time
 
 from .config_store import write_atomic
@@ -28,53 +27,83 @@ from .site_config import MAX_SESSION_ID, room_text
 KINDS = ("turd", "cup", "bug", "broom", "owl", "ring", "star", "bolt")
 WEEKLY = ("star", "bolt")
 MAX_WHY = 80
-MAX_ROWS = 2000
-# An escaped character outside the basic multilingual plane takes twelve bytes in the file.
-MAX_FILE = MAX_ROWS * (12 * (MAX_WHY + MAX_SESSION_ID) + 200)
+# Far above what people give. It bounds the read of a damaged file, and no write goes over it.
+MAX_FILE = 16 * 1024 * 1024
+# The last trophies that were taken away: a repeat of the give that made one must not bring it back.
+MAX_TAKEN = 100
 KEYS = {"id", "agent", "kind", "why", "at", "by", "moved"}
+IDENT = re.compile(r"[0-9a-f]{32}")
 ACCOUNT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
+def reason(value):
+    """The line of a trophy, or ValueError. Its length is counted as the field of the page counts it: in UTF-16."""
+    if len(room_text(value, "A reason", MAX_WHY).encode("utf-16-le")) > 2 * MAX_WHY:
+        raise ValueError("The reason is too long")
+    return value
+
+
+def is_ident(value):
+    return isinstance(value, str) and IDENT.fullmatch(value) is not None
+
+
 def good_row(row):
-    try:
-        return (set(row) == KEYS and re.fullmatch(r"[0-9a-f]{12}", row["id"]) is not None
-                and 0 < len(row["agent"]) <= MAX_SESSION_ID and row["kind"] in KINDS
-                and room_text(row["why"], "A reason", MAX_WHY) == row["why"]
-                and type(row["at"]) is int and 0 <= row["at"] < 2 ** 40
-                and ACCOUNT.fullmatch(row["by"]) is not None and type(row["moved"]) is bool)
-    except (KeyError, TypeError, ValueError):
-        return False
+    return (isinstance(row, dict) and set(row) == KEYS and is_ident(row["id"])
+            and isinstance(row["agent"], str) and 0 < len(row["agent"]) <= MAX_SESSION_ID
+            and isinstance(row["kind"], str) and row["kind"] in KINDS and bool(reason(row["why"]))
+            and type(row["at"]) is int and 0 <= row["at"] < 2 ** 40
+            and isinstance(row["by"], str) and ACCOUNT.fullmatch(row["by"]) is not None
+            and type(row["moved"]) is bool and not (row["moved"] and row["kind"] not in WEEKLY))
+
+
+def checked(text):
+    """`(rows, taken)` of a file that is good as a whole: every row, each ID once, one holder of a weekly trophy."""
+    data = json.loads(text)
+    if not isinstance(data, dict) or set(data) != {"trophies", "taken"} or len(text) > MAX_FILE:
+        raise ValueError("The file of the trophies is damaged")
+    rows, taken = data["trophies"], data["taken"]
+    if not (isinstance(rows, list) and isinstance(taken, list) and all(map(good_row, rows))
+            and all(map(is_ident, taken))):
+        raise ValueError("The file of the trophies is damaged")
+    idents = [row["id"] for row in rows] + taken
+    held = [row["kind"] for row in rows if row["kind"] in WEEKLY and not row["moved"]]
+    if len(set(idents)) < len(idents) or len(set(held)) < len(held):
+        raise ValueError("The file of the trophies is damaged")
+    return rows, taken
 
 
 def stored(access):
-    """`(rows, whole)`: the good rows, the oldest first, and whether the file holds nothing else."""
+    """`(rows, taken, whole)`, the oldest first. A damaged file has none and is not `whole`. A file that cannot be read
+    at all raises OSError: it can be good, so nothing may take its place."""
     try:
         with open(beside(access, "trophies"), encoding="utf-8") as source:
-            text = source.read(MAX_FILE + 1)
-        rows = json.loads(text)["trophies"] if len(text) <= MAX_FILE else None
+            return *checked(source.read(MAX_FILE + 1)), True
     except FileNotFoundError:
-        return [], True
-    except (OSError, ValueError, RecursionError, KeyError, TypeError):
-        return [], False
-    if not isinstance(rows, list):
-        return [], False
-    good = [row for row in rows if good_row(row)]
-    return good, len(good) == len(rows)
+        return [], [], True
+    except (ValueError, RecursionError):
+        return [], [], False
 
 
-def write(access, rows, whole):
-    """Replace the file. The caller holds the lock of the access file. One that is damaged is kept beside it first."""
+def write(access, rows, taken, whole):
+    """Replace the file. The caller holds the lock of the access file. One that is damaged is kept under a new name."""
+    text = json.dumps({"trophies": rows, "taken": taken[-MAX_TAKEN:]}) + "\n"
+    if len(text) > MAX_FILE:
+        raise Refusal(409, "too_many")
     path = beside(access, "trophies")
     if not whole:
-        path.replace(beside(access, "trophies.failed"))
-    write_atomic(path, json.dumps({"trophies": rows}) + "\n")
+        path.replace(beside(access, f"trophies.failed-{time.time_ns()}"))
+    write_atomic(path, text)
 
 
 def shown(settings):
     """`{chat ID: {"now": [...], "wins": {...}}}` for each row of the chat list whose agent has a trophy or a win.
 
     `now` has the newest first. `wins` counts every win of a weekly trophy, the present one too, with the last date."""
-    if settings.access is None or not (rows := stored(settings.access)[0]):
+    try:
+        rows = stored(settings.access)[0] if settings.access is not None else []
+    except OSError:
+        rows = []
+    if not rows:
         return {}
     names = {account["id"]: account["label"] for account in settings.access.accounts()["accounts"]}
     agents = {}
@@ -90,34 +119,45 @@ def shown(settings):
 
 
 def give(request):
+    """Give one trophy, once for each `id`: the page makes one for each intended trophy, so a give that is sent again
+    after a lost answer is answered as the first one was."""
     access, body = request.settings.access, request.body
     if (agent := agent_of(request.settings, body.get("chat"))) is None:
         raise Refusal(422, "invalid_agent")
+    if not is_ident(ident := body.get("id")):
+        raise Refusal(422, "invalid_id")
     kind = body.get("kind")
     if not isinstance(kind, str) or kind not in KINDS:
         raise Refusal(422, "invalid_kind")
     try:
-        why = room_text(body.get("why"), "A reason", MAX_WHY)
+        why = reason(body.get("why"))
     except ValueError:
         raise Refusal(422, "invalid_why") from None
-    rows, whole = stored(access)
-    if len(rows) >= MAX_ROWS:
-        raise Refusal(409, "too_many")
+    rows, taken, whole = stored(access)
+    if ident in taken:
+        raise Refusal(404, "unknown_trophy")
+    if first := next((row for row in rows if row["id"] == ident), None):
+        if (first["agent"], first["kind"], first["why"]) != (agent, kind, why):
+            raise Refusal(409, "already_given")
+        return {"ok": True}
     if kind in WEEKLY:
         rows = [{**row, "moved": True} if row["kind"] == kind else row for row in rows]
-    rows.append({"id": secrets.token_hex(6), "agent": agent, "kind": kind, "why": why, "at": int(time.time()),
+    rows.append({"id": ident, "agent": agent, "kind": kind, "why": why, "at": int(time.time()),
                  "by": request.device.account_id, "moved": False})
-    write(access, rows, whole)
-    return {"trophies": shown(request.settings)}
+    write(access, rows, taken, whole)
+    return {"ok": True}
 
 
 def take(request):
-    rows, whole = stored(request.settings.access)
-    kept = [row for row in rows if row["id"] != request.body.get("id")]
-    if len(kept) == len(rows):
+    """Take away a trophy that its agent still has. One that moved on is a win on record, and stays."""
+    rows, taken, whole = stored(request.settings.access)
+    row = next((row for row in rows if row["id"] == request.body.get("id")), None)
+    if row is None:
         raise Refusal(404, "unknown_trophy")
-    write(request.settings.access, kept, whole)
-    return {"trophies": shown(request.settings)}
+    if row["moved"]:
+        raise Refusal(409, "trophy_moved")
+    write(request.settings.access, [other for other in rows if other is not row], [*taken, row["id"]], whole)
+    return {"ok": True}
 
 
 ROUTES = {

@@ -1,6 +1,5 @@
 // One gesture at a time across the two copies of the chat list.
 import { createSlice } from "../core/store.js";
-import { rowFrame } from "../lib/list-row.js";
 import { useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 
 export const orderNotice = createSlice("ui.orderNotice", { text: "", failed: false });
@@ -37,9 +36,9 @@ function scrollBox(row) {
 
 function lift(press) {
   const { row } = press;
-  const list = rowFrame(row).parentElement;
+  const list = row.parentElement;
   press.list = list;
-  press.rows = [...list.querySelectorAll("[data-order-group]")].filter(node => node.dataset.orderGroup === row.dataset.orderGroup);
+  press.rows = [...list.children].filter(node => node.dataset.orderGroup === row.dataset.orderGroup);
   press.boxes = press.rows.map(node => node.getBoundingClientRect());
   press.from = press.rows.indexOf(row);
   press.to = press.from;
@@ -48,6 +47,13 @@ function lift(press) {
   waitForDrop = new Promise(resolve => { press.release = resolve; });
   list.dataset.arranging = "";
   row.dataset.lifted = "";
+}
+
+// The trophies of a row stand on a line of their own after it (trophies/shelf.js), and move with it.
+function moveRow(row, transform) {
+  row.style.transform = transform;
+  const next = row.nextElementSibling;
+  if (next?.classList.contains("shelf-line")) next.style.transform = transform;
 }
 
 function preview(press) {
@@ -67,9 +73,9 @@ function preview(press) {
     if (index === from) {
       const offset = Math.max(boxes[0].top - boxes[from].top,
         Math.min(shift, boxes.at(-1).bottom - boxes[from].bottom));
-      rowFrame(row).style.transform = `translateY(${offset}px)`;
+      moveRow(row, `translateY(${offset}px)`);
     } else {
-      rowFrame(rows[index]).style.transform = `translateY(${top - boxes[index].top}px)`;
+      moveRow(rows[index], `translateY(${top - boxes[index].top}px)`);
     }
     top += boxes[index].height + gap;
   }
@@ -116,7 +122,7 @@ function finish(press, accept) {
   delete press.list.dataset.arranging;
   delete press.row.dataset.lifted;
   for (const row of press.rows) {
-    rowFrame(row).style.transform = "";
+    moveRow(row, "");
     delete row.dataset.dropAt;
   }
   waitForDrop = undefined;

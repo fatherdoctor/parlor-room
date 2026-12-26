@@ -261,13 +261,12 @@ function chatNamed(id, patch, { given, agent }) {
   renderSessions();
 }
 
-// The trophies of every row after one was given or taken away, by the ID of the row (trophies/window.js).
-function trophiesChanged(found) {
+// A trophy was given or taken away (trophies/window.js), or it is not sure. The list is read again and not taken from the
+// answer of the change, because the answers of two changes can come in the other order.
+function trophiesChanged() {
   namedAt = performance.now();
-  for (const entry of sessions) entry.trophies = found[entry.id] ?? null;
-  sessions = [...sessions];
-  publishSessions();
-  renderSessions();
+  refreshAfterMove = true;
+  refreshMovedList();
 }
 
 function showOrder() {

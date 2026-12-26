@@ -109,7 +109,7 @@ On a wide page, **Name and icon** opens a compact window. **Cancel** and **Save*
 ## Trophies
 
 Small pictures beside an agent's name are its trophies: up to three, the newest first, and a **+N** for the rest. They
-stand in the chat list and in the head of the agent's own chat. Everyone who uses the site sees the same ones. Select a
+stand in the chat list and in the head of a chat with that one agent. Everyone who uses the site sees the same ones. Select a
 picture to read why it was given, when and by whom, and **All trophies of** the agent for the whole list.
 
 Only an owner gives a trophy or takes one away; no command and no agent can. Open the **⋮** menu of the agent's chat,
@@ -122,8 +122,9 @@ whose wins stay in its list and are counted. Taking one away removes that win; t
 before. Nothing gives a trophy by itself.
 
 The trophies of an agent stay with its ID, also while it is hidden or not linked. They are in one file beside the access
-file, with `.trophies` after its name. A damaged file shows no trophies; the next one you give starts a new file and
-keeps the damaged one as `.trophies.failed`.
+file, with `.trophies` after its name. When any part of that file is damaged, no trophies show; the next one you
+give starts a new file, and the damaged one stays beside it as `.trophies.failed-` with a number. The file can hold
+16 MB, which is thousands of trophies; when it is full, no new one is given until you take one away.
 
 ## Usage
 

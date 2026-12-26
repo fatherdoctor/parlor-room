@@ -8,5 +8,6 @@ import { TrophyEntry } from "./window.js";
 export function init() {
   provide("menu:session", { id: "trophies", order: 4, component: TrophyEntry });
   provide("menu:room", { id: "trophies", order: 4, component: TrophyEntry });
+  provide("title:room", { id: "trophies", component: TitleShelf });
   render(html`<${TitleShelf} />`, document.getElementById("title-trophies"));
 }

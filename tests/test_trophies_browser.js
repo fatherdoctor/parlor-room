@@ -8,6 +8,7 @@ const { chromium } = require("playwright");
 const { serveApp } = require("./web_source.js");
 
 const origin = "http://localhost";
+const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
 const WEEKLY = ["star", "bolt"];
 const DAY = 86400;
 
@@ -21,6 +22,8 @@ async function main() {
   ].map(([agent, kind, why], index) => ({ id: `t${index}`, agent, kind, why, at: start + index * DAY, by: "Robin" }));
   rows[1].moved = true;
   let refuse = null;
+  let losing = false; // the change is saved and its answer lost
+  let holding = null; // the answers of changes that wait: a function for each
   const posts = [];
   const orders = [];
   const shown = () => {
@@ -39,6 +42,7 @@ async function main() {
     { id: "juniper", label: "Juniper", provider: "codex", kind: "session" },
     { id: "otter", label: "Pixel Otter with a very long name", provider: "gemini", kind: "session" },
     { id: "porch", label: "Porch", kind: "room", form: "direct", room_kind: "local", members: [{ id: "basil", look: null, face: null }] },
+    { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local", members: [{ id: "basil", look: null, face: null }] },
   ].map(row => shown()[row.id] ? { ...row, trophies: shown()[row.id] } : row);
 
   const device = async (options = {}, role = "owner") => {
@@ -48,7 +52,7 @@ async function main() {
     page.errors = [];
     page.on("pageerror", error => page.errors.push(error.message));
     await page.addInitScript(() => {
-      window.EventSource = class extends EventTarget { close() {} };
+      window.EventSource = class extends EventTarget { constructor(url) { super(); this.url = url; window.testStream = this; } close() {} };
     });
     await page.route(`${origin}/**`, route => {
       const { pathname } = new URL(route.request().url());
@@ -67,11 +71,16 @@ async function main() {
         posts.push([pathname, body]);
         if (refuse) return json({ error: refuse[1] }, refuse[0]);
         if (pathname.endsWith("take")) rows.splice(rows.findIndex(row => row.id === body.id), 1);
-        else {
+        else if (!rows.some(row => row.id === body.id)) {
           if (WEEKLY.includes(body.kind)) for (const row of rows) if (row.kind === body.kind) row.moved = true;
-          rows.push({ id: `n${posts.length}`, agent: body.chat, kind: body.kind, why: body.why, at: start + 30 * DAY, by: "Robin" });
+          rows.push({ id: body.id, agent: body.chat, kind: body.kind, why: body.why, at: start + 30 * DAY, by: "Robin" });
         }
-        return json({ trophies: shown() });
+        if (losing) return route.abort();
+        if (holding) return new Promise(done => holding.push(() => done(json({ ok: true }))));
+        return json({ ok: true });
+      }
+      if (pathname === "/api/room/summary") {
+        return json({ room_generation: fixture.room_generation, member_count: 1, paused: false, muted: false, last_seq: 0, last_at: start });
       }
       if (pathname.startsWith("/api/")) return json({ error: "none" }, 404);
       return serveApp(route, pathname);
@@ -81,7 +90,7 @@ async function main() {
     return page;
   };
   const names = locator => locator.evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-label")));
-  const shelf = (page, id, place = "#session-list") => page.locator(`${place} .session-row:has([data-session="${id}"]) .shelf button`);
+  const shelf = (page, id, place = "#session-list") => page.locator(`${place} [data-session="${id}"] + .shelf-line button`);
   const card = page => page.locator(".trophy-card");
   const window_ = page => page.locator(".trophy-window");
   const note = page => window_(page).locator(".trophy-note:not(:empty)").textContent();
@@ -104,15 +113,19 @@ async function main() {
     await wide.waitForFunction(() => [...document.querySelectorAll(".shelf img")].every(node => node.complete && node.naturalWidth === 144));
     assert.deepEqual(await names(wide.locator("#title-trophies button")), all, "the head of the chat has them too");
     assert.equal((await names(shelf(wide, "porch"))).length, 4, "a direct room stands for its agent");
-    assert.equal(await wide.locator("#session-list .session-row .list-heading").count(), 0, "no heading goes into the frame of a row");
     assert.deepEqual(await names(shelf(wide, "juniper")), ["Star of the Week, trophy of Juniper"]);
     assert.equal(await shelf(wide, "otter").count(), 0);
-    const boxes = await wide.locator('#session-list .session-row:has([data-session="basil"])').evaluate(row => {
+    const boxes = await wide.locator('#session-list [data-session="basil"]').evaluate(row => {
       const box = node => { const { left, right, top, bottom } = node.getBoundingClientRect(); return { left, right, middle: (top + bottom) / 2 }; };
-      return { row: box(row), name: box(row.querySelector("strong")), shelf: box(row.querySelector(".shelf")) };
+      return { row: box(row), name: box(row.querySelector("strong")), shelf: box(row.nextElementSibling.firstElementChild) };
     });
     assert.ok(Math.abs(boxes.name.right - boxes.shelf.left) < 2 && Math.abs(boxes.name.middle - boxes.shelf.middle) < 2
       && boxes.shelf.right <= boxes.row.right, `the trophies stand at the end of the name: ${JSON.stringify(boxes)}`);
+
+    // Basil and Juniper have trophies and the others none: the rows stand in the same distance.
+    const tops = await wide.locator("#session-list .session-button").evaluateAll(nodes => nodes.slice(0, 4).map(node => node.getBoundingClientRect().top));
+    const steps = tops.slice(1).map((top, index) => Math.round(top - tops[index]));
+    assert.equal(new Set(steps).size, 1, `the trophies change no distance: ${steps}`);
 
     // The keyboard alone: from the row to its first trophy, the card, the list and back.
     await wide.locator('#session-list [data-session="basil"]').focus();
@@ -152,9 +165,10 @@ async function main() {
     refuse = null;
     await giving.dblclick();
     await wide.waitForFunction(() => document.querySelector(".trophy-note").textContent.startsWith("Basil now has"));
-    assert.deepEqual(posts.splice(0), Array(2).fill(["/api/trophies/give", { chat: "basil", kind: "star", why: "Sang to the plants." }]),
-      "one refused, and one for a double click");
-    assert.equal(await shelf(wide, "juniper").count(), 0, "a weekly trophy leaves the holder before at once");
+    const sent = posts.splice(0).map(([, { id, ...body }]) => { assert.match(id, /^[0-9a-f]{32}$/); return body; });
+    assert.deepEqual(sent, Array(2).fill({ chat: "basil", kind: "star", why: "Sang to the plants." }), "one refused, and one for a double click");
+    // The list is read again at once, and a weekly trophy leaves the holder before.
+    await shelf(wide, "juniper").waitFor({ state: "detached", timeout: 3000 });
     assert.equal((await names(shelf(wide, "basil")))[0], "Star of the Week, trophy of Basil");
 
     // Taking it away needs a second answer, and a double click is not one.
@@ -173,6 +187,7 @@ async function main() {
     await window_(wide).getByRole("button", { name: "Take away", exact: true }).click();
     await wide.waitForFunction(() => document.querySelector(".trophy-note").textContent === "Star of the Week is taken away.");
     assert.equal(posts.splice(0).length, 2);
+    await wide.locator("#session-list [aria-label='Star of the Week, trophy of Basil']").first().waitFor({ state: "detached", timeout: 3000 });
     assert.deepEqual(await names(shelf(wide, "basil")), all);
     await wide.keyboard.press("Escape");
     await window_(wide).waitFor({ state: "detached" });
@@ -183,8 +198,9 @@ async function main() {
     await wide.mouse.move(from.x + 5, from.y + 5);
     await wide.mouse.down();
     await wide.mouse.move(from.x + 5, to.y + to.height - 4, { steps: 5 });
-    const lifted = await wide.locator('#session-list .session-row:has([data-session="basil"])').evaluate(row => row.style.transform);
-    assert.match(lifted, /translateY\([1-9]/, "the frame moves, with the trophies in it");
+    const lifted = await wide.locator('#session-list [data-session="basil"]').evaluate(row => [row.style.transform, row.nextElementSibling.style.transform]);
+    assert.match(lifted[0], /translateY\([1-9]/);
+    assert.equal(lifted[1], lifted[0], "the trophies move with their row");
     await wide.mouse.up();
     for (let turn = 0; turn < 40 && !orders.length; turn += 1) await new Promise(done => setTimeout(done, 50));
     assert.deepEqual(orders, [{ chat: "basil", before: "otter" }]);
@@ -208,6 +224,88 @@ async function main() {
     await window_(phone).getByRole("button", { name: "Give trophy" }).tap();
     assert.equal(await note(phone), "Basil now has the Gold Cup. Everyone can see it.");
 
+    // --- A lost answer, answers in the other order, the first and the last trophy, and the head of a direct room ---
+    const other = await device();
+    posts.splice(0);
+    const giveOtter = async (kind, why) => {
+      await window_(other).getByRole("button", { name: kind, exact: true }).click();
+      await window_(other).locator("#trophy-why").fill(why);
+      await window_(other).getByRole("button", { name: "Give trophy" }).click();
+    };
+    const openOtter = () => other.evaluate(async () => (await import("/trophies/window.js")).openTrophies("otter", "give", null));
+    const otterHas = labels => other.waitForFunction(wanted => JSON.stringify([...document.querySelectorAll(
+      '#session-list [data-session="otter"] + .shelf-line button')].map(node => node.getAttribute("aria-label").split(",")[0])) === wanted,
+      JSON.stringify(labels), { timeout: 3000 });
+    const refresh = () => other.evaluate(async () => (await import("/sessions/ui-sessions.js")).refreshSessionSummaries());
+    // The first trophy comes and the last one goes on another device, with the focus on the button of the row.
+    const button = other.locator('#session-list [data-session="otter"]');
+    await button.focus();
+    const same = await button.elementHandle();
+    const add = id => rows.push({ id, agent: "otter", kind: "owl", why: "Stars.", at: start, by: "Robin" });
+    for (const [act, count] of [[() => add("a1"), 1], [() => rows.pop(), 0], [() => add("a2"), 1], [() => rows.pop(), 0]]) {
+      act();
+      await refresh();
+      await otterHas(Array(count).fill("Night Owl"));
+      assert.ok(await same.evaluate(node => node.isConnected && node === document.activeElement), `the focus stays, with ${count} trophies`);
+    }
+    await openOtter();
+    losing = true;
+    await giveOtter("Clean Sweep", "Swept.");
+    assert.match(await note(other), /did not work/);
+    losing = false;
+    await window_(other).getByRole("button", { name: "Give trophy" }).click();
+    await other.waitForFunction(() => document.querySelector(".trophy-note").textContent.startsWith("Pixel Otter"));
+    assert.equal(posts[0][1].id, posts[1][1].id, "the same intended trophy has the same ID");
+    await otterHas(["Clean Sweep"]);
+    await giveOtter("Clean Sweep", "Swept.");
+    await otterHas(["Clean Sweep", "Clean Sweep"]);
+    assert.notEqual(posts[2][1].id, posts[0][1].id, "a second one on purpose is another trophy");
+    // Two changes on their way at the same time: the answer of the first one comes last.
+    holding = [];
+    await giveOtter("Gold Cup", "One.");
+    await other.keyboard.press("Escape");
+    await window_(other).waitFor({ state: "detached" });
+    await openOtter();
+    await giveOtter("Lifesaver", "Two.");
+    for (let turn = 0; turn < 60 && holding.length < 2; turn += 1) await new Promise(done => setTimeout(done, 50));
+    const held = holding.splice(0);
+    holding = null;
+    for (const answer of held.reverse()) {
+      answer();
+      await otterHas(["Lifesaver", "Gold Cup", "Clean Sweep", "All 4 trophies of Pixel Otter with a very long name"]);
+      await other.waitForTimeout(200);
+    }
+    await other.keyboard.press("Escape");
+    // A refusal says why, and the list is read again: the trophy moved on, on another device.
+    await other.evaluate(async () => (await import("/trophies/window.js")).openTrophies("otter", "list", null));
+    await window_(other).getByRole("button", { name: "Take away Lifesaver" }).click();
+    refuse = [409, "trophy_moved"];
+    rows.pop();
+    await window_(other).getByRole("button", { name: "Take away", exact: true }).click();
+    assert.match(await note(other), /has moved on/);
+    refuse = null;
+    await otterHas(["Gold Cup", "Clean Sweep", "Clean Sweep"]);
+    const refusals = [...server.matchAll(/Refusal\(\d+, "(\w+)"\)/g)].map(([, word]) => word);
+    const windowSource = fs.readFileSync(path.join(__dirname, "../parlor_room/web/trophies/window.js"), "utf8");
+    for (const word of refusals) assert.match(windowSource, new RegExp(`^  ${word}: `, "m"), "each refusal has words on the page");
+    await other.keyboard.press("Escape");
+    // The heading of a direct room has the trophies of its agent, and the one of a group room has none.
+    for (const [form, count] of [["direct", 4], ["group", 0]]) {
+      const id = form === "direct" ? "porch" : "desk";
+      await other.locator(`#session-list [data-session="${id}"]`).click({ position: { x: 20, y: 20 } });
+      await other.waitForFunction(room => window.testStream.url.includes(`room=${room}`), id);
+      await other.evaluate(data => window.testStream.dispatchEvent(new MessageEvent("snapshot", { data })), JSON.stringify({ ...fixture,
+        room: { ...fixture.room, id, label: form, form }, messages: [], offers: [], removed: [], members: [{ ...fixture.members[0], id: "basil", label: form }] }));
+      await other.waitForFunction(wanted => document.querySelector("#room-title")?.textContent === wanted, form);
+      const head = other.locator(".room-head .shelf button");
+      assert.equal(await head.count(), count, form);
+      if (!count) continue;
+      await head.first().click();
+      assert.match(await card(other).textContent(), /from Robin/);
+      await other.keyboard.press("Escape");
+      await card(other).waitFor({ state: "detached" });
+    }
+
     // --- A viewer sees all of it and changes nothing ---
     const viewer = await device({}, "viewer");
     await shelf(viewer, "basil").last().click();
@@ -219,7 +317,7 @@ async function main() {
     await viewer.getByRole("menuitem", { name: "Trophies" }).click();
     await window_(viewer).waitFor();
     assert.equal(await window_(viewer).locator("form").count(), 0);
-    for (const page of [wide, phone, viewer]) assert.deepEqual(page.errors, []);
+    for (const page of [wide, phone, other, viewer]) assert.deepEqual(page.errors, []);
   } finally {
     await browser.close();
   }

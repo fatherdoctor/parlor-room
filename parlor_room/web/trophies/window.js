@@ -14,7 +14,12 @@ const MAX_WHY = 80;
 const FAILED = "This did not work. Look at the trophies before you try again.";
 const NOTES = {
   invalid_why: `Write one line of plain text, up to ${MAX_WHY} characters.`,
+  invalid_agent: "Only an agent can have a trophy.",
+  invalid_id: "Reload the page and try again.",
+  invalid_kind: "Reload the page and try again.",
   too_many: "There is no space for more trophies. Take one away first.",
+  already_given: "The trophy before this one was given after all. Press again to give this one too.",
+  trophy_moved: "This trophy has moved on, so it stays a win on record.",
   unknown_chat: "This agent is not in the list any more.",
   unknown_trophy: "This trophy was already taken away.",
 };
@@ -22,7 +27,7 @@ const day = new Intl.DateTimeFormat(undefined, { dateStyle: "long" });
 const dayOf = at => day.format(new Date(at * 1000));
 
 // Calls into ui-sessions.js, which holds the list (see core/legacy-dom.js).
-const { refreshSessionSummaries, trophiesChanged } = upcalls("refreshSessionSummaries", "trophiesChanged");
+const { trophiesChanged } = upcalls("trophiesChanged");
 // Null, or { chat, view: "one" | "list" | "give", one, opener }.
 const slice = createSlice("ui.trophies", null);
 
@@ -31,6 +36,7 @@ export const known = entry => (entry?.trophies?.now ?? []).filter(({ kind }) => 
 const winsOf = (entry, kind) => entry?.trophies?.wins?.[kind]?.count ?? 0;
 const winWords = count => count === 1 ? "1 win" : `${count} wins`;
 const holderOf = (entries, kind) => entries.find(entry => known(entry).some(one => one.kind === kind));
+const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
 const from = one => `${dayOf(one.at)}${one.by ? `, from ${one.by}` : ""}`;
 
 let host = null;
@@ -87,11 +93,17 @@ function aboutWords(entries, entry, kind) {
 function Give({ entry, entries, act, setNote }) {
   const [kind, setKind] = useState("cup");
   const [why, setWhy] = useState("");
+  // One ID for each trophy that the person means to give. It stays until the server settled that one, so the same press
+  // after a lost answer gives no second trophy.
+  const ident = useRef(newId());
   const line = why.trim();
   async function send(event) {
     event.preventDefault();
-    if (line && await act("give", { chat: entry.id, kind, why: line },
-      `${entry.label} now has the ${TROPHIES[kind].name}. Everyone can see it.`)) setWhy("");
+    if (!line) return;
+    const answer = await act("give", { chat: entry.id, kind, why: line, id: ident.current },
+      `${entry.label} now has the ${TROPHIES[kind].name}. Everyone can see it.`);
+    if (answer !== "unsure") ident.current = newId();
+    if (answer === "done") setWhy("");
   }
   return html`<form class="name-form" onSubmit=${send}>
     <h3 id="trophy-pick">Give ${entry.label} a trophy</h3>
@@ -161,24 +173,24 @@ function Trophies({ entry, entries, agent, view, gives }) {
   const sending = useRef(false);
   const [note, setNote] = useState({});
   useLayoutEffect(() => { setNote({}); dialog.current.querySelector(".trophy-close").focus(); }, [view]);
-  // Sends one change. The answer has the trophies of every row, because a weekly one leaves another agent.
+  // Sends one change: "done", "refused" by the server, or "unsure", when it can have worked with the answer lost.
   async function act(action, body, done) {
-    if (sending.current) return false;
+    if (sending.current) return "unsure";
     sending.current = true;
     setNote({});
     try {
-      trophiesChanged((await request(`/api/trophies/${action}`, body)).trophies);
+      await request(`/api/trophies/${action}`, body);
       setNote({ text: done });
       // The row with the button that was pressed is gone.
       if (action === "take") said.current?.focus();
-      return true;
+      return "done";
     } catch (error) {
-      setNote({ text: NOTES[error?.error] ?? FAILED, failed: true });
-      // It can have worked with the answer lost, and another device can have been first.
-      void refreshSessionSummaries();
-      return false;
+      const words = NOTES[error?.error];
+      setNote({ text: words ?? FAILED, failed: true });
+      return words ? "refused" : "unsure";
     } finally {
       sending.current = false;
+      trophiesChanged();
     }
   }
   const View = view === "give" ? Give : List;

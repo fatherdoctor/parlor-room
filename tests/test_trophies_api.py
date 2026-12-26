@@ -1,16 +1,20 @@
 """Trophies: who gives and takes them, what is stored, and what each device gets."""
 
 import json
+import secrets
 import stat
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from parlor_room import trophies_api
 from parlor_room.access import digest
 from parlor_room.settings_api import beside
 from test_logout import REFUSED_ORIGIN, UNAUTHORIZED, ServedCase
 from test_room_menu_api import MenuCase
+
+
+GIVEN = (200, {"ok": True})
 
 
 class TrophyTests(ServedCase):
@@ -25,8 +29,9 @@ class TrophyTests(ServedCase):
             self.settings.static_sessions[name] = twin
         self.path = beside(self.access, "trophies")
 
-    def give(self, chat="basil", kind="cup", why="Found the lost recipe book.", token=None, **kwargs):
-        return self.call("POST", "/api/trophies/give", token, data={"chat": chat, "kind": kind, "why": why}, **kwargs)
+    def give(self, chat="basil", kind="cup", why="Found the lost recipe book.", token=None, ident=None, **kwargs):
+        data = {"chat": chat, "kind": kind, "why": why, "id": ident or secrets.token_hex(16)}
+        return self.call("POST", "/api/trophies/give", token, data=data, **kwargs)
 
     def take(self, ident, token=None, **kwargs):
         return self.call("POST", "/api/trophies/take", token, data={"id": ident}, **kwargs)
@@ -43,9 +48,8 @@ class TrophyTests(ServedCase):
     def test_a_trophy_shows_on_every_device_and_goes_away(self):
         self.assertEqual(self.rows(), {"demo": None, "basil": None, "juniper": None})
         with patch.object(trophies_api, "time", SimpleNamespace(time=lambda: 1797724800)):
-            code, answer = self.give(token=self.token)
-        self.assertEqual(code, 200)
-        found = answer["trophies"]["basil"]
+            self.assertEqual(self.give(token=self.token), GIVEN)
+        found = self.rows()["basil"]
         ident = found["now"][0]["id"]
         self.assertEqual(found, {"now": [{"id": ident, "kind": "cup", "why": "Found the lost recipe book.",
                                           "at": 1797724800, "by": "Owner"}], "wins": {}})
@@ -56,8 +60,8 @@ class TrophyTests(ServedCase):
             self.assertIsNone(self.rows(token)["juniper"])
         with self.as_role("viewer"):
             self.assertEqual([one["kind"] for one in self.rows()["basil"]["now"]], ["turd", "cup"])
-        code, answer = self.take(ident, self.other)
-        self.assertEqual((code, [one["kind"] for one in answer["trophies"]["basil"]["now"]]), (200, ["turd"]))
+        self.assertEqual(self.take(ident, self.other), GIVEN)
+        self.assertEqual([one["kind"] for one in self.rows()["basil"]["now"]], ["turd"])
         self.assertEqual(self.take(ident, self.other), (404, {"error": "unknown_trophy"}))
 
     def test_only_a_signed_in_owner_gives_and_takes(self):
@@ -107,30 +111,98 @@ class TrophyTests(ServedCase):
                 ({"kind": "crown"}, 422, "invalid_kind"), ({"kind": ["cup"]}, 422, "invalid_kind"),
                 ({"why": None}, 422, "invalid_why"), ({"why": ""}, 422, "invalid_why"),
                 ({"why": " "}, 422, "invalid_why"), ({"why": "two\nlines"}, 422, "invalid_why"),
-                ({"why": "x" * 81}, 422, "invalid_why"), ({"why": "turned\u202earound"}, 422, "invalid_why")):
+                ({"why": "x" * 81}, 422, "invalid_why"), ({"why": "turned\u202earound"}, 422, "invalid_why"),
+                ({"why": "\U0001f600" * 41}, 422, "invalid_why"), ({"ident": "basil"}, 422, "invalid_id"),
+                ({"ident": ["x"]}, 422, "invalid_id")):
             with self.subTest(change=change):
                 self.assertEqual(self.give(**change, token=self.token), (code, {"error": error}))
-        with patch.object(trophies_api, "MAX_ROWS", 1):
-            self.assertEqual(self.give(token=self.token), (409, {"error": "too_many"}))
         for ident in (None, ["x"], "basil"):
             self.assertEqual(self.take(ident, self.token)[0], 404)
         self.assertEqual(self.path.read_bytes(), before)
 
-    def test_a_damaged_file_shows_no_trophy_and_is_kept(self):
-        for data in (b"", b"{", b"\xff", b"[]", b"7", b'{"trophies": 7}', b'{"trophies": [7, {}, null]}',
-                     b"[" * 100000):
-            with self.subTest(data=data[:30]):
+    def test_a_repeat_after_a_lost_answer_gives_nothing_more(self):
+        ident = secrets.token_hex(16)
+        for kind in ("star", "star", "star"):
+            self.assertEqual(self.give(kind=kind, token=self.token, ident=ident), GIVEN)
+        self.assertEqual((len(self.rows()["basil"]["now"]), self.rows()["basil"]["wins"]["star"]["count"]), (1, 1))
+        # The same ID for another trophy is no repeat, and is not answered as one.
+        for change in ({"chat": "juniper"}, {"kind": "cup"}, {"why": "Another line."}):
+            with self.subTest(change=change):
+                self.assertEqual(self.give(**{"kind": "star", **change}, token=self.token, ident=ident),
+                                 (409, {"error": "already_given"}))
+        # Also after it moved on, and after it was taken away.
+        self.give("juniper", "star", token=self.token)
+        self.assertEqual(self.give(kind="star", token=self.token, ident=ident), GIVEN)
+        self.assertEqual([one["kind"] for one in self.rows()["juniper"]["now"]], ["star"])
+        gone = self.rows()["juniper"]["now"][0]["id"]
+        self.take(gone, self.token)
+        self.assertEqual(self.give("juniper", "star", token=self.token, ident=gone), (404, {"error": "unknown_trophy"}))
+        # The same trophy for the same reason, given twice on purpose.
+        for _ in range(2):
+            self.give("juniper", token=self.token)
+        self.assertEqual([one["kind"] for one in self.rows()["juniper"]["now"]], ["cup", "cup"])
+
+    def test_a_take_of_a_trophy_that_moved_on_keeps_the_win(self):
+        for order, answer, left in ((("give", "take"), (409, {"error": "trophy_moved"}), 1),
+                                    (("take", "give"), GIVEN, 0)):
+            with self.subTest(order=order):
+                self.path.unlink(missing_ok=True)
+                self.give(kind="star", token=self.token)
+                ident = self.rows()["basil"]["now"][0]["id"]
+                acts = {"give": lambda: self.give("juniper", "star", token=self.other),
+                        "take": lambda ident=ident: self.take(ident, self.token)}
+                self.assertEqual({act: acts[act]() for act in order}, {"give": GIVEN, "take": answer})
+                rows = self.rows()
+                self.assertEqual([one["kind"] for one in rows["juniper"]["now"]], ["star"])
+                self.assertEqual(rows["basil"], {"now": [], "wins": {"star": {"count": 1, "last": ANY}}} if left else None)
+
+    def test_a_file_with_any_damage_shows_no_trophy_and_is_kept(self):
+        self.give(kind="star", token=self.token)
+        [good] = json.loads(self.path.read_text())["trophies"]
+        other = {**good, "id": "0" * 32}
+        bad_rows = [{**good, key: value} for key, value in (
+            ("id", 7), ("id", "0" * 12), ("agent", ""), ("agent", 7), ("agent", ["basil"]), ("agent", {"basil": 1}),
+            ("kind", ["star"]), ("kind", "crown"), ("why", "<b>\n"), ("why", ["x"]), ("at", True), ("at", -1), ("by", None),
+            ("by", ["x"]), ("moved", 1), ("more", 1))]
+        whole = {"trophies": [good], "taken": []}
+        texts = ["", "{", "[]", "7", "[" * 100000, "{}", '{"trophies": 7, "taken": []}',
+                 *(json.dumps({**whole, "trophies": rows}) for rows in (
+                     *([other | {"moved": True}, row] for row in bad_rows), [good, None],
+                     [good, {**good, "moved": True}], [good, other], [{**good, "kind": "cup", "moved": True}])),
+                 *(json.dumps({**whole, "taken": taken}) for taken in (7, [7], [good["id"]]))]
+        for data in (b"\xff", *(text.encode() for text in texts)):
+            with self.subTest(data=data[:300]):
                 self.path.write_bytes(data)
                 self.assertEqual(self.rows(), {"demo": None, "basil": None, "juniper": None})
-        self.assertEqual(self.give(token=self.token)[0], 200)
-        self.assertEqual(beside(self.access, "trophies.failed").read_bytes(), data)
-        # One bad row hides itself alone.
-        good = json.loads(self.path.read_text())["trophies"]
-        for key, value in (("id", 7), ("agent", ""), ("agent", 7), ("kind", ["cup"]), ("why", "<b>\n"),
-                           ("at", True), ("at", -1), ("by", None), ("moved", 1)):
-            with self.subTest(key=key, value=value):
-                self.path.write_text(json.dumps({"trophies": [{**good[0], key: value}, *good]}))
-                self.assertEqual(len(self.rows()["basil"]["now"]), 1)
+        # Two damaged files after each other: both are kept.
+        damaged = [b"first", b"second"]
+        for data in damaged:
+            self.path.write_bytes(data)
+            self.assertEqual(self.give(token=self.token), GIVEN)
+            self.assertEqual(len(self.rows()["basil"]["now"]), 1)
+        kept = sorted(self.folder.glob(f"{self.path.name}.failed-*"))
+        self.assertEqual([path.read_bytes() for path in kept], damaged)
+
+    def test_a_file_that_cannot_be_read_now_is_not_replaced(self):
+        self.give(token=self.token)
+        before = self.path.read_bytes()
+        with patch.object(trophies_api, "open", side_effect=OSError("Too many open files"), create=True):
+            self.assertIsNone(self.rows()["basil"])
+            self.assertEqual(self.give(token=self.token)[0], 503)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(len(self.rows()["basil"]["now"]), 1)
+
+    def test_a_long_history_stops_no_trophy_and_a_full_file_stays_readable(self):
+        row = {"agent": "basil", "kind": "star", "why": "\U0001f600" * 40, "at": 1000, "by": "x", "moved": True}
+        rows = [{**row, "id": f"{index:032x}"} for index in range(2500)]
+        trophies_api.write(self.access, rows, [], True)
+        self.assertEqual(self.give(kind="star", token=self.token), GIVEN)
+        self.assertEqual(self.rows()["basil"]["wins"]["star"]["count"], 2501)
+        before = self.path.read_bytes()
+        with patch.object(trophies_api, "MAX_FILE", len(before)):
+            self.assertEqual(self.give(token=self.token), (409, {"error": "too_many"}))
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertEqual(self.rows()["basil"]["wins"]["star"]["count"], 2501)
 
     def test_the_record_names_no_agent_trophy_or_reason(self):
         self.give(token=self.token)
@@ -141,18 +213,13 @@ class TrophyTests(ServedCase):
         for word in ("basil", "cup", "recipe"):
             self.assertNotIn(word, log)
 
-    def test_the_largest_file_can_be_read(self):
-        row = {"id": "0" * 12, "agent": "\U0001f600" * 64, "kind": "broom", "why": "\U0001f600" * 80, "at": 2 ** 40 - 1,
-               "by": "x" * 64, "moved": False}
-        trophies_api.write(self.access, [row] * trophies_api.MAX_ROWS, True)
-        self.assertEqual(trophies_api.stored(self.access), ([row] * trophies_api.MAX_ROWS, True))
-
 
 class RoomTrophyTests(MenuCase):
     def test_a_direct_room_stands_for_its_agent_and_a_group_has_no_trophy(self):
         owner = SimpleNamespace(account_id=self.settings.access.accounts()["accounts"][0]["id"])
-        body = {"chat": "solo", "kind": "owl", "why": "Kept watch."}
-        found = trophies_api.give(SimpleNamespace(settings=self.settings, device=owner, body=body))["trophies"]
+        body = {"chat": "solo", "kind": "owl", "why": "Kept watch.", "id": "0" * 32}
+        trophies_api.give(SimpleNamespace(settings=self.settings, device=owner, body=body))
+        found = trophies_api.shown(self.settings)
         self.assertEqual({chat: [one["kind"] for one in row["now"]] for chat, row in found.items()},
                          {"claude-a": ["owl"], "solo": ["owl"]})
         self.refused(422, "invalid_agent", trophies_api.give,
