@@ -47,7 +47,7 @@ class ReconnectTest(unittest.TestCase):
         self.assertNotEqual(fresh["generation"], self.old)
         self.assertEqual(self.connect.call_count, 2)
         self.assertEqual(self.second.writes[2]["params"]["threadId"], THREAD)
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(ValueError):
             self.adapter.send("stale", self.old)
 
     def test_ambiguous_write_is_not_replayed(self):
@@ -80,7 +80,7 @@ class ReconnectTest(unittest.TestCase):
             after = self.adapter.snapshot()
         self.assertTrue(after["send"])
         self.assertNotEqual(after["generation"], before["generation"])
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(ValueError):
             self.adapter.send("stale draft", before["generation"])
         self.adapter.send("after restart", after["generation"])
         self.assertTrue(any(row.get("method") == "turn/steer"

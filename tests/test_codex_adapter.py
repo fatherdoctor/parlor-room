@@ -404,17 +404,23 @@ class CodexAdapterTests(unittest.TestCase):
                     self.assertEqual(params, {"threadId": THREAD, **turn,
                                               "input": [{"type": "text", "text": text, "text_elements": []}]})
 
-    def test_a_send_that_is_not_allowed_calls_neither_the_turn_nor_the_queue(self):
+    def test_a_send_that_ends_before_the_first_input_says_that_nothing_was_sent(self):
         self.socket.turns = [{"id": "turn-1", "status": "inProgress"}]
-        generation = self.adapter.snapshot()["generation"]
-        for name, allowed, status, used in (("old generation", True, "active", "0" * 32),
-                                            ("not loaded", True, "notLoaded", generation),
-                                            ("switch off", False, "active", generation)):
+        for name, allowed, status, old, outcomes in (
+                ("old generation", True, "active", True, {}),
+                ("not loaded", True, "notLoaded", False, {}),
+                ("switch off", False, "active", False, {}),
+                ("no answer to the thread read", True, "active", False, {"thread/read": "lost"}),
+                ("the thread read is refused", True, "active", False, {"thread/read": "refused"}),
+                ("no answer to the turn read", True, "active", False, {"thread/turns/list": "lost"})):
             with self.subTest(name):
-                self.adapter.allow_send, self.socket.status = allowed, status
-                with self.assertRaises(RuntimeError):
-                    self.adapter.send("Sample", used)
-        self.assertFalse({"turn/steer", "thread/queue/add"} & set(self.methods()))
+                self.adapter.close()
+                self.adapter.allow_send, self.socket.status, self.socket.outcomes = True, "active", {}
+                generation = self.adapter.snapshot()["generation"]
+                self.adapter.allow_send, self.socket.status, self.socket.outcomes = allowed, status, outcomes
+                with self.assertRaises(ValueError):
+                    self.adapter.send("Sample", "0" * 32 if old else generation)
+                self.assertFalse({"turn/steer", "thread/queue/add"} & set(self.methods()))
 
     def test_stop_is_bound_to_the_displayed_turn(self):
         self.adapter.allow_controls = True
@@ -516,7 +522,7 @@ class CodexAdapterTests(unittest.TestCase):
     def test_mismatched_server_thread_refuses_input_and_disconnects(self):
         generation = self.adapter.snapshot()["generation"]
         self.socket.return_thread = "other"
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(ValueError):
             self.adapter.send("message", generation)
         self.assertTrue(self.socket.closed)
         self.assertNotIn("thread/queue/add", self.methods())
@@ -524,7 +530,7 @@ class CodexAdapterTests(unittest.TestCase):
     def test_default_disables_all_mutations(self):
         adapter = CodexAdapter(MOCK_SOCKET, THREAD)
         self.addCleanup(adapter.close)
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(ValueError):
             adapter.send("message", "irrelevant")
         with self.assertRaises(RuntimeError):
             adapter.decide("id", "accept")
@@ -676,7 +682,7 @@ class CodexAdapterTests(unittest.TestCase):
         view = self.adapter.snapshot()
         self.assertNotEqual(view["generation"], generation)
         self.assertEqual(view["pending"], [])
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(ValueError):
             self.adapter.send("stale", generation)
         self.assertNotIn("thread/queue/add", self.methods())
 

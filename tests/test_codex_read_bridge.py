@@ -264,6 +264,23 @@ class CodexBridgeTests(unittest.TestCase):
                 else:
                     self.assertEqual(sessions_api.send(request).data, answer)
 
+    def test_a_send_that_never_left_is_a_clear_no_through_the_bridge(self):
+        self.server.enable_file.write_text("enabled\n")
+        self.server.enable_file.chmod(0o600)
+        provider = ScriptedWebSocket("/unused")
+        provider.turns = [{"id": "turn-1", "status": "inProgress"}]
+        self.enterContext(patch("parlor_room.codex_adapter.UnixWebSocket", return_value=provider))
+        self.server.adapter = HealthCodexAdapter("/unused", THREAD, allow_send=True)
+        self.addCleanup(self.server.adapter.close)
+        generation = self.client.snapshot()["generation"]
+        for name, used, outcomes in (("an old view", "0" * 32, {}),
+                                     ("a lost connection", generation, {"thread/read": "lost"})):
+            with self.subTest(name):
+                provider.outcomes = outcomes
+                with self.assertRaises(ValueError):
+                    self.client.send("Sample", used)
+        self.assertFalse({"turn/steer", "thread/queue/add"} & {row.get("method") for row in provider.writes})
+
     def test_send_request_cannot_select_thread_or_change_provider_options(self):
         path = self.server.enable_file
         path.write_text("enabled\n")
@@ -523,7 +540,7 @@ class CodexWakeTests(unittest.TestCase):
             self.client.send("Invented text", generation)
         with self.assertRaises(ValueError):
             self.client.control("delete", "b" * 32, generation)
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(ValueError):
             adapter.send("Invented text", generation)
         with self.assertRaises(ValueError):
             adapter.control("run", "b" * 32, generation)
