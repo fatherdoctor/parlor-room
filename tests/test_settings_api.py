@@ -543,9 +543,6 @@ class RoomChatTests(RoomCase):
 class NameQuestionTests(TapCase):
     """The question for a chat name of a new agent, on a real server that starts with nothing."""
 
-    def another_device(self):
-        return self.settings.access.redeem(self.settings.access.issue())
-
     def given(self, name, device=None):
         """What a device gets of this agent in the chat list."""
         status, answer = self.call("/api/sessions", device=device)
@@ -553,12 +550,17 @@ class NameQuestionTests(TapCase):
         return next(row for row in answer["sessions"] if row["id"] == name).get("given", {})
 
     def asks(self, name):
-        """Whether the chat asks, which must be the same on two devices."""
-        found = {self.given(name, device).get("ask_name", False) for device in (self.device, self.another_device())}
+        """Whether the chat asks, which must be the same on two devices. The second one signs out again: an account has
+        four devices at most, and each start of the server here adds one."""
+        access = self.settings.access
+        second = access.redeem(access.issue())
+        self.assertIsNotNone(second, "a second device")
+        found = {self.given(name, device).get("ask_name", False) for device in (self.device, second)}
+        access.sign_out(digest(second))
         self.assertEqual(len(found), 1, "two devices")
         return found.pop()
 
-    def choose(self, name, **values):
+    def choose(self, name, /, **values):
         return self.call("/api/settings/chat", {"chat": name, **values})
 
     def make(self, label, *names):
