@@ -137,7 +137,7 @@ with a route that has no row there.
 | `POST /api/send` | operator | No | Sends a message to one session |
 | `POST /api/session-setting` | operator | No | Changes the model of an idle Codex session to one that Codex lists |
 | `POST /api/control` | operator | No | Stops the turn that the page shows |
-| `POST /api/decision` | operator | No | Accepts or declines one approval request of a session |
+| `POST /api/decision` | operator | No | Accepts or declines one approval request of a session; for Claude Code, allows once or denies one permission request |
 | `POST /api/picture` | operator | No | Uploads one picture that waits for a send to a session |
 | `POST /api/room/send` | operator | No | Posts one message in a room as the operator |
 | `POST /api/room/image` | operator | No | Uploads one image for a message in a room |
@@ -197,12 +197,23 @@ An owner links a session through a grant folder ([Linking agents](linking-agents
 - the `owner_process`, when given, is a live process of the owner with those start ticks;
 - `send` is on only when the grant allows it, with a live `input_socket` of the owner. The room sets the gate's
   owner UID from the grant, never from the file;
+- `approvals` is true or false, and true only with `send` on for a Claude Code session;
 - a Codex registration names only an owner `read_socket`; a raw app-server socket and approvals are never linked;
 - the ID is new: a configured session, or an earlier file in sorted order, keeps an ID that repeats.
 
 ## Input gates
 
-Sends and approvals default to off. Claude and Gemini accept browser input only through a verified owner-side gate on a dedicated Unix socket. Configure its owner UID as `input_uid`. The gate takes one input at a time. It checks the registered pane, program and process before it pastes the text, and again before it presses Enter. If the second check fails, it sends no Enter and does not try again; the pasted text can stay in the terminal. The text on the screen is not a reason to refuse: a message is typed at once during a turn, over a draft and at an open question. A wake is stricter and waits for an idle, empty prompt (see "Wakes"). One short gap stays: tmux compares only the program's name at Enter, so an agent in a script that ends just after the second process check can leave that Enter to the script's shell. The gate accepts one bounded JSON line with `type`, `id`, `transcript`, and `text`. It replies with the same `id` and `accepted: true` only when that one submission reached the intended live session. No automatic retry follows a missing receipt. For Claude, a line typed during a turn counts as received when Claude Code records it as mid-turn input (a `queued_command` attachment). The page shows "Sent. Receipt pending." until a receipt or a timeout. After a timeout, the room keeps looking for the text for two minutes: a late match shows "Delivered.", and the warning ends after the two minutes in any case. Browser approvals stay in the terminal for these two adapters.
+Sends and approvals default to off. Claude and Gemini accept browser input only through a verified owner-side gate on a dedicated Unix socket. Configure its owner UID as `input_uid`. The gate takes one input at a time. It checks the registered pane, program and process before it pastes the text, and again before it presses Enter. If the second check fails, it sends no Enter and does not try again; the pasted text can stay in the terminal. The text on the screen is not a reason to refuse: a message is typed at once during a turn, over a draft and at an open question. A wake is stricter and waits for an idle, empty prompt (see "Wakes"). One short gap stays: tmux compares only the program's name at Enter, so an agent in a script that ends just after the second process check can leave that Enter to the script's shell. The gate accepts one bounded JSON line with `type`, `id`, `transcript`, and `text`. It replies with the same `id` and `accepted: true` only when that one submission reached the intended live session. No automatic retry follows a missing receipt. For Claude, a line typed during a turn counts as received when Claude Code records it as mid-turn input (a `queued_command` attachment). The page shows "Sent. Receipt pending." until a receipt or a timeout. After a timeout, the room keeps looking for the text for two minutes: a late match shows "Delivered.", and the warning ends after the two minutes in any case. The approvals of Gemini stay in the terminal; those of Claude Code too, unless the owner of the agent turns the answers from the page on.
+
+**Answers to permission requests of Claude Code.** They are off until a person runs [`parlor-room permissions on`](linking-agents.md#answer-claude-codes-permission-questions-from-the-page) for one agent, and they need two accounts, one for the server and one for the agent. A request goes this way:
+
+- A `PermissionRequest` hook of the session connects to a private socket of the agent's helper. The helper takes it only from the agent's account and from a process below the registered agent, one at a time, and only while the owner has this on.
+- The helper gives each request a fresh random ID. The server reads the open request over the send gate, as its own account.
+- A signed-in operator or owner answers with `POST /api/decision`, only while the page may send to the agent. One ID takes one answer, and nothing sends it again.
+- The page shows the whole input of the tool, or else offers **Deny** only. Well-known token shapes are hidden, and then only **Deny** is there.
+- The hook prints a decision only for an answer that came from the helper. In every other case it prints nothing, and the terminal goes on asking.
+
+The audit records hold no text of a request. This is no wall against the agent's own account: code that runs as that account can already type in the agent's terminal.
 
 **Stop for Claude.** The page can stop the turn of a Claude session that it shows. The gate presses Escape once, and Escape names no turn, so this is what the gate proves before the key:
 
