@@ -189,7 +189,7 @@ async function openWithOffers(browser, view, offers) {
   { status: "Connected", send: true, generation: "demo-generation", events: [], pending: [], context,
     setting_offers: offers, ...extra });
   await emit();
-  assert.equal(await page.locator("#composer-context button").count(), 0, "nothing asks a server yet");
+  assert.equal(await page.locator("#composer-context button").count(), 2, "the page has its own sender");
   await page.evaluate(async () => {
     window.asked = [];
     (await import("/menu/live-settings.js")).connectSettings(async change => {
