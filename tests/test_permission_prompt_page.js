@@ -397,6 +397,8 @@ test("an unchanged card keeps its scroll places, and a changed part builds new b
   const { page, emit, buttons } = await open("claude", { width: 390, height: 844 });
   const question = request([command(script), { name: "Old text", text: script }]);
   await emit([question]);
+  // The lines about scrolling come with the first measure, and the browser moves the scroll place by their height.
+  await more(page).nth(1).waitFor();
   const places = () => page.evaluate(() => ["#approvals", ".approval-text"]
     .map(selector => document.querySelector(selector).scrollTop));
   await page.evaluate(() => {
