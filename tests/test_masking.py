@@ -113,6 +113,9 @@ class MaskingTests(unittest.TestCase):
             for before in ("a", "Z", "7", "_", "my_", "é")
         ]
         cases.append(("ghp before -", "QUJD" + ("gh" + "p_") + "x1" * 18 + "-rest", f"QUJD{MASKED}-rest"))
+        full_pat = pat + "x" * 22 + "_" + "x" * 59
+        cases.append(("pat with a longer tail", "a" + full_pat + "x1" * 9, "a" + MASKED))
+        cases.append(("pat before _", "a" + full_pat + "_rest", f"a{MASKED}_rest"))
         stays = [
             # These shapes keep the word edge.
             *((f"{name} after {before}", before + value)

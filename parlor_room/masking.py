@@ -68,8 +68,8 @@ _JWT_SUFFIX = re.compile(
 _SHAPES_WITHOUT_EDGE = (
     # A "_" behind the tail means a snake_case name.
     r"gh[pour]_[A-Za-z0-9]{36,}+(?!_)",
-    # The full form only: 22 characters, "_" and 59 characters.
-    r"github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}[A-Za-z0-9_]*+",
+    # The full form only: 22 letters and digits, "_", and 59 or more letters and digits.
+    r"github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59,}+",
 )
 _TOKEN_RE = re.compile(
     _EDGE + r"(?:" + "|".join(_SHAPES) + r"|(?P<jwt>eyJ))|" + "|".join(_SHAPES_WITHOUT_EDGE)
