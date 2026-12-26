@@ -53,6 +53,7 @@ class OutsideTextTests(unittest.TestCase):
             "several lines": "# Title\n\tone\n\ntwo",
             "other letters": "Gr\u00fc\u00dfe \U0001f600",
             "the mask itself": f"see {MASKED}",
+            "emoji with invisible parts": "\u2764\ufe0f 1\ufe0f\u20e3",
             "a commit": "a" * 40,
             "a UUID": str(uuid.uuid4()),
             "a word with the same end": "risk-" + "x" * 40,
@@ -81,6 +82,9 @@ class OutsideTextTests(unittest.TestCase):
             "blank": " \n\t",
             "a hidden character in a token": value[:2] + "\u200b" + value[2:],
             "an escaped hidden character in a token": json.loads(escaped(value[:2] + "\u200d" + value[2:])),
+            "a printable invisible mark in a token": value[:2] + "\u034f" + value[2:],
+            "a printable invisible letter in a token": value[:2] + "\u3164" + value[2:],
+            "a variation selector in a token": value[:2] + "\ufe0f" + value[2:],
             "a control character": f"one\x00{value}",
             "half of a character pair": f"\ud800 {value}",
         }
