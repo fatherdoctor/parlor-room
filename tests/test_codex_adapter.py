@@ -57,17 +57,9 @@ class ScriptedWebSocket:
             response = {"data": source[start:end], "nextCursor": str(end) if end < len(source) else None}
         elif method == "thread/queue/list":
             response = {"data": self.queue, "nextCursor": None}
-        elif method == "thread/queue/update":
-            item = next(row for row in self.queue if row["id"] == message["params"]["queuedSubmissionId"])
-            item["input"] = message["params"]["input"]
-            response = {"queuedSubmission": item}
-        elif method == "thread/queue/delete":
-            count = len(self.queue)
-            self.queue = [row for row in self.queue if row["id"] != message["params"]["queuedSubmissionId"]]
-            response = {"deleted": len(self.queue) != count}
         elif method == "turn/steer":
             response = {"turnId": message["params"]["expectedTurnId"]}
-        elif method in {"initialize", "thread/queue/add", "turn/interrupt", "thread/queue/start"}:
+        elif method in {"initialize", "thread/queue/add", "turn/interrupt"}:
             response = {}
         elif method in ("initialized", None):
             return
@@ -430,85 +422,34 @@ class CodexAdapterTests(unittest.TestCase):
             self.adapter.control("stop", latest["controls"]["stop"], latest["generation"])
         self.assertEqual(self.methods().count("turn/interrupt"), 1)
 
-    def test_steer_sends_the_draft_only_to_the_displayed_turn(self):
+    def test_a_snapshot_offers_stop_alone_and_does_not_read_the_queue(self):
         self.adapter.allow_controls = True
-        self.socket.turns = [{"id": "first", "status": "inProgress"}]
-        snapshot = self.adapter.snapshot()
-        self.socket.turns = [{"id": "next", "status": "inProgress"}]
-        with self.assertRaisesRegex(ValueError, "no longer current"):
-            self.adapter.control("steer", snapshot["controls"]["steer"], snapshot["generation"], "Draft")
-        self.assertNotIn("turn/steer", self.methods())
-        latest = self.adapter.snapshot()
-        token, generation = latest["controls"]["steer"], latest["generation"]
-        with self.assertRaises(ValueError):
-            self.adapter.control("steer", token, generation, "/command")
-        self.adapter.control("steer", token, generation, " Draft\nwith two lines ")
-        request = self.socket.writes[-1]
-        self.assertEqual(request["method"], "turn/steer")
-        params = dict(request["params"])
-        self.assertTrue(params.pop("clientUserMessageId"))
-        self.assertEqual(params, {
-            "threadId": THREAD, "expectedTurnId": "next",
-            "input": [{"type": "text", "text": " Draft\nwith two lines ", "text_elements": []}],
-        })
-        with self.assertRaises(ValueError):
-            self.adapter.control("steer", token, generation, "Duplicate")
-        self.assertEqual(self.methods().count("turn/steer"), 1)
-        self.assertNotIn("thread/queue/add", self.methods())
-        self.assertNotIn("turn/start", self.methods())
+        self.socket.queue = [{"id": "queued-1", "input": [{"type": "text", "text": "Sample queued message"}]}]
+        for status, turn, active in (("active", "inProgress", True), ("active", "completed", True),
+                                     ("idle", "completed", False)):
+            with self.subTest(status=status, turn=turn):
+                self.socket.status, self.socket.turns = status, [{"id": "turn-1", "status": turn}]
+                snapshot = self.adapter.snapshot()
+                self.assertEqual(set(snapshot["controls"]), {"active", "stop"})
+                self.assertIs(snapshot["controls"]["active"], active)
+                self.assertEqual(snapshot["controls"]["stop"] is not None, turn == "inProgress")
+                self.assertNotIn("Sample queued message", json.dumps(snapshot))
+        self.assertNotIn("thread/queue/list", self.methods())
 
-    def test_run_is_bound_to_the_first_queued_message(self):
+    def test_every_control_but_a_plain_stop_is_refused_without_a_call(self):
         self.adapter.allow_controls = True
-        self.socket.status = "idle"
-        self.socket.queue = [
-            {"id": "first", "input": [{"type": "text", "text": "Message one"}]},
-            {"id": "second", "input": [{"type": "text", "text": "Message two"}]},
-        ]
+        self.socket.turns = [{"id": "turn-1", "status": "inProgress"}]
         snapshot = self.adapter.snapshot()
-        self.assertEqual(snapshot["controls"]["queued"], ["Message one", "Message two"])
-        self.assertIsNone(snapshot["controls"]["stop"])
-        self.socket.queue.reverse()
-        with self.assertRaises(ValueError):
-            self.adapter.control("run", snapshot["controls"]["run"], snapshot["generation"])
-        self.assertNotIn("thread/queue/start", self.methods())
-        latest = self.adapter.snapshot()
-        self.adapter.control("run", latest["controls"]["run"], latest["generation"])
-        self.assertEqual(self.socket.writes[-1]["params"], {"threadId": THREAD, "queuedSubmissionId": "second"})
-
-    def test_edit_and_delete_affect_only_the_current_version_of_a_queued_message(self):
-        self.adapter.allow_controls = True
-        self.socket.queue = [
-            {"id": "first", "input": [{"type": "text", "text": "One"}]},
-            {"id": "second", "input": [{"type": "text", "text": "Two"}]},
-        ]
-        snapshot = self.adapter.snapshot()
-        generation = snapshot["generation"]
-        first, second = snapshot["controls"]["entries"]
-        self.assertEqual((first["text"], second["text"]), ("One", "Two"))
-        self.socket.queue[0]["input"][0]["text"] = "Changed elsewhere"
-        with self.assertRaisesRegex(ValueError, "no longer current"):
-            self.adapter.control("edit", first["token"], generation, "New")
-        self.assertNotIn("thread/queue/update", self.methods())
-        latest = self.adapter.snapshot()["controls"]["entries"]
-        self.adapter.control("edit", latest[0]["token"], generation, "New\ntext")
-        self.assertEqual(self.socket.writes[-1]["params"]["queuedSubmissionId"], "first")
-        self.adapter.control("delete", latest[1]["token"], generation)
-        self.assertEqual(self.socket.writes[-1]["params"], {"threadId": THREAD, "queuedSubmissionId": "second"})
-        left = self.adapter.snapshot()["controls"]["entries"]
-        self.assertEqual([item["text"] for item in left], ["New\ntext"])
-        with self.assertRaises(ValueError):
-            self.adapter.control("delete", second["token"], generation)
-        self.assertEqual(self.methods().count("thread/queue/delete"), 1)
-
-    def test_attachment_stays_out_of_text_editing(self):
-        self.adapter.allow_controls = True
-        self.socket.queue = [{"id": "attachment", "input": [{"type": "image"}]}]
-        snapshot = self.adapter.snapshot()
-        item = snapshot["controls"]["entries"][0]
-        self.assertIsNone(item["text"])
-        with self.assertRaisesRegex(ValueError, "plain text"):
-            self.adapter.control("edit", item["token"], snapshot["generation"], "Replacement")
-        self.assertNotIn("thread/queue/update", self.methods())
+        value, generation = snapshot["controls"]["stop"], snapshot["generation"]
+        self.socket.writes.clear()
+        for action, message in (("edit", "Sample"), ("delete", None), ("run", None), ("steer", "Sample"),
+                                ("stop", "Sample")):
+            with self.subTest(action), self.assertRaises(ValueError):
+                self.adapter.control(action, value, generation, message)
+        self.assertEqual(self.socket.writes, [])
+        # The refusals did not use up the offer.
+        self.adapter.control("stop", value, generation)
+        self.assertEqual(self.methods().count("turn/interrupt"), 1)
 
     def test_mismatched_server_thread_refuses_input_and_disconnects(self):
         generation = self.adapter.snapshot()["generation"]
