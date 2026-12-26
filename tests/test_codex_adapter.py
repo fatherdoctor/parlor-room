@@ -55,6 +55,8 @@ class ScriptedWebSocket:
             start = int(message["params"].get("cursor", 0))
             end = start + message["params"]["limit"]
             response = {"data": source[start:end], "nextCursor": str(end) if end < len(source) else None}
+        elif method == "model/list":
+            response = {"data": []}
         elif method == "thread/queue/list":
             response = {"data": self.queue, "nextCursor": None}
         elif method == "thread/queue/update":
@@ -110,6 +112,7 @@ class CodexAdapterTests(unittest.TestCase):
 
     def test_context_is_the_present_model_and_effort_of_the_thread(self):
         self.socket.status = "idle"
+        self.adapter.snapshot()  # The first read of a connection also asks for the models, and reads the thread again.
         for settings, expected in (
                 ({"model": "model-a", "reasoningEffort": "high", "gitInfo": {"branch": "old"}},
                  {"model": "model-a", "effort": "high"}),

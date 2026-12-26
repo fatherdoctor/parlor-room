@@ -201,6 +201,8 @@ def server_at(path):
 
 
 class HealthCodexAdapter(CodexAdapter):
+    supports_settings = False
+
     def __init__(self, socket_path, thread_id, *args, allow_wake=False, **kwargs):
         super().__init__(socket_path, thread_id, *args, **kwargs)
         # Its own flag: `allow_send` and `allow_controls` neither set it nor follow it.
@@ -442,6 +444,7 @@ class CodexBridgeAdapter:
     multiline = True
     queued_input = True
     supports_approvals = False
+    supports_settings = False
 
     def __init__(self, path, owner_uid):
         check_endpoint(path, owner_uid)

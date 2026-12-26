@@ -87,6 +87,7 @@ PERMISSIONS = {
     ("POST", "/api/send"): "operator",
     ("POST", "/api/control"): "operator",
     ("POST", "/api/decision"): "operator",
+    ("POST", "/api/session-setting"): "operator",
     ("POST", "/api/picture"): "operator",  # a picture waits for a send
     ("GET", "/api/usage"): "operator",
     ("POST", "/api/room/send"): "operator",

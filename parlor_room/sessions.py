@@ -257,7 +257,8 @@ class Session:
         moved, or its provider does not answer. The events and the view stay, so the conversation does not vanish and
         the box keeps its text; send is off. What the read says of the messages of the page still counts."""
         last = json.loads(self.shown)
-        for key in ("controls", "pictures", "phase", "turn_started_at", "taken_back", "sent_as", "delivery_id"):
+        for key in ("controls", "pictures", "setting_offers", "phase", "turn_started_at", "taken_back", "sent_as",
+                    "delivery_id"):
             last.pop(key, None)
         last.update(status=status, send=False, pending=[], delivery=result.get("delivery"),
                     **{key: result[key] for key in ("taken_back", "sent_as") if key in result})
@@ -283,8 +284,8 @@ class Session:
             result.update(status=away, send=False)
         result["send"] = self.send_enabled and result.get("send", False)
         if not result["send"]:
-            result.pop("controls", None)
-            result.pop("pictures", None)
+            for key in ("controls", "pictures", "setting_offers"):
+                result.pop(key, None)
         elif "controls" in result:
             controls = result["controls"]
             result["controls"] = {key: controls[key] for key in ("active", "stop") if key in controls}
@@ -350,8 +351,8 @@ class Session:
             result = json.loads(cached)
             result.update(status="Provider is slow.", send=False)
             # As in read(): a snapshot that cannot send offers no stop.
-            result.pop("controls", None)
-            result.pop("pictures", None)
+            for key in ("controls", "pictures", "setting_offers"):
+                result.pop(key, None)
         else:
             result = {**self.unavailable(), "last_activity": None}
         return json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode()
