@@ -1,5 +1,7 @@
 """The way of docs/first-install.md with the real programs: only Claude Code is a stand-in, in a tmux server of the test."""
 
+import contextlib
+import io
 import json
 import os
 import secrets
@@ -12,11 +14,14 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 if not hasattr(socket, "SO_PEERCRED"):
     raise unittest.SkipTest("the room needs a system that names the owner of a socket")
 
 from parlor_room.access import COOKIE, Access
+from parlor_room.onboard import join
 from parlor_room.onboard.person import agent_above
 from test_room_live import AGENT, ROOT, TMUX
 
@@ -334,23 +339,29 @@ class FirstInstallTests(unittest.TestCase):
         self.assertTrue((self.base / f"access/rooms/{made['id']}.sqlite").exists())
         # What `join` and `setup` leave behind.
         joined, service = self.base / "agents/moss-1", self.home / ".config/systemd/user/parlor-room.service"
-        for folder in (joined, service.parent):
-            folder.mkdir(parents=True)
-        (joined / "agent.json").write_text(json.dumps({"id": "moss-1", "program": "claude", "name": "Moss", "folder": "/work"}))
+        joined.mkdir(mode=0o700)
+        service.parent.mkdir(parents=True)
+        about = {"id": "moss-1", "program": "claude", "name": "Moss", "folder": "/work"}
+        for name, value in (("agent.json", about), ("helper.json", {"id": "moss-1", "page_decides": True})):
+            (joined / name).write_text(json.dumps(value))
+            (joined / name).chmod(0o600)
+        service.write_text(f'ExecStart="python3" "serve" "{self.base}/config.json"\n')
+
+        def leave():
+            # In this process, because an agent can run the tests, and then `leave` is for that agent only.
+            with (patch.dict(os.environ, self.env, clear=True), patch.object(join, "under_agent", return_value=False),
+                  contextlib.redirect_stdout(io.StringIO())):
+                self.assertEqual(join.run(SimpleNamespace(command="leave", name="moss-1")), 0)
+
         before = self.sessions()
-        self.assertIn("parlor-room leave moss-1", self.helper("remove", answer="yes\n", status=1))
-        self.assertEqual(self.sessions(), before)
-        self.assertTrue((joined / "agent.json").exists())
-        for path, text, command in ((joined / "helper.json", "{}", "parlor-room leave moss-1"),
-                                    (service, f'ExecStart="python3" "serve" "{self.base}/config.json"\n',
-                                     "systemctl --user disable --now parlor-room")):
+        for command, follow in (("systemctl --user disable --now parlor-room", service.unlink),
+                                ("parlor-room leave moss-1", leave)):
             with self.subTest(command):
-                path.write_text(text)
                 self.assertIn(command, self.helper("remove", answer="yes\n", status=1))
                 self.assertEqual(self.sessions(), before)
-                self.assertTrue((self.base / "config.json").exists() and (joined / "agent.json").exists())
-                path.unlink()
-        (joined / "agent.json").unlink()
+                self.assertTrue((self.base / "config.json").exists() and (joined / "helper.json").exists())
+                follow()
+        self.assertTrue((joined / "agent.json").exists())
         self.helper("remove", answer="yes\n")
         self.assertFalse(self.base.exists())
 
