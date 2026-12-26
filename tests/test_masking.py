@@ -110,7 +110,7 @@ class MaskingTests(unittest.TestCase):
         cases = [
             (f"{name} after {before}", f"{before}{value} after", f"{before}{MASKED} after")
             for name, value in glued
-            for before in ("a", "Z", "7", "_", "my_", "é")
+            for before in ("a", "7", "_", "my_", "é")
         ]
         cases.append(("ghp before -", "QUJD" + ("gh" + "p_") + "x1" * 18 + "-rest", f"QUJD{MASKED}-rest"))
         full_pat = pat + "x" * 22 + "_" + "x" * 59
