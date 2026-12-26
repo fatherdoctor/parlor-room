@@ -185,6 +185,20 @@ async function checkLinks() {
   await settle();
   assert.equal(doc.activeElement, inputs(forms()[0])[0], "the focus goes to the new link");
 
+  // The same with a full list, which has no form for a new link.
+  const full = Array.from({ length: 20 }, (_, index) => ({ label: `Link ${index}`, url: `https://example.com/${index}` }));
+  applySiteLinks({ quickLinks: [handbook, ...full.slice(1)] });
+  await settle();
+  fire(button("Change Handbook"), "click");
+  await settle();
+  applySiteLinks({ quickLinks: full });
+  await settle();
+  const last = host.all(node => node.localName === "button" && node.textContent === "Cancel")[0];
+  last.focus();
+  fire(last, "click");
+  await settle();
+  assert.equal(doc.activeElement, button("Change Link 0"), "the focus stays in the list");
+
   // Two answers that come in the wrong order: the one that was asked for last stays.
   const early = performance.now();
   await settle();

@@ -212,7 +212,8 @@ export function LinksSetting() {
     const target = focus.current;
     if (!target) return;
     focus.current = null;
-    const node = target === "add" ? addName.current : target === "edit" ? editName.current
+    // A full list has no form for a new link.
+    const node = target === "add" ? addName.current ?? listRef.current?.querySelector('[data-action="change"]') : target === "edit" ? editName.current
       : target.node ?? listRef.current?.querySelector(`[data-link="${target.id}"] [data-action="${target.action}"]`);
     if (node && document.activeElement !== node) node.focus({ preventScroll: true });
   });
