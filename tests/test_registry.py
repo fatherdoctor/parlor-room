@@ -199,6 +199,13 @@ class LiveRegistrationTests(unittest.TestCase):
             self.assertEqual(current(settings), {})
         theirs.write_text(text)
         self.assertEqual(current(settings)["helper"].label, "Theirs")
+        folder.chmod(0o770)
+        try:
+            for _ in range(2):
+                self.assertEqual(current(settings), {})
+        finally:
+            folder.chmod(0o700)
+        self.assertEqual(current(settings)["helper"].label, "Theirs")
         # When the file goes, the ID is free.
         theirs.unlink()
         self.assertEqual(current(settings)["helper"].label, "Mine")

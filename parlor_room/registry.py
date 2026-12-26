@@ -349,9 +349,10 @@ class Registry:
         for index, grant in enumerate(self.grants):
             found.extend(self.read_grant(index, grant, seen, [row[2] for row in found]))
         self.add_sessions(found)
-        # A file that was read and is refused for now keeps its ID, until it names another one.
+        # A file keeps its ID through a temporary refusal, including when its folder cannot be read.
         self.holders = {**{identifier: key for identifier, key in self.holders.items()
-                           if key in seen and self.named.get(key, identifier) == identifier},
+                           if self.named.get(key, identifier) == identifier
+                           and (key in seen or self.holder_exists(key))},
                         **{identifier: key for key, (_, identifier, _) in self.fingerprints.items()}}
         folder_keys = {(kind, index) for kind in ("folder", "files") for index in range(len(self.grants))}
         for key in set(self.reported) - seen - folder_keys:
@@ -362,7 +363,18 @@ class Registry:
         """Whether another file, of this folder or of another grant, has this session ID and is still there. The one that
         has it keeps it, whatever the order of the grants and of the names is."""
         holder = self.holders.get(identifier)
-        return holder not in (None, key) and os.path.lexists(os.path.join(self.grants[holder[0]].dir, holder[1]))
+        return holder not in (None, key) and self.holder_exists(holder)
+
+    def holder_exists(self, key):
+        """Keep the reservation when access fails and the file's absence cannot be confirmed."""
+        index, name = key
+        try:
+            os.lstat(os.path.join(self.grants[index].dir, name))
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError:
+            return True
+        return True
 
     def read_grant(self, index, grant, seen, before):
         """The verified rows of one grant folder as (key, fingerprint, row, kept session or None), in name order. `before`
