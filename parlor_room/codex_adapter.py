@@ -955,6 +955,7 @@ class CodexAdapter:
             try:
                 # Only retry a read on a stale connection. Never replay a submission or approval.
                 connected = self._ws is not None
+                turn_before = self._turn_id
                 try:
                     status = self._status()
                 except RuntimeError as exc:
@@ -963,6 +964,8 @@ class CodexAdapter:
                     status = self._status()
                 if self.supports_settings and self.allow_send and status == "idle":
                     status = self._read_models(status)
+                if status == "idle" and self._turn_id not in (None, turn_before):
+                    status = "active"  # A turn began after Codex wrote the status, and its events came first.
                 if status != "active":
                     self._pending.clear()
                     self._changes.clear()

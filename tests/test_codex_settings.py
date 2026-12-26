@@ -137,6 +137,13 @@ class SettingsTests(unittest.TestCase):
         self.ws.began = "model/list"
         self.assertEqual(len(adapter.snapshot()["pending"]), 1)
 
+    def test_an_approval_that_overtakes_the_status(self):
+        adapter = self.adapter()
+        adapter.allow_approvals = True
+        adapter.snapshot()
+        self.ws.began = "thread/read"
+        self.assertEqual(len(adapter.snapshot()["pending"]), 1)
+
     def test_a_press_while_the_agent_waits_costs_no_approval(self):
         adapter = self.adapter()
         adapter.allow_approvals = True
