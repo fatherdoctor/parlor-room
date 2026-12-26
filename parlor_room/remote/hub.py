@@ -1,0 +1,193 @@
+"""The snapshot-only hub of the enrolled remote family: one epoch and one contact per host revision, and one
+bounded latest projected snapshot per exact binding. Nothing here is persistent, queued or polled: a binding
+holds only its newest accepted projection, and a reader asks for it with `newest`.
+
+`hello` moves one host revision to one epoch. A new epoch clears the earlier views of that revision; the same
+epoch is a periodic heartbeat and never becomes a contested connector. More than six distinct epoch starts of
+one host inside the hello window make the host contested: every hello is then refused fail-closed, and only
+`drop` clears the contest. `put_state` accepts a snapshot only for the current epoch, only while `n`
+increases, and at most one update per second per binding; a stale repeat answers with the held `n` and never
+replaces the snapshot, and never counts as fresh state either.
+
+Freshness of contact is measured on a monotonic clock: a contact is fresh for `PRESENCE_SECONDS`, and the wall
+time of a hello is only displayed. A wall clock that differs from the local one by over two minutes is shown
+as `clock_differs`, a signed number of seconds, and nothing else is trusted from it. Every record is bounded,
+snapshots are copied in and out so no alias escapes, and one lock guards the whole hub.
+"""
+
+import json
+import math
+import threading
+import time
+
+from . import protocol
+from .interfaces import Contact
+
+
+CONNECTED = "connected"
+STALE = "stale"
+NEVER = "never_connected"
+CLOCK_DRIFT_SECONDS = 120  # a wall clock further off than this is shown as a difference, never trusted
+
+
+class Hub:
+    """The live snapshot and contact of the enrolled hosts, in memory only."""
+
+    def __init__(self, *, mono=time.monotonic, wall=time.time):
+        self._mono = mono
+        self._wall = wall
+        self._lock = threading.Lock()
+        self._views = {}      # (host, revision) -> {"epoch": str, "contact": _StoredContact}
+        self._snapshots = {}  # Binding -> {"n": int, "snapshot": dict, "owner_alive": bool, "at": float}
+        self._starts = {}     # host -> the monotonic moments of its distinct epoch starts in the window
+        self._contested = set()  # hosts whose distinct starts crossed the bound: fail closed until `drop`
+
+    def hello(self, auth, epoch, now, release):
+        """One hello of one host revision: the epoch it speaks, its bounded wall `now` and its release. A new
+        epoch clears the earlier views of that revision; the same epoch is a heartbeat. Returns the contact as
+        it stands after the hello. A contested host or a bad shape is a `Refused`."""
+        _shape(epoch, now, release)
+        with self._lock:
+            host = auth.host
+            if host in self._contested:
+                # Contested: one host cannot have more than the window holds of distinct starts. Fail closed:
+                # every hello is refused, and the window aging out never lets a contested host back in -
+                # only `drop` clears the contest.
+                raise protocol.Refused("remote_auth_refused")
+            key = (host, auth.revision)
+            view = self._views.get(key)
+            if view is not None and view["epoch"] == epoch:
+                # A heartbeat of the same epoch: it refreshes the contact and never counts as a new start, so
+                # a periodic connector is never contested by its own heartbeats.
+                view["contact"] = _contact(self._mono(), now, self._wall, release)
+                return self._contact_of(view)
+            self._clear_views(host, auth.revision)
+            moment = self._mono()
+            self._views[key] = {"epoch": epoch, "contact": _contact(moment, now, self._wall, release)}
+            starts = [start for start in self._starts.get(host, ())
+                      if start + protocol.HELLO_WINDOW_SECONDS > moment]
+            starts.append(moment)
+            self._starts[host] = starts
+            if len(starts) > protocol.HELLOS_PER_HOST:
+                # The start that crosses the window is itself the contest: fail closed at once, and only
+                # `drop` clears it.
+                self._contested.add(host)
+                self._clear_views(host)
+                raise protocol.Refused("remote_auth_refused")
+            return self._contact_of(self._views[key])
+
+    def put_state(self, binding, epoch, n, snapshot, owner_alive):
+        """One projected snapshot of one exact binding: accepted only for the current epoch of its host
+        revision and only while `n` increases, and at most one update per second per binding. Returns the `n`
+        the hub holds for the binding: the new one when it was accepted, the held one for a stale repeat. A
+        wrong epoch is `stale_epoch`, a second update inside the second is `rate_limited`, and a hub over its
+        bounded chat count is `chat_limit`."""
+        if type(n) is not int or not 0 <= n <= protocol.MAX_N:
+            raise protocol.Refused("invalid_request")
+        if not isinstance(snapshot, dict) or type(owner_alive) is not bool:
+            raise protocol.Refused("invalid_request")
+        with self._lock:
+            view = self._views.get((binding.host, binding.revision))
+            if view is None or view["epoch"] != epoch:
+                raise protocol.Refused("stale_epoch")
+            held = self._snapshots.get(binding)
+            if held is not None and n <= held["n"]:
+                return held["n"]  # a stale repeat: the held `n` is the answer, and the snapshot stays
+            moment = self._mono()
+            if held is not None and moment - held["at"] < protocol.SNAPSHOT_SECONDS:
+                raise protocol.Refused("rate_limited", _wait(moment - held["at"], protocol.SNAPSHOT_SECONDS))
+            if held is None and len(self._snapshots) >= protocol.MAX_SITE_CHATS:
+                raise protocol.Refused("chat_limit")
+            self._snapshots[binding] = {"n": n, "snapshot": _copy(snapshot), "owner_alive": owner_alive,
+                                        "at": moment}
+            return n
+
+    def newest(self, binding):
+        """The latest accepted projection of one exact binding, as a fresh copy, or None: after a new epoch,
+        after a drop, or when nothing was accepted yet."""
+        with self._lock:
+            held = self._snapshots.get(binding)
+            return None if held is None or not held["owner_alive"] else _copy(held["snapshot"])
+
+    def contact(self, host, revision):
+        """The contact of one host revision: `connected` while the monotonic last hello is inside the presence
+        window, `stale` after it, `never_connected` before any hello. The wall time and the clock difference
+        are displayed only."""
+        with self._lock:
+            view = self._views.get((host, revision))
+            return Contact(NEVER) if view is None else self._contact_of(view)
+
+    def drop(self, host):
+        """Drop every revision of one host: its epoch, its contact, its views, its hello starts and the
+        contest. A removed host ends here, and a contested host is cleared only here."""
+        with self._lock:
+            self._clear_views(host)
+            self._starts.pop(host, None)
+            self._contested.discard(host)
+
+    def drop_chat(self, binding):
+        """Drop the snapshot and the rate record of one exact binding, and leave the host epoch and contact
+        alone: this is what a removed chat does to its hub record."""
+        with self._lock:
+            self._snapshots.pop(binding, None)
+
+    # The parts, all under the one lock.
+
+    def _contact_of(self, view):
+        contact = view["contact"]
+        state = CONNECTED if self._mono() - contact.mono <= protocol.PRESENCE_SECONDS else STALE
+        return Contact(state, contact.last, contact.release, contact.differs)
+
+    def _clear_views(self, host, revision=None):
+        """Clear the views of one host revision, or of every revision of the host when `revision` is None:
+        the epoch records, the snapshots and their rate records."""
+        for key in [key for key in self._views
+                    if key[0] == host and (revision is None or key[1] == revision)]:
+            del self._views[key]
+        for binding in [item for item in self._snapshots
+                        if item.host == host and (revision is None or item.revision == revision)]:
+            del self._snapshots[binding]
+
+
+def _contact(moment, now, wall, release):
+    """One stored contact: the displayed wall time, the monotonic moment of freshness, and the clock
+    difference over the limit, as a signed number of seconds or None."""
+    return _StoredContact(release, now, moment, _drift(now, wall))
+
+
+class _StoredContact:
+    __slots__ = ("release", "last", "mono", "differs")
+
+    def __init__(self, release, last, mono, differs):
+        self.release = release
+        self.last = last
+        self.mono = mono
+        self.differs = differs
+
+
+def _drift(now, wall):
+    """The signed difference between the host wall clock and the local one, shown only over the limit. The
+    monotonic moment keeps the freshness measure off the wall clock entirely."""
+    difference = now - wall()
+    return int(difference) if abs(difference) > CLOCK_DRIFT_SECONDS else None
+
+
+def _copy(snapshot):
+    """A deep copy through JSON: the projected snapshot is plain data, and no alias of it ever escapes."""
+    return json.loads(json.dumps(snapshot))
+
+
+def _wait(elapsed, limit):
+    """The whole seconds to wait until the next update may land, at least one."""
+    return max(1, math.ceil(limit - elapsed))
+
+
+def _shape(epoch, now, release):
+    """The shape a hello carries: the 32-hex-digit epoch, the bounded integer wall time, the bounded
+    printable release. A bad shape is the generic refusal, and never a value of the hello."""
+    if not isinstance(epoch, str) or not protocol.EPOCH32.fullmatch(epoch):
+        raise protocol.Refused("invalid_request")
+    if type(now) is not int or not 0 <= now <= protocol.MAX_UNIX:
+        raise protocol.Refused("invalid_request")
+    if not isinstance(release, str) or not 0 < len(release) <= protocol.MAX_RELEASE or not release.isprintable():
+        raise protocol.Refused("invalid_request")
