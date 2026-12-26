@@ -71,6 +71,8 @@ async function arrived(decisions, count) {
   }
 }
 
+// The cards take a press only when they stood still for a second (test_approval_press.js).
+const settled = page => page.waitForTimeout(1100);
 // Two presses in one moment, before the page can draw.
 const pressTwice = button => button.evaluate(node => { node.click(); node.click(); });
 const allDisabled = async (buttons, disabled) => assert.deepEqual(
@@ -102,6 +104,7 @@ for (const [provider, labels, pressed, decision] of [
     for (const key of ["1", "y", "Enter", "Escape"]) await page.keyboard.press(key);
     assert.equal(decisions.length, 0);
 
+    await settled(page);
     await pressTwice(buttons.nth(pressed));
     await arrived(decisions, 1);
     await allDisabled(buttons, true);
@@ -133,6 +136,7 @@ for (const provider of ["claude", "gemini"]) {
     ]) {
       const { page, decisions, emit, cards, buttons, notice } = await open(provider);
       await emit([question]);
+      await settled(page);
       await pressTwice(buttons.first());
       await arrived(decisions, 1);
       if (answer) await decisions[0].route.fulfill(answer);
@@ -173,6 +177,7 @@ test("codex: an approval stays until its answer is known, and a refused decision
   const { page, decisions, emit, cards, buttons, notice } = await open("codex");
   await emit([questions.codex]);
   await page.locator("#message").fill("Half a message");
+  await settled(page);
   await buttons.first().click();
   await arrived(decisions, 1);
   await decisions[0].route.fulfill({ status: 503, json: {} });
@@ -199,6 +204,7 @@ for (const [name, answer] of [
   test(`${name}: an answer that comes after the next question does not hide that one`, async () => {
     const { page, decisions, emit, cards, buttons, notice } = await open("claude");
     await emit([questions.claude]);
+    await settled(page);
     await buttons.first().click();
     await arrived(decisions, 1);
     // The next question has no card. The server sends no other snapshot while nothing changes.
@@ -234,6 +240,7 @@ test("a card goes with its question, its chat and the sign-in, and a changed que
 
   // The answer to a decision of the chat before says nothing in this one.
   await emit([question]);
+  await settled(page);
   await buttons.first().press("Enter");
   await arrived(decisions, 1);
   await page.locator('#session-list [data-session="gemini"]').click();
@@ -244,6 +251,7 @@ test("a card goes with its question, its chat and the sign-in, and a changed que
   assert.deepEqual(await buttons.allTextContents(), questions.gemini.choices.map(choice => choice.label));
   assert.equal(await notice.isVisible(), false);
 
+  await settled(page);
   await buttons.first().press("Enter");
   await arrived(decisions, 2);
   await decisions[1].route.fulfill({ status: 401, json: {} });
