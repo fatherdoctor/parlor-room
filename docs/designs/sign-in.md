@@ -39,8 +39,9 @@ purpose does the work of another: a `passkey` link never changes the mode.
 
 **A challenge** is 32 random bytes in memory with its purpose (`register`, `prove`, `sign-in` or `authorize`) and its
 owner: the link, or the session, account, revision and act. It ends after two minutes. Links and challenges are
-**taken out before they are judged**, under the lock: a second answer finds nothing. At most 4 challenges wait for
-one address and 64 for the site.
+**taken out before they are judged**, under the lock: a second answer finds nothing. At most 4 challenges with
+an owner wait for one address and 64 for the site; one more is refused with `429`. The `sign-in` challenges have no
+owner. They are counted apart with the same two limits, and at a limit the oldest one gives way to the new one.
 
 1. `parlor-room setup` and `parlor-room key` print a link: `http://parlor.localhost:8447/#…`. The page behind it
    shows the site's name, "Make a passkey for this site" and one button. A look uses nothing.
