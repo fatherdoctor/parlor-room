@@ -1,0 +1,6 @@
+.host-list, .host-chats { list-style: none; padding: 0; }
+.host-list { display: grid; gap: .75rem; margin-block: .75rem; }
+.host-row { border: 1px solid var(--line); border-radius: .5rem; padding: .75rem; overflow-wrap: anywhere; }
+.host-row h4, .host-row p { margin: 0 0 .35rem; }
+.host-chats { display: grid; gap: .25rem; margin-block: .5rem 0; }
+.host-warning { font-weight: 600; }
