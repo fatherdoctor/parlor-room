@@ -308,8 +308,15 @@ class SignInApiTests(unittest.TestCase):
                 thread.join(timeout=10)
         self.assertEqual(self.call(SIGN_IN, {"credential": answer})[0], 200)
 
-        # Four challenges wait for one address.
-        self.assertEqual([self.call(OPTIONS, {})[0] for _ in range(5)], [200] * 4 + [429])
+        # Four sign-in challenges wait for one address. A fifth is given too, and the oldest one gives way.
+        offers = [self.call(OPTIONS, {}) for _ in range(5)]
+        self.assertEqual([offer[0] for offer in offers], [200] * 5)
+        answer = device.assertion(raw(offers[-1][1]["publicKey"]["challenge"]), ORIGIN, NAME)
+        self.assertEqual(self.call(SIGN_IN, {"credential": answer})[0], 200)
+
+        # Four challenges of a link wait for one address, and a fifth is refused.
+        link = self.access.issue()
+        self.assertEqual([self.call(OPTIONS, {"key": link})[0] for _ in range(5)], [200] * 4 + [429])
 
         # The throttle of the sign-in keys: a refusal keeps its place, and then every try has to wait.
         with patch.object(enroll_limit, "PEER_PLACES", 2):
