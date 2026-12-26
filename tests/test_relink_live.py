@@ -32,7 +32,7 @@ from parlor_room.first_setup import new_config
 from parlor_room.link_health import RECONNECTING, SENTENCES
 from parlor_room.main import main
 from parlor_room.onboard import attend, find, join, member_files, paths, units
-from parlor_room.room import endpoint, wake_ledger, wake_stamp
+from parlor_room.room import endpoint, pipeline, wake_ledger, wake_stamp
 from test_codex_adapter import THREAD, ScriptedWebSocket
 from test_codex_reconnect import LISTENER
 from test_onboard_attend import OWN_VARIABLES, needs_host
@@ -121,7 +121,10 @@ def run(words):
     for each in (*prepared(), patch.multiple(terminal_owner, LOST_SECONDS=6, **LOOKS), patch.multiple(attend, **LOOKS),
                  patch.object(units, "RESTART_SECONDS", 0.2), patch.object(link_health, "POLL_SECONDS", 0.2),
                  patch.object(registry, "SCAN_SECONDS", 0.2), patch.object(wake_stamp, "FLOOR", 1),
-                 patch.object(wake_ledger, "FLOOR", 1), patch("parlor_room.codex_adapter.UnixWebSocket", Scripted)):
+                 patch.object(wake_ledger, "FLOOR", 1),
+                 # The test asks more often in a minute than the page lets a person ask.
+                 patch.object(pipeline, "HUMAN_POST_WINDOW", 1),
+                 patch("parlor_room.codex_adapter.UnixWebSocket", Scripted)):
         each.start()
 
     def end_with_the_test():
