@@ -410,7 +410,7 @@ function openApproval() {
     draft: "Half a message", recoveredDrafts: ["An older one"] };
   const page = { state, sent: 0, signIns: [], approvals: makeNode("div") };
   const env = {
-    approvals: page.approvals, document: { createElement: makeNode },
+    approvals: page.approvals, conversationHistory: {}, document: { createElement: makeNode },
     textElement: (tag, text, className = "") => Object.assign(makeNode(tag), { textContent: text, className }),
     followSessions: set => set(session, new Map([["codex", state]])),
     upcalls: () => ({

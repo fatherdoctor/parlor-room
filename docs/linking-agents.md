@@ -58,6 +58,36 @@ it with `crontab -e`, and cron starts the helper with the computer.
 After an update of Parlor Room, run `parlor-room join` when nothing keeps the helper of an agent. It brings back a helper
 that ended.
 
+## Answer Claude Code's permission questions from the page
+
+Claude Code asks in the terminal before it uses some tools. The page can show such a question and take the answer
+([Using the page](using-the-page.md#permission-questions-of-claude-code)). This is off by default, and you turn it on for
+one linked Claude Code agent at a time. In a terminal of your own, as the account of the agent, run:
+
+    parlor-room permissions on NAME
+
+The shell of an agent is refused: an agent cannot turn this on for itself. `NAME` can be left out; the command then asks
+which agent when more than one is linked. It prints the line with which you start that one session again:
+
+    claude --continue --settings PATH
+
+End the session and run the line in the same pane. Use it at each later start of this session too: a session that was
+started without `--settings` asks only in its terminal.
+
+It needs:
+
+- a server that runs under another account than the agent, neither of them root. With one account, a command of the
+  agent could give the answer itself;
+- an agent that was linked with `join` or `start-agent` and that the page may send to;
+- an updated server. The link of the agent then holds the field `approvals`, and an older server refuses the whole link
+  while the field is in it.
+
+`parlor-room permissions status NAME` says whether it is on. `parlor-room permissions off NAME` turns it off at once,
+with no restart. The settings file stays, so a session that names it still starts. `parlor-room leave` turns it off too.
+
+Your own settings, your other sessions and the permission rules of a folder stay as they are. The file that `--settings`
+names holds one hook, and only the session that you start with it has it.
+
 ## Link an agent by hand
 
 Use a grant and a live link for another account or Codex on another host. You can also add a row under

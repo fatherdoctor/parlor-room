@@ -517,6 +517,62 @@ class HelperTests(World):
         self.assertEqual(shown[0], shown[1])
         self.assertNotIn("permissions", shown[0])
 
+    def test_the_link_offers_answers_only_while_the_mark_is_there(self):
+        """For a server of another account: the mark gives the link its field and lets the hook register."""
+        other = os.geteuid() + 1
+        mark = self.folder / attend.PERMISSIONS_MARK
+        with patch("parlor_room.claude_terminal.peer_identity", return_value=(os.getpid(), other)):
+            self.put("session.json", {**self.read("session.json"), "caller_uid": other})
+            helper = self.start_helper()
+            path = self.links / f"{AGENT_ID}.json"
+            before = self.link()
+
+            def registers():
+                # The producer stands for the hook: the test's sockets cannot put it below the agent, so its peer is
+                # named as the agent's own process.
+                peer = (helper.gates[0].owner_pid, os.geteuid())
+                with patch("parlor_room.permission_relay.peer_identity", return_value=peer), \
+                        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+                    channel.settimeout(WAIT)
+                    channel.connect(f"{self.write_socket}-permission")
+                    channel.sendall(b'{"type": "register"}\n')
+                    return channel.recv(100) == b'{"type": "registered"}\n'
+
+            # Without the mark: no field, no rewrite, no producer.
+            self.assertNotIn("approvals", before)
+            self.assertFalse(registers())
+            mark.write_text("on\n")
+            helper.look()
+            self.assertEqual(self.link(), {**before, "approvals": True})
+            self.assertTrue(registers())
+            written = os.stat(path).st_mtime_ns, os.stat(path).st_ino
+            helper.look()
+            self.assertEqual((os.stat(path).st_mtime_ns, os.stat(path).st_ino), written)
+            # A link that may not send never has it.
+            path.write_text(json.dumps({**before, "send": False, "approvals": True}))
+            helper.look()
+            self.assertEqual(self.link(), {**before, "send": False})
+            path.write_text(json.dumps(before))
+            helper.look()
+            mark.unlink()
+            self.assertFalse(registers())
+            helper.look()
+            self.assertEqual(self.link(), before)
+
+    def test_no_answers_for_a_server_of_the_same_account_or_for_gemini(self):
+        (self.folder / attend.PERMISSIONS_MARK).write_text("on\n")
+        other = os.geteuid() + 1
+        for name, program, caller in (("the same account", "claude", os.geteuid()), ("Gemini CLI", "gemini", other)):
+            with self.subTest(name), \
+                    patch("parlor_room.claude_terminal.peer_identity", return_value=(os.getpid(), caller)):
+                self.put("agent.json", {**self.read("agent.json"), "program": program})
+                self.put("session.json", {**self.read("session.json"), "caller_uid": caller, "provider": program})
+                helper = self.start_helper()
+                helper.look()
+                self.assertEqual(sorted(self.sockets.glob("rivet-*")), [self.wake_socket, self.write_socket])
+                self.assertNotIn("approvals", self.link())
+                helper.end()
+
     def test_after_clear_the_helper_follows_the_conversation_and_renews_the_link(self):
         helper = self.start_helper()
         self.server.then = YES
