@@ -595,13 +595,13 @@ function DeleteRoom({ roomId, label, onClose }) {
   }
 
   return html`
-    <${RoomsDialog} dialog=${dialog} title=${`Delete "${label}"?`} onClose=${onClose}>
+    <${RoomsDialog} dialog=${dialog} title=${`Delete "${label}"?`} question=${true} onClose=${onClose}>
       <p>The room closes for you and its agents. ${erase ? "Its messages are erased for good."
         : "Its messages are moved aside on the server, not erased."}</p>
       <label class="erase"><input type="checkbox" checked=${erase}
         onChange=${event => setErase(event.currentTarget.checked)} /> Remove the messages too</label>
       <p class="refusal" role="alert">${note}</p>
-      <div class="actions">
+      <div class="actions desktop-actions">
         <button type="button" class="secondary" ref=${cancel} onClick=${() => dialog.current.close()}>Cancel</button>
         <button type="button" class="delete" onClick=${remove}>Delete</button>
       </div>

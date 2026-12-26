@@ -188,5 +188,5 @@ label.agent-row, .erase { cursor: pointer; }
   .new-room-dialog .name-form > .actions { position: static; margin-block-end: 0; padding-block-end: 0; }
 }
 @media (any-pointer: coarse) {
-  :is(.room-rename-window, .new-room-dialog) button { min-width: 44px; min-height: 44px; }
+  :is(.room-rename-window, .new-room-dialog, .rooms-dialog.desktop-question) button { min-width: 44px; min-height: 44px; }
 }

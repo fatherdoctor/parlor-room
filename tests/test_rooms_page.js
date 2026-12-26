@@ -904,6 +904,11 @@ test("Delete room asks once; the box is off each time, and Cancel sends nothing"
       const box = dialog.getByRole("checkbox", { name: "Remove the messages too" });
       await choose("Delete room");
       await dialog.getByText("moved aside on the server, not erased").waitFor();
+      const question = await dialog.boundingBox();
+      assert.equal(Math.round(question.width), 440);
+      assert.ok(Math.abs(question.x + question.width / 2 - 640) < 2);
+      assert.deepEqual(await dialog.locator(".actions button").allTextContents(), ["Cancel", "Delete"]);
+      assert.equal(await hasFocus(dialog.getByRole("button", { name: "Cancel" })), true);
       await box.click();
       await dialog.getByText("erased for good").waitFor();
       await dialog.getByRole("button", { name: "Cancel" }).click();

@@ -466,7 +466,7 @@ function Room({ entry }) {
   function openMenu(member, button) {
     button.focus();
     pressed.current = member.id;
-    setMenu({ id: member.id, at: button.getBoundingClientRect() });
+    setMenu({ id: member.id, opener: button });
   }
   function openPerson() {
     loadRenameStyle();
@@ -579,7 +579,7 @@ function Room({ entry }) {
         <${MemberList} members=${members} opens=${opens} onMember=${openMenu} onPerson=${onPerson} /></${RoomDialog}>`}
       ${!direct && administers && html`<${RoomActs} key="acts" roomId=${roomId} label=${label} members=${members} snapshot=${snapshot}
         act=${act} setAct=${setAct} />`}
-      ${chosen && html`<${MemberMenu} key=${`menu ${chosen.id}`} roomId=${roomId} member=${withSleepLine(chosen)} at=${menu.at}
+      ${chosen && html`<${MemberMenu} key=${`menu ${chosen.id}`} roomId=${roomId} member=${withSleepLine(chosen)} opener=${menu.opener}
         listName=${listed?.label}
         offers=${offers} refused=${snapshot.allowance?.members?.[chosen.id]?.refused}
         rename=${canRename ? () => { setMenu(null); setRenaming(chosen.id); } : null}
