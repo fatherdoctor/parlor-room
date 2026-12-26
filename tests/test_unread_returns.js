@@ -62,7 +62,8 @@ function openChat(draft = "", draftGeneration = draft ? "gen-1" : null) {
 
 // One chat, the messages sent, the snapshot naming what left the queue unread, then the reconcile and the real
 // draw of the footer, as a snapshot does.
-function run({ delivery = "sent", named = true, pictures = [], draft = "", draftGeneration, texts = ["Hello"], twice = false } = {}) {
+function run({ delivery = "sent", named = true, pictures = [], draft = "", draftGeneration, texts = ["Hello"], twice = false,
+  cleared = false } = {}) {
   const { env, state, message, notices } = openChat(draft, draftGeneration);
   const copies = texts.map(text => {
     const copy = env.addToOutbox(state, text, "gen-1", pictures);
@@ -70,6 +71,12 @@ function run({ delivery = "sent", named = true, pictures = [], draft = "", draft
     return copy;
   });
   state.takenBack = named ? copies.map(copy => copy.mark) : [];
+  // Another conversation, as after /clear: the page holds the messages, and the new one has no entry yet.
+  if (cleared) {
+    state.events = [{ id: "u0", role: "user", text: "Before" }];
+    env.holdOutbox(state);
+    Object.assign(state, { events: [], generation: "gen-2", lastGeneration: "gen-2" });
+  }
   const changed = env.reconcileOutbox(state);
   if (twice) env.reconcileOutbox(state);
   env.renderFooter();
@@ -122,6 +129,15 @@ const table = [
     run: { draft: "Old words", draftGeneration: "gen-0" },
     check({ env, state, message }) {
       assert.equal(message.value, "Hello\nOld words");
+      assert.equal(env.sendBlockReason(env.active, state, message.value), vm.runInContext("STALE_DRAFT", env));
+    },
+  },
+  {
+    case: "a queued message comes back after another conversation began, and waits for the person's look",
+    run: { delivery: "delivered", cleared: true },
+    check({ env, state, message }) {
+      assert.equal(message.value, "Hello");
+      assert.deepEqual(plain(state.heldMessages.copies), [], "it is not held any more");
       assert.equal(env.sendBlockReason(env.active, state, message.value), vm.runInContext("STALE_DRAFT", env));
     },
   },

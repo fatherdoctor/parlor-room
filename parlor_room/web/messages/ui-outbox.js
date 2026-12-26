@@ -240,12 +240,17 @@ function reconcilePictures(state, matched) {
 // its chat, before the draft that is there, and the copies go to the composer: it draws the text in the box, ready to
 // change, and says that the files of a message with pictures are gone.
 export function unreadReturns(state) {
-  const back = (state?.takenBack?.length ? state.outbox ?? [] : [])
+  // A new generation holds the messages (holdOutbox), and one of them can be unread too.
+  const back = (state?.takenBack?.length ? [...(state.heldMessages?.copies ?? []), ...(state.outbox ?? [])] : [])
     .filter(copy => state.takenBack.includes(copy.mark) && ["sent", "delivered"].includes(copy.delivery));
   if (!back.length) return back;
-  state.outbox = state.outbox.filter(copy => !back.includes(copy));
-  // A draft that is there keeps its conversation: one from before a change still waits for the person's look.
-  if (!state.draft?.trim() && !state.draftPictures?.length) state.draftGeneration = state.generation ?? state.lastGeneration;
+  state.outbox = (state.outbox ?? []).filter(copy => !back.includes(copy));
+  if (state.heldMessages) state.heldMessages.copies = state.heldMessages.copies.filter(copy => !back.includes(copy));
+  // Text from before a change waits for the person's look, and so does a draft from before one.
+  const current = state.generation ?? state.lastGeneration;
+  const older = back.find(copy => copy.generation !== current);
+  if (older) state.draftGeneration = older.generation;
+  else if (!state.draft?.trim() && !state.draftPictures?.length) state.draftGeneration = current;
   state.draft = [...back.map(copy => copy.text), state.draft ?? ""].filter(text => text.trim()).join("\n");
   state.unreadBack = [...(state.unreadBack ?? []), ...back];
   return back;
@@ -255,7 +260,10 @@ export function unreadReturns(state) {
 // (`state.matchedEventIds`). The server reports only on the newest message that the session took, from any device, and names
 // it (`state.deliveryId`). Returns true when a row changed.
 export function reconcileOutbox(state) {
-  let changed = false;
+  // The agent had the message in its queue, and somebody took it out or the session ended. Nobody has read it, so
+  // its text goes back into the draft of its chat, and the composer draws it in the box. This comes before release,
+  // which drops a delivered message of another conversation.
+  let changed = unreadReturns(state).length > 0;
   if (state?.heldMessages && (state.events?.length || !state.heldMessages.ids.size)) {
     release(state);
     changed = true;
@@ -266,9 +274,6 @@ export function reconcileOutbox(state) {
     settle(named, now);
     changed = true;
   }
-  // The agent had the message in its queue, and somebody took it out or the session ended. Nobody has read it, so
-  // its text goes back into the draft of its chat (unreadReturns), and the composer draws it in the box.
-  if (unreadReturns(state).length) changed = true;
   const matched = state?.matchedEventIds ?? new Set();
   const others = state ? state.othersEventIds ??= new Set() : null;
   if (reconcilePictures(state, matched)) changed = true;
