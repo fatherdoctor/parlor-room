@@ -79,6 +79,7 @@ class TableTests(unittest.TestCase):
             ("POST", "/api/settings/chat"): "set_chat", ("POST", "/api/settings/order"): "set_order",
             ("POST", "/api/settings/hidden"): "set_hidden",
             ("POST", "/api/settings/links"): "set_links",
+            ("POST", "/api/trophies/give"): "trophy_give", ("POST", "/api/trophies/take"): "trophy_take",
             ("GET", "/api/usage"): None,
             ("GET", "/api/rooms"): None, ("POST", "/api/rooms"): "room_create",
             ("POST", "/api/rooms/rename"): "room_rename", ("POST", "/api/rooms/delete"): "room_delete",
