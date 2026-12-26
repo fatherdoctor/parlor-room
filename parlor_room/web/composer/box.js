@@ -106,8 +106,12 @@ function useMeasuredHeight(field, text) {
     // moment, and one that stands at its end loses its place.
     const form = node.parentNode;
     form.style.minHeight = `${form.getBoundingClientRect().height}px`;
+    // A scrollbar at the temporary one-line height would narrow the text and change how it wraps.
+    const overflow = node.style.overflowY;
+    node.style.overflowY = "hidden";
     node.style.height = "auto";
     node.style.height = `${node.scrollHeight}px`;
+    node.style.overflowY = overflow ?? "";
     form.style.minHeight = "";
   }
   useLayoutEffect(() => {

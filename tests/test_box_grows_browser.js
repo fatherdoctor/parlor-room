@@ -48,6 +48,17 @@ const drawn = page => page.evaluate(async () => {
   for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => requestAnimationFrame(resolve));
 });
 
+async function wrappedHeight(page) {
+  await page.addStyleTag({ content: `
+    #message { width: 167px; font: 16px/24px monospace; }
+    #message::-webkit-scrollbar { width: 20px; }
+  ` });
+  const input = page.locator("#message");
+  await input.fill("a\n" + "x".repeat(15));
+  await drawn(page);
+  return (await input.boundingBox()).height;
+}
+
 const long = "Some words ".repeat(20);
 // A step without a text changes only the width.
 const steps = [
@@ -76,7 +87,8 @@ async function heights(page) {
 test("the box has the same heights without the property, and the history keeps its end", async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
-    const native = await heights(await openPage(browser, { styled: true, supported: true }));
+    const nativePage = await openPage(browser, { styled: true, supported: true });
+    const native = await heights(nativePage);
     assert.ok(native[1] > native[0] && native[2] > native[1], `the box grows: ${native}`);
 
     // With neither the property nor the script the box stays at one line, so the script is needed.
@@ -101,6 +113,10 @@ test("the box has the same heights without the property, and the history keeps i
     await page.locator("#message").press("d");
     await drawn(page);
     assert.ok(await left() <= 1, "the history is still at its end");
+
+    const nativeWrapped = await wrappedHeight(nativePage);
+    assert.ok(nativeWrapped > native[0] && nativeWrapped < native[1]);
+    assert.ok(Math.abs(await wrappedHeight(page) - nativeWrapped) <= 1, "a temporary scrollbar adds no line");
   } finally {
     await browser.close();
   }
