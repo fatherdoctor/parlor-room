@@ -152,6 +152,7 @@ class Snapshot(TypedDict):
     hold: NotRequired[bool]
     # What the provider says about the session now, from `session_context`; absent when it says nothing.
     context: NotRequired[SessionContext]
+    setting_offers: NotRequired[dict[str, dict]]
 
 
 class Adapter(Protocol):

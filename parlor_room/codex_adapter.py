@@ -148,6 +148,10 @@ def keep_diff(event, other):
         event["diff_unavailable"] = True
 
 
+# Seconds without a new try after the list of models did not come.
+MODELS_RETRY = 600
+
+
 class CodexRejected(RuntimeError):
     """The server explicitly rejected a known request."""
 
@@ -267,6 +271,7 @@ class CodexAdapter:
     multiline = True
     queued_input = True
     supports_approvals = True
+    supports_settings = True
 
     def __init__(self, socket_path, thread_id, allow_send=False, allow_approvals=False, owner_uid=None,
                  allow_controls=False):
@@ -286,6 +291,8 @@ class CodexAdapter:
         self.allow_controls = allow_controls and allow_send
         self._targets = {}
         self._queue_targets = {}
+        self._models = None
+        self._models_after = 0  # Kept across reconnects: a list that hangs must not take the conversation down again.
         self._lock = threading.Lock()
         self._ws = None
         self._next_request = 0
@@ -317,6 +324,7 @@ class CodexAdapter:
         self._turn_id = None
         self._context = {}
         self._resolved.clear()
+        self._models = None
         self._targets.clear()
         self._queue_targets.clear()
 
@@ -768,6 +776,80 @@ class CodexAdapter:
                             steer=self._token("steer", current_turn),
                             run=self._token("run", queue[0]["id"] if queue and status == "idle" else None))
 
+    def _model_choices(self):
+        choices = {}
+        params = {"limit": 100}
+        seen = set()
+        for _ in range(5):
+            try:
+                page = self._call("model/list", params.copy())
+            except CodexRejected:
+                # An older server can still show the conversation.
+                return []
+            rows = page.get("data")
+            if not isinstance(rows, list):
+                return []
+            for row in rows[:100]:
+                if not isinstance(row, dict) or row.get("hidden", False) is not False:
+                    continue
+                model = row.get("id")
+                label = row.get("displayName") or model
+                if not all(isinstance(text, str) and text.strip() and text.isprintable()
+                           and len(text) <= 120 for text in (model, label)):
+                    continue
+                choices.setdefault(model, {"id": model, "label": label, "full_access": False})
+                if len(choices) == 100:
+                    return list(choices.values())
+            cursor = page.get("nextCursor")
+            if not cursor:
+                break
+            if not isinstance(cursor, str) or len(cursor) > 1024 or cursor in seen:
+                return []
+            seen.add(cursor)
+            params["cursor"] = cursor
+        return list(choices.values())
+
+    def _model_offer(self):
+        if self._models is None:
+            self._models = self._model_choices()
+        token = self._token("model", self._models)
+        if token:
+            return {"id": token, "choices": self._models}
+
+    def change_setting(self, field, offer, choice, generation=None):
+        with self._lock:
+            if field != "model" or not self.supports_settings or not self.allow_send:
+                return "refused"
+            saved = self._targets.get("model")
+            if (not saved or saved[1] != offer or not self._generation
+                    or generation is not None and generation != self._generation):
+                return "gone"
+            try:
+                # Codex accepts even a model it does not list.
+                self._models = self._model_choices()
+                if self._token("model", self._models) != offer:
+                    return "gone"
+                if not any(row["id"] == choice for row in self._models):
+                    return "refused"
+                status = self._status()
+                if status not in ("active", "idle") or not self._context.get("model"):
+                    self._targets.pop("model", None)
+                    return "gone"
+                if status != "idle" or self._active_turn() or self._turn_id or self._pending:
+                    return "busy"
+            except (ValueError, RuntimeError):
+                return "refused"
+
+            # A second press with this offer must not send the change again.
+            self._targets.pop("model", None)
+            try:
+                self._call("thread/settings/update", {"threadId": self.thread_id, "model": choice})
+            except CodexRejected:
+                return "refused"
+            except RuntimeError:
+                return "uncertain"
+            return "sent"
+
     def _change_queued(self, action, token, generation, message):
         target = next((key for key, value in self._queue_targets.items() if value[1] == token), None)
         if target is None or self._status() not in {"active", "idle"} or generation != self._generation:
@@ -875,6 +957,16 @@ class CodexAdapter:
                 if status not in {"active", "idle"}:
                     self._disconnect()
                     raise RuntimeError("The registered Codex thread is not loaded")
+                if (self.supports_settings and self.allow_send and self._context.get("model")
+                        and time.monotonic() >= self._models_after):
+                    try:
+                        self._model_offer()
+                    except RuntimeError:
+                        # The list is an extra. The conversation goes on over a new connection.
+                        self._models_after = time.monotonic() + MODELS_RETRY
+                        status = self._status()
+                else:
+                    self._targets.pop("model", None)
                 self._events, earlier, times, _ = self._history()
                 for item_id in self._live.keys() & self._events.keys():
                     stored, live = self._events[item_id], self._live[item_id]
@@ -912,6 +1004,8 @@ class CodexAdapter:
                 result["pictures"] = True
             if self._context:
                 result["context"] = self._context
+            if result["send"] and "model" in self._targets:
+                result["setting_offers"] = {"model": self._model_offer()}
             if earlier is not None:
                 result["earlier"] = earlier
             if turn and type(turn.get("startedAt")) is int and turn["startedAt"] > 0:

@@ -299,7 +299,7 @@ class WebTests(unittest.TestCase):
 
     def test_unauthenticated_actions_do_not_read_body(self):
         with patch.object(WebHandler, "body") as body:
-            for path in ("/api/send", "/api/decision", "/api/control"):
+            for path in ("/api/send", "/api/decision", "/api/control", "/api/session-setting"):
                 self.check(401, "POST", path, data={"session": "demo"})
             body.assert_not_called()
 

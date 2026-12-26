@@ -246,6 +246,7 @@ class ReadOnlyWebSocket(UnixWebSocket):
 class WindowsCodexAdapter(CodexAdapter):
     """The owner's side. It takes no option that allows a send, a control or an approval."""
     supports_approvals = False
+    supports_settings = False
     deadline = math.inf
 
     def __init__(self, path, thread):

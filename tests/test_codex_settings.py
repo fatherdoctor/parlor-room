@@ -1,0 +1,156 @@
+"""Model changes on an existing Codex connection."""
+
+import unittest
+from pathlib import Path
+
+from parlor_room.codex_adapter import CodexAdapter
+from parlor_room.codex_read_bridge import CodexBridgeAdapter, HealthCodexAdapter
+from parlor_room.windows_codex import PipeCodexAdapter, WindowsCodexAdapter
+
+
+UPDATE = "thread/settings/update"
+
+
+class Socket:
+    def __init__(self):
+        self.calls = []
+        self.status = "idle"
+        self.model = "a"
+        self.pages = {None: {"data": [{"id": "a"}, {"id": "b", "displayName": "Second"}]}}
+        self.turns = []
+        self.reject = self.lost = None
+
+    def send(self, message):
+        method = message["method"]
+        if method == "initialized":
+            return
+        params = message["params"]
+        self.calls.append((method, params))
+        self.reply = {"id": message["id"]}
+        if method == self.reject:
+            self.reply["error"] = {"code": -32601}
+            return
+        if method == "thread/read":
+            result = {"thread": {"id": "t", "model": self.model, "status": {"type": self.status}}}
+        elif method == "model/list":
+            result = self.pages[params.get("cursor")]
+        elif method in ("thread/items/list", "thread/turns/list"):
+            result = {"data": self.turns if method == "thread/turns/list" else []}
+        elif method in ("initialize", UPDATE):
+            result = {}
+        else:
+            raise AssertionError(method)
+        self.reply["result"] = result
+
+    def receive(self, deadline):
+        if self.calls[-1][0] == self.lost:
+            raise TimeoutError
+        return self.reply
+
+    def close(self):
+        pass
+
+    def writes(self, method):
+        return [params for name, params in self.calls if name == method]
+
+
+class SettingsTests(unittest.TestCase):
+    def adapter(self, cls=CodexAdapter, send=True):
+        self.ws = Socket()
+        adapter = cls.__new__(cls)
+        CodexAdapter.__init__(adapter, Path("fixture.sock").resolve(), "t", allow_send=send)
+        adapter._open = lambda: self.ws
+        self.addCleanup(adapter.close)
+        return adapter
+
+    def offer(self, adapter):
+        return adapter.snapshot()["setting_offers"]["model"]
+
+    def test_cache_and_reconnect(self):
+        adapter = self.adapter()
+        first = self.offer(adapter)
+        self.assertEqual(first, self.offer(adapter))
+        self.assertEqual(len(self.ws.writes("model/list")), 1)
+        adapter.close()
+        self.assertNotEqual(self.offer(adapter)["id"], first["id"])
+        self.assertEqual(len(self.ws.writes("model/list")), 2)
+
+    def test_only_listed_choices(self):
+        adapter = self.adapter()
+        self.ws.status = "active"
+        self.ws.pages = {
+            None: {"data": [None, {}, {"id": "a", "hidden": True}, {"id": "x" * 121}], "nextCursor": "more"},
+            "more": {"data": [{"id": "b"}, {"id": "b"}, {"id": "bad\nid"}]},
+        }
+        self.assertEqual(self.offer(adapter)["choices"], [{"id": "b", "label": "b", "full_access": False}])
+        self.ws.model = None
+        self.assertNotIn("setting_offers", adapter.snapshot())
+
+    def test_old_server(self):
+        adapter = self.adapter()
+        self.ws.reject = "model/list"
+        for _ in range(2):
+            view = adapter.snapshot()
+            self.assertNotIn("setting_offers", view)
+            self.assertEqual((view["status"], view["send"]), ("Connected", True))
+        self.assertEqual(len(self.ws.writes("model/list")), 1)
+
+    def test_a_list_that_does_not_come(self):
+        adapter = self.adapter()
+        self.ws.lost = "model/list"
+        for _ in range(3):
+            view = adapter.snapshot()
+            self.assertNotIn("setting_offers", view)
+            self.assertEqual((view["status"], view["send"]), ("Connected", True))
+        self.assertEqual(len(self.ws.writes("model/list")), 1)
+        self.ws.lost = None
+        adapter._models_after = 0
+        self.assertTrue(self.offer(adapter))
+
+    def test_no_update(self):
+        for case, expected in (
+                ("field", "refused"), ("old", "gone"), ("removed", "gone"), ("invented", "refused"),
+                ("active", "busy"), ("turn", "busy"), ("unreadable", "refused"), ("pending", "busy"), ("disabled", "refused"),
+                (HealthCodexAdapter, "refused"), (WindowsCodexAdapter, "refused")):
+            with self.subTest(case=case):
+                adapter = self.adapter(case if isinstance(case, type) else CodexAdapter, case != "disabled")
+                view = CodexAdapter.snapshot(adapter)
+                if case == "disabled" or isinstance(case, type):
+                    self.assertNotIn("setting_offers", view)
+                    self.assertFalse(self.ws.writes("model/list"))
+                    token = "0" * 32
+                else:
+                    token = view["setting_offers"]["model"]["id"]
+                if case == "removed":
+                    self.ws.pages[None]["data"].pop()
+                if case == "active":
+                    self.ws.status = "active"
+                if case == "turn":
+                    self.ws.turns = [{"id": "running", "status": "inProgress"}]
+                if case == "unreadable":
+                    self.ws.lost = "thread/turns/list"
+                if case == "pending":
+                    adapter._pending["one"] = (1, "item", "turn", "Approve")
+                word = adapter.change_setting("permission_mode" if case == "field" else "model",
+                                              "old" if case == "old" else token,
+                                              "missing" if case == "invented" else "b")
+                self.assertEqual(word, expected)
+                self.assertFalse(self.ws.writes(UPDATE))
+                if case == "removed":
+                    self.assertNotEqual(self.offer(adapter)["id"], token)
+        for cls in (CodexBridgeAdapter, PipeCodexAdapter):
+            self.assertFalse(cls.supports_settings)
+
+    def test_one_update(self):
+        for outcome in ("sent", "refused", "uncertain"):
+            with self.subTest(outcome=outcome):
+                adapter = self.adapter()
+                token = self.offer(adapter)["id"]
+                if outcome == "refused":
+                    self.ws.reject = UPDATE
+                if outcome == "uncertain":
+                    self.ws.lost = UPDATE
+                self.assertEqual(adapter.change_setting("model", token, "b"), outcome)
+                self.assertEqual(adapter.change_setting("model", token, "b"), "gone")
+                self.assertEqual(len(self.ws.writes("model/list")), 2)
+                self.assertEqual(self.ws.writes(UPDATE), [{"threadId": "t", "model": "b"}])
