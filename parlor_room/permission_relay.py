@@ -10,7 +10,7 @@ could show a request of its own, and could answer none.
 
     to the relay:    {"type": "register"}
                      {"type": "open" or "update", "request", "context": {name: text}, "lifetime": seconds,
-                      "choices": [{"id", "label", "scope" (optional)}]}
+                      "choices": [{"id", "label", "scope" (optional)}], "cut": true (optional)}
                      {"type": "close", "request"}
                      {"type": "result", "request", "answer", "outcome": "applied" or "gone"}
     to the producer: registered, opened, rejected, closed, and {"type": "resolve", "request", "answer", "choice"}
@@ -23,6 +23,15 @@ there is no relay. An agent account with administrator rights is not separated f
 before the one `resolve` goes out. The reservation stays until the provider resolves the request or the connection
 ends, also after an answer that stayed uncertain: until then no new ID comes for that request, whatever its context
 becomes. A request that was answered once is never opened again on the same connection.
+
+**Opt-in.** `wanted` says whether the owner has turned the relay on. While it says no, no producer registers, an
+attached one is dropped and the list is unavailable.
+
+**A cut context.** `"cut": true` says that the context is not all of what the tool will do. The list passes it on.
+
+**How a request ended.** The list also has `closed`, the word for each of the last retired IDs: `applied` (the provider
+confirmed the page's answer), `gone` (the provider closed it), `expired`, `uncertain` (an answer went out and no word
+came) or `ended` (all else). It is there without a producer too, so that the page can still tell what became of a card.
 
 The records of `audit` hold words alone: nothing of a context, a label or a choice.
 """
@@ -44,14 +53,15 @@ from .transcript import MAX_PERMISSION_LIST
 VERBS = ("permission_list", "permission_answer")
 
 MAX_ENTRIES = 4
-# One public entry as JSON. Four of them and the frame of the reply fit in `MAX_PERMISSION_LIST`.
-MAX_ENTRY = 4000
+# One public entry as JSON. Four of them, `closed` and the frame of the reply fit in `MAX_PERMISSION_LIST`.
+MAX_ENTRY = 16 * 1024
 MAX_CHOICES = 16
 MAX_NAME = 128  # the ID of a request or a choice, and the name of a part of the context
-MAX_LINE = 16 * 1024  # one line of a producer
+MAX_LINE = 20 * 1024  # one line of a producer
 MAX_LIFETIME = 600
 MAX_ANSWERED = 4096  # the answered requests that one connection remembers
 MAX_CLOSED = 64  # the retired IDs whose word is remembered
+MAX_LISTED_CLOSED = 16  # the newest of them, which the list shows
 
 ANSWER_SECONDS = 2  # the wait for the provider's word
 REGISTER_SECONDS = 2
@@ -65,6 +75,10 @@ UNCERTAIN = "uncertain"  # the choice was sent and no word came; it is never sen
 REFUSED = "refused"  # a wrong caller, form or choice
 STALE = "stale"  # another generation of the owner
 OFF = "off"  # the switch of the messages is off
+
+# The words of `closed` in the list, beside APPLIED, GONE and UNCERTAIN.
+EXPIRED = "expired"
+ENDED = "ended"
 
 
 def separated(server_uid, agent_uid):
@@ -93,7 +107,8 @@ def read_content(message):
     """The context and the choices of a request, exactly as the producer gave them, or None: an entry that is not
     complete, that has a field nobody knows, or that is too large is refused as a whole."""
     context, choices, lifetime = (message.get(key) for key in ("context", "choices", "lifetime"))
-    if (set(message) != {"type", "request", "context", "choices", "lifetime"}
+    if (set(message) - {"cut"} != {"type", "request", "context", "choices", "lifetime"}
+            or message.get("cut", True) is not True
             or type(lifetime) not in (int, float) or not 0 < lifetime <= MAX_LIFETIME
             or not isinstance(context, dict) or not all(is_name(key) for key in context)
             or not all(isinstance(value, str) for value in context.values())
@@ -108,6 +123,8 @@ def read_content(message):
     if len({choice["id"] for choice in choices}) != len(choices):
         return None
     content = {"context": context, "choices": choices}
+    if "cut" in message:
+        content["cut"] = True
     return content if len(json.dumps({"id": "0" * 32, **content})) <= MAX_ENTRY else None
 
 
@@ -183,23 +200,43 @@ class PermissionRelay:
     """The live requests of one gate. Everything that changes them holds `lock`; the switch is asked without it,
     because its answer can take a moment."""
 
-    def __init__(self, gate):
+    def __init__(self, gate, wanted=None):
         if not separated(gate.caller_uid, gate.uid):
             raise ValueError("The permission relay needs two accounts, one for the server and one for the agent")
         self.gate = gate
+        self.wanted = wanted  # True while the owner has this on; None: always
         self.lock = threading.RLock()
         self.ended = False
         self.producer = None
         self.entries = {}  # the provider's ID of a request -> Entry
         self.answered = set()  # the requests of this connection whose `resolve` went out
-        self.closed = OrderedDict()  # a retired ID -> the word for an answer that still comes
+        # A retired ID -> (the word for an answer that still comes, the word that the list shows)
+        self.closed = OrderedDict()
+
+    def is_wanted(self):
+        """A switch that cannot be read is off."""
+        try:
+            return self.wanted is None or bool(self.wanted())
+        except Exception:
+            return False
+
+    def late_word(self, identifier):
+        return self.closed.get(identifier, (UNAVAILABLE,))[0]
 
     # What ends an entry.
 
     def retire(self, entry, reason, word, *, tell=True):
         """Take the entry away. The caller holds the lock."""
         del self.entries[entry.request]
-        self.closed[entry.id] = GONE if word == APPLIED else word
+        if reason == APPLIED:
+            shown = APPLIED
+        elif reason in (GONE, "provider"):
+            shown = GONE
+        elif word == UNCERTAIN:
+            shown = UNCERTAIN
+        else:
+            shown = EXPIRED if reason == EXPIRED else ENDED
+        self.closed[entry.id] = (GONE if word == APPLIED else word, shown)
         while len(self.closed) > MAX_CLOSED:
             self.closed.popitem(last=False)
         if entry.attempt is not None:
@@ -217,7 +254,7 @@ class PermissionRelay:
 
     def expire(self):
         now = time.monotonic()
-        self.retire_open("expired", lambda entry: entry.expires <= now)
+        self.retire_open(EXPIRED, lambda entry: entry.expires <= now)
 
     def drop(self, connection, reason):
         """The end of a producer, and of all its entries. The next one starts with fresh IDs."""
@@ -238,13 +275,16 @@ class PermissionRelay:
             self.drop(self.producer, "shutdown")
 
     def refresh(self):
-        """True while a producer of the gate's present owner and generation is attached. It asks no switch."""
+        """True while a wanted producer of the gate's present owner and generation is attached. It does not ask the
+        switch of the messages."""
         with self.lock:
             connection = self.producer
         if connection is None:
             return False
         if connection.generation != self.gate.generation:
             self.drop(connection, "generation")
+        elif not self.is_wanted():
+            self.drop(connection, "not_wanted")
         elif not self.gate.owner_current():
             self.drop(connection, "owner")
         self.expire()
@@ -265,7 +305,7 @@ class PermissionRelay:
         generation = gate.generation
         process = {"pid": gate.owner_pid, "start_ticks": gate.owner_ticks}
         if (message != {"type": "register"} or uid != gate.uid or not gate.owner_current()
-                or not Identity.descends(pid, uid, process)):
+                or not Identity.descends(pid, uid, process) or not self.is_wanted()):
             return False
         with self.lock:
             if self.ended or self.producer is not None or generation != gate.generation:
@@ -362,17 +402,21 @@ class PermissionRelay:
     def list(self, uid):
         if not self.server_peer(uid):
             return {"accepted": False, "reason": REFUSED}
-        if not self.refresh():
+        self.refresh()
+        if not self.is_wanted():
             return {"accepted": False, "reason": UNAVAILABLE}
         if not self.gate.status_switch():
             self.retire_open("off")
             return {"accepted": False, "reason": OFF}
         with self.lock:
-            if self.producer is None or self.producer.generation != self.gate.generation:
+            generation = self.gate.generation
+            if self.producer is not None and self.producer.generation != generation:
                 return {"accepted": False, "reason": UNAVAILABLE}
-            reply = {"accepted": True, "owner_generation": self.producer.generation,
+            reply = {"accepted": True, "owner_generation": generation,
                      "permissions": [{"id": entry.id, **entry.content} for entry in self.entries.values()
-                                     if entry.attempt is None]}
+                                     if entry.attempt is None],
+                     "closed": {identifier: words[1]
+                                for identifier, words in list(self.closed.items())[-MAX_LISTED_CLOSED:]}}
         # The handler adds the ID of the request, 32 characters, and the line end.
         if len(json.dumps({"id": "0" * 32, **reply})) + 1 > MAX_PERMISSION_LIST:
             audit("permission_list", "too_large")
@@ -399,13 +443,13 @@ class PermissionRelay:
         with self.lock:
             connection = self.producer
             if connection is None:
-                return self.closed.get(identifier, UNAVAILABLE)
+                return self.late_word(identifier)
             if not generation == connection.generation == self.gate.generation:
                 return STALE
             self.expire()
             entry = next((entry for entry in self.entries.values() if entry.id == identifier), None)
             if entry is None:
-                return self.closed.get(identifier, UNAVAILABLE)
+                return self.late_word(identifier)
             if entry.attempt is not None:
                 return UNCERTAIN
             if choice not in [offered["id"] for offered in entry.content["choices"]]:

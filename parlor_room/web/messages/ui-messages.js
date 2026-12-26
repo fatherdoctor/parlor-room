@@ -1,5 +1,6 @@
 // The conversation: the list of rows, the working row under it, and the touch gestures. The rows are Preact components
 // (row.js, rows.js); what their buttons do is in ui-actions.js.
+import { holdAnswered } from "../approvals/answered.js";
 import { request } from "../core/api.js";
 import { conversationHistory, element, events, followSessions, setNotice, textElement, upcalls } from "../core/legacy-dom.js";
 import { eventRows } from "./rows.js";
@@ -178,7 +179,7 @@ export function renderEvents(state, resetScroll = false) {
   // The one place that says which list is shown: the window, or the live one with what is on its way. Nothing works and
   // nothing waits in a window.
   const view = found ? { ...state, older: undefined, events: found.events, earlier: found.earlier, outbox: undefined,
-    controls: null, status: "", pending: [], openChips: state.openChips ??= new Set() } : state;
+    answered: undefined, controls: null, status: "", pending: [], openChips: state.openChips ??= new Set() } : state;
   // The entry that brought the text of a message sent in this page takes over its mark. A picture that the agent shows is a
   // bubble of the agent, though its entry comes from a tool. The address of a picture needs the session.
   const transcript = [...(view.older ?? []), ...view.events].map(item => {
@@ -194,6 +195,8 @@ export function renderEvents(state, resetScroll = false) {
     && !hasPeerResultChanges(previous, rows.slice(previous.length));
   const nearBottom = conversationHistory.scrollHeight - conversationHistory.scrollTop - conversationHistory.clientHeight < 100;
   const previousScroll = conversationHistory.scrollTop;
+  // The lines about answered requests. The page tests run this function without them.
+  const placeAnswered = typeof holdAnswered === "function" ? holdAnswered(events) : null;
   const selection = globalThis.getSelection?.();
   const selecting = sameView && selection?.anchorNode && !selection.isCollapsed && events.contains(selection.anchorNode);
   // New rows after a line of steps belong to that line, or end it. Only this line is built again.
@@ -276,6 +279,7 @@ export function renderEvents(state, resetScroll = false) {
     events.append(button);
     events.dataset.window = "true";
   } else if (events.dataset) delete events.dataset.window;
+  placeAnswered?.([...transcript, ...rows.slice(transcript.length)], view.answered, Boolean(view.earlier));
   // The page tests run this function without the working line.
   if (typeof showWork === "function") showWork();
   conversationHistory.scrollTop = resetScroll || (nearBottom && !selecting && !found) ? conversationHistory.scrollHeight : previousScroll;

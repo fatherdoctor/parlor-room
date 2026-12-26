@@ -12,6 +12,8 @@ The member command imports this file for each call, so it imports little.
 | `helper.json` | What the helper is told, and the path of the link |
 | `write.stopped`, `wake.stopped` | The stop files of the agent's owner |
 | `write.enabled`, `wake.enabled` | The switches of an agent of another account than the page's |
+| `permissions.json` | The settings file with the hook for permission requests, for a session that a user starts with it |
+| `permissions.on` | The mark that the agent's owner turned the answers from the page on; without it they are off |
 | `tag.json`, `rule.json` | What was set outside this folder, so that `leave` takes back that and nothing else |
 """
 
