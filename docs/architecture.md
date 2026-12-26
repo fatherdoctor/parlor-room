@@ -70,7 +70,7 @@ table and the new folders.
 | **approvals** | `approvals_api.py` (new), `claude_permission.py` (new), `gemini_prompts.py` (new), `messages.py` | `/api/decision`, the route of a permission request to its session, text checks |
 | **access** | `access.py`, `access_api.py`, `access_history.py`, `devices_api.py`, `audit.py`, `local_socket.py`, `windows_pipe.py` (new) | accounts, devices, the cookie, the action log, local peer identity verification |
 | **passkeys** | `passkey.py`, `passkey_api.py`, `passkey_verify.py`, `passkeys_command.py`, `challenges.py`, `touch.py`, `enroll_limit.py` | [sign-in with passkeys](sign-in.md) and the touch for one act |
-| **settings** | `site_config.py`, `config_store.py`, `first_setup.py`, `registry.py`, `settings_api.py` (new) | site and session settings, preview, revision check, rollback |
+| **settings** | `site_config.py`, `config_store.py`, `first_setup.py`, `registry.py`, `settings_api.py` (new), `trophies_api.py` | site and session settings, preview, revision check, rollback |
 | **search** | `search/` (new), `transcript_file.py` | `/api/search`: it reads what the page shows, stores nothing |
 | **room** | `room/` (new package, section 4) | the shared room |
 
@@ -474,7 +474,7 @@ web/
   core/               store.js  api.js  stream.js  slots.js  legacy-dom.js
   lib/                markdown.js  device-prefs.js  theme.js
   shell/  sessions/  messages/  composer/  approvals/  menu/  settings/
-  room-feed/  room-controls/  room-mute/  search/
+  room-feed/  room-controls/  room-mute/  search/  trophies/
 ```
 
 Each module folder holds `index.js` (its entry: it registers its slots), its components, and one stylesheet named
@@ -493,6 +493,7 @@ after the folder.
 | **room-feed** | `room-feed/` | new | the room view: feed, sender labels, the menu of a face, mention picker, the room row in the chat list |
 | **room-controls** | `room-controls/` | new | Reply controls, Participants, the room sections of the menu |
 | **room-mute** | `room-mute/` | new | the Mute dialog, the banner, Active mutes |
+| **trophies** | `trophies/` | new | the trophies beside a name, their card, and the window that lists, gives and takes them |
 | **search** | `search/` | new | the search field of the rail and the drawer, its requests and its results |
 
 ### 5.3 Interface: the store (`core/store.js`)
