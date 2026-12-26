@@ -61,23 +61,39 @@ _JWT_SUFFIX = re.compile(
     rf"\.eyJ[A-Za-z0-9_-]{{4,{_MAX_PART}}}+\.[A-Za-z0-9_-]{{8,{_MAX_PART}}}+(?![A-Za-z0-9_-])"
 )
 
-# Shapes that ordinary words cannot make: these are found directly after a letter, a digit or "_" too.
+# A word inside a camelCase name. The two-letter words are listed, because a random tail is full of such pairs.
+_WORD = r"(?:[A-Z][a-z]{2,15}|A[nst]|B[ey]|Do|Go|I[dfnst]|M[ey]|No|O[fnr]|To|Up|We)(?![a-z])"
+# A whole tail of words, capitals and numbers: "returnsNothingWhenTheHTTPStatusIs404".
+_CAMEL_NAME = (
+    rf"[a-z]{{0,15}}+(?:[A-Z]*?{_WORD}|[A-Z]{{2,}}+(?![a-z])|[0-9]++(?:[a-z]{{2,15}}+)?(?![a-z]))*+"
+    r"(?![A-Za-z0-9])"
+)
+# A whole tail of words and numbers with "-" or "_" between them: "Expiration-reminder-for-2026".
+# Each part and the number of parts are limited, so a run of prefixes stays linear.
+_SLUG_PART = (
+    rf"(?:[A-Za-z][a-z]{{0,15}}+(?:{_WORD}){{0,8}}+[0-9]{{0,4}}+|[A-Z]{{1,15}}+|[0-9]{{1,15}}+[a-z]{{0,3}}+)"
+    r"(?![A-Za-z0-9])"
+)
+_SLUG = rf"{_SLUG_PART}(?:[-_]{_SLUG_PART}){{0,19}}+(?![-_])"
+
+# Shapes that ordinary words do not make: these are found directly after a letter, a digit or "_" too.
 # Two shapes keep the word edge, because ordinary words can make them:
-#   ghs_     "highs_" or "boroughs_" with a hash or a long camelCase name behind it
+#   ghs_     "highs_" or "boroughs_" with a hash behind it
 #   sk-ant-  "task-ant-colony-optimization-for-routing"
 # The tails have no upper limit: a tail that is too long would fail at each prefix inside it, and cost
 # quadratic time.
 _SHAPES_WITHOUT_EDGE = (
-    # A "_" behind the tail means a snake_case name, and a tail without a digit a camelCase name such as
-    # "load_ghp_returnsNothingWhenTheTokenFileIsMissing" (about 1 real token in 500 has no digit).
+    # A "_" behind the tail means a snake_case name, and a tail made of words a camelCase name such as
+    # "load_ghp_returnsNothingWhenTheTokenFileIsMissing" (by estimate about 1 real token in 1,000 looks like one).
     # A "_" or "-" behind the tail also occurs inside base64url data, where chance can make this short prefix.
-    r"gh[pour]_(?=[A-Za-z]*+[0-9])[A-Za-z0-9]{36,}+(?![_-])",
+    rf"gh[pour]_(?!{_CAMEL_NAME})[A-Za-z0-9]{{36,}}+(?![_-])",
     # The full form, 22 characters, "_" and 59 characters, so names such as
     # "rotate_github_pat_expiration_reminder_days" stay.
     r"github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}[A-Za-z0-9_]*+",
-    # A capital in the first 20 characters, so slugs such as "rotate_glpat-expiration-reminder-for-2026" stay
-    # (about 1 real token in 30,000 has none). The limit of 20 keeps a run of prefixes linear.
-    r"glpat-(?=[a-z0-9_-]{0,19}+[A-Z])[A-Za-z0-9_-]{20,}+",
+    # A capital or a digit in the first 20 characters and no slug, so "rotate_glpat-expiration-reminder-for-2026"
+    # stays (by estimate fewer than 1 real token in 1,000 looks like one). The limit of 20 keeps a run of prefixes
+    # linear.
+    rf"glpat-(?=[a-z_-]{{0,19}}+[A-Z0-9])(?!{_SLUG})[A-Za-z0-9_-]{{20,}}+",
 )
 _TOKEN_RE = re.compile(
     _EDGE + r"(?:" + "|".join(_SHAPES) + r"|(?P<jwt>eyJ))|" + "|".join(_SHAPES_WITHOUT_EDGE)

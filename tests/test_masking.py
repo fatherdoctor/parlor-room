@@ -105,7 +105,9 @@ class MaskingTests(unittest.TestCase):
         glued = [
             *(("gh" + kind + "_", ("gh" + kind + "_") + "x1" * 18) for kind in "pour"),
             ("github_pat", pat + "x" * 22 + "_" + "x" * 59),
+            ("ghp without a digit", ("gh" + "p_") + tail40),
             ("glpat", ("gl" + "pat-") + secrets.token_hex(9) + "Xy"),
+            ("glpat in lower case", ("gl" + "pat-") + secrets.token_hex(16)),
         ]
         cases = [
             (f"{name} after {before}", f"{before}{value} after", f"{before}{MASKED} after")
@@ -120,7 +122,11 @@ class MaskingTests(unittest.TestCase):
             ("snake_case highs", "daily_highs_and_lows_of_the_temperature_over_the_last_week"),
             ("snake_case ghp", "my_" + ("gh" + "p_") + "x1" * 20 + "_name"),
             ("test name ghp", "load_" + ("gh" + "p_") + "returnsNothingWhenTheTokenFileIsMissing"),
+            ("test name ghp with a number", "load_" + ("gh" + "p_") + "returnsNothingWhenTheHTTPStatusIs404"
+             + "OrTheFileIsMissing"),
             ("slug glpat", "rotate_" + ("gl" + "pat-") + "expiration-reminder-for-2026"),
+            ("slug glpat with capitals", "rotate_" + ("gl" + "pat-") + "Expiration-Reminder-2026-For-All-Users"),
+            ("slug glpat with camelCase", "rotate_" + ("gl" + "pat-") + "expirationReminderForTheNextYear-v2"),
             ("base64url ghp", "QUJD" + ("gh" + "p_") + "A1b2" * 10 + "-" + "A1b2" * 10),
             ("snake_case pat", "rotate_" + pat + "expiration_reminder_days"),
             ("test name pat", "load_" + pat + "returnsNothingWhenFileIsMissing"),
