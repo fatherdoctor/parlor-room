@@ -351,23 +351,32 @@ class TlsTests(unittest.TestCase):
             raise unittest.SkipTest("the system openssl makes the temporary certificate")
 
     def test_plain_http_gets_no_answer(self):
-        with Harness() as harness:
-            sock = open_socket(harness.port)
-            try:
+        with (patch.object(listener, "_request") as route,
+              patch.object(listener, "_HANDLERS") as handlers,
+              Harness() as harness):
+            with open_socket(harness.port, timeout=5) as sock:
                 sock.sendall(b"POST /remote/v1/hello HTTP/1.1\r\nHost: x\r\n\r\n")
-                sock.settimeout(5)
-                data = b""
-                try:
-                    while True:
-                        chunk = sock.recv(4096)
-                        if not chunk:
-                            break
-                        data += chunk
-                except ConnectionResetError:
-                    pass  # the plain connection was refused with a reset: still no HTTP byte came back
-            finally:
-                sock.close()
-            self.assertEqual(data, b"")  # closed in silence: no HTTP byte came back
+                deadline = time.monotonic() + 5
+                data = bytearray()
+                while True:
+                    remaining = deadline - time.monotonic()
+                    self.assertGreater(remaining, 0, "plaintext connection did not close")
+                    sock.settimeout(remaining)
+                    try:
+                        chunk = sock.recv(256)
+                    except ConnectionResetError:
+                        break
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                    self.assertLessEqual(len(data), 256, "oversized plaintext response")
+
+        route.assert_not_called()
+        self.assertEqual(handlers.mock_calls, [])
+        self.assertNotIn(b"HTTP/", data)
+        # TLS libraries can send a cleartext alert before closing. Each record
+        # carries exactly the alert level and description, with no leftover bytes.
+        self.assertRegex(bytes(data), rb"\A(?:\x15\x03[\x01-\x03]\x00\x02[\x01\x02][\x00-\xff])*\Z")
 
     def test_tls_12_is_refused(self):
         with Harness() as harness:
