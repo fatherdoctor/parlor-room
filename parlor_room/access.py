@@ -601,13 +601,15 @@ class Access:
 
     def _admit(self, record, who, passkey, previous, now):
         """Write the record with a new session of this passkey, 30 days from now, and return its cookie. A live
-        session of this account that the request presents ends in the same write. Return None at the device limit."""
+        session of this account that the request presents ends in the same write. If the account is still at the
+        device limit, end its session with the oldest last-used day, breaking ties by earliest issue time."""
         devices = _active(record, "devices", now)
         old = _find(devices, digest(previous)) if self.well_formed(previous) else None
         if old and old["account"] == who:
             devices.remove(old)
-        if sum(row["account"] == who for row in devices) >= MAX_DEVICES:
-            return None
+        account_devices = [row for row in devices if row["account"] == who]
+        if len(account_devices) >= MAX_DEVICES:
+            devices.remove(min(account_devices, key=lambda row: (row["last_used_day"], row["issued"])))
         person = next(row for row in record["accounts"] if row["id"] == who)
         value = secrets.token_urlsafe(32)
         devices.append({"id": secrets.token_hex(6), "account": who, "revision": person["revision"],
