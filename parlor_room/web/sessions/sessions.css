@@ -125,6 +125,53 @@
 }
 .quick-links a:hover { background: var(--raised); text-decoration: underline; }
 .quick-links a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* A wide page: a link has the text size of a chat's name above it, and one line's height, as it has no second line. A
+   finger keeps its 44 px. */
+@media (min-width: 44.0625rem) {
+  .rail .quick-links a { min-height: 2.25rem; padding-block: .375rem; font-size: .8125rem; }
+}
+@media (min-width: 44.0625rem) and (pointer: coarse) {
+  .rail .quick-links a { min-height: var(--tap); }
+}
+
+/* The part "Quick links" of Settings. */
+.link-rows { margin: .5rem 0 0; padding-inline-start: 1.25rem; overflow-wrap: anywhere; }
+.link-rows > li { padding-block: .5rem .1rem; border-block-end: 1px solid var(--line); }
+/* A long address is cut after two lines. Change shows all of it. */
+.link-address {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: .85rem;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+/* The words of the first button stand on the line of the name, and the four fit beside each other on a phone. */
+.link-actions { display: flex; flex-wrap: wrap; margin-inline-start: calc(-.4rem - var(--tap-edge)); }
+.link-actions > button { padding-inline: .4rem; }
+.link-actions > [aria-disabled="true"] { opacity: .55; }
+.link-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(12rem, 40%)), 1fr));
+  gap: .5rem;
+  margin-block-start: .75rem;
+}
+.link-form > label { display: grid; gap: .25rem; min-width: 0; }
+.link-form input {
+  inline-size: 100%;
+  min-block-size: max(2.75rem, 44px);
+  padding: .45rem .75rem;
+  border: 1px solid var(--muted);
+  border-radius: .5rem;
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+  font-size: max(1rem, 16px);
+}
+.link-form input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.link-form > :is(.refusal, .link-actions) { grid-column: 1 / -1; }
+/* The line is there before its text, so that a screen reader says it. Empty, it takes back the gap. */
+.link-form > .refusal:empty { margin-block-start: -.5rem; }
 
 .conversation {
   display: grid;

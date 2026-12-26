@@ -19,6 +19,7 @@ import { applySiteDisplay } from "../settings/ui-settings.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { afterDrag, orderNotice, orderRows, roomGroup } from "./arrange.js";
 import { ChatList, QuickLinks } from "./chat-list.js";
+import { applySiteLinks, clearLinks, ownLinks } from "./links.js";
 import { askSeen, setSeenMark, takeSeen } from "./seen.js";
 
 let sessions = [];
@@ -80,6 +81,7 @@ export function accessRequired(text = "This browser is not signed in yet. Each b
   states.clear();
   if (typeof orderNotice === "object") orderNotice.update(() => ({ text: "", failed: false }));
   if (typeof publishSessions === "function") publishSessions();
+  clearLinks();
   message.value = "";
   showDraftRecovery({ recoveredDrafts });
   if (recoveredDrafts?.length) element("draft-recovery").open = true;
@@ -102,9 +104,10 @@ export function accessRequired(text = "This browser is not signed in yet. Each b
 }
 
 function renderQuickLinks() {
+  const links = [...quickLinks, ...ownLinks()];
   for (const section of [element("quick-links"), element("mobile-quick-links")]) {
-    section.hidden = !quickLinks.length;
-    render(html`<${QuickLinks} links=${quickLinks} />`, section);
+    section.hidden = !links.length;
+    render(html`<${QuickLinks} links=${links} />`, section);
   }
 }
 
@@ -362,6 +365,7 @@ export async function refreshSessionSummaries() {
     if (sessions !== current || !Array.isArray(response.sessions)) return;
     // Another device can have chosen a color or another face since.
     applySiteColor(response.site, askedAt);
+    applySiteLinks(response.site, askedAt);
     applySitePerson(response.site, askedAt);
     if (askedAt < namedAt) return;
     signedOutShown = false;
@@ -403,6 +407,7 @@ export function loadSessions(response) {
   applySitePerson(response.site);
   site = response.site;
   quickLinks = site?.links ?? [];
+  applySiteLinks(site);
   renderQuickLinks();
   signedOutShown = false;
   sessions = validSessions(response.sessions);

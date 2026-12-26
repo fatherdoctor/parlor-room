@@ -114,6 +114,7 @@ function checkScreen() {
   const box = () => ({ textContent: "", hidden: false, value: "", children: [],
     replaceChildren(...children) { this.children = children; } });
   const recovered = [];
+  let ownLinks = [{ label: "Handbook", url: "https://example.com/" }];
   const env = {
     states: new Map([["demo", { draft: "Invented draft", events: [{ text: "Invented transcript" }],
       recoveredDrafts: ["Invented older draft"] }]]),
@@ -123,6 +124,7 @@ function checkScreen() {
     activityStatus: {}, sendButton: {}, element: id => (nodes[id] ??= box()),
     textElement: (_tag, text) => text, showDraftRecovery: state => recovered.push(...state.recoveredDrafts),
     closeStream: nothing, setNotice: nothing, renderContextChips: nothing,
+    clearLinks: () => { ownLinks = []; },
     setSessionStatus: nothing, renderSessions: nothing, syncComposer: nothing, signInAgain: nothing,
     document: { querySelectorAll: () => [] }, signedOutShown: false,
   };
@@ -131,6 +133,7 @@ function checkScreen() {
   assert.equal(env.states.size, 0);
   assert.equal(env.sessions.length, 0);
   assert.equal(env.active, null);
+  assert.deepEqual(ownLinks, []);
   assert.equal(env.message.value, "");
   assert.deepEqual([...env.approvals.children], []);
   assert.deepEqual([...env.events.children], ["This browser is not signed in yet. Each browser signs in once. To get an access link, run parlor-room enroll-device on the computer where Parlor Room runs, then open the link in this browser. If someone else runs Parlor Room, ask them for a link."]);
