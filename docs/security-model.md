@@ -44,6 +44,17 @@ account, this session and the account's revision. No time counts as "fresh".
 | Removing a passkey, reporting one as lost, removing what it allowed, signing out another person's device | Yes |
 | Reading, messages, **Stop**, answers to prompts, rooms, taking away (a switch off, access off, own sign-out) | No |
 
+**How many challenges wait.** A challenge waits in memory for its answer, for at most two minutes. The server counts
+two groups apart, and each has a limit of 4 for one address and 64 for the site:
+
+| Challenges | At the limit |
+|---|---|
+| Of a link or a touch: making a passkey, its proof, and a touch for one act | A new one is refused with `429` until a place is free |
+| Of a sign-in | The oldest one of the address, or of the site, gives way to the new one |
+
+So pages that are not signed in take no place of a link or a touch. A page whose sign-in challenge gave way needs one
+more press. The address is the one of the connection: users behind one proxy share the 4 places.
+
 **What a stolen cookie can still do** until its session ends: everything of its role that needs no touch. It can read,
 send messages, stop a turn and answer prompts. It can make no passkey, no link and no new right.
 
