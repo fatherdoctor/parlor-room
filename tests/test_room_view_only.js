@@ -81,7 +81,7 @@ const EXPECTED = {
     empty: ["Write to Claude desk", "Write to Planner"], noAgents: [] },
   owner: { newRoom: 1, arrange: 2, holds: 1, viewOnly: 0, box: 1, roomMenu: 1, headFaces: 2, agentName: 1, ownName: 1, pitch: 1,
     entries: ["Nudge", "Mute", "Name and icon", "Remove from room"],
-    empty: ["Ask them to pitch", "Name them yourself", "Skip"], noAgents: ["Agents"] },
+    empty: ["Write to Claude desk", "Write to Planner"], noAgents: ["Agents"] },
 };
 
 for (const width of [360, 1280]) {

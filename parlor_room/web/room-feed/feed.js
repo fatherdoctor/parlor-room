@@ -8,7 +8,6 @@ import { isOwn, postsOf } from "./outbox.js";
 import { Face, memberName, text } from "./members.js";
 import { Message, Time, isNote, record, referenceLink } from "./message.js";
 import { roomUi, setRoomUi } from "./state.js";
-import { FirstPage, useNameless } from "./pitch.js";
 
 export { Time, referenceLink, roomUi, setRoomUi };
 
@@ -200,10 +199,8 @@ function EmptyRoom({ members, about, direct, everybody, onChoose }) {
 
 const NO_POSTS = Object.freeze([]);
 
-// `writes` is false for a person who only reads. `onAsk` and `onName` are null for a person who names no agent, and then
-// the first page is not shown. `everybody` is true where the "@" is there and no name is needed.
-export function Feed({ roomId, snapshot, members, about, direct, everybody, writes, opens, onMember, onPerson,
-  onChoose, onAsk, onName }) {
+// `writes` is false for a person who only reads. `everybody` is true where the "@" is there and no name is needed.
+export function Feed({ roomId, snapshot, members, about, direct, everybody, writes, opens, onMember, onPerson, onChoose }) {
   const feed = useStore(state => shownFeed(roomId, state));
   const past = useStore(state => windowOf(roomId, state));
   const note = useStore(state => roomUi(state).found[roomId]?.note);
@@ -217,9 +214,6 @@ export function Feed({ roomId, snapshot, members, about, direct, everybody, writ
   const rows = [...messages.map(item => ({ key: isOwn(item) ? item.client_msg_id : item.id, item })),
     ...posts.map(post => ({ key: post.id, post, item: { id: post.id, kind: "message", role: "user", text: post.text,
       timestamp: post.at, mentions: members.map(member => member.id) } }))];
-  // An acknowledgement or an earlier page says that the talk began. A note does not: the person did not speak yet.
-  const nameless = useNameless(roomId, members);
-  const first = !past && nameless && onAsk && onName && feed?.messages.every(isNote) === true && !posts.length && feed.earlier === null;
   const scroller = useRef(null);
   const opened = useRef(false);
   const pinned = useRef(true);
@@ -288,8 +282,7 @@ export function Feed({ roomId, snapshot, members, about, direct, everybody, writ
           onClick=${() => loadEarlier(roomId)}>${feed.loading !== null ? "Loading…" : "Earlier messages"}</button>
         ${feed.failed && html`<p role="status">Could not load earlier messages. Try again.</p>`}
       </div>`}
-      ${first && html`<${FirstPage} roomId=${roomId} members=${members} about=${about} onAsk=${onAsk} onName=${onName} />`}
-      ${feed && !rows.length && !first && html`<${EmptyRoom}members=${members} about=${about} direct=${direct}
+      ${feed && !rows.length && html`<${EmptyRoom} members=${members} about=${about} direct=${direct}
         everybody=${everybody} onChoose=${onChoose} />`}
       ${feed && rows.map(({ key, item, post }) => html`<${Message} key=${key} item=${item} post=${post} feed=${feed}
         members=${members} snapshot=${snapshot} roomId=${roomId} direct=${direct} opens=${opens}
