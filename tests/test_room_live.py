@@ -354,7 +354,8 @@ class HouseTests(unittest.TestCase):
                          and screen in seen, "the agent does not work")
 
     def wake_log(self):
-        """What the wake endpoint did, in its order: the word of each answer, and "note" for each idle note it sent."""
+        """The rows of the wake endpoint: the word of each answer, and "note" for each idle note it sent. The row of a
+        note comes after the call that sent it, so it can stand behind the answer to the wake that the note caused."""
         rows = [json.loads(line) for line in (self.house.folder / "wake.log").read_text().splitlines()
                 if line.startswith("{")]
         return ["note" if row["action"] == "wake_idle" else row["result"] for row in rows
@@ -367,9 +368,13 @@ class HouseTests(unittest.TestCase):
         house.until(lambda: self.wake_log().count("busy") >= looks, f"the room did not look {looks} times", 40)
         self.assertEqual((house.typed(), self.wake_log()), ([], ["busy"] * looks))
         house.work.unlink()
-        house.until(lambda: house.said("reviewer") and "accepted" in self.wake_log(),
-                    "the agent was not woken after its work", 60)
-        self.assertEqual((house.typed(), self.wake_log()), ([WAKE_LINE], [*["busy"] * looks, "note", "accepted"]))
+        # The endpoint writes "note" after the room took the note. The room can wake it before that, so the last two rows
+        # come in either order, and the answer in the room can come before both are there.
+        house.until(lambda: house.said("reviewer") and {"accepted", "note"} <= set(self.wake_log()),
+                    "the agent was not woken after its work by the note of the endpoint", 60)
+        log = self.wake_log()
+        self.assertEqual(house.typed(), [WAKE_LINE])
+        self.assertEqual((log[:looks], sorted(log[looks:])), (["busy"] * looks, ["accepted", "note"]))
 
     def test_the_operators_message_reaches_an_agent_at_work_once(self):
         house = self.house
