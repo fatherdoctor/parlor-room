@@ -77,11 +77,8 @@ class SettingsTests(unittest.TestCase):
 
     def test_only_listed_choices(self):
         adapter = self.adapter()
-        self.ws.status = "active"
-        self.ws.pages = {
-            None: {"data": [None, {}, {"id": "a", "hidden": True}, {"id": "x" * 121}], "nextCursor": "more"},
-            "more": {"data": [{"id": "b"}, {"id": "b"}, {"id": "bad\nid"}]},
-        }
+        self.ws.pages[None] = {"data": [None, {}, {"id": "a", "hidden": True}, {"id": "x" * 121}, {"id": "b"}, {"id": "b"},
+                                        {"id": "bad\nid"}]}
         self.assertEqual(self.offer(adapter)["choices"], [{"id": "b", "label": "b", "full_access": False}])
         self.ws.model = None
         self.assertNotIn("setting_offers", adapter.snapshot())
@@ -94,6 +91,24 @@ class SettingsTests(unittest.TestCase):
             self.assertNotIn("setting_offers", view)
             self.assertEqual((view["status"], view["send"]), ("Connected", True))
         self.assertEqual(len(self.ws.writes("model/list")), 1)
+
+    def test_a_working_agent_is_not_asked_for_the_list(self):
+        adapter = self.adapter()
+        self.ws.status = "active"
+        self.assertNotIn("setting_offers", adapter.snapshot())
+        self.assertFalse(self.ws.writes("model/list"))
+        self.ws.status = "idle"
+        first = self.offer(adapter)
+        self.ws.status = "active"
+        self.assertEqual(self.offer(adapter), first)
+
+    def test_a_change_in_the_terminal_retires_the_offer(self):
+        adapter = self.adapter()
+        token = self.offer(adapter)["id"]
+        self.ws.model = "b"
+        self.assertEqual(adapter.change_setting("model", token, "a"), "gone")
+        self.assertFalse(self.ws.writes(UPDATE))
+        self.assertNotEqual(self.offer(adapter)["id"], token)
 
     def test_a_list_that_does_not_come(self):
         adapter = self.adapter()
@@ -110,7 +125,8 @@ class SettingsTests(unittest.TestCase):
     def test_no_update(self):
         for case, expected in (
                 ("field", "refused"), ("old", "gone"), ("removed", "gone"), ("invented", "refused"),
-                ("active", "busy"), ("turn", "busy"), ("unreadable", "refused"), ("pending", "busy"), ("disabled", "refused"),
+                ("active", "busy"), ("turn", "busy"), ("unreadable", "refused"),
+                ("odd turns", "refused"), ("late", "refused"), ("pending", "busy"), ("disabled", "refused"),
                 (HealthCodexAdapter, "refused"), (WindowsCodexAdapter, "refused")):
             with self.subTest(case=case):
                 adapter = self.adapter(case if isinstance(case, type) else CodexAdapter, case != "disabled")
@@ -127,13 +143,16 @@ class SettingsTests(unittest.TestCase):
                     self.ws.status = "active"
                 if case == "turn":
                     self.ws.turns = [{"id": "running", "status": "inProgress"}]
+                if case == "odd turns":
+                    self.ws.turns = None
                 if case == "unreadable":
                     self.ws.lost = "thread/turns/list"
                 if case == "pending":
                     adapter._pending["one"] = (1, "item", "turn", "Approve")
                 word = adapter.change_setting("permission_mode" if case == "field" else "model",
                                               "old" if case == "old" else token,
-                                              "missing" if case == "invented" else "b")
+                                              "missing" if case == "invented" else "b",
+                                              **({"deadline": 0} if case == "late" else {}))
                 self.assertEqual(word, expected)
                 self.assertFalse(self.ws.writes(UPDATE))
                 if case == "removed":

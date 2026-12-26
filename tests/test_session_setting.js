@@ -22,7 +22,7 @@ test("the menu sends one model change and leaves a lost answer unknown", async (
   });
   for (const [answer, expected] of [
     [{ ok: true, result: "sent" }, "sent"], [{ ok: true, result: "busy" }, "busy"],
-    [{ ok: true, result: "refused" }, "refused"], [{ ok: true, result: "gone" }, "refused"],
+    [{ ok: true, result: "refused" }, "refused"], [{ ok: true, result: "gone" }, "gone"],
     [{ ok: true, result: "uncertain" }, "unknown"], [new TypeError("offline"), "unknown"], [null, "unknown"],
     [Object.assign(new Error("no"), { status: 409 }), "refused"], [Object.assign(new Error("no"), { status: 502 }), "unknown"],
   ]) {

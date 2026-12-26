@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 
 from . import pictures
 from .room.api import refusing
@@ -202,12 +203,15 @@ def change_setting(request):
             or body["field"] != "model" or not re.fullmatch(r"[a-f0-9]{32}", body["offer"])
             or len(body["choice"]) > 120 or not body["choice"].isprintable()):
         raise ValueError("Invalid model change")
+    # From here, before the locks. The page waits 15 seconds, and the change itself can take five.
+    deadline = time.monotonic() + 9
 
     def act(session):
         adapter = session.adapter
         if not session.send_enabled or not getattr(adapter, "supports_settings", False):
             return {"result": "refused"}
-        word = adapter.change_setting(body["field"], body["offer"], body["choice"])
+        session.check_send_health()
+        word = adapter.change_setting(body["field"], body["offer"], body["choice"], deadline)
         session.refreshed = 0
         return {"result": word}
 

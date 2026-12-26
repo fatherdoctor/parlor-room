@@ -429,7 +429,15 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(self.call("POST", path, {**body, "session": "missing"}, cookie=self.cookie)[0], 404)
             change.assert_not_called()
             self.assertEqual(self.call("POST", path, body, cookie=self.cookie), (200, {"ok": True, "result": "sent"}))
-            change.assert_called_once_with("model", body["offer"], "b")
+            change.assert_called_once_with("model", body["offer"], "b", unittest.mock.ANY)
+            session = self.settings.sessions["demo"]
+            with patch.object(session, "away_status", return_value="Away"):
+                self.assertEqual(self.call("POST", path, body, cookie=self.cookie)[0], 409)
+            change.assert_called_once()
+            offers = json.dumps({"events": [], "setting_offers": {"model": {}}}).encode()
+            with patch.object(session, "cached", offers), patch.object(session, "shown", offers):
+                self.assertNotIn("setting_offers", json.loads(session.slow_snapshot()))
+                self.assertNotIn("setting_offers", session.stay({}, "Away"))
 
     def test_each_entry_of_the_list_has_a_kind(self):
         row = {"id": "demo", "label": "Demo", "provider": "fake", "send": True, "approvals": True,

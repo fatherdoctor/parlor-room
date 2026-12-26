@@ -7,8 +7,7 @@ export async function sendSetting(body) {
   try {
     const answer = await answered(request("/api/session-setting", body), 15000);
     if (answer?.ok !== true) return "unknown";
-    if (answer.result === "gone") return "refused";
-    return ["sent", "busy", "refused"].includes(answer.result) ? answer.result : "unknown";
+    return ["sent", "busy", "gone", "refused"].includes(answer.result) ? answer.result : "unknown";
   } catch (error) {
     // A lost answer can mean the change arrived.
     return [400, 401, 403, 404, 409, 410].includes(error?.status) ? "refused" : "unknown";
