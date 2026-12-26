@@ -30,6 +30,15 @@
   overflow-wrap: anywhere;
   user-select: all;
 }
+/* The code to scan. Its colors are in the drawing: dark on white in each theme. */
+.device-scan {
+  display: block;
+  inline-size: 15rem;
+  min-inline-size: 180px;
+  max-inline-size: 100%;
+  block-size: auto;
+  margin-block: .4rem .6rem;
+}
 .device-mode { overflow-wrap: anywhere; }
 #devices-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* The passkeys: a name to change, and what a lost one allowed. */

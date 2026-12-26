@@ -4,8 +4,9 @@
 2. Whether to start the server. A yes makes a user service when the system has one, else a process in the background.
 3. For each agent that runs, whether to show it on the page. A yes links it as `join` does, and gives it no power.
 
-`--yes` asks nothing and takes each default. With any other option, or with a path, and no `--yes`, `setup` does what it
-always did (`first_setup.py`). On a site that exists only what the person answers is changed.
+`--yes` asks nothing and takes each default. An explicit path selects configuration-only setup, as do options given
+without `--yes`. With no path, setup uses this account's existing site, or creates one with the same agent registration
+settings as interactive setup.
 """
 
 import os
@@ -26,7 +27,7 @@ from ..first_setup import DEFAULT_PORT, apply_site, hosts_line, new_config, prep
 from ..registry import MAX_SESSIONS, at_terminal, suggestion, unique_label
 from ..site_config import DEFAULT_SITE, DISPLAY_CHOICES, MAX_NAME, ROOM_DATA_NAME, parse_site, valid_time_zone
 from . import browser_place, doctor, find, join, member_files, start_agent
-from .paths import config_folder, link_folder, own_folder, site_file, socket_folder
+from .paths import config_folder, link_folder, own_folder, socket_folder
 from .person import NoPerson, need_person
 from .words import say
 
@@ -87,7 +88,8 @@ OPTIONS = ("config", "name", "time_zone", *DISPLAY_CHOICES, "port", "access_file
 def add_arguments(commands):
     parser = commands.choices["setup"]
     parser.description = ("With no option: ask three questions, start Parlor Room and link the agents that run. "
-                          "With options: make a site or change these fields, and nothing else.")
+                          "With options: create a site or update the existing site's fields. "
+                          "Omit the path to use the site this account already has.")
     parser.add_argument("--yes", action="store_true", help="ask nothing and take each default; the options count too")
     parser.set_defaults(command=OTHER_NAME)
     commands.choices[OTHER_NAME] = parser
@@ -96,9 +98,12 @@ def add_arguments(commands):
 def as_before(args):
     args.command = "setup"
     try:
+        make_config = new_config
         if args.config is None:
-            args.config = site_file()
-        run_setup(args, sessions.Settings)
+            args.config, _ = doctor.default_site()
+            if os.name == "posix" and os.geteuid() != 0:
+                make_config = own_config
+        run_setup(args, sessions.Settings, make_config=make_config)
     except (OSError, ValueError) as error:
         print(f"parlor-room: {error}", file=sys.stderr)
         return 1
@@ -143,6 +148,18 @@ def own_grant():
              socket_folder(), config_folder() / "run"]
     return {"uid": os.geteuid(), "dir": str(link_folder()), "providers": sorted(set(join.PROVIDERS.values())),
             "roots": list(dict.fromkeys(map(str, roots))), "max_sessions": MAX_SESSIONS, "send": True}
+
+
+def own_config(path, port, access_file):
+    """Build a site for this account with the grant and paths its agents use."""
+    config = new_config(path, port, access_file)
+    folder = Path(config["access_file"]).parent
+    config.update(registrations=[own_grant()], room_data=str(folder / ROOM_DATA_NAME))
+    door = str(folder / "agents.sock")
+    if len(os.fsencode(door)) <= join.MAX_SOCKET:
+        # Use the server default when the socket beside the access file is too long.
+        config["agent_socket"] = door
+    return config
 
 
 # The command's name.
@@ -240,9 +257,6 @@ class Setup:
         self.args, self.asks = args, not args.yes
         self.second = own_folder() is not None
         self.path, self.site = doctor.default_site()
-        if not self.second and self.path != site_file():
-            # A site from before has another name, which the commands do not find by themselves.
-            self.site = f" {shlex.quote(str(self.path))}"
         self.command = find.COMMAND
         self.config = self.settings = None
 
@@ -315,13 +329,7 @@ class Setup:
                 print(error)
 
     def new_site(self, answers):
-        config = apply_site(new_config(self.path, self.free_port(), self.args.access_file), answers)
-        folder = Path(config["access_file"]).parent
-        config.update(registrations=[own_grant()], room_data=str(folder / ROOM_DATA_NAME))
-        door = str(folder / "agents.sock")
-        if len(os.fsencode(door)) <= join.MAX_SOCKET:
-            # Else the site takes its own default, and starts also when that one is too long.
-            config["agent_socket"] = door
+        config = apply_site(own_config(self.path, self.free_port(), self.args.access_file), answers)
         # A refused configuration leaves nothing behind.
         validated(config, sessions.Settings)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

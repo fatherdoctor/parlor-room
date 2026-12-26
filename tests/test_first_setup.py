@@ -8,9 +8,11 @@ import stat
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from parlor_room import config_store
+from parlor_room.first_setup import new_config
 from parlor_room.main import main
 from parlor_room.server import Server
 from parlor_room.sessions import Settings
@@ -315,6 +317,40 @@ class NoArgumentTests(unittest.TestCase):
         with patch.object(Server, "serve_forever", lambda server, *_: served.append(server.server_address[1])):
             self.assertEqual([run("serve")[0], run("serve", self.site)[0]], [0, 0])
         self.assertEqual(served, [port, port])
+
+    def test_setup_renames_the_existing_configuration(self):
+        self.site.parent.mkdir(mode=0o700, parents=True)
+        legacy = self.site.with_name("config.json")
+        for path, unused in ((legacy, self.site), (self.site, legacy)):
+            with self.subTest(path=path.name), contextlib.ExitStack() as cleanup:
+                cleanup.callback(path.unlink, missing_ok=True)
+                cleanup.callback(unused.unlink, missing_ok=True)
+                original = new_config(path, 8447, None)
+                path.write_text(json.dumps(original))
+                self.assertEqual(run("setup", "--name", "Workshop")[0], 0)
+                original["site"]["name"] = "Workshop"
+                self.assertEqual(json.loads(path.read_text()), original)
+                self.assertFalse(unused.exists())
+
+    @unittest.skipUnless(os.name == "posix" and os.geteuid() != 0, "requires a non-root POSIX account")
+    def test_setup_with_options_can_link_an_agent_at_the_default_site(self):
+        from parlor_room.onboard import join
+
+        self.enterContext(patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.home / ".claude")}))
+        self.site.parent.mkdir(mode=0o700, parents=True)
+        for arguments in ((self.site,), ()):
+            with self.subTest(explicit=bool(arguments)):
+                code, _, err = run("setup", *arguments, "--name", "Juniper")
+                self.assertEqual(code, 0, err)
+                site = join.Site()
+                agent = SimpleNamespace(program="claude", name="Rivet",
+                                        conversation=str(self.home / ".claude" / "projects" / "work.jsonl"))
+                if arguments:
+                    with self.assertRaises(join.Stop):
+                        site.place(agent)
+                else:
+                    site.place(agent)
+                self.site.unlink()
 
     def test_check_brings_a_lost_site_back(self):
         for name in ("Juniper", "Pebble"):

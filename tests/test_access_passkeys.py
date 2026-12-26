@@ -237,11 +237,36 @@ class PasskeysTest(unittest.TestCase):
                 self.assertIsNone(self.access.store_sign_in(seen, {"count": 1, "backed_up": True}))
                 self.assertEqual(self.stored(), before)
 
-        self.path.write_text(json.dumps(good))
-        for count in (1, 2, 3, 4):  # The registration made the first of the four sessions.
-            cookie = self.access.store_sign_in(self.access.passkey("cred-1"), {"count": count, "backed_up": True})
-            self.assertEqual(cookie is not None, count < 4)
-        self.assertEqual(self.access.passkey("cred-1")["count"], 3)
+    def test_a_proved_passkey_replaces_the_least_recently_used_session(self):
+        self.add_moss()
+        today = int(time.time()) // 86400 * 86400
+
+        def sign_in(count):
+            return self.access.store_sign_in(
+                self.access.passkey("cred-0"), {"count": count, "backed_up": True})
+
+        with patch("parlor_room.access.time.time", return_value=today + 1) as clock:
+            sessions = [self.turn_on()]
+            other = self.register(self.access.issue(account="moss"), "cred-2")
+            for count in (1, 2, 3):
+                clock.return_value += 1
+                sessions.append(sign_in(count))
+            self.assertTrue(all(self.access.allows(value) for value in sessions))
+
+            for name, admit, ended, used_again in (
+                    ("sign-in", lambda: sign_in(4), 0, None),
+                    ("registration",
+                     lambda: self.register(self.access.issue(account=self.owner), "cred-1"), 2, 1)):
+                with self.subTest(name):
+                    clock.return_value += 86400
+                    if used_again is not None:
+                        self.assertTrue(self.access.allows(sessions[used_again]))
+                    new_session = admit()
+                    self.assertTrue(self.access.allows(new_session))
+                    self.assertFalse(self.access.allows(sessions[ended]))
+                    sessions[ended] = new_session
+                    self.assertTrue(all(self.access.allows(value) for value in sessions))
+                    self.assertTrue(self.access.allows(other))
 
     def test_a_link_ends_when_its_by_is_gone(self):
         cookie = self.turn_on()

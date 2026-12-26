@@ -14,9 +14,10 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room import passkeys_command
+from parlor_room import passkey_api, passkeys_command
 from parlor_room.access import Access, digest
 from parlor_room.challenges import Pending
 from parlor_room.first_setup import new_config
@@ -30,6 +31,7 @@ from passkey_keys import openssl_of_root
 
 # In passkey mode an empty line stands above the link of `key`: the proof that it can print.
 LINK = re.compile(r"\A\n?http://parlor\.localhost:8447/#(key|passkey)=(\S+)\n\Z")
+FIELD = "key"  # The member of a request that holds the value of a link.
 PROOFS = {"passkeys_missing": None, "openssl_proves": True, "page_answers": True}
 ROOT = os.geteuid() == 0  # Root writes into every folder.
 
@@ -274,6 +276,11 @@ class TerminalTests(unittest.TestCase):
 
         code, out, _, _ = self.run_command("passkeys on")
         self.assertEqual((code, self.link_row(out)[0]["purpose"]), (0, "mode-change"), self.errors)
+        # The device that holds the kept passkey may make the new one.
+        request = SimpleNamespace(body={FIELD: LINK.match(out)[2]}, peer="127.0.0.1",
+                                  settings=Settings(json.loads(self.site.read_text())))
+        offer = passkey_api.options(request, self.access).data
+        self.assertEqual(offer["publicKey"]["excludeCredentials"], [])
         self.assertTrue(self.access.allows(self.make_passkey(out, "cred-9")))
         self.assertEqual(self.stored()["sign_in"]["mode"], "passkey")
         self.assertFalse(self.access.allows(session), "the owner's old sessions end with the mode")

@@ -240,7 +240,7 @@ link "Something does not work?" use the same sentences.
 |---|---|
 | A configuration exists and is valid | `No site yet. Run: parlor-room setup` |
 | The server runs and answers on its port | `Parlor Room does not run. Run: parlor-room serve` (or the `systemctl --user` line) |
-| The port is free or ours | `Port 8447 belongs to another program. Run: parlor-room setup --port 8448` |
+| The port is free or ours | Stop the other program, or edit the configuration file named by `doctor` to change `port` and the port in each entry in `hosts`. |
 | A device is signed in | `No browser is signed in. Run: parlor-room key` |
 | The folders are private (without it, rooms are off) | `<folder> can be read by others. Run: chmod 700 <folder>` |
 | Each agent: its process is alive, and the helper runs for it | `Shop was started again. Run: parlor-room join` in its terminal |

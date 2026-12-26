@@ -121,8 +121,7 @@ def link(agent, found, made=join.Join, ask=False):
 def page_line(record, place, answer):
     """The line of section 4.3 for the state on the page, in one line."""
     if answer is None:
-        service = not place.site and Path(doctor.SERVICE_FILE).expanduser().exists()
-        return say("service_down") if service else say("server_down", site=place.site)
+        return doctor.server_down(place.site, implicit=True)
     state = answer["answer"]
     if state == "asks":
         return WORDS["waits"]

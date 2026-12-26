@@ -10,8 +10,10 @@ from unittest.mock import patch
 
 from parlor_room import sessions_api, settings_api
 from parlor_room.access import digest
+from parlor_room.routes import Device
 from parlor_room.room import api, members, pipeline, store
 from parlor_room.settings_api import beside
+from parlor_room.site_config import MAX_LINK_LABEL, MAX_LINK_URL, SiteLink
 from test_logout import REFUSED_ORIGIN, UNAUTHORIZED, ServedCase
 from test_room_catalog import row_of
 from test_room_menu_api import MenuCase as RoomCase
@@ -73,6 +75,119 @@ class ColorTests(ServedCase):
         beside(self.access, "color").write_bytes(b"\xff\xfe")
         self.assertNotIn("color", self.site(self.token))
 
+
+
+class LinkTests(ServedCase):
+    handbook = {"label": "Handbook", "url": "https://handbook.example.com/"}
+    builds = {"label": "Builds", "url": "http://builds.example.com/"}
+
+    def save(self, body, token=None):
+        return self.call("POST", "/api/settings/links", token, data=body)
+
+    def site(self, token):
+        code, answer = self.call("GET", "/api/sessions", token)
+        self.assertEqual(code, 200)
+        return answer["site"]
+
+    def test_links_show_in_order_on_every_device_beside_the_configuration(self):
+        configured = {"label": "Help", "url": "https://help.example.com/"}
+        site = replace(self.settings.site, links=(SiteLink(**configured),))
+        with patch.object(self.settings, "site", site):
+            before = self.site(self.token)
+            self.assertEqual(before["links"], [configured])
+            self.assertNotIn("quickLinks", before)
+            base = []
+            for links in ([self.handbook, self.builds], [self.builds, self.handbook], []):
+                body = {"links": links}
+                self.assertEqual(self.save({"base": base, **body}, self.token), (200, body))
+                base = links
+                for token in (self.token, self.other):
+                    expected = {**before, "quickLinks": links} if links else before
+                    self.assertEqual(self.site(token), expected)
+                self.assertEqual(json.loads(beside(self.access, "links").read_text()), body)
+            self.assertEqual(stat.S_IMODE(beside(self.access, "links").stat().st_mode), 0o600)
+            log = self.log.getvalue()
+            self.assertIn('"action":"set_links"', log)
+            for link in (self.handbook, self.builds):
+                self.assertNotIn(link["label"], log)
+                self.assertNotIn(link["url"], log)
+
+    def test_an_old_list_cannot_replace_another_devices_changes(self):
+        original = [self.handbook, self.builds]
+        extra = {"label": "News", "url": "https://news.example.com/"}
+        changed = {**self.handbook, "url": "https://new.example.com/"}
+        self.assertEqual(self.save({"base": [], "links": original}, self.token)[0], 200)
+        for first, second in (
+            ([*original, extra], [self.builds, self.handbook]),
+            ([self.builds], [*original, extra]),
+            ([changed, self.builds], [self.handbook]),
+            ([self.builds, self.handbook], [*original, extra]),
+            ([], [*original, extra]),
+        ):
+            with self.subTest(first=first, second=second):
+                base = self.site(self.token)["quickLinks"]
+                stale = self.site(self.other)["quickLinks"]
+                self.assertEqual(self.save({"base": base, "links": first}, self.token)[0], 200)
+                self.assertEqual(self.save({"base": stale, "links": second}, self.other),
+                                 (409, {"error": "links_changed"}))
+                latest = self.site(self.other).get("quickLinks", [])
+                self.assertEqual(latest, first)
+                self.assertEqual(self.save({"base": latest, "links": original}, self.other)[0], 200)
+
+    def test_a_missing_or_bad_base_cannot_replace_links(self):
+        self.assertEqual(self.save({"base": [], "links": [self.handbook]}, self.token)[0], 200)
+        for body in ({"links": []}, {"base": None, "links": []}, {"base": [{}], "links": []}):
+            with self.subTest(body=body):
+                self.assertEqual(self.save(body, self.other), (422, {"error": "invalid_links"}))
+                self.assertEqual(self.site(self.token)["quickLinks"], [self.handbook])
+
+    def test_only_a_signed_in_owner_changes_links(self):
+        body = {"base": [], "links": [self.handbook]}
+        self.assertEqual(self.save(body), UNAUTHORIZED)
+        self.assertEqual(self.save(body, "x" * 43), UNAUTHORIZED)
+        principal = self.access.principal
+        for role in ("viewer", "operator"):
+            with self.subTest(role=role), patch.object(
+                self.access, "principal", lambda token: replace(principal(token), role=role)
+            ):
+                self.assertEqual(self.save(body, self.token)[0], 403)
+        self.assertFalse(beside(self.access, "links").exists())
+
+    def test_a_device_revoked_while_waiting_changes_nothing(self):
+        self.save({"base": [], "links": [self.handbook]}, self.token)
+        with patch.object(Device, "allowed", return_value=False):
+            self.assertEqual(self.save({"base": [self.handbook], "links": []}, self.other), UNAUTHORIZED)
+        self.assertEqual(self.site(self.token)["quickLinks"], [self.handbook])
+
+    def test_bad_lists_change_nothing(self):
+        self.save({"base": [], "links": [self.handbook]}, self.token)
+        url_values = ("javascript:alert(1)", "data:text/plain,hi", "example.com", "https://user@example.com/",
+                      "https://example.com/a b", "https://example.com\\a", "https://example.com/\na",
+                      "https://example.com/\u202e", "https://example.com/" + "a" * MAX_LINK_URL, 7)
+        rows = [{**self.builds, "url": value} for value in url_values]
+        rows += [{**self.builds, "label": "x" * (MAX_LINK_LABEL + 1)}, {**self.builds, "label": False},
+                 {**self.builds, "extra": True}, "link", [], {"label": "Missing address"}]
+        bodies = [{"links": [self.handbook, row]} for row in rows]
+        bodies += [{"links": [self.builds] * 21}, {"links": None}, {"links": self.builds}, {"links": "links"}, {}]
+        path = beside(self.access, "links")
+        before = path.read_bytes(), path.stat().st_ino
+        for body in bodies:
+            with self.subTest(body=str(body)[:120]):
+                self.assertEqual(self.save({"base": [self.handbook], **body}, self.token),
+                                 (422, {"error": "invalid_links"}))
+                self.assertEqual((path.read_bytes(), path.stat().st_ino), before)
+        self.assertEqual(self.site(self.other)["quickLinks"], [self.handbook])
+
+    def test_damaged_files_show_no_quick_links(self):
+        bad_lists = (None, {}, [self.handbook, {"label": "Broken", "url": "javascript:alert(1)"}],
+                     [self.handbook] * 21)
+        files = [b"", b"{", b"[]", b"{}", b"\xff\xfe", b"[" * 10000]
+        files.extend(json.dumps({"links": value}).encode() for value in bad_lists)
+        path = beside(self.access, "links")
+        for data in files:
+            with self.subTest(data=data[:40]):
+                path.write_bytes(data)
+                self.assertNotIn("quickLinks", self.site(self.token))
 
 
 STANDARD = {"name": None, "look": None, "face": None}

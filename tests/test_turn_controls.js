@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const { declarations } = require("./web_source.js");
+const { declarations, moduleScript } = require("./web_source.js");
 const code = "let workingClock = null; let workingSince = null;\n" + declarations(["sessionStatus",
   "showWorkingTime", "workSince", "showWork", "renderSessionStatus", "setSessionStatus", "renderTurnControls",
   "judgeStop", "STALE_DRAFT", "sendBlockReason", "visibleBlockReason", "renderActivity"]);
@@ -392,4 +392,79 @@ console.log("The active entry's kind picks a session's or a room's stream.");
     assert.deepEqual([asked, shown], [2, signIns]);
   }
   console.log("A refused stream asks once more before the sign-in shows.");
+})().catch(error => { console.error(error); process.exitCode = 1; });
+
+// An approval with Approve and Deny, on plain objects in place of the page. `press` presses Approve.
+function openApproval() {
+  const makeNode = tag => ({
+    tag, dataset: {}, children: [], className: "", textContent: "",
+    append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } },
+    remove() { this.parent.children = this.parent.children.filter(node => node !== this); },
+    addEventListener(name, fn) { this[name] = fn; },
+    all() { return this.children.flatMap(node => [node, ...node.all()]); },
+    querySelector(selector) { return this.all().find(node => `.${node.className}` === selector); },
+    querySelectorAll(tagName) { return this.all().filter(node => node.tag === tagName); },
+  });
+  const session = { id: "codex", approvals: true };
+  const state = { connection: "connected", pending: [], deciding: new Set(), resolved: new Set(), feedback: null,
+    draft: "Half a message", recoveredDrafts: ["An older one"] };
+  const page = { state, sent: 0, signIns: [], approvals: makeNode("div") };
+  const env = {
+    approvals: page.approvals, document: { createElement: makeNode },
+    textElement: (tag, text, className = "") => Object.assign(makeNode(tag), { textContent: text, className }),
+    followSessions: set => set(session, new Map([["codex", state]])),
+    upcalls: () => ({
+      accessRequired: (text, drafts) => page.signIns.push(drafts), renderSessions() {},
+      renderFooter: () => env.renderApprovals(session, state),
+    }),
+    setTimeout(callback) { page.late = callback; return 1; },
+    clearTimeout() {},
+    request: () => new Promise((resolve, reject) => {
+      page.sent += 1;
+      page.answer = { resolve, reject };
+    }),
+  };
+  vm.runInNewContext(`${declarations(["answered"])}\n${moduleScript("approvals/ui-approvals.js")}`, env);
+  page.buttons = () => page.approvals.querySelectorAll("button").map(button => button.disabled);
+  page.press = () => page.approvals.querySelectorAll("button")[0].click();
+  // The server still lists the approval, as core/stream.js reads it.
+  page.snapshot = () => {
+    state.pending = [{ id: "one", summary: "Run a command" }].filter(item => !state.resolved.has(item.id));
+    env.renderApprovals(session, state);
+  };
+  page.snapshot();
+  return page;
+}
+
+(async () => {
+  const refusal = status => page => page.answer.reject({ status });
+  const [gone, gray, ready] = [[], [true, true], [false, false]];
+  // The buttons after the answer, and after a later snapshot that still lists the approval.
+  for (const [name, answer, atOnce, later] of [
+    ["confirmed", page => page.answer.resolve({ ok: true }), gone, gone],
+    ...[404, 409, 410].map(status => [status, refusal(status), gone, ready]),
+    ...[403, 500, 503].map(status => [status, refusal(status), gray, ready]),
+    ["the connection drops", page => page.answer.reject(new TypeError("Failed to fetch")), gray, ready],
+    ["no answer in time", page => page.late?.(), gray, ready],
+  ]) {
+    const page = openApproval();
+    page.press();
+    page.press();
+    assert.deepEqual(page.buttons(), gray, `${name}: the request is open`);
+    answer(page);
+    await new Promise(setImmediate);
+    assert.deepEqual(page.buttons(), atOnce, `${name}: after the answer`);
+    assert.equal(page.state.feedback?.error, atOnce === gray, `${name}: the line`);
+    if (atOnce === gray) page.press();
+    assert.equal(page.sent, 1, `${name}: one request`);
+    page.snapshot();
+    assert.deepEqual(page.buttons(), later, `${name}: after the next snapshot`);
+  }
+  const refused = openApproval();
+  refused.press();
+  refusal(401)(refused);
+  await new Promise(setImmediate);
+  assert.equal(JSON.stringify(refused.signIns), JSON.stringify([["An older one", "Half a message"]]),
+    "the sign-in gets the text of the box");
+  console.log("Only a confirmed decision hides an approval, and a refused one keeps the text of the box.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

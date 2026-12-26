@@ -152,6 +152,9 @@ def options(request, access):
         link, record = _link(access, body["key"])
         person = next(row for row in record["accounts"] if row["id"] == link["account"])
         challenge = challenges_of(access).for_link(request.peer, link)
+        # `passkeys off` keeps the passkeys. Turning them on again needs a new one, also from a device that has one.
+        kept = [] if link["purpose"] == "mode-change" else [
+            row["id"] for row in record["passkeys"] if row["account"] == person["id"]]
         return _offer("register", site, {
             "challenge": _text(challenge.value), "rp": {"id": site.name, "name": request.settings.site.name},
             "user": {"id": _text(person["id"].encode()), "name": person["label"], "displayName": person["label"]},
@@ -160,8 +163,7 @@ def options(request, access):
             "timeout": CHALLENGE_SECONDS * 1000, "attestation": "none",
             "authenticatorSelection": {"residentKey": "required", "requireResidentKey": True,
                                        "userVerification": "required"},
-            "excludeCredentials": [{"type": "public-key", "id": row["id"]} for row in record["passkeys"]
-                                   if row["account"] == person["id"]]}, subject_id=person["id"])
+            "excludeCredentials": [{"type": "public-key", "id": ident} for ident in kept]}, subject_id=person["id"])
     if body:
         raise ValueError("The options take a key or an empty object")
     mode = access.mode() if access.private() else None
