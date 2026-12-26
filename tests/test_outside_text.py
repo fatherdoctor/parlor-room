@@ -47,6 +47,13 @@ class OutsideTextTests(unittest.TestCase):
                     self.assert_refused(check_outgoing, text, value)
                     self.assertEqual(mask_incoming(text), masked)
 
+    def test_a_token_that_follows_a_letter_or_an_underscore_is_still_found(self):
+        value = "gh" + "p_" + "x" * 40
+        for case, prefix in {"directly after a letter": "z", "directly after _": "my_"}.items():
+            with self.subTest(case=case):
+                self.assert_refused(check_outgoing, prefix + value, value)
+                self.assertEqual(mask_incoming(prefix + value), prefix + MASKED)
+
     def test_harmless_text_passes_unchanged_in_both_directions(self):
         cases = {
             "plain words": "Moss asks Kite which access token is meant.",
@@ -58,7 +65,6 @@ class OutsideTextTests(unittest.TestCase):
             "a UUID": str(uuid.uuid4()),
             "a word with the same end": "risk-" + "x" * 40,
             "a prefix that is too short": "gh" + "p_" + "x" * 10,
-            "a prefix inside a name": "my_" + "gh" + "p_" + "x" * 40,
             "two parts of three": "ey" + "J" + "a" * 10 + "." + "ey" + "J" + "b" * 10,
             "an address": "https://example.test/docs?page=2",
             "the longest text": "x" * MAX_MESSAGE,
