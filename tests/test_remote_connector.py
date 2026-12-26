@@ -51,6 +51,22 @@ class ConnectorTests(unittest.TestCase):
             with self.assertRaisesRegex(connector.RemoteError, "remote_auth_refused"):
                 connector.Connector(store, local, request=no).run()
 
+    def test_another_chat_enrolls_after_a_grant_edit_and_never_at_an_older_revision(self):
+        host, pin, url = "h000000000001", secrets.token_hex(32), "https://127.0.0.1:1"
+        local = SimpleNamespace(registration=lambda identifier: {"provider": "claude", "label": None})
+        with tempfile.TemporaryDirectory() as tmp, Store(tmp) as store:
+            def enroll(identifier, revision):
+                def post(_state, route, body, *, key):
+                    return {"host": host, "protocol": 1, "revision": revision, "chat": f"chat-{identifier}"}
+                connector.enroll(store, url, pin, host, secrets.token_hex(32), local, identifier, request=post)
+
+            enroll("first", 1)
+            enroll("second", 2)
+            self.assertEqual(store.read()["revision"], 2)
+            with self.assertRaisesRegex(connector.RemoteError, "invalid_reply"):
+                enroll("third", 1)
+            self.assertEqual(set(store.bindings()), {"chat-first", "chat-second"})
+
     def test_certificates_rotate_twice_and_an_unused_staged_one_is_replaced(self):
         first, second, third, fourth = (secrets.token_hex(32) for _ in range(4))
         with tempfile.TemporaryDirectory() as tmp, Store(tmp) as store:

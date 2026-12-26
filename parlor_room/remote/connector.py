@@ -130,7 +130,8 @@ def enroll(store, url, certificate, host, code, local, identifier, *, request=po
             or answer["protocol"] not in protocol.SUPPORTED_PROTOCOLS
             or type(revision) is not int or not 1 <= revision <= protocol.MAX_N
             or not isinstance(chat, str) or not protocol.LINK_ID.fullmatch(chat)
-            or chat in state["chats"] or state["revision"] not in (None, revision)):
+            # As at a hello: the owner can have edited the grant since the last one, so it may only go up.
+            or chat in state["chats"] or revision < (state["revision"] or 1)):
         raise RemoteError("invalid_reply")
     state.update(host=host, revision=revision, key=state["key"] or state["enrollment_key"], enrollment_key=None)
     state["chats"][chat] = {"provider": row["provider"], "local_id": identifier}
