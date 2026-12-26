@@ -47,8 +47,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ..audit import audit
-from ..site_config import (CATALOG_NAME, DELETED_NAME, MAX_NAME, MAX_ROOM_MEMBERS, RoomConfig, RoomMember, plain_path,
-                           room_path, room_text, session_id)
+from ..site_config import (CATALOG_NAME, DELETED_NAME, MAX_NAME, MAX_ROOM_MEMBERS, RoomConfig, RoomMember,
+                           plain_path, room_path, room_text, session_id)
 from . import store
 from .pipeline import Refusal
 
@@ -85,6 +85,13 @@ SCHEMA = (
     """CREATE TABLE IF NOT EXISTS agent_handles (
         agent_id TEXT PRIMARY KEY,
         handle TEXT NOT NULL)""",
+    # The one chat name, look and face of each agent over all rooms. Every open room holds its own copy in
+    # `room_profile`, and `unify_profiles` keeps the two in one at each start.
+    """CREATE TABLE IF NOT EXISTS agent_profiles (
+        agent_id TEXT PRIMARY KEY,
+        name TEXT,
+        look TEXT,
+        face TEXT)""",
 )
 
 
@@ -215,6 +222,7 @@ class Catalog:
         # One deletion puts its files away at a time. That can take long, so nothing else waits for this lock.
         self.finishing = threading.Lock()
         self.rows = {}  # room ID -> Row. A change puts a new dict here, so a reader needs no lock
+        self.profiles = {}  # agent ID -> {"name", "look", "face"}: the one chat name and icon of each agent
         self.following = False  # `follow` runs, and asks for the linked agents itself
         self.unkept = False  # the last `follow` could not write the catalog
         self.trouble = None  # the line for the page while the catalog cannot be used
@@ -238,11 +246,14 @@ class Catalog:
                 yield connection
                 rows = self.read(connection)
                 kept = {row["agent_id"]: row["handle"] for row in connection.execute("SELECT agent_id, handle FROM agent_handles")}
+                profiles = {row["agent_id"]: {key: row[key] for key in ("name", "look", "face")}
+                            for row in connection.execute("SELECT agent_id, name, look, face FROM agent_profiles")}
                 connection.commit()
             except BaseException:
                 connection.rollback()
                 raise
             self.rows = rows
+            self.profiles = profiles
             registry = self.settings.registry
             if registry.kept != kept:
                 # The registrations are read again with these: one without a handle gets the one that it had.
@@ -382,6 +393,112 @@ class Catalog:
         return [*rooms, *((row.label, str(catalog.path(row)), row.id not in blocks or blocks[row.id].notes)
                           for row in rows.values() if row.state == "open")]
 
+    # The one chat name, look and face of each agent over all rooms.
+
+    def profile_of(self, agent_id):
+        """The one profile of an agent as the catalog keeps it, or None."""
+        return self.profiles.get(agent_id)
+
+    def set_profile(self, agent_id, name, look, face):
+        """Keep the one profile of an agent; a cleared row stays with three nulls so the next start clears a room that
+        missed the write."""
+        with self.change() as connection:
+            connection.execute("INSERT OR REPLACE INTO agent_profiles (agent_id, name, look, face) VALUES (?, ?, ?, ?)",
+                               (agent_id, name, look, face))
+
+    def apply_profile(self, room_id, agent_id):
+        """Write the one profile of an agent into one room, or clear what the room stored when there is none. A name
+        that another member of the room takes is dropped, so a new room or an add never fails on it; the look and the
+        face still apply."""
+        from . import members
+        profile = self.profiles.get(agent_id)
+        if profile is None:
+            with suppress(Refusal), store.transaction(room_id) as tx:
+                members.set_profile(tx, agent_id, None, None, None)
+            return
+        try:
+            with store.transaction(room_id) as tx:
+                members.set_profile(tx, agent_id, profile["name"], profile["look"], profile["face"])
+        except Refusal as refusal:
+            if refusal.error != "name_taken":
+                # Any other refusal leaves the room as it is; the next start tries again.
+                return
+            try:
+                with store.transaction(room_id) as tx:
+                    members.set_profile(tx, agent_id, None, profile["look"], profile["face"])
+            except Refusal:
+                pass
+
+    def free_name(self, agent_id, rooms, names):
+        """The first name that no other member of the agent's rooms can take, or None when every one clashes
+        somewhere or there is no name."""
+        from . import members
+        for name in names:
+            clash = False
+            for room in rooms:
+                try:
+                    with store.transaction(room.id) as tx:
+                        clash = members.Profiles.clash(tx, agent_id, name)
+                except Refusal:
+                    # A room that cannot be read clashes with nobody.
+                    continue
+                if clash:
+                    break
+            if not clash:
+                return name
+        return None
+
+    def unify_profiles(self):
+        """One chat name, look and face per agent over the open rooms: the oldest room that stores a profile for the
+        agent gives it to all of them. A stop between two rooms leaves the old profiles, and the next start does it
+        again. Only `room_profile` and the catalog change; the messages and `room_handles` never move."""
+        from . import members
+        rooms = []
+        for room in self.open_rooms():
+            try:
+                with store.transaction(room.id) as tx:
+                    rooms.append((room, members.Profiles.stored(tx)))
+            except Refusal:
+                # A room that cannot be read unifies nothing.
+                continue
+        needed = {member.member_id for room, stored in rooms for member in room.members
+                  if member.member_id in self.profiles or stored.get(member.member_id)}
+        where = {}  # agent ID -> every readable open room it is in, oldest first
+        for room, _ in rooms:
+            for member in room.members:
+                if member.member_id in needed:
+                    where.setdefault(member.member_id, []).append(room)
+        rows_of = {room.id: stored for room, stored in rooms}  # the stored room_profile rows by room ID
+        for agent_id, places in where.items():
+            try:
+                canonical = self.profiles.get(agent_id)
+                if canonical is not None:
+                    for room in places:
+                        stored = rows_of[room.id]
+                        member = members.Roster.find(room, agent_id)
+                        shown = members.Profiles.shown(member, stored) if member is not None else {}
+                        # A room already shows the one profile when every given value is what it shows now and no
+                        # cleared value is still stored over the configuration.
+                        if any((shown.get(key) != canonical[key]) if canonical[key] is not None
+                               else (stored.get(agent_id, {}).get(key) is not None)
+                               for key in members.Profiles.KEYS):
+                            self.apply_profile(room.id, agent_id)
+                    continue
+                names = [stored.get(agent_id, {}).get("name") for _, stored in rooms]
+                look = next((stored.get(agent_id, {}).get("look") for _, stored in rooms
+                             if stored.get(agent_id, {}).get("look") is not None), None)
+                face = next((stored.get(agent_id, {}).get("face") for _, stored in rooms
+                             if stored.get(agent_id, {}).get("face") is not None), None)
+                name = (self.free_name(agent_id, places, [value for value in names if value is not None])
+                        or next((value for value in names if value is not None), None))
+                self.set_profile(agent_id, name, look, face)
+                for room in places:
+                    self.apply_profile(room.id, agent_id)
+            except (*store.DATABASE_ERRORS, Refusal):
+                # A profile that cannot be written now stays as it is: the rooms are open either way, the next
+                # start does it again, and one agent failing does not stop the others.
+                continue
+
     # The start.
 
     def start(self):
@@ -422,6 +539,8 @@ class Catalog:
                 store.Database.enter(self.config(row), closed=True)
                 # What cannot be done now stays for the next start. The room is closed either way.
                 self.finish(row.id)
+        # One chat name and one face per agent over the open rooms, from the oldest room that stores them.
+        self.unify_profiles()
 
     # The changes. Each one is made with the lock, and a refusal changes nothing.
 
@@ -504,6 +623,9 @@ class Catalog:
                 with database.transaction():
                     pass
             store.Database.enter(room)
+            # Each agent brings its one chat name and face into the new room.
+            for member in chosen:
+                self.apply_profile(room_id, member.member_id)
             return self.rows[room_id]
 
     def new_id(self):
@@ -544,6 +666,7 @@ class Catalog:
             raise No(409, "limit", limit="agents", most=MAX_AGENTS)
         self.may_join(agent_id)
         if any(member.member_id == agent_id for member in room.members):
+            self.apply_profile(room_id, agent_id)
             return
         member = self.agent(agent_id)
         with store.transaction(room_id) as tx:
@@ -553,6 +676,8 @@ class Catalog:
             connection.execute("INSERT INTO room_agents (room_id, agent_id, handle, added_at) VALUES (?, ?, ?, ?)",
                                (room_id, agent_id, member.handle, CLOCK()))
         room = self.renew(room_id)
+        # The agent keeps its one chat name and face from the other rooms.
+        self.apply_profile(room_id, agent_id)
         listener = members.Listener.serving.get(room_id)
         if listener is not None:
             listener.room = room

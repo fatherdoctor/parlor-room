@@ -4,14 +4,18 @@
 import { useStore } from "../core/store.js";
 import { allFaces, currentLook } from "../looks.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { Face, memberName, text } from "./members.js";
+import { Face, formalName, memberName, text } from "./members.js";
 
 // The words of LOOKS in site_config.py. The look of the page draws each one.
 const COLORS = ["teal", "blue", "violet", "rose", "amber", "green", "slate", "brown"];
 const capital = word => `${word[0].toUpperCase()}${word.slice(1)}`;
 
+// One word for each field of the form. An agent has two names: the one of the chat list and the one in a room, and each
+// route has its own word for the one of the list (`/api/settings/chat` calls it `name`).
 const REFUSED = {
   invalid_name: ["name", "1 to 40 visible characters; not You, operator, everyone or all."],
+  invalid_room_name: ["name", "1 to 40 visible characters; not You, operator, everyone or all."],
+  invalid_list_name: ["list-name", "1 to 40 visible characters; not You, operator, everyone or all."],
   name_taken: ["name", "Somebody in a room has this name. Choose another one."],
   invalid_handle: ["handle", "2 to 20 letters, digits or -, with a letter or digit at both ends; not everyone, all, operator, you, room or notice."],
   handle_taken: ["handle", "Another agent has this @ name. Choose another one."],
@@ -135,21 +139,29 @@ export function loadRenameStyle() {
 }
 
 // `subject` is whom it is about: { id, role, profile: { name, look, face }, face, color, handle }, a member, the person from
-// usePerson() or an entry of the chat list. `members` are those whose faces are taken, and `removed` those who were taken out and keep
-// their handles. `save` gets { name, look, face }, with null for the standard, and `handle` when it changed or `free` with an old
-// handle, and fails with the error of the server. `title` and `hint` replace the words for a member.
+// usePerson() or an entry of the chat list. `listName` is the formal name of an agent that has a row of the chat list, and
+// its absence says that it has none, so the dialog then asks for the name in the rooms alone. `members` are those whose faces
+// are taken, and `removed` those who were taken out and keep their handles. For the person `save` gets { name, look, face };
+// for an agent it gets only the fields that changed (or `free` with an old handle), with null for the standard, and fails
+// with the error of the server. `title` replaces the words of the heading, and `hint` those of the person's own name.
 export function RenameDialog({ subject, members = [], removed, title, hint, save, onClose }) {
   const look = useStore(currentLook);
   const dialog = useRef(null);
   const sent = useRef(false);
   const person = subject.role === "operator";
+  const hasListName = subject.listName !== undefined;
   // What was chosen stays through every snapshot. An empty name and a null are the values of the configuration.
-  const [name, setName] = useState(text(subject.profile?.name) ?? "");
+  const [firstListName] = useState(text(subject.listName) ?? "");
+  const [listName, setListName] = useState(firstListName);
+  const [firstName] = useState(text(subject.profile?.name) ?? "");
+  const [name, setName] = useState(firstName);
   const [nameTyped, setNameTyped] = useState(false);
   const [firstHandle] = useState(text(subject.handle) ?? "");
   const [handle, setHandle] = useState(firstHandle);
-  const [color, setColor] = useState(subject.profile?.look ?? null);
-  const [face, setFace] = useState(subject.profile?.face ?? null);
+  const [firstColor] = useState(subject.profile?.look ?? null);
+  const [color, setColor] = useState(firstColor);
+  const [firstFace] = useState(subject.profile?.face ?? null);
+  const [face, setFace] = useState(firstFace);
   const [refused, setRefused] = useState({ field: "", note: "" });
 
   // The focus goes to the chosen face, so that no keyboard covers the faces of a phone. At the end the browser gives it
@@ -160,7 +172,10 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
     (current.querySelector('.face-choices [aria-pressed="true"]') ?? current.querySelector("button")).focus({ preventScroll: true });
   }, []);
   useLayoutEffect(() => {
-    if (refused.field) dialog.current.querySelector(`[data-part="${refused.field}"] :is(input, button)`)?.focus();
+    // The field of the part that the server refused, and its button when it has no field: the row of a label can stand
+    // before the field of a part.
+    const part = dialog.current.querySelector(`[data-part="${refused.field}"]`);
+    (part?.querySelector("input") ?? part?.querySelector("button"))?.focus();
   }, [refused]);
 
   // A server that can change the handle says so with the key `handles`: the present one and the old ones that still work.
@@ -193,9 +208,23 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
   async function send(event) {
     event.preventDefault();
     if (sent.current) return;
-    const values = { name: name.trim() || null, look: color, face };
-    // The route needs the other three each time. The handle goes only when the person changed it.
-    if (hasHandles && handle.trim() !== firstHandle) values.handle = handle.trim() || null;
+    let values;
+    if (person) {
+      // `/api/room/person` takes all three fields on every save.
+      values = { name: name.trim() || null, look: color, face };
+    } else {
+      // Send only fields the user actually changed, so concurrent edits to other fields on another device stay intact.
+      values = {};
+      if (name.trim() !== firstName) values.name = name.trim() || null;
+      if (color !== firstColor) values.look = color;
+      if (face !== firstFace) values.face = face;
+      if (hasListName && listName.trim() !== firstListName) values.list_name = listName.trim() || null;
+      if (hasHandles && handle.trim() !== firstHandle) values.handle = handle.trim() || null;
+      if (Object.keys(values).length === 0) {
+        dialog.current?.close();
+        return;
+      }
+    }
     // The present one can be longer than a new one, or have a "-" at an end. It stays valid.
     if (values.handle && values.handle !== firstHandle.toLowerCase() && !isAllowed(values.handle)) {
       setRefused(refusal({ error: "invalid_handle" }));
@@ -238,27 +267,55 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
   const standard = (value, set) => html`<button type="button" class="quiet" aria-pressed=${String(value === null)}
     onClick=${() => set(null)}>Standard</button>`;
 
+  // The row that holds the label of the name in the rooms is `name-line` too, so that the row above a name field keeps the
+  // height of the person's one, and stands above the faces as it does there.
   return html`
     <dialog class="room-dialog rename" ref=${dialog} aria-labelledby="rename-title" onClose=${onClose}>
       <form class="name-form" noValidate onSubmit=${send}>
         <div class="dialog-head" data-role=${person ? "operator" : "agent"}>
           <${Face} member=${drawn} />
-          <h2 id="rename-title">${title ?? (person ? "Your name and icon" : `Name and icon of ${memberName(subject)}`)}</h2>
+          <h2 id="rename-title">${title ?? (person ? "Your name and icon" : `Name and icon of ${formalName(subject)}`)}</h2>
         </div>
-        <div data-part="name">
+        ${person ? html`<div data-part="name">
           <div class="name-line">
             <label for="rename-name">Name</label>
             <input id="rename-name" type="text" autocomplete="off" value=${name} onInput=${event => { setName(event.target.value); setNameTyped(true); }}
-              placeholder=${person ? "You" : subject.label} aria-invalid=${refused.field === "name" ? "true" : "false"}
+              placeholder="You" aria-invalid=${refused.field === "name" ? "true" : "false"}
               aria-describedby="rename-hint rename-note-name" />
             <button type="button" class="quiet" aria-pressed=${String(!name.trim())} onClick=${() => { setName(""); setNameTyped(true); }}>Standard</button>
           </div>
-          <p class="visually-hidden" id="rename-hint">${hint ?? (person ? 'Empty: "You". Only this page shows the name.'
-            : html`Empty: the name from the configuration. ${!hasHandles && subject.handle && `@${subject.handle} stays.`}`)}</p>
+          <p class="visually-hidden" id="rename-hint">${hint ?? 'Empty: "You". Only this page shows the name.'}</p>
           ${note("name")}
-          ${offer && offer !== handle.trim() && html`<button type="button" class="secondary offer"
-            onClick=${takeOffer}>Use @${offer}</button>`}
-        </div>
+        </div>` : html`
+          ${hasListName && html`<div data-part="list-name">
+            <div class="part-head">
+              <label for="rename-list-name">Name in lists and in its own chat</label>
+              <button type="button" class="quiet" aria-pressed=${String(!listName.trim())}
+                onClick=${() => setListName("")}>Standard</button>
+            </div>
+            <input id="rename-list-name" type="text" autocomplete="off" value=${listName}
+              onInput=${event => setListName(event.target.value)} placeholder=${subject.label}
+              aria-invalid=${refused.field === "list-name" ? "true" : "false"}
+              aria-describedby="rename-list-hint rename-note-list-name" />
+            <p class="hint" id="rename-list-hint">Shows in the side menu and at the top of its chat.</p>
+            ${note("list-name")}
+          </div>`}
+          <div data-part="name">
+            <div class="part-head name-line">
+              <label for="rename-name">Name in rooms</label>
+              <button type="button" class="quiet" aria-pressed=${String(!name.trim())}
+                onClick=${() => { setName(""); setNameTyped(true); }}>Standard</button>
+            </div>
+            <input id="rename-name" type="text" autocomplete="off" value=${name}
+              onInput=${event => { setName(event.target.value); setNameTyped(true); }} placeholder=${subject.label}
+              aria-invalid=${refused.field === "name" ? "true" : "false"} aria-describedby="rename-hint rename-note-name" />
+            <p class="hint" id="rename-hint">Shows on its messages and in a room's member list.${
+              // A server that cannot change the word after the "@" has no field for it, so this line says it stays.
+              !hasHandles && subject.handle && ` @${subject.handle} stays.`}</p>
+            ${note("name")}
+            ${offer && offer !== handle.trim() && html`<button type="button" class="secondary offer"
+              onClick=${takeOffer}>Use @${offer}</button>`}
+          </div>`}
         ${hasHandles && html`<div data-part="handle">
           <div class="part-head"><label for="rename-handle">@ name</label></div>
           <div class="at-name">

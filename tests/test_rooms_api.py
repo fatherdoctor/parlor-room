@@ -167,9 +167,48 @@ class LifeTests(RoutesCase):
             {"id": room["id"], "label": "Garden", "revision": 1, "agents": ["rivet", "moss"]}]))
         sessions = {row["id"]: row for row in answer["sessions"]}
         self.assertEqual(sessions["rivet"], {"id": "rivet", "label": "Rivet", "provider": "claude", "handle": "rivet",
-                                             "state": "ready", "line": None})
+                                             "state": "ready", "line": None, "list_name": "Rivet",
+                                             "profile": {"name": None, "look": None, "face": None}})
+        # Both names and the real face: the picker shows the list name beside the profile of the agent.
+        self.assertEqual((sessions["pebble"]["list_name"], sessions["pebble"]["profile"]),
+                         ("Pebble", {"name": None, "look": None, "face": None}))
         self.assertEqual((sessions["pebble"]["handle"], sessions["pebble"]["state"]), (None, "not_linked"))
         self.assertIn("parlor-room link", sessions["pebble"]["line"])
+
+    def test_the_list_shows_both_names_and_the_real_face(self):
+        # An agent in no room keeps its site-wide chat name in the chat choices, under `room_name`.
+        body = {"chat": "pebble", "name": "Pebble desk", "room_name": "Pee", "look": None, "face": None}
+        self.assertEqual(self.call("/api/settings/chat", body)[0], 200)
+        sessions = {row["id"]: row for row in self.call("/api/rooms")[1]["sessions"]}
+        self.assertEqual((sessions["pebble"]["list_name"], sessions["pebble"]["profile"]),
+                         ("Pebble desk", {"name": "Pee", "look": None, "face": None}))
+        # With the catalog profile gone, the chat choice alone still answers the profile.
+        self.rooms.profiles.pop("pebble")
+        sessions = {row["id"]: row for row in self.call("/api/rooms")[1]["sessions"]}
+        self.assertEqual(sessions["pebble"]["profile"], {"name": "Pee", "look": None, "face": None})
+
+    def test_an_icon_only_edit_keeps_the_catalog_name(self):
+        # An agent in no open room: the catalog keeps its one profile. An edit without `room_name` changes the
+        # icon alone, so the catalog keeps the name it has.
+        body = {"chat": "pebble", "name": None, "room_name": "Pee", "look": None, "face": None}
+        self.assertEqual(self.call("/api/settings/chat", body)[0], 200)
+        del body["room_name"]
+        self.assertEqual(self.call("/api/settings/chat", {**body, "face": "owl"})[0], 200)
+        sessions = {row["id"]: row for row in self.call("/api/rooms")[1]["sessions"]}
+        self.assertEqual(sessions["pebble"]["profile"], {"name": "Pee", "look": None, "face": "owl"})
+
+    def test_clearing_the_name_in_a_room_drops_the_saved_room_name(self):
+        body = {"chat": "moss", "name": None, "room_name": "Harbor", "look": None, "face": None}
+        self.assertEqual(self.call("/api/settings/chat", body)[0], 200)
+        listed = {row["id"]: row for row in self.call("/api/sessions")[1]["sessions"]}
+        self.assertEqual(listed["moss"]["given"], {"room_name": "Harbor"})
+        self.assertEqual(self.call("/api/room/add", {"room": "desk", "member": "moss"})[0], 200)
+        cleared = {"room": "desk", "member": "moss", "name": None, "look": None, "face": None}
+        self.assertEqual(self.call("/api/room/profile", cleared)[0], 200)
+        listed = {row["id"]: row for row in self.call("/api/sessions")[1]["sessions"]}
+        self.assertNotIn("given", listed["moss"])
+        sessions = {row["id"]: row for row in self.call("/api/rooms")[1]["sessions"]}
+        self.assertEqual(sessions["moss"]["profile"], {"name": None, "look": None, "face": None})
 
     def test_a_room_is_made_used_and_deleted_and_the_others_go_on(self):
         room = self.made()
@@ -178,7 +217,8 @@ class LifeTests(RoutesCase):
         listed = {row["id"]: row for row in self.call("/api/sessions")[1]["sessions"]}
         self.assertEqual(listed[room["id"]], {"id": room["id"], "label": "Garden", "kind": "room", "form": "group",
                                               "room_kind": "local",
-                                              "members": [{"id": "rivet", "session": "rivet", "look": None, "face": None}]})
+                                              "members": [{"id": "rivet", "session": "rivet", "name": None,
+                                                           "look": None, "face": None}]})
         # One agent: the message names nobody and asks it, and its wake goes out.
         send = {"room": room["id"], "text": "How is the soil?", "client_msg_id": "a" * 32}
         self.assertEqual(self.call("/api/room/send", send)[0], 200)

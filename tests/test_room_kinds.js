@@ -226,7 +226,8 @@ for (const viewport of VIEWS) {
           assert.ok(Math.abs(row.name[0] - rows[0].name[0]) <= .5, words);
           if (row.id === direct.id) continue; // Nobody wrote in it, so it has no time.
           assert.equal(row.hidden, false, words);
-          assert.ok(row.name[1] <= row.time[0] && row.time[1] <= row.right, words);
+          // The time stands on the second line under the name, beside the state, inside the row.
+          assert.ok(row.time[0] >= row.name[0] && row.time[1] <= row.right, words);
         }
         for (const left of headings) assert.ok(Math.abs(left - rows[0].face) <= 1, `a heading at ${left}, ${words}`);
         for (const row of rows.filter(({ id }) => ["late", "orchard"].includes(id))) {

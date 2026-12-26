@@ -113,6 +113,20 @@ def snapshot(gates, room_id, role="owner", access=None):
             value = getattr(gates, module).summary(tx)
             data[key] = empty() if value is None else value
     data["people"] = people(access, data["messages"])
+    # The formal name of each member streams here too, so a change of it shows on every open device without a reload.
+    # Outside the room transaction, beside `people`, to keep the lock order. Imported here: the top package reaches
+    # this one through the room modules, so a top import is a circle. An access that names no file chooses nothing,
+    # as a missing file does.
+    from ..settings_api import read_chats
+    chats = read_chats(access) if getattr(access, "path", None) is not None else {}
+    for member in data["members"]:
+        if member.get("session"):
+            chosen = chats.get(member["session"], {}).get("name")
+        elif data["room"].get("form") == "direct":
+            chosen = chats.get(room_id, {}).get("name")
+        else:
+            chosen = None
+        member["list_name"] = chosen or member["label"]
     if not writer:
         data = {key: data[key] for key in VIEWER_KEYS}
     return json.dumps(data, ensure_ascii=True, separators=(",", ":")).encode()

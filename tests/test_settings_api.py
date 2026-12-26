@@ -10,10 +10,13 @@ from unittest.mock import patch
 
 from parlor_room import sessions_api, settings_api
 from parlor_room.access import digest
+from parlor_room.room import api, members, pipeline, store
 from parlor_room.settings_api import beside
 from test_logout import REFUSED_ORIGIN, UNAUTHORIZED, ServedCase
+from test_room_catalog import row_of
 from test_room_menu_api import MenuCase as RoomCase
 from test_room_menu_api import ORIGIN
+from test_rooms_api import RoutesCase
 
 
 class ColorTests(ServedCase):
@@ -184,11 +187,16 @@ class ChatTests(ServedCase):
         for chat in ("nobody", "", None, 7, ["demo"]):
             with self.subTest(chat=chat):
                 self.assertEqual(self.give(self.token, chat=chat), (404, {"error": "unknown_chat"}))
+        self.assertEqual(self.row(self.token)["given"], {"name": "Night desk"})
+
+    def test_a_missing_field_leaves_what_was_chosen_while_null_clears_it(self):
+        seeded = {"name": "Night desk", "look": "teal", "face": "owl"}
         for missing in STANDARD:
+            self.assertEqual(self.give(self.token, **seeded)[0], 200)
             body = {"chat": "demo", **{key: None for key in STANDARD if key != missing}}
             with self.subTest(missing=missing):
-                self.assertEqual(self.call("POST", "/api/settings/chat", self.token, data=body)[0], 422)
-        self.assertEqual(self.row(self.token)["given"], {"name": "Night desk"})
+                self.assertEqual(self.call("POST", "/api/settings/chat", self.token, data=body),
+                                 (200, {"chat": "demo", "agent": "demo", "given": {missing: seeded[missing]}}))
 
     def test_a_bad_stored_value_falls_back(self):
         before = self.row(self.token)
@@ -209,16 +217,19 @@ class ChatTests(ServedCase):
 class RoomChatTests(RoomCase):
     """An agent that is in rooms has one icon there and in the list, and two names."""
 
-    def give(self, chat, **values):
+    def post_chat(self, body):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
         try:
-            connection.request("POST", "/api/settings/chat", json.dumps({"chat": chat, **STANDARD, **values}), {
+            connection.request("POST", "/api/settings/chat", json.dumps(body), {
                 "Host": "parlor-room.test", "Origin": ORIGIN, "Content-Type": "application/json",
                 "Cookie": f"parlor_room_operator={self.token}"})
             response = connection.getresponse()
             return response.status, json.loads(response.read())
         finally:
             connection.close()
+
+    def give(self, chat, **values):
+        return self.post_chat({"chat": chat, **STANDARD, **values})
 
     def rows(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
@@ -251,16 +262,40 @@ class RoomChatTests(RoomCase):
     def test_the_icon_is_the_one_of_the_room_and_the_names_stay_two(self):
         self.assertEqual(self.call("profile", name="Critic", look="rose", face="owl")[0], 200)
         self.assertEqual(self.rows()["desk"]["members"][0],
-                         {"id": "claude-a", "session": "claude-a", "look": "rose", "face": "owl"})
+                         {"id": "claude-a", "session": "claude-a", "name": "Critic", "look": "rose", "face": "owl"})
         status, answer = self.give("claude-a", name="Day desk", look="teal", face="frog")
         self.assertEqual((status, answer), (200, {"chat": "claude-a", "agent": "claude-a", "given": {"name": "Day desk"}}))
         self.assertEqual(self.shown()["claude-a"], {"name": "Critic", "look": "teal", "face": "frog"})
-        self.assertEqual(self.shown("solo")["claude-a"], {"name": None, "look": "teal", "face": "frog"})
+        # One chat name over the site: the one-to-one chat holds the name of the room, not the list's.
+        self.assertEqual(self.shown("solo")["claude-a"], {"name": "Critic", "look": "teal", "face": "frog"})
         rows = self.rows()
         self.assertEqual((rows["claude-a"]["label"], rows["claude-a"]["given"]), ("Claude desk", {"name": "Day desk"}))
         # A new name in the room leaves the one of the list.
         self.assertEqual(self.call("profile", name="Judge", look="teal", face="frog")[0], 200)
         self.assertEqual(self.rows()["claude-a"]["given"], {"name": "Day desk"})
+
+    def test_room_name_writes_every_room_or_none_and_the_formal_name_streams(self):
+        # The site-wide chat name writes every open room the agent is in, and a name another member takes in any of
+        # them refuses all of them before the first write.
+        self.assertEqual(self.give("claude-a", room_name="Critic")[0], 200)
+        self.assertEqual((self.shown()["claude-a"]["name"], self.shown("solo")["claude-a"]["name"]),
+                         ("Critic", "Critic"))
+        self.assertEqual(self.give("claude-a", room_name="Planner"), (409, {"error": "name_taken"}))
+        self.assertEqual((self.shown()["claude-a"]["name"], self.shown("solo")["claude-a"]["name"]),
+                         ("Critic", "Critic"))
+        # A wrong room name is refused like any other field, and a group room is no agent.
+        self.assertEqual(self.give("claude-a", room_name=7), (422, {"error": "invalid_room_name"}))
+        self.assertEqual(self.give("desk", room_name="Hall"), (422, {"error": "invalid_room_name"}))
+        # The formal name of the chat list streams as `list_name`, so a change shows without a reload.
+        self.assertEqual(self.give("claude-a", name="Day desk")[0], 200)
+        shown = json.loads(api.snapshot(pipeline.real_gates(), "desk", access=self.settings.access))
+        members = {member["id"]: member["list_name"] for member in shown["members"]}
+        self.assertEqual(members, {"claude-a": "Day desk", "planner-b": "Planner"})
+        # A name the person takes refuses like any other taken name, and changes nothing.
+        self.assertEqual(self.request("person", {"name": "Keeper", "look": None, "face": None})[0], 200)
+        self.assertEqual(self.give("claude-a", room_name="Keeper"), (409, {"error": "name_taken"}))
+        self.assertEqual((self.shown()["claude-a"]["name"], self.shown("solo")["claude-a"]["name"]),
+                         ("Critic", "Critic"))
 
     def test_a_direct_room_stands_for_its_member_and_a_group_room_for_nobody(self):
         self.assertEqual(self.give("solo", name="Night shift", face="owl")[0], 200)
@@ -302,6 +337,37 @@ class RoomChatTests(RoomCase):
         self.assertEqual(self.call("remove")[0], 200)
         self.assertEqual(self.give("claude-a", face="owl")[1]["given"], {"face": "owl"})
         self.assertEqual([member["id"] for member in self.rows()["desk"]["members"]], ["planner-b"])
+        self.assertEqual(self.give("claude-a", room_name="Harbor"),
+                         (200, {"chat": "claude-a", "agent": "claude-a", "given": {"room_name": "Harbor"}}))
+        self.assertEqual(self.rows()["claude-a"]["given"], {"room_name": "Harbor"})
+        self.assertEqual(self.post_chat({"chat": "claude-a", "room_name": None}),
+                         (200, {"chat": "claude-a", "agent": "claude-a", "given": {}}))
+        self.assertNotIn("given", self.rows()["claude-a"])
+
+    def test_a_partial_chat_save_keeps_the_other_names_and_face(self):
+        self.assertEqual(self.give("claude-a", name="Formal Z", room_name="Beacon", look="teal", face="owl")[0], 200)
+        status, answer = self.post_chat({"chat": "claude-a", "look": "rose"})
+        self.assertEqual((status, answer), (200, {"chat": "claude-a", "agent": "claude-a", "given": {"name": "Formal Z"}}))
+        self.assertEqual(self.rows()["claude-a"]["given"], {"name": "Formal Z"})
+        for room_id in ("desk", "solo"):
+            self.assertEqual(self.shown(room_id)["claude-a"], {"name": "Beacon", "look": "rose", "face": "owl"})
+
+    def test_set_chat_updates_a_room_where_the_member_was_removed(self):
+        self.assertEqual(self.give("claude-a", room_name="Old")[0], 200)
+        self.assertEqual(self.call("remove")[0], 200)
+        self.assertEqual(self.give("claude-a", room_name="Harbor", look="teal", face="frog")[0], 200)
+        self.assertEqual(self.call("add")[0], 200)
+        self.assertEqual(self.shown("desk")["claude-a"], {"name": "Harbor", "look": "teal", "face": "frog"})
+
+    def test_clearing_a_room_profile_drops_a_saved_room_name(self):
+        rooms = self.settings.rooms
+        self.settings.rooms = ()
+        try:
+            self.assertEqual(self.give("claude-a", room_name="Harbor")[1]["given"], {"room_name": "Harbor"})
+        finally:
+            self.settings.rooms = rooms
+        self.assertEqual(self.call("profile", name=None, look=None, face=None)[0], 200)
+        self.assertNotIn("given", self.rows()["claude-a"])
 
     def test_a_room_that_cannot_be_read_leaves_the_list(self):
         self.assertIn("members", self.rows()["desk"])
@@ -312,3 +378,24 @@ class RoomChatTests(RoomCase):
         # Where its icon belongs is not known now, so nothing is stored in the wrong place.
         self.assertEqual(self.give("claude-a", name="Day desk", face="owl")[0], 503)
         self.assertNotIn("given", self.rows()["claude-a"])
+
+
+class RoomProfileTests(RoutesCase):
+    blocks = (("orchard", [row_of("moss"), row_of("rivet", profile={"name": "Rivet"})]),)
+
+    def test_partial_room_edits_keep_the_catalog_name(self):
+        garden = self.made()["id"]
+        for name, change in (("Moss", {"look": "rose"}), ("Moss", {"handle": "rivet-alt"}),
+                             ("Rivet", {"look": "rose"})):
+            with self.subTest(name=name, change=change):
+                self.rooms.set_profile("rivet", name, "teal", None)
+                for room_id in (garden, "orchard"):
+                    self.rooms.apply_profile(room_id, "rivet")
+                with store.transaction("orchard") as tx:
+                    self.assertIsNone(members.Profiles.stored(tx)["rivet"]["name"])
+
+                status, answer = self.call("/api/room/profile", {"room": "orchard", "member": "rivet", **change})
+                self.assertEqual(status, 200, answer)
+                snapshot = json.loads(api.snapshot(pipeline.real_gates(), garden))
+                shown = next(member["profile"]["name"] for member in snapshot["members"] if member["id"] == "rivet")
+                self.assertEqual((shown, self.rooms.profile_of("rivet")["name"]), (name, name))
