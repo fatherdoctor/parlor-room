@@ -53,37 +53,37 @@ of each step without colors, the cursor and the two readings. Addresses, the scr
 which can name a plan or an account, are taken out. **Read the file before you publish it:** the check cannot know every
 name. The tests then read each recorded screen again after every change of Parlor Room.
 
-## Run it by itself
+## Run it after an update
 
-This is an example; nothing installs it. A daily timer compares the version with the last one and runs the check
-only on a change. Save the script as `~/.local/bin/screen-check-on-change` and make it executable:
+This command checks only the programs whose version changed since its last run, without `--turn`. The first run checks
+each one that is installed. Run it as the account that runs the agents, from the root of the checkout:
 
-```sh
-#!/bin/sh
-# screen-check-on-change NAME...
-cd "$HOME/parlor-room" || exit 1
-state="${XDG_STATE_HOME:-$HOME/.local/state}/parlor-screen-check"
-mkdir -p "$state" || exit 1
-result=0
-for name in "$@"; do
-  now=$("$name" --version </dev/null) || now="no version"
-  [ "$now" = "$(cat "$state/$name" 2>/dev/null)" ] && continue
-  python3 -m probes.screen_check "$name"
-  case $? in
-    0|2) printf '%s\n' "$now" > "$state/$name" ;;
-    *) result=1 ;;  # Not saved, so tomorrow it runs again.
-  esac
-done
-exit $result
-```
+    python3 -m probes.after_update STATE FINDING
 
+`STATE` and `FINDING` are two files of your choice; the command makes them. `STATE` keeps the last checked version of
+each program. `FINDING` keeps the last finding of each program: the old and the new version, `pass`, `fail` or
+`could not run`, the failing steps, and the line of the check. It sends no message, so read the file or the exit code:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Nothing changed, or each check passed. An older `fail` stays in `FINDING` until that program changes |
+| 1 | A check failed: Parlor Room reads a step wrongly |
+| 3 | A check could not run, or no program is on the `PATH`. It runs again next time |
+| 2 | One of the two files cannot be used |
+| 130 | It was stopped |
+
+A failed version is kept too, so it is not checked again. To check a program again, or to forget one that you removed,
+take its entry out of `STATE`.
+
+**From a scheduler.** This is an example of a daily timer; nothing installs it.
 `~/.config/systemd/user/screen-check.service`:
 
 ```ini
 [Service]
 Type=oneshot
+WorkingDirectory=%h/parlor-room
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=%h/.local/bin/screen-check-on-change claude agy
+ExecStart=/usr/bin/env python3 -m probes.after_update %h/.local/state/parlor-screen-check/state.json %h/.local/state/parlor-screen-check/finding.json
 ```
 
 `~/.config/systemd/user/screen-check.timer`:
@@ -97,5 +97,6 @@ Persistent=true
 WantedBy=timers.target
 ```
 
-Then `systemctl --user enable --now screen-check.timer`. A wrong reading makes the service fail: see it with
-`systemctl --user --failed`, and read the line with `journalctl --user -u screen-check`.
+Then `systemctl --user enable --now screen-check.timer`. A wrong reading makes that run of the
+service fail, but the next run is good again when nothing changed; `finding.json` keeps the failure. The lines are also
+in `journalctl --user -u screen-check`.
