@@ -535,4 +535,10 @@ leaves a `set_hidden` audit record without the chat ID. Hidden agent rows leave 
 gets the names of hidden rows that are linked now. Hiding is presentation only: it changes no access, stream, grant,
 room or conversation. An absent saved ID can still be restored.
 
+An owner can change the quick links with `POST /api/settings/links`. The route checks Host, Origin, the sign-in
+cookie and owner role, then checks revocation again under the access lock. It validates both the old and new lists
+of labels and HTTP or HTTPS URLs, with up to 20 links in each. If the old list no longer matches the saved list,
+the answer is `409` with `{"error": "links_changed"}`. The route leaves a `set_links` audit record without the
+labels or URLs and saves the list as JSON beside the access file, with `.links` appended to its name.
+
 With `POST /api/room/person` an owner changes how the person is shown in the rooms: a chat name, one of eight color names and a face word. It refuses a name that a reader could take for a member, leaves a `room_person` audit record without the name, and no agent gets the values.
