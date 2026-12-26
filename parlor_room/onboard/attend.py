@@ -49,9 +49,12 @@ of the one agent that `find.agents` gives for this thread and this app-server so
 `wait_end` first, a start script as `python3 -m parlor_room.onboard.attend --wait-end PATH`. After the limit nothing may
 be started, and the note `app_server.json` names the old process for the bridge of each agent at that path.
 
-**The permission requests.** When the server runs as another account than the agent, a terminal has a third socket
-beside its send gate, for a producer of the provider's requests (`permission_relay.py`). With one account for both
-there is none. Nothing attaches a producer here, and without one no capability is shown.
+**The permission requests.** When the server runs as another account than the agent, a Claude Code terminal has a
+third socket beside its send gate, for the hook of `claude_permissions.py` (`permission_relay.py`). With one account
+for both there is none, and Gemini CLI has no producer, so it has none either. The relay takes a producer only while
+the mark `permissions.on` is there; it is read at each question, so `permissions off` ends an attached one at the next
+look or list. While the relay is there, the mark is there and the link lets the page send, each look puts
+`"approvals": true` into the link, and takes the field away otherwise.
 
 **The rule.** Before the first allowed wake of a Claude Code agent the helper adds the one rule of
 `permission_rule.py`.
@@ -83,6 +86,7 @@ from types import SimpleNamespace
 from ..audit import audit
 from ..version import version
 from . import ask_server, member_files, permission_rule
+from .claude_permissions import MARK as PERMISSIONS_MARK
 from .paths import socket_folder
 
 try:
@@ -743,8 +747,8 @@ class Helper:
         return row if isinstance(row, dict) and row.get("id") == self.id else None
 
     def renew_link(self, path=None, process=None):
-        """Name the conversation, the process or both in the link, in one rename. True when the link names them
-        after the call. The caller holds `files`."""
+        """Name the conversation, the process or both in the link, and whether the page answers permission requests,
+        in one rename. True when the link says so after the call. The caller holds `files`."""
         target = self.told.get("link")
         if not isinstance(target, str) or os.path.basename(target) != f"{self.id}.json":
             return False
@@ -758,6 +762,11 @@ class Helper:
         if process is not None:
             wanted["owner_process"] = dict(process)
             self.idle_owed = self.idle_owed or row.get("owner_process") != process
+        # The page offers answers only where it may send, and only while the owner of the agent has them on.
+        if self.permissions is not None and self.permissions.is_wanted() and row.get("send") is True:
+            wanted["approvals"] = True
+        else:
+            wanted.pop("approvals", None)
         if wanted == row:
             return True
         row = wanted
@@ -894,13 +903,15 @@ class Helper:
 
     def open_permissions(self, gate):
         """The private endpoint for a producer of permission requests. The input of the agent does not depend on it, so
-        a path that is in use or too long leaves only this part out."""
-        if not separated(gate.caller_uid, gate.uid):
+        a path that is in use or too long leaves only this part out. Only Claude Code has a producer."""
+        if self.program != "claude" or not separated(gate.caller_uid, gate.uid):
             return
         endpoint = gate.endpoint.with_name(gate.endpoint.name + "-permission")
-        self.permissions = gate.permissions = PermissionRelay(gate)
+        relay = PermissionRelay(gate, wanted=lambda: os.path.lexists(self.folder / PERMISSIONS_MARK))
         try:
-            self.bind(endpoint, ProducerHandler, relay=self.permissions)
+            self.bind(endpoint, ProducerHandler, relay=relay)
+            # Only with its socket: the link must not offer answers that no hook can reach.
+            self.permissions = gate.permissions = relay
             os.chmod(endpoint, 0o600)
         except OSError as error:
             audit("permission_producer", "not_bound", code=type(error).__name__)
