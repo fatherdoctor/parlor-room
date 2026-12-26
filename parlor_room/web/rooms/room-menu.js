@@ -83,13 +83,26 @@ function NameForm({ roomId, label, onDone }) {
   const [name, setName] = useState(label);
   const [note, setNote] = useState("");
   const field = useRef(null);
+  const windowBox = useRef(null);
   const sent = useRef(false);
   // The room as it was when the person began, so that a change of another device meanwhile is seen.
   const known = useRef(null);
   useLayoutEffect(() => {
+    const media = window.matchMedia("(min-width: 44.0625rem)");
+    const update = () => {
+      const box = windowBox.current;
+      const focused = document.activeElement;
+      if (box.open) box.close();
+      if (media.matches) box.showModal();
+      else box.show();
+      if (box.contains(focused)) focused.focus({ preventScroll: true });
+    };
+    update();
+    media.addEventListener("change", update);
     field.current.focus();
     field.current.select();
     known.current = readRoom(roomId);
+    return () => media.removeEventListener("change", update);
   }, []);
 
   async function send(next, again = true) {
@@ -133,30 +146,33 @@ function NameForm({ roomId, label, onDone }) {
   }
 
   return html`
-    <form class="name-form name-edit" noValidate onSubmit=${save} onKeyDown=${event => {
-      if (event.key !== "Escape" || event.isComposing) return;
-      // The shell leaves a handled Escape alone and keeps the chat list open.
-      event.preventDefault();
-      onDone();
-    }}>
-      <input type="text" aria-label="Name of the room" autocomplete="off" maxlength="60" ref=${field} value=${name}
-        onInput=${event => setName(event.currentTarget.value)} />
-      ${offer && html`<${Pictures} offer=${offer} chosen=${chosen} onChoose=${setPicked} />`}
-      <p class="refusal" role="alert">${note}</p>
-      <div class="actions">
-        <button type="button" class="secondary" onClick=${onDone}>Cancel</button>
-        <button type="submit" class="primary" disabled=${!name.trim()}>Save</button>
-      </div>
-    </form>
+    <dialog class="room-rename-window desktop-window desktop-compact" ref=${windowBox} aria-label="Rename room"
+      onCancel=${event => { event.preventDefault(); onDone(); }}>
+      <h2 class="room-rename-heading">Rename room</h2>
+      <form class="name-form name-edit" noValidate onSubmit=${save} onKeyDown=${event => {
+        if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+        // The shell leaves a handled Escape alone and keeps the chat list open.
+        event.preventDefault();
+        onDone();
+      }}>
+        <input type="text" aria-label="Name of the room" autocomplete="off" maxlength="60" ref=${field} value=${name}
+          onInput=${event => setName(event.currentTarget.value)} />
+        ${offer && html`<${Pictures} offer=${offer} chosen=${chosen} onChoose=${setPicked} />`}
+        <p class="refusal" role="alert">${note}</p>
+        <div class="actions desktop-actions">
+          <button type="button" class="secondary" onClick=${onDone}>Cancel</button>
+          <button type="submit" class="primary" disabled=${!name.trim()}>Save</button>
+        </div>
+      </form>
+    </dialog>
   `;
 }
 
 export function RoomName({ roomId, label, act, setAct }) {
   const renaming = act === "rename";
-  // A hidden title still names the region of the room.
   return html`
     <div class="room-name">
-      <h1 id="room-title" hidden=${renaming} title=${label}>${label}</h1>
+      <h1 id="room-title" title=${label}>${label}</h1>
       ${renaming && html`<${NameForm} roomId=${roomId} label=${label} onDone=${() => {
         setAct(null);
         focusMore();

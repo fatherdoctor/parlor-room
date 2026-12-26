@@ -282,7 +282,7 @@ for (const width of [360, 1280]) {
       await kite.locator("[role=alert]").filter({ hasText: /\S/ }).waitFor();
       await page.keyboard.press("Enter");
       await page.waitForFunction(() => document.querySelectorAll(".old-name").length === 1);
-      const sent = ["/api/room/profile", { room: "desk", member: "claude-a", name: "Juniper", look: "teal", face: null, free: "kite" }];
+      const sent = ["/api/room/profile", { room: "desk", member: "claude-a", free: "kite" }];
       assert.deepEqual(sends, [sent, sent], "the present values, and not the edit");
       assert.match(await lines.textContent(), /@scout/);
       assert.equal(await field.inputValue(), "An edit");
@@ -452,6 +452,7 @@ test("the person's own dialog saves name, color and face, and the room shows the
     assert.equal(await page.locator(`${place}[data-color="green"] .face[data-face="fox"]`).first().isVisible(), true, place);
     await page.locator("#open-menu").click();
     await page.getByRole("menuitem", { name: "Settings" }).click();
+    if (width > 704) await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Your name and icon" }).click();
     await page.locator(".person-choice", { hasText: "Juniper" }).click();
     await dialog.waitFor();
     assert.equal(await field.inputValue(), "Juniper");

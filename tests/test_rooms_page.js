@@ -289,6 +289,7 @@ for (const width of WIDTHS) {
       const box = await dialog.boundingBox();
       assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= 740, JSON.stringify(box));
       if (width === 360) assert.ok(box.y + box.height >= 739 && box.width === 360, "a sheet from below");
+      else assert.equal(Math.round(box.width), 544, "a compact desktop window");
 
       assert.equal(await create.isDisabled(), true);
       await dialog.getByLabel("Name", { exact: true }).fill(" Garden ");
@@ -1089,4 +1090,26 @@ test("on a phone Rename has room beside four agents", async () => {
     }));
     assert.ok(form.left <= cancel.left && cancel.right <= save.left && save.right <= form.right, JSON.stringify([form, cancel, save]));
   }, { width: 360, rooms: [garden] });
+});
+
+test("room rename keeps one draft through viewport changes and snapshots", async () => {
+  await withPage(async ({ page, choose, emit, dots, hasFocus }) => {
+    await choose("Rename");
+    const dialog = page.locator(".room-rename-window");
+    const field = page.getByRole("textbox", { name: "Name of the room" });
+    await field.fill("Orchard draft");
+    assert.equal(await dialog.evaluate(node => node.matches(":modal")), true);
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.waitForFunction(() => !document.querySelector(".room-rename-window").matches(":modal"));
+    assert.equal(await page.locator(".name-edit").count(), 1);
+    assert.equal(await field.inputValue(), "Orchard draft");
+    await emit(snapshotOf(garden));
+    assert.equal(await field.inputValue(), "Orchard draft");
+    await page.setViewportSize({ width: 1280, height: 740 });
+    await page.waitForFunction(() => document.querySelector(".room-rename-window").matches(":modal"));
+    assert.equal(await field.inputValue(), "Orchard draft");
+    await page.keyboard.press("Escape");
+    await field.waitFor({ state: "detached" });
+    assert.equal(await hasFocus(dots), true);
+  }, { rooms: [garden] });
 });
