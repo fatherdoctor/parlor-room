@@ -21,6 +21,12 @@ const PICTURE_UNSENT = "The picture did not reach the agent. Nothing was sent.";
 const PICTURE_LEFT = "A picture is still in the box of the terminal. Remove it there.";
 export const PICTURE_LOST = "Not sent. The picture is lost. Tap to get the text back";
 export const PICTURE_ASIDE = "Your draft is put aside there. Ctrl+S brings it back.";
+// A message that left the agent's queue unread was never read, so its text goes back into the box of its chat
+// (unreadReturns). A message that may have arrived never gets these words.
+export const UNREAD_BACK = "Nobody read it. The text is back in the box, ready to change.";
+export const UNREAD_FILES_GONE = "Its files are gone.";
+// A message of pictures alone has no text to bring back; its line says so instead of claiming a text.
+export const UNREAD_PICTURES = "Nobody read it. It was pictures alone, and its files are gone.";
 // A message that nobody confirmed and an entry with the same text belong together only when the entry came soon after it.
 // Another device can send the same words. The clocks of the device and the server can differ.
 const LATE_ENTRY_S = 600;
@@ -229,6 +235,21 @@ function reconcilePictures(state, matched) {
   return changed;
 }
 
+// The messages that left the agent's queue unread: somebody took them out of the queue, or the session ended, and
+// nobody has read them. A message that may have arrived is never one of these. Each text goes back into the draft of
+// its chat, before the draft that is there, and the copies go to the composer: it draws the text in the box, ready to
+// change, and says that the files of a message with pictures are gone.
+export function unreadReturns(state) {
+  const back = (state?.takenBack?.length ? state.outbox ?? [] : [])
+    .filter(copy => state.takenBack.includes(copy.mark) && ["sent", "delivered"].includes(copy.delivery));
+  if (!back.length) return back;
+  state.outbox = state.outbox.filter(copy => !back.includes(copy));
+  state.draft = [...back.map(copy => copy.text), state.draft ?? ""].filter(text => text.trim()).join("\n");
+  state.draftGeneration = state.generation ?? state.lastGeneration;
+  state.unreadBack = [...(state.unreadBack ?? []), ...back];
+  return back;
+}
+
 // Moves each message to its next state. An entry of the transcript takes the place of its message and keeps the mark
 // (`state.matchedEventIds`). The server reports only on the newest message that the session took, from any device, and names
 // it (`state.deliveryId`). Returns true when a row changed.
@@ -244,12 +265,9 @@ export function reconcileOutbox(state) {
     settle(named, now);
     changed = true;
   }
-  // The agent had the message in its queue, and somebody took it out or the session ended. Nobody has read it.
-  for (const copy of state?.takenBack?.length ? state.outbox ?? [] : []) {
-    if (!state.takenBack.includes(copy.mark) || !["sent", "delivered"].includes(copy.delivery)) continue;
-    settle(copy, "unsure");
-    changed = true;
-  }
+  // The agent had the message in its queue, and somebody took it out or the session ended. Nobody has read it, so
+  // its text goes back into the draft of its chat (unreadReturns), and the composer draws it in the box.
+  if (unreadReturns(state).length) changed = true;
   const matched = state?.matchedEventIds ?? new Set();
   const others = state ? state.othersEventIds ??= new Set() : null;
   if (reconcilePictures(state, matched)) changed = true;
