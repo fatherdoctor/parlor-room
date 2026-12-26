@@ -55,6 +55,10 @@ def post(state, route, body, *, key=None, dial=pins.connect):
     except pins.PinsError:
         raise RemoteError("unreachable") from None
     secure = client.sock
+    # Which certificate this connection has: read before the reply closes the socket, never from the reply.
+    certificate = getattr(secure, "getpeercert", None)
+    der = certificate(binary_form=True) if certificate else None
+    served = pins.pin(der) if der else None
     timer = threading.Timer(protocol.CONNECTOR_TIMEOUT_SECONDS, _stop_read, (secure,))
     timer.daemon = True
     try:
@@ -76,6 +80,8 @@ def post(state, route, body, *, key=None, dial=pins.connect):
         if len(raw) != int(lengths[0]):
             raise RemoteError("invalid_reply")
         value = protocol.parse_body(raw, REPLY_LIMIT)
+        if route == protocol.HELLO:
+            value["served_pin"] = served
         if response.status != 200:
             delay = value.get("retry_after")
             word = value.get("error")
@@ -171,18 +177,26 @@ class Connector:
                 raise RemoteError("invalid_reply")
             prior_revision = state["revision"]
             state["revision"] = revision
+            # The first pin is the current certificate, a second one is staged. Once the staged one is served,
+            # the old one retires.
+            served, held = answer.get("served_pin"), list(state["pins"])
+            if len(state["pins"]) == 2 and served == state["pins"][1]:
+                del state["pins"][0]
             next_pin = answer.get("next_pin")
             if next_pin is not None:
                 pins.pins_of([next_pin])
                 if next_pin not in state["pins"]:
                     if len(state["pins"]) == 2:
-                        raise RemoteError("unexpected_pin")
+                        # A staged pin that was never served gives way only over the current certificate.
+                        if served != state["pins"][0]:
+                            raise RemoteError("unexpected_pin")
+                        del state["pins"][1]
                     state["pins"].append(next_pin)
             if pending:
                 state.update(key=key, rekey=None)
             if answer["rekey"] and not pending:
                 state["rekey"] = {"key": secrets.token_hex(32), "ack": False}
-            if pending or answer["rekey"] or next_pin is not None or prior_revision != revision:
+            if pending or answer["rekey"] or state["pins"] != held or prior_revision != revision:
                 self.store.write(state)
             self.hello_at = self.mono()
             self.sent.clear()

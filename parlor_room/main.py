@@ -60,6 +60,7 @@ def remote_listeners(settings):
             remote.module(name)
     except remote.NotBuilt:
         raise ValueError("The remote listeners are not built in this version") from None
+    settings.check_remote_access()
     return remote.module("listener").running(settings)
 
 
