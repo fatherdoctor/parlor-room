@@ -71,6 +71,9 @@ async function withDevices(run, { me = withPasskeys(), answer = () => undefined,
     const openSettings = async () => {
       await page.locator("#open-menu").click();
       await page.locator("#open-settings").click();
+      if (width >= 705) {
+        await dialog.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Devices" }).click();
+      }
       await dialog.locator(".device").first().waitFor();
     };
     await openSettings();
@@ -110,7 +113,6 @@ test("a press and one touch give the link, which is copied or selected", async (
   for (const clipboard of [true, false]) {
     await withDevices(async ({ page, dialog, sends, button, link, add }) => {
       await button.click();
-      await page.locator("dialog[open]").getByRole("heading", { name: /add a device/ }).waitFor();
       assert.equal(await link.count(), 0, "no link before the touch");
       await page.waitForFunction(() => window.sheets.length === 1);
       await page.evaluate(() => window.sheets[0].press());
@@ -127,9 +129,14 @@ test("a press and one touch give the link, which is copied or selected", async (
       assert.ok(!kept.includes("#passkey="), "the link is in no storage and not in the address");
 
       // A cancelled touch for another link takes nothing away.
+      await dialog.locator(".device-link-window").getByRole("button", { name: "Close" }).click();
+      const show = dialog.getByRole("button", { name: "Show current link" });
+      await show.waitFor();
       await add(1, "cancel");
-      await page.locator("dialog:not(#settings-dialog)[open]").waitFor({ state: "detached" });
-      assert.equal(await link.count(), 1);
+      await page.waitForFunction(() => !document.querySelector(".device-add button[aria-disabled]"));
+      await show.click();
+      await link.waitFor();
+      assert.deepEqual(sends, [[{}, false], [{}, true], [{}, false]], "only Add a device makes a fresh request");
     }, { clipboard });
   }
 });
@@ -137,7 +144,7 @@ test("a press and one touch give the link, which is copied or selected", async (
 test("the link goes when Settings closes, when its time ends, and when the identity ends", async () => {
   const change = (page, extra) => page.evaluate(async value => (await import("/core/me.js")).setMe(value), { ...withPasskeys(), ...extra });
   const cases = {
-    "Settings closes": [600, async ({ dialog }) => dialog.getByRole("button", { name: "Done" }).click()],
+    "Settings closes": [600, async ({ dialog }) => dialog.getByRole("button", { name: "Close settings" }).click()],
     "the time ends": [3,async ({ dialog }) => dialog.getByRole("button", { name: "Copy", exact: true }).focus()],
     "another person": [600, ({ page }) => change(page, { account: "moss" })],
     "another revision": [600, ({ page }) => change(page, { revision: 2 })],
@@ -147,11 +154,18 @@ test("the link goes when Settings closes, when its time ends, and when the ident
     await withDevices(async site => {
       await site.add(0, "press");
       await site.link.waitFor();
+      const show = site.dialog.getByRole("button", { name: "Show current link" });
+      if (name !== "the time ends") {
+        await site.dialog.locator(".device-link-window").getByRole("button", { name: "Close" }).click();
+        await show.waitFor();
+      }
       await end(site);
       await site.link.waitFor({ state: "detached" });
+      await show.waitFor({ state: "detached" });
       if (name === "Settings closes") {
         await site.openSettings();
         assert.equal(await site.link.count(), 0, name);
+        assert.equal(await show.count(), 0, name);
       }
       if (name === "the time ends") assert.ok(await site.button.evaluate(node => node === document.activeElement), "the focus is not lost");
     }, { seconds });
@@ -163,14 +177,14 @@ test("an answer that comes after Settings closed shows no link", async () => {
   const held = new Promise(resolve => { release = resolve; });
   await withDevices(async ({ page, dialog, sends, link, add, openSettings }) => {
     await add(0, "press");
-    await page.locator("dialog:not(#settings-dialog)[open]").waitFor({ state: "detached" });
-    await dialog.getByRole("button", { name: "Done" }).click();
+    await dialog.getByRole("button", { name: "Close settings" }).click();
     const answered = page.waitForResponse(`${origin}/api/devices/link`);
     release();
     await answered;
     await openSettings();
     await page.waitForTimeout(200);
     assert.equal(await link.count(), 0);
+    assert.equal(await dialog.getByRole("button", { name: "Show current link" }).count(), 0);
     assert.equal(sends.length, 2);
   }, { answer: async touched => { if (touched) await held; } });
 });

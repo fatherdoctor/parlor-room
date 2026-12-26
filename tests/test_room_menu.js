@@ -137,6 +137,28 @@ test("the menu works by keyboard, and Escape gives the focus back to the face", 
   });
 });
 
+test("wide member menu anchors to its opener and the question is centered", async () => {
+  await withRoom(async ({ page, menu, acts }) => {
+    const face = page.locator('.room-side .member[data-color]:not([data-role]) button.name').first();
+    await face.click();
+    const anchor = await face.boundingBox(), panel = await menu.boundingBox();
+    assert.ok(Math.abs(panel.x - Math.max(8, Math.min(anchor.x, 1280 - panel.width - 8))) <= 1);
+    assert.ok(Math.abs(panel.y - anchor.y - anchor.height - 8) <= 1 || panel.y + panel.height <= anchor.y);
+    await menu.getByRole("menuitem", { name: "Remove from room" }).click();
+    const question = await menu.boundingBox();
+    assert.ok(Math.abs(question.x + question.width / 2 - 640) < 2);
+    assert.ok(Math.abs(question.y + question.height / 2 - 360) < 2);
+    assert.deepEqual(await menu.locator(".actions button").allTextContents(), ["Cancel", "Remove"]);
+    assert.equal(await menu.getByRole("button", { name: "Cancel" }).evaluate(node => node === document.activeElement), true);
+    await page.mouse.click(question.x + 12, question.y + 12);
+    assert.equal(await menu.isVisible(), true, "clicking inside the window leaves the question open");
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "detached" });
+    assert.equal(await face.evaluate(node => node === document.activeElement), true);
+    assert.deepEqual(acts, []);
+  });
+});
+
 test("Open session shows the agent's own chat", async () => {
   await withRoom(async ({ page, choose }) => {
     await page.locator('.room-side .member[data-color]:not([data-role]) button.name').first().click();

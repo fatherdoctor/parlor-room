@@ -1,6 +1,7 @@
 // The one menu of a face: the same in the head, in the list of the members and at a message. It is a modal dialog, so the
 // browser keeps the focus in it, closes it on Escape and gives the focus back to the button that opened it.
 import { request } from "../core/api.js";
+import { anchorDialog } from "../lib/anchored-dialog.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Face, formalName, memberName, providerWords, stateWords } from "./members.js";
 import { loadRenameStyle } from "./rename.js";
@@ -28,24 +29,12 @@ export async function changeMember(action, roomId, memberId, extra) {
 
 export const isSheet = () => matchMedia("(max-width: 44rem)").matches;
 
-// Below the face, or above it near the end of the page. The margin of the menu keeps it away from every edge.
-function place(node, at) {
-  if (isSheet()) return node.removeAttribute("style"); // room-feed.css puts it at the lower edge.
-  const edge = parseFloat(getComputedStyle(node).marginLeft);
-  const { width, height } = node.getBoundingClientRect();
-  const { clientWidth, clientHeight } = document.documentElement;
-  const below = at.bottom + 4;
-  const top = below + height > clientHeight - edge ? at.top - height - 4 : below;
-  node.style.left = `${Math.max(0, Math.min(at.left, clientWidth - width - edge) - edge)}px`;
-  node.style.top = `${Math.max(0, Math.min(top, clientHeight - height - edge) - edge)}px`;
-}
-
-// `at` is the box of the face or name that was pressed, and `offers` has the words of the entries that work here.
+// `opener` is the face or name that was pressed, and `offers` has the words of the entries that work here.
 // `openChat` is null for a member without a chat in the list, `listName` is the name of the same agent in the chat list, and
 // `rename` is null when the server cannot rename. With no entry left, the menu only says who the member is. The formal
 // name stands in the menu whenever it differs from the chat name, also for a member the list has not named yet.
 // `refused` is the word of its endpoint when it could not wake the member.
-export function MemberMenu({ roomId, member, at, offers, refused: word, openChat, listName, rename, onClose }) {
+export function MemberMenu({ roomId, member, opener, offers, refused: word, openChat, listName, rename, onClose }) {
   const dialog = useRef(null);
   // While the question stands, the side of its Remove: "start" or "end".
   const [asking, setAsking] = useState(null);
@@ -60,7 +49,11 @@ export function MemberMenu({ roomId, member, at, offers, refused: word, openChat
     dialog.current.showModal();
     if (rename) loadRenameStyle();
   }, []);
-  useLayoutEffect(() => { place(dialog.current, at); });
+  useLayoutEffect(() => {
+    if (!asking) return anchorDialog(dialog.current, opener);
+    dialog.current.style.removeProperty("left");
+    dialog.current.style.removeProperty("top");
+  }, [asking, opener]);
   useLayoutEffect(() => { (dialog.current.querySelector(".cancel") ?? dialog.current.querySelector("button"))?.focus(); }, [asking]);
 
   async function run(action, extra, words) {
@@ -96,6 +89,17 @@ export function MemberMenu({ roomId, member, at, offers, refused: word, openChat
     const { x, y, time } = asked.current;
     return event.detail > 1 || (event.timeStamp - time < 1000 && Math.hypot(event.clientX - x, event.clientY - y) < 16);
   }
+
+  function closeFromBackdrop(event) {
+    const node = dialog.current;
+    if (event.target !== node || byHabit(event)) return;
+    if (isSheet()) return node.close();
+    if (!asking) return; // The shared anchor handles the wide menu's backdrop.
+    const { left, top, right, bottom } = node.getBoundingClientRect();
+    const { clientX: x, clientY: y } = event;
+    if (x < left || x > right || y < top || y > bottom) node.close();
+  }
+
   const cancel = html`<button type="button" key="cancel" class="secondary cancel" onClick=${event => {
     if (byHabit(event)) return;
     setAsking(null);
@@ -118,8 +122,8 @@ export function MemberMenu({ roomId, member, at, offers, refused: word, openChat
   ].filter(Boolean);
   // A press beside the menu lands on the dialog itself.
   return html`
-    <dialog class="member-menu" ref=${dialog} aria-label=${name} onClose=${onClose} onKeyDown=${press}
-      onClick=${event => event.target === dialog.current && !byHabit(event) && dialog.current.close()}>
+    <dialog class=${`member-menu ${asking ? "member-question desktop-window desktop-question" : "desktop-panel"}`}
+      ref=${dialog} aria-label=${name} onClose=${onClose} onKeyDown=${press} onClick=${closeFromBackdrop}>
       <div class="menu-body">
         <div class="member" data-color=${member.color}>
           <${Face} member=${member} state />
@@ -129,8 +133,8 @@ export function MemberMenu({ roomId, member, at, offers, refused: word, openChat
         </div>
         ${asking ? html`
           <p>Remove ${name} from this room? Its session goes on.</p>
-          <div class="actions">
-            ${asking === "start" ? [remove, cancel] : [cancel, remove]}
+          <div class="actions desktop-actions">
+            ${isSheet() && asking === "start" ? [remove, cancel] : [cancel, remove]}
           </div>` : entries.length > 0 && html`<div class="menu-items" role="menu" aria-label=${name}>${entries}</div>`}
         <p class="menu-note" role="status">${note === NUDGED.sent && REFUSED[word] || note}</p>
       </div>

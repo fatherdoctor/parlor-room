@@ -34,6 +34,7 @@ function AddAnother() {
 
 function AddDialog() {
   const dialog = useRef(null);
+  useLayoutEffect(() => { dialog.current?.classList.add("desktop-window", "desktop-compact"); }, []);
   return html`
     <${RoomsDialog} dialog=${dialog} title="Add another agent" onClose=${() => adding.update(() => false)}>
       <${FirstAgent} titled=${false} onAllowed=${() => dialog.current?.close()} />

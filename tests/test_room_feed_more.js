@@ -621,6 +621,7 @@ test("the row counts what this device has not shown, and opening the room ends t
     await row.click();
     await page.waitForFunction(() => window.testStream.url.startsWith("/api/room/events"));
     await emit(snapshotOf(span(1, 13)));
+    await waitForSeq(page, 13);
     await row.locator(".unread").waitFor({ state: "detached" });
     const seen = await page.evaluate(() => JSON.parse(localStorage.getItem("parlor-room:room-seen:desk")));
     assert.deepEqual(seen, { generation: fixture.room_generation, seq: 13 });

@@ -72,3 +72,11 @@
 
 /* On a small page the form scrolls under its two buttons. */
 .rename .actions { position: sticky; inset-block-end: -1rem; display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; margin: 0 -1rem -1rem; padding: .5rem 1rem 1rem; background: var(--panel); }
+
+@media (min-width: 44.0625rem) {
+  .rename .actions { display: flex; justify-content: end; }
+}
+@media (min-width: 44.0625rem) and (any-pointer: coarse) {
+  .rename button { min-width: 44px; min-height: 44px; }
+  .rename .colors { grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); }
+}

@@ -59,7 +59,8 @@ async function withPeople(run, { site = people(), answer = () => undefined, list
     const row = id => dialog.locator(`[data-account="${id}"]`);
     const listed = page.waitForResponse(`${origin}/api/accounts`);
     await page.evaluate(() => document.getElementById("settings-dialog").showModal());
-    await listed;
+    const response = await listed;
+    if (width >= 705 && response.status() !== 503) await dialog.getByRole("button", { name: "People", exact: true }).click();
     await run({
       page, sends, site, dialog, row,
       open: async id => {

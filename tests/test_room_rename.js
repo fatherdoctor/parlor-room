@@ -26,10 +26,10 @@ const juniper = { ...withHandles[0], handle: "juniper", handles: ["juniper", "ki
   reserved: ["kite", "scout"].map(handle => ({ handle, until: LAST_DAY })), profile: { name: "Juniper", look: "teal", face: null } };
 
 async function withRoom(run, { list = members, removed = [], sessions = [desk], answer = () => ({ json: { profile: NONE } }),
-  viewport = { width: 1280, height: 720 } } = {}) {
+  viewport = { width: 1280, height: 720 }, hasTouch = false } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
-    const page = await browser.newPage({ viewport });
+    const page = await browser.newPage({ viewport, hasTouch });
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.addInitScript(() => {
@@ -79,6 +79,34 @@ async function withRoom(run, { list = members, removed = [], sessions = [desk], 
     await browser.close();
   }
 }
+
+test("color choices fit and respond on narrow and wide touch screens", async () => {
+  for (const viewport of [{ width: 390, height: 844 }, { width: 1180, height: 820 }]) {
+    await withRoom(async ({ page, dialog, open, face }) => {
+      assert.equal(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches), true);
+      await open(face(1));
+      const colors = dialog.locator(".colors");
+      const choices = colors.locator("button");
+      assert.equal(await choices.count(), 8);
+      if (viewport.width === 390) {
+        const tracks = await colors.evaluate(node => {
+          const { gridTemplateColumns, gridTemplateRows } = getComputedStyle(node);
+          return [gridTemplateColumns.split(" ").length, gridTemplateRows.split(" ").length];
+        });
+        assert.deepEqual(tracks, [4, 2]);
+        for (const choice of await choices.all()) {
+          await choice.tap();
+          assert.equal(await choice.getAttribute("aria-pressed"), "true");
+        }
+      } else {
+        for (const button of await dialog.getByRole("button").all()) {
+          const box = await button.boundingBox();
+          assert.ok(box.width >= 44 && box.height >= 44, JSON.stringify(box));
+        }
+      }
+    }, { viewport, hasTouch: true });
+  }
+});
 
 test("the dialog sends the three values once, and the room shows them with the next snapshot", async () => {
   let release;
@@ -282,7 +310,7 @@ for (const width of [360, 1280]) {
       await kite.locator("[role=alert]").filter({ hasText: /\S/ }).waitFor();
       await page.keyboard.press("Enter");
       await page.waitForFunction(() => document.querySelectorAll(".old-name").length === 1);
-      const sent = ["/api/room/profile", { room: "desk", member: "claude-a", name: "Juniper", look: "teal", face: null, free: "kite" }];
+      const sent = ["/api/room/profile", { room: "desk", member: "claude-a", free: "kite" }];
       assert.deepEqual(sends, [sent, sent], "the present values, and not the edit");
       assert.match(await lines.textContent(), /@scout/);
       assert.equal(await field.inputValue(), "An edit");
@@ -452,6 +480,7 @@ test("the person's own dialog saves name, color and face, and the room shows the
     assert.equal(await page.locator(`${place}[data-color="green"] .face[data-face="fox"]`).first().isVisible(), true, place);
     await page.locator("#open-menu").click();
     await page.getByRole("menuitem", { name: "Settings" }).click();
+    if (width > 704) await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Your name and icon" }).click();
     await page.locator(".person-choice", { hasText: "Juniper" }).click();
     await dialog.waitFor();
     assert.equal(await field.inputValue(), "Juniper");
