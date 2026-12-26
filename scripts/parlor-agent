@@ -471,9 +471,7 @@ def check_setup_and_join():
     if service.exists() and wizard.service_word(str(CONFIG), command=True) in service.read_text(errors="replace"):
         raise Stop("Nothing was removed. The user service runs this page. Run this first, and then remove again:\n"
                    f"  systemctl --user disable --now {wizard.SERVICE} && rm {shlex.quote(str(service))}")
-    # `leave` keeps agent.json and takes helper.json away last, so the two together are an agent that is still linked.
-    linked = sorted(path.parent.name for path in (BASE / "agents").glob("*/agent.json")
-                    if os.path.lexists(path.with_name("helper.json")))
+    linked = sorted(path.parent.name for path in (BASE / "agents").glob("*/agent.json"))
     if linked:
         raise Stop("Nothing was removed. Agents are still linked here. Run parlor-room leave first, and then remove again:\n"
                    + "\n".join(f"  ./parlor-room leave {shlex.quote(name)}" for name in linked))

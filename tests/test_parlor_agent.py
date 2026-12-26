@@ -332,12 +332,15 @@ class FirstInstallTests(unittest.TestCase):
         for label in ("Garden team", "Kitchen plans"):
             self.assertIn(label, said)
         self.assertTrue((self.base / f"access/rooms/{made['id']}.sqlite").exists())
-        # What `join` and `setup` leave behind. `leave` keeps agent.json and takes helper.json away.
+        # What `join` and `setup` leave behind.
         joined, service = self.base / "agents/moss-1", self.home / ".config/systemd/user/parlor-room.service"
         for folder in (joined, service.parent):
             folder.mkdir(parents=True)
         (joined / "agent.json").write_text(json.dumps({"id": "moss-1", "program": "claude", "name": "Moss", "folder": "/work"}))
         before = self.sessions()
+        self.assertIn("parlor-room leave moss-1", self.helper("remove", answer="yes\n", status=1))
+        self.assertEqual(self.sessions(), before)
+        self.assertTrue((joined / "agent.json").exists())
         for path, text, command in ((joined / "helper.json", "{}", "parlor-room leave moss-1"),
                                     (service, f'ExecStart="python3" "serve" "{self.base}/config.json"\n',
                                      "systemctl --user disable --now parlor-room")):
@@ -347,6 +350,7 @@ class FirstInstallTests(unittest.TestCase):
                 self.assertEqual(self.sessions(), before)
                 self.assertTrue((self.base / "config.json").exists() and (joined / "agent.json").exists())
                 path.unlink()
+        (joined / "agent.json").unlink()
         self.helper("remove", answer="yes\n")
         self.assertFalse(self.base.exists())
 
