@@ -47,7 +47,8 @@ one address and 64 for the site.
 2. The press asks for the options (`POST /api/passkey/options` with the link's key). The server makes a `register`
    challenge for this link. The options ask for a passkey that the device finds by itself (`residentKey: "required"`
    [spec 5.4.6]), for the finger (`userVerification: "required"`) and for no attestation. The user handle is the
-   account's random ID [spec 5.4.3]. The passkeys that the account has are named as excluded.
+   account's random ID [spec 5.4.3]. For a `passkey` link, the passkeys that the account has are named as excluded. For
+   a `mode-change` link none is: `passkeys off` keeps the passkeys, and the device that holds one can make the new one.
 3. The browser makes the passkey; the page sends it (`POST /api/passkey/register`). The server checks it (section 7)
    and keeps it as **pending**, in memory, for two minutes: the credential ID, the key, the link's digest, the
    account with its revision, and the link's purpose. Nothing is written and the link still lives.

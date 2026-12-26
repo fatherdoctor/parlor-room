@@ -109,7 +109,11 @@ The update changes no sign-in: links work as before until you turn passkeys on.
    still reads and writes as their role allows, for at most its 30 days, but does nothing that needs a touch.
 
 `parlor-room passkeys off` goes back to links. It asks first. Then whoever holds a signed-in browser does every act of
-its role with no touch. The passkeys are kept for when you turn them on again.
+its role with no touch. The passkeys are kept, and they sign in again once passkeys are on again.
+
+To turn them on again, run `parlor-room passkeys on`, open the link and make a new passkey. The same device can make it,
+also when it has a passkey for this site already. The device may then replace its old passkey with the new one. The old
+one stays in the list under **Settings**, **Devices** until you remove it there.
 
 ## A site without a name or a certificate
 
