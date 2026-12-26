@@ -29,7 +29,10 @@ from parlor_room.room import cli, images, members, pipeline, store
 from parlor_room.room.pipeline import PostContext
 from parlor_room.site_config import RoomConfig, RoomMember
 
-from room_fakes import NOW, OPERATOR, FakeRoom
+if __package__:
+    from .room_fakes import NOW, OPERATOR, FakeRoom
+else:
+    from room_fakes import NOW, OPERATOR, FakeRoom
 
 NEEDS_PEER = unittest.skipUnless(hasattr(socket, "SO_PEERCRED"), "the member socket needs SO_PEERCRED")
 # The invented accounts of the members and of the console.

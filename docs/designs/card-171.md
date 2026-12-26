@@ -587,8 +587,11 @@ open the room's file. `parlor-room member image SEQ` copies it:
 5. **Clean-up deletes only what the command made and recorded (12-21b).** A file is deleted only when all of
    these hold: its name is in the index file, the name has the form of step 3, it is a regular file of the
    caller directly in the folder and not a link, and its size is the recorded one. Each run deletes such files
-   when they are older than 24 hours, then the oldest of them until at most 20 files and 100 MiB of them remain.
-   `parlor-room member image --clean` deletes all of them. Any other file in the folder, and every subfolder,
+   in the selected folder when they are older than 24 hours, then the oldest of them until at most 20 files and
+   100 MiB of them remain. `parlor-room member image --clean` removes all eligible images in the selected folder.
+   If the member file supplies neither a room nor an image folder, a user must supply `--room` or `--dir`.
+   When the selected folder is absent, cleanup reports that there was nothing to delete.
+   Any other file in the folder, and every subfolder,
    is never read, counted or deleted: an owner may point `--dir` at a folder that holds work. A temporary file
    of step 3 that is older than one hour is deleted too.
 
