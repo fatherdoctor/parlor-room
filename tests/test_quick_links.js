@@ -13,6 +13,18 @@ async function checkLinks() {
   const doc = fakeDocument([]);
   const saves = [];
   let latest = []; // What another device left on the server.
+  let beforeList = async () => {}; // Holds or breaks the answer with the latest list.
+  // The clock of the page can jump, and a long limit ends only when a test calls it.
+  const limits = [];
+  const realTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (callback, ms, ...rest) => {
+    if (!(ms >= 5000)) return realTimeout(callback, ms, ...rest);
+    limits.push(callback);
+    return undefined;
+  };
+  const realNow = performance.now.bind(performance);
+  let jumped = 0;
+  Object.defineProperty(performance, "now", { configurable: true, value: () => realNow() + jumped });
   FakeNode.prototype.focus = function focus() { doc.activeElement = this; };
   FakeNode.prototype.contains = function contains(node) {
     return node === this || this.all(child => child === node).length > 0;
@@ -33,7 +45,9 @@ async function checkLinks() {
     requestAnimationFrame: callback => setTimeout(callback, 0),
     cancelAnimationFrame: clearTimeout,
     fetch(url, options) {
-      if (url === "/api/sessions") return Promise.resolve({ status: 200, ok: true, json: async () => ({ site: { quickLinks: latest } }) });
+      if (url === "/api/sessions") {
+        return beforeList().then(() => ({ status: 200, ok: true, json: async () => ({ site: { quickLinks: latest } }) }));
+      }
       assert.equal(url, "/api/settings/links");
       assert.equal(options.method, "POST");
       const body = JSON.parse(options.body);
@@ -49,7 +63,8 @@ async function checkLinks() {
   const { html, render } = await load("vendor/preact-htm.js");
   const { LinksSetting, applySiteLinks, clearLinks, ownLinks } = await load("sessions/links.js");
   let redraws = 0;
-  answerUpcalls({ renderSessions: () => { redraws += 1; } });
+  let looks = 0; // The session list asks the server, and asks for a sign-in when it is refused.
+  answerUpcalls({ renderSessions: () => { redraws += 1; }, refreshSessionSummaries: async () => { looks += 1; } });
 
   const host = new FakeNode("div");
   doc.body.append(host);
@@ -205,6 +220,96 @@ async function checkLinks() {
   applySiteLinks({ quickLinks: [builds, news] }, performance.now());
   applySiteLinks({ quickLinks: [builds] }, early);
   assert.deepEqual(ownLinks().map(row => row.label), ["Builds", "News"]);
+
+  const labels = () => ownLinks().map(row => row.label);
+  const start = async links => {
+    jumped += 5000;
+    applySiteLinks({ quickLinks: links });
+    await settle();
+  };
+  const press = async label => {
+    fire(button(label), "click");
+    await settle();
+  };
+  const answerLast = async status => {
+    saves.at(-1).reply(status);
+    await settle();
+  };
+
+  // A double press removes one link, and a later press the next one.
+  await start([handbook, builds, news]);
+  await press("Remove Handbook");
+  await press("Remove Builds");
+  assert.deepEqual(labels(), ["Builds", "News"], "the second press does nothing");
+  await answerLast();
+  jumped += 5000;
+  await press("Remove Builds");
+  assert.deepEqual(labels(), ["News"]);
+  await answerLast();
+
+  // Each failed save brings the row back and says why.
+  for (const [why, fail, words] of [
+    ["the server failed", () => answerLast(500), /try again/i],
+    ["signed out", () => answerLast(401), /sign in/i],
+    ["no answer in time", async () => { limits.at(-1)(); await settle(); }, /no answer/i],
+  ]) {
+    await start([handbook, builds]);
+    looks = 0;
+    await press("Remove Builds");
+    await fail();
+    assert.deepEqual(labels(), ["Handbook", "Builds"], why);
+    assert.match(state().note, words, why);
+    assert.equal(looks, 1, `${why}: the session list asks the server`);
+  }
+
+  // After a 409 the next change is made on the latest list, also when that list is slow or fails at first.
+  let open;
+  const gate = new Promise(resolve => { open = resolve; });
+  for (const [why, first] of [["slow", () => gate], ["broken", () => Promise.reject(new TypeError("Offline"))]]) {
+    await start([handbook, builds]);
+    latest = [news, handbook, builds];
+    beforeList = first;
+    await press("Remove Builds");
+    await answerLast(409);
+    beforeList = async () => {};
+    jumped += 5000;
+    const sent = saves.length;
+    await press("Remove Handbook");
+    open();
+    await settle();
+    assert.equal(saves.length, sent + 1, why);
+    assert.deepEqual(saves.at(-1).body, { base: latest, links: [news, builds] }, why);
+    await answerLast();
+  }
+
+  // Trying again cannot help here, whether the page knows the latest list already or a 409 brings it.
+  for (const [why, change, before, after] of [
+    ["the row is gone", "Change Handbook", [handbook, builds], [builds]],
+    ["the list is full", "", full.slice(1), full],
+  ]) {
+    for (const refused of [false, true]) {
+      await start(before);
+      if (change) await press(change);
+      const type = async (form, values) => {
+        inputs(form).forEach((input, index) => { input.value = values[index]; fire(input, "input"); });
+        await settle();
+      };
+      await type(forms()[0], ["Draft", "https://draft.example.com/"]);
+      const typedForm = () => forms().find(form => inputs(form)[0].value === "Draft");
+      latest = after;
+      if (!refused) await start(after);
+      const sent = saves.length;
+      fire(typedForm(), "submit");
+      await settle();
+      if (refused) await answerLast(409);
+      assert.equal(saves.length, sent + Number(refused), why);
+      assert.ok(alert(typedForm()), why);
+      assert.doesNotMatch(alert(typedForm()), /again/i, why);
+      if (change) fire(typedForm().all(node => node.localName === "button" && node.textContent === "Cancel")[0], "click");
+      else await type(typedForm(), ["", ""]);
+      await settle();
+    }
+  }
 }
 
 checkLinks().catch(error => {
