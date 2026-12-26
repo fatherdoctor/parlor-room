@@ -46,11 +46,9 @@ test("a message that was taken out of the queue and sent again has one row, and 
       await page.locator("#send").tap();
       await becomes([["Ship it", "Received"]], "in the queue");
       await terminal("empty");
-      await becomes([["Ship it", "Not sure"]], "nobody read it");
-      const again = page.locator(".receipt .again");
-      await again.tap();
-      await page.locator(".receipt .again", { hasText: "Tap again" }).waitFor();
-      await again.tap();
+      await becomes([], "nobody read it, so its row goes");
+      assert.equal(await page.locator("#message").inputValue(), "Ship it", "its text is in the box again");
+      await page.locator("#send").tap();
       await becomes([["Ship it", "Received"]], "in the queue again");
       // Longer than two looks: the old message must not take the new one back.
       await page.waitForTimeout(2500);
