@@ -87,6 +87,7 @@ Live registrations, made by an agent's owner while the room runs, are in [Linkin
 Remote hosts are off unless the configuration has a `remote` block. The remote listener is separate from the
 browser listener. A connector opens outbound connections to it; the agent host does not need an inbound port.
 Remote sessions provide snapshots only. They cannot send input, answer approvals, act in a room, or write files.
+See [Remote hosts](remote-hosts.md) for the page and removal guide.
 
 For a loopback-only installation, this block sits beside `sessions` in the site configuration:
 
@@ -122,11 +123,12 @@ requires an unprivileged peer UID.
 `hosts` contains up to eight configured grants. Each has `id` (an `h` followed by twelve lowercase hex digits),
 `label`, `providers` (a nonempty list drawn from `claude`, `codex`, and `gemini`), and optional `max_chats`
 (1 through 16, default 4). The optional `send`, `member`, and `approvals` fields can only be `false`. A host
-must be enrolled before it can publish a snapshot. The browser's owner role can list, add, update and remove
-hosts and preview or remove a chat binding through `/api/hosts`. The primary site's Host, Origin, and cookie
-checks apply. Owner-created grants and edits live in the private state file. A configuration change to an
-edited configured grant replaces the browser edit and advances the revision. Removing a configured grant
-revokes its host. Keep the state file so that revocations survive a restart.
+must be enrolled before it can publish a snapshot. The owner can list and remove hosts in Settings.
+The server also provides owner-only routes to add and update grants and remove individual chat bindings.
+The primary site's Host, Origin, and cookie checks apply. Owner-created grants and edits live in the private
+state file. A configuration change to an edited configured grant replaces the browser edit and advances
+the revision. Removing a configured grant revokes its host. Keep the state file so that revocations survive
+a restart.
 
 Issue an enrollment code at the console terminal using `parlor-room host code CONFIG --host ID --provider PROVIDER`.
 Run `parlor-room connector enroll FOLDER --session ID --root PATH` as the owner of the local session and enter the
