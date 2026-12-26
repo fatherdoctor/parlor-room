@@ -25,7 +25,7 @@ from parlor_room.routes import CEREMONIES
 from parlor_room.server import Server
 from parlor_room.sessions import Settings
 from passkey_fakes import Authenticator, text
-from passkey_keys import generate_key, sign
+from passkey_keys import generate_key, openssl_of_root, sign
 
 NAME = "parlor.localhost"
 HOST = f"{NAME}:8447"
@@ -62,6 +62,7 @@ class PasskeySite(unittest.TestCase):
         self.owner = self.access.principal(self.old).account_id
         for limit in ("PEER_PLACES", "SITE_PLACES"):
             self.enterContext(patch.object(enroll_limit, limit, 1000))
+        self.enterContext(openssl_of_root())
         self.log = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
         self.server = Server(self.settings)
         self.addCleanup(self.server.server_close)

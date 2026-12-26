@@ -22,7 +22,7 @@ from parlor_room.routes import CEREMONIES, Response
 from parlor_room.server import Server
 from parlor_room.sessions import Settings
 from passkey_fakes import Authenticator, text
-from passkey_keys import generate_key, sign
+from passkey_keys import generate_key, openssl_of_root, sign
 
 NAME = "parlor.localhost"
 HOST = f"{NAME}:8447"
@@ -55,6 +55,7 @@ class SignInApiTests(unittest.TestCase):
         # A refusal keeps its place in the throttles; only the test of the throttle wants them full.
         for limit in ("PEER_PLACES", "SITE_PLACES"):
             self.enterContext(patch.object(enroll_limit, limit, 1000))
+        self.enterContext(openssl_of_root())
         self.log = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
         self.server = Server(self.settings)
         self.addCleanup(self.server.server_close)
