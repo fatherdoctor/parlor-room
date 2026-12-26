@@ -31,9 +31,9 @@ from parlor_room.onboard import find, join, person, wizard
 from parlor_room.passkey_verify import ES256
 from parlor_room.room import service, store
 from parlor_room.server import Server
-from parlor_room.site_config import DISPLAY_CHOICES
+from parlor_room.site_config import DEFAULT_OPENSSL, DISPLAY_CHOICES, openssl_is_fit
 from passkey_fakes import Authenticator
-from passkey_keys import generate_key, sign
+from passkey_keys import generate_key, openssl_of_another, openssl_of_root, sign
 from passkey_site import OPTIONS, REGISTER, SIGN_IN, encode_touch, raw
 from test_onboard_join import own_processes
 from test_room_live import AGENT, ROOT
@@ -282,8 +282,9 @@ class FirstInstallTests(unittest.TestCase):
                                                    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
         self.request("/")
         self.request("/api/agents", status=401)
-        # Where the system has no `openssl`, setup prints the session link, and the story has no passkey.
+        # Only where the system has no `openssl`, setup prints the session link, and the story has no passkey.
         (word, value), = urllib.parse.parse_qsl(address.fragment)
+        self.assertEqual(word == "passkey", openssl_is_fit(DEFAULT_OPENSSL), "setup printed the other kind of link")
         if word == "passkey":
             self.make_passkey(value, address.hostname)
         else:
@@ -491,7 +492,9 @@ def agent_in_test(pid, commands=person.AGENT_COMMANDS):
 
 
 if __name__ == "__main__":
-    with (patch.object(find, "read_processes", own_processes),
+    # `setup` tries the system `openssl`, and `serve` checks each passkey with it, both in a process of their own.
+    with (openssl_of_another(), openssl_of_root(),
+          patch.object(find, "read_processes", own_processes),
           patch.object(person, "agent_above", agent_in_test),
           patch.object(join, "agent_above", agent_in_test)):
         if sys.argv[1] in ("setup", "serve"):

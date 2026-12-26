@@ -19,7 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room import link_health, sessions
+from parlor_room import link_health, passkey_verify, passkeys_command, sessions
 from parlor_room.access import Access, digest
 from parlor_room.challenges import Pending
 from parlor_room.first_setup import new_config
@@ -28,7 +28,8 @@ from parlor_room.onboard.find import Agent
 from parlor_room.onboard.words import say
 from parlor_room.server import Server
 from parlor_room.sessions import Settings
-from parlor_room.site_config import NO_OPENSSL
+from parlor_room.site_config import DEFAULT_OPENSSL, NO_OPENSSL, openssl_is_fit
+from passkey_keys import openssl_of_another, openssl_of_root
 from test_access_passkeys import judged
 
 try:
@@ -91,6 +92,18 @@ class DoctorTests(unittest.TestCase):
         # Neither the site nor the linked agents of the account that runs the tests count here.
         home = self.enterContext(tempfile.TemporaryDirectory(prefix="doctor-home-"))
         self.enterContext(patch.dict(os.environ, {"HOME": home, "XDG_CONFIG_HOME": "", "PARLOR_ROOM_HOME": ""}))
+        # `doctor` tries the real `openssl`, also where the files of root show another owner.
+        self.enterContext(openssl_of_another())
+        self.enterContext(openssl_of_root())
+
+    @unittest.skipUnless(openssl_is_fit(DEFAULT_OPENSSL) and os.path.isdir("/dev/fd"),
+                         "system OpenSSL and inherited descriptors required")
+    def test_openssl_of_another_owner_passes_only_with_the_helper(self):
+        """The invented sandbox is one: with the product's own look at the owner, the same program is refused."""
+        with contextlib.redirect_stderr(io.StringIO()):  # A refusal leaves its audit record.
+            self.assertTrue(passkeys_command.openssl_proves(DEFAULT_OPENSSL))
+            with patch.object(passkey_verify, "Path", Path):
+                self.assertFalse(passkeys_command.openssl_proves(DEFAULT_OPENSSL))
 
     def site(self, server="ours"):
         """A site with one signed-in browser, and what holds its port: "ours", "other" or None."""
