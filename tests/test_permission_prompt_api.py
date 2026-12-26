@@ -324,6 +324,21 @@ class DecisionTests(PromptCase):
 
 
 class LineTests(PromptCase):
+    def test_a_line_has_the_time_of_the_answer_and_not_of_its_confirmation(self):
+        item = entry()
+        self.shown(item)
+        reply, slow = self.gate.reply, []
+
+        def late(request):
+            if request["type"] == "permission_answer":
+                slow.append(time.time())
+                time.sleep(1.1)
+            return reply(request)
+
+        with patch.object(self.gate, "reply", late):
+            self.assertEqual(self.decide(item["id"])[0], 200)
+        self.assertLessEqual(self.shown()["answered"][0]["at"], slow[0])
+
     def test_the_terminal_first_takes_the_card_away_with_no_line(self):
         for word in ("gone", "ended", "applied"):
             with self.subTest(word):

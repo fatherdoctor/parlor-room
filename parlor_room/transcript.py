@@ -1327,9 +1327,9 @@ class TranscriptAdapter:
                 del self.answered[identifier]  # The terminal was first.
         return [card for card, _ in self.offered.values()]
 
-    def keep_answer(self, card, short, word, choice=None):
+    def keep_answer(self, card, short, word, choice=None, at=None):
         line = {"id": card["id"], "word": word, "summary": card["summary"], "short": short, "parts": card["parts"],
-                "at": int(time.time())}
+                "at": int(time.time() if at is None else at)}
         if card.get("cut"):
             line["cut"] = True
         self.answered[card["id"]] = line, choice
@@ -1618,6 +1618,8 @@ class TranscriptAdapter:
         if decision not in [choice["id"] for choice in card["choices"]]:
             raise ValueError("This choice was not offered")
         del self.offered[approval_id]
+        # The confirmation can come after the next reply of the agent, and the line belongs before that one.
+        at = time.time()
         try:
             reply = self.exchange({"type": "permission_answer", "permission": approval_id, "choice": decision,
                                    "owner_generation": self.owner_generation}, timeout=3.5)
@@ -1628,14 +1630,14 @@ class TranscriptAdapter:
         word = reply.get("result")
         if word == "applied" and reply.get("accepted") is True:
             del self.asked[approval_id]
-            self.keep_answer(card, short, PERMISSION_WORDS[decision], decision)
+            self.keep_answer(card, short, PERMISSION_WORDS[decision], decision, at)
         elif word in ("gone", "unavailable", "stale"):
             raise DecisionRefused("closed")
         elif word == "off":
             raise DecisionRefused("disabled")
         else:
             del self.asked[approval_id]
-            self.keep_answer(card, short, "unsure", decision)
+            self.keep_answer(card, short, "unsure", decision, at)
             raise DecisionRefused("unsure")
 
     def control(self, action, token, generation, message=None):

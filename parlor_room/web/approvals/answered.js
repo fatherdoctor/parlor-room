@@ -19,7 +19,8 @@ function whole(line) {
 }
 
 // The events with the answered lines at their times. A line never splits a group of steps, and it stands before a group
-// that started by its time, not after it: a group that still grows would else move the line. `clipped` says that older
+// that started by its time, not after it: a group that still grows would else move the line. The times are whole
+// seconds, and a message of the same second is the reply that came after the answer. `clipped` says that older
 // events are not loaded; a line from their time waits for them.
 export function withAnswered(events, answered, clipped = false) {
   const lines = (Array.isArray(answered) ? answered : []).filter(whole).sort((one, other) => one.at - other.at);
@@ -29,7 +30,7 @@ export function withAnswered(events, answered, clipped = false) {
   let taken = 0;
   for (const { id, word, summary, short, parts, cut, at } of lines) {
     if (clipped && at < first) continue;
-    let index = events.findIndex(item => item.timestamp > at);
+    let index = events.findIndex(item => item.timestamp >= at);
     if (index < 0) index = events.length;
     while (index > 0 && isStep(events[index - 1])) index--;
     merged.push(...events.slice(taken, index),
