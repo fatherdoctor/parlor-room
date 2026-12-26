@@ -45,6 +45,25 @@ def add_new_commands(commands):
     return functions
 
 
+# The modules of the remote family that the serve path requires of an enabled site, in the order the
+# family names them. This piece builds `config`; the rest arrive with the later pieces.
+REMOTE_MODULES = ("config", "hosts", "pins", "hub", "listener", "adapter")
+
+
+def remote_listeners(settings):
+    """The context manager that creates every remote listener of an enabled site, or refuses: the one of
+    `remote.listener.running(settings)`, once every module above is built. A module whose file is not
+    there yet is a generic startup refusal; a broken module is never hidden and travels on. The serve
+    path enters the manager in its ExitStack, so the listeners close with it on the way out."""
+    from . import remote
+    try:
+        for name in REMOTE_MODULES:
+            remote.module(name)
+    except remote.NotBuilt:
+        raise ValueError("The remote listeners are not built in this version") from None
+    return remote.module("listener").running(settings)
+
+
 def main(argv=None):
     # The docstring of this module is the first text of --help.
     parser = argparse.ArgumentParser(prog="parlor-room", description=__doc__)
@@ -212,6 +231,13 @@ def main(argv=None):
     history_limits = HistoryLimits()
     uploads = threading.BoundedSemaphore(UPLOADS_AT_ONCE)
     with ExitStack() as listeners:
+        if settings.remote_runtime is not None:
+            # The remote listeners come before the primary and the room: a site that cannot serve its
+            # remote family opens no other listener. This same ExitStack closes them on the way out.
+            try:
+                listeners.enter_context(remote_listeners(settings))
+            except (OSError, ValueError) as exc:
+                parser.exit(1, f"parlor-room: The remote does not start: {exc}\n")
         # A site without a room can make its first one on the page. A Windows host runs no room at all.
         from . import room
         if not room.WINDOWS:

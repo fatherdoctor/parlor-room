@@ -12,11 +12,19 @@ from datetime import datetime, timezone
 _ALLOWED_FIELDS = frozenset({
     "room_id", "member_id", "correlation_id", "code", "duration_ms", "count",
     "actor_id", "subject_id", "device_id", "pair_id", "old_role", "new_role", "passkey",
+    "host_id", "session_id",
 })
 _ROLE_FIELDS = frozenset({"old_role", "new_role"})
 _ROLES = ("owner", "operator", "viewer", None)
 # `passkey` is the short public ID of `access.public_id`: never the credential ID, and never a key.
 _PASSKEY = re.compile(r"[0-9a-f]{12}")
+# `code` is a fixed error reason word, never a value of the request, and stays without a shape of its own.
+# `host_id` is the opaque ID of the remote family; `session_id` the opaque shape of a linked session. A key
+# or a code is 64 lower-case hex digits: the host_id shape can never match one, and the session_id shape
+# could, so `_SECRET` excludes it there; strict audit refuses a key or a code in either field.
+_HOST_ID = re.compile(r"h[0-9a-f]{12}")
+_SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_SECRET = re.compile(r"[0-9a-f]{64}")
 # Tests can reject caller mistakes without making service actions fail.
 _STRICT_FIELDS = False
 # The number of failed writes since the last "lost" record. Request threads share it.
@@ -49,6 +57,11 @@ def audit(action, result, **fields):
 def _accepted(key, value):
     if key == "passkey":
         return isinstance(value, str) and _PASSKEY.fullmatch(value) is not None
+    if key == "host_id":
+        return isinstance(value, str) and _HOST_ID.fullmatch(value) is not None
+    if key == "session_id":
+        return (isinstance(value, str) and _SESSION_ID.fullmatch(value) is not None
+                and _SECRET.fullmatch(value) is None)
     return key in _ALLOWED_FIELDS and (key not in _ROLE_FIELDS or value in _ROLES)
 
 
