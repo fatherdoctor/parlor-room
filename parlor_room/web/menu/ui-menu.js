@@ -6,7 +6,9 @@ import { useSlot } from "../core/slots.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { sessionStatus } from "../messages/ui-messages.js";
 import { html, render, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
+import { SettingValue, startSettingsDetails } from "./live-settings.js";
 import { detailRows } from "./session-details.js";
+import { SettingList } from "./setting-list.js";
 
 const menuSlice = createSlice("ui.menu", { open: false });
 const menuOpen = state => state["ui.menu"].open;
@@ -24,17 +26,27 @@ function menuKind(state) {
   return selectedEntry(state)?.kind === "room" ? "room" : "session";
 }
 
-function DetailRows({ rows }) {
-  return rows.map(([term, value]) => html`<dt>${term}</dt><dd>${String(value)}</dd>`);
+const settingFields = new Map([["Model", "model"], ["Permissions", "permission_mode"]]);
+
+function DetailRows({ rows, session, choices }) {
+  return rows.map(([term, value]) => {
+    const field = choices && settingFields.get(term);
+    const content = field ? html`<${SettingValue} key=${session} session=${session} field=${field} value=${value} />`
+      : String(value);
+    return html`<dt>${term}</dt><dd>${content}</dd>`;
+  });
 }
 
-// The rows are those of the moment the dialog opens; they do not change while a person reads them.
+// The rows are those of the moment the dialog opens. On a phone, a value that the session lets a user change follows it
+// and has its choices here. A wide page has them at the labels under the message box.
 function showDetails() {
   const active = selectedEntry(getState());
   const state = active && getState().chats?.[active.id];
   const rows = active ? detailRows(active, state, sessionStatus(state, active.label)[1])
     : [["Status", element("session-status-text").textContent]];
-  render(html`<${DetailRows} rows=${rows} />`, element("connection-details"));
+  startSettingsDetails(active, state);
+  render(html`<${DetailRows} rows=${rows} session=${active?.id}
+    choices=${matchMedia("(max-width: 44rem)").matches} />`, element("connection-details"));
   element("details-dialog").showModal();
 }
 
@@ -88,6 +100,7 @@ function Menu() {
       ${entries.map(Entry => html`<${Entry} />`)}
       ${useSlot("menu:all").map(Entry => html`<${Entry} />`)}
     </div>
+    <${SettingList} />
   `;
 }
 

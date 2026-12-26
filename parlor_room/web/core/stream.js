@@ -191,6 +191,8 @@ export function connectSession() {
     // The newest message of the agent; absent when this read shows no conversation.
     state.lastReply = snapshot.last_reply;
     state.context = snapshot.context;
+    const offers = snapshot.setting_offers;
+    state.settingOffers = offers && typeof offers === "object" && !Array.isArray(offers) ? offers : null;
     // Text typed before the page ever knew a conversation belongs to the first one it learns.
     if (state.draft && state.draftGeneration === null) state.draftGeneration = state.generation;
     if (state.draft && state.generation && state.draftGeneration !== state.generation) {
