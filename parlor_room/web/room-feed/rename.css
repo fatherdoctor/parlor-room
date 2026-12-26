@@ -76,7 +76,7 @@
 @media (min-width: 44.0625rem) {
   .rename .actions { display: flex; justify-content: end; }
 }
-@media (any-pointer: coarse) {
+@media (min-width: 44.0625rem) and (any-pointer: coarse) {
   .rename button { min-width: 44px; min-height: 44px; }
   .rename .colors { grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); }
 }

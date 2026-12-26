@@ -196,6 +196,7 @@ function First()`);
         assert.equal(await modal.getByRole('status').textContent(), 'The link is selected. Copy it from here.');
         assert.equal(await page.evaluate(() => getSelection().toString() === 'https://example.invalid/#fake'), true);
         await page.keyboard.press('Escape');
+        await modal.waitFor({ state: 'detached' });
         await page.waitForFunction(() => document.activeElement.textContent === 'Add a device');
         assert.equal(await page.locator('#settings-dialog').evaluate(node => node.open), true);
         assert.equal(await page.locator('.device-add code').count(), 0);
