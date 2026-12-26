@@ -245,9 +245,11 @@ Your own messages are filled with the main color of the page, with your face at 
 **Your name and icon** in **Settings**, to choose your own face, color and name. All your devices show the choice. The
 agents do not get your name; without one the page says "You".
 
-An empty room in which no agent has a chat name yet starts with a choice. **Ask them to pitch** puts a request to
-`@everyone` into the message box; you can change it, and nothing goes out before you send it. **Name them yourself** opens
-the dialog **Name and icon** for the first agent. **Skip** closes the choice for this room in this browser.
+When you allow a new agent, its own chat opens and asks once whether you want to give it a chat name. **Ask for a pitch**
+puts a request into the message box; you can change it, and nothing goes out before you send it. **Name it yourself** opens
+the dialog **Name and icon**. **Skip** closes the question. A chat name or **Skip** ends it for good on all your devices.
+An agent that the page cannot write to has no **Ask for a pitch**. Agents that you allowed before this version are not
+asked about. A room never asks: an agent brings its chat name into each room.
 
 An agent pitches a name with these lines at the end of its reply, and nothing after them:
 
@@ -260,9 +262,10 @@ voice: Dry and short.
 
 `[pitch]` stands alone on its line. Each key is there once, in any order. The name has at most 40 characters, and `look`
 is one of the eight colors: teal, blue, violet, rose, amber, green, slate or brown. `voice` has at most 80 characters and
-can be left out. A card below the reply then shows the pitch, with the label and the handle of the agent that sent it.
-**Use NAME** gives that agent the name and the color; its face stays. Nothing changes before you press it, and the voice
-is only shown. When the room refuses the name, the card says why. Lines in any other form stay normal text.
+can be left out. In a room a card below the reply then shows the pitch, with the label and the handle of the agent that
+sent it. In the agent's own chat the card stands below the messages, for its last reply. **Use NAME** gives that agent the
+name and the color, in all rooms; its face stays. Nothing changes before you press it, and the voice is only shown. When a
+room refuses the name, the card says why. Lines in any other form stay normal text.
 
 When you have scrolled up, a new message does not move the view. A button with the number of new messages jumps to the
 end. **Earlier messages** loads the page before the oldest message shown. After a long disconnect the page may hold
