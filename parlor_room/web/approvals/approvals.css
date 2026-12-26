@@ -14,3 +14,45 @@
 .approval-choice { min-width: 0; }
 .approval-choice button { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; text-align: start; }
 .approval-scope { margin: .1rem 0 0; padding-inline: var(--tap-edge); font-size: .85rem; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* A permission request: what the tool will do, part by part. A long text scrolls in its own box, which leaves room in
+   the strip for the rest of the card: at most 30% of what is visible, and less where the window is low. */
+.permission-request p { margin: 0; overflow-wrap: anywhere; }
+.permission-request .copy { margin: .3rem 0 .5rem; }
+.approval-part { min-width: 0; }
+.approval-name { font-size: .85rem; font-weight: 650; }
+.approval-more, .approval-detail, .approval-other { color: var(--text); font-size: .85rem; line-height: 1.4; }
+.permission-request .approval-detail { margin-top: .3rem; white-space: pre-wrap; opacity: .85; }
+.permission-request .approval-cut { margin-bottom: .5rem; color: var(--amber); }
+.approval-part + .approval-part, .approval-detail + .approval-part { margin-top: .5rem; }
+.approval-text {
+  max-height: max(4rem,
+    min(calc(var(--visible-height, 100dvh) * .3), calc(var(--visible-height, 100dvh) * .5 - 14rem)));
+  margin: .2rem 0 0;
+  padding: .35rem .5rem;
+  overflow: auto;
+  border: 1px solid var(--approval-line);
+  border-radius: .4rem;
+  background: var(--page);
+  font: .85rem/1.4 ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* The line about what is missing takes its room from the box, so that the box does not end under the buttons. */
+.approval-cut ~ .approval-part .approval-text {
+  max-height: max(4rem,
+    min(calc(var(--visible-height, 100dvh) * .3), calc(var(--visible-height, 100dvh) * .5 - 18rem)));
+}
+.approval-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.permission-request .approval-other { margin-top: .4rem; }
+/* The buttons stay at the bottom of the strip, over what scrolls under them, out to the edges of the card. */
+.approval-foot {
+  position: sticky;
+  bottom: 0;
+  margin: 0 -.7rem -.7rem;
+  padding: .25rem .7rem .5rem;
+  border-radius: 0 0 .62rem .62rem;
+  background: var(--approval);
+}
+/* What the keyboard scrolls to does not end up under those buttons. */
+.approvals:has(> .permission-request) { scroll-padding-bottom: 4rem; }
