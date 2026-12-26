@@ -113,7 +113,7 @@ body:not(:has(.settings-section:not(:empty))) #open-settings { display: none; }
   dialog.desktop-window {
     max-width: calc(100% - 2rem);
     border-radius: .75rem;
-    box-shadow: 0 1.5rem 4rem #0004;
+    box-shadow: 0 1.5rem 4rem var(--shadow);
   }
   dialog.desktop-window.settings-dialog { width: min(57.5rem, calc(100% - 2rem)); height: min(40rem, calc(var(--visible-height, 100vh) - 2rem)); padding: 0; overflow: hidden; }
   dialog.desktop-window.desktop-compact { width: min(34rem, calc(100% - 2rem)); padding: 1.5rem; }
@@ -154,7 +154,7 @@ body:not(:has(.settings-section:not(:empty))) #open-settings { display: none; }
   dialog.desktop-panel {
     position: fixed; inset: auto; margin: 0;
     max-width: calc(100vw - 16px); max-height: calc(100vh - 16px);
-    box-shadow: 0 1rem 2rem #0004;
+    box-shadow: 0 1rem 2rem var(--shadow);
   }
   dialog.desktop-panel::backdrop { background: transparent; }
   .text-size-dialog.desktop-panel { width: min(18rem, calc(100vw - 16px)); }
