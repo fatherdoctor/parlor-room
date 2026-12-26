@@ -1033,6 +1033,54 @@ class Delivery(unittest.TestCase):
                         self.assertEqual(statuses[pairs[i].id]["picture_ids"], pairs[i].pictures)
                     self.assertNotIn(".png", json.dumps(snap))
 
+    def test_a_text_with_a_space_at_its_ends_is_still_confirmed(self):
+        """The provider can keep the text of a message without the space or the line end around it. A receipt that holds
+        that text confirms the send, also when a user sent the text with those ends."""
+        for name, text, kept, own, state in (
+                ("no space at all", "Moss", "Moss", True, "delivered"),
+                ("a space at the front", " Moss", "Moss", True, "delivered"),
+                ("a space at the end", "Moss ", "Moss", True, "delivered"),
+                ("a space at both ends", " Moss ", "Moss", True, "delivered"),
+                ("a line end at both ends", "\nMoss\n", "Moss", True, "delivered"),
+                ("the provider kept the ends", " Moss ", " Moss ", True, "delivered"),
+                ("another text", " Moss ", "Kite", True, "unsure"),
+                ("the names of another send", " Moss ", "Moss", False, "unsure")):
+            with self.subTest(name):
+                picture = self.store.save("rivet", "kite", value(), PNG, "image/png")["id"]
+                submission = value()
+                self.store.begin(submission, "rivet", "kite", [picture], text)
+                self.store.end(submission, "unsure")
+                message = value()
+                proof = {"names": [f"{picture}.png"] if own else [f"{value()}.png"],
+                         "hash": pictures.digest(kept), "time": time.time()}
+                self.store.reconcile("rivet", {message: proof})
+                row = {entry["id"]: entry for entry in self.store.visible("rivet", [])[0]}[submission]
+                self.assertEqual((row["state"], row["message_id"]),
+                                 (state, message if state == "delivered" else None))
+
+    def test_a_row_of_an_earlier_release_is_still_confirmed(self):
+        """A file that an earlier release wrote has one hash of the text only, and its rows keep no second one. The
+        first transaction of a new server adds the column, so such a row is still confirmed by the text as it was sent,
+        a repeat of that send is still the same send, and a receipt with no hash at all confirms nothing."""
+        picture = self.store.save("rivet", "kite", value(), PNG, "image/png")["id"]
+        submission = value()
+        self.store.begin(submission, "rivet", "kite", [picture], " Moss ")
+        self.store.end(submission, "unsure")
+        with contextlib.closing(self.store.database.connect()) as connection:
+            connection.execute("ALTER TABLE submissions DROP COLUMN strip_hash")
+        again = pictures.Pictures(self.root)  # a second server on the same file
+        # The row has no second hash, and still the same press is the one send: no conflict.
+        repeat = again.begin(submission, "rivet", "kite", [picture], " Moss ")
+        self.assertEqual((repeat.started, repeat.state, repeat.pictures), (False, "unsure", (picture,)))
+        names = [f"{picture}.png"]
+        again.reconcile("rivet", {value(): {"names": names, "time": time.time()}})
+        states = {entry["id"]: entry["state"] for entry in again.visible("rivet", [])[0]}
+        self.assertEqual(states[submission], "unsure")
+        message = value()
+        again.reconcile("rivet", {message: {"names": names, "hash": pictures.digest(" Moss "), "time": time.time()}})
+        row = {entry["id"]: entry for entry in again.visible("rivet", [])[0]}[submission]
+        self.assertEqual((row["state"], row["message_id"]), ("delivered", message))
+
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_wire(self):
         gate, box = self.gate()
