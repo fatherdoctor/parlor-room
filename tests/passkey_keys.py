@@ -1,8 +1,10 @@
 """Generate disposable test keys. Keep their private parts in memory.
 
-`openssl_of_root` lets the system `openssl` pass as a program of root.
+`openssl_of_root` lets the system `openssl` pass as a program of root, and `openssl_of_another` shows it as such a sandbox
+does, so that a test which uses both proves on every computer that it works there.
 """
 
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,6 +32,24 @@ def openssl_of_root():
     Use it as a context manager or a decorator. Only the look of `passkey_verify` changes, and only while it is on.
     """
     return patch.object(passkey_verify, "Path", _RootOwned)
+
+
+def openssl_of_another():
+    """The sandbox itself: `os.stat` and `os.lstat` show the system `openssl` and its folders as files of account 65534.
+
+    It holds for this process only, so a program that a test starts enters it again, together with `openssl_of_root`.
+    """
+    def shown(look):
+        def changed(path, *args, **options):
+            status = look(path, *args, **options)
+            if str(path) not in _PROGRAM_AND_FOLDERS:
+                return status
+            fields = {name: getattr(status, name) for name in dir(status) if name.startswith("st_")}
+            return SimpleNamespace(**{**fields, "st_uid": 65534})
+
+        return changed
+
+    return patch.multiple(os, stat=shown(os.stat), lstat=shown(os.lstat))
 
 
 def _openssl(*args, data=b"", inherited=()):

@@ -35,6 +35,7 @@ from parlor_room.onboard.words import say
 from parlor_room.room import service, store
 from parlor_room.routes import Request
 from parlor_room.sessions import Settings
+from passkey_keys import openssl_of_another, openssl_of_root
 
 
 FILE = Path(__file__).resolve()
@@ -365,8 +366,9 @@ class AppServerTests(unittest.TestCase):
 
 def run_as_program(words):
     under = bool(os.environ.get(AGENT_VARIABLE))
-    with (join_tests.prepared(), patch.object(join, "under_agent", return_value=under),
-          patch.object(person, "agent_above", return_value=under)):
+    # `setup` tries the system `openssl` in this process, where no patch of the test itself reaches.
+    with (openssl_of_another(), openssl_of_root(), join_tests.prepared(),
+          patch.object(join, "under_agent", return_value=under), patch.object(person, "agent_above", return_value=under)):
         main(words)
 
 
