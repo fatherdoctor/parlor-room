@@ -76,6 +76,7 @@ class TableTests(unittest.TestCase):
             ("GET", "/api/search"): None,
             ("POST", "/api/send"): "send", ("POST", "/api/control"): "turn_control",
             ("POST", "/api/decision"): "decision", ("POST", "/api/settings/color"): "set_color",
+            ("POST", "/api/session-setting"): "session_setting",
             ("POST", "/api/settings/chat"): "set_chat", ("POST", "/api/settings/order"): "set_order",
             ("POST", "/api/settings/hidden"): "set_hidden",
             ("GET", "/api/usage"): None,
@@ -401,7 +402,7 @@ class RouteTests(unittest.TestCase):
 
     def test_every_write_leaves_its_action_when_it_is_refused(self):
         for path, action in (("/api/enroll", "enroll"), ("/api/send", "send"), ("/api/control", "turn_control"),
-                             ("/api/decision", "decision")):
+                             ("/api/decision", "decision"), ("/api/session-setting", "session_setting")):
             for origin, result in ((ORIGIN, "unauthorized"), ("http://unrelated.test", "origin_refused")):
                 with self.subTest(path=path, result=result):
                     self.log.seek(0)
@@ -409,6 +410,34 @@ class RouteTests(unittest.TestCase):
                     self.call("POST", path, origin=origin)
                     record = json.loads(self.log.getvalue())
                     self.assertEqual((record["action"], record["result"]), (action, result))
+
+    def test_session_setting(self):
+        from unittest.mock import Mock, patch
+        from parlor_room.routes import PERMISSIONS, permitted
+        from parlor_room.sessions_api import viewer_snapshot
+
+        path = "/api/session-setting"
+        body = {"session": "demo", "field": "model", "offer": "a" * 32, "choice": "b", "confirmed": False}
+        self.assertFalse(permitted("viewer", PERMISSIONS["POST", path]))
+        self.assertNotIn("setting_offers", json.loads(viewer_snapshot(b'{"setting_offers":{"model":{}}}')))
+        change = Mock(return_value="sent")
+        with patch.object(self.adapter, "supports_settings", True, create=True), \
+                patch.object(self.adapter, "change_setting", change, create=True):
+            for bad in ({**body, "confirmed": 1}, {**body, "extra": True}, {**body, "choice": []},
+                        {**body, "field": "permission_mode"}, {k: v for k, v in body.items() if k != "offer"}):
+                self.assertEqual(self.call("POST", path, bad, cookie=self.cookie)[0], 409)
+            self.assertEqual(self.call("POST", path, {**body, "session": "missing"}, cookie=self.cookie)[0], 404)
+            change.assert_not_called()
+            self.assertEqual(self.call("POST", path, body, cookie=self.cookie), (200, {"ok": True, "result": "sent"}))
+            change.assert_called_once_with("model", body["offer"], "b", unittest.mock.ANY)
+            session = self.settings.sessions["demo"]
+            with patch.object(session, "away_status", return_value="Away"):
+                self.assertEqual(self.call("POST", path, body, cookie=self.cookie)[0], 409)
+            change.assert_called_once()
+            offers = json.dumps({"events": [], "setting_offers": {"model": {}}}).encode()
+            with patch.object(session, "cached", offers), patch.object(session, "shown", offers):
+                self.assertNotIn("setting_offers", json.loads(session.slow_snapshot()))
+                self.assertNotIn("setting_offers", session.stay({}, "Away"))
 
     def test_each_entry_of_the_list_has_a_kind(self):
         row = {"id": "demo", "label": "Demo", "provider": "fake", "send": True, "approvals": True,

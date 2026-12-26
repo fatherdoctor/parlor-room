@@ -161,6 +161,240 @@ test("a phone has the line in the message box beside the arrow, a wide page has 
     }
   });
 
+// A page with one session, a stream that the test feeds, and a sender that only keeps what it was asked.
+async function openWithOffers(browser, view, offers) {
+  const { serveApp } = require("./web_source.js");
+  const origin = "http://localhost";
+  const page = await browser.newPage(view);
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventTarget {
+      constructor() {
+        super();
+        window.testStream = this;
+      }
+
+      close() {}
+    };
+  });
+  await page.route(`${origin}/**`, route => {
+    const file = new URL(route.request().url()).pathname;
+    if (file !== "/api/sessions") return serveApp(route, file);
+    return route.fulfill({ json: { sessions: [{ id: "demo", label: "Demo", provider: "codex", send: true }] } });
+  });
+  await page.goto(origin);
+  await page.waitForFunction(() => window.testStream);
+  const context = { model: "example-1", permission_mode: "default" };
+  const emit = extra => page.evaluate(data => window.testStream.dispatchEvent(
+    new MessageEvent("snapshot", { data: JSON.stringify(data) })),
+  { status: "Connected", send: true, generation: "demo-generation", events: [], pending: [], context,
+    setting_offers: offers, ...extra });
+  await emit();
+  assert.equal(await page.locator("#composer-context button").count(), 2, "the page has its own sender");
+  await page.evaluate(async () => {
+    window.asked = [];
+    (await import("/menu/live-settings.js")).connectSettings(async change => {
+      window.asked.push(change);
+      return "sent";
+    });
+  });
+  await emit();
+  return { page, emit, context, asked: () => page.evaluate(() => window.asked) };
+}
+
+const ABOUT = "Asks before each change of a file, each command and each address that it wants to open.";
+const OFFERS = {
+  model: { id: "m", choices: [{ id: "example-1", label: "Example 1" }, { id: "example-2", label: "<b>Example 2</b>" }] },
+  permission_mode: { id: "p", choices: [
+    { id: "default", label: "Asks first", full_access: false, description: ABOUT },
+    { id: "plan", label: "Plan", full_access: false },
+    { id: "open", label: "Everything", full_access: true }] },
+};
+
+test("on a phone a value with an offer has its choices in Connection details, and changes only with the next snapshot",
+  { skip: chromium ? false : "Playwright is not installed" }, async () => {
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+    try {
+      const { page, emit, context, asked } = await openWithOffers(browser, { viewport: { width: 390, height: 844 } }, OFFERS);
+      const details = page.locator("#connection-details");
+      const value = details.getByRole("button", { name: /^Model: / });
+      await page.locator(".phone-context button").click();
+      await value.click();
+      assert.equal(await value.getAttribute("aria-expanded"), "true");
+      const sizes = await details.locator("button").evaluateAll(list => list.map(node => node.offsetHeight));
+      assert.ok(Math.min(...sizes) >= 44, `a finger can tap each one: ${sizes}`);
+      assert.ok(await page.locator("#details-dialog").evaluate(node => node.scrollWidth <= node.clientWidth));
+      await details.getByRole("button", { name: "<b>Example 2</b>" }).click();
+      await details.getByText("Asked the session.").waitFor();
+      assert.deepEqual(await asked(), [{ session: "demo", field: "model", offer: "m", choice: "example-2", confirmed: false }]);
+      assert.equal(await value.textContent(), "example-1", "the session has not said it");
+      await emit({ context: { ...context, model: "example-2" } });
+      await details.getByText("Now: example-2").waitFor();
+      assert.equal(await value.evaluate(node => node === document.activeElement), true);
+      await details.getByRole("button", { name: /^Permissions: / }).click();
+      await details.getByRole("button", { name: "Everything" }).click();
+      await details.getByText("Full access:").waitFor();
+      await page.keyboard.press("Escape");
+      assert.equal(await page.locator("#details-dialog").evaluate(node => node.open), true, "Escape closes the question");
+      assert.equal((await asked()).length, 1);
+    } finally {
+      await browser.close();
+    }
+  });
+
+for (const [name, view, row] of [
+  ["a wide page", { viewport: { width: 2560, height: 1440 } }, 32],
+  ["a tablet", { viewport: { width: 1180, height: 820 }, hasTouch: true, isMobile: true }, 44],
+]) {
+  test(`on ${name} the choices stand in a small list right above the label`,
+    { skip: chromium ? false : "Playwright is not installed" }, async () => {
+      const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+      try {
+        const { page, emit, context, asked } = await openWithOffers(browser, view, OFFERS);
+        const list = page.locator(".setting-list");
+        const question = page.locator(".setting-question");
+        const rows = list.getByRole("menuitemradio");
+        const label = field => page.locator(`#composer-context [data-key="${field}"] button`);
+        const focused = async (target, why) => assert.equal(await target.evaluate(node => node === document.activeElement), true, why);
+        const open = async (field, width) => {
+          await label(field).click();
+          const [box, at] = [await list.boundingBox(), await label(field).boundingBox()];
+          assert.equal(box.width, width);
+          const gap = at.y - box.y - box.height;
+          assert.ok(gap >= 0 && gap <= 8, `${gap} px between the list and its label`);
+          assert.ok(box.x <= at.x + 1 && box.x + box.width >= at.x + at.width, "above the label");
+          assert.ok(box.x + box.width <= view.viewport.width, "in the page");
+          assert.equal(await list.locator("[aria-checked=true]").count(), 1);
+          assert.equal(await page.locator("#details-dialog").evaluate(node => node.open), false);
+        };
+
+        await open("model", 240);
+        assert.deepEqual(await rows.evaluateAll(all => all.map(node => [node.offsetHeight, getComputedStyle(node).fontSize])),
+          [[row, "14px"], [row, "14px"]]);
+        await focused(rows.nth(0), "the value of now has the focus");
+        for (const [key, at] of [["ArrowDown", 1], ["ArrowDown", 0], ["ArrowUp", 1], ["Home", 0], ["End", 1]]) {
+          await page.keyboard.press(key);
+          await focused(rows.nth(at), key);
+        }
+        await page.keyboard.press("Escape");
+        await list.waitFor({ state: "detached" });
+        await focused(label("model"), "Escape gives the focus back");
+        assert.equal(await page.locator("#session-rail, .rail").first().isVisible(), true, "Escape closed only the list");
+
+        await open("model", 240);
+        await rows.nth(1).click();
+        await list.getByText("Asked the session.").waitFor();
+        assert.deepEqual(await asked(), [{ session: "demo", field: "model", offer: "m", choice: "example-2", confirmed: false }]);
+        assert.equal(await label("model").locator(".chip-value").textContent(), "example-1", "the session has not said it");
+        await emit({ context: { ...context, model: "example-2" } });
+        await list.waitFor({ state: "detached" });
+        await focused(label("model"), "the label is a new one and has the focus");
+        assert.equal(await label("model").locator(".chip-value").textContent(), "example-2");
+        await open("model", 240);
+        await focused(rows.nth(1), "the value of now is the second one");
+        await page.keyboard.press("Escape");
+        await list.waitFor({ state: "detached" });
+
+        await open("permission_mode", 300);
+        assert.deepEqual(await rows.locator("small").allTextContents(), [ABOUT], "all of the words for a screen reader");
+        assert.ok(await rows.locator("small").evaluate(node => node.offsetHeight > 24 && node.scrollHeight <= node.clientHeight
+          && node.scrollWidth <= node.clientWidth && getComputedStyle(node).textOverflow === "clip"), "it wraps, and nothing is cut");
+        if (view.hasTouch) await page.touchscreen.tap(400, 300);
+        else await page.mouse.click(400, 300);
+        await list.waitFor({ state: "detached" });
+        await focused(label("permission_mode"), "a press beside the list gives the focus back");
+
+        await open("permission_mode", 300);
+        await rows.nth(2).click();
+        const { x, y, width, height } = await question.boundingBox();
+        assert.equal(width, 440);
+        assert.ok(Math.abs(x + width / 2 - view.viewport.width / 2) <= 1 && Math.abs(y + height / 2 - view.viewport.height / 2) <= 1, "in the middle");
+        assert.deepEqual(await question.getByRole("button").allTextContents(), ["Cancel", "Give full access"]);
+        await focused(question.getByRole("button", { name: "Cancel" }), "a key by habit gives nothing");
+        await page.keyboard.press("Escape");
+        await question.waitFor({ state: "detached" });
+        await focused(rows.nth(2), "Escape closes only the question");
+        assert.equal((await asked()).length, 1);
+        await emit({ context, status: "Working" });
+        assert.equal(await rows.nth(2).getAttribute("aria-disabled"), "true");
+        await list.getByText("Wait until the agent finishes.").waitFor();
+        await emit();
+        await rows.nth(2).click();
+        await question.getByRole("button", { name: "Give full access" }).click();
+        await list.getByText("Asked the session.").waitFor();
+        assert.deepEqual((await asked()).at(-1),
+          { session: "demo", field: "permission_mode", offer: "p", choice: "open", confirmed: true });
+        await page.keyboard.press("Escape");
+        await list.waitFor({ state: "detached" });
+
+        await emit({ setting_offers: null });
+        await label("permission_mode").click();
+        await list.getByText("Asked the session.").waitFor();
+        assert.equal(await rows.count(), 0, "no choices, but the answer has its place");
+        await page.keyboard.press("Escape");
+        await emit();
+
+        await page.evaluate(() => document.getElementById("open-details").click());
+        assert.match(await page.locator("#connection-details").textContent(), /Modelexample-1PermissionsAsks first/);
+        assert.equal(await page.locator("#connection-details button").count(), 0, "plain text on this page");
+        await page.keyboard.press("Escape");
+        await emit({ context: { ...context, permission_mode: "open" } });
+        await label("model").focus();
+        await emit({ setting_offers: null });
+        assert.equal(await page.evaluate(() => document.activeElement.id), "open-menu", "the offers are gone");
+
+        for (const asks of [false, true]) {
+          await emit();
+          await label("permission_mode").click();
+          if (asks) await rows.nth(2).click();
+          await page.setViewportSize({ width: 390, height: 844 });
+          await list.waitFor({ state: "detached" });
+          await focused(page.locator(".phone-context button"), "a page that became narrow has its line");
+          await page.setViewportSize(view.viewport);
+        }
+      } finally {
+        await browser.close();
+      }
+    });
+}
+
+test("the list stays at its label when the keyboard closes or the page changes its height",
+  { skip: chromium ? false : "Playwright is not installed" }, async () => {
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+    try {
+      const [width, height] = [820, 1180];
+      const { page } = await openWithOffers(browser, { viewport: { width, height }, hasTouch: true, isMobile: true }, OFFERS);
+      const list = page.locator(".setting-list");
+      // Only the visual viewport changes and says so, as on a tablet whose keyboard lies over the page.
+      const visible = size => page.evaluate(size => {
+        Object.defineProperty(window.visualViewport, "height", { configurable: true, value: size });
+        window.visualViewport.dispatchEvent(new Event("resize"));
+      }, size);
+      for (const field of ["model", "permission_mode"]) {
+        const label = page.locator(`#composer-context [data-key="${field}"]`);
+        const at = async why => {
+          const [box, own] = [await list.boundingBox(), await label.boundingBox()];
+          assert.ok(Math.abs(own.y - box.y - box.height - 4) <= .5, `${field}, ${why}: ${own.y - box.y - box.height} px above the label`);
+          return own.y;
+        };
+        await visible(Math.round(height * .55));
+        await label.locator("button").tap();
+        const low = await at("the keyboard is open");
+        await visible(height);
+        assert.ok(await at("the keyboard closed") > low + 400, "the label moved down");
+        await page.evaluate(() => { delete window.visualViewport.height; });
+        await page.setViewportSize({ width, height: 900 });
+        await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--visible-height") === "900px");
+        assert.ok(await at("the page is lower") < 900);
+        await page.keyboard.press("Escape");
+        await list.waitFor({ state: "detached" });
+        await page.setViewportSize({ width, height });
+        await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--visible-height") === "1180px");
+      }
+    } finally {
+      await browser.close();
+    }
+  });
+
 test("the details dialog lists the same provider details as the chips", async () => {
   const { detailRows } = await load();
   const rows = detailRows({ id: "s", label: "Chat A", provider: "codex", send: false, approvals: false },

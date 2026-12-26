@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 
 from . import pictures
 from .room.api import refusing
@@ -194,6 +195,29 @@ def send(request):
     return writing(request, act)
 
 
+def change_setting(request):
+    body = request.body
+    keys = ("session", "field", "offer", "choice")
+    if (set(body) != {*keys, "confirmed"} or type(body["confirmed"]) is not bool
+            or any(not isinstance(body[key], str) or not body[key].strip() for key in keys)
+            or body["field"] != "model" or not re.fullmatch(r"[a-f0-9]{32}", body["offer"])
+            or len(body["choice"]) > 120 or not body["choice"].isprintable()):
+        raise ValueError("Invalid model change")
+    # From here, before the locks. The page waits 15 seconds, and the change itself can take five.
+    deadline = time.monotonic() + 9
+
+    def act(session):
+        adapter = session.adapter
+        if not session.send_enabled or not getattr(adapter, "supports_settings", False):
+            return {"result": "refused"}
+        session.check_send_health()
+        word = adapter.change_setting(body["field"], body["offer"], body["choice"], deadline)
+        session.refreshed = 0
+        return {"result": word}
+
+    return writing(request, act)
+
+
 def control(request):
     def act(session):
         action, token, generation = (request.body.get(key) for key in ("action", "token", "generation"))
@@ -211,4 +235,5 @@ ROUTES = {
     ("GET", "/api/history"): Route(handler=history),
     ("POST", "/api/send"): Route(handler=send, action="send"),
     ("POST", "/api/control"): Route(handler=control, action="turn_control"),
+    ("POST", "/api/session-setting"): Route(handler=change_setting, action="session_setting"),
 }

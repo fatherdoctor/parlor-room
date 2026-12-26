@@ -124,6 +124,7 @@ with a route that has no row there.
 | Route | Role | A touch | What it does |
 |---|---|---|---|
 | `POST /api/send` | operator | No | Sends a message to one session |
+| `POST /api/session-setting` | operator | No | Changes the model of an idle Codex session to one that Codex lists |
 | `POST /api/control` | operator | No | Stops the turn that the page shows |
 | `POST /api/decision` | operator | No | Accepts or declines one approval request of a session |
 | `POST /api/picture` | operator | No | Uploads one picture that waits for a send to a session |

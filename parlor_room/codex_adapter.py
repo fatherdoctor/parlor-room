@@ -9,6 +9,7 @@ An owner-side connection that forwards live events can supply approval prompts.
 import base64
 import hashlib
 import json
+import math
 import os
 import secrets
 import socket
@@ -148,6 +149,10 @@ def keep_diff(event, other):
         event["diff_unavailable"] = True
 
 
+# Seconds without a new try after the list of models did not come.
+MODELS_RETRY = 600
+
+
 class CodexRejected(RuntimeError):
     """The server explicitly rejected a known request."""
 
@@ -267,6 +272,7 @@ class CodexAdapter:
     multiline = True
     queued_input = True
     supports_approvals = True
+    supports_settings = True
 
     def __init__(self, socket_path, thread_id, allow_send=False, allow_approvals=False, owner_uid=None,
                  allow_controls=False):
@@ -286,6 +292,8 @@ class CodexAdapter:
         self.allow_controls = allow_controls and allow_send
         self._targets = {}
         self._queue_targets = {}
+        self._models = None
+        self._models_after = 0  # Kept across reconnects, so that a list that hangs does not hang again at once.
         self._lock = threading.Lock()
         self._ws = None
         self._next_request = 0
@@ -317,6 +325,7 @@ class CodexAdapter:
         self._turn_id = None
         self._context = {}
         self._resolved.clear()
+        self._models = None
         self._targets.clear()
         self._queue_targets.clear()
 
@@ -768,6 +777,90 @@ class CodexAdapter:
                             steer=self._token("steer", current_turn),
                             run=self._token("run", queue[0]["id"] if queue and status == "idle" else None))
 
+    def _model_choices(self):
+        # One page: a server that answers slowly must not hold the session for page after page. Codex lists about ten
+        # models, and one that is not in the page is not offered.
+        rows = self._call("model/list", {"limit": 100}).get("data")
+        choices = {}
+        for row in rows[:100] if isinstance(rows, list) else []:
+            if not isinstance(row, dict) or row.get("hidden", False) is not False:
+                continue
+            model = row.get("id")
+            label = row.get("displayName") or model
+            if all(isinstance(text, str) and text.strip() and text.isprintable() and len(text) <= 120
+                   for text in (model, label)):
+                choices.setdefault(model, {"id": model, "label": label, "full_access": False})
+        return list(choices.values())
+
+    def _read_models(self, status):
+        """Ask for the list once for each connection, and only while the agent is idle: a list that does not come
+        costs the connection, and with it an approval that waits. Returns the status, read again: a turn can begin during
+        the list, and a list that is lost brings a new connection."""
+        if self._models is not None or time.monotonic() < self._models_after:
+            return status
+        try:
+            self._models = self._model_choices()
+        except CodexRejected:
+            # An older server can still show the conversation.
+            self._models_after = time.monotonic() + MODELS_RETRY
+        except RuntimeError:
+            self._models_after = time.monotonic() + MODELS_RETRY
+        return self._status()
+
+    def _model_offer(self):
+        # The model of now is a part: an offer from before a change in the terminal must not undo that change.
+        model = self._context.get("model")
+        token = self._token("model", (model, self._models) if model and self._models else None)
+        return {"id": token, "choices": self._models} if token else None
+
+    def change_setting(self, field, offer, choice, deadline=math.inf):
+        """Change the model once: "sent", "busy", "gone" (the offer is old), "refused" or "uncertain". After `deadline`,
+        of the monotonic clock, nothing is sent: the page gave up on the answer."""
+        with self._lock:
+            if field != "model" or not self.supports_settings or not self.allow_send:
+                return "refused"
+            saved = self._targets.get("model")
+            if not saved or saved[1] != offer:
+                return "gone"
+            if time.monotonic() > deadline:
+                return "refused"
+            try:
+                # Before the list too: one that does not come costs the connection, and an approval that waits.
+                if self._status() == "active" or self._turn_id or self._pending:
+                    return "busy"
+                # Codex accepts even a model that it does not list. A turn can begin during the list, so the looks at the
+                # turn are the last thing before the change.
+                try:
+                    self._models = self._model_choices()
+                except RuntimeError:
+                    self._models_after = time.monotonic() + MODELS_RETRY
+                    raise
+                status, turns = self._status(), self._turn_rows(1)
+                if (status not in ("active", "idle") or not isinstance(turns, list)
+                        or not all(isinstance(row, dict) and isinstance(row.get("status"), str) for row in turns)):
+                    return "refused"
+                # A turn that began during these calls is in `_turn_id`.
+                if (status == "active" or self._turn_id or self._pending
+                        or any(row["status"] == "inProgress" for row in turns)):
+                    return "busy"
+                current = self._model_offer()
+                if not current or current["id"] != offer:
+                    return "gone"
+                if all(row["id"] != choice for row in self._models) or time.monotonic() > deadline:
+                    return "refused"
+            except (ValueError, RuntimeError):
+                return "refused"
+
+            # A second press with this offer must not send the change again.
+            self._targets.pop("model", None)
+            try:
+                self._call("thread/settings/update", {"threadId": self.thread_id, "model": choice})
+            except CodexRejected:
+                return "refused"
+            except RuntimeError:
+                return "uncertain"
+            return "sent"
+
     def _change_queued(self, action, token, generation, message):
         target = next((key for key, value in self._queue_targets.items() if value[1] == token), None)
         if target is None or self._status() not in {"active", "idle"} or generation != self._generation:
@@ -862,12 +955,17 @@ class CodexAdapter:
             try:
                 # Only retry a read on a stale connection. Never replay a submission or approval.
                 connected = self._ws is not None
+                turn_before = self._turn_id
                 try:
                     status = self._status()
                 except RuntimeError as exc:
                     if not connected or not isinstance(exc.__cause__, ConnectionError):
                         raise
                     status = self._status()
+                if self.supports_settings and self.allow_send and status == "idle":
+                    status = self._read_models(status)
+                if status == "idle" and self._turn_id not in (None, turn_before):
+                    status = "active"  # A turn began after Codex wrote the status, and its events came first.
                 if status != "active":
                     self._pending.clear()
                     self._changes.clear()
@@ -912,6 +1010,9 @@ class CodexAdapter:
                 result["pictures"] = True
             if self._context:
                 result["context"] = self._context
+            offer = self._model_offer() if result["send"] else None
+            if offer:
+                result["setting_offers"] = {"model": offer}
             if earlier is not None:
                 result["earlier"] = earlier
             if turn and type(turn.get("startedAt")) is int and turn["startedAt"] > 0:
