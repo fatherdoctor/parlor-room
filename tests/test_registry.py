@@ -1,6 +1,7 @@
 """Live agent registration under a scoped owner grant. Every value here is invented."""
 
 import contextlib
+import errno
 import io
 import json
 import os
@@ -181,6 +182,31 @@ class LiveRegistrationTests(unittest.TestCase):
         settings = self.room.settings([static])
         self.room.write("helper.json", self.room.row())
         self.assertEqual(current(settings)["helper"].label, "Configured")
+
+    def test_an_id_stays_with_the_folder_that_has_it(self):
+        folder, grant = self.room.second_folder()
+        settings = self.room.settings(grants=[self.room.grant, grant])
+        theirs = folder / "helper.json"
+        theirs.write_text(json.dumps(self.room.row(label="Theirs")))
+        os.chmod(theirs, 0o640)
+        own(theirs)
+        session = current(settings)["helper"]
+        self.room.write("helper.json", self.room.row(label="Mine"))
+        for _ in range(2):
+            self.assertIs(current(settings)["helper"], session)
+        theirs.unlink()
+        self.assertEqual(current(settings)["helper"].label, "Mine", "the ID is free when its file is gone")
+
+    def test_an_id_stays_with_its_file_inside_one_folder(self):
+        settings = self.room.settings()
+        self.room.write("a.json", self.room.row(id="other", label="Other"))
+        holder = self.room.write("b.json", self.room.row())
+        session = current(settings)["helper"]
+        self.room.write("a.json", self.room.row(label="Mine"))
+        for _ in range(2):
+            self.assertIs(current(settings)["helper"], session)
+        holder.unlink()
+        self.assertEqual(current(settings)["helper"].label, "Mine")
 
     def test_transcript_path_is_resolved_once_before_validation(self):
         grant = Grant(self.room.grant)
@@ -568,6 +594,24 @@ class HostileRegistrationTests(unittest.TestCase):
         settings = self.room.settings()
         (self.room.folder / "helper.json").symlink_to(target)
         self.assertEqual(current(settings), {})
+
+    def test_a_folder_named_like_a_registration_is_refused(self):
+        settings = self.room.settings()
+        self.room.write("helper.json", self.room.row())
+        (self.room.folder / "a.json").mkdir()
+        self.assertEqual(list(current(settings)), ["helper"])
+        # Each read closes what it opened, so the server can go on for as long as the folder is there.
+        before = len(os.listdir("/dev/fd"))
+        for _ in range(5):
+            self.assertEqual(list(current(settings)), ["helper"])
+        self.assertLessEqual(len(os.listdir("/dev/fd")), before)
+
+    def test_a_file_that_cannot_be_read_now_is_refused_until_it_can(self):
+        settings = self.room.settings()
+        self.room.write("helper.json", self.room.row())
+        with patch.object(registry.os, "fdopen", side_effect=OSError(errno.EIO, "Input/output error")):
+            self.assertEqual(current(settings), {})
+        self.assertEqual(list(current(settings)), ["helper"])
 
     def test_file_names_outside_the_pattern_are_ignored(self):
         for name in (".helper.json", "helper.json.tmp", "helper", "he lper.json"):

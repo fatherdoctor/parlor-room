@@ -45,9 +45,9 @@ class FileLimitTests(unittest.TestCase):
         own(path)
         return path
 
-    def make_registry(self, *folders):
+    def make_registry(self, *folders, **grant):
         grants = tuple(Grant({"uid": OWNER, "dir": str(folder), "providers": ["claude"],
-                              "roots": [str(self.root)]}) for folder in folders)
+                              "roots": [str(self.root)], **grant}) for folder in folders)
         return Registry(grants, {}, make_session)
 
     def write(self, name, text, folder=None):
@@ -135,6 +135,25 @@ class FileLimitTests(unittest.TestCase):
         sessions, results = self.scan()
         self.assertEqual(sessions, {})
         self.assertEqual(results.count("removed"), 1)
+
+    def test_a_new_link_takes_no_place_of_a_running_session(self):
+        # The session count, the link that runs, the one that comes later and sorts first, and who is listed then.
+        cases = [(1, "b", "a", ["b"]), (1, "gemini-2", "gemini-10", ["gemini-2"]),
+                 # With a place for both the list is in the order of the names.
+                 (2, "b", "a", ["a", "b"])]
+        for number, (count, running, new, listed) in enumerate(cases):
+            with self.subTest(count=count, running=running):
+                folder = self.make_folder(f"count-{number}")
+                rooms = self.make_registry(folder, max_sessions=count)
+                held = self.write_good(f"{running}.json", running, folder)
+                session = self.scan(rooms)[0][running]
+                self.write_good(f"{new}.json", new, folder)
+                for _ in range(2):
+                    sessions, _ = self.scan(rooms)
+                    self.assertEqual(list(sessions), listed)
+                    self.assertIs(sessions[running], session)
+                held.unlink()
+                self.assertEqual(list(self.scan(rooms)[0]), [new])
 
     def test_a_full_folder_does_not_change_another_grant(self):
         other = self.make_folder("links-b")

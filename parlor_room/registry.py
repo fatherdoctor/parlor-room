@@ -260,17 +260,22 @@ def safe_folder(grant):
 
 
 def read_file(grant, path):
-    """Read one registration without following a link; return its bytes, or None when it is not the owner's."""
+    """Read one registration without following a link; return its bytes, or None when it is not a regular file of the
+    owner or cannot be read."""
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            # Checked before `fdopen`, which raises for a folder and then leaves the descriptor open.
+            info = os.fstat(descriptor)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != grant.uid
+                    or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or info.st_size > MAX_FILE):
+                return None
+            with os.fdopen(descriptor, "rb", closefd=False) as source:
+                return source.read(MAX_FILE + 1)
+        finally:
+            os.close(descriptor)
     except OSError:
         return None
-    with os.fdopen(descriptor, "rb") as source:
-        info = os.fstat(source.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != grant.uid
-                or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or info.st_size > MAX_FILE):
-            return None
-        return source.read(MAX_FILE + 1)
 
 
 class Registry:
@@ -365,7 +370,8 @@ class Registry:
         else:
             self.reported.pop(("files", index), None)
         rows = []
-        for name in names[:MAX_FILES]:
+        # The files that have a session now come first, so a new one takes no place of theirs in the session count.
+        for name in sorted(names[:MAX_FILES], key=lambda name: (index, name) not in self.fingerprints):
             key = (index, name)
             seen.add(key)
             raw = read_file(grant, os.path.join(grant.dir, name))
@@ -390,7 +396,7 @@ class Registry:
                 except ValueError:
                     row = self.away_row(verify(grant, data, away=True), previous[2] if full else None)
                     known, stays = False, held is not None and previous[2] == row
-                if row["id"] in self.static_ids or row["id"] in ids:
+                if row["id"] in self.static_ids or row["id"] in ids or self.is_held(row["id"], key):
                     raise ValueError("Repeated session ID")
             except (ValueError, TypeError, KeyError, OSError, RecursionError):
                 self.report(key, "refused", fingerprint)
@@ -401,7 +407,15 @@ class Registry:
             ids.add(row["id"])
             rows.append((key, fingerprint, row, held if known or stays else self.same_agent(previous, row)))
             self.report(key, "accepted" if free else "handle_taken", fingerprint)
-        return rows
+        # The list keeps the order of the names, whoever was read first.
+        return sorted(rows, key=lambda row: row[0])
+
+    def is_held(self, identifier, key):
+        """Whether another registration file, of this grant or another one, had this session ID at the last scan and is
+        still there. That file keeps the ID, whatever the order of the grants and the names is."""
+        return any(session == identifier and other != key
+                   and os.path.lexists(os.path.join(self.grants[other[0]].dir, other[1]))
+                   for other, (_, session, _) in self.fingerprints.items())
 
     def away_row(self, row, before):
         """What a scan does with a registration that passed every check but those of its process and its sockets
