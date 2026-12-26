@@ -9,7 +9,7 @@ from .onboard.powers import under_tap
 from .person import read_person
 from .room.catalog import open_rooms
 from .routes import Response, Route, Stream, on_session, permitted
-from .settings_api import chat_group, described, kept_order, ordered_rows, read_hidden
+from .settings_api import chat_group, described, kept_order, ordered_rows, read_hidden, read_links
 
 
 # What a viewer gets of a session, by key (docs/designs/card-172.md, section 5.3). A key that is not named here does
@@ -105,6 +105,8 @@ def list_sessions(request):
     # Only a choice that was made: a site without one answers as it always did.
     if color:
         site["color"] = color
+    if links := read_links(request.settings.access):
+        site["quickLinks"] = links
     if any((person := read_person(request.settings.access)).values()):
         site["person"] = person
     return Response(200, {"sessions": rows, "site": site})

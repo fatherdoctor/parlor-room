@@ -107,6 +107,7 @@ PERMISSIONS = {
     ("POST", "/api/room/person"): "owner",
     ("POST", "/api/settings/color"): "owner",
     ("POST", "/api/settings/chat"): "owner",
+    ("POST", "/api/settings/links"): "owner",
     ("GET", "/api/rooms"): "owner",
     ("POST", "/api/rooms"): "owner",
     ("POST", "/api/rooms/rename"): "owner",
