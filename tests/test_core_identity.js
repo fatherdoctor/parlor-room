@@ -118,6 +118,8 @@ async function withBrowser(run, { me = person(), channel = true } = {}) {
 async function signOut({ page }) {
   await page.locator("#open-menu").click();
   await page.locator("#open-settings").click();
+  const sections = page.getByRole("navigation", { name: "Settings sections" });
+  if (await sections.isVisible()) await sections.getByRole("button", { name: "This device", exact: true }).click();
   await page.getByRole("button", { name: "Sign out this device" }).click();
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
 }

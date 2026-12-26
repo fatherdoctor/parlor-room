@@ -134,10 +134,10 @@ export function RoomsHeading() {
 // --- The parts that both dialogs use ---
 
 // `dialog` is a ref of the caller, who closes it. The browser gives the focus back to the button that opened it.
-export function RoomsDialog({ dialog, title, onClose, children }) {
+export function RoomsDialog({ dialog, title, onClose, children, compact = false, question = false }) {
   useLayoutEffect(() => { dialog.current.showModal(); }, []);
   return html`
-    <dialog class="room-dialog rooms-dialog" ref=${dialog} aria-labelledby="rooms-dialog-title" onClose=${onClose}>
+    <dialog class=${`room-dialog rooms-dialog${compact ? " desktop-window desktop-compact new-room-dialog" : question ? " desktop-window desktop-question" : ""}`} ref=${dialog} aria-labelledby="rooms-dialog-title" onClose=${onClose}>
       <h2 id="rooms-dialog-title">${title}</h2>
       ${children}
     </dialog>
@@ -261,7 +261,7 @@ function NewRoomDialog() {
   }
 
   return html`
-    <${RoomsDialog} dialog=${dialog} title="New room" onClose=${() => change({ open: false })}>
+    <${RoomsDialog} dialog=${dialog} title="New room" compact=${true} onClose=${() => change({ open: false })}>
       <form class="name-form" noValidate onSubmit=${create}>
         <label for="new-room-name">Name</label>
         <input id="new-room-name" type="text" autocomplete="off" maxlength=${MAX_LABEL} value=${name}
@@ -272,7 +272,7 @@ function NewRoomDialog() {
             : state === "ready" && html`<p>The agents could not be read. Close this and try again.</p>`}
         </div>
         <p class="refusal" role="alert">${note || (state === "off" ? line : "")}</p>
-        <div class="actions">
+        <div class="actions desktop-actions">
           <button type="button" class="secondary" onClick=${() => dialog.current.close()}>Cancel</button>
           <button type="submit" class="primary" disabled=${!label || !chosen.length} onClick=${event => {
             // The second press of a double click sends nothing, also when the first one was refused at once.

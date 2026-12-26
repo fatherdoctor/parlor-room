@@ -16,7 +16,7 @@
 
 /* The name has the whole title when nothing stands beside it. A long one ends with "…" (h1 in sessions/sessions.css). */
 .room-name { display: flex; align-items: center; min-width: 0; }
-.room-name:is(:only-child, :has(> .name-edit)) { grid-column: 1 / -1; }
+.room-name:only-child { grid-column: 1 / -1; }
 .name-edit { flex: 1 1 auto; min-width: 0; }
 /* The pictures of the room below its name: one row, or more at a large text size. */
 .room-pictures { --face: 2rem; display: flex; flex-wrap: wrap; align-items: center; gap: .15rem; margin-block-start: .4rem; }
@@ -176,4 +176,17 @@ label.agent-row, .erase { cursor: pointer; }
   }
   .new-room-row:hover:not(:disabled) { background-color: var(--raised); }
   .new-room-row > .plus { flex: none; inline-size: 1.5rem; font-size: 1.25rem; line-height: 1; text-align: center; }
+}
+
+@media (max-width: 44rem) {
+  .room-name:has(.name-edit) { grid-column: 1 / -1; }
+  .room-name:has(.name-edit) > h1, .room-rename-heading { display: none; }
+  .room-rename-window[open] { display: contents; }
+}
+@media (min-width: 44.0625rem) {
+  .room-rename-heading { margin-block-end: .75rem; }
+  .new-room-dialog .name-form > .actions { position: static; margin-block-end: 0; padding-block-end: 0; }
+}
+@media (min-width: 44.0625rem) and (any-pointer: coarse) {
+  :is(.room-rename-window, .new-room-dialog, .rooms-dialog.desktop-question) button { min-width: 44px; min-height: 44px; }
 }

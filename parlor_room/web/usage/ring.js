@@ -1,5 +1,6 @@
 // How much of its limits an agent's family has used (docs/configuration.md, "Usage"). The server gives the numbers of one
 // file. Without a file, or without the family of the open chat in it, nothing is drawn, and the page has no ring.
+import { anchorDialog } from "../lib/anchored-dialog.js";
 import { request } from "../core/api.js";
 import { createSlice, useStore } from "../core/store.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
@@ -62,16 +63,17 @@ function Meter({ meter }) {
   `;
 }
 
-function UsageSheet({ family, onClose }) {
+function UsageSheet({ family, opener, onClose }) {
   const dialog = useRef(null);
   useLayoutEffect(() => {
     dialog.current.showModal();
+    const cleanup = anchorDialog(dialog.current, opener, { phoneBackdrop: true });
     void loadUsage();
+    return cleanup;
   }, []);
   const age = ageWords(family.read_at);
   return html`
-    <dialog class="usage-sheet" ref=${dialog} aria-labelledby="usage-title" onClose=${onClose}
-      onClick=${event => event.target === dialog.current && dialog.current.close()}>
+    <dialog class="usage-sheet desktop-panel" ref=${dialog} aria-labelledby="usage-title" onClose=${onClose}>
       <div class="usage-body">
         <h2 id="usage-title">Limits</h2>
         <ul>${family.meters.map(meter => html`<${Meter} key=${`${meter.window} ${meter.label}`} meter=${meter} />`)}</ul>
@@ -85,8 +87,10 @@ function UsageSheet({ family, onClose }) {
 export function UsageRing() {
   const family = useStore(openFamily);
   const [open, setOpen] = useState(false);
+  const opener = useRef(null);
   // The file has the limit of the week that matters most first. The short window colors the ring only when it is nearly full.
   const week = family?.meters.find(({ window }) => window === "week");
+  useLayoutEffect(() => { if (!week) setOpen(false); }, [Boolean(week)]);
   if (!week) return null;
   const short = family.meters.find(({ window, used }) => window === "5h" && levelOf(used) === "full");
   const age = ageWords(family.read_at);
@@ -96,9 +100,10 @@ export function UsageRing() {
       data-level=${short ? "full" : levelOf(week.used)} data-old=${age ? "true" : undefined} style=${{ "--used": week.used }}
       onClick=${event => {
         // Not every browser gives a pressed button the focus, and the dialog gives it back at the end.
+        opener.current = event.currentTarget;
         event.currentTarget.focus();
         setOpen(true);
       }}><span class="usage-number">${week.used}</span></button>
-    ${open && html`<${UsageSheet} family=${family} onClose=${() => setOpen(false)} />`}
+    ${open && html`<${UsageSheet} family=${family} opener=${opener.current} onClose=${() => setOpen(false)} />`}
   `;
 }

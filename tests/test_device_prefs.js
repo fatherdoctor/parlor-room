@@ -29,7 +29,7 @@ class FakeNode {
   constructor(tag, data) {
     Object.assign(this, { localName: tag, nodeType: tag ? 1 : 3, data, id: "", value: "", open: false,
       onclick: null, onchange: null, parentNode: null, childNodes: [], attributes: {}, dataset: {}, listeners: {},
-      style: { setProperty() {}, removeProperty() {} } });
+      classList: new Set(), style: { setProperty() {}, removeProperty() {} } });
   }
 
   get firstChild() { return this.childNodes[0] ?? null; }
@@ -60,6 +60,7 @@ class FakeNode {
   setAttribute(name, value) { this.attributes[name] = String(value); }
   getAttribute(name) { return this.attributes[name] ?? null; }
   removeAttribute(name) { delete this.attributes[name]; }
+  getBoundingClientRect() { return { x: 0, y: 0, width: 0, height: 0, left: 0, top: 0, right: 0, bottom: 0 }; }
   addEventListener(type, callback) { (this.listeners[type] ??= []).push(callback); }
   showModal() { this.open = true; }
 
@@ -127,9 +128,14 @@ async function openTab(storage, { dark = false, fill } = {}) {
   ]);
   // The markup that index.html brings, which the module replaces.
   doc.getElementById("theme-dialog").append(new FakeNode("p"));
-  const media = Object.assign(new FakeNode("media"), { matches: dark });
+  const colorScheme = Object.assign(new FakeNode("media"), { matches: dark });
+  const narrow = Object.assign(new FakeNode("media"), { matches: false });
+  // This stand-in has no layout. Color preference does not imply a wide viewport.
+  const window = Object.assign(new FakeNode("window"), {
+    matchMedia: query => query === "(prefers-color-scheme: dark)" ? colorScheme : narrow,
+  });
   const inTab = action => (...args) => {
-    Object.assign(globalThis, { document: doc, window: { matchMedia: () => media }, localStorage: storage });
+    Object.assign(globalThis, { document: doc, window, localStorage: storage });
     return action(...args);
   };
   // This tab has no stylesheet, so no color is chosen or read here; test_colors_browser.js has the colors.
@@ -161,8 +167,8 @@ async function openTab(storage, { dark = false, fill } = {}) {
       node(id).fire("change");
     }),
     deviceChanges: inTab(isDark => {
-      media.matches = isDark;
-      media.fire("change");
+      colorScheme.matches = isDark;
+      colorScheme.fire("change");
     }),
     draw: inTab((component, host) => render(html`<${component} />`, host)),
   };
