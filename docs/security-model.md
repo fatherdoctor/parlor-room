@@ -156,6 +156,7 @@ with a route that has no row there.
 | `POST /api/settings/chat` | owner | No | Changes the names and the icon of an agent, or the picture of a room, in the chat list |
 | `POST /api/settings/order` | owner | No | Moves one row of the chat list |
 | `POST /api/settings/hidden` | owner | No | Hides an agent's row of the chat list, or shows it again |
+| `POST /api/settings/links` | owner | No | Saves the quick links of the side menu |
 
 **The accounts and the agents.**
 
