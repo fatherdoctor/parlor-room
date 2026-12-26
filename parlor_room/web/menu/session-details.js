@@ -2,6 +2,11 @@
 // line in the message box of a phone, and the rows of the Connection details dialog. All read this one model, so they
 // never disagree. A provider detail appears only when the provider gives it, so Claude, Codex and Gemini sessions share
 // one layout and differ only in which facts appear.
+// A fact is a button only while the session offers other values, or an answer waits to be seen (live-settings.js).
+import {
+  followSettings, openSettingList, permissionLabel, reportedContext, settingOpens, settingText,
+} from "./live-settings.js";
+
 const FIELDS = [
   ["project", "Project"],
   ["branch", "Branch"],
@@ -21,34 +26,13 @@ const ICONS = Object.freeze({
   effort: "M2.5 12a6 6 0 1 1 11 0M8 9.5l2.5-3",
   permission_mode: "M8 2l5 2v4c0 3-2 5-5 6c-3-1-5-3-5-6V4z",
 });
-// The permission modes of Claude Code. The page shows any other word as it is.
-const MODES = Object.freeze({
-  default: "Asks first",
-  acceptEdits: "Accepts edits",
-  plan: "Plan",
-  auto: "Auto",
-  bypassPermissions: "Bypasses permissions",
-});
-const MAX_VALUE = 120;
-
-// A provider value is shown only as short plain text; anything else is left out rather than cut.
-function shownValue(value) {
-  if (typeof value !== "string") return null;
-  const text = value.replace(/\s+/g, " ").trim();
-  return text && text.length <= MAX_VALUE ? text : null;
-}
-
-function given(source) {
-  return source && typeof source === "object" && !Array.isArray(source) ? source : {};
-}
 
 // The latest snapshot's context wins over the session's configured one. The status dot shows the connection.
 export function contextChips(session, state) {
   if (!session) return [];
-  const context = { ...given(session.context), ...given(state?.context) };
-  const mode = context.permission_mode;
-  if (typeof mode === "string" && Object.hasOwn(MODES, mode)) context.permission_mode = MODES[mode];
-  return FIELDS.map(([key, label]) => ({ key, label, value: shownValue(context[key]) })).filter(chip => chip.value);
+  const context = reportedContext(session, state);
+  context.permission_mode = permissionLabel(context.permission_mode);
+  return FIELDS.map(([key, label]) => ({ key, label, value: settingText(context[key]) })).filter(chip => chip.value);
 }
 
 export function detailRows(session, state, status) {
@@ -71,7 +55,8 @@ function shortModel(name) {
 // The one line for a phone. The branch is last, because the end of a long line is cut.
 export function phoneLine(chips) {
   const { model, effort, permission_mode: mode, branch } = Object.fromEntries(chips.map(chip => [chip.key, chip.value]));
-  return [model && shortModel(model), effort, mode !== MODES.default && mode, branch].filter(Boolean).join(" · ");
+  return [model && shortModel(model), effort, mode !== permissionLabel("default") && mode, branch]
+    .filter(Boolean).join(" · ");
 }
 
 // The row of the arrow is inside the form, and each draw of the form removes every node that Preact did not put there.
@@ -147,14 +132,28 @@ function factIcon(doc, key) {
   return icon;
 }
 
+// The fact of a field after the list was built again, or what is near it when the session offers nothing there now. On a
+// page that became narrow, that is the line in the message box. A hidden node does not take the focus.
+export function focusChip(list, field) {
+  const doc = list.ownerDocument;
+  for (const node of [list.querySelector(`[data-key="${field}"] button`), list.querySelector("button"),
+    phoneLayers.get(list)?.firstChild, doc.getElementById("open-menu")]) {
+    node?.focus();
+    if (node && doc.activeElement === node) return;
+  }
+}
+
 // Snapshots arrive every second; the list is rebuilt only when a fact changes, so a text selection survives.
 export function renderContextChips(list, session, state) {
-  const chips = contextChips(session, state);
+  followSettings(session, state);
+  const chips = contextChips(session, state).map(chip => ({ ...chip, offered: settingOpens(chip.key) }));
   const key = JSON.stringify(chips);
   if (list.dataset.chips === key) return;
   list.dataset.chips = key;
   renderPhoneLine(list, phoneLine(chips));
   const doc = list.ownerDocument;
+  const focused = doc.activeElement && list.contains(doc.activeElement)
+    ? doc.activeElement.closest("[data-key]")?.dataset.key : null;
   list.replaceChildren(...chips.map(chip => {
     const item = doc.createElement("li");
     item.dataset.key = chip.key;
@@ -168,8 +167,20 @@ export function renderContextChips(list, session, state) {
     const value = doc.createElement("span");
     value.className = "chip-value";
     value.textContent = chip.value;
-    item.append(factIcon(doc, chip.key), label, value);
+    const icon = factIcon(doc, chip.key);
+    if (chip.offered) {
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.setAttribute("aria-label", `${chip.label}: ${chip.value}. Change`);
+      button.setAttribute("aria-haspopup", "menu");
+      button.addEventListener("click", () => openSettingList(chip.key));
+      button.append(icon, label, value);
+      item.append(button);
+    } else {
+      item.append(icon, label, value);
+    }
     return item;
   }));
   list.hidden = !chips.length;
+  if (focused) focusChip(list, focused);
 }

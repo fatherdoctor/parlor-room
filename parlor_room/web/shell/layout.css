@@ -114,7 +114,7 @@
   }
 }
 
-/* The read-only session details under the composer: desktop only, where there is room for them. */
+/* The session details under the composer: desktop only, where there is room for them. */
 .composer-context {
   display: none;
   flex-wrap: wrap;
@@ -134,6 +134,22 @@
   border: 1px solid var(--line);
   border-radius: 999px;
 }
+.composer-context li:has(> button) { padding: 0; border: 0; }
+.composer-context li > button {
+  min-block-size: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: .15rem .6rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--raised);
+  color: inherit;
+  font: inherit;
+}
+.composer-context li > button:hover .chip-value { color: var(--accent); }
 .chip-label { flex: none; }
 .chip-value { overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
 
