@@ -1,7 +1,9 @@
 import { request } from "../core/api.js";
 import { me } from "../core/me.js";
-import { useStore } from "../core/store.js";
-import { html, useEffect, useState } from "../vendor/preact-htm.js";
+import { getState, subscribe, useStore } from "../core/store.js";
+import { upcalls } from "../core/legacy-dom.js";
+import { eligible, previewHost, removeHost, removedAnswer, Removal, validPreview } from "./removal.js";
+import { html, useEffect, useRef, useState } from "../vendor/preact-htm.js";
 
 const TRUST = {
   connected: "Connected",
@@ -19,7 +21,7 @@ function contactTime(seconds) {
   return Number.isFinite(date.getTime()) ? date.toLocaleString() : "";
 }
 
-export function HostList({ hosts }) {
+export function HostList({ hosts, removal, onRemove, onCancel, onConfirm }) {
   return hosts.length ? html`
     <ul class="host-list">
       ${hosts.map(host => {
@@ -36,6 +38,8 @@ export function HostList({ hosts }) {
           ${!removed && chats.length ? html`<ul class="host-chats" aria-label="Chats">
             ${chats.map(chat => html`<li key=${chat.id}><span>${text(chat.label) || text(chat.id)}</span> — ${chat.state === "connected" ? "Connected" : "Unavailable"}${text(chat.provider) ? html` (${chat.provider})` : null}</li>`)}
           </ul>` : null}
+          ${eligible(host) ? html`<button type="button" onClick=${event => onRemove(host, event.currentTarget)}>Remove</button>` : null}
+          ${removal?.id === host.id ? html`<${Removal} state=${removal} onCancel=${onCancel} onConfirm=${onConfirm} />` : null}
         </li>`;
       })}
     </ul>` : html`<p class="dialog-note">No remote hosts.</p>`;
@@ -48,21 +52,88 @@ export function HostsSetting() {
   const [opened, setOpened] = useState(0);
   const [result, setResult] = useState(null);
   const revision = person.revision;
-  const refresh = () => setOpened(count => count + 1);
+  const [removal, setRemoval] = useState(null);
+  const flow = useRef({ token: 0, active: null, opener: null, pending: false, loads: 0 });
+  const invalidate = (focus = false) => {
+    const old = flow.current;
+    old.token += 1;
+    old.active = null;
+    setRemoval(null);
+    if (focus) old.opener?.focus?.();
+    old.opener = null;
+  };
+  const current = (token, account, rev) => {
+    const now = me(getState());
+    return flow.current.token === token && now.account === account && now.role === "owner"
+      && now.revision === rev && Array.isArray(now.capabilities) && now.capabilities.includes("administer")
+      && (!document.getElementById("settings-dialog") || document.getElementById("settings-dialog").open);
+  };
+  const begin = (host, opener) => {
+    if (flow.current.pending || result.load !== flow.current.loads) return;
+    invalidate();
+    const token = flow.current.token;
+    flow.current.opener = opener;
+    setRemoval({ id: host.id });
+    previewHost(host).then(answer => {
+      if (!current(token, person.account, revision)) return;
+      if (!validPreview(answer, host)) {
+        setRemoval({ id: host.id, error: "Preview changed or was invalid. Reopen Settings and try again." });
+        return;
+      }
+      flow.current.active = answer;
+      setRemoval({ id: host.id, preview: answer });
+    }, () => {
+      if (current(token, person.account, revision)) { flow.current.active = null; setRemoval({ id: host.id, error: "Could not load preview. Cancel and try again." }); }
+    });
+  };
+  const confirm = () => {
+    const preview = flow.current.active;
+    const token = flow.current.token;
+    if (!preview?.counts || !current(token, person.account, revision)) return;
+    flow.current.active = null;
+    flow.current.pending = true;
+    setRemoval({ id: preview.id, preview, busy: true });
+    removeHost(preview).then(answer => {
+      flow.current.pending = false;
+      if (!current(token, person.account, revision)) return;
+      if (!removedAnswer(answer)) throw new Error("Invalid removal response");
+      invalidate();
+      refresh();
+      void upcalls("refreshSessionSummaries").refreshSessionSummaries();
+    }).catch(() => {
+      flow.current.pending = false;
+      if (current(token, person.account, revision)) setRemoval({ id: preview.id, error: "Removal could not be confirmed. Cancel and request a new preview." });
+    });
+  };
+  const refresh = () => {
+    flow.current.loads += 1;
+    setOpened(count => count + 1);
+  };
 
   useEffect(() => {
-    const open = event => { if (event.target.closest?.("#open-settings")) refresh(); };
+    const open = event => {
+      if (event.target.closest?.("#open-settings")) { invalidate(); refresh(); }
+      else if (event.target.closest?.(".settings-nav")) invalidate();
+    };
+    const dialog = document.getElementById("settings-dialog");
+    const close = () => { flow.current.loads += 1; invalidate(); };
+    dialog?.addEventListener("close", close);
+    let identity = JSON.stringify([me(getState()).account, me(getState()).role, me(getState()).revision, me(getState()).capabilities]);
+    const unsubscribe = subscribe(state => {
+      const next = JSON.stringify([state.me.account, state.me.role, state.me.revision, state.me.capabilities]);
+      if (next !== identity) { identity = next; flow.current.loads += 1; invalidate(); setResult(null); }
+    });
     document.addEventListener("click", open);
-    return () => document.removeEventListener("click", open);
+    return () => { document.removeEventListener("click", open); dialog?.removeEventListener("close", close); unsubscribe(); flow.current.token += 1; };
   }, []);
   useEffect(() => {
     if (!owner || !opened) return undefined;
     let current = true;
-    setResult(null);
+    const load = ++flow.current.loads;
     request("/api/hosts").then(answer => {
-      if (current) setResult({ account: person.account, revision, hosts: answer?.hosts });
+      if (current && load === flow.current.loads) { invalidate(); setResult({ account: person.account, revision, load, hosts: answer?.hosts }); }
     }, error => {
-      if (current && error.error === "remote_unavailable") setResult({ account: person.account, revision });
+      if (current && load === flow.current.loads) { invalidate(); setResult(error.error === "remote_unavailable" ? { account: person.account, revision } : null); }
     });
     return () => { current = false; };
   }, [owner, person.account, revision, opened]);
@@ -71,6 +142,6 @@ export function HostsSetting() {
   return html`<div class="hosts-setting">
     <h3>Hosts</h3>
     ${!Array.isArray(result.hosts) ? html`<p role="status">Could not load remote hosts. Open Settings again to try again.</p>`
-      : html`<${HostList} hosts=${result.hosts} />`}
+      : html`<${HostList} hosts=${result.hosts} removal=${removal} onRemove=${begin} onCancel=${() => invalidate(true)} onConfirm=${confirm} />`}
   </div>`;
 }

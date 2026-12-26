@@ -16,9 +16,11 @@ async function start(person, answer) {
   doc.removeEventListener = (type, callback) => { doc.listeners[type] = doc.listeners[type].filter(item => item !== callback); };
   const asked = [];
   Object.assign(globalThis, { document: doc, fetch: async (url, options) => {
-    asked.push([url, options.method ?? "GET"]);
-    return answer();
+    asked.push([url, options.method ?? "GET", options.body]);
+    return answer(url, options);
   } });
+  const { answerUpcalls } = await load("core/legacy-dom.js");
+  answerUpcalls({ refreshSessionSummaries: async () => {} });
   const { setMe } = await load("core/me.js");
   const { html, render } = await load("vendor/preact-htm.js");
   const { HostsSetting } = await load("hosts/host-list.js");
@@ -26,7 +28,7 @@ async function start(person, answer) {
   const host = doc.getElementById("host");
   render(html`<${HostsSetting} />`, host);
   await settle();
-  return { host, asked, setMe, open: async () => { doc.getElementById("open-settings").fire("click"); await settle(); },
+  return { host, doc, asked, setMe, open: async () => { doc.getElementById("open-settings").fire("click"); await settle(); },
     end: async () => { render(null, host); await settle(); } };
 }
 const response = (status, body = {}) => ({ ok: status === 200, status, json: async () => body });
@@ -47,7 +49,7 @@ test("only a known owner requests hosts, on each Settings opening", async () => 
   await page.open();
   assert.match(page.host.textContent, /Hosts.*No remote hosts/s);
   await page.open();
-  assert.deepEqual(page.asked, [["/api/hosts", "GET"], ["/api/hosts", "GET"]]);
+  assert.deepEqual(page.asked, [["/api/hosts", "GET", undefined], ["/api/hosts", "GET", undefined]]);
   await page.end();
 });
 
@@ -91,5 +93,102 @@ test("a late answer cannot reveal hosts after the owner changes", async () => {
   finish(response(200, { hosts: [{ id: "h1", label: "Secret", trust: "connected" }] }));
   await settle();
   assert.equal(page.host.textContent, "");
+  await page.end();
+});
+
+const sampleHost = { id: "h123456789abc", label: "<b>North</b>", revision: 3, trust: "connected", chats: [] };
+const otherHost = { id: "h123456789abd", label: "Other", revision: 1, trust: "connected", chats: [] };
+const samplePreview = { id: sampleHost.id, label: sampleHost.label, revision: 3,
+  chats: [{ id: "chat_one", label: "<i>Chat</i>" }],
+  counts: { chats: 1, room_members: 2, open_triggers: 3, open_commands: 4 } };
+const button = (host, label) => host.all(node => node.localName === "button" && node.textContent === label)[0];
+const press = async (host, label) => { const node = button(host, label); assert.ok(node, label); node.fire("click"); await settle(); };
+
+test("preview is scoped, literal, cancellable, and confirmation sends once", async () => {
+  let finish;
+  let removed = false;
+  const page = await start(owner, (url) => {
+    if (url === "/api/hosts") return response(200, { hosts: removed ? [otherHost] : [sampleHost, otherHost] });
+    if (url.startsWith("/api/hosts/preview?")) return response(200, samplePreview);
+    return new Promise(resolve => { finish = resolve; });
+  });
+  await page.open();
+  await press(page.host, "Remove");
+  assert.match(page.host.textContent, /<b>North<\/b>.*<i>Chat<\/i>/s);
+  assert.deepEqual(page.host.all(node => ["dt", "dd"].includes(node.localName)).map(node => node.textContent),
+    ["Chats", "1", "Room members", "2", "Open triggers", "3", "Open commands", "4"]);
+  assert.equal(page.host.all(node => ["b", "i"].includes(node.localName)).length, 0);
+  await press(page.host, "Cancel");
+  assert.equal(button(page.host, "Confirm removal"), undefined);
+  await press(page.host, "Remove");
+  const confirm = button(page.host, "Confirm removal");
+  confirm.fire("click"); confirm.fire("click");
+  await settle();
+  const posts = page.asked.filter(([url]) => url === "/api/hosts/remove");
+  assert.deepEqual(posts, [["/api/hosts/remove", "POST", JSON.stringify({ id: sampleHost.id, revision: 3 })]]);
+  removed = true; finish(response(200, { ok: true })); await settle();
+  assert.match(page.host.textContent, /Other/);
+  assert.equal(page.host.textContent.includes("North"), false);
+  assert.equal(page.asked[1][0], `/api/hosts/preview?id=${sampleHost.id}`);
+  await page.end();
+});
+
+test("out of order previews, invalid revisions and conflicts require a fresh preview", async () => {
+  const waiting = [];
+  let preview = samplePreview;
+  const page = await start(owner, url => {
+    if (url === "/api/hosts") return response(200, { hosts: [sampleHost, otherHost] });
+    if (url.startsWith("/api/hosts/preview?")) return new Promise(resolve => waiting.push(resolve));
+    return response(409, { error: "stale_revision" });
+  });
+  await page.open();
+  await press(page.host, "Remove");
+  await press(page.host, "Cancel");
+  await press(page.host, "Remove");
+  waiting[0](response(200, preview)); await settle();
+  assert.equal(button(page.host, "Confirm removal"), undefined);
+  waiting[1](response(200, { ...preview, revision: 4 })); await settle();
+  assert.equal(button(page.host, "Confirm removal"), undefined);
+  await press(page.host, "Cancel"); await press(page.host, "Remove");
+  waiting[2](response(200, preview)); await settle();
+  await press(page.host, "Confirm removal");
+  assert.match(page.host.textContent, /request a new preview/);
+  assert.equal(button(page.host, "Confirm removal"), undefined);
+  await page.end();
+});
+
+test("owner changes invalidate an outstanding preview even if the role changes back", async () => {
+  let finish;
+  const page = await start(owner, url => url === "/api/hosts" ? response(200, { hosts: [sampleHost] }) : new Promise(resolve => { finish = resolve; }));
+  await page.open(); await press(page.host, "Remove");
+  page.setMe({ ...owner, role: "viewer" }); page.setMe(owner);
+  finish(response(200, samplePreview)); await settle();
+  assert.equal(button(page.host, "Confirm removal"), undefined);
+  await page.end();
+});
+
+test("a failed or malformed removal response never enables a retry without another preview", async () => {
+  let attempts = 0;
+  const page = await start(owner, url => {
+    if (url === "/api/hosts") return response(200, { hosts: [sampleHost] });
+    if (url.startsWith("/api/hosts/preview?")) return response(200, samplePreview);
+    attempts += 1;
+    return attempts === 1 ? Promise.reject(new Error("disconnected")) : response(200, { ok: true, unexpected: true });
+  });
+  await page.open(); await press(page.host, "Remove"); await press(page.host, "Confirm removal");
+  assert.equal(button(page.host, "Confirm removal"), undefined);
+  await press(page.host, "Cancel"); await press(page.host, "Remove"); await press(page.host, "Confirm removal");
+  assert.equal(button(page.host, "Confirm removal"), undefined);
+  assert.equal(attempts, 2);
+  await page.end();
+});
+
+test("reopening Settings invalidates a late preview", async () => {
+  let finish;
+  const page = await start(owner, url => url === "/api/hosts" ? response(200, { hosts: [sampleHost] }) : new Promise(resolve => { finish = resolve; }));
+  await page.open(); await press(page.host, "Remove");
+  await page.open();
+  finish(response(200, samplePreview)); await settle();
+  assert.equal(button(page.host, "Confirm removal"), undefined);
   await page.end();
 });
