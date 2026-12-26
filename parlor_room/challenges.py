@@ -16,6 +16,7 @@ from .enroll_limit import _one_form
 
 CHALLENGE_BYTES = 32
 CHALLENGE_SECONDS = 2 * 60
+# Each limit holds once for the `sign-in` challenges and once for all others together.
 PEER_LIMIT = 4
 SITE_LIMIT = 64
 CHALLENGE_PURPOSES = ("register", "prove", "sign-in", "authorize")
@@ -27,7 +28,7 @@ TERMINAL = "terminal"
 
 
 class Full(Exception):
-    """Too many challenges wait for this address or for the site. The route answers 429."""
+    """Too many challenges with an owner wait for this address or for the site. The route answers 429."""
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,7 @@ class Challenges:
         return self._add("prove", peer, pending=pending, **owner)
 
     def for_sign_in(self, peer):
+        """A `sign-in` challenge. It is never refused: at a limit the oldest `sign-in` challenge gives way."""
         return self._add("sign-in", peer)
 
     def for_act(self, peer, *, session, passkey, account, revision, act):
@@ -95,10 +97,15 @@ class Challenges:
         with self._lock:
             now = self._clock()
             self._waiting = {key: item for key, item in self._waiting.items() if item.ends > now}
-            if len(self._waiting) >= SITE_LIMIT:
-                raise Full()
-            if sum(1 for item in self._waiting.values() if item.peer == peer) >= PEER_LIMIT:
-                raise Full()
+            # A sign-in has no owner. It is counted apart, so that signed-out pages take no place of a link or an act.
+            look = purpose == "sign-in"
+            site = [item for item in self._waiting.values() if (item.purpose == "sign-in") == look]
+            own = [item for item in site if item.peer == peer]
+            full = own if len(own) >= PEER_LIMIT else site if len(site) >= SITE_LIMIT else None
+            if full:
+                if not look:
+                    raise Full()
+                del self._waiting[full[0].value]  # They stand in the order they were made: the first is the oldest.
             challenge = Challenge(value=value, purpose=purpose, ends=now + CHALLENGE_SECONDS, peer=peer, **owner)
             self._waiting[value] = challenge
             return challenge
