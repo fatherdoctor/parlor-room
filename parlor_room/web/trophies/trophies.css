@@ -55,7 +55,7 @@
 .trophy-window :is(h3, p) { margin: 0; }
 .trophy-window h3 { margin-block: .5rem; font-size: 1rem; }
 .trophy-window .name-form { display: grid; gap: .5rem; }
-.trophy-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.25rem, 1fr)); gap: .5rem; }
+.trophy-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.25rem, 1fr)); gap: .5rem; }
 .trophy-choices > button {
   --trophy: 2rem;
   display: flex;
