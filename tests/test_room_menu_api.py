@@ -13,15 +13,17 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room import audit, room, server
-from parlor_room.room import api, endpoint, members, pipeline, store, wake, wake_ledger
+from parlor_room.room import api, endpoint, members, pipeline, settings_api, store, wake, wake_ledger
 from parlor_room.room.endpoint import Answer
 from parlor_room.room.pipeline import PostContext, Principal, Refusal
 from parlor_room.routes import Device
 from parlor_room.sessions import Settings
+from parlor_room.site_config import RoomMember
 
 from room_fakes import NOW, OPERATOR
 
@@ -237,13 +239,19 @@ class ProfileTests(MenuCase):
                 with self.subTest(fields=fields):
                     self.assertEqual(self.call("profile", **fields), (code, {"error": error, "retry_after": None}))
                     self.assertEqual(self.state(), before)
-        # A field that is not there is no null: a request without it would drop what the person chose.
-        for field, error in (("name", "invalid_name"), ("look", "invalid_look"), ("face", "invalid_face")):
+
+    def test_a_missing_field_leaves_what_was_chosen_while_null_clears_it(self):
+        seeded = {"name": "Beacon", "look": "teal", "face": "owl"}
+        for field in ("name", "look", "face"):
             with self.subTest(missing=field):
-                body = {"room": "desk", "member": "claude-a", **CRITIC}
-                del body[field]
-                self.assertEqual(self.request("profile", body)[1]["error"], error)
-                self.assertEqual(self.state(), before)
+                self.assertEqual(self.call("profile", **seeded), (200, {"profile": seeded}))
+                body = {"room": "desk", "member": "claude-a", **{key: None for key in seeded if key != field}}
+                expected = {key: seeded[key] if key == field else None for key in seeded}
+                self.assertEqual(self.request("profile", body), (200, {"profile": expected}))
+        self.assertEqual(self.call("profile", **seeded), (200, {"profile": seeded}))
+        self.assertEqual(self.request("profile", {"room": "desk", "member": "claude-a", "look": "rose"}),
+                         (200, {"profile": {"name": "Beacon", "look": "rose", "face": "owl"}}))
+        self.assertEqual(self.profiles("solo"), [{"name": "Beacon", "look": "rose", "face": "owl"}])
 
     def test_two_members_that_ask_for_one_name_at_once(self):
         with ThreadPoolExecutor(2) as pool:
@@ -269,9 +277,71 @@ class ProfileTests(MenuCase):
         self.assertEqual(self.call("profile", **NO_PROFILE), (200, {"profile": NO_PROFILE}))
         self.assertEqual(self.profiles(), [NO_PROFILE] * 2)
 
-    def test_a_name_belongs_to_one_room_and_a_one_to_one_chat_takes_it_too(self):
+    def test_the_chat_name_is_one_for_the_agent_in_every_room_it_is_in(self):
         self.assertEqual(self.call("profile", room="solo"), (200, {"profile": CRITIC}))
-        self.assertEqual((self.profiles("solo"), self.profiles()), ([CRITIC], [NO_PROFILE] * 2))
+        self.assertEqual((self.profiles("solo"), self.profiles()), ([CRITIC], [CRITIC, NO_PROFILE]))
+
+    def test_the_profile_reaches_every_room_of_the_member_or_none(self):
+        # A guest in the one-to-one chat, so a name can clash in a room beside the one the request asks.
+        guest = RoomMember(None, "guest-b", "ff" * 32, member_id="guest-b", kind="runner", uid=4243)
+        self.settings.rooms = tuple(replace(room, members=(*room.members, guest)) if room.id == "solo" else room
+                                    for room in self.settings.rooms)
+        store.configure(self.settings.rooms)
+        # `name`, `look` and `face`, then a `handle`: both rooms take them, or the request changes nothing.
+        cases = (({"name": "Critic", "look": "rose", "face": "owl"}, {"profile": CRITIC}),
+                 ({**NO_PROFILE, "handle": "judge"}, {"profile": NO_PROFILE, "handle": "judge"}),
+                 ({"name": "planner-b", "look": None, "face": None}, (409, {"error": "name_taken", "retry_after": None})))
+        for fields, expected in cases:
+            with self.subTest(fields=fields):
+                before = (self.profiles(), self.profiles("solo"), self.state())
+                self.assertEqual(self.call("profile", room="solo", **fields), (200, expected)
+                                 if isinstance(expected, dict) else expected)
+                if not isinstance(expected, dict):
+                    self.assertEqual((self.profiles(), self.profiles("solo"), self.state()), before)
+        self.assertEqual((self.snapshot()["members"][0]["handle"], self.snapshot("solo")["members"][0]["handle"]),
+                         ("judge", "judge"))
+
+    def test_set_agent_profile_writes_every_room_or_none(self):
+        rooms = list(self.settings.rooms)
+        settings_api.set_agent_profile(rooms, "claude-a", "Critic", "rose", "owl")
+        self.assertEqual((self.profiles(), self.profiles("solo")), ([CRITIC, NO_PROFILE], [CRITIC]))
+        self.refused(409, "name_taken", settings_api.set_agent_profile, rooms, "claude-a", "planner-b", None, None)
+        self.assertEqual((self.profiles(), self.profiles("solo")), ([CRITIC, NO_PROFILE], [CRITIC]))
+
+    def test_list_name_sets_the_formal_name_of_the_chat_list(self):
+        self.assertEqual(self.call("profile", **NO_PROFILE, list_name="Critic")[0], 200)
+        shown = json.loads(api.snapshot(pipeline.real_gates(), "desk", access=self.settings.access))
+        self.assertEqual([member["list_name"] for member in shown["members"]], ["Critic", "Planner"])
+        # A wrong name is refused and changes nothing; null gives the label of the configuration back.
+        self.assertEqual(self.call("profile", **NO_PROFILE, list_name="x" * 41)[0], 422)
+        self.assertEqual(self.call("profile", **NO_PROFILE, list_name=None)[0], 200)
+        shown = json.loads(api.snapshot(pipeline.real_gates(), "desk", access=self.settings.access))
+        self.assertEqual([member["list_name"] for member in shown["members"]], ["Claude desk", "Planner"])
+
+    def test_list_name_of_a_direct_room_chat_that_is_no_session(self):
+        # A runner member has no session here, so the one-to-one chat stands for the room itself.
+        guest = RoomMember(None, "guest-b", "ff" * 32, member_id="guest-b", kind="runner", uid=4243)
+        self.settings.rooms = tuple(replace(room, members=(*room.members, guest)) if room.id == "solo" else room
+                                    for room in self.settings.rooms)
+        store.configure(self.settings.rooms)
+        self.assertEqual(self.request("profile", {"room": "solo", "member": "guest-b", **NO_PROFILE,
+                                                  "list_name": "Guest"})[0], 200)
+        shown = json.loads(api.snapshot(pipeline.real_gates(), "solo", access=self.settings.access))
+        self.assertEqual({member["id"]: member["list_name"] for member in shown["members"]},
+                         {"claude-a": "Claude desk", "guest-b": "Guest"})
+
+    def test_list_name_of_a_member_of_another_site_writes_no_chat(self):
+        # A member of another site has no session here, also when a session of this site has the same ID, and the
+        # snapshot reads no chat under that ID. So the formal name goes to no chat of the site.
+        ghost = RoomMember("claude-a", "ghost", "ee" * 32, member_id="ghost", site="remote", uid=4244)
+        self.settings.rooms = tuple(replace(room, members=(*room.members, ghost)) if room.id == "desk" else room
+                                    for room in self.settings.rooms)
+        store.configure(self.settings.rooms)
+        self.assertEqual(self.request("profile", {"room": "desk", "member": "ghost", **NO_PROFILE,
+                                                  "list_name": "Ghost"})[0], 200)
+        shown = json.loads(api.snapshot(pipeline.real_gates(), "desk", access=self.settings.access))
+        self.assertEqual({member["id"]: member["list_name"] for member in shown["members"]},
+                         {"claude-a": "Claude desk", "planner-b": "Planner", "ghost": "ghost"})
 
 
 class RemovalTests(MenuCase):

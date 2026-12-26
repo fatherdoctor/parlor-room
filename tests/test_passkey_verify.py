@@ -1,14 +1,16 @@
 import json
 import os
+import stat
 import subprocess
 import sys
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from passkey_keys import generate_key, sign
+from passkey_keys import generate_key, openssl_of_root, sign
 from parlor_room import passkey_verify as verifier
 from parlor_room.passkey_verify import ES256, RS256, verify, verification_slot
 
@@ -51,6 +53,26 @@ class VerifyInput(unittest.TestCase):
                 run.assert_not_called()
                 audit.assert_called_once_with("passkey_signature", "refused", code=code)
 
+    def test_a_program_that_root_does_not_own_is_refused(self):
+        """The look at the owner itself, so without `openssl_of_root`. The files are invented; one has another owner."""
+        program = verifier.DEFAULT_OPENSSL
+        for foreign, code in ((None, None), (program, "program_permissions"),
+                              (str(Path(program).parent), "program_permissions"), ("/", "program_permissions")):
+            def lstat(entry):
+                kind = stat.S_IFREG if str(entry) == program else stat.S_IFDIR
+                return SimpleNamespace(st_mode=kind | 0o755, st_uid=65534 if str(entry) == foreign else 0)
+
+            with self.subTest(foreign=foreign), patch.object(Path, "lstat", lstat), (
+                patch.object(verifier.subprocess, "run", side_effect=[_VERSION, _OK])
+            ) as run, patch.object(verifier, "audit") as audit:
+                self.assertIs(verify(ES256, _PUBLIC, b"message", _DER), code is None)
+                if code is None:
+                    audit.assert_not_called()
+                else:
+                    run.assert_not_called()
+                    audit.assert_called_once_with("passkey_signature", "refused", code=code)
+
+    @openssl_of_root()
     def test_untrusted_and_missing_path(self):
         for program, code in (("openssl", "program_path"), ("/tmp/openssl", "program_permissions"),
                               ("/usr/bin/no-openssl-here", "program_missing")):
@@ -58,6 +80,7 @@ class VerifyInput(unittest.TestCase):
                 self.assertFalse(verify(ES256, _PUBLIC, b"message", _DER, openssl=program))
                 audit.assert_called_once_with("passkey_signature", "refused", code=code)
 
+    @openssl_of_root()
     def test_process_contract(self):
         data = b"unique test input"
 
@@ -82,6 +105,7 @@ class VerifyInput(unittest.TestCase):
             self.assertTrue(verify(ES256, _PUBLIC, data, _DER))
             self.assertEqual(run.call_count, 2)
 
+    @openssl_of_root()
     def test_refuses_program_failures(self):
         for result, code in (
             (subprocess.CompletedProcess([], 0, b"Verified OK\nextra", b""), "verification"),
@@ -101,6 +125,7 @@ class VerifyInput(unittest.TestCase):
             self.assertFalse(verify(ES256, _PUBLIC, b"message", _DER))
             run.assert_called_once()
 
+    @openssl_of_root()
     def test_expired_budget_cannot_start_verification(self):
         with patch.object(verifier.time, "monotonic", side_effect=[0, 1, 2, 5.1]), (
             patch.object(verifier.subprocess, "run", return_value=_VERSION)
@@ -109,6 +134,7 @@ class VerifyInput(unittest.TestCase):
             run.assert_called_once()
             audit.assert_called_once_with("passkey_signature", "refused", code="timeout")
 
+    @openssl_of_root()
     def test_late_success_result_is_refused(self):
         with patch.object(verifier.time, "monotonic", side_effect=[0, 0, 0, 0, 5.1]), (
             patch.object(verifier.subprocess, "run", side_effect=[_VERSION, _OK])
@@ -180,6 +206,7 @@ class VerifyInput(unittest.TestCase):
 
 @unittest.skipUnless(Path(verifier.DEFAULT_OPENSSL).is_file() and os.path.isdir("/dev/fd"),
                      "system OpenSSL and inherited descriptors required")
+@openssl_of_root()
 class VerifyWithOpenSSL(unittest.TestCase):
     def test_generated_keys(self):
         for algorithm in (ES256, RS256):

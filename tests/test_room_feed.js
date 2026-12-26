@@ -26,7 +26,7 @@ const snapshotOf = (messages, extra = {}) => ({
   ...fixture, earlier: null, images: {}, messages, ...extra,
 });
 
-async function withRoom(run, { sessions = [desk], viewport = { width: 1280, height: 720 }, send, history, summary, hash = "", touch = false, calm = false, locale = "en-US" } = {}) {
+async function withRoom(run, { sessions = [desk], viewport = { width: 1280, height: 720 }, send, history, summary, hash = "", touch = false, calm = false, locale = "en-US", me = null } = {}) {
   const { chromium } = require("playwright");
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
@@ -53,6 +53,10 @@ async function withRoom(run, { sessions = [desk], viewport = { width: 1280, heig
       const url = new URL(route.request().url());
       if (url.pathname === "/api/sessions") {
         return route.fulfill({ json: { site: { name: "Example site" }, sessions } });
+      }
+      // Without an answer the page keeps its one owner; a test that needs a smaller right answers with it.
+      if (me && url.pathname === "/api/me") {
+        return route.fulfill({ json: me });
       }
       if (url.pathname === "/api/room/summary") {
         return route.fulfill({ json: summary?.() ?? { room_generation: fixture.room_generation, last_seq: 0,
@@ -256,6 +260,47 @@ test("the view has its fixed parts with a room of two", async () => {
     assert.equal(await person.getAttribute("data-role"), "operator");
     assert.deepEqual([await person.locator(".name").textContent(), await person.locator("small").textContent()], ["You", "Here"]);
   });
+});
+
+test("the member list shows both names, and a message shows the formal name on hover", async () => {
+  const formal = { ...fixture.members[0], list_name: "Review desk" };
+  await withRoom(async ({ page, emit }) => {
+    await emit(snapshotOf([message(1), message(2, { sender_id: "planner-b" })],
+      { members: [formal, fixture.members[1]] }));
+    await waitForSeq(page, 2);
+    const row = page.locator(".room-side .member", { hasText: "Reviewer" });
+    assert.equal(await row.locator("button.name").textContent(), "Reviewer", "the chat name");
+    assert.equal(await row.locator(".member-head .handle").textContent(), "@claude-a");
+    assert.equal(await row.locator("small").textContent(), "Review desk", "the formal name on the second line");
+    const plain = page.locator(".room-side .member", { hasText: "Planner" });
+    assert.equal(await plain.locator("small").textContent(), "Codex agent", "the provider words when the names agree");
+    // The chat list gives this member no name yet; the menu stands in the formal name of the member.
+    await row.locator("button.name").click();
+    await page.locator("dialog.member-menu[open]").waitFor();
+    assert.equal(await page.locator(".member-menu .list-name").textContent(), "Review desk", "the menu holds the formal name");
+    assert.equal(await page.locator(".member-menu .list-name").getAttribute("title"), "The name in the chat list");
+    await page.keyboard.press("Escape");
+    // With room for all faces, the head keeps roster order: the first holds both names, the second keeps its one name.
+    const head = page.locator(".face-row button");
+    assert.equal(await head.nth(0).getAttribute("title"), "Reviewer (Review desk)", "the head face holds both names");
+    assert.equal(await head.nth(1).getAttribute("title"), "Planner");
+    const sender = page.locator('.feed [data-seq="1"] button.name');
+    assert.equal(await sender.textContent(), "Reviewer", "the message keeps the chat name");
+    assert.equal(await sender.getAttribute("title"), "Review desk", "the formal name on hover");
+    const other = page.locator('.feed [data-seq="2"] button.name');
+    assert.equal(await other.getAttribute("title"), null, "no title when the names agree");
+  });
+});
+
+test("a name that opens no menu is a span, and keeps the formal name on hover", async () => {
+  const formal = { ...fixture.members[0], list_name: "Review desk" };
+  await withRoom(async ({ page, emit }) => {
+    await emit(snapshotOf([message(1)], { members: [formal], offers: [] }));
+    await waitForSeq(page, 1);
+    const name = page.locator('.feed [data-seq="1"] span.name');
+    assert.equal(await name.textContent(), "Reviewer", "the chat name");
+    assert.equal(await name.getAttribute("title"), "Review desk", "the formal name on hover");
+  }, { me: { account: "kite", role: "viewer", capabilities: ["read", "write"] } });
 });
 
 // The quiet row of facts under the message box takes only what the room's own data says: the number of the agents and

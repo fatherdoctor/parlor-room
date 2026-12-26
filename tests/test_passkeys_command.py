@@ -26,6 +26,7 @@ from parlor_room.passkey_verify import DEFAULT_OPENSSL
 from parlor_room.server import Server
 from parlor_room.sessions import Settings
 from parlor_room.site_config import NO_OPENSSL, NO_PASSKEY_NAME
+from passkey_keys import openssl_of_root
 
 # In passkey mode an empty line stands above the link of `key`: the proof that it can print.
 LINK = re.compile(r"\A\n?http://parlor\.localhost:8447/#(key|passkey)=(\S+)\n\Z")
@@ -292,7 +293,7 @@ class TerminalTests(unittest.TestCase):
                 self.assertEqual((found, sentence is None), (word, word == "ready"))
 
     def test_the_known_signatures_and_the_local_names(self):
-        with contextlib.redirect_stderr(io.StringIO()):  # A refused signature leaves its audit record.
+        with openssl_of_root(), contextlib.redirect_stderr(io.StringIO()):  # A refusal leaves its audit record.
             self.assertFalse(passkeys_command.openssl_proves("/nonexistent/openssl"))
             if Path(DEFAULT_OPENSSL).is_file() and os.path.isdir("/dev/fd"):  # As tests/test_passkey_verify.py asks.
                 self.assertTrue(passkeys_command.openssl_proves(DEFAULT_OPENSSL))

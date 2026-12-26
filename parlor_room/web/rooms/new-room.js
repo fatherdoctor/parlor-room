@@ -5,7 +5,7 @@
 import { exchange } from "../core/api.js";
 import { can } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
-import { Face, memberName, text, useMembers } from "../room-feed/members.js";
+import { Face, formalName, memberName, text, useMembers } from "../room-feed/members.js";
 import { html, render, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { beginRoom } from "./first-line.js";
 
@@ -156,10 +156,15 @@ export function AgentList({ rows, ticked, locked, notes = {}, onTick, extra }) {
   return html`<div role="list">${rows.map(row => {
     const on = ticked.has(row.id);
     const box = isLinked(row) || on;
+    // The formal name stands on the line; the chat name joins the small line when it differs, beside the "@ handle".
+    const formal = formalName(row);
+    const chat = memberName(row);
+    const showChat = Boolean(chat && chat !== formal);
     const words = html`
       <${Face} member=${row} />
-      <span class="name">${memberName(row)}</span>
-      ${text(row.handle) && html`<small>@${row.handle}</small>`}
+      <span class="name">${formal}</span>
+      ${(showChat || text(row.handle)) && html`<small>${[showChat && chat, text(row.handle) && `@${row.handle}`]
+        .filter(Boolean).join(" · ")}</small>`}
       ${text(row.line) && html`<small class="agent-line">${row.line}</small>`}`;
     const note = notes[row.id];
     return html`

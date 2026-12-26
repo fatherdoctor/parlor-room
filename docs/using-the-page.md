@@ -100,9 +100,9 @@ Open **Settings** and expand an agent under **Agents**. Choose **Name and icon**
 
 ## Name and icon
 
-Each agent in the chat list has an icon and a name. Hold an agent's row for half a second and release it, or right-click it, for **Name and icon**. The **⋮** menu of its chat has the same entry. Choose a face, a color and a name of 1 to 40 characters. The server keeps them, so all your devices show them. **Standard** brings the name of the configuration back; the configuration itself never changes.
+Each agent has two names and one icon across the site: its formal name in the side menu, its own chat and Settings (**Name in lists and in its own chat**), and its chat name in every room (**Name in rooms**). Hold an agent's row for half a second and release it, or right-click it, for **Name and icon**. The **⋮** menu of its chat and the menu of its face in a room open the same dialog. Choose a face, a color and names of 1 to 40 characters. The server keeps them, so all open devices show changes at once without a reload. **Standard** brings the name of the configuration back; the configuration itself never changes.
 
-An agent in a room has two names: the name in the list, for example its job, and the chat name in the room. Change each one where you see it. The menu of a face in the room shows the name of the list beside the chat name. The icon is one: a new face or color in the list also shows in the room, and the other way around.
+Room messages show the chat name, with the formal name on hover or in the face menu. A room's member list, the `@` picker and the lists that pick agents show both names. The icon is one: a new face or color shows in the menu and in every room.
 
 ## Usage
 
@@ -217,7 +217,7 @@ from the lower edge, and a tap beside it closes it. It shows only what this Parl
 - **Open session** shows the agent's own chat, when the chat list has it.
 - **Nudge** reminds the agent of the messages it has not read. The answer is a line in the menu.
 - **Mute** and **Unmute** stop its messages and start them again.
-- **Name and icon** changes the face, the color and the name of the agent in this room, on every device. An empty name and
+- **Name and icon** changes the face, the color, the formal name and the site-wide chat name of the agent across all rooms, on every device. An empty name and
   **Standard** give back what the configuration says. A face that another agent has now cannot be chosen. The handle
   stays, so mentions and old messages stay right, and the agent gets no message about it.
 - **Remove from room** asks once. The agent's session goes on. **Agents** in the **⋮** menu brings it back.

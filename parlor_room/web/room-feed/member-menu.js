@@ -2,7 +2,7 @@
 // browser keeps the focus in it, closes it on Escape and gives the focus back to the button that opened it.
 import { request } from "../core/api.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { Face, memberName, providerWords, stateWords } from "./members.js";
+import { Face, formalName, memberName, providerWords, stateWords } from "./members.js";
 import { loadRenameStyle } from "./rename.js";
 
 const NUDGED = {
@@ -42,7 +42,8 @@ function place(node, at) {
 
 // `at` is the box of the face or name that was pressed, and `offers` has the words of the entries that work here.
 // `openChat` is null for a member without a chat in the list, `listName` is the name of the same agent in the chat list, and
-// `rename` is null when the server cannot rename. With no entry left, the menu only says who the member is.
+// `rename` is null when the server cannot rename. With no entry left, the menu only says who the member is. The formal
+// name stands in the menu whenever it differs from the chat name, also for a member the list has not named yet.
 // `refused` is the word of its endpoint when it could not wake the member.
 export function MemberMenu({ roomId, member, at, offers, refused: word, openChat, listName, rename, onClose }) {
   const dialog = useRef(null);
@@ -53,6 +54,7 @@ export function MemberMenu({ roomId, member, at, offers, refused: word, openChat
   // The press that asked the question: its place and its time.
   const asked = useRef(null);
   const name = memberName(member);
+  const formal = listName ?? formalName(member);
 
   useLayoutEffect(() => {
     dialog.current.showModal();
@@ -122,7 +124,7 @@ export function MemberMenu({ roomId, member, at, offers, refused: word, openChat
         <div class="member" data-color=${member.color}>
           <${Face} member=${member} state />
           <span class="name">${name}<span class="visually-hidden">${stateWords(member)}</span>
-            ${listName && listName !== name && html` <small class="list-name" title="The name in the chat list">${listName}</small>`}</span>
+            ${formal && formal !== name && html` <small class="list-name" title="The name in the chat list">${formal}</small>`}</span>
           <small>${member.handle && html`<span class="handle">@${member.handle}</span> · `}${providerWords(member)}</small>
         </div>
         ${asking ? html`

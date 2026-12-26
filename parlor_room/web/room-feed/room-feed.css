@@ -228,8 +228,11 @@
 .member > :not(.face) { grid-column: 2; justify-self: start; }
 .member small { color: var(--muted); }
 .member .list-name { font-weight: 400; }
-/* The whole row presses its button. */
-.member > button.name::after { content: ""; position: absolute; inset: 0; }
+/* The whole row presses its button, also when the name stands in the head of the row. */
+.member button.name::after { content: ""; position: absolute; inset: 0; }
+/* The head of a row holds the chat name and the "@ handle" beside it; on a narrow column the handle wraps below. */
+.member-head { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .35rem; min-width: 0; }
+.member-head .handle { color: var(--muted); font-size: .8125rem; }
 
 /* The menu of a face. member-menu.js puts it beside the face. */
 .member-menu {
@@ -297,11 +300,13 @@
   .conversation { --room-bottom: var(--corner-bottom); }
 }
 
-/* The room's row in the chat list, and the headings of the list. */
+/* The room's row in the chat list, and the headings of the list. The number or the dot stands at the right end of
+   the second line, beside the words of that line. */
 .session-button .unread {
   grid-column: 3;
   grid-row: 2;
   justify-self: end;
+  align-self: center;
   min-inline-size: 1.25rem;
   /* It is higher than the words beside it, and must not make its row higher than the others. */
   margin-block: -.15rem;
@@ -314,7 +319,16 @@
   text-align: center;
   white-space: nowrap;
 }
-.session-button .new-notes { grid-column: 3; grid-row: 2; justify-self: end; inline-size: .45rem; block-size: .45rem; background: var(--muted); clip-path: circle(); }
+.session-button .new-notes {
+  grid-column: 3;
+  grid-row: 2;
+  justify-self: end;
+  align-self: center;
+  inline-size: .45rem;
+  block-size: .45rem;
+  background: var(--muted);
+  clip-path: circle();
+}
 /* The headings have the indent of the rows: the border of the row, and its padding. */
 .list-heading { padding-inline: calc(.65rem + 1px); color: var(--muted); font-size: .77rem; font-weight: 700; line-height: 1.4; }
 .session-button ~ .list-heading { margin-block-start: .6rem; }
