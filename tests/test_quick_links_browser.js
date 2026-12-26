@@ -45,3 +45,30 @@ for (const [view, width, height, touch] of [["a wide page", 2560, 1440, false], 
     }
   });
 }
+
+for (const [view, width, height, touch] of [["a wide page", 2560, 1440, false], ["a tablet", 820, 1180, true], ["a phone", 390, 844, true]]) {
+  test(`the fields of a new link in Settings on ${view}`, async () => {
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+    try {
+      const page = await browser.newPage({ viewport: { width, height }, isMobile: touch, hasTouch: touch });
+      await page.route(`${origin}/**`, route => {
+        const file = new URL(route.request().url()).pathname;
+        return file === "/api/sessions" ? route.fulfill({ json: { sessions, site: { quickLinks } } }) : serveApp(route, file);
+      });
+      await page.goto(origin);
+      await page.locator(".quick-links a").nth(1).waitFor({ state: "attached" });
+      await page.evaluate(() => document.getElementById("open-settings").click());
+      if (width > 704) await page.locator("#settings-dialog").getByRole("button", { name: "Quick links", exact: true }).click();
+      const [name, address, form] = await page.locator(".link-form").evaluate(node =>
+        [...node.querySelectorAll("input"), node].map(item => {
+          const { left, right, top } = item.getBoundingClientRect();
+          return { left, right, top, text: parseFloat(getComputedStyle(item).fontSize) };
+        }));
+      assert.deepEqual([name.text, address.text], [16, 16], "a tablet or phone does not zoom in on a field");
+      assert.ok(Math.abs(address.right - form.right) <= 1 && Math.abs(name.left - form.left) <= 1, "the fields fill the row");
+      assert.equal(name.top === address.top, width > 704, "beside each other where there is room");
+    } finally {
+      await browser.close();
+    }
+  });
+}

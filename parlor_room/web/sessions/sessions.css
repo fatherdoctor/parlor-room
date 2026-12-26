@@ -152,7 +152,7 @@
 .link-actions > [aria-disabled="true"] { opacity: .55; }
 .link-form {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(12rem, 40%)), 1fr));
   gap: .5rem;
   margin-block-start: .75rem;
 }
@@ -166,6 +166,7 @@
   background: var(--page);
   color: var(--text);
   font: inherit;
+  font-size: max(1rem, 16px);
 }
 .link-form input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .link-form > :is(.refusal, .link-actions) { grid-column: 1 / -1; }
