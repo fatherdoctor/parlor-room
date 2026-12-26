@@ -75,7 +75,7 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
     declarations([
       "STALE_DRAFT", "STALE_DRAFT_KEPT", "setNotice", "sendBlockReason", "hasPermissionPrompt",
       "heldItems", "terminalQuestion", "cardsCover",
-      "logBlockReason", "visibleBlockReason", "syncComposer", "renderActivity", "renderFooter", "keepStaleDraft",
+      "logBlockReason", "visibleBlockReason", "syncComposer", "renderActivity", "renderFooter", "takeUnreadBack", "keepStaleDraft",
       "answered", "SEND_ANSWER_MS", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put",
     ]) + moduleScript("messages/ui-outbox.js"),
     env,

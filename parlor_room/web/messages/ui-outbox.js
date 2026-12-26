@@ -244,8 +244,9 @@ export function unreadReturns(state) {
     .filter(copy => state.takenBack.includes(copy.mark) && ["sent", "delivered"].includes(copy.delivery));
   if (!back.length) return back;
   state.outbox = state.outbox.filter(copy => !back.includes(copy));
+  // A draft that is there keeps its conversation: one from before a change still waits for the person's look.
+  if (!state.draft?.trim() && !state.draftPictures?.length) state.draftGeneration = state.generation ?? state.lastGeneration;
   state.draft = [...back.map(copy => copy.text), state.draft ?? ""].filter(text => text.trim()).join("\n");
-  state.draftGeneration = state.generation ?? state.lastGeneration;
   state.unreadBack = [...(state.unreadBack ?? []), ...back];
   return back;
 }

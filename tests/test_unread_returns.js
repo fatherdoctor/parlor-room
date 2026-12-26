@@ -39,7 +39,7 @@ const UNSURE = "Not sure it arrived. Look before you send it again";
 // compares the realm too. This brings such an array back as one of this file.
 const plain = value => JSON.parse(JSON.stringify(value));
 
-function openChat(draft = "") {
+function openChat(draft = "", draftGeneration = draft ? "gen-1" : null) {
   const message = { value: draft, focused: false, focus() { this.focused = true; } };
   const active = { id: "chat", label: "Chat", send: true };
   // The line under the conversation, as the page reads it: renderFooter writes every notice through setNotice.
@@ -53,7 +53,7 @@ function openChat(draft = "") {
   });
   vm.runInNewContext(code, env);
   const state = {
-    id: "chat", draft, draftGeneration: null, generation: "gen-1", lastGeneration: "gen-1",
+    id: "chat", draft, draftGeneration, generation: "gen-1", lastGeneration: "gen-1",
     connection: "connected", canSend: true, events: [], takenBack: [], outbox: [],
   };
   env.states.set(active.id, state);
@@ -62,8 +62,8 @@ function openChat(draft = "") {
 
 // One chat, the messages sent, the snapshot naming what left the queue unread, then the reconcile and the real
 // draw of the footer, as a snapshot does.
-function run({ delivery = "sent", named = true, pictures = [], draft = "", texts = ["Hello"], twice = false } = {}) {
-  const { env, state, message, notices } = openChat(draft);
+function run({ delivery = "sent", named = true, pictures = [], draft = "", draftGeneration, texts = ["Hello"], twice = false } = {}) {
+  const { env, state, message, notices } = openChat(draft, draftGeneration);
   const copies = texts.map(text => {
     const copy = env.addToOutbox(state, text, "gen-1", pictures);
     if (delivery !== "sent") env.settle(copy, delivery);
@@ -115,6 +115,14 @@ const table = [
       assert.equal(message.value, "Hello\nOld words", "the whole draft is in the box, ready to change");
       assert.equal(state.feedback.text, UNREAD_BACK);
       assert.equal(notices.at(-1), UNREAD_BACK);
+    },
+  },
+  {
+    case: "a draft from before the session changed still waits for the person's look",
+    run: { draft: "Old words", draftGeneration: "gen-0" },
+    check({ env, state, message }) {
+      assert.equal(message.value, "Hello\nOld words");
+      assert.equal(env.sendBlockReason(env.active, state, message.value), vm.runInContext("STALE_DRAFT", env));
     },
   },
   {

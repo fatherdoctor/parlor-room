@@ -98,7 +98,7 @@ function openPage(storage = new Map()) {
   }
   vm.runInContext(moduleScript("messages/ui-outbox.js") + declarations([
     "renderEvents", "sameTranscriptEvent", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason", "hasPermissionPrompt",
-    "renderFooter", "answered", "SEND_ANSWER_MS", "keepStaleDraft", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put", "sendAgain", "STALL_MS", "connectSession", "newSessionState",
+    "renderFooter", "takeUnreadBack", "answered", "SEND_ANSWER_MS", "keepStaleDraft", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put", "sendAgain", "STALL_MS", "connectSession", "newSessionState",
   ]), env);
   const state = env.newSessionState("example");
   env.states.set("example", state);
@@ -277,7 +277,7 @@ async function test() {
     assert.deepEqual(page.marks(), [["Yes", null], ["Yes", "Received"]]);
   }
   {
-    // Out of the queue and never read: the filled circle was too early.
+    // Out of the queue and never read: the filled circle was too early. The row goes, and its text is in the box again.
     const page = openPage();
     page.snapshot();
     await page.send("Waits", { ok: true, delivery: "confirmed" });
@@ -285,10 +285,13 @@ async function test() {
     page.snapshot({ delivery: "confirmed" });
     assert.deepEqual(page.marks(), [["Waits", "Received"]]);
     page.snapshot({ delivery: "confirmed", taken_back: [waits] });
-    assert.deepEqual(page.marks(), [["Waits", "Not sure"]]);
-    assert.deepEqual(page.lines(), [UNSURE]);
+    assert.deepEqual([page.marks(), page.lines()], [[], []]);
+    assert.deepEqual([page.env.message.value, page.state.draft], ["Waits", "Waits"]);
+    assert.match(page.notice.text, /^Nobody read it\./);
     page.snapshot({ delivery: "confirmed", taken_back: [waits], status: "Working" });
-    assert.deepEqual(page.marks(), [["Waits", "Not sure"]], "the word of the gate does not fill it again");
+    assert.deepEqual(page.marks(), [], "the word of the gate does not bring the row back");
+    assert.equal(page.env.message.value, "Waits", "the text comes back once");
+    assert.equal(page.waits(), 0, "nothing is sent again by itself");
   }
   {
     // The server names the message that an entry shows. Equal words of another device a moment later are not this one.
