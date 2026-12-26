@@ -10,8 +10,8 @@ import { followPictures, madeSmall, newPictureId, pickPictures, postPicture } fr
 import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, renderSessionStatus } from "../messages/ui-messages.js";
 import {
-  PICTURE_ASIDE, PICTURE_LOST, QUEUED, addToOutbox, askFor, pictureLine, picturesLost, pressedAgain, reconcileOutbox, saveOutbox,
-  sendOnceMore, settle,
+  PICTURE_ASIDE, PICTURE_LOST, QUEUED, UNREAD_BACK, UNREAD_FILES_GONE, UNREAD_PICTURES, addToOutbox, askFor,
+  pictureLine, picturesLost, pressedAgain, reconcileOutbox, saveOutbox, sendOnceMore, settle,
 } from "../messages/ui-outbox.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { ComposerBox } from "./box.js";
@@ -263,6 +263,7 @@ async function stopTurn() {
 export function renderFooter() {
   if (!active) return;
   const state = states.get(active.id);
+  takeUnreadBack(state);
   showDraftRecovery(state);
   renderSessionStatus(state, active.label);
   renderApprovals(active, state);
@@ -525,6 +526,21 @@ function backToBox(session, state, copy, sentence) {
   if (shown) message.value = copy.text;
   state.feedback = { text: sentence, error: true };
   return true;
+}
+
+// A message that left the agent's queue unread: nobody has read it, so unreadReturns put its text back into the
+// draft, before the draft that was there. The box shows it, ready to change, and the line says that the files of a
+// message with pictures are gone. A message of pictures alone has no text to bring back, and its line says so.
+function takeUnreadBack(state) {
+  const back = state?.unreadBack;
+  if (!back?.length) return;
+  state.unreadBack = [];
+  const text = back.some(copy => copy.text.trim());
+  const files = back.some(copy => copy.pictures?.length);
+  message.value = state.draft ?? "";
+  state.feedback = { text: text ? `${UNREAD_BACK}${files ? ` ${UNREAD_FILES_GONE}` : ""}` : UNREAD_PICTURES,
+    error: false };
+  message.focus({ preventScroll: true });
 }
 
 function sendAgain(state, copy) {

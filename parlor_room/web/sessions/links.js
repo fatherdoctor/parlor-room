@@ -1,6 +1,6 @@
 // The quick links that a user adds in Settings. They stand in the side menu after the links of the configuration. The
 // server keeps and checks them (settings_api.py), so every device shows the same ones.
-import { request } from "../core/api.js";
+import { answered, request } from "../core/api.js";
 import { upcalls } from "../core/legacy-dom.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
@@ -9,10 +9,17 @@ const MAX_LINKS = 20; // As in settings_api.py.
 const INVALID = "A link needs a name of up to 60 characters and a full address that starts with http:// or https://.";
 const FAILED = "Could not save the links. Try again.";
 const CHANGED = "The links changed on another device. Check the latest list before trying again.";
+const UNSURE = "No answer came, so nobody knows whether this was saved. Check the list before trying again.";
+const GONE = "This link was changed or removed meanwhile. Nothing was saved.";
+const AT_END = "The links changed on another device, and this one is already at that end of the list. Nothing was saved.";
+const FULL =`The list is full: ${MAX_LINKS} links are the most. Nothing was saved. Remove a link to make room.`;
+const SIGNED_OUT = "This device is signed out. Sign in to change the links.";
+const ANSWER_MS = 20000;
+const SECOND_PRESS_MS = 1000; // So long after a removal, a press on the row that took the place is a press by habit.
 // `person` counts the sign-outs: each one brings an empty form.
 const slice = createSlice("ui.quickLinks", { links: [], note: "", person: 0 });
 const linkState = state => state["ui.quickLinks"];
-const { renderSessions } = upcalls("renderSessions");
+const { accessRequired, renderSessions } = upcalls("accessRequired", "renderSessions");
 const usable = row => typeof row?.label === "string" && typeof row.url === "string" && /^https?:\/\//i.test(row.url);
 const same = (a, b) => a.label === b.label && a.url === b.url;
 const fields = ({ label, url }) => ({ label, url });
@@ -20,6 +27,8 @@ const fields = ({ label, url }) => ({ label, url });
 let confirmed = []; // What the server has, as far as this page knows.
 let waiting = []; // The changes that it did not answer yet, oldest first. The first one is on its way.
 let savedAt = -Infinity; // The last save or list in use. An answer that was asked for before it is old.
+let saver = null; // The run of saveLinks that is at work. A sign-out ends it.
+let stale = false; // The server has another list, or can have one: the next change waits for the fresh list.
 let nextId = 0; // A row has an id of this page, so that it stays the same row when its name changes.
 
 export function ownLinks() {
@@ -36,90 +45,141 @@ function show(links, note = linkState(getState()).note) {
 
 // The site block of an answer of /api/sessions that was asked for at `askedAt`.
 export function applySiteLinks(site, askedAt = performance.now()) {
-  if (waiting.length || askedAt < savedAt) return;
+  if (!waiting.length) takeLinks(site, askedAt);
+}
+
+function takeLinks(site, askedAt) {
+  if (askedAt < savedAt) return;
   savedAt = askedAt;
+  stale = false;
   const unused = [...confirmed];
   const rows = Array.isArray(site?.quickLinks) ? site.quickLinks.filter(usable) : [];
   confirmed = rows.map(({ label, url }) => {
     const index = unused.findIndex(row => same(row, { label, url }));
     return index < 0 ? { id: ++nextId, label, url } : unused.splice(index, 1)[0];
   });
-  show(confirmed);
+  shown();
 }
 
-// Nobody is signed in any more. An answer that is still on its way finds its change gone.
+// Nobody is signed in any more. An answer that is still on its way finds its run ended.
 export function clearLinks() {
   const dropped = waiting;
   waiting = [];
+  saver = null;
+  stale = false;
   confirmed = [];
   savedAt = performance.now();
   slice.update(state => ({ ...state, person: state.person + 1 }));
   show(confirmed, "");
-  for (const act of dropped) act.done(FAILED);
+  for (const act of dropped) act.done(SIGNED_OUT);
 }
 
 function shown(note) {
   show(waiting.reduce((links, act) => act.checked ? links : act.apply(links), confirmed), note);
 }
 
-// `apply` gives the list with one change, or the same list when the row is gone. The page shows the change at once, but
+// `apply` gives the list with one change, or the same list when nothing changes. `blocked` gives the words when a list
+// cannot take the change at all, so that trying again is no help, and else "". The page shows the change at once, but
 // not one with typed text: `checked` waits for the server. The promise gives the words of a refusal, and "" when the
 // change was saved.
-function enqueue(apply, note, checked = false) {
+function enqueue({ apply, blocked, note, checked = false }) {
   return new Promise(done => {
-    const start = !waiting.length;
-    waiting.push({ apply, done, checked });
+    waiting.push({ apply, blocked, done, checked });
     shown(note);
-    if (start) void saveLinks();
+    if (!saver) void saveLinks();
   });
+}
+
+const rowGone = id => links => links.some(row => row.id === id) ? "" : GONE;
+
+// Sends the whole list and gives the rows that the server saved.
+async function sendLinks(next) {
+  const links = next.map(fields);
+  const answer = await answered(request("/api/settings/links", { base: confirmed.map(fields), links }), ANSWER_MS);
+  if (!Array.isArray(answer?.links) || answer.links.length !== links.length
+    || answer.links.some((row, index) => !row || !same(row, links[index]))) {
+    throw new TypeError("Missing saved links");
+  }
+  return answer.links.map(({ label, url }, index) => ({ id: next[index].id, label, url }));
+}
+
+async function readLinks(run) {
+  const askedAt = performance.now();
+  const answer = await answered(request("/api/sessions"), ANSWER_MS);
+  if (!answer?.site) throw new TypeError("Missing links");
+  if (saver === run) takeLinks(answer.site, askedAt);
+}
+
+// The page ends the session as for any other refused cookie, and offers the draft of the open chat again.
+function askSignIn() {
+  const { activeId, chats } = getState();
+  const state = chats?.[activeId];
+  accessRequired(undefined, state && [...state.recoveredDrafts, state.draft].filter(Boolean));
 }
 
 // One save at a time, each with the whole list. A refused change goes, and the ones after it still count.
 async function saveLinks() {
+  const run = saver = {};
   while (waiting.length) {
     const act = waiting[0];
-    const next = act.apply(confirmed);
-    let saved = confirmed;
-    let failure;
+    let saved = null;
+    let sent = false;
+    let failure = "";
     try {
-      if (next !== confirmed) {
-        const links = next.map(fields);
-        const answer = await request("/api/settings/links", { base: confirmed.map(fields), links });
-        if (!Array.isArray(answer?.links) || answer.links.length !== links.length
-          || answer.links.some((row, index) => !row || !same(row, links[index]))) {
-          throw new TypeError("Missing saved links");
-        }
-        saved = answer.links.map(({ label, url }, index) => ({ id: next[index].id, label, url }));
+      if (stale) await readLinks(run);
+      if (saver !== run) return;
+      const next = act.apply(confirmed);
+      if (next === confirmed) failure = act.blocked(confirmed) || FAILED;
+      else {
+        sent = true;
+        saved = await sendLinks(next);
       }
     } catch (error) {
-      failure = error?.status === 409 ? CHANGED : error?.status === 422 ? INVALID : FAILED;
+      if (saver !== run) return;
+      if (error?.status === 401) {
+        failure = SIGNED_OUT;
+        askSignIn();
+      } else if (sent && error?.status === undefined) {
+        // The save can have arrived all the same.
+        failure = UNSURE;
+        stale = true;
+      } else failure = { 409: CHANGED, 422: INVALID }[error?.status] ?? FAILED;
     }
-    // Sign-out can drop this act even while its answer is coming back.
-    if (waiting[0] !== act) return;
+    // Sign-out can end this run even while its answer is coming back.
+    if (saver !== run) return;
     if (failure === CHANGED) {
-      // The queued changes were made against the same old list.
-      const refused = waiting;
-      waiting = [];
-      savedAt = performance.now();
-      show(confirmed, CHANGED);
-      for (const change of refused) change.done(CHANGED);
-      try {
-        const askedAt = performance.now();
-        const answer = await request("/api/sessions");
-        if (answer?.site) applySiteLinks(answer.site, askedAt);
-      } catch {
-        // The next sessions answer can still bring the latest list.
-      }
-      return;
+      await refuseAll(run);
+      if (saver !== run) return;
+      continue;
     }
-    // Nothing to change: another device took the row away meanwhile.
-    if (next === confirmed) failure = FAILED;
-    confirmed = saved;
+    if (saved) confirmed = saved;
     savedAt = performance.now();
     waiting.shift();
     // A form shows its refusal beside its fields.
-    shown(act.checked ? undefined : failure);
-    act.done(failure ?? "");
+    shown(act.checked || !failure ? undefined : failure);
+    act.done(failure);
+  }
+  saver = null;
+}
+
+// The queued changes were made against the same old list, so they all go. One that is made from now on waits for the
+// fresh list.
+async function refuseAll(run) {
+  const refused = waiting;
+  waiting = [];
+  stale = true;
+  savedAt = performance.now();
+  show(confirmed, CHANGED);
+  try {
+    await readLinks(run);
+  } catch (error) {
+    // Without the list, the next change or the next sessions answer brings it.
+    if (saver === run && error?.status === 401) askSignIn();
+  }
+  for (const change of refused) {
+    const words = saver !== run ? SIGNED_OUT : (!stale && change.blocked(confirmed)) || CHANGED;
+    if (saver === run && !change.checked) shown(words);
+    change.done(words);
   }
 }
 
@@ -202,6 +262,7 @@ export function LinksSetting() {
   const addName = useRef();
   const editName = useRef();
   const focus = useRef(); // Where the focus goes with the next draw, because the pressed button can go away.
+  const removal = useRef({ nextId: null, until: 0 }); // The row that took the place of the last removed one.
   const editRow = links.find(row => row.id === editing?.id);
   // Keep the draft if another device changed or removed its row.
   const missing = editing && editing.person === person && !editRow;
@@ -235,23 +296,43 @@ export function LinksSetting() {
     if (moved === current) return;
     focus.current = { node: event.currentTarget };
     const place = moved.findIndex(link => link.id === row.id) + 1;
-    void enqueue(items => moveRow(items, row.id, step), `${row.label}, ${place} of ${moved.length}`);
+    void enqueue({
+      apply: items => moveRow(items, row.id, step),
+      blocked: items => rowGone(row.id)(items) || (moveRow(items, row.id, step) === items ? AT_END : ""),
+      note: `${row.label}, ${place} of ${moved.length}`,
+    });
   }
 
   function remove(row) {
     const current = linkState(getState()).links;
     const index = current.findIndex(link => link.id === row.id);
     if (index < 0) return;
+    // The next row comes under the pointer and gets the focus, so the second press of a double one lands on it.
+    if (row.id === removal.current.nextId && performance.now() < removal.current.until) return;
     const neighbor = current[index + 1] ?? current[index - 1];
+    removal.current = { nextId: neighbor?.id ?? null, until: performance.now() + SECOND_PRESS_MS };
     if (!neighbor) focus.current = "add";
     else focus.current = neighbor === editRow ? "edit" : { id: neighbor.id, action: "remove" };
-    void enqueue(items => items.some(link => link.id === row.id) ? items.filter(link => link.id !== row.id) : items,
-      `${row.label} removed`);
+    void enqueue({
+      apply: items => items.some(link => link.id === row.id) ? items.filter(link => link.id !== row.id) : items,
+      blocked: rowGone(row.id),
+      note: `${row.label} removed`,
+    });
+  }
+
+  // A held Enter presses again and again, and the focus goes from row to row: only its first press counts.
+  function holdEnter(event) {
+    if (event.repeat && event.key === "Enter") event.preventDefault();
   }
 
   async function add(values, here) {
     const row = { ...values, id: ++nextId };
-    const refusal = await enqueue(items => items.length < MAX_LINKS ? [...items, row] : items, "", true);
+    const refusal = await enqueue({
+      apply: items => items.length < MAX_LINKS ? [...items, row] : items,
+      blocked: items => items.length < MAX_LINKS ? "" : FULL,
+      note: "",
+      checked: true,
+    });
     if (!refusal) {
       const now = linkState(getState()).links;
       // The form goes away with the last free place.
@@ -262,9 +343,14 @@ export function LinksSetting() {
   }
 
   async function change(edit, values, here) {
-    if (!editRow) return CHANGED;
-    const refusal = await enqueue(items => items.some(row => row.id === edit.id)
-      ? items.map(row => row.id === edit.id ? { ...row, ...values } : row) : items, "", true);
+    if (!editRow) return GONE;
+    const refusal = await enqueue({
+      apply: items => items.some(row => row.id === edit.id)
+        ? items.map(row => row.id === edit.id ? { ...row, ...values } : row) : items,
+      blocked: rowGone(edit.id),
+      note: "",
+      checked: true,
+    });
     if (!refusal) finishEdit(edit, here);
     return refusal;
   }
@@ -292,7 +378,7 @@ export function LinksSetting() {
               <button type="button" class="secondary" data-action="change" aria-label=${`Change ${row.label}`}
                       onClick=${() => { focus.current = "edit"; setEditing({ ...row, person }); }}>Change</button>
               <button type="button" class="secondary" data-action="remove" aria-label=${`Remove ${row.label}`}
-                      onClick=${() => remove(row)}>Remove</button>
+                      onKeyDown=${holdEnter} onClick=${() => remove(row)}>Remove</button>
             </div>
           `}
         </li>

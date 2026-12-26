@@ -130,7 +130,7 @@
 @media (min-width: 44.0625rem) {
   .rail .quick-links a { min-height: 2.25rem; padding-block: .375rem; font-size: .8125rem; }
 }
-@media (min-width: 44.0625rem) and (pointer: coarse) {
+@media (min-width: 44.0625rem) and (any-pointer: coarse) {
   .rail .quick-links a { min-height: var(--tap); }
 }
 

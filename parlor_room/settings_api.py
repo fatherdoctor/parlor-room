@@ -16,7 +16,9 @@ room keeps it in its choice. A group room is no agent and takes only a `face`, i
 it is absent. Hiding changes the list only; it does not change access to the agent or its conversation.
 
 `links` takes `{"base": OLD_LIST, "links": NEW_LIST}`. Each list holds `{"label": NAME, "url": ADDRESS}` in order,
-without the configured links. A base that no longer matches the stored list gives `409 links_changed`.
+without the configured links. A base that no longer matches the stored list gives `409 links_changed`. One bad row
+of the stored file drops its own row alone, and a stored list beyond the limit shows no row and refuses every save:
+neither writes over the rows they hide.
 
 Each choice belongs to the person and not to a device, so it is in a small file beside the access file, and
 `GET /api/sessions` applies them to every signed-in device. Only an owner gets hidden-row metadata. All other
@@ -81,17 +83,34 @@ def checked_links(raw):
     return [{"label": link.label, "url": link.url} for link in parse_links(raw)]
 
 
-def read_links(access):
-    """The links that the person added, in their order. A file with one bad link gives none of them."""
-    if access is None:
+def good_links(raw):
+    """The good rows of a stored list, in their order. One bad row drops its own row alone, so a bad row never hides
+    a good one. A list that is not a list or that holds more than the limit is bad as a whole and gives none."""
+    if not isinstance(raw, list) or len(raw) > MAX_LINKS:
         return []
+    kept = []
+    for row in raw:
+        try:
+            kept += checked_links([row])
+        except ValueError:
+            pass
+    return kept
+
+
+def stored_links(access):
+    """The stored list as it stands in the file, or None: no file, or one that is damaged."""
     # An escaped character outside the basic multilingual plane takes twelve bytes in the file.
     limit = MAX_LINKS * (12 * (MAX_LINK_LABEL + MAX_LINK_URL) + 40) + 20
     stored = read_beside(access, "links", limit)
-    try:
-        return checked_links(stored.get("links") if isinstance(stored, dict) else None)
-    except ValueError:
+    return stored.get("links") if isinstance(stored, dict) else None
+
+
+def read_links(access):
+    """The links that the person added, in their order. One bad link in the file drops its own row alone: the good
+    rows stay shown, and the next save compares against them and keeps them."""
+    if access is None:
         return []
+    return good_links(stored_links(access))
 
 
 def set_links(request):
@@ -101,7 +120,12 @@ def set_links(request):
     except ValueError:
         raise Refusal(422, "invalid_links") from None
     # saving holds the access lock through the comparison and write.
-    if base != read_links(request.settings.access):
+    stored = stored_links(request.settings.access)
+    if isinstance(stored, list) and len(stored) > MAX_LINKS:
+        # A stored list beyond the limit shows no row, so no save can base on it: refuse rather than write over
+        # the good rows it hides.
+        raise Refusal(409, "links_changed")
+    if base != good_links(stored):
         raise Refusal(409, "links_changed")
     write_atomic(beside(request.settings.access, "links"), json.dumps(answer) + "\n")
     return answer

@@ -13,6 +13,8 @@ async function checkLinks() {
   const doc = fakeDocument([]);
   const saves = [];
   let latest = []; // What another device left on the server.
+  let holdLists = false; // Whether an answer with the latest list waits in `heldLists`.
+  const heldLists = [];
   FakeNode.prototype.focus = function focus() { doc.activeElement = this; };
   FakeNode.prototype.contains = function contains(node) {
     return node === this || this.all(child => child === node).length > 0;
@@ -33,7 +35,10 @@ async function checkLinks() {
     requestAnimationFrame: callback => setTimeout(callback, 0),
     cancelAnimationFrame: clearTimeout,
     fetch(url, options) {
-      if (url === "/api/sessions") return Promise.resolve({ status: 200, ok: true, json: async () => ({ site: { quickLinks: latest } }) });
+      if (url === "/api/sessions") {
+        const answer = { status: 200, ok: true, json: async () => ({ site: { quickLinks: latest } }) };
+        return holdLists ? new Promise(resolve => heldLists.push(() => resolve(answer))) : Promise.resolve(answer);
+      }
       assert.equal(url, "/api/settings/links");
       assert.equal(options.method, "POST");
       const body = JSON.parse(options.body);
@@ -49,7 +54,15 @@ async function checkLinks() {
   const { html, render } = await load("vendor/preact-htm.js");
   const { LinksSetting, applySiteLinks, clearLinks, ownLinks } = await load("sessions/links.js");
   let redraws = 0;
-  answerUpcalls({ renderSessions: () => { redraws += 1; } });
+  let signIns = 0;
+  answerUpcalls({
+    renderSessions: () => { redraws += 1; },
+    // As in the page, the way to the sign-in empties the links.
+    accessRequired: () => {
+      signIns += 1;
+      clearLinks();
+    },
+  });
 
   const host = new FakeNode("div");
   doc.body.append(host);
@@ -205,6 +218,110 @@ async function checkLinks() {
   applySiteLinks({ quickLinks: [builds, news] }, performance.now());
   applySiteLinks({ quickLinks: [builds] }, early);
   assert.deepEqual(ownLinks().map(row => row.label), ["Builds", "News"]);
+
+  const labels = () => ownLinks().map(row => row.label);
+  const press = async label => {
+    fire(button(label), "click");
+    await settle();
+  };
+
+  // The second press of a double one lands on the next row. A later press there counts.
+  const clock = performance.now.bind(performance);
+  let ahead = 0;
+  Object.defineProperty(performance, "now", { configurable: true, value: () => clock() + ahead });
+  applySiteLinks({ quickLinks: [handbook, builds, news] });
+  await settle();
+  await press("Remove Handbook");
+  await press("Remove Builds");
+  assert.deepEqual(labels(), ["Builds", "News"], "a double press removes one link");
+  ahead = 5000;
+  await press("Remove Builds");
+  assert.deepEqual(labels(), ["News"]);
+  saves.at(-1).reply();
+  await settle();
+  assert.deepEqual(saves.at(-1).body, { base: [builds, news], links: [news] });
+  saves.at(-1).reply();
+  await settle();
+
+  // A refusal offers another try only where one can help.
+  const note = () => state().note;
+  const changeHandbook = async () => {
+    await press("Change Handbook");
+    await typeInto(forms()[0], ["My handbook", handbook.url]);
+  };
+  const cancelChange = async () => {
+    fire(host.all(node => node.localName === "button" && node.textContent === "Cancel")[0], "click");
+    await settle();
+  };
+  for (const [name, start, fresh, status, act, words, again, leave] of [
+    ["the server failed", [handbook, builds], [handbook, builds], 500, () => press("Remove Handbook"), note, true],
+    ["the list changed", [handbook, builds], [handbook, builds, news], 409, () => press("Remove Handbook"), note, true],
+    ["the removed row is gone", [handbook, builds], [builds], 409, () => press("Remove Handbook"), note, false],
+    ["the moved row is gone", [handbook, builds], [builds], 409, () => press("Move Handbook down"), note, false],
+    ["the moved row is last by now", [handbook, builds], [builds, handbook], 409, () => press("Move Handbook down"), note, false],
+    ["the changed row is gone",[handbook, builds], [builds], 409, changeHandbook, () => alert(forms()[0]), false, cancelChange],
+    ["the list is full", full.slice(1), full, 409, () => typeInto(forms()[0], ["Wiki", "https://wiki.example.com/"]),
+      () => alert(forms()[0]), false],
+  ]) {
+    applySiteLinks({ quickLinks: start });
+    await settle();
+    latest = fresh;
+    const before = saves.length;
+    await act();
+    assert.equal(saves.length, before + 1, name);
+    saves.at(-1).reply(status);
+    await settle();
+    assert.ok(words(), name);
+    assert.equal(/again/i.test(words()), again, `${name}: ${words()}`);
+    assert.deepEqual(labels(), fresh.map(row => row.label), name);
+    await leave?.();
+  }
+
+  // After a refused save, a new change waits for the fresh list and is made on it.
+  clearLinks();
+  applySiteLinks({ quickLinks: [handbook, builds] });
+  await settle();
+  latest = [handbook, builds, news];
+  holdLists = true;
+  await press("Remove Handbook");
+  saves.at(-1).reply(409);
+  await settle();
+  const refused = saves.length;
+  await press("Move Builds up");
+  assert.equal(saves.length, refused, "nothing is sent on the old list");
+  holdLists = false;
+  heldLists[0]();
+  await settle();
+  assert.deepEqual(saves.at(-1).body, { base: latest, links: [builds, handbook, news] });
+  saves.at(-1).reply();
+  await settle();
+
+  // A save without an answer ends. It can have arrived, so the next change also takes the fresh list first.
+  const limits = [];
+  const startTimer = globalThis.setTimeout;
+  globalThis.setTimeout = (callback, ms, ...rest) => ms >= 1000 ? limits.push(callback) : startTimer(callback, ms, ...rest);
+  await press("Move Builds down");
+  assert.equal(limits.length, 1, "a save has a time limit");
+  limits[0]();
+  await settle();
+  assert.deepEqual(labels(), ["Builds", "Handbook", "News"]);
+  await press("Remove News");
+  assert.deepEqual(saves.at(-1).body, { base: latest, links: [handbook, builds] });
+  saves.at(-1).reply();
+  await settle();
+  globalThis.setTimeout = startTimer;
+
+  // Signed out: the page asks for the sign-in, and the general failure is not said.
+  assert.equal(signIns, 0);
+  ahead += 5000; // The removal of News put the focus on this row: a press right after it would not count.
+  const answeredSaves = saves.length;
+  await press("Remove Handbook");
+  assert.equal(saves.length, answeredSaves + 1);
+  saves.at(-1).reply(401);
+  await settle();
+  assert.equal(signIns, 1);
+  assert.equal(note(), "");
+  assert.deepEqual(ownLinks(), []);
 }
 
 checkLinks().catch(error => {
