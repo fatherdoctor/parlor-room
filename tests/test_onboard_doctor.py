@@ -6,6 +6,7 @@ import io
 import ipaddress
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -148,12 +149,31 @@ class DoctorTests(unittest.TestCase):
                 break_it()
                 status, lines = self.doctor(self.config)
                 site = f" {self.config}"
+                if key == "port_taken":
+                    line, = faults(lines)
+                    self.assertEqual(status, 1)
+                    for detail in (str(self.port), str(self.config), "port", "hosts"):
+                        self.assertIn(detail, line)
+                    self.assertNotIn("--port", line)
+                    continue
                 if values is None:
-                    values = {"port_taken": {"port": self.port, "free": doctor.free_port(self.port)},
-                              "no_browser": {"site": f"{site} http://127.0.0.1:{self.port}"},
+                    values = {"no_browser": {"site": f"{site} http://127.0.0.1:{self.port}"},
                               "open_folder": {"folder": self.access}}[key]
                 self.assertEqual((status, faults(lines)),
                                  (1, [say(key, **{"site": site, **values})]))
+
+    def test_commands_name_the_legacy_configuration(self):
+        self.site(None)
+        path = self.root / "site with spaces" / "config.json"
+        path.parent.mkdir(mode=0o700)
+        self.config.rename(path)
+        (self.access / "access.json").unlink()
+        with patch.object(doctor, "DEFAULT_CONFIG", str(path)):
+            status, lines = self.doctor()
+        self.assertEqual(status, 1)
+        commands = [shlex.split(line.split("Run: ", 1)[1]) for line in faults(lines)]
+        self.assertEqual({tuple(command[:3]) for command in commands},
+                         {("parlor-room", verb, str(path)) for verb in ("serve", "key")})
 
     def test_a_stopped_user_service_names_systemctl(self):
         self.site(None)
@@ -161,8 +181,16 @@ class DoctorTests(unittest.TestCase):
         service.write_text("")
         with patch.dict(os.environ, {"PARLOR_ROOM_HOME": ""}), patch.object(doctor, "DEFAULT_CONFIG", str(self.config)), \
                 patch.object(doctor, "SERVICE_FILE", str(service)):
-            status, lines = self.doctor()
-        self.assertEqual((status, faults(lines)), (1, [say("service_down")]))
+            cases = (
+                ((), ["systemctl", "--user", "start", "parlor-room"]),
+                ((self.config,), ["parlor-room", "serve", str(self.config)]),
+            )
+            for arguments, command in cases:
+                with self.subTest(arguments=arguments):
+                    status, lines = self.doctor(*arguments)
+                    line, = faults(lines)
+                    self.assertEqual(status, 1)
+                    self.assertEqual(shlex.split(line.split("Run: ", 1)[1]), command)
 
     def test_a_second_copy_is_named_and_never_the_everyday_service(self):
         self.site(None)

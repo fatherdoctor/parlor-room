@@ -87,7 +87,7 @@ def prepare_access_folder(access_file):
         folder.mkdir(mode=0o700, parents=True)
 
 
-def run_setup(args, settings_type):
+def run_setup(args, settings_type, *, make_config=new_config):
     # Reopening setup on a refused file would replace settings the owner still needs, so it stops instead.
     try:
         current = read_config(args.config)
@@ -98,7 +98,11 @@ def run_setup(args, settings_type):
         raise ConfigError(f"Refused: {exc}. Run: parlor-room check {args.config}") from exc
     if current is not None and (args.port is not None or args.access_file is not None):
         raise ConfigError("--port and --access-file apply only to a new configuration; edit the file to change them")
-    config = apply_site(current or new_config(args.config, args.port, args.access_file), vars(args))
+    if current is None:
+        current_config = make_config(args.config, args.port, args.access_file)
+    else:
+        current_config = current
+    config = apply_site(current_config, vars(args))
     if current is None and args.config == site_file():
         # Nobody typed this folder, so nobody made it. A refused configuration still leaves nothing behind.
         validated(config, settings_type)
