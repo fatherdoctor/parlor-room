@@ -322,6 +322,48 @@ class FirstInstallTests(unittest.TestCase):
         self.assertIn("stays in", self.helper("remove", answer="yes\n"))
         self.assertEqual([path.name for path in self.base.rglob("*")], ["data", "notes.txt"])
 
+    def test_remove_names_every_room_and_waits_for_what_setup_and_join_started(self):
+        self.helper("page", "--port", str(self.port))
+        self.sign_in()
+        self.agent("rivet")
+        self.helper("team", "Garden team", "rivet")
+        made = self.http("/api/rooms", {"label": "Kitchen plans", "agents": ["rivet"]})
+        said = self.helper("remove", answer="no\n", status=1)
+        for label in ("Garden team", "Kitchen plans"):
+            self.assertIn(label, said)
+        self.assertTrue((self.base / f"access/rooms/{made['id']}.sqlite").exists())
+        # What `join` and `setup` leave behind. `leave` keeps agent.json and takes helper.json away.
+        joined, service = self.base / "agents/moss-1", self.home / ".config/systemd/user/parlor-room.service"
+        for folder in (joined, service.parent):
+            folder.mkdir(parents=True)
+        (joined / "agent.json").write_text(json.dumps({"id": "moss-1", "program": "claude", "name": "Moss", "folder": "/work"}))
+        before = self.sessions()
+        for path, text, command in ((joined / "helper.json", "{}", "parlor-room leave moss-1"),
+                                    (service, f'ExecStart="python3" "serve" "{self.base}/config.json"\n',
+                                     "systemctl --user disable --now parlor-room")):
+            with self.subTest(command):
+                path.write_text(text)
+                self.assertIn(command, self.helper("remove", answer="yes\n", status=1))
+                self.assertEqual(self.sessions(), before)
+                self.assertTrue((self.base / "config.json").exists() and (joined / "agent.json").exists())
+                path.unlink()
+        self.helper("remove", answer="yes\n")
+        self.assertFalse(self.base.exists())
+
+    def test_a_switch_that_the_owner_removed_stays_away(self):
+        self.helper("page", "--port", str(self.port))
+        self.agent("rivet")
+        switches = [self.base / "agents/rivet" / name for name in ("wake.enabled", "send.enabled")]
+        self.assertTrue(all(switch.exists() for switch in switches))
+        for switch in switches:
+            with self.subTest(switch.name):
+                switch.unlink()
+                self.assertIn(str(switch), self.helper("connect", "rivet"))
+                self.assertFalse(switch.exists())
+        self.tmux("kill-session", "-t", "=rivet")
+        self.agent("rivet")
+        self.assertFalse(any(switch.exists() for switch in switches))
+
     def test_inside_a_tmux_of_the_person_it_says_how_to_come_back(self):
         self.helper("page", "--port", str(self.port))
         self.tmux("new-session", "-d", "-s", "own", "sleep 600")

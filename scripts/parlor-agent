@@ -36,7 +36,7 @@ import tomllib  # noqa: E402  (new in Python 3.11, so after the check)
 HOME, REPO = Path.home(), Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from parlor_room.access import Access  # noqa: E402
-from parlor_room.config_store import read_config, save_config  # noqa: E402
+from parlor_room.config_store import read_config, save_config, validated  # noqa: E402
 from parlor_room.onboard.paths import own_folder, owner_folder  # noqa: E402
 from parlor_room.sessions import PRIVATE_NETS, Settings  # noqa: E402
 from parlor_room.terminal_owner import (command_matches, pane_descendants, process_command,  # noqa: E402
@@ -330,8 +330,14 @@ def connect(name):
     send, wake = str(SOCKETS / f"{name}-send"), str(SOCKETS / f"{name}-wake")
     if not (own / "token").exists():
         write(own / "token", secrets.token_hex(32) + "\n")
-    for switch in ("send.enabled", "wake.enabled"):
-        write(own / switch, "enabled\n")
+    # Only the first time: an owner who removed a switch has stopped the agent, and no later `connect` starts it again.
+    first = not (own / "session.json").exists()
+    for switch, what in (("send.enabled", "Messages from the page"), ("wake.enabled", "Wakes")):
+        if first:
+            write(own / switch, "enabled\n")
+        elif not os.path.lexists(own / switch):
+            print(f"{what} are off for {name}. To turn them on: "
+                  f"(umask 077; printf 'enabled\\n' > {shlex.quote(str(own / switch))})")
     write(own / "member.json", {"id": name, "room": "team", "kind": "local", "socket": str(RUN / "team.sock"),
                                 "console_uid": UID, "token_file": str(own / "token")})
     write(own / "session.json", {
@@ -446,13 +452,43 @@ def make_certificate(address):
     (KEYS / "ca.key").unlink()
 
 
+def names_of_rooms(folders):
+    """The names of the open rooms whose messages lie in these folders, as words for the question of `remove`."""
+    from parlor_room.room import catalog, store
+    try:
+        rooms = catalog.Catalog.listed(validated(read_config(CONFIG), Settings))
+    except store.DATABASE_ERRORS:
+        return " (their names cannot be read)"
+    names = [f'"{label}"' for label, database, _ in rooms
+             if any(Path(database).resolve().is_relative_to(path.resolve()) for path in folders)]
+    return f" ({', '.join(names)})" if names else ""
+
+
+def check_setup_and_join():
+    """What `parlor-room setup` and `join` started has a command of its own that ends it, and that needs the files here."""
+    from parlor_room.onboard import wizard
+    service = wizard.service_place()
+    if service.exists() and wizard.service_word(str(CONFIG), command=True) in service.read_text(errors="replace"):
+        raise Stop("Nothing was removed. The user service runs this page. Run this first, and then remove again:\n"
+                   f"  systemctl --user disable --now {wizard.SERVICE} && rm {shlex.quote(str(service))}")
+    # `leave` keeps agent.json and takes helper.json away last, so the two together are an agent that is still linked.
+    linked = sorted(path.parent.name for path in (BASE / "agents").glob("*/agent.json")
+                    if os.path.lexists(path.with_name("helper.json")))
+    if linked:
+        raise Stop("Nothing was removed. Agents are still linked here. Run parlor-room leave first, and then remove again:\n"
+                   + "\n".join(f"  ./parlor-room leave {shlex.quote(name)}" for name in linked))
+
+
 def remove():
     if not MADE.exists():
         raise Stop(f"These commands did not make a page here, so nothing was removed. Look at {BASE} yourself.")
     before = read_config(MADE)
+    check_setup_and_join()
     agents = sorted(path.name for path in (BASE / "agents").glob("*"))
-    print(f"This stops the page and deletes from {BASE}: the settings, the sign-ins, the certificate and the messages of the "
-          "team chat.\n" + ("The agents of this copy end. Their" if OWN else "Your agents, their") +
+    doomed = [path for path in FOLDERS if path.exists() and path.name not in before["kept"]]
+    print(f"This stops the page and deletes from {BASE}: the settings, the sign-ins, the certificate and the messages of all "
+          f"rooms there{names_of_rooms(doomed)}, also of deleted rooms.\n"
+          + ("The agents of this copy end. Their" if OWN else "Your agents, their") +
           " conversations and their folders stay.")
     if not confirmed("Nothing brings the deleted files back."):
         raise Stop("Nothing was removed.")
@@ -465,9 +501,8 @@ def remove():
     elif TAG.exists() and tmux("show-options", "-s", "-q", "-v", "@parlor_room_owner", check=False) == TAG.read_text():
         tmux("set-option", "-s", "-u", "@parlor_room_owner")
     # By name: a file that somebody else put into this folder stays.
-    for path in FOLDERS:
-        if path.exists() and path.name not in before["kept"]:
-            shutil.rmtree(path)
+    for path in doomed:
+        shutil.rmtree(path)
     for path in (CONFIG, CONFIG.with_name("config.json.last-good"), CONFIG.with_name("config.json.failed"), TAG, CLONE, MADE):
         path.unlink(missing_ok=True)
     left = sorted(path.name for path in BASE.iterdir())
