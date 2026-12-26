@@ -59,7 +59,7 @@ export function SessionRow({ entry, state, current, agent }) {
   return html`
     ${agent && html`<${Face} member=${agent} />`}
     <span class="session-name" title=${entry.label}><strong>${entry.label}</strong></span>
-    ${entry.host && html`<span class="session-host" title=${entry.host.label}>Host: ${typeof entry.host.label === "string" && entry.host.label || "Remote host"}</span>`}
+    ${entry.host && html`<span class="session-host" title=${entry.host.label}>on ${typeof entry.host.label === "string" && entry.host.label || "Remote computer"}</span>`}
     <span class="session-list-status">
       <span class="status-dot" data-state=${status[0]} role="img" aria-label=${word}></span>
       <span class="state-word" aria-hidden="true">${word}</span>

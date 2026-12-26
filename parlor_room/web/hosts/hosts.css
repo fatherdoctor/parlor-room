@@ -2,18 +2,12 @@
 .host-list { display: grid; gap: .75rem; margin-block: .75rem; }
 .host-row { border: 1px solid var(--line); border-radius: .5rem; padding: .75rem; overflow-wrap: anywhere; }
 .host-row h4, .host-row p { margin: 0 0 .35rem; }
+.host-row-header { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
+.host-row-header h4 { min-inline-size: 0; }
+.host-row-header > .secondary { margin-inline-end: calc(-.8rem - var(--tap-edge)); }
 .host-chats { display: grid; gap: .25rem; margin-block: .5rem 0; }
 .host-warning { font-weight: 600; }
 .host-removal { margin-block: .75rem; padding: .75rem; border: 1px solid var(--line); border-radius: .5rem; }
-.host-removal button + button { margin-inline-start: .5rem; }
-.host-removal-counts {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: .25rem 1rem;
-  max-inline-size: 16rem;
-  margin-block: .75rem;
-}
-.host-removal-counts dd { margin: 0; }
 .host-context {
   max-inline-size: min(18rem, calc(100vw - 2rem));
   padding: .5rem .75rem;

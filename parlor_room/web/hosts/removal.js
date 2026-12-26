@@ -25,23 +25,30 @@ export const removeHost = preview => request("/api/hosts/remove", { id: preview.
 export const removedAnswer = value => value && typeof value === "object" && !Array.isArray(value)
   && Object.keys(value).length === 1 && value.ok === true;
 
+function removalSummary({ label, chats, counts }) {
+  const affected = counts.chats
+    ? `Its ${counts.chats} ${counts.chats === 1 ? "chat leaves" : "chats leave"} the list: ${chats.map(chat => chat.label).join(", ")}. `
+    : "";
+  const other = [
+    [counts.room_members, "room member"],
+    [counts.open_triggers, "open trigger"],
+    [counts.open_commands, "open command"],
+  ].filter(([count]) => count > 0).map(([count, name]) => `${count} ${name}${count === 1 ? "" : "s"}`);
+  const extra = other.length ? `Also affected: ${other.join(", ")}. ` : "";
+  return `Remove ${label}? ${affected}${extra}It has to be connected again with a new code.`;
+}
+
 export function Removal({ state, onCancel, onConfirm }) {
   const cancel = useRef(null);
   useEffect(() => { cancel.current?.focus?.(); }, []);
   const keydown = event => {
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onCancel(); }
   };
-  return html`<div class="host-removal" role="group" aria-label="Remove host confirmation" onKeyDown=${keydown}>
-    ${state.preview ? html`<p>Remove ${state.preview.label}?</p>
-      <p>Affected chats:</p>
-      ${state.preview.chats.length ? html`<ul>${state.preview.chats.map(chat => html`<li key=${chat.id}>${chat.label}</li>`)}</ul>` : html`<p>None</p>`}
-      <dl class="host-removal-counts">
-        <dt>Chats</dt><dd>${state.preview.counts.chats}</dd>
-        <dt>Room members</dt><dd>${state.preview.counts.room_members}</dd>
-        <dt>Open triggers</dt><dd>${state.preview.counts.open_triggers}</dd>
-        <dt>Open commands</dt><dd>${state.preview.counts.open_commands}</dd>
-      </dl>
-      <button type="button" disabled=${state.busy} onClick=${onConfirm}>Confirm removal</button>` : html`<p role="status">${state.error || "Loading removal preview…"}</p>`}
-    <button type="button" ref=${cancel} onClick=${onCancel}>Cancel</button>
+  return html`<div class="host-removal" role="group" aria-label="Remove computer confirmation" onKeyDown=${keydown}>
+    ${state.preview ? html`<p>${removalSummary(state.preview)}</p>` : html`<p role="status">${state.error || "Loading removal preview…"}</p>`}
+    <div class="device-actions">
+      <button type="button" class="secondary" ref=${cancel} onClick=${onCancel}>Cancel</button>
+      ${state.preview && html`<button type="button" class="primary" disabled=${state.busy} onClick=${onConfirm}>Confirm removal</button>`}
+    </div>
   </div>`;
 }

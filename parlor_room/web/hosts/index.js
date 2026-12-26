@@ -2,22 +2,20 @@
 import { provide } from "../core/slots.js";
 import { getState, useStore } from "../core/store.js";
 import { html, useEffect, useState } from "../vendor/preact-htm.js";
-import { HostsSetting } from "./host-list.js";
+import { contactTime, HostsSetting } from "./host-list.js";
 
 export function HostContext({ entry, entries = [], connection, streamStatus }) {
   const host = entry?.host;
   if (!host) return null;
-  const name = typeof host.label === "string" && host.label || "Remote host";
+  const name = typeof host.label === "string" && host.label || "Remote computer";
   const status = host.state === "connected" && connection === "connected" && streamStatus !== "Remote host disconnected"
     ? "Connected" : host.state === "never_connected" ? "Never connected" : "Not connected";
   const siblings = typeof host.id === "string" && host.id
     ? entries.filter(row => row.id !== entry.id && row.host?.id === host.id) : [];
-  const time = typeof host.last_contact === "number" && Number.isFinite(host.last_contact)
-    ? new Date(host.last_contact * 1000) : null;
-  const contact = time && Number.isFinite(time.getTime()) ? time.toLocaleString() : "";
+  const contact = contactTime(host.last_contact);
   const drift = typeof host.clock_differs === "number" && Number.isFinite(host.clock_differs) ? host.clock_differs : null;
   return html`<section class="host-context" role="group" aria-label="Remote host context">
-    <p>Host: ${name}</p><p>Status: ${status}</p><p>Read-only</p>
+    <p>Computer: ${name}</p><p>Status: ${status}</p><p>Read-only</p>
     ${contact && html`<p>Last contact: ${contact}</p>`}
     ${drift !== null && html`<p>Clock differs by ${Math.abs(drift)} seconds (${drift < 0 ? "behind" : "ahead"}).</p>`}
     ${siblings.length > 0 && html`<p>Other visible chats:</p><ul>${siblings.map(row => html`<li key=${row.id}>${row.label}</li>`)}</ul>`}

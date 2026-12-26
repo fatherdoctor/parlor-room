@@ -11,26 +11,25 @@ send input, answer approvals, join rooms, or write files.
 
 ## Read a remote chat
 
-Select a remote chat in the chat list. Its row shows the host label. Open **More** for host context, including
+Select a remote chat in the chat list. Its row shows which computer it is on. Open **More** for the computer label,
 the connection status and the read-only notice. When available, it also shows last contact, a clock warning,
 and other visible chats on that host. A disconnected host can leave a chat unavailable.
 
 A viewer sees the host label and connection state in the chat list and More. The state shown in More also
 reflects the current chat connection.
 
-## Manage hosts
+## Manage computers
 
-With remote access enabled, an owner can open **Settings** and find **Hosts**. The list shows each host's
-status and, when available, last contact, release, clock difference, and bound chats. A removed host is shown
+With remote access enabled, an owner can open **Settings** and find **Computers**. The list shows each computer's
+status and, when available, last contact, version, clock difference, and bound chats. A removed computer is shown
 by its ID. Status can be Connected, Not connected, Never connected, Removed, Contested, or Needs update.
 A bound chat is Connected when its host is connected and a snapshot is available. Otherwise it is Unavailable.
 Reopen Settings to refresh the list if it could not load.
 
-To remove a host, choose **Remove** and review the preview before choosing **Confirm removal**. The preview
-lists affected chats and counts chats, room members, open triggers, and open commands. Remote hosts have no
-room members, triggers, or commands in this release, so those counts are zero. Removal revokes that host's
+To remove a computer, choose **Remove** and review the preview before choosing **Confirm removal**. The preview
+names affected chats and shows counts when they are nonzero. Removal revokes that computer's
 key and all its chat bindings and disconnects it. The source conversations stay on the agent machine.
-A removed host ID cannot be reused.
+A removed host ID cannot be reused. To connect the computer again, enroll it with a new code.
 
 The preview uses the current host revision. If the host changes before confirmation, the server rejects a stale
 revision. Reopen Settings and request a fresh preview. If confirmation cannot be verified, the removal may have

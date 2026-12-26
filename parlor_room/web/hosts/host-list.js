@@ -15,10 +15,14 @@ const TRUST = {
 };
 const text = value => typeof value === "string" ? value : "";
 
-function contactTime(seconds) {
+export function contactTime(seconds) {
   if (typeof seconds !== "number" || !Number.isFinite(seconds)) return "";
   const date = new Date(seconds * 1000);
-  return Number.isFinite(date.getTime()) ? date.toLocaleString() : "";
+  if (!Number.isFinite(date.getTime())) return "";
+  if (date.toDateString() === new Date().toDateString()) {
+    return `today, ${date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
+  }
+  return date.toLocaleDateString();
 }
 
 export function HostList({ hosts, removal, onRemove, onCancel, onConfirm }) {
@@ -29,20 +33,25 @@ export function HostList({ hosts, removal, onRemove, onCancel, onConfirm }) {
         const time = contactTime(host.last_contact);
         const chats = Array.isArray(host.chats) ? host.chats : [];
         return html`<li class="host-row" key=${host.id}>
-          <h4>${removed ? text(host.id) : text(host.label) || text(host.id)}</h4>
+          <div class="host-row-header">
+            <h4>${removed ? text(host.id) : text(host.label) || text(host.id)}</h4>
+            ${eligible(host) ? html`<button type="button" class="secondary" onClick=${event => onRemove(host, event.currentTarget)}>Remove</button>` : null}
+          </div>
           <p>${TRUST[host.trust] ?? "Unknown status"}</p>
           ${!removed && time ? html`<p>Last contact: ${time}</p>` : null}
-          ${!removed && text(host.release) ? html`<p>Release: ${host.release}</p>` : null}
+          ${!removed && text(host.release) ? html`<p>Version: ${host.release}</p>` : null}
           ${!removed && typeof host.clock_differs === "number" && Number.isFinite(host.clock_differs)
             ? html`<p class="host-warning">Clock differs by ${Math.abs(host.clock_differs)} seconds (${host.clock_differs < 0 ? "behind" : "ahead"}).</p>` : null}
           ${!removed && chats.length ? html`<ul class="host-chats" aria-label="Chats">
-            ${chats.map(chat => html`<li key=${chat.id}><span>${text(chat.label) || text(chat.id)}</span> — ${chat.state === "connected" ? "Connected" : "Unavailable"}${text(chat.provider) ? html` (${chat.provider})` : null}</li>`)}
+            ${chats.map(chat => {
+              const provider = text(chat.provider);
+              return html`<li key=${chat.id}><span>${text(chat.label) || text(chat.id)}</span> — ${chat.state === "connected" ? "Connected" : "Unavailable"}${provider ? ` · ${provider[0].toUpperCase()}${provider.slice(1)}` : ""}</li>`;
+            })}
           </ul>` : null}
-          ${eligible(host) ? html`<button type="button" onClick=${event => onRemove(host, event.currentTarget)}>Remove</button>` : null}
           ${removal?.id === host.id ? html`<${Removal} state=${removal} onCancel=${onCancel} onConfirm=${onConfirm} />` : null}
         </li>`;
       })}
-    </ul>` : html`<p class="dialog-note">No remote hosts.</p>`;
+    </ul>` : html`<p class="dialog-note">No remote computers.</p>`;
 }
 
 export function HostsSetting() {
@@ -140,8 +149,8 @@ export function HostsSetting() {
 
   if (!owner || !result || result.account !== person.account || result.revision !== revision) return null;
   return html`<div class="hosts-setting">
-    <h3>Hosts</h3>
-    ${!Array.isArray(result.hosts) ? html`<p role="status">Could not load remote hosts. Open Settings again to try again.</p>`
+    <h3>Computers</h3>
+    ${!Array.isArray(result.hosts) ? html`<p role="status">Could not load remote computers. Open Settings again to try again.</p>`
       : html`<${HostList} hosts=${result.hosts} removal=${removal} onRemove=${begin} onCancel=${() => invalidate(true)} onConfirm=${confirm} />`}
   </div>`;
 }

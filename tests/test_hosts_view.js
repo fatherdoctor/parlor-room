@@ -47,7 +47,7 @@ test("only a known owner requests hosts, on each Settings opening", async () => 
   const page = await start(owner, () => response(200, { hosts: [] }));
   assert.deepEqual(page.asked, []);
   await page.open();
-  assert.match(page.host.textContent, /Hosts.*No remote hosts/s);
+  assert.match(page.host.textContent, /Computers.*No remote computers/s);
   await page.open();
   assert.deepEqual(page.asked, [["/api/hosts", "GET", undefined], ["/api/hosts", "GET", undefined]]);
   await page.end();
@@ -60,16 +60,19 @@ test("disabled has no heading; other errors offer a retry", async () => {
   assert.equal(page.host.textContent, "");
   status = 503;
   await page.open();
-  assert.match(page.host.textContent, /Hosts.*Could not load/s);
+  assert.match(page.host.textContent, /Computers.*Could not load/s);
   status = 200;
   await page.end();
 });
 
 test("shows trust, chats, contact and warnings as text, including removed records", async () => {
+  const today = new Date();
+  today.setHours(17, 49, 32, 0);
+  const previous = new Date(2020, 0, 2, 10, 38, 59);
   const hosts = [
-    { id: "h1", label: "<b>North</b>", trust: "connected", last_contact: 1760000000, release: "<i>1.0</i>", clock_differs: -121,
+    { id: "h1", label: "<b>North</b>", trust: "connected", last_contact: today.getTime() / 1000, release: "<i>1.0</i>", clock_differs: -121,
       chats: [{ id: "c1", label: "<img src=x>", state: "connected", provider: "codex" }, { id: "c2", label: "Quiet", state: "unavailable" }] },
-    { id: "h2", label: "West", trust: "not_connected", chats: [] },
+    { id: "h2", label: "West", trust: "not_connected", last_contact: previous.getTime() / 1000, chats: [] },
     { id: "h3", label: "East", trust: "never_connected", chats: [] },
     { id: "h4", trust: "removed", chats: [] },
     { id: "h5", label: "South", trust: "contested", chats: [] },
@@ -78,7 +81,12 @@ test("shows trust, chats, contact and warnings as text, including removed record
   const page = await start(owner, () => response(200, { hosts }));
   await page.open();
   const words = page.host.textContent;
-  for (const word of ["<b>North</b>", "<i>1.0</i>", "<img src=x>", "Connected", "Unavailable", "Not connected", "Never connected", "Removed", "Contested", "Needs update", "2.0", "h4", "Last contact", "121 seconds", "behind"]) assert.ok(words.includes(word), word);
+  for (const word of ["<b>North</b>", "Version: <i>1.0</i>", "<img src=x>", "Connected · Codex", "Unavailable", "Not connected", "Never connected", "Removed", "Contested", "Needs update", "2.0", "h4", "121 seconds", "behind"]) assert.ok(words.includes(word), word);
+  const contacts = page.host.all(node => node.localName === "p" && node.textContent.startsWith("Last contact:"));
+  assert.deepEqual(contacts.map(node => node.textContent), [
+    `Last contact: today, ${today.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`,
+    `Last contact: ${previous.toLocaleDateString()}`,
+  ]);
   assert.equal(page.host.all(node => ["b", "i", "img"].includes(node.localName)).length, 0);
   assert.equal(page.host.all(node => node.localName === "button").length, 0);
   await page.end();
@@ -115,8 +123,7 @@ test("preview is scoped, literal, cancellable, and confirmation sends once", asy
   await page.open();
   await press(page.host, "Remove");
   assert.match(page.host.textContent, /<b>North<\/b>.*<i>Chat<\/i>/s);
-  assert.deepEqual(page.host.all(node => ["dt", "dd"].includes(node.localName)).map(node => node.textContent),
-    ["Chats", "1", "Room members", "2", "Open triggers", "3", "Open commands", "4"]);
+  assert.match(page.host.textContent, /Its 1 chat leaves the list: <i>Chat<\/i>\. Also affected: 2 room members, 3 open triggers, 4 open commands\. It has to be connected again with a new code\./);
   assert.equal(page.host.all(node => ["b", "i"].includes(node.localName)).length, 0);
   await press(page.host, "Cancel");
   assert.equal(button(page.host, "Confirm removal"), undefined);
@@ -171,11 +178,15 @@ test("a failed or malformed removal response never enables a retry without anoth
   let attempts = 0;
   const page = await start(owner, url => {
     if (url === "/api/hosts") return response(200, { hosts: [sampleHost] });
-    if (url.startsWith("/api/hosts/preview?")) return response(200, samplePreview);
+    if (url.startsWith("/api/hosts/preview?")) return response(200,
+      { ...samplePreview, counts: { chats: 1, room_members: 0, open_triggers: 0, open_commands: 0 } });
     attempts += 1;
     return attempts === 1 ? Promise.reject(new Error("disconnected")) : response(200, { ok: true, unexpected: true });
   });
-  await page.open(); await press(page.host, "Remove"); await press(page.host, "Confirm removal");
+  await page.open(); await press(page.host, "Remove");
+  assert.match(page.host.textContent, /Its 1 chat leaves the list: <i>Chat<\/i>\. It has to be connected again with a new code\./);
+  assert.doesNotMatch(page.host.textContent, /Also affected|room members|open triggers|open commands/);
+  await press(page.host, "Confirm removal");
   assert.equal(button(page.host, "Confirm removal"), undefined);
   await press(page.host, "Cancel"); await press(page.host, "Remove"); await press(page.host, "Confirm removal");
   assert.equal(button(page.host, "Confirm removal"), undefined);

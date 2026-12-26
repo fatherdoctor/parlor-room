@@ -87,7 +87,7 @@ Live registrations, made by an agent's owner while the room runs, are in [Linkin
 Remote hosts are off unless the configuration has a `remote` block. The remote listener is separate from the
 browser listener. A connector opens outbound connections to it; the agent host does not need an inbound port.
 Remote sessions provide snapshots only. They cannot send input, answer approvals, act in a room, or write files.
-See [Remote hosts](remote-hosts.md) for the page and removal guide.
+See [Remote hosts](remote-hosts.md) for the Computers page and removal guide.
 
 For a loopback-only installation, this block sits beside `sessions` in the site configuration:
 
