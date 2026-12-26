@@ -40,7 +40,7 @@ function terminalQuestion({ summary, choices }) {
 export function cardsCover(session, state) {
   const pending = state.pending ?? [];
   return Boolean(session.approvals) && pending.length > 0 && pending.every(item =>
-    !Object.hasOwn(item, "choices") || (!heldItems.has(item) && terminalQuestion(item) !== null));
+    !heldItems.has(item) && (!Object.hasOwn(item, "choices") || terminalQuestion(item) !== null));
 }
 
 function makeApprovalCard(sessionId, item) {
@@ -72,7 +72,7 @@ function makeTerminalCard(sessionId, id, question) {
     row.className = "approval-choice";
     const button = textElement("button", choice.label);
     button.type = "button";
-    button.addEventListener("click", () => chooseInTerminal(sessionId, id, choice.id));
+    button.addEventListener("click", () => decide(sessionId, id, choice.id));
     row.append(button);
     if (choice.scope.trim()) {
       const scope = textElement("p", choice.scope, "approval-scope");
@@ -127,7 +127,7 @@ export function renderApprovals(session, state) {
     const choices = Array.isArray(item.decisions) ? item.decisions : ["accept", "decline"];
     for (const button of card.querySelectorAll("button")) {
       button.hidden = !choices.includes(button.dataset.decision);
-      button.disabled = state.connection !== "connected" || state.deciding.has(id);
+      button.disabled = state.connection !== "connected" || state.deciding.has(id) || heldItems.has(item);
     }
     current.delete(id);
   }
@@ -135,34 +135,10 @@ export function renderApprovals(session, state) {
   approvals.hidden = approvals.children.length === 0;
 }
 
-async function decide(sessionId, id, decision) {
-  const state = states.get(sessionId);
-  if (active?.id !== sessionId || state.connection !== "connected" || state.deciding.has(id)) return;
-  state.deciding.add(id);
-  renderFooter();
-  try {
-    await request("/api/decision", { session: sessionId, id, decision });
-    state.feedback = { text: "Decision sent.", error: false };
-  } catch (error) {
-    if (error.status === 401) return accessRequired();
-    if ([404, 409, 410].includes(error.status)) {
-      state.feedback = { text: "This approval is no longer pending.", error: false };
-    } else {
-      state.feedback = { text: "Decision could not be confirmed. Check the terminal.", error: true };
-    }
-  } finally {
-    state.deciding.delete(id);
-    state.resolved.add(id);
-    state.pending = state.pending.filter(item => String(item.id) !== id);
-    renderSessions();
-    if (active?.id === sessionId) renderFooter();
-  }
-}
-
-// Without an answer in this time nobody knows whether the choice arrived.
+// Without an answer in this time nobody knows whether the decision arrived.
 const DECISION_ANSWER_MS = 15000;
 
-// What an answer of the server means for a terminal question.
+// What an answer of the server means for the entry.
 function decisionOutcome(error) {
   if (!error) return "taken";
   // The word comes first: a status alone cannot tell a write that is off from a question that closed.
@@ -177,19 +153,27 @@ const DECISION_LINES = {
   unsure: { text: "Decision could not be confirmed. Check the terminal.", error: true },
 };
 
-// One press sends one request, and nothing here sends it again.
-async function chooseInTerminal(sessionId, id, choice) {
+// The lines for a legacy entry. Its refusals do not say that answers from this page are off.
+const APPROVAL_LINES = {
+  ...DECISION_LINES,
+  closed: { text: "This approval is no longer pending.", error: false },
+  off: DECISION_LINES.unsure,
+};
+
+// Both kinds of entry. One press sends one request, and nothing here sends it again.
+async function decide(sessionId, id, decision) {
   const state = states.get(sessionId);
   const find = () => state.pending.find(item => String(item.id) === id);
   if (active?.id !== sessionId || !state || state.connection !== "connected" || state.deciding.has(id)) return;
   const item = find();
   if (!item || heldItems.has(item)) return;
+  const lines = Object.hasOwn(item, "choices") ? DECISION_LINES : APPROVAL_LINES;
   state.deciding.add(id);
   state.feedback = null;
   renderFooter();
   let failure = null;
   try {
-    const answer = await answered(request("/api/decision", { session: sessionId, id, decision: choice }), DECISION_ANSWER_MS);
+    const answer = await answered(request("/api/decision", { session: sessionId, id, decision }), DECISION_ANSWER_MS);
     if (answer?.ok !== true) failure = new Error("The answer confirms nothing");
   } catch (error) {
     failure = error;
@@ -217,7 +201,7 @@ async function chooseInTerminal(sessionId, id, choice) {
   // list that is shown now, and the questions that the person knew. A question that closed and is back counts as new.
   const known = state.pending.map(row => String(row.id));
   if (outcome === "off" || outcome === "unsure") known.push(id);
-  state.feedback = { ...DECISION_LINES[outcome], decision: { id, list: state.pending, known, passed } };
+  state.feedback = { ...lines[outcome], decision: { id, list: state.pending, known, passed } };
   renderSessions();
   if (active?.id === sessionId) renderFooter();
 }
