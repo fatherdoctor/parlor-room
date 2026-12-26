@@ -103,9 +103,9 @@ class MaskingTests(unittest.TestCase):
         tail40 = "x" * 40
         pat = "github" + "_pat_"
         glued = [
-            *(("gh" + kind + "_", ("gh" + kind + "_") + "x" * 36) for kind in "pour"),
+            *(("gh" + kind + "_", ("gh" + kind + "_") + "x1" * 18) for kind in "pour"),
             ("github_pat", pat + "x" * 22 + "_" + "x" * 59),
-            ("glpat", ("gl" + "pat-") + secrets.token_hex(10)),
+            ("glpat", ("gl" + "pat-") + secrets.token_hex(9) + "Xy"),
         ]
         cases = [
             (f"{name} after {before}", f"{before}{value} after", f"{before}{MASKED} after")
@@ -118,7 +118,10 @@ class MaskingTests(unittest.TestCase):
             ("word and camelCase", "highs_" + "andLowsOfTheTemperatureOverTheLastSevenDays"),
             ("slug", "ta" + "sk-" + "ant-colony-optimization-for-routing"),
             ("snake_case highs", "daily_highs_and_lows_of_the_temperature_over_the_last_week"),
-            ("snake_case ghp", "my_" + ("gh" + "p_") + tail40 + "_name"),
+            ("snake_case ghp", "my_" + ("gh" + "p_") + "x1" * 20 + "_name"),
+            ("test name ghp", "load_" + ("gh" + "p_") + "returnsNothingWhenTheTokenFileIsMissing"),
+            ("slug glpat", "rotate_" + ("gl" + "pat-") + "expiration-reminder-for-2026"),
+            ("base64url ghp", "QUJD" + ("gh" + "p_") + "A1b2" * 10 + "-" + "A1b2" * 10),
             ("snake_case pat", "rotate_" + pat + "expiration_reminder_days"),
             ("test name pat", "load_" + pat + "returnsNothingWhenFileIsMissing"),
             ("base64 ghp", "QUJD" + "ghp" + "A1b2" * 20 + "+/=="),
@@ -128,7 +131,9 @@ class MaskingTests(unittest.TestCase):
         cases.extend((name, text, text) for name, text in stays)
         # Long input: many prefixes in one run, as a token and as a near miss.
         count = 1024 * 1024 // 7
-        cases.append(("long glpat run", "a" + ("gl" + "pat-") * count, "a" + MASKED))
+        cases.append(("long glpat run", "a" + ("gl" + "pat-" + "X") * count, "a" + MASKED))
+        long_text = "a" + ("gl" + "pat_" + "gl" + "pat-" + "x_") * (count // 2)
+        cases.append(("long glpat near misses", long_text, long_text))
         long_text = ("_" + pat + "x" * 22 + "_" + "x" * 58) * (count // 13)
         cases.append(("long pat near misses", long_text, long_text))
         long_text = "a" + ("gh" + "p_" + "xxx") * count

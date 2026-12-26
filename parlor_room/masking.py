@@ -68,12 +68,16 @@ _JWT_SUFFIX = re.compile(
 # The tails have no upper limit: a tail that is too long would fail at each prefix inside it, and cost
 # quadratic time.
 _SHAPES_WITHOUT_EDGE = (
-    # A "_" behind the tail means a snake_case name.
-    r"gh[pour]_[A-Za-z0-9]{36,}+(?!_)",
+    # A "_" behind the tail means a snake_case name, and a tail without a digit a camelCase name such as
+    # "load_ghp_returnsNothingWhenTheTokenFileIsMissing" (about 1 real token in 500 has no digit).
+    # A "_" or "-" behind the tail also occurs inside base64url data, where chance can make this short prefix.
+    r"gh[pour]_(?=[A-Za-z]*+[0-9])[A-Za-z0-9]{36,}+(?![_-])",
     # The full form, 22 characters, "_" and 59 characters, so names such as
     # "rotate_github_pat_expiration_reminder_days" stay.
     r"github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}[A-Za-z0-9_]*+",
-    r"glpat-[A-Za-z0-9_-]{20,}+",
+    # A capital in the first 20 characters, so slugs such as "rotate_glpat-expiration-reminder-for-2026" stay
+    # (about 1 real token in 30,000 has none). The limit of 20 keeps a run of prefixes linear.
+    r"glpat-(?=[a-z0-9_-]{0,19}+[A-Z])[A-Za-z0-9_-]{20,}+",
 )
 _TOKEN_RE = re.compile(
     _EDGE + r"(?:" + "|".join(_SHAPES) + r"|(?P<jwt>eyJ))|" + "|".join(_SHAPES_WITHOUT_EDGE)

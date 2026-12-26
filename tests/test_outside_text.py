@@ -48,7 +48,7 @@ class OutsideTextTests(unittest.TestCase):
                     self.assertEqual(mask_incoming(text), masked)
 
     def test_a_token_that_follows_a_letter_or_an_underscore_is_still_found(self):
-        value = "gh" + "p_" + "x" * 40
+        value = "gh" + "p_" + "x1" * 20
         for case, prefix in {"directly after a letter": "z", "directly after _": "my_"}.items():
             with self.subTest(case=case):
                 self.assert_refused(check_outgoing, prefix + value, value)
