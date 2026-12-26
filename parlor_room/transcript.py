@@ -43,7 +43,7 @@ PICTURE_LEFT = "A picture is still in the box of the terminal. Remove it there."
 MAX_ASKED = 8
 # The longest answer of the send gate, its line end included. Only the answer to `permission_list` may be longer.
 MAX_GATE_REPLY = 1024
-MAX_PERMISSION_LIST = 16 * 1024
+MAX_PERMISSION_LIST = 72 * 1024
 TURN_DURATION = object()
 MAX_EVENTS = 80
 MAX_TEXT = 6000
@@ -1581,7 +1581,7 @@ class TranscriptAdapter:
                     break
                 receipt.extend(chunk)
             if limit == MAX_PERMISSION_LIST and len(receipt) >= limit and not receipt.endswith(b"\n"):
-                raise RuntimeError("The list of permission requests is larger than 16 KiB")
+                raise RuntimeError("The list of permission requests is larger than 72 KiB")
             result = json.loads(receipt) if receipt.endswith(b"\n") else None
         if not isinstance(result, dict) or result.get("id") != request_id:
             raise RuntimeError("The operator input gate did not return a matching receipt")
