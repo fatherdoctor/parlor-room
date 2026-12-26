@@ -210,8 +210,10 @@ export function connectSession() {
     if (state.serialized !== serialized || previousCursor !== state.earlier || previousGeneration !== state.generation) {
       if (state.older && previousGeneration === state.generation) {
         const live = new Set(nextEvents.map(item => item.id));
+        // A row without a time stays: its age is not known. The size notice (SIZE_NOTICE in codex_read_bridge.py) has no
+        // time either, but it is about one snapshot and goes with it.
         state.older = [...state.older, ...state.events].filter(item => !live.has(item.id)
-          && item.timestamp >= Date.now() / 1000 - 7 * 86400);
+          && item.id !== "history-size-limit" && !(item.timestamp < Date.now() / 1000 - 7 * 86400));
       }
       state.events = nextEvents;
       state.serialized = serialized;
