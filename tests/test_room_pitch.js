@@ -1,6 +1,6 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
-// The pitch of an agent for its own name, and the first page of an empty room. The test plays the routes, every message is
-// invented, and no request leaves it.
+// The pitch of an agent for its own name in a room, and an empty room, which asks for no names (tests/test_first_name.js has
+// the chat that asks). The test plays the routes, every message is invented, and no request leaves it.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -49,14 +49,13 @@ async function withRoom(run, { answer = () => ({ json: { profile: NONE } }), vie
       }
       return serveApp(route, pathname);
     });
-    const ready = () => page.waitForFunction(() => window.testStream && document.documentElement.dataset.look
-      && [...document.styleSheets].some(({ href }) => href?.endsWith("/pitch.css")));
     await page.goto(`${origin}/#s=desk`);
-    await ready();
+    await page.waitForFunction(() => window.testStream && document.documentElement.dataset.look
+      && [...document.styleSheets].some(({ href }) => href?.endsWith("/pitch.css")));
     const emit = data => page.evaluate(value => window.testStream.dispatchEvent(
       new MessageEvent("snapshot", { data: JSON.stringify(value) })), data);
     await run({
-      page, emit, sends, ready, card: page.locator(".pitch"), draft: () => page.locator(".room .composer textarea").inputValue(),
+      page, emit, sends, card: page.locator(".pitch"), draft: () => page.locator(".room .composer textarea").inputValue(),
       button: name => page.getByRole("button", { name, exact: true }),
     });
     assert.deepEqual(errors, []);
@@ -142,62 +141,22 @@ test("Use sends the sender of the message once, a refusal shows on the card, and
   }, { answer: count => count === 1 ? { status: 409, json: { error: "name_taken" } } : { json: { profile: NONE } } });
 });
 
-test("the first page asks, names or skips, and sends nothing by itself", async () => {
-  await withRoom(async ({ page, emit, sends, ready, draft, button }) => {
-    const ask = button("Ask them to pitch");
-    await emit(snapshotOf([]));
-    await ask.waitFor();
-    const [one, two] = await Promise.all([ask, button("Name them yourself")].map(item => item.boundingBox()));
-    assert.ok(Math.abs(one.width - two.width) <= 1 && Math.abs(one.height - two.height) <= 1, "two equal buttons");
-
-    await ask.click();
-    assert.match(await draft(), /^@everyone [^]*\n\[pitch\]\nname: .+\nlook: .+\nvoice: .+/);
-    assert.equal(await page.locator(".room .composer textarea").evaluate(node => node === document.activeElement), true);
-
-    await page.locator(".room .composer textarea").fill("My own words");
-    await ask.click();
-    await ask.click();
-    assert.match(await draft(), /^My own words\n/);
-    assert.equal((await draft()).split("[pitch]").length, 2, "one request");
-
-    await button("Name them yourself").click();
-    await page.locator("dialog.rename[open]").getByRole("heading", { name: "Name and icon of Claude desk" }).waitFor();
-    await page.keyboard.press("Escape");
-
-    await button("Skip").click();
-    await ask.waitFor({ state: "detached" });
-    await button("Write to Planner").waitFor();
-    assert.equal(await page.evaluate(() => document.activeElement !== document.body), true, "the focus is not lost");
-    await page.reload();
-    await ready();
-    await emit(snapshotOf([]));
-    await button("Write to Planner").waitFor();
-    assert.equal(await ask.count(), 0, "Skip holds over a reload");
-    assert.deepEqual(sends, []);
+for (const width of [1280, 360]) {
+  test(`at ${width} px an empty room of agents without names shows its faces, its line and the box, and asks nothing`, async () => {
+    await withRoom(async ({ page, emit, sends, draft, button }) => {
+      await emit(snapshotOf([]));
+      const empty = page.locator(".feed .empty-room");
+      await empty.locator(".room-line").filter({ hasText: /\S/ }).waitFor();
+      assert.equal(await empty.locator(".face").count(), nameless.length);
+      assert.equal(await page.locator(".room .composer textarea").isEnabled(), true);
+      assert.equal(await empty.getByRole("button").count(), nameless.length, "one to write to each agent, and no other");
+      for (const member of nameless) await button(`Write to ${member.label}`).waitFor();
+      assert.deepEqual([await draft(), sends], ["", []]);
+    }, { viewport: { width, height: 740 } });
   });
-});
+}
 
-test("the first page is there only in an empty room in which no agent has a chat name", async () => {
-  const named = [claude, { ...planner, profile: { ...NONE, name: "Critic" } }];
-  const cases = [
-    ["empty", snapshotOf([]), true],
-    ["one name", snapshotOf([], named), false],
-    ["empty again", snapshotOf([]), true],
-    ["no agent", snapshotOf([], []), false],
-    ["a server that keeps no names", snapshotOf([], nameless.map(member => ({ ...member, profile: null }))), false],
-    ["empty before the first message", snapshotOf([]), true],
-    ["the first message", snapshotOf([message(1, { role: "user", sender_id: "operator", text: "Hello" })]), false],
-  ];
-  await withRoom(async ({ page, emit, button }) => {
-    for (const [what, snapshot, expected] of cases) {
-      await emit(snapshot);
-      await button("Ask them to pitch").waitFor({ state: expected ? "visible" : "detached" }).catch(() => assert.fail(what));
-    }
-    assert.equal(await page.locator('.feed [data-seq="1"]').count(), 1);
-  });
-});
-
-test("on a narrow phone the card and the first page stay inside the page with full targets", async () => {
+test("on a narrow phone the card and an empty room stay inside the page with full targets", async () => {
   await withRoom(async ({ page, emit, card, button }) => {
     const fitsIn = async controls => {
       assert.equal(await page.locator(".feed").evaluate(node => node.scrollWidth <= node.clientWidth), true, "nothing scrolls sideways");
@@ -207,8 +166,8 @@ test("on a narrow phone the card and the first page stay inside the page with fu
       }
     };
     await emit(snapshotOf([]));
-    await button("Skip").waitFor();
-    await fitsIn(["Ask them to pitch", "Name them yourself", "Skip"].map(button));
+    await button("Write to Planner").waitFor();
+    await fitsIn(nameless.map(member => button(`Write to ${member.label}`)));
     await emit(snapshotOf([message(1, { text: `[pitch]\nname: ${"N".repeat(40)}\nlook: teal\nvoice: ${"v".repeat(80)}` })]));
     await card.waitFor();
     await fitsIn([card.getByRole("button")]);
