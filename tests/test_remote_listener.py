@@ -20,6 +20,7 @@ import shutil
 import socket
 import ssl
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -47,6 +48,28 @@ SPAN = {"low": 1, "high": 1}
 SNAPSHOT = {"status": "idle", "events": [{"id": "event-1", "kind": "message", "role": "agent",
                                           "text": "hi"}]}
 AUTH_REFUSED = b'{"error": "remote_auth_refused", "retry_after": null}'
+
+
+class AcceptRecoveryTest(unittest.TestCase):
+    def test_temporary_accept_error_does_not_stop_listener(self):
+        stopped = threading.Event()
+        service = SimpleNamespace(_stopped=stopped)
+        client = object()
+
+        class Socket:
+            calls = 0
+
+            def accept(self):
+                self.calls += 1
+                if self.calls == 1:
+                    raise OSError("temporary resource shortage")
+                return client, ("127.0.0.1", 1234)
+
+        sock = Socket()
+        with patch.object(listener, "_admit", side_effect=lambda *args: stopped.set()) as admit:
+            listener._accept(service, sock)
+        self.assertEqual(sock.calls, 2)
+        admit.assert_called_once_with(service, client, "127.0.0.1")
 
 _CERTIFICATE = None
 

@@ -228,7 +228,10 @@ def _accept(service, sock):
         except (TimeoutError, socket.timeout):
             continue
         except OSError:
-            return
+            # A temporary resource shortage must not silently disable the listener.
+            if service._stopped.wait(0.25):
+                return
+            continue
         try:
             _admit(service, client, peer[0])
         except Exception:
