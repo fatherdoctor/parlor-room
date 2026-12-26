@@ -40,6 +40,7 @@ class Hub:
         self._views = {}      # (host, revision) -> {"epoch": str, "contact": _StoredContact}
         self._snapshots = {}  # Binding -> {"n": int, "snapshot": dict, "owner_alive": bool, "at": float}
         self._starts = {}     # host -> the monotonic moments of its distinct epoch starts in the window
+        self._incompatible = {}  # host -> (revision, release)
         self._contested = set()  # hosts whose distinct starts crossed the bound: fail closed until `drop`
 
     def hello(self, auth, epoch, now, release):
@@ -54,6 +55,7 @@ class Hub:
                 # every hello is refused, and the window aging out never lets a contested host back in -
                 # only `drop` clears the contest.
                 raise protocol.Refused("remote_auth_refused")
+            self._incompatible.pop(host, None)
             key = (host, auth.revision)
             view = self._views.get(key)
             if view is not None and view["epoch"] == epoch:
@@ -109,11 +111,32 @@ class Hub:
             held = self._snapshots.get(binding)
             return None if held is None or not held["owner_alive"] else _copy(held["snapshot"])
 
+    def has_snapshot(self, binding):
+        with self._lock:
+            held = self._snapshots.get(binding)
+            return held is not None and held["owner_alive"]
+
     def contact(self, host, revision):
         """The contact of one host revision: `connected` while the monotonic last hello is inside the presence
         window, `stale` after it, `never_connected` before any hello. The wall time and the clock difference
         are displayed only."""
         with self._lock:
+            view = self._views.get((host, revision))
+            return Contact(NEVER) if view is None else self._contact_of(view)
+
+    def incompatible(self, auth, release):
+        """Withhold an authenticated host's views when its protocol cannot be read."""
+        with self._lock:
+            self._clear_views(auth.host, auth.revision)
+            self._incompatible[auth.host] = (auth.revision, release)
+
+    def owner_contact(self, host, revision):
+        with self._lock:
+            if host in self._contested:
+                return Contact("contested")
+            incompatible = self._incompatible.get(host)
+            if incompatible is not None and incompatible[0] == revision:
+                return Contact("needs_update", release=incompatible[1])
             view = self._views.get((host, revision))
             return Contact(NEVER) if view is None else self._contact_of(view)
 
@@ -124,6 +147,7 @@ class Hub:
             self._clear_views(host)
             self._starts.pop(host, None)
             self._contested.discard(host)
+            self._incompatible.pop(host, None)
 
     def drop_chat(self, binding):
         """Drop the snapshot and the rate record of one exact binding, and leave the host epoch and contact

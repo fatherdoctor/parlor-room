@@ -45,9 +45,8 @@ def add_new_commands(commands):
     return functions
 
 
-# The modules of the remote family that the serve path requires of an enabled site, in the order the
-# family names them. This piece builds `config`; the rest arrive with the later pieces.
-REMOTE_MODULES = ("config", "hosts", "pins", "hub", "listener", "adapter")
+# Check the enabled site's modules before either listener opens.
+REMOTE_MODULES = ("config", "hosts", "pins", "hub", "listener", "adapter", "api")
 
 
 def remote_listeners(settings):

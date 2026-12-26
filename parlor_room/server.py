@@ -24,7 +24,7 @@ from .enroll_limit import Limit
 from .logout_api import LOGOUT
 from .messages import MAX_JSON
 from .room.pipeline import Refusal
-from .routes import (CEREMONIES, ENROLL, FAILURES, PERMISSIONS, ROLES, Blob, Device, Request, Response, Stream,
+from .routes import (CEREMONIES, ENROLL, FAILURES, PERMISSIONS, REMOTE_PERMISSIONS, ROLES, Blob, Device, Request, Response, Stream,
                      build_table, check_permissions, failure, load_table, permission_role, permission_touch, permitted)
 from .sessions_api import named_session
 
@@ -66,9 +66,13 @@ def close_quietly(request):
         pass
 
 
-def api_table():
-    """The table of routes.py with the sign-out, whose cookie check and cookie are handled here as for ENROLL."""
-    return build_table([SimpleNamespace(__name__="routes.py", ROUTES=load_table()), logout_api])
+def api_table(remote=False):
+    """The primary route table, plus host management for a running remote service."""
+    modules = [SimpleNamespace(__name__="routes.py", ROUTES=load_table()), logout_api]
+    if remote:
+        from .remote import api
+        modules.append(api)
+    return build_table(modules)
 
 
 class ClientSlots:
@@ -192,8 +196,10 @@ class Server(ThreadingHTTPServer):
                  history_limits=None, uploads=None, account_streams=None, enroll_limit=None):
         self.settings = settings
         # Before the socket opens: a table with a path named twice, or a route without a role, must stop the start.
-        self.routes = api_table()
-        check_permissions(self.routes)
+        remote = getattr(settings, "remote_service", None) is not None
+        self.routes = api_table(remote)
+        self.permissions = {**PERMISSIONS, **REMOTE_PERMISSIONS} if remote else PERMISSIONS
+        check_permissions(self.routes, self.permissions)
         shared = limits_of(settings.access)
         self.account_streams = account_streams or shared.account_streams
         self.enroll_limit = enroll_limit or shared.enroll_limit
@@ -468,7 +474,7 @@ class Handler(BaseHTTPRequestHandler):
         """Whether the role reaches the route. The row has the key under which the route itself was found, so no other
         method, query or body finds a row with a lower role."""
         # Only a table that a test replaced by hand can hold a route without a row: it asks for the highest role.
-        minimum = permission_role(PERMISSIONS.get((self.command, url.path))) or ROLES[-1]
+        minimum = permission_role(self.server.permissions.get((self.command, url.path))) or ROLES[-1]
         if permitted(principal.role, minimum):
             return True
         self.answer(self.not_allowed(route))
@@ -720,7 +726,7 @@ class Handler(BaseHTTPRequestHandler):
                     if refusal:
                         self.answer(refusal)
                         return
-                    if permission_touch(PERMISSIONS.get((self.command, url.path))):
+                    if permission_touch(self.server.permissions.get((self.command, url.path))):
                         response = touch.authorize(
                             request, route, url.path, self.json_bytes, actor=principal, token=self.session_token(),
                             proofs=self.headers.get_all(touch.HEADER, []), peer=self.client_address[0],

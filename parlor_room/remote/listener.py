@@ -508,7 +508,12 @@ def _hello(service, auth, body):
     """One hello: the version first, then every claimed chat as the exact current binding of this host
     revision and provider - an unknown claim is refused and never echoed - and the hub move inside the one
     store transaction, so a concurrent revocation cannot land mid-hello."""
-    number = protocol.agree(body["protocol"]["low"], body["protocol"]["high"])
+    try:
+        number = protocol.agree(body["protocol"]["low"], body["protocol"]["high"])
+    except protocol.Refused as error:
+        if error.error == "upgrade_required":
+            service.hub.incompatible(auth, body["release"])
+        raise
     shown = []
     for claim in body["chats"]:
         binding = service.hosts.binding(claim["id"])

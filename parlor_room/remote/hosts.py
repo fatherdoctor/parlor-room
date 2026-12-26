@@ -122,7 +122,10 @@ class Hosts:
         with self._hold():
             self._check_folder()
             record = self._read()
-            if self._reconcile(record):
+            changed = self._reconcile(record)
+            if len(self._active_ids(record)) > protocol.MAX_GRANTS:
+                raise Conflict("The configured and owner grants together exceed the host limit")
+            if changed:
                 self._write(record)
         return self
 
@@ -135,7 +138,7 @@ class Hosts:
             record = self._read()
             if host in record["tombstones"]["hosts"]:
                 return None
-            return self._by_id.get(host)
+            return self._grant_for(host, record["hosts"].get(host))
 
     def authenticate(self, host, key):
         """The `Auth` of one host and key, or None. The first valid request under a staged key promotes it:
@@ -197,7 +200,7 @@ class Hosts:
             record = self._read()
             hosts = []
             for host in sorted(record["hosts"]):
-                if self._by_id.get(host) is None:
+                if not self._matches(host, record["hosts"][host]):
                     continue  # a host whose grant was dropped is hidden everywhere: describe included
                 row = record["hosts"][host]
                 hosts.append({"id": host, "label": row["grant"]["label"], "revision": row["revision"],
@@ -205,7 +208,7 @@ class Hosts:
                               "chats": [{"id": chat, "provider": chat_row["provider"],
                                          "label": chat_row["label"], "enrolled": chat_row["enrolled"]}
                                         for chat, chat_row in sorted(row["chats"].items())]})
-            live = {host for host in record["hosts"] if self._by_id.get(host) is not None}
+            live = {host for host, row in record["hosts"].items() if self._matches(host, row)}
             return {"schema": SCHEMA, "hosts": hosts,
                     "codes": [{"host": code["host"], "chat": code["chat"], "provider": code["provider"],
                                "expires": code["expires"]}
@@ -241,7 +244,7 @@ class Hosts:
             record = self._read()
             if host in record["tombstones"]["hosts"]:
                 raise Conflict("A removed host ID stays removed")
-            grant = self._by_id.get(host)
+            grant = self._grant_for(host, record["hosts"].get(host))
             if grant is None:
                 raise Conflict("An enrollment code needs a current grant for the host")
             if provider not in grant.providers:
@@ -262,8 +265,7 @@ class Hosts:
             # The first code of a host creates its record, so every code always names a host that holds one:
             # a code without a record is then always a dangling one, and refuses the whole file.
             if host not in record["hosts"]:
-                record["hosts"][host] = {"revision": MIN_REVISION, "grant": _grant_snapshot(grant),
-                                         "key": None, "key_made": None, "pending": None, "chats": {}}
+                record["hosts"][host] = _new_host(grant)
             if not self._matches(host, record["hosts"][host]):
                 raise Conflict("The configured host grant has changed")
             code = secrets.token_hex(CODE_BYTES)
@@ -305,7 +307,7 @@ class Hosts:
                 raise Conflict("The enrollment names a provider the code was not issued for")
             if entry["expires"] <= now:
                 raise Conflict("The enrollment code has expired")
-            grant = self._by_id.get(entry["host"])
+            grant = self._grant_for(entry["host"], record["hosts"].get(entry["host"]))
             if grant is None or entry["host"] in record["tombstones"]["hosts"]:
                 raise Conflict("The grant of the host is gone: the code cannot enroll")
             if entry["provider"] not in grant.providers:
@@ -357,8 +359,10 @@ class Hosts:
             row = record["hosts"].get(host)
             if row is None:
                 if revision is not None:
-                    raise Conflict("The host revision moved: the removal is refused")
-                if host not in record["tombstones"]["hosts"]:
+                    if (type(revision) is not int or revision != MIN_REVISION or host not in self._by_id
+                            or host in record["tombstones"]["hosts"]):
+                        raise Conflict("The host revision moved: the removal is refused")
+                elif host not in record["tombstones"]["hosts"]:
                     raise Conflict("The host has no record to remove")
             elif revision is not None and (type(revision) is not int or row["revision"] != revision):
                 raise Conflict("The host revision moved: the removal is refused")
@@ -542,32 +546,103 @@ class Hosts:
 
     # Grant drift: a changed grant moves the host to a new revision and drops what is outside it.
 
+    def _grant_for(self, host, row):
+        configured = self._by_id.get(host)
+        if row is None or "base_grant" not in row:
+            return configured
+        anchor = row["base_grant"]
+        if configured is None and anchor is None:
+            return interfaces.Grant(host, **_grant_arguments(row["grant"]))
+        if anchor is None:
+            return None  # a configured ID cannot inherit an independently created host's key
+        if configured is not None and anchor == _grant_snapshot(configured):
+            return interfaces.Grant(host, **_grant_arguments(row["grant"]))
+        return configured
+
     def _matches(self, host, row):
-        grant = self._by_id.get(host)
+        grant = self._grant_for(host, row)
         return grant is not None and row["grant"] == _grant_snapshot(grant)
 
     def _reconcile(self, record):
         """Apply the configured grants without reviving retired bindings or enrollment codes."""
         changed = False
         for host, row in tuple(record["hosts"].items()):
-            grant = self._by_id.get(host)
-            if self._matches(host, row):
+            grant = self._grant_for(host, row)
+            configured = self._by_id.get(host)
+            anchor_changed = (configured is not None and row.get("base_grant") is not None
+                              and row["base_grant"] != _grant_snapshot(configured))
+            if self._matches(host, row) and not anchor_changed:
                 continue
             if grant is None:
                 record["tombstones"]["hosts"].append(host)
+                record["tombstones"]["chats"].extend(sorted(row["chats"]))
+                record["codes"] = [code for code in record["codes"] if code["host"] != host]
                 del record["hosts"][host]
-                kept = {}
             else:
-                eligible = [(chat, data) for chat, data in row["chats"].items()
-                            if data["provider"] in grant.providers]
-                kept = dict(sorted(eligible, key=lambda item: (item[1]["enrolled"], item[0]))[-grant.max_chats:])
-                row["revision"] += 1
-                row["grant"] = _grant_snapshot(grant)
-            record["tombstones"]["chats"].extend(sorted(set(row["chats"]) - set(kept)))
-            row["chats"] = kept
-            record["codes"] = [code for code in record["codes"] if code["host"] != host]
+                self._replace_grant(record, host, row, grant)
+                if anchor_changed:
+                    row.pop("base_grant")
             changed = True
         return changed
+
+    @staticmethod
+    def _replace_grant(record, host, row, grant):
+        if row["revision"] >= protocol.MAX_N:
+            raise Conflict("The host revision is at its limit")
+        eligible = [(chat, data) for chat, data in row["chats"].items() if data["provider"] in grant.providers]
+        kept = dict(sorted(eligible, key=lambda item: (item[1]["enrolled"], item[0]))[-grant.max_chats:])
+        record["tombstones"]["chats"].extend(sorted(row["chats"].keys() - kept.keys()))
+        record["codes"] = [code for code in record["codes"] if code["host"] != host]
+        row.update(revision=row["revision"] + 1, grant=_grant_snapshot(grant), chats=kept)
+
+    def owner_hosts(self):
+        """Read the current grants and safe binding metadata under a single version of the store."""
+        with self._hold():
+            self._check_folder()
+            record = self._read()
+            shown = {}
+            for host in sorted(self._active_ids(record)):
+                row = record["hosts"].get(host)
+                grant = self._grant_for(host, row)
+                if grant is not None and (row is None or self._matches(host, row)):
+                    shown[host] = {"id": host, **_grant_snapshot(grant),
+                                   "revision": row["revision"] if row else MIN_REVISION,
+                                   "chats": tuple(_binding(host, row, chat, data)
+                                                  for chat, data in sorted(row["chats"].items())) if row else ()}
+            return shown
+
+    def _active_ids(self, record):
+        return (self._by_id.keys() | record["hosts"].keys()) - set(record["tombstones"]["hosts"])
+
+    def save_grant(self, grant, revision=None):
+        """Atomically create an owner grant, or update one at its current revision."""
+        _grants((grant,))
+        host = grant.id
+        with self._hold():
+            self._check_folder()
+            record = self._read()
+            row = record["hosts"].get(host)
+            configured = self._by_id.get(host)
+            if host in record["tombstones"]["hosts"]:
+                raise Conflict("A removed host ID stays removed")
+            if revision is None:
+                if row is not None or configured is not None or len(self._active_ids(record)) >= protocol.MAX_GRANTS:
+                    raise Conflict("The site has no room for this grant")
+                made = _new_host(grant)
+                made["base_grant"] = None
+                record["hosts"][host] = made
+            else:
+                current = self._grant_for(host, row)
+                if current is None or (row is not None and not self._matches(host, row)):
+                    raise Conflict("The host has no current grant")
+                made = row if row is not None else _new_host(current)
+                if type(revision) is not int or made["revision"] != revision or revision >= protocol.MAX_N:
+                    raise Conflict("The host revision moved")
+                self._replace_grant(record, host, made, grant)
+                made["base_grant"] = _grant_snapshot(configured) if configured is not None else None
+                record["hosts"][host] = made
+            self._write(record)
+            return made["revision"]
 
     def transaction(self):
         """Hold the one exclusive flock for the block, for a listener or adapter operation that must not see
@@ -582,6 +657,24 @@ def _binding(host, row, chat, chat_row):
 
 def _grant_snapshot(grant):
     return {"label": grant.label, "providers": list(grant.providers), "max_chats": grant.max_chats}
+
+
+def _grant_arguments(snapshot):
+    return {**snapshot, "providers": tuple(snapshot["providers"])}
+
+
+def _new_host(grant):
+    return {"revision": MIN_REVISION, "grant": _grant_snapshot(grant), "key": None,
+            "key_made": None, "pending": None, "chats": {}}
+
+
+def _valid_grant(snapshot):
+    return (isinstance(snapshot, dict) and set(snapshot) == GRANT_FIELDS
+            and _label(snapshot["label"]) and type(snapshot["max_chats"]) is int
+            and 1 <= snapshot["max_chats"] <= protocol.MAX_CHATS_PER_GRANT
+            and isinstance(snapshot["providers"], list) and bool(snapshot["providers"])
+            and all(isinstance(item, str) and item in PROVIDERS for item in snapshot["providers"])
+            and len(set(snapshot["providers"])) == len(snapshot["providers"]))
 
 
 def _empty():
@@ -653,17 +746,13 @@ def _valid(record):
         return False
     chats_seen = set()
     for host, row in hosts.items():
-        if not _host_id(host) or not isinstance(row, dict) or set(row) != HOST_FIELDS:
+        if not _host_id(host) or not isinstance(row, dict) or set(row) - {"base_grant"} != HOST_FIELDS:
             return False
-        if type(row["revision"]) is not int or row["revision"] < MIN_REVISION:
+        if type(row["revision"]) is not int or not MIN_REVISION <= row["revision"] <= protocol.MAX_N:
             return False
         snapshot = row["grant"]
-        if (not isinstance(snapshot, dict) or set(snapshot) != GRANT_FIELDS
-                or not _label(snapshot["label"]) or type(snapshot["max_chats"]) is not int
-                or not 1 <= snapshot["max_chats"] <= protocol.MAX_CHATS_PER_GRANT
-                or not isinstance(snapshot["providers"], list) or not snapshot["providers"]
-                or any(item not in PROVIDERS for item in snapshot["providers"])
-                or len(set(snapshot["providers"])) != len(snapshot["providers"])):
+        anchor = row.get("base_grant")
+        if not _valid_grant(snapshot) or (anchor is not None and not _valid_grant(anchor)):
             return False
         if row["key"] is not None and not _hex64(row["key"]):
             return False
