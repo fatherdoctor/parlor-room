@@ -90,6 +90,30 @@ class OwnerRoutes(unittest.TestCase):
         self.assertIsNone(self.service.hosts.binding("configured-chat"))
         self.assertIsNotNone(self.service.hosts.grant(added["id"]))
 
+    def test_remote_chats_are_read_only_in_chat_settings(self):
+        browser = self.attach()
+        chat = "kite"
+        issued = self.service.hosts.issue_code(CONFIGURED.id, "claude", chat=chat, label="Kite")
+        value = "a" * 64
+        self.service.hosts.redeem({"code": issued, "provider": "claude", "label": "Bench", "key": value})
+        status, answer = browser.call("GET", "/api/sessions", self.viewer)
+        self.assertEqual(status, 200)
+        self.assertIn(chat, {row["id"] for row in answer["sessions"]})
+        self.settings.static_sessions["moss"] = object()
+
+        cases = (
+            ("order", {"chat": "moss", "before": chat}),
+            ("order", {"chat": chat, "before": "moss"}),
+            ("hidden", {"chat": chat, "hidden": True}),
+            ("chat", {"chat": chat, "name": "Desk"}),
+        )
+        for removed in (False, True):
+            if removed:
+                self.service.hosts.remove_chat(chat)
+            for action, data in cases:
+                with self.subTest(removed=removed, action=action, data=data):
+                    self.assertEqual(browser.call("POST", f"/api/settings/{action}", self.owner, data)[0], 404)
+
     def test_a_browser_cannot_set_privileges_or_create_credentials(self):
         browser = self.attach()
         base = {"label": "Bench", "providers": ["claude"]}

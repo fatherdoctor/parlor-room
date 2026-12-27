@@ -128,7 +128,8 @@ The server also provides owner-only routes to add and update grants and remove i
 The primary site's Host, Origin, and cookie checks apply. Owner-created grants and edits live in the private
 state file. A configuration change to an edited configured grant replaces the browser edit and advances
 the revision. Removing a configured grant revokes its host. Keep the state file so that revocations survive
-a restart.
+a restart. The file keeps every recorded removal and has a 64 KiB limit. A removal that would exceed
+that limit is refused.
 
 After a restore of this file, remove again every computer that you removed after the backup, before connectors
 can reach the listener. For a computer that still stands in the configuration, remove its row too. When the state
@@ -137,11 +138,14 @@ With the block out, remote access stays off, so move the damaged file aside — 
 record — put the block back and restart the server, and each computer then enrolls again. Moving the file aside
 also drops every past revocation, so a computer ID removed before the damage can name a host again.
 
-Issue an enrollment code at the console terminal using `parlor-room host code CONFIG --host ID --provider PROVIDER`.
+Make the certificate and its key with `parlor-room host cert CONFIG`. Issue an enrollment code at the console terminal
+using `parlor-room host code CONFIG --host ID --provider PROVIDER`.
 Run `parlor-room connector enroll FOLDER --session ID --root PATH` as the owner of the local session and enter the
 link when prompted. Keep enrollment links out of shell history and logs. Start the connector with
-`parlor-room connector run FOLDER --root PATH`. Removing a host revokes its key and all its bindings. Its ID can
-never be reused.
+`parlor-room connector run FOLDER --root PATH`. [Remote hosts](remote-hosts.md#connect-a-computer) has these steps in
+order, with the registration that `--session` names. Removing a host revokes its key and all its bindings. To connect
+the computer again, give it a new grant with a new ID. See
+[what the state file remembers](remote-hosts.md#what-the-state-file-remembers).
 
 An add-on's persistent `/data` survives restart and update and is lost on uninstall. Add-on backups can contain
 connector credentials and private keys. Protect backups as carefully as the live files and run only one copy of

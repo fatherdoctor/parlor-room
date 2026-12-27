@@ -54,14 +54,21 @@ test("only a known owner requests hosts, on each Settings opening", async () => 
 });
 
 test("disabled has no heading; other errors offer a retry", async () => {
-  let status = 404;
-  const page = await start(owner, () => response(status, status === 503 ? { error: "remote_unavailable" } : {}));
-  await page.open();
-  assert.equal(page.host.textContent, "");
-  status = 503;
-  await page.open();
-  assert.match(page.host.textContent, /Computers.*Could not load/s);
-  status = 200;
+  let answer;
+  const page = await start(owner, () => answer());
+  for (const [name, next, shown] of [
+    ["no remote access", () => response(404), false],
+    ["a store that cannot be read", () => response(503, { error: "remote_unavailable" }), true],
+    ["no remote access again", () => response(404), false],
+    ["an error of a proxy", () => response(502), true],
+    ["an error of the server", () => response(500, { error: "other" }), true],
+    ["a network fault", () => Promise.reject(new TypeError("Failed to fetch")), true],
+  ]) {
+    answer = next;
+    await page.open();
+    if (shown) assert.match(page.host.textContent, /Computers.*Could not load/s, name);
+    else assert.equal(page.host.textContent, "", name);
+  }
   await page.end();
 });
 
@@ -137,6 +144,29 @@ test("preview is scoped, literal, cancellable, and confirmation sends once", asy
   assert.match(page.host.textContent, /Other/);
   assert.equal(page.host.textContent.includes("North"), false);
   assert.equal(page.asked[1][0], `/api/hosts/preview?id=${sampleHost.id}`);
+  await page.end();
+});
+
+test("after a removal the focus is on the heading, which stays when the list is read again", async () => {
+  let removed = false;
+  const page = await start(owner, url => {
+    if (url === "/api/hosts") return response(200, { hosts: removed ? [otherHost] : [sampleHost, otherHost] });
+    if (url.startsWith("/api/hosts/preview?")) return response(200, samplePreview);
+    removed = true;
+    return response(200, { ok: true });
+  });
+  await page.open();
+  const heading = () => page.host.all(node => node.localName === "h3")[0];
+  let focused = null;
+  heading().focus = function () { focused = this; };
+  await press(page.host, "Remove");
+  assert.equal(focused, null);
+  await press(page.host, "Confirm removal");
+  assert.equal(page.host.textContent.includes("North"), false);
+  assert.ok(focused);
+  assert.equal(focused, heading());
+  // Without a tabindex a browser gives a heading no focus.
+  assert.equal(String(focused.getAttribute("tabindex")), "-1");
   await page.end();
 });
 

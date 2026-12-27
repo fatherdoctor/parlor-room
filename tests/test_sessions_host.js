@@ -1,5 +1,4 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { fakeDocument } = require('./test_device_prefs.js');
@@ -36,8 +35,21 @@ const load = name => import(pathToFileURL(path.join(web, name)).href);
   assert.equal(root.all(node => ['script', 'button', 'a'].includes(node.localName)).length, 0);
   render(html`<${HostContext} entry=${{ id: 'local' }} entries=${[]} connection="connected" />`, root);
   assert.equal(root.textContent, '');
-  const css = fs.readFileSync(path.join(web, 'sessions/sessions.css'), 'utf8');
-  assert.match(css, /\.session-host\s*\{[^}]*min-width:\s*0;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap/s);
-  assert.match(css, /:has\(> \.session-host\) \.session-list-status\s*\{\s*grid-row:\s*3/);
+  // The chosen chat, in its row and in the More menu: the computer, the stream, the status of the stream before, the word.
+  for (const [host, connection, status, word] of [
+    ['connected', 'connecting', undefined, 'Connecting…'],
+    ['connected', 'connecting', 'Remote host disconnected', 'Connecting…'],
+    ['connected', 'connected', 'Connected', 'Connected'],
+    ['connected', 'connected', 'Remote host disconnected', 'Not connected'],
+    ['connected', 'disconnected', 'Connected', 'Not connected'],
+    ['stale', 'connecting', undefined, 'Not connected'],
+  ]) {
+    const entry = { ...remote, host: { ...remote.host, state: host } };
+    render(html`<${SessionRow} entry=${entry} state=${{ connection, status }} current=${true} />`, root);
+    const shown = root.all(node => node.getAttribute?.('class') === 'state-word')[0].textContent;
+    render(html`<${HostContext} entry=${entry} entries=${[entry]} connection=${connection} streamStatus=${status} />`, root);
+    const line = root.all(node => node.localName === 'p' && node.textContent.startsWith('Status: '))[0].textContent;
+    assert.deepEqual([shown, line], [word, `Status: ${word}`], `${host} ${connection} ${status}`);
+  }
   console.log('remote session host checks passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

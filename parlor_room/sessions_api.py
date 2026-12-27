@@ -4,7 +4,7 @@ import json
 import re
 
 from . import files, pictures
-from .sessions import remote_views
+from .sessions import listed_remote
 from .room.api import refusing
 from .room.pipeline import Refusal
 from .onboard.powers import under_tap
@@ -144,11 +144,8 @@ def named_session(request):
 def browser_remote(settings, local=None, rooms=None):
     if getattr(settings, "remote_service", None) is None:
         return {}
-    local = settings.sessions if local is None else local
-    rooms = tuple(open_rooms(settings)) if rooms is None else rooms
-    blocked = (set(getattr(settings, "all_sessions", local)) | set(local) | {room.id for room in rooms}
-               | {room.id for room in getattr(settings, "rooms", ())})
-    return remote_views(settings, blocked)
+    return listed_remote(settings, settings.sessions if local is None else local,
+                         tuple(open_rooms(settings)) if rooms is None else rooms)
 
 
 def browser_sessions(settings):

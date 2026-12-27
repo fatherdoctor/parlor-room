@@ -9,6 +9,79 @@ connector commands, file protection, and recovery, see [Configuration](configura
 [Setup and recovery](setup-and-recovery.md). Set up each machine and connector separately. Remote chats cannot
 send input, answer approvals, join rooms, or write files.
 
+## Connect a computer
+
+### Make the certificate
+
+Put the `remote` block in the console configuration first. Then run this once, as the account of the server:
+
+```sh
+parlor-room host cert CONFIG
+```
+
+It needs `openssl`. It makes the certificate and its private key, valid for ten years, at the two paths of the block.
+It makes the last folder of these paths with mode `0700` when that folder is missing; the folder above it must exist.
+It refuses when one of the two files is there, so it never replaces a certificate that connectors trust. Restart the
+server after it.
+
+### Register the chat on the agent's computer
+
+The connector reads only chats that have an entry in the `registrations/` folder inside its own folder. Make both
+folders and the entry as the account that runs the agent:
+
+```sh
+mkdir -m 700 FOLDER FOLDER/registrations
+parlor-room link FOLDER/registrations --provider claude --transcript PATH --pid PID --id ID
+```
+
+Use absolute paths. `PID` is the running process of the agent. For Gemini, change the provider. For Codex, give
+`--read-socket PATH` in place of `--transcript` and `--pid`. Do not use `--send` or `--room`: the connector refuses
+an entry that can send or join a room.
+
+`link` writes `FOLDER/registrations/ID.json`. Use that `ID` for `--session` when you enroll. The folder that you give with `--root` must contain the transcript
+or the socket. After a restart of the agent, run `link` again with the same `ID` and the new `PID`. The connector
+reads the new entry without a restart.
+
+### Enroll and start the connector
+
+Get a link at the console with `parlor-room host code CONFIG --host ID --provider PROVIDER`; here `ID` is the ID of the
+computer. The link is valid for ten minutes and for one chat. On the agent's computer, run the commands below as the account that owns the chat. Enter the link at the enrollment prompt.
+
+```sh
+parlor-room connector enroll FOLDER --session ID --root PATH
+parlor-room connector run FOLDER --root PATH
+```
+
+**Stop the connector before `status`, `leave` and `enroll`.** One process at a time can use the folder, so these
+commands are refused while `connector run` works. This also counts for the second chat of a computer: stop the
+connector, enroll the chat, and start the connector again.
+
+### When the first enrollment failed
+
+`FOLDER/connector.json` keeps the address, the certificate pin and the first key of the computer, so the same computer
+can try again. Stop the connector if it is running. Look at `parlor-room connector status FOLDER` on the agent's computer and at `parlor-room host list CONFIG`
+at the console:
+
+| What you see | What to do |
+|---|---|
+| The link is less than ten minutes old | Run the same `enroll` command again with the same link. |
+| The link expired, and the console shows `key_enrolled: false` | Get a new link for the same computer and use the same folder. |
+| The link expired, the console shows `key_enrolled: true`, and `status` shows `enrolled: false` | Remove the computer. Make a new grant, which has a new ID, and enroll with its link. |
+| The address or the certificate of the console changed, and `status` shows `enrolled: false` | Delete only `FOLDER/connector.json` and enroll again with a new link. |
+
+Do not delete `connector.json` of a computer that is enrolled: it holds the only copy of its key.
+
+### When a computer is Contested
+
+More than six starts of one connector in ten minutes lock its computer, because two copies of one identity look the
+same. The console then refuses it and shows **Contested**. The lock does not end with time. To open it:
+
+1. Stop the connector, and also the service that starts it again. Look for a second copy of its folder.
+2. Save the grant of the computer again as an owner: `POST /api/hosts/update` with its `id` and its current `revision`
+   from `GET /api/hosts`. The page has no button for this. A restart of the server opens the lock too, for the lock is
+   only in its memory.
+3. Start the connector once.
+
 ## Read a remote chat
 
 Select a remote chat in the chat list. Its row shows which computer it is on. Open **More** for the computer label,
@@ -16,7 +89,7 @@ the connection status and the read-only notice. When available, it also shows la
 and other visible chats on that host. A disconnected host can leave a chat unavailable.
 
 A viewer sees the host label and connection state in the chat list and More. The state shown in More also
-reflects the current chat connection.
+reflects the current chat connection. The selected chat shows **Connecting…** in both places while its stream opens.
 
 ## Manage computers
 
@@ -24,17 +97,32 @@ With remote access enabled, an owner can open **Settings** and find **Computers*
 status and, when available, last contact, version, clock difference, and bound chats. A removed computer is shown
 by its ID. Status can be Connected, Not connected, Never connected, Removed, Contested, or Needs update.
 A bound chat is Connected when its host is connected and a snapshot is available. Otherwise it is Unavailable.
-Reopen Settings to refresh the list if it could not load.
+When the list could not load, the section says so; reopen Settings to try again. The section is absent only while
+remote access is off.
+
+Moving, hiding, and renaming through chat settings are available for local chats, subject to the usual room
+permissions.
 
 To remove a computer, choose **Remove** and review the preview before choosing **Confirm removal**. The preview
 names affected chats and shows counts when they are nonzero. Removal revokes that computer's
 key and all its chat bindings and disconnects it. The source conversations stay on the agent machine.
-A removed host ID cannot be reused. To connect the computer again, enroll it with a new code.
+To connect the computer again, make a new grant, which has a new ID, and enroll it with a new code. A grant is a row
+in `hosts` of the `remote` block, or an owner adds one with `POST /api/hosts`.
 
 The preview uses the current host revision. If the host changes before confirmation, the server rejects a stale
 revision. Reopen Settings and request a fresh preview. If confirmation cannot be verified, the removal may have
 succeeded even though the page did not receive a valid answer. Cancel and reopen Settings to check the current
-state before requesting another preview. Closing Settings or changing accounts dismisses the current preview.
+state before requesting another preview. Closing Settings or changing accounts dismisses the current preview. After a successful removal, focus returns
+to the **Computers** heading when the removal is still in view.
+
+At the console terminal, `parlor-room host remove CONFIG ID` does the same. The running server drops what it
+holds of that computer within about a second; no restart is necessary. The audit log has a record of each enrollment,
+each `host code` and each `host remove`.
+
+### What the state file remembers
+
+The state file keeps every recorded removal of a computer or chat. A removed ID cannot be used again. The file
+is limited to 64 KiB. If a removal would exceed that limit, the command is refused and the state file stays as it was.
 
 ## Recover or turn remote access off
 

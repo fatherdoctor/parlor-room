@@ -17,13 +17,15 @@ snapshots are copied in and out so no alias escapes, and one lock guards the who
 
 A snapshot whose binding is no longer current is dropped before the count of held chats is read: `drop_stale`
 takes the exact bindings the store holds now and clears every held snapshot that is not among them, so a host
-removed at the command line never holds a chat count.
+removed at the command line never holds a chat count. While the site serves, `watching` also clears what is held of
+a host that was removed at the command line, when no connector and no browser asks for anything.
 
 A snapshot's text is cleaned once, when it is accepted: `prepare` makes the browser artifacts of one snapshot
 - the projected row, the summary row and the serialized bytes - and the accepted record keeps them beside the
 row. A read asks for them with `prepared` and never prepares again, and no lock is held for that work.
 """
 
+import contextlib
 import json
 import math
 import threading
@@ -31,6 +33,7 @@ import time
 
 from ..sessions import replies, seconds
 from . import protocol
+from .hosts import HostsError
 from .interfaces import Contact
 
 
@@ -38,6 +41,7 @@ CONNECTED = "connected"
 STALE = "stale"
 NEVER = "never_connected"
 CLOCK_DRIFT_SECONDS = 120  # a wall clock further off than this is shown as a difference, never trusted
+WATCH_SECONDS = 1  # between two looks of `watching` at the state file
 
 
 class Hub:
@@ -168,10 +172,16 @@ class Hub:
         """Drop every revision of one host: its epoch, its contact, its views, its hello starts and the
         contest. A removed host ends here, and a contested host is cleared only here."""
         with self._lock:
-            self._clear_views(host)
-            self._starts.pop(host, None)
-            self._contested.discard(host)
-            self._incompatible.pop(host, None)
+            self._forget(host)
+
+    def drop_removed(self, hosts, bindings):
+        """Drop everything of each host that is not one of `hosts`, the IDs with a current grant, and every
+        snapshot that is not one of `bindings`. A contested host that still has its grant stays contested."""
+        with self._lock:
+            known = {key[0] for key in self._views} | {item.host for item in self._snapshots}
+            for host in (known | self._starts.keys() | self._incompatible.keys() | self._contested) - set(hosts):
+                self._forget(host)
+        self.drop_stale(bindings)
 
     def drop_chat(self, binding):
         """Drop the snapshot and the rate record of one exact binding, and leave the host epoch and contact
@@ -195,6 +205,12 @@ class Hub:
         state = CONNECTED if self._mono() - contact.mono <= protocol.PRESENCE_SECONDS else STALE
         return Contact(state, contact.last, contact.release, contact.differs)
 
+    def _forget(self, host):
+        self._clear_views(host)
+        self._starts.pop(host, None)
+        self._contested.discard(host)
+        self._incompatible.pop(host, None)
+
     def _clear_views(self, host, revision=None):
         """Clear the views of one host revision, or of every revision of the host when `revision` is None:
         the epoch records, the snapshots and their rate records."""
@@ -204,6 +220,37 @@ class Hub:
         for binding in [item for item in self._snapshots
                         if item.host == host and (revision is None or item.revision == revision)]:
             del self._snapshots[binding]
+
+
+@contextlib.contextmanager
+def watching(service):
+    """Clear what the hub holds of a host or a chat that another process removed, such as `host remove` in a
+    terminal. That process cannot reach this memory, so a thread looks at the state file each second and reads
+    the store only when the file is another one."""
+    stop = threading.Event()
+
+    def look():
+        seen = None
+        while True:
+            try:
+                stamp = service.hosts.stamp()
+                if stamp != seen:
+                    # One transaction, so that no hello or state of a new grant comes between the read and the drop.
+                    with service.hosts.transaction():
+                        service.hub.drop_removed(service.hosts.owner_hosts(), service.hosts.bindings())
+                    seen = stamp
+            except (HostsError, OSError):
+                pass  # a store that cannot be read shows nothing to a browser; the next look tries again
+            if stop.wait(WATCH_SECONDS):
+                return
+
+    thread = threading.Thread(target=look, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(2)
 
 
 def prepare(snapshot, *, projected=False):
