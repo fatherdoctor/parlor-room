@@ -19,6 +19,15 @@ function linkHost(address) {
   }
 }
 
+// What reads as a host in the words of a link: what follows "://", or a name with a dot or four numbers where a word can
+// start. The rest of that word is its path.
+const NAMED_HOST = /(?::\/\/((?:\[[0-9a-f:.]+\]|[\p{L}\p{M}\p{N}._-]*[\p{L}\p{M}\p{N}])(?::\d+)?)|(?:^|\/\/|[^\p{L}\p{M}\p{N}_.@/-])((?:(?:[\p{L}\p{M}\p{N}-]+\.)+(?:xn--[a-z\d-]+|\p{L}[\p{L}\p{M}]+)|(?:\d{1,3}\.){3}\d{1,3})(?::\d+)?))\S*/giu;
+
+function namesOtherHost(words, address) {
+  const { host, protocol } = new URL(address);
+  return [...words.matchAll(NAMED_HOST)].some(found => linkHost(`${protocol}//${found[1] ?? found[2]}`) !== host);
+}
+
 // Text in backticks. The closing run is as long as the opening one, or else the next shorter length that closes. Without one
 // the whole run is text, because a shorter start of it finds none either: a long run is looked at once and not for each of its
 // backticks.
@@ -50,7 +59,7 @@ function inlineToken(text) {
     node.rel = 'noreferrer noopener';
     // The words can name another place than the address.
     if (link[1] !== link[2]) node.title = host;
-    return { size: link[0].length, node, inner: link[1] };
+    return { size: link[0].length, node, inner: link[1], address: link[2] };
   }
   for (const marker of ['**', '__', '*', '_']) {
     if (!text.startsWith(marker)) continue;
@@ -87,7 +96,7 @@ function addressToken(text) {
   node.rel = 'noreferrer noopener';
   // With a user name before it, the host is not what the eye reads first.
   if (/^[^/]*\/\/[^/?#]*@/.test(address)) node.title = linkHost(address);
-  return { size: address.length, node };
+  return { size: address.length, node, address };
 }
 
 // `linked` is true inside a link, where an address is only text.
@@ -103,6 +112,8 @@ function markdownInline(parent, text, depth = 0, linked = false) {
     if (plain) { parent.append(plain); plain = ''; }
     if (token.inner !== undefined) markdownInline(token.node, token.inner, depth + 1, linked || token.node.href !== undefined);
     parent.append(token.node ?? token.text);
+    // A touch screen shows no title. The host stands after the link, because a long address is cut at its end.
+    if (token.address && namesOtherHost(token.node.textContent, token.address)) plain = ` (${linkHost(token.address)})`;
     index += token.size;
   }
   if (plain) parent.append(plain);
@@ -212,12 +223,21 @@ function startsBlock(lines, index) {
     || fenceMatch(lines[index]) || listMatch(lines[index]) || tableStart(lines, index);
 }
 
+// The words of a heading, without the spaces at the end and without a closing run of "#" that stands after a space. The run
+// is counted by hand: a pattern for it would look at each space again and again.
+function headingWords(text) {
+  const words = text.trimEnd();
+  let end = words.length;
+  while (words[end - 1] === '#') end--;
+  return (/\s/.test(words[end - 1] ?? '') ? words.slice(0, end).trimEnd() : words) || text;
+}
+
 function markdownBlock(lines, index) {
   if (fenceMatch(lines[index])) return markdownFence(lines, index);
   if (tableStart(lines, index)) return markdownTable(lines, index);
   if (listMatch(lines[index])) return markdownList(lines, index);
-  const heading = lines[index].match(/^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/);
-  if (heading) return { node: inlineBlock(`h${heading[1].length}`, heading[2]), next: index + 1 };
+  const heading = lines[index].match(/^ {0,3}(#{1,6})\s+([^]+)$/);
+  if (heading) return { node: inlineBlock(`h${heading[1].length}`, headingWords(heading[2])), next: index + 1 };
   const paragraph = [lines[index++]];
   while (index < lines.length && !startsBlock(lines, index)) paragraph.push(lines[index++]);
   return { node: inlineBlock('p', paragraph.join('\n')), next: index };
