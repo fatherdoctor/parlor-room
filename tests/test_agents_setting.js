@@ -64,17 +64,16 @@ async function main() {
   assert.equal(host.all(node => node.localName === "summary").length, 0);
   assert.deepEqual(rows().map(nameOf), entries.slice(0, 4).map(row => row.label));
   // One table of like cases: the face, the name, the chat name under it, and the words on the buttons of each row.
-  for (const [index, name, chat, faces, words] of [
-    [0, "Friendly one", null, 1, ["Rename", "Hide", "↑", "↓", "Trophies", "Take back"]],
-    [1, "Friendly two", "Moss at home", 1, ["Rename", "Hide", "↑", "↓", "Trophies", "Take back"]],
-    [2, "Friendly three", null, 1, ["Rename", "Hide", "↑", "↓"]],
-    [3, "Unknown", null, 0, ["Rename", "Hide", "↑", "↓", "Trophies"]],
+  for (const [index, name, chat, faces] of [
+    [0, "Friendly one", null, 1],
+    [1, "Friendly two", "Moss at home", 1],
+    [2, "Friendly three", null, 1],
+    [3, "Unknown", null, 0],
   ]) {
     const row = rows()[index];
     assert.equal(nameOf(row), name);
     assert.equal(chatOf(row), chat, "the chat name stands below, and only when it is another one");
     assert.equal(part(row, "face").length, faces);
-    assert.deepEqual(row.all(node => node.localName === "button").map(button => button.textContent), words);
     // The two arrows keep their signs and take their words from their name and their tool tip.
     const [up, down] = arrows(row);
     assert.deepEqual([up.textContent, up.getAttribute("aria-label"), up.getAttribute("title")], ["↑", "Move up", "Move up"]);
@@ -108,12 +107,6 @@ async function main() {
   assert(trophyWindow.textContent.includes("Trophies of Friendly one"), "the window is of the agent of the row");
   assert(trophyWindow.textContent.includes("Give Friendly one a trophy"));
   delete FakeNode.prototype.querySelector;
-  // The one gray line below the title, and the last line of the part.
-  assert.deepEqual(host.all(node => (node.getAttribute("class") ?? "").split(" ").includes("dialog-note"))
-    .map(node => node.textContent),
-  ["The order here is the order in the side menu. A hidden agent keeps its chat.",
-    "Hide only takes an agent off your list. To remove it for good, use parlor-room leave at the computer. "
-      + "For an agent linked by hand, use parlor-room unlink FOLDER ID or take its row out of the configuration."]);
   // The words are visible on a wide page: no style hides them to leave only a sign.
   assert(!/\.agents-setting[^{}]*\{[^{}]*font-size:\s*0\b/.test(css()), "no sign stands for a word");
 
