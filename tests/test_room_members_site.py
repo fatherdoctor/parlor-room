@@ -402,8 +402,10 @@ class OldCallsTests(SiteCase):
                 self.assertRegex(call("key", trigger), r"^k-[0-9a-f]{32}\n$")
                 for to in (("--to", "moss"), ("--to", "operator"), ()):
                     self.assertEqual(call("note", *to, text=f"Ship it, {file.name}."), "")
-                # An image needs a stored one: the room is found, and it says that this message has none.
-                status, _, error = self.run_in("rivet", "image", number, file=file)
+                # An image needs a stored one: the room is found, and it says that this message has none. A member file
+                # without a room gives no default folder, so there the call names one.
+                folder = () if file.name == "old.json" else ("--dir", self.folder / "pictures")
+                status, _, error = self.run_in("rivet", "image", number, *folder, file=file)
                 self.assertEqual(status, 1)
                 self.assertRegex(error, r"^parlor-room: refused: 404 ")
         self.assertEqual(len(self.query("desk", "SELECT seq FROM messages WHERE kind = 'note'")), 6)

@@ -480,6 +480,10 @@ class FetchTests(FakeRoomCase):
         fields = json.loads(file.read_text())
         # A file that several agents share names neither the agent nor the room.
         file.write_text(json.dumps({name: fields[name] for name in fields if name not in ("id", "room")}))
+        # Without a room and a folder the fetch is refused too: the room is not asked, and no folder is made.
+        code, out, err = run("--member", file, "image", 1)
+        self.assertNotEqual((code, err), (0, ""))
+        self.assertEqual((out, self.server.requests, list(self.home.iterdir())), ("", [], []))
         path = Path(run("--member", file, "image", 1, "--room", "desk")[1].splitlines()[0])
         for argv, refused, there in (((), True, True), (("--room", "garden"), False, True),
                                      (("--room", "desk"), False, False)):
