@@ -289,14 +289,14 @@ def _answer(value):
 
 def _secret_parts(text):
     """What to look for from the text of a secret file: each line, the part of a line behind its first equals sign,
-    and each line of each text value when the file is JSON."""
+    and each text value and its lines when the file is JSON."""
     text = text.removeprefix("\ufeff")
     found = []
     for line in map(str.strip, text.splitlines()):
         value = line.partition("=")[2].strip()
-        if value.startswith(("'", '"')):
-            value = value[1:].partition(value[0])[0]
         found += [line, value]
+        if value.startswith(("'", '"')):
+            found.append(value[1:].partition(value[0])[0])
     try:
         # An object becomes the list of its values, so a name that stands twice loses none.
         waiting = [json.loads(text, object_pairs_hook=lambda pairs: [value for _, value in pairs])]
@@ -307,6 +307,7 @@ def _secret_parts(text):
         if isinstance(value, list):
             waiting += value
         elif isinstance(value, str):
+            found.append(value)
             found += value.splitlines()
     return [part for part in map(str.strip, found) if len(part) >= SECRET_LINE]
 

@@ -466,12 +466,19 @@ class PostTests(RunnerCase):
         member = cli.load_member(self.root / "desk.json")
         value = secrets.token_hex(16)
         held = {"version": 1, "accounts": [{"name": "Rivet", "held": value}]}
-        for form, text in (("JSON on one line", json.dumps(held)), ("JSON on many lines", json.dumps(held, indent=2)),
-                           ("a name and a value", f"NAME={value}\n"),
-                           ("a value in quotes", f'export NAME = "{value}"  # a note\n')):
+        multiline = "\n".join((value[:8], value[8:16]))
+        quoted_prefix = '""' + value
+        for form, text, reply in (
+            ("JSON on one line", json.dumps(held), value),
+            ("JSON on many lines", json.dumps(held, indent=2), value),
+            ("a multiline JSON value", json.dumps({"held": multiline}), multiline),
+            ("a name and a value", f"NAME={value}\n", value),
+            ("a value in quotes", f'export NAME = "{value}"  # a note\n', value),
+            ("a value with literal quotes", f"NAME={quoted_prefix}\n", quoted_prefix),
+        ):
             with self.subTest(form):
                 self.write("auth.txt", text)
-                self.assertEqual(self.runner.job(member, f"It is {value}."), ("decline", "failed", None))
+                self.assertEqual(self.runner.job(member, reply), ("decline", "failed", None))
                 self.assertEqual(self.runner.job(member, "Rivet has version 1.")[0], "post")
 
 

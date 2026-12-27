@@ -473,8 +473,9 @@ the owner's flags instead. Apart from a short refused list, nothing checks them,
 and the account allow.
 
 Before it posts a reply, the runner looks for the member token and for these parts of the owner's `secret_files`, each
-of 16 characters or more: every line, the part of a line behind its first equals sign, and every text value of a JSON
-file. In a file of another form it finds whole lines only. This catches a plain copy only.
+with at least 16 characters after trimming whitespace. It checks each line, the part after its first equals sign,
+and the contents of a quoted assignment. For JSON it also checks each text value and each line of that value.
+This catches plain copies.
 
 ## Search
 
