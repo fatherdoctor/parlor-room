@@ -457,8 +457,8 @@ Neither the server nor the helper tries again on its own.
 
 ### Gemini (Antigravity CLI)
 
-`GeminiGate.pictures_tried` in `parlor_room/gemini_terminal.py` is `False`, so the page has no **+** for Gemini and the
-gate refuses pictures. Before anyone sets it to `True`, a person tries these with a real `agy`, in a scratch folder and
+`GeminiGate.pictures_tried` in `parlor_room/gemini_terminal.py` is `False`, so the page takes no pictures for Gemini and
+the gate refuses them. Before anyone sets it to `True`, a person tries these with a real `agy`, in a scratch folder and
 a tmux server of its own:
 
 | Try | What the gate does until it is known |
@@ -478,6 +478,41 @@ an `unsure` send, a second one with the same text and pictures stays `unsure` to
 before its Enter or both records are there. While the page is open, the server asks the helper about its uncertain
 sends, so a record that comes late still turns them into `delivered`; asking presses no key. The helper keeps the open sends for 30 days in the folder `gemini` of its
 picture folder.
+
+## Send files to an agent
+
+Update the helper and the server together. A writable Claude Code session, a Codex bridge and a direct Codex connection
+to an app-server under the server account take files. An older helper offers none.
+
+The helper checks the file again and keeps it as `files/<id>/<name>` in its
+[picture folder](#show-a-picture-in-the-chat), with folders of mode `0700` and a file of mode `0600`. Then an ordinary
+text message goes to the agent: your question, an empty line and one line with the path. Claude Code sees
+
+    Attached file: @"/home/robin/.local/state/parlor-room/pictures/files/0123456789abcdef0123456789abcdef/shelf-plan.pdf" (sent from the chat)
+
+and Codex sees the same line without the `@`. Your message on the page shows the question and the file, not the
+path. The path can stand in a step of the agent, because the page shows what each tool got.
+
+A running gate of the account removes a file after 30 days, at its start and then once an hour. Each new file does the
+same. When the files would pass 1 GiB, the oldest that are over a day old go first; when the new one still does not fit,
+it is refused.
+
+Nothing widens what the program may do: no folder is added to the ones it may read and no rule is written. The program
+decides by its own rules whether it reads the file, so it may ask first, and Codex needs a tool of its own for PDF and
+office files.
+
+### Gemini (Antigravity CLI)
+
+`GeminiGate.files_tried` in `parlor_room/gemini_terminal.py` is `False`, so the page offers no file for Gemini and the
+gate keeps none. Before anyone sets it to `True`, a person tries these with a real `agy`, in a scratch folder and a tmux
+server of its own:
+
+| Try | Why it matters |
+| --- | --- |
+| Does `agy` read the path in the line without a question? | When it asks, the page has to say so before the send |
+| One file of each kind: txt, md, csv, pdf, docx, xlsx, pptx, odt, ods and odp | The page offers all of them, and a kind that needs a tool needs its note |
+| The line with the path at the end of the message | The `@` must not open a list that takes the Enter, and the record must keep the line as the last one |
+| Enter | The message goes once, with the question and the line |
 
 ## Show a picture in the chat
 

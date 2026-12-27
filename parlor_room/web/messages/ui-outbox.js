@@ -161,7 +161,7 @@ export function pictureLine(answer) {
 // The same line for a message with pictures or with a file.
 export function unsentLine(copy, answer) {
   if (!copy.file) return pictureLine(answer);
-  return `${answer?.reason === "draft" ? "The terminal has a draft." : FILE_UNSENT} ${RETRY_PICTURE}`;
+  return `${FILE_UNSENT} ${RETRY_PICTURE}`;
 }
 
 // True when the press sends the message again: at once when it never left, and at the second press when nobody knows.

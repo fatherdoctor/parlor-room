@@ -479,8 +479,8 @@ class Session:
                 row.pop("created_at", None)
 
     def decorate_files(self, result, history):
-        """Show a message that names a file as its question and the file. The path of the file is on no page, also when
-        the list of the files cannot say what it was."""
+        """Show a message that names a file as its question and the file. The path never stands in that message, also when
+        the list of the files cannot say what it was. (A tool step of the agent shows its own input, with the path.)"""
         named = {}
         for event in result.get("events", []):
             event.pop("file", None)
