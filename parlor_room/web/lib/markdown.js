@@ -26,7 +26,9 @@ const NAMED_HOST = /(?:(https?:|:)\/\/((?:\[[0-9a-f:.]+\]|[\p{L}\p{M}\p{N}._-]*[
 function namesOtherHost(words, address) {
   const { host, protocol } = new URL(address);
   for (const [, scheme, explicitHost, bareHost] of words.matchAll(NAMED_HOST)) {
-    const shownHost = linkHost(`${scheme && scheme !== ':' ? scheme : protocol}//${explicitHost ?? bareHost}`);
+    const shown = `${scheme && scheme !== ':' ? scheme : protocol}//${explicitHost ?? bareHost}`;
+    // With a port that cannot be, the name before it still reads as a host.
+    const shownHost = linkHost(shown) ?? linkHost(shown.replace(/:\d+$/, ''));
     if (shownHost && shownHost !== host) return true;
   }
   return false;
