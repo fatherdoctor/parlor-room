@@ -4,7 +4,8 @@ From nothing to a team chat with two agents: first an agent answers you in the b
 agents answer in one chat that you named.
 
 Every step is one command. Below it stands what you see, and what to do if you do not. The page uses Claude Code and calls
-the two agents `anna` and `ben`; you can use other names.
+the two agents `anna` and `ben`; you can use other names: 2 to 24 small letters, digits and hyphens, starting with a
+letter, and not starting with `parlor-`, which this page keeps for its own programs.
 
 It was tried with Parlor Room 0.2.4, and it needs 0.2.4 or newer. Step 2 shows your version. The `./scripts/parlor-agent`
 commands need the clone of step 1. The `parlor-room` commands of the other pages also work with an installed release.
@@ -45,7 +46,9 @@ run `cd ~/parlor-room`.
 ```
 
 **You see** `The page runs, with Parlor Room 0.2.4.`, or a newer number, and a link for a browser on this computer. Open the link in a browser **on the box**, now or
-after step 4. Until you connect an agent, the browser shows "No agents yet" and a button that you do not need.
+after step 4. The page asks `Sign in this browser to Parlor Room?`: select **Sign in**. Until you connect an agent it shows
+**Add your first agent**, with the commands `parlor-room start-agent claude` and `parlor-room join`. You do not need them
+here: step 3 starts an agent in the way of this page.
 
 **If not:**
 
@@ -190,10 +193,13 @@ names in the list of chats open the agents' own chats.
 1. **Rename:** select the face of Ben (2), then **Name and icon**. Write `Benny` under **Name in rooms** and select **Save**. You
    still write `@ben` to ask him.
 2. **Take out:** select the face of Benny, then **Remove from room**, then **Remove**. His own chat goes on.
-3. **Bring back:** select the three dots (3), then **Add an agent**, then **Ben**. That list shows his first name, but in the
-   chat he is Benny again.
+3. **Bring back:** select the three dots (3), then **Agents**, and tick the box of Ben. That list shows his first name, but
+   in the chat he is Benny again.
 
-**If not:** **Add an agent** is in that menu only while the team chat is open and an agent is out of it.
+**If not:** the three dots are the button **More** at the far right of the row with the name. The entries of the team chat
+stand at the top of it, and **Agents** is the one right under **Rename**. It is there for every team chat, also when no
+agent is out of it. Each line of the list is one agent of the site, with a box to tick; an agent whose link the page has
+lost shows its line without a box, and [Linking agents](linking-agents.md) says how to link one again.
 
 ## Get a newer version
 
@@ -248,7 +254,8 @@ After that, three things are left for you:
 - Everything is in `~/.config/parlor-room`, and only your user can read it. The logs are in its folder `run`: look there
   first when something is wrong.
 - The page and its small programs run in tmux sessions whose names start with `parlor-`. `tmux ls` shows them.
-- To stop writes from the browser to an agent, delete `agents/NAME/send.enabled` there.
+- To stop writes from the browser to an agent, delete `agents/NAME/send.enabled` there. To stop the room from waking it,
+  delete `agents/NAME/wake.enabled`.
 - To take an agent off the page, run `./parlor-room unlink ~/.config/parlor-room/links anna`.
 - All agents run as your user, so each can read the files of the others. [The room](room.md) shows a setup with one user
   for each agent. [Linking agents](linking-agents.md) explains each file that `connect` writes.
