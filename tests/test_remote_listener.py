@@ -703,6 +703,42 @@ class LockTests(unittest.TestCase):
             self.assertEqual((status, json.loads(body)), (200, {"ok": True, "n": 1}))
             self.assertEqual(observed, ["parse", "prepare"])
 
+    def change_while_parsing(self, harness, route, raw, change):
+        """One authenticated request whose body is parsed just before `change` runs, between the two locks."""
+        real_checked = listener._checked
+
+        def checked(target, data):
+            body = real_checked(target, data)
+            change()
+            return body
+
+        with patch.object(listener, "_checked", checked):
+            return exchange(harness.port, request("POST", route, raw, headers=auth_headers()))
+
+    def test_a_host_removed_between_the_locks_is_refused_and_leaves_no_contact(self):
+        for route, raw in ((protocol.HELLO, hello_body()), (protocol.STATE, state_body("chat-one"))):
+            with self.subTest(route), Harness() as harness:
+                enroll_via_route(harness)
+                hello_via_route(harness)
+                service = harness.service
+
+                def remove():
+                    service.hosts.remove_host(HOST)
+                    service.hub.drop(HOST)
+
+                status, headers, body = self.change_while_parsing(harness, route, raw, remove)
+                self.assertEqual((status, body), (401, AUTH_REFUSED))
+                self.assertEqual(service.hub.contact(HOST, 1).state, "never_connected")
+
+    def test_a_stop_between_the_locks_writes_nothing(self):
+        with Harness() as harness:
+            enroll_via_route(harness)
+            service = harness.service
+            raw = json.dumps({"chat": "chat-one"}).encode()
+            answer = self.change_while_parsing(harness, protocol.LEAVE, raw, service._stopped.set)
+            self.assertIsNone(answer)
+            self.assertIsNotNone(service.hosts.binding("chat-one"))
+
 
 class AuthTests(unittest.TestCase):
     """The one refusal word for every credential failure, and the admission order: peer, TLS, framing and

@@ -353,21 +353,25 @@ def _request(service, secure, peer):
                     answer = _enroll(service, peer, pairs, raw, held)
             else:
                 # Authenticate under the lock, then parse and prepare outside it, then take the lock again
-                # to check the binding and write. Nothing of the body is read under the store lock.
+                # to check the host and the binding and write. No body is parsed under the store lock.
                 with service.hosts.transaction():
                     if service._stopped.is_set():
                         return
                     auth = _authorize(service, peer, pairs)
                     _reserve_host(service, auth, held)
                 body = _checked(target, raw)
-                if target == protocol.STATE:
-                    # The browser artifacts of one snapshot are prepared once here, outside any lock, and
-                    # the write below keeps them as they are.
-                    prepared = hub.prepare(body["snapshot"])
-                    with service.hosts.transaction():
+                # The browser artifacts of one snapshot are prepared once here, outside any lock, and the
+                # write below keeps them as they are.
+                prepared = hub.prepare(body["snapshot"]) if target == protocol.STATE else None
+                with service.hosts.transaction():
+                    if service._stopped.is_set():
+                        return
+                    # The store may have changed since the first transaction, so the handler gets the host
+                    # as it is authenticated now, in the same transaction as its write.
+                    auth = _one_auth(service, _values(pairs, "authorization"))
+                    if target == protocol.STATE:
                         answer = _state(service, auth, body, prepared)
-                else:
-                    with service.hosts.transaction():
+                    else:
                         answer = _HANDLERS[target](service, auth, body)
             _answer(secure, None, answer)
         except protocol.Refused as exc:
