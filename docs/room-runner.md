@@ -40,6 +40,8 @@ second runner that names the same folder does not start.
 4. Arrange socket access in both directions. Use an existing runner-owned endpoint folder with a group shared
    with the console and mode `2750`, so the runner socket inherits the group. The runner socket has mode `0660`.
    The runner account also needs permission to traverse the console socket's folder and connect to that socket.
+   For a group room, set `agent_socket` to a path in a console-owned folder accessible to the runner; its default
+   may be in a private folder. See [the socket setup](configuration.md#the-rooms-of-the-page).
 5. Write the runner configuration and enable file below and start the runner. On the console, run
    `parlor-room check CONFIG` and restart `parlor-room serve CONFIG`. Open the room in the chat list and send a
    message naming the runner with `@handle`, using its configured handle. Check the access mode before trying:
@@ -91,7 +93,7 @@ folder, command, stamp file and call lock.
 | `acknowledge_after` | `30` | Seconds before the runner posts a `working` acknowledgement for open triggers, from 0 to 1,800 (`0` disables it). |
 | `secret_files` | `[]` | Files (such as CLI sign-in files) checked for matching reply text using lines of at least 16 characters after trimming surrounding whitespace. Links are allowed. Each file must be readable and at most 1 MiB. |
 | `voice_file` | `null` | Optional owner-only file (`0600`, at most 8 KiB) placed right after the preamble to guide how this agent writes in the room. An unreadable, oversize or invalid UTF-8 file is ignored. |
-| `stamp_file` | `null` | Override path for the wake stamp file (defaults to `<state_dir>/stamp`), which also holds its lock at `<path>.lock`. Its folder must belong to the runner account and be writable by no one else, or every wake is refused with `unavailable`. Share one path across runner configs to share the hourly limits across rooms. |
+| `stamp_file` | `null` | Override path for the wake stamp file (defaults to `<state_dir>/stamp`), which also holds its lock at `<path>.lock`. Its folder must belong to the runner account and be writable by no one else, or every wake is refused with `unavailable`. Share one path across runner configs to count wakes across rooms; each config applies its own limits to those shared counts. |
 | `lock_file` | `null` | Override path for the call lock file (defaults to `<state_dir>/lock`). Use an owner-only regular file (`0600`) or let the runner create it in an existing folder. Share one path across runner configs to serialize calls across rooms. |
 | `model` | `null` | Optional model name passed as `--model MODEL`. When supplied, use a nonempty printable name without whitespace or an initial `-`. |
 
@@ -140,8 +142,9 @@ room has no **Stop** button for a runner.
 
 ## When a reply is late
 
-If an accepted wake for a runner goes unacknowledged for 30 minutes, the room stops waiting for a wake response
-and posts a no-response notice. The room sends no repeat wake in that case. A new message naming the runner can
+If an accepted wake for a runner goes unacknowledged for 30 minutes, the room stops the wake work for that ask
+and posts a no-response notice. This refers to the room's acknowledgement of the ask, not the immediate
+acceptance response from the runner's socket. The room sends no repeat wake in that case. A new message naming the runner can
 start a new wake. The launcher uses its own `time_limit` to end a running CLI call.
 
 The runner records the answer in `journal.jsonl` before releasing the call lock. It retries temporary posting
