@@ -35,9 +35,8 @@ MARKER = re.compile(rb"\xff+([^\x00\xff])")
 # In scan data FF 00 is a stuffed byte and FF D0 to FF D7 are restarts; any other marker ends the scan.
 SCAN_END = re.compile(rb"\xff[\x01-\xcf\xd8-\xfe]")
 
-# The kept chunks in the order the format fixes. Each stands at most once, and one of the last two is the image.
-# A color profile is kept in none of the three types: nothing here reads or checks what it holds.
-WEBP_ORDER = {b"VP8X": 0, b"ALPH": 1, b"VP8 ": 2, b"VP8L": 2}
+# The checked chunks in the order the format fixes. Each stands at most once, and one of the last two is the image.
+WEBP_ORDER = {b"VP8X": 0, b"ICCP": 1, b"ALPH": 2, b"VP8 ": 3, b"VP8L": 3}
 WEBP_ALPHA, WEBP_ANIMATION = 0x10, 0x02
 
 
@@ -222,6 +221,8 @@ class Container:
                 continue
             need(WEBP_ORDER[name] > rank and (kept or name in (b"VP8X", b"VP8 ", b"VP8L")))
             rank = WEBP_ORDER[name]
+            if name == b"ICCP":
+                continue
             kept[name] = body
             if name == b"VP8X":
                 need(length == 10 and not body[0] & WEBP_ANIMATION)
@@ -232,7 +233,7 @@ class Container:
             elif name == b"VP8L":
                 need(b"ALPH" not in kept)  # a lossless image holds its own alpha
                 self.size("image/webp", *self.lossless(body))
-        need(rank == 2)
+        need(rank == 3)
         if b"VP8X" in kept:
             canvas = kept[b"VP8X"]
             kept[b"VP8X"] = bytes((canvas[0] & WEBP_ALPHA, 0, 0, 0)) + canvas[4:]

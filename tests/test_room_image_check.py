@@ -212,6 +212,7 @@ class ContainerTests(ImageCase):
 
     def test_a_broken_webp_is_refused(self):
         good = GOOD["lossy"]
+        profile = part(b"ICCP", b"profile")
         self.refused_each("invalid", {
             "riff size too small": riff(vp8(), size=len(good) - 10),
             "riff size too large": riff(vp8(), size=len(good)),
@@ -221,6 +222,8 @@ class ContainerTests(ImageCase):
             "no chunk": riff(),
             "no image": riff(vp8x()),
             "metadata first": riff(part(b"EXIF", SECRET), vp8()),
+            "two profiles": riff(vp8x(flags=0x20), profile, profile, vp8()),
+            "profile after image": riff(vp8x(flags=0x20), vp8(), profile),
             "two images": riff(vp8x(), vp8(), vp8l()),
             "alpha first": riff(part(b"ALPH", b"\0\x01"), vp8()),
             "alpha beside a lossless image": riff(vp8x(), part(b"ALPH", b"\0\x01"), vp8l()),
