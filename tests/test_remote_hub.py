@@ -345,6 +345,45 @@ class DropTests(Base):
         self.assertIsNone(self.hub.newest(OTHER))
         self.assertEqual(self.hub.contact(HOST2, 1).state, CONNECTED)
 
+    def test_drop_stale_clears_only_the_bindings_the_store_no_longer_holds(self):
+        self.hello()
+        self.hub.hello(AUTH2, EPOCH_B, self.clock.wall_value, RELEASE)
+        self.hub.put_state(BINDING, EPOCH_A, 1, SNAPSHOT, True)
+        self.hub.put_state(OTHER, EPOCH_B, 1, SNAPSHOT, True)
+        self.hub.drop_stale((BINDING,))  # the store holds only this binding now
+        self.assertEqual(self.hub.newest(BINDING), SNAPSHOT)
+        self.assertIsNone(self.hub.newest(OTHER))
+        # The epoch and the contact of the other host stand; only its snapshot went.
+        self.assertEqual(self.hub.contact(HOST2, 1).state, CONNECTED)
+        self.clock.advance(2)
+        self.assertEqual(self.hub.put_state(OTHER, EPOCH_B, 2, SNAPSHOT, True), 2)  # and it may stand again
+        self.hub.drop_stale(())  # an empty table clears every held snapshot
+        self.assertIsNone(self.hub.newest(BINDING))
+        self.assertEqual(self.hub.contact(HOST, 1).state, CONNECTED)
+
+    def test_drop_stale_frees_the_count_before_a_new_binding(self):
+        for number in range(protocol.MAX_SITE_CHATS):
+            host = f"h{number:012x}"
+            self.hub.hello(Auth(host, 1, "a" * 64), EPOCH_A, self.clock.wall_value, RELEASE)
+            self.hub.put_state(Binding(f"chat-{number}", host, 1, "claude", "Lab", NOW), EPOCH_A, 1,
+                              SNAPSHOT, True)
+        # The hub is full: a new binding is refused while every held one counts.
+        late = Auth("h0000000000ff", 1, "a" * 64)
+        self.hub.hello(late, EPOCH_A, self.clock.wall_value, RELEASE)
+        with self.assertRaises(Refused) as raised:
+            self.hub.put_state(Binding("chat-32", "h0000000000ff", 1, "claude", "Lab", NOW), EPOCH_A, 1,
+                               SNAPSHOT, True)
+        self.assertEqual(raised.exception.error, "chat_limit")
+        # The store no longer holds the last three bindings: their snapshots are dropped before the count.
+        kept = tuple(Binding(f"chat-{n}", f"h{n:012x}", 1, "claude", "Lab", NOW) for n in range(protocol.MAX_SITE_CHATS - 3))
+        self.hub.drop_stale(kept)
+        self.clock.advance(2)
+        self.assertEqual(self.hub.put_state(Binding("chat-32", "h0000000000ff", 1, "claude", "Lab", NOW),
+                                            EPOCH_A, 1, SNAPSHOT, True), 1)  # the freed place takes it
+        self.assertIsNone(self.hub.newest(Binding(f"chat-{protocol.MAX_SITE_CHATS - 1}",
+                                                  f"h{protocol.MAX_SITE_CHATS - 1:012x}", 1, "claude", "Lab",
+                                                  NOW)))  # and the dropped one is gone
+
 
 class ThreadTests(unittest.TestCase):
     """One lock guards the hub: threads racing on one binding land in order and none sees a half record."""

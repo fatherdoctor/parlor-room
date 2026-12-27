@@ -1,4 +1,5 @@
-"""Local management of the private remote host store."""
+"""Local management of the private remote host store. The code and remove actions leave one audit record
+each, with the host ID only."""
 
 import base64
 import ipaddress
@@ -10,6 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from ..audit import audit
 from ..config_store import read_served_config, validated
 from ..onboard.person import need_person
 from ..sessions import Settings
@@ -92,6 +94,7 @@ def run(args, settings):
                 if current != runtime:
                     raise ValueError('The remote configuration changed; try again')
                 code = store.issue_code(args.host, args.provider, chat=args.id, label=args.label)
+            audit("remote_code", "issued", host_id=args.host)
             encoded = base64.urlsafe_b64encode(bytes.fromhex(code)).decode().rstrip('=')
             print(f'{url}/#h={args.host}&pin={pin}&code={encoded}')
         elif args.host_action == 'list':
@@ -107,6 +110,7 @@ def run(args, settings):
                 if current != runtime:
                     raise ValueError('The remote configuration changed; try again')
                 store.remove_host(args.id)
+            audit("remote_host_remove", "removed", host_id=args.id)
             print('Host removed.')
         return 0
     except (OSError, ValueError, hosts.HostsError, pins.PinsError, subprocess.SubprocessError):

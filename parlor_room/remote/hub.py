@@ -15,6 +15,10 @@ time of a hello is only displayed. A wall clock that differs from the local one 
 as `clock_differs`, a signed number of seconds, and nothing else is trusted from it. Every record is bounded,
 snapshots are copied in and out so no alias escapes, and one lock guards the whole hub.
 
+A snapshot whose binding is no longer current is dropped before the count of held chats is read: `drop_stale`
+takes the exact bindings the store holds now and clears every held snapshot that is not among them, so a host
+removed at the command line never holds a chat count.
+
 A snapshot's text is cleaned once, when it is accepted: `prepare` makes the browser artifacts of one snapshot
 - the projected row, the summary row and the serialized bytes - and the accepted record keeps them beside the
 row. A read asks for them with `prepared` and never prepares again, and no lock is held for that work.
@@ -174,6 +178,15 @@ class Hub:
         alone: this is what a removed chat does to its hub record."""
         with self._lock:
             self._snapshots.pop(binding, None)
+
+    def drop_stale(self, current):
+        """Drop every held snapshot whose binding is not one of `current`, the exact bindings the store
+        holds now: a host removed at the command line or a revision that moved leaves its snapshots
+        countable no more, and they go before the count of held chats is read. The epoch and the contact
+        of a host stand; only the snapshot and its rate record leave."""
+        with self._lock:
+            for binding in [item for item in self._snapshots if item not in current]:
+                del self._snapshots[binding]
 
     # The parts, all under the one lock.
 
