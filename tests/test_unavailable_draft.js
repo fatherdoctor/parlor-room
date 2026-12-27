@@ -8,3 +8,5 @@ const session = { send: true };
 const state = { connection: "connected", draftGeneration: "first", generation: null,
   canSend: false, status: "Terminal unavailable.", delivery: null };
 assert.equal(env.sendBlockReason(session, state, "Draft"), state.status);
+// Also while the last message waits for its confirmation: the draft stays in the box.
+assert.equal(env.sendBlockReason(session, { ...state, delivery: "pending" }, "Draft"), state.status);
